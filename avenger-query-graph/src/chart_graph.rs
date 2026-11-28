@@ -599,6 +599,58 @@ pub struct ChartGraph {
     source: Source,
 }
 
+/// `plan` with its subqueries as joins, by the rules of DataFusion's optimizer that rewrite them
+/// when a plan runs, in the optimizer's order: a comparison with `ANY` or `ALL` becomes a scalar
+/// subquery, an `IN` or an `EXISTS` subquery of a filter becomes a semi join, an anti join, or,
+/// inside another expression, as under an `OR`, a mark join whose mark the filter reads, and a
+/// scalar subquery becomes a join with its one row. The filter stays above the join with the
+/// rest of its predicate, so a read of a selection or of a variable beside the subquery stays
+/// where it was.
+///
+/// A graph rewrites its plans before it cuts them, for two reasons. The subquery is then a
+/// node of the graph, whose rows a run keeps, where the cells of a subquery expression are no
+/// nodes of their own. And DataFusion's message of a plan holds no `IN`, no `EXISTS`, no
+/// comparison with `ANY` or `ALL`, and no reference of a subquery to the query outside it, so
+/// only the joins pass through a graph's file. A subquery that the rules leave stays an
+/// expression.
+///
+/// Equal extension nodes stay equal: the rules name each join by a counter, so they would
+/// rewrite two copies of one node, such as the two references of an input that its readers
+/// share, to two plans. The rewrite takes each extension node once, innermost first, and gives
+/// every copy the one result. The counter is of the plan, so equal plans rewrite equally.
+fn subqueries_as_joins(plan: LogicalPlan) -> Result<LogicalPlan> {
+    use datafusion::optimizer::{
+        decorrelate_predicate_subquery::DecorrelatePredicateSubquery,
+        rewrite_set_comparison::RewriteSetComparison,
+        scalar_subquery_to_join::ScalarSubqueryToJoin, Optimizer, OptimizerContext,
+    };
+    let optimizer = Optimizer::with_rules(vec![
+        Arc::new(RewriteSetComparison::new()),
+        Arc::new(DecorrelatePredicateSubquery::new()),
+        Arc::new(ScalarSubqueryToJoin::new()),
+    ]);
+    let config = OptimizerContext::new();
+    let rewrite = |plan: LogicalPlan| optimizer.optimize(plan, &config, |_, _| {});
+    let mut rewritten: HashMap<LogicalPlan, LogicalPlan> = HashMap::new();
+    let plan = plan
+        .transform_up_with_subqueries(|node| {
+            if !matches!(node, LogicalPlan::Extension(_)) {
+                return Ok(Transformed::no(node));
+            }
+            if let Some(known) = rewritten.get(&node) {
+                return Ok(Transformed::yes(known.clone()));
+            }
+            let inputs = (node.inputs().into_iter().cloned())
+                .map(&rewrite)
+                .collect::<Result<Vec<_>>>()?;
+            let result = node.with_new_exprs(node.expressions(), inputs)?;
+            rewritten.insert(node, result.clone());
+            Ok(Transformed::yes(result))
+        })
+        .data()?;
+    rewrite(plan)
+}
+
 /// The id of the placeholder whose name is `placeholder`, as a plan holds it.
 fn id(placeholder: &str) -> String {
     format!("${placeholder}")
@@ -618,6 +670,9 @@ impl ChartGraph {
         params: ParamValues,
         selections: Vec<ChartSelection>,
     ) -> Result<Self> {
+        let plans = (plans.into_iter())
+            .map(subqueries_as_joins)
+            .collect::<Result<Vec<_>>>()?;
         let charts = (plans.iter().enumerate())
             .map(|(position, plan)| Chart {
                 schema: Arc::new(plan.schema().as_arrow().clone()),
@@ -673,13 +728,14 @@ impl ChartGraph {
             ParamValues::Map(_) => {}
         }
         for value in values {
+            let plan = subqueries_as_joins(value.plan)?;
             self.values.push(Value {
                 name: value.name,
                 placeholder: value.placeholder,
                 first: None,
-                graph: Some(store.compile(state, vec![value.plan.clone()])?),
+                graph: Some(store.compile(state, vec![plan.clone()])?),
             });
-            plans.push(value.plan);
+            plans.push(plan);
         }
         self.variables = variables;
         Ok(self)

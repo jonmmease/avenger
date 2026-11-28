@@ -811,6 +811,65 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The filters of the charts of the test of subqueries: a subquery in one term of the filter
+/// with the brush, in each form that DataFusion's message of a plan does not hold, and a scalar
+/// subquery, alone and with a reference to the query outside it.
+const SUBQUERIES: &[(&str, &str)] = &[
+    ("IN", "brush OR k IN (FROM host |> WHERE v > 2 |> SELECT k)"),
+    (
+        "NOT IN",
+        "brush OR k NOT IN (FROM host |> WHERE v > 2 |> SELECT k)",
+    ),
+    (
+        "EXISTS",
+        "brush OR EXISTS (FROM host |> WHERE host.k = events.k AND host.v > 2)",
+    ),
+    (
+        "NOT EXISTS",
+        "brush OR NOT EXISTS (FROM host |> WHERE host.k = events.k AND host.v > 2)",
+    ),
+    (
+        "a scalar subquery",
+        "brush OR v > (FROM host |> AGGREGATE AVG(v)) + 2",
+    ),
+    (
+        "a scalar subquery of the row",
+        "brush OR v > (FROM host AS h |> WHERE h.k = events.k |> AGGREGATE SUM(h.v))",
+    ),
+    (
+        "IN, in a term of its own",
+        "brush AND k IN (FROM host |> WHERE v > 2 |> SELECT k)",
+    ),
+];
+
+/// A chart whose filter holds a subquery beside its brush builds, from the file of a baked
+/// graph, the charts of the project's runs for a brush that moves: the graph holds the subquery
+/// as a join, so the plan passes through the file.
+#[tokio::test]
+async fn a_graph_s_file_follows_a_brush_beside_a_subquery() {
+    let (_root, project) = one_partition().await;
+    let brusher = "DECLARE brush SELECTION;\n\
+                   FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
+                   tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+    let brusher = project.run_chart(CHART, brusher).await.unwrap();
+    let mut wrong = Vec::new();
+    for (name, filter) in SUBQUERIES {
+        let text = format!(
+            "DECLARE brush SELECTION;\nFROM events |> WHERE {filter} \
+             |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
+        );
+        let query = project.run_chart(CHART, &text).await.unwrap();
+        match file_charts(&brusher, &query).await {
+            Ok(charts) if charts[0] == charts[1] && charts[0] == charts[2] => {
+                wrong.push(format!("{name}: the chart does not follow the brush"))
+            }
+            Ok(_) => {}
+            Err(warnings) => wrong.push(format!("{name}: {warnings:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The chart of each of `queries` as the project's run builds it.
 async fn native_charts(queries: &[ChartQuery]) -> Vec<Vec<u8>> {
     let mut charts = Vec::new();

@@ -279,6 +279,53 @@ fn a_scan_of_another_table_does_not_encode() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// A limit whose count and offset are placeholders, which DataFusion's message of a limit does
+/// not hold, decodes to the limit that was sent, under another node and with one of the two
+/// alone too. A limit of two literals travels as DataFusion's own message.
+#[test]
+fn a_limit_by_a_placeholder_travels() {
+    use datafusion::logical_expr::{expr::Placeholder, lit, Limit};
+    let table = table();
+    let codec = PlanCodec::new(Hosts::default(), vec![table.clone()]);
+    let ctx = SessionContext::new().task_ctx();
+    let scan = LogicalPlanBuilder::scan("t", provider_as_source(table), None)
+        .unwrap()
+        .sort(vec![col("v").sort(true, false)])
+        .unwrap()
+        .build()
+        .unwrap();
+    let placeholder = |name: &str| {
+        Some(Box::new(Expr::Placeholder(Placeholder::new_with_field(
+            format!("${name}"),
+            // DataFusion's message of a placeholder holds the type of its field, without a
+            // name.
+            Some(Arc::new(Field::new("", DataType::Int64, true))),
+        ))))
+    };
+    let literal = |n: i64| Some(Box::new(lit(n)));
+    for (skip, fetch) in [
+        (placeholder("skip"), placeholder("count")),
+        (None, placeholder("count")),
+        (placeholder("skip"), None),
+        (placeholder("skip"), literal(3)),
+        (literal(1), literal(3)),
+    ] {
+        let limit = LogicalPlan::Limit(Limit {
+            skip,
+            fetch,
+            input: Arc::new(scan.clone()),
+        });
+        let plan = LogicalPlanBuilder::from(limit)
+            .project(vec![col("k")])
+            .unwrap()
+            .build()
+            .unwrap();
+        let decoded = codec.decode(&codec.encode(&plan).unwrap(), &ctx).unwrap();
+        assert_eq!(decoded, plan);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
 async fn a_chart_plan_travels_natively() {
     travels().await;
