@@ -26,7 +26,7 @@ use super::{expr::Scope, model::Definition, selection_checks::Read, Pass, Statem
 #[derive(Clone, Debug, PartialEq)]
 pub struct Selection {
     pub name: String,
-    /// How the selection combines the clauses of its owners, `'global'` by default.
+    /// How the selection combines the clauses of its owners, `'intersect'` by default.
     pub resolution: Resolution,
     /// The range of its name in its `DECLARE`.
     pub definition: TextRange,
@@ -113,7 +113,7 @@ impl Pass<'_> {
             );
             return Vec::new();
         }
-        let mut resolved = Resolution::Global;
+        let mut resolved = Resolution::Intersect;
         if let Some(options) = declare.options() {
             let mut seen = false;
             for entry in options

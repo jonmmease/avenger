@@ -25,7 +25,7 @@ fn a_script_declares_selections_of_each_resolution() {
     let analysis = analysis(
         "DECLARE brush SELECTION;
 DECLARE picks SELECTION OPTIONS (resolution = 'union');
-DECLARE both SELECTION OPTIONS (resolution = 'INTERSECT');
+DECLARE one SELECTION OPTIONS (resolution = 'GLOBAL');
 FROM penguins",
     );
     let declared: Vec<(&str, Resolution)> = (analysis.selections.iter())
@@ -34,9 +34,9 @@ FROM penguins",
     assert_eq!(
         declared,
         [
-            ("brush", Resolution::Global),
+            ("brush", Resolution::Intersect),
             ("picks", Resolution::Union),
-            ("both", Resolution::Intersect),
+            ("one", Resolution::Global),
         ]
     );
     // A selection plans nothing: the script's one statement is its query.
@@ -176,6 +176,7 @@ async fn a_select_tool_writes_a_selection_that_every_chart_declares() {
         format!(
             "DECLARE brush SELECTION;
 DECLARE picks SELECTION OPTIONS (resolution = 'union');
+DECLARE one SELECTION OPTIONS (resolution = 'global');
 FROM penguins |> AGGREGATE {item} AS chart"
         )
     };
@@ -192,7 +193,8 @@ FROM penguins |> AGGREGATE {item} AS chart"
         assert_eq!(
             declared,
             [
-                ("brush", SelectionResolution::Global),
+                ("brush", SelectionResolution::Intersect),
+                ("one", SelectionResolution::Global),
                 ("picks", SelectionResolution::Union),
             ]
         );
@@ -244,6 +246,30 @@ FROM penguins
         })
         .collect();
     assert_eq!(ids, ["mark_symbol_1", "mark_bar_2", ""]);
+}
+
+/// Two marks that write one selection without a resolution each keep their own clause: their
+/// charts declare the selection with the default resolution, which intersects the clauses.
+#[tokio::test]
+async fn the_marks_that_write_a_selection_without_a_resolution_intersect_their_clauses() {
+    use avenger_chart::{charts_from_arrow, proto::SelectionResolution, Decode};
+    let text = "DECLARE brush SELECTION;
+FROM penguins
+|> AGGREGATE
+     mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(brush)]) AS first,
+     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(keys => ['species']))]) AS second";
+    let batches = pass::run(text).await.unwrap();
+    for name in ["first", "second"] {
+        let column = batches[0].column_by_name(name).unwrap();
+        let chart = charts_from_arrow(column, Decode::Auto)
+            .unwrap()
+            .remove(0)
+            .unwrap();
+        let declared: Vec<(&str, SelectionResolution)> = (chart.selections().iter())
+            .map(|selection| (selection.name.as_str(), selection.resolution()))
+            .collect();
+        assert_eq!(declared, [("brush", SelectionResolution::Intersect)]);
+    }
 }
 
 /// The encoding of the channel `channel` of the first layer of `chart`, a symbol layer.
