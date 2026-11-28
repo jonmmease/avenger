@@ -12,32 +12,36 @@
 //   </avenger-chart>
 //
 // An element creates its view as it nears the screen and frees it as it leaves, and keeps the
-// state of its selections and modes for its next view. Inside a Quarto figure or cell, it hides
+// state of its selections, its variables, and its modes for its next view. Inside a Quarto figure or cell, it hides
 // the chart's images once its canvas draws, and shows them again when the view goes away, so a
 // page without WebGPU keeps its images.
 //
 // Once the element is defined, a page listens to the reader's changes as `avenger-change` events,
-// whose `detail` is the view's change, `{ bytes, selections, modes, settled }`, and updates the
+// whose `detail` is the view's change, `{ bytes, selections, variables, modes, settled }`, and
+// updates the
 // element with `setChart(bytes, options)`, `setState(bytes, parts)`, `setMode(name, on)`,
 // `clearSelection(name)`, and `resetViews()`, which apply at once or when the element's next view
-// appears. `state(parts)` gives the bytes of the element's state: its selections, its modes, and
-// its views. The `reports` attribute picks the changes that the events carry: `settled`, by default,
+// appears. `state(parts)` gives the bytes of the element's state: its selections, the values of
+// its variables, its modes, and its views. The `reports` attribute picks the changes that the events carry: `settled`, by default,
 // the changes when a gesture ends, or `every`, such as each move of a brush's drag.
 //
 // An element can take its chart from a document's graph instead of its own bytes: `graph` names the
 // graph's file, relative to `start`'s `graphs`, and `output` the graph's output whose chart it
-// draws. The elements of one graph share one decoded graph and their selections: a change of one
-// element's selections restyles the others at once, an element that draws its first view later
-// starts from them, and when the graph reads the selection, as a
-// chart filtered by `WHERE brush` does, the graph runs again and each element whose chart changed
-// draws its new chart with its views and its brushes. Such an element reports every change, at most
-// once in its tool's throttle during a gesture, unless its `reports` attribute says otherwise.
+// draws. The elements of one graph share one decoded graph, their selections, and the variables
+// that their widgets set: a change of one element's selections restyles the others at once, a
+// widget that sets a variable moves its copies in the others, an element that draws its first
+// view later starts from them, and when the graph reads the selection or the variable, as a
+// chart filtered by `WHERE brush` or binned by `maxbins => bins` does, the graph runs again and
+// each element whose chart changed draws its new chart with its views, its brushes, and the
+// values of its widgets. Such an element reports every change, at most once in its tool's
+// throttle during a gesture, unless its `reports` attribute says otherwise.
 // Graphs run in avenger-query-web's library, whose module holds this library's exports too. With
 // avenger-chart-web's own library, an element of a graph keeps its images, and the page warns once.
 //
-// Elements with their own bytes share their selections without a graph when they name one `group`:
-// a change of one element's selections restyles the others of its group, as the elements of a graph
-// restyle, with either library. An element that names a `graph` is of its graph's group.
+// Elements with their own bytes share their selections and their variables without a graph when
+// they name one `group`: a change of one element's selections restyles the others of its group,
+// and a widget moves its copies there, as in the elements of a graph, with either library. An
+// element that names a `graph` is of its graph's group.
 
 const CHART_TYPE = "application/vnd.avenger.chart+base64";
 
@@ -137,10 +141,11 @@ function frame() {
 }
 
 /**
- * The groups of the page, whose elements share their selections: the elements of one graph, by the
- * URL of its file, and the elements that name one `group`, by its name. Each holds its elements and
- * the last change of each selection. A graph's group also holds its decoded graph and the charts of
- * its last run once it loads, and whether a run is in progress or due again.
+ * The groups of the page, whose elements share their selections and their variables: the elements
+ * of one graph, by the URL of its file, and the elements that name one `group`, by its name. Each
+ * holds its elements, the last change of each selection, and the last change of each variable. A
+ * graph's group also holds its decoded graph and the charts of its last run once it loads, and
+ * whether a run is in progress or due again.
  */
 const groups = new Map();
 
@@ -148,7 +153,15 @@ const groups = new Map();
 function join(key, element) {
   let group = groups.get(key);
   if (!group) {
-    group = { elements: new Set(), graph: undefined, charts: [], selections: new Map(), running: false, again: false };
+    group = {
+      elements: new Set(),
+      graph: undefined,
+      charts: [],
+      selections: new Map(),
+      variables: new Map(),
+      running: false,
+      again: false,
+    };
     groups.set(key, group);
   }
   group.elements.add(element);
@@ -169,23 +182,42 @@ function graphOf(element) {
 }
 
 /**
- * Gives a change of `from`'s selections to the other elements of its group, which restyle by them,
- * keeps it for the elements that draw their first views later, and runs the group's graph again
- * when the change writes a selection that the graph reads.
+ * Gives a change of `from`'s selections and variables to the other elements of its group, which
+ * restyle by the selections and show the values of the variables in their widgets, keeps it for
+ * the elements that draw their first views later, and runs the group's graph again when the
+ * change writes a selection or sets a variable that the graph reads.
  */
 function changed(group, from, change) {
-  // The last change of each selection, in the order of the changes.
-  for (const name of change.selections) {
-    group.selections.delete(name);
-    group.selections.set(name, change.bytes);
-  }
+  // The last change of each selection and of each variable.
+  for (const name of change.selections) group.selections.set(name, change.bytes);
+  for (const name of change.variables) group.variables.set(name, change.bytes);
   for (const other of group.elements) {
     if (other !== from) other.setState(change.bytes, { modes: false, views: false });
   }
-  if (group.graph && change.selections.length && group.graph.change(change.bytes)) rerun(group);
+  const wrote = change.selections.length || change.variables.length;
+  if (group.graph && wrote && group.graph.change(change.bytes)) rerun(group);
 }
 
-/** Runs `group`'s graph, once more for each change that arrives meanwhile, and gives each element whose chart changed its new chart. */
+/**
+ * Applies to `view` the last change of each selection and of each variable of `group`: of each
+ * change, only the selection or the variable that it wrote last, since a change holds everything
+ * that its gesture wrote.
+ */
+function applyGroup(view, group) {
+  for (const [name, bytes] of group.selections) {
+    view.setState(bytes, { selections: [name], variables: false, modes: false, views: false });
+  }
+  for (const [name, bytes] of group.variables) {
+    view.setState(bytes, { selections: false, variables: [name], modes: false, views: false });
+  }
+}
+
+/**
+ * Runs `group`'s graph, once more for each change that arrives meanwhile, and gives each element
+ * whose chart changed its new chart. An element keeps the values of its widgets across the new
+ * chart, so a chart that holds a widget beside the marks that read its variable keeps the
+ * widget's gesture.
+ */
 async function rerun(group) {
   if (group.running) {
     group.again = true;
@@ -387,14 +419,11 @@ class AvengerChart extends HTMLElement {
     this.view = view;
     this.canvas = canvas;
     // The state of the last view, and the calls since, apply before the first frame shows. A first
-    // view starts from the selections of its graph, which changed before the element joined it.
+    // view starts from the selections and the variables of its group, which changed before the
+    // element joined it.
     try {
       if (this.saved) view.setState(this.saved);
-      else if (this.group) {
-        for (const bytes of new Set(this.group.selections.values())) {
-          view.setState(bytes, { modes: false, views: false });
-        }
-      }
+      else if (this.group) applyGroup(view, this.group);
       for (const call of this.pending) apply(view, call);
     } catch (error) {
       console.warn("avenger-chart: the saved state did not apply", error);

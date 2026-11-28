@@ -1,14 +1,14 @@
 //! A chart graph: live, baked, and read from its file, it returns the rows of the plans run uncut
-//! for each state of the selections. A baked graph holds the tables and the columns that its
-//! plans can read, and its file falls back to a chart's first rows when the chart's plan does not
-//! travel.
+//! for each state of the selections and each value of the variables that widgets set. A baked
+//! graph holds the tables and the columns that its plans can read, and its file falls back to a
+//! chart's first rows when the chart's plan does not travel.
 
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use avenger_query_graph::{
-    chart_graph::{ChartGraph, ChartSelection, Encoded},
+    chart_graph::{ChartGraph, ChartSelection, ChartValue, ChartVariable, Encoded},
     proto::{self, ChartGraphFile},
     Inputs,
 };
@@ -65,8 +65,23 @@ async fn graphs(sqls: &[&str], selections: &[ChartSelection]) -> Graphs {
     for sql in sqls {
         plans.push(plan(&ctx, sql).await);
     }
+    graphs_of(&ctx, plans, selections, Vec::new(), Vec::new()).await
+}
+
+/// The graphs of `plans`, which `ctx` planned, for the selections `selections`, the variables
+/// `variables`, and the values `values` that the document computes from them.
+async fn graphs_of(
+    ctx: &SessionContext,
+    plans: Vec<LogicalPlan>,
+    selections: &[ChartSelection],
+    variables: Vec<ChartVariable>,
+    values: Vec<ChartValue>,
+) -> Graphs {
     let selections = selections.to_vec();
-    let live = ChartGraph::new(&store(), &ctx.state(), plans.clone(), year(), selections).unwrap();
+    let live = ChartGraph::new(&store(), &ctx.state(), plans.clone(), year(), selections)
+        .unwrap()
+        .with_variables(variables, values)
+        .unwrap();
     let baked = live.bake(&baked_session().state()).await.unwrap();
     let encoded = baked.encode().await.unwrap();
     Graphs {
@@ -75,6 +90,22 @@ async fn graphs(sqls: &[&str], selections: &[ChartSelection]) -> Graphs {
         baked,
         encoded,
     }
+}
+
+/// The variable `name`, whose placeholder is its name, with the first value `value`.
+fn variable(name: &str, value: ScalarValue) -> ChartVariable {
+    ChartVariable {
+        name: name.to_string(),
+        placeholder: name.to_string(),
+        value,
+    }
+}
+
+/// The values of variables, by their names.
+fn values(values: &[(&str, ScalarValue)]) -> BTreeMap<String, ScalarValue> {
+    (values.iter())
+        .map(|(name, value)| (name.to_string(), value.clone()))
+        .collect()
 }
 
 /// The clauses of a brush of `delay` from `low` to `high`, by the name of the selection `name`.
@@ -95,7 +126,7 @@ async fn check(graph: &ChartGraph, plans: &[LogicalPlan], clauses: &BTreeMap<Str
         })
         .collect();
     let inputs = inputs(&[("year", ScalarValue::from(2023_i64))], &states);
-    let outputs = graph.run(clauses).await.unwrap();
+    let outputs = graph.run(clauses, &BTreeMap::new()).await.unwrap();
     for (position, plan) in plans.iter().enumerate() {
         let expected = uncut(&ctx, plan, &inputs).await;
         assert!(!expected.is_empty());
@@ -208,7 +239,9 @@ async fn a_state_tests_only_the_columns_that_the_tables_hold() {
     let clause = Clause::new("air").condition(exact("air_time", 0.0, 100.0));
     let clauses = BTreeMap::from([("brush".to_string(), vec![clause])]);
     for baked in [&graphs.baked, &graphs.decoded()] {
-        let error = baked.run(&clauses).await.unwrap_err().to_string();
+        let error = (baked.run(&clauses, &BTreeMap::new()).await)
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("tests the column `air_time`, which the graph's tables do not hold"),
             "{error}"
@@ -245,7 +278,10 @@ async fn a_chart_whose_plan_does_not_travel_keeps_its_first_rows() {
     );
     let first = uncut(&ctx, &graphs.plans[0], &empty).await;
     for range in [None, Some((0.0, 40.0))] {
-        let outputs = decoded.run(&brushed("brush", range)).await.unwrap();
+        let outputs = (decoded
+            .run(&brushed("brush", range), &BTreeMap::new())
+            .await)
+            .unwrap();
         assert_eq!(rows(&outputs[0]), first);
     }
 }
@@ -298,4 +334,213 @@ async fn a_chart_reads_only_the_rows_of_a_brushed_subquery() {
             check(graph, &graphs.plans, &brushed("brush", range)).await;
         }
     }
+}
+
+/// The charts of the tests of variables: a chart that filters by the variable `least` beside a
+/// brush, a chart that filters by the value `far`, which the document computes from `least`, a
+/// chart that keeps the carriers of at least `count` flights, and a chart that reads none of
+/// them.
+const VARIED: [&str; 4] = [
+    "SELECT carrier, count(*) AS n FROM flights WHERE delay >= $least AND selected($brush) \
+     GROUP BY carrier ORDER BY carrier",
+    "SELECT carrier, count(*) AS n FROM flights WHERE distance >= $far GROUP BY carrier \
+     ORDER BY carrier",
+    "SELECT carrier, count(*) AS n FROM flights WHERE delay >= $least GROUP BY carrier \
+     HAVING count(*) >= $count ORDER BY carrier",
+    "SELECT year, count(*) AS n FROM flights GROUP BY year ORDER BY year",
+];
+
+/// The value `far` of the document of [`VARIED`], as its plan computes it from `least`.
+fn far(least: f64) -> f64 {
+    least * 20.0 + 500.0
+}
+
+/// The graphs of [`VARIED`], with the variables `least` and `count` and the value `far`.
+async fn varied() -> Graphs {
+    let ctx = context();
+    let mut plans = Vec::new();
+    for sql in VARIED {
+        plans.push(plan(&ctx, sql).await);
+    }
+    let value = ChartValue {
+        name: "far".to_string(),
+        placeholder: "far".to_string(),
+        plan: plan(&ctx, "SELECT CAST($least AS DOUBLE) * 20.0 + 500.0 AS far").await,
+    };
+    let variables = vec![
+        variable("least", ScalarValue::from(0.0_f64)),
+        variable("count", ScalarValue::from(5_i64)),
+    ];
+    let selections = [selection("brush", Some(&["delay"]))];
+    graphs_of(&ctx, plans, &selections, variables, vec![value]).await
+}
+
+/// Checks the rows of each chart of `graph`, a graph of [`varied`], for `clauses` and the values
+/// `least` and `count` of its variables against its plan run uncut.
+async fn check_varied(
+    graph: &ChartGraph,
+    plans: &[LogicalPlan],
+    clauses: &BTreeMap<String, Vec<Clause>>,
+    least: f64,
+    count: i64,
+) {
+    let ctx = context();
+    let states: Vec<(&str, SelectionState)> = (clauses.iter())
+        .map(|(name, clauses)| {
+            let state = SelectionState::new(Resolution::Intersect, clauses.clone());
+            (name.as_str(), state)
+        })
+        .collect();
+    let params = [
+        ("least", ScalarValue::from(least)),
+        ("count", ScalarValue::from(count)),
+        ("far", ScalarValue::from(far(least))),
+    ];
+    let inputs = inputs(&params, &states);
+    let outputs = graph.run(clauses, &values(&params[..2])).await.unwrap();
+    for (position, plan) in plans.iter().enumerate() {
+        let expected = uncut(&ctx, plan, &inputs).await;
+        assert!(!expected.is_empty());
+        let label = format!("chart {position} for least {least} and count {count}");
+        assert_eq!(rows(&outputs[position]), expected, "{label}");
+    }
+}
+
+/// A graph returns the rows of each plan run uncut for each value of the variables that widgets
+/// set: a variable in a filter, two variables in one plan, and a value that the document
+/// computes from a variable, for a brush too. The live graph, the graph baked, and the graph that the
+/// baked graph's file gives follow them. A chart that reads no variable travels without a plan,
+/// and the value travels with its plan.
+#[tokio::test]
+async fn a_graph_follows_the_variables_of_its_widgets() {
+    let graphs = varied().await;
+    assert_eq!(graphs.encoded.warnings, Vec::<String>::new());
+    let file = ChartGraphFile::from_bytes(&graphs.encoded.bytes).unwrap();
+    let with_plans: Vec<bool> = (file.charts.iter().map(|chart| chart.plan.is_some())).collect();
+    assert_eq!(with_plans, [true, true, true, false]);
+    let names: Vec<&str> = (file.variables.iter().map(|v| v.name.as_str())).collect();
+    assert_eq!(names, ["least", "count"]);
+    assert_eq!(file.values.len(), 1);
+    assert_eq!(file.values[0].name, "far");
+    assert!(file.values[0].plan.is_some());
+
+    let decoded = graphs.decoded();
+    let both = BTreeSet::from(["count".to_string(), "least".to_string()]);
+    for graph in [&graphs.live, &graphs.baked, &decoded] {
+        assert_eq!(graph.variable_reads(), both);
+        assert_eq!(graph.reads(), BTreeSet::from(["brush".to_string()]));
+        for (range, least, count) in [
+            (None, 0.0, 5),
+            (None, 40.0, 5),
+            (Some((0.0, 100.0)), 40.0, 55),
+            (Some((0.0, 100.0)), 70.0, 30),
+            (None, 0.0, 5),
+        ] {
+            check_varied(graph, &graphs.plans, &brushed("brush", range), least, count).await;
+        }
+    }
+}
+
+/// The first run of a baked graph with variables is a hit for every chart and every value,
+/// since its store holds them for the first values of the variables.
+#[tokio::test]
+async fn the_first_run_of_a_baked_graph_with_variables_computes_nothing() {
+    let graphs = varied().await;
+    let params = [
+        ("least", ScalarValue::from(0.0_f64)),
+        ("count", ScalarValue::from(5_i64)),
+        ("far", ScalarValue::from(far(0.0))),
+    ];
+    let inputs = inputs(&params, &[("brush", SelectionState::default())]);
+    for baked in [&graphs.baked, &graphs.decoded()] {
+        let run = baked.graph().unwrap().run(&inputs).await.unwrap();
+        let tops: BTreeSet<&str> = (run.nodes.iter().zip(outcomes(&run)))
+            .filter(|(node, _)| !node.top_of().is_empty())
+            .map(|(_, outcome)| outcome)
+            .collect();
+        assert_eq!(tops, BTreeSet::from(["hit"]));
+    }
+}
+
+/// A value of another type than its variable is no value of a run: the variable keeps its first
+/// value, and the run does not fail. A name that the graph does not hold is left out.
+#[tokio::test]
+async fn a_value_that_its_variable_rejects_leaves_the_first_value() {
+    let graphs = varied().await;
+    let decoded = graphs.decoded();
+    for graph in [&graphs.live, &graphs.baked, &decoded] {
+        let first = graph.run(&BTreeMap::new(), &BTreeMap::new()).await.unwrap();
+        for wrong in [ScalarValue::from("forty"), ScalarValue::from(40_i64)] {
+            let wrong = values(&[("least", wrong), ("other", ScalarValue::from(1_i64))]);
+            let ran = graph.run(&BTreeMap::new(), &wrong).await.unwrap();
+            for (position, first) in first.iter().enumerate() {
+                assert_eq!(rows(&ran[position]), rows(first), "chart {position}");
+            }
+        }
+        let moved = values(&[("least", ScalarValue::from(40.0_f64))]);
+        let ran = graph.run(&BTreeMap::new(), &moved).await.unwrap();
+        assert_ne!(rows(&ran[0]), rows(&first[0]));
+    }
+}
+
+/// A baked graph's tables hold the columns that a plan reads for any value of a variable, also
+/// when the optimizer would fold the plan on the variable's first value: with `all` true, the
+/// filter of the chart selects every row and reads no column, and with `all` false it reads
+/// `delay`.
+#[tokio::test]
+async fn a_table_holds_the_columns_that_another_value_of_a_variable_reads() {
+    let ctx = context();
+    let sql =
+        "SELECT carrier, count(*) AS n FROM flights WHERE CAST($all AS BOOLEAN) OR delay > 50 \
+               GROUP BY carrier ORDER BY carrier";
+    let plans = vec![plan(&ctx, sql).await];
+    let variables = vec![variable("all", ScalarValue::from(true))];
+    let graphs = graphs_of(&ctx, plans, &[], variables, Vec::new()).await;
+    assert_eq!(graphs.encoded.warnings, Vec::<String>::new());
+    let decoded = graphs.decoded();
+    for graph in [&graphs.live, &graphs.baked, &decoded] {
+        for all in [true, false, true] {
+            let params = [("all", ScalarValue::from(all))];
+            let ran = graph.run(&BTreeMap::new(), &values(&params)).await.unwrap();
+            let expected = uncut(&ctx, &graphs.plans[0], &inputs(&params, &[])).await;
+            assert_eq!(rows(&ran[0]), expected, "all {all}");
+        }
+    }
+}
+
+/// A limit by a variable follows the variable in a live graph and in a baked graph. DataFusion's
+/// message of a plan holds only a literal limit, so the plan does not travel in the graph's
+/// file: the chart keeps its first rows there, and a warning names the chart and the variable.
+#[tokio::test]
+async fn a_limit_by_a_variable_follows_in_a_baked_graph_and_not_from_its_file() {
+    let ctx = context();
+    let sql = "SELECT carrier, delay, distance FROM flights ORDER BY delay, distance, carrier \
+               LIMIT $count";
+    let plans = vec![plan(&ctx, sql).await];
+    let variables = vec![variable("count", ScalarValue::from(5_i64))];
+    let graphs = graphs_of(&ctx, plans, &[], variables, Vec::new()).await;
+    for graph in [&graphs.live, &graphs.baked] {
+        for count in [5_i64, 2, 9] {
+            let params = [("count", ScalarValue::from(count))];
+            let ran = graph.run(&BTreeMap::new(), &values(&params)).await.unwrap();
+            let expected = uncut(&ctx, &graphs.plans[0], &inputs(&params, &[])).await;
+            assert_eq!(expected.len(), count as usize);
+            assert_eq!(rows(&ran[0]), expected, "count {count}");
+        }
+    }
+    let warnings = &graphs.encoded.warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("the chart 0 reads $count"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[0].contains("only supports literal fetch values"),
+        "{warnings:?}"
+    );
+    let decoded = graphs.decoded();
+    assert!(decoded.variable_reads().is_empty());
+    let moved = values(&[("count", ScalarValue::from(2_i64))]);
+    let ran = decoded.run(&BTreeMap::new(), &moved).await.unwrap();
+    assert_eq!(rows(&ran[0]).len(), 5);
 }

@@ -92,6 +92,13 @@ impl ChartQuery {
         &self.query.variable_reads
     }
 
+    /// The names of the variables that the widgets of the query's script set, so a host of
+    /// several queries, such as the cells of a document, knows the variables that its charts
+    /// follow from the widgets of all of them.
+    pub fn widget_variables(&self) -> impl Iterator<Item = &str> {
+        (self.query.widget_variables.iter()).map(|variable| variable.name.as_str())
+    }
+
     /// The query with the clauses of `clauses`, by the names of their selections, as the states of
     /// the selections that the script declares, each with its declared resolution, as a reader's
     /// brushes wrote them. A selection that `clauses` does not name stays empty, and a name that
@@ -158,19 +165,41 @@ impl ChartQuery {
 
     /// The live graph of the queries of one document's charts, such as the cells of a Quarto
     /// document, whose charts are the queries' rows in order. The queries share their selections,
-    /// with the columns that their tools test, and a variable that two of them read takes one
-    /// value, or the graph is an error. The graph bakes in avenger-sql's `baked_session`, and the
-    /// baked graph encodes as the file that a page runs.
+    /// with the columns that their tools test, and their variables, by their names.
+    ///
+    /// A variable that a widget of one of the queries sets is a variable of the graph, whose
+    /// value a run takes, and whose first value is the value of its `DEFAULT`. A widget sets its
+    /// variable for every query, so the widgets are those of all the queries, as the cells of a
+    /// document each hold their own. The value that a `SET` or a `DEFAULT` computes from such a
+    /// variable, directly or through another, is a value of the graph, which a run computes
+    /// again. Every other variable is a constant of the plans that read it, with the value that
+    /// its query's run bound.
+    ///
+    /// The target of a widget is no read of its variable, as [`ChartQuery::variable_reads`]
+    /// tells. A query whose rows depend on the variable runs again with each value, and a widget
+    /// in it declares the variable with the value of the run. A query that holds the variable
+    /// only as the target of its widgets holds its first value, so its chart stays as it is when
+    /// the widget moves.
+    ///
+    /// The graph bakes in avenger-sql's `baked_session`, and the baked graph encodes as the file
+    /// that a page runs.
     pub fn chart_graph_of(
         queries: &[ChartQuery],
     ) -> Result<avenger_query_graph::chart_graph::ChartGraph> {
-        use avenger_query_graph::chart_graph::{ChartGraph, ChartSelection};
-        use datafusion::common::{metadata::ScalarAndMetadata, plan_err, ParamValues};
+        use std::collections::{BTreeSet, HashMap};
+
+        use avenger_query_graph::chart_graph::{
+            ChartGraph, ChartSelection, ChartValue, ChartVariable,
+        };
+        use avenger_sql::{
+            analysis::{statement_placeholder, variable_placeholder},
+            bake::{bake_plan, variable_placeholders, Bound},
+        };
+        use datafusion::common::{plan_err, ParamValues};
         let Some(first) = queries.first() else {
             return plan_err!("a chart graph needs a query");
         };
         let mut selections: Vec<ChartSelection> = Vec::new();
-        let mut values: std::collections::HashMap<String, ScalarAndMetadata> = Default::default();
         for query in queries {
             for (name, state) in &query.query.selections {
                 let fields = query.query.fields.get(name).cloned().flatten();
@@ -198,33 +227,111 @@ impl ChartQuery {
                     }),
                 }
             }
-            if let ParamValues::Map(map) = &query.query.params {
-                for (id, value) in map {
-                    match values.get(id) {
-                        Some(known) if known.value != value.value => {
+        }
+        // The variables that the widgets of the document set, with their types.
+        let set: HashMap<&str, &datafusion::arrow::datatypes::DataType> = (queries.iter())
+            .flat_map(|query| &query.query.widget_variables)
+            .map(|variable| (variable.name.as_str(), &variable.data_type))
+            .collect();
+        let state = first.ctx.state();
+        let mut variables: Vec<ChartVariable> = Vec::new();
+        let mut values: Vec<ChartValue> = Vec::new();
+        let mut plans = Vec::with_capacity(queries.len());
+        for query in queries {
+            // What the placeholder of each variable holds where the script has come to: its
+            // value, or the placeholder of a variable or of a value of the graph.
+            let mut bound: HashMap<String, Bound> = HashMap::new();
+            // The statements of each variable so far.
+            let mut statements: HashMap<&str, usize> = HashMap::new();
+            // The values that the script computes from the variables of the graph, each with
+            // the placeholders that its plan reads.
+            let mut computed: Vec<(ChartValue, BTreeSet<String>)> = Vec::new();
+            for variable in &query.query.variables {
+                let name = &variable.name;
+                let count = statements.entry(name).or_default();
+                let statement = *count;
+                *count += 1;
+                if let Some(declared) = set.get(name.as_str()) {
+                    if statement > 0 {
+                        return plan_err!(
+                            "a `SET` assigns `{name}`, which a widget of another chart of the \
+                             document sets: a widget is the one writer of its variable after \
+                             its `DEFAULT`"
+                        );
+                    }
+                    let value = variable.value.cast_to(declared)?;
+                    match variables.iter().find(|known| known.name == *name) {
+                        Some(known) if known.value != value => {
                             return plan_err!(
-                                "the variable `{id}` has another value in another chart of the \
-                                 document, which one graph cannot hold"
+                                "the variable `{name}` starts from another value in another \
+                                 chart of the document, which one graph cannot hold"
                             )
                         }
-                        _ => {
-                            values.insert(id.clone(), value.clone());
-                        }
+                        Some(_) => {}
+                        None => variables.push(ChartVariable {
+                            name: name.clone(),
+                            placeholder: variable_placeholder(name),
+                            value: value.clone(),
+                        }),
                     }
+                    // A query that does not read the variable holds it only as the target of
+                    // its widgets, which show the first value.
+                    let held = match query.query.variable_reads.contains(name) {
+                        true => Bound::Placeholder(variable_placeholder(name)),
+                        false => Bound::Value(value),
+                    };
+                    bound.insert(variable.id.clone(), held);
+                    continue;
+                }
+                let plan = bake_plan(variable.plan.clone(), &bound, &state)?;
+                let reads = variable_placeholders(&plan);
+                if reads.is_empty() {
+                    bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
+                    continue;
+                }
+                let placeholder = statement_placeholder(name, statement);
+                bound.insert(variable.id.clone(), Bound::Placeholder(placeholder.clone()));
+                let value = ChartValue {
+                    name: name.clone(),
+                    placeholder,
+                    plan,
+                };
+                computed.push((value, reads));
+            }
+            let plan = bake_plan(query.query.plan.clone(), &bound, &state)?;
+            // The values that the plan reads, and the values that those read, join the graph.
+            let mut read = variable_placeholders(&plan);
+            for (value, reads) in computed.iter().rev() {
+                if read.contains(&value.placeholder) {
+                    read.extend(reads.iter().cloned());
                 }
             }
+            for (value, _) in computed {
+                if !read.contains(&value.placeholder) {
+                    continue;
+                }
+                match (values.iter()).find(|known| known.placeholder == value.placeholder) {
+                    Some(known) if known.plan != value.plan => {
+                        return plan_err!(
+                            "the variable `{}` takes another value in another chart of the \
+                             document, which one graph cannot hold",
+                            value.name
+                        )
+                    }
+                    Some(_) => {}
+                    None => values.push(value),
+                }
+            }
+            plans.push(plan);
         }
-        let state = first.ctx.state();
-        let plans = (queries.iter())
-            .map(|query| avenger_sql::bake::bake_plan(query.query.plan.clone(), &state))
-            .collect::<Result<Vec<_>>>()?;
         ChartGraph::new(
             &first.store,
             &state,
             plans,
-            ParamValues::Map(values),
+            ParamValues::Map(HashMap::new()),
             selections,
-        )
+        )?
+        .with_variables(variables, values)
     }
 
     /// The graph of the query's plan, whose listing tables a run checks before it reuses a result

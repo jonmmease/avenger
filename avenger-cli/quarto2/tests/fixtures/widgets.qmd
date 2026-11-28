@@ -1,0 +1,24 @@
+---
+title: Widgets
+---
+
+A slider sets the variable `bins`, and the chart of the next cell reads it.
+
+```{avenger-sql}
+DECLARE bins INT64 DEFAULT 10;
+
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> AGGREGATE slider(bins, domain => [2, 40], step => 2, title => 'Bins') AS controls
+```
+
+The chart reads `bins` in a filter and in the option of a transform, so it runs again in the page
+when the slider moves: it keeps the values up to five times `bins`, in at most `bins` bins.
+
+```{avenger-sql}
+#| label: fig-values
+#| fig-cap: Values in bins
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND MOD(n * 37, 101) AS value
+|> WHERE value <= bins * 5
+|> AGGREGATE mark_bar(x => bin(value, maxbins => bins), y => COUNT(*)) AS chart
+```

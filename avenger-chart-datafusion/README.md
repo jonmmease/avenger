@@ -16,7 +16,9 @@ Every chart that the aggregates build names GoogleSQL's syntaxes for its format 
 - A function or an extension node of the host that planned the plan travels through that host's `codec::HostCodec`. A session holds its hosts as `codec::Hosts`, an extension of its configuration, so the session that writes a plan and the session that reads it find the same hosts.
 - A scan travels as the position of its table in the tables that the codec holds.
 
-A function without state travels as its name, and decodes from the functions of the session that reads the plan. A plan must hold the aggregates, not the declarations that a front end such as avenger-sql binds to them when it simplifies a plan's expressions.
+A function without state travels as its name, and decodes from the functions of the session that reads the plan. A plan holds the aggregates, and not the declarations that a front end such as avenger-sql binds to them when it simplifies a plan's expressions, unless the front end's host writes its declarations, as avenger-sql's does for a call that waits for a run to bind a variable.
+
+`functions::variable_value` checks a value that a widget set against the type of its variable: a value of another type is no value of the variable, and no run casts one.
 
 ## Dependencies
 

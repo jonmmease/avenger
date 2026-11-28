@@ -529,7 +529,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
         use arrow::array::AsArray;
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
-    let empty = block(graph.run(&BTreeMap::new()));
+    let empty = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
     let clause = Clause::new("scatter").condition(Condition::Range {
         column: "Horsepower".into(),
         channel: None,
@@ -537,7 +537,8 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
         exclude_end: false,
         cells: None,
     });
-    let brushed = block(graph.run(&BTreeMap::from([("brush".to_string(), vec![clause])])));
+    let brushed = BTreeMap::from([("brush".to_string(), vec![clause])]);
+    let brushed = block(graph.run(&brushed, &BTreeMap::new()));
     assert_eq!(chart(&empty[0]), chart(&brushed[0]));
     assert_ne!(chart(&empty[2]), chart(&brushed[2]));
 }
@@ -587,66 +588,78 @@ fn block<T>(future: impl std::future::Future<Output = datafusion::common::Result
     runtime.block_on(future).unwrap()
 }
 
-/// TEMPORARY, with `UnfollowedVariables` of the engine: a page does not yet run a chart again
-/// when a widget sets a variable. A cell whose chart reads the variable of a widget keeps the
-/// rows of the variable's first value, with a warning, and the cell of the widget draws its own
-/// chart, outside the page's graph, so the document's other charts keep their graph and filter
-/// by their selections. A cell of such a widget that reads a selection does not filter by it,
-/// with a warning.
+/// A page follows the variables of its widgets. A cell whose chart reads the variable of a
+/// widget is of the page's graph, with the cell of the widget before it or after it, and so is
+/// a cell whose chart reads the variable through a `SET` and declares no tool and no selection.
+/// The cell of the widget is of the graph too, so its changes reach the graph, and its own chart
+/// keeps its rows when the widget moves. The render has no warning.
 #[test]
-fn a_chart_that_reads_the_variable_of_a_widget_does_not_follow_it_in_the_page() {
+fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    use avenger_selection::{Clause, Condition};
+    use datafusion::common::ScalarValue;
+    use std::{collections::BTreeMap, sync::Arc};
     let (_directory, root) = project();
     let document = root.join("widgets.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nSET twice = bins * 2;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(least, Horsepower) AS controls\n```\n";
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nSET twice = bins * 2;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE Horsepower <= twice * 3 |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(least, Horsepower) AS controls\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
     let (status, response) = engine(&interactive);
     assert_eq!(status, 0, "{response}");
-    // The bars read `bins`, and the last chart reads it through the `SET` of `twice`.
-    let warning = |cell: usize, variable: &str| {
-        format!(
-            "cell {cell} does not follow its widgets in the page: its chart reads `{variable}`, \
-             which a widget sets, and a page does not yet run a chart again when a widget sets a \
-             variable, so the chart keeps the rows of the first value"
-        )
-    };
-    // The slider of the last cell fits its domain to the rows that the brush filters, and its
-    // chart is in no graph, so it keeps its first domain in the page.
-    let unfiltered = "cell 5 does not filter by its selections in the page: its chart holds a \
-                      widget that sets a variable, which the page's graph of queries does not \
-                      yet hold";
-    assert_eq!(
-        response["warnings"],
-        json!([warning(3, "bins"), warning(4, "bins"), unfiltered]),
-        "{response}"
-    );
-    let element = |cell: usize| {
+    assert!(response.get("warnings").is_none(), "{response}");
+    // Each cell has its element of the one graph, at its output: the brushed scatter, the bars
+    // that read `bins` before the cell of its widget, the widget, the bars that read `bins`
+    // through the `SET` of `twice`, which declare no tool and read no selection, and the widget
+    // of `least`, which the brush filters.
+    let mut graphs = Vec::new();
+    for cell in 0..5 {
         let outputs = response["cells"][cell]["outputs"].as_array().unwrap();
         assert_eq!(outputs.len(), 2, "{response}");
-        outputs[1]["data"]["text/html"].as_str().unwrap()
-    };
-    // The brushed scatter and the bars that the brush filters are of the page's graph.
-    for (cell, output) in [(0, 0), (2, 1)] {
-        let html = element(cell);
-        assert!(html.contains("graph=\""), "{html}");
-        assert!(html.contains(&format!("output=\"{output}\"")), "{html}");
+        let html = outputs[1]["data"]["text/html"].as_str().unwrap();
+        assert!(html.contains(&format!("output=\"{cell}\"")), "{html}");
+        let graph = html.split("graph=\"").nth(1).unwrap();
+        graphs.push(graph.split('"').next().unwrap().to_string());
     }
-    // Each slider draws its own chart, which declares its variable, in no graph.
-    for cell in [1, 4] {
-        let html = element(cell);
-        assert!(!html.contains("graph=\""), "{html}");
-        assert!(
-            html.contains("<script type=\"application/vnd.avenger.chart+base64\">"),
-            "{html}"
-        );
-    }
-    // The last chart declares no tool and reads no selection, so it stays an image.
-    let outputs = response["cells"][3]["outputs"].as_array().unwrap();
-    assert_eq!(outputs.len(), 1, "{response}");
+    assert!(graphs.iter().all(|graph| *graph == graphs[0]));
+    let config = runtime_config(response["header"].as_str().unwrap());
+    assert_eq!(config["library"], "avenger_query_web");
 
-    // A static request draws images, which follow nothing, so it has no warning.
+    // The graph runs without the project. A new value of `bins` gives the bars of both cells
+    // that read it other rows, and leaves the scatter and the two widgets as they are.
+    let bytes = std::fs::read(root.join("_avenger/graphs").join(&graphs[0])).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
+    let read: Vec<String> = graph.variable_reads().into_iter().collect();
+    assert_eq!(read, ["bins"]);
+    let chart = |batches: &[arrow::array::RecordBatch]| {
+        use arrow::array::AsArray;
+        batches[0].column(0).as_binary_view().value(0).to_vec()
+    };
+    let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(10_i64))]);
+    let moved = block(graph.run(&BTreeMap::new(), &moved));
+    for (cell, follows) in [false, true, false, true, false].into_iter().enumerate() {
+        let same = chart(&first[cell]) == chart(&moved[cell]);
+        assert_eq!(same, !follows, "cell {}", cell + 1);
+    }
+    // A brush filters the bars and the rows that the widget of `least` fits its domain to.
+    let clause = Clause::new("scatter").condition(Condition::Range {
+        column: "Horsepower".into(),
+        channel: None,
+        ends: Arc::new(arrow::array::Float64Array::from(vec![150.0, 230.0])),
+        exclude_end: false,
+        cells: None,
+    });
+    let brushed = BTreeMap::from([("brush".to_string(), vec![clause])]);
+    let brushed = block(graph.run(&brushed, &BTreeMap::new()));
+    for (cell, follows) in [false, true, false, false, true].into_iter().enumerate() {
+        let same = chart(&first[cell]) == chart(&brushed[cell]);
+        assert_eq!(same, !follows, "cell {}", cell + 1);
+    }
+
+    // A static request draws images, which follow nothing, and has no warning.
     let (status, response) = engine(&request(&document, text));
     assert_eq!(status, 0, "{response}");
     assert!(response.get("warnings").is_none(), "{response}");

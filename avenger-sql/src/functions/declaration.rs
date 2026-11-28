@@ -154,9 +154,13 @@ impl AggregateUDFImpl for MarkDeclaration {
     }
 }
 
-/// The call `call` of the mark `spec`, bound to an instance that takes only its columns.
+/// The call `call` of the mark `spec`, bound to an instance that takes only its columns, or the
+/// call as it is while it holds a variable that no run bound.
 fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext) -> Result<Expr> {
     let name = spec.name;
+    if super::unbound(&call.params) {
+        return Ok(Expr::AggregateFunction(call));
+    }
     let params = call.params;
     if params.distinct {
         return plan_err!("{name}() takes no DISTINCT");

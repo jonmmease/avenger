@@ -77,23 +77,34 @@ pub struct WidgetVariable {
     pub data_type: DataType,
 }
 
-/// Whether the types `found` and `declared` hold the same values: they are equal, or they are
-/// lists or structs of such types, whatever the names of the items of the lists and whatever
-/// the types say of nulls.
-pub(super) fn same_values(found: &DataType, declared: &DataType) -> bool {
-    match (found, declared) {
-        (DataType::List(found), DataType::List(declared)) => {
-            same_values(found.data_type(), declared.data_type())
-        }
-        (DataType::Struct(found), DataType::Struct(declared)) => {
-            found.len() == declared.len()
-                && (found.iter().zip(declared)).all(|(found, declared)| {
-                    found.name() == declared.name()
-                        && same_values(found.data_type(), declared.data_type())
-                })
-        }
-        (found, declared) => found == declared,
-    }
+/// The prefix of the name of the placeholder of a variable's value.
+const VARIABLE: &str = "__var_";
+
+/// The prefix of the name of the placeholder of the value that a variable takes from one of its
+/// statements.
+const STATEMENT: &str = "__set_";
+
+/// The name of the placeholder of the value of the variable `name`, as its `DECLARE` writes the
+/// name, without its `$`, as a run binds it. A script has one variable of a name, and a `SET`
+/// gives the placeholder its next value, so the plans of two scripts that declare a variable
+/// read it by one placeholder.
+pub fn variable_placeholder(name: &str) -> String {
+    format!("{VARIABLE}{name}")
+}
+
+/// The name of a placeholder of the value that the variable `name` takes from its statement
+/// `index`, where 0 is its `DECLARE` and the others are its `SET`s in the order of the script,
+/// without its `$`. A host that holds the plans of several places of one script at once, as a
+/// graph of a document's charts does, reads each value of a variable by a placeholder of its own.
+pub fn statement_placeholder(name: &str, index: usize) -> String {
+    format!("{STATEMENT}{index}_{name}")
+}
+
+/// Whether `id`, the id of a placeholder with or without its `$`, is that of the value of a
+/// variable, as [`variable_placeholder`] and [`statement_placeholder`] name them.
+pub fn is_variable_placeholder(id: &str) -> bool {
+    let id = id.trim_start_matches('$');
+    id.starts_with(VARIABLE) || id.starts_with(STATEMENT)
 }
 
 /// The kind of a temporary function.
@@ -272,7 +283,7 @@ impl Pass<'_> {
                 self.error(definition, format!("Variable '{name}' redeclaration"));
                 continue;
             }
-            let id = format!("$__var_{}", self.variables.len() + 1);
+            let id = format!("${}", variable_placeholder(&name));
             let Some(plan) = self.value_plan(value.clone(), definition) else {
                 continue;
             };

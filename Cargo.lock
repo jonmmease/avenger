@@ -1231,6 +1231,7 @@ dependencies = [
  "avenger-query-graph",
  "avenger-selection",
  "avenger-sql",
+ "datafusion-common",
  "js-sys",
  "tokio",
  "wasm-bindgen",

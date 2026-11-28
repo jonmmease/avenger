@@ -25,9 +25,11 @@
 //! is: DataFusion's expression simplifier binds each call to an aggregate of its own, which
 //! takes only the column of the call, so the errors of a call are planning errors. The analysis
 //! passes the selection of the target as its name, a string, and the variable of the target as
-//! [`variable_target`] writes it, with the placeholder of the variable, whose value a run binds
-//! before the simplifier folds the call. It passes the script's selections after the function's
-//! parameters.
+//! [`variable_target`] writes it, with the placeholder of the variable.
+//! A call whose arguments hold the placeholder of a variable stays a declaration until a run
+//! binds the variable, as [`unbound`](super::unbound) tells, so the chart of the call declares the
+//! variable with the value of the run, in the session that planned the call and where a plan
+//! that bakes runs. The analysis passes the script's selections after the function's parameters.
 
 use std::{
     collections::HashSet,
@@ -285,13 +287,16 @@ impl AggregateUDFImpl for WidgetDeclaration {
 }
 
 /// The call `call` of the widget function `spec`, bound to an instance that takes only its
-/// column.
+/// column, or the call as it is while it holds a variable that no run bound.
 fn bind(
     spec: &'static WidgetFunction,
     call: AggregateFunction,
     context: &SimplifyContext,
 ) -> Result<Expr> {
     let name = spec.name;
+    if super::unbound(&call.params) {
+        return Ok(Expr::AggregateFunction(call));
+    }
     let params = call.params;
     if params.distinct {
         return plan_err!("{name}() takes no DISTINCT");

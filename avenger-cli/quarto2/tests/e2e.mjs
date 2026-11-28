@@ -3,8 +3,9 @@
 // tests/fixtures/, with `avenger` from AVENGER or PATH, writes the pages of their cells:
 // report.qmd's figure, cross-reference, errors, and code, themed.qmd's chart in the light and the
 // dark scheme of its themes, and interactive.qmd's charts with tools, which load the runtime of
-// interactive charts once, and deck.qmd's chart alone on a slide, which revealjs's auto-stretch
-// leaves with its element. Run with `node tests/e2e.mjs`.
+// interactive charts once, deck.qmd's chart alone on a slide, which revealjs's auto-stretch
+// leaves with its element, and widgets.qmd's slider and the chart that reads its variable, which
+// are elements of one graph of the page's larger library. Run with `node tests/e2e.mjs`.
 
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
@@ -87,4 +88,22 @@ assert.doesNotMatch(page, /avenger-runtime/);
 const deck = readFileSync(join(project, "deck.html"), "utf8");
 assert.match(deck, /<avenger-chart width="\d+" height="\d+">/);
 assert.doesNotMatch(deck, /r-stretch/);
+// A slider that sets a variable, and a chart that reads the variable in a filter and in the option
+// of a transform: both cells are elements of one graph, in the order of the cells, whose file is
+// in the project's `_avenger/graphs/`, and the page loads the library that runs graphs, so the
+// chart runs again in the page when the slider moves. Each cell keeps its image.
+cpSync(join(here, "fixtures", "widgets.qmd"), join(project, "widgets.qmd"));
+run("q2", ["render", "widgets.qmd"]);
+const widgets = readFileSync(join(project, "widgets.html"), "utf8");
+const elements = [...widgets.matchAll(/<avenger-chart width="\d+" height="\d+" graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g)];
+assert.equal(widgets.match(/<avenger-chart /g)?.length, 2);
+assert.deepEqual(elements.map((element) => element[2]), ["0", "1"]);
+assert.equal(elements[0][1], elements[1][1]);
+assert.deepEqual(readdirSync(join(project, "_avenger")).sort(), ["graphs", "runtime"]);
+assert.deepEqual(readdirSync(join(project, "_avenger", "graphs")), [elements[0][1]]);
+const widgetsConfig = JSON.parse(widgets.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1].replaceAll("<\\/", "</"));
+assert.equal(widgetsConfig.library, "avenger_query_web");
+assert.equal(widgets.match(/<img src="widgets_files\/figure-html\/[^"]+\.svg"/g)?.length, 2);
+const widgetsFigure = widgets.match(/<div id="fig-values"[\s\S]*?<\/figure>/)?.[0] ?? "";
+assert.match(widgetsFigure, /<avenger-chart [^>]*output="1">/);
 console.log(`ok: ${project}`);

@@ -1,8 +1,8 @@
 # avenger-query-web
 
-A WebAssembly library that runs a document's queries in a page, so its avenger charts follow the reader's selections without a server. A host, such as `avenger render` or avenger-cli's Quarto engine, bakes the graph of a document's charts with avenger-query-graph and writes its file: the plans of the charts that read a selection, the tables that those plans scan, and each chart's rows before any selection changes. The page reads the file and runs the plans again when the reader changes a selection, so a chart that a brush filters with `WHERE brush` takes its new rows.
+A WebAssembly library that runs a document's queries in a page, so its avenger charts follow the reader's selections and widgets without a server. A host, such as `avenger render` or avenger-cli's Quarto engine, bakes the graph of a document's charts with avenger-query-graph and writes its file: the plans of the charts that read a selection or a variable that a widget sets, the tables that those plans scan, and each chart's rows before anything changes. The page reads the file and runs the plans again when the reader changes a selection or moves a widget, so a chart that a brush filters with `WHERE brush` takes its new rows, and so does a chart that a slider bins with `bin(x, maxbins => bins)`.
 
-The library holds avenger-chart-web's library, whose exports its module holds too, the chart graph that runs the file, and DataFusion's optimizer, planner, and execution, without SQL or readers of files. A run in a page binds the selections' states, optimizes, plans, and keeps results as a native run of a query graph does.
+The library holds avenger-chart-web's library, whose exports its module holds too, the chart graph that runs the file, and DataFusion's optimizer, planner, and execution, without SQL or readers of files. A run in a page binds the selections' states and the values of the variables, optimizes, plans, and keeps results as a native run of a query graph does. A call of a mark or a widget that reads a variable travels as the declaration of its function, which the page binds after the run bound the variable, as the session of the script does.
 
 ## The library
 
@@ -21,9 +21,9 @@ const view = await ChartView.create(canvas, charts[0], {
 ```
 
 - `new ChartGraph(bytes)` reads a document's file, as avenger-cli's Quarto engine writes it. It throws for bytes of no file, or of a file whose plans name a function or a node that the library lacks.
-- `reads` gives the names of the selections that the graph's queries read.
-- `change(bytes)` takes the selections of a view's change message and returns whether the graph reads one of them.
-- `run()` resolves to each chart's bytes, or `null`, for the clauses that it took. The first run computes nothing, since the file holds each chart's rows for empty selections.
+- `reads` gives the names of the selections that the graph's queries read, and `variableReads` the names of the variables that they read, directly or through a value that the document computes from them, as a `SET` does.
+- `change(bytes)` takes the selections and the variables of a view's change message and returns whether the graph reads one of them. A change that sets only a variable that no query reads returns false, so the page does not run the graph for it.
+- `run()` resolves to each chart's bytes, or `null`, for the clauses and the values that it took. The first run computes nothing, since the file holds each chart's rows for empty selections and the first values of the variables. A value of another type than its variable is no value of a run, which takes the first value of the variable in its place and does not fail.
 - `ChartView`, `addFonts`, and the element are avenger-chart-web's.
 
 The `<avenger-chart>` element of avenger-chart-web draws an element with a `graph` attribute from its graph when the page loads this library, through `start`'s `glue` and `wasm`, `avenger_query_web.js` and `avenger_query_web_bg.wasm`, as avenger-chart-web's README describes.
@@ -36,7 +36,7 @@ avenger-chart-web/scripts/build.sh avenger-query-web [OUT_DIR]
 
 ## Tests
 
-The test of the library loads the file of a real chart's baked graph and runs it for a brush, natively and in a browser:
+The tests of the library load the files of the baked graphs of real charts and run them, for a brush and for a value of the variable of a widget, natively and in a browser:
 
 ```bash
 cargo test --release -p avenger-query-web

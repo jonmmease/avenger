@@ -30,6 +30,7 @@ mod selection_checks;
 mod set;
 mod transforms;
 
+use avenger_chart_datafusion::functions::variable_value;
 use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode, TextRange};
 use datafusion::{
     common::{DFSchema, DataFusionError, ExprSchema},
@@ -43,7 +44,9 @@ pub use model::{
     MatchRecognizePart, Model, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
 };
 pub use print::{Lifted, LiftedOperator};
-pub use script::WidgetVariable;
+pub use script::{
+    is_variable_placeholder, statement_placeholder, variable_placeholder, WidgetVariable,
+};
 pub use selection::{placeholder as selection_placeholder, resolution_name, Selection};
 
 use crate::{catalog::Catalog, library::Library, types::TypeOptions};
@@ -217,7 +220,7 @@ impl Analysis {
         let Some(last) = self.last_query() else {
             return plan_err!("The script has no query");
         };
-        let values = self.bind(&self.statements[..last], ctx, overrides).await?;
+        let variables = self.bind(&self.statements[..last], ctx, overrides).await?;
         let StatementPlan::Query(plan) = &self.statements[last].plan else {
             unreachable!("the last query");
         };
@@ -234,10 +237,12 @@ impl Analysis {
             .collect();
         Ok(PlannedQuery {
             plan: plan.clone(),
-            params: param_values(&values),
+            params: param_values(&last_values(&variables)),
             selections,
             fields,
             variable_reads: variable_reads(&self.statements[..last], plan),
+            variables,
+            widget_variables: self.widget_variables.clone(),
         })
     }
 
@@ -247,7 +252,7 @@ impl Analysis {
     /// each later `SET` and `DEFAULT` that reads the variable is computed from it. A value of a
     /// variable that no widget sets is left out, and a value of another type than its variable
     /// is a [`WidgetValueError`], since a widget sets values of the type of its variable, and
-    /// no run casts one.
+    /// no run casts one, as avenger-chart-datafusion's `variable_value` checks it.
     pub fn widget_overrides(&self, values: &Overrides) -> datafusion::common::Result<Overrides> {
         let mut overrides = Overrides::new();
         for variable in &self.widget_variables {
@@ -255,20 +260,13 @@ impl Analysis {
                 continue;
             };
             let (name, declared) = (&variable.name, &variable.data_type);
-            let found = value.data_type();
-            if !script::same_values(&found, declared) {
+            let Some(value) = variable_value(value, declared) else {
                 let error = WidgetValueError {
                     variable: name.clone(),
-                    found,
+                    found: value.data_type(),
                     declared: declared.clone(),
                 };
                 return Err(DataFusionError::External(Box::new(error)));
-            }
-            // Types of the same values differ only in the names of the items of their lists
-            // and in what they say of nulls.
-            let value = match &found == declared {
-                true => value.clone(),
-                false => value.cast_to(declared)?,
             };
             overrides.insert(name.clone(), value);
         }
@@ -288,16 +286,12 @@ impl Analysis {
     ) -> datafusion::common::Result<Vec<(String, datafusion::scalar::ScalarValue)>> {
         let last = self.last_query().unwrap_or(self.statements.len());
         let statements = &self.statements[..last];
-        let values = self.bind(statements, ctx, overrides).await?;
         let mut variables: Vec<(String, datafusion::scalar::ScalarValue)> = Vec::new();
-        for statement in statements {
-            if let StatementPlan::Variable { name, id, .. } = &statement.plan {
-                // A `SET` gives the variable of its `DECLARE` a new value, in its place.
-                let value = values[id].clone();
-                match variables.iter_mut().find(|(other, _)| other == name) {
-                    Some((_, current)) => *current = value,
-                    None => variables.push((name.clone(), value)),
-                }
+        for PlannedVariable { name, value, .. } in self.bind(statements, ctx, overrides).await? {
+            // A `SET` gives the variable of its `DECLARE` a new value, in its place.
+            match variables.iter_mut().find(|(other, _)| *other == name) {
+                Some((_, current)) => *current = value,
+                None => variables.push((name, value)),
             }
         }
         Ok(variables)
@@ -309,38 +303,41 @@ impl Analysis {
             .rposition(|statement| matches!(statement.plan, StatementPlan::Query(_)))
     }
 
-    /// The values of the variables of `statements`, each evaluated in `ctx` in order with the
-    /// values before it bound, by the id of its placeholder, or the value of `overrides` for a
-    /// variable that it names.
+    /// The variables of `statements`, one for each `DECLARE` and each `SET`, in their order:
+    /// each with its value, evaluated in `ctx` with the values before it bound, or the value of
+    /// `overrides` for a variable that it names.
     async fn bind(
         &self,
         statements: &[Statement],
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
-    ) -> datafusion::common::Result<
-        std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
-    > {
+    ) -> datafusion::common::Result<Vec<PlannedVariable>> {
         use datafusion::scalar::ScalarValue;
         let mut values: std::collections::HashMap<String, ScalarValue> = Default::default();
+        let mut variables = Vec::new();
         for statement in statements {
             if let StatementPlan::Variable { name, id, plan } = &statement.plan {
-                if let Some(value) = overrides.get(name) {
-                    values.insert(id.clone(), value.clone());
-                    continue;
-                }
-                let batches = ctx
-                    .execute_logical_plan(plan.clone().with_param_values(param_values(&values))?)
-                    .await?
-                    .collect()
-                    .await?;
-                let value = match batches.iter().find(|batch| batch.num_rows() > 0) {
-                    Some(batch) => ScalarValue::try_from_array(batch.column(0), 0)?,
-                    None => ScalarValue::try_from(plan.schema().field(0).data_type())?,
+                let value = match overrides.get(name) {
+                    Some(value) => value.clone(),
+                    None => {
+                        let bound = plan.clone().with_param_values(param_values(&values))?;
+                        let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
+                        match batches.iter().find(|batch| batch.num_rows() > 0) {
+                            Some(batch) => ScalarValue::try_from_array(batch.column(0), 0)?,
+                            None => ScalarValue::try_from(plan.schema().field(0).data_type())?,
+                        }
+                    }
                 };
-                values.insert(id.clone(), value);
+                values.insert(id.clone(), value.clone());
+                variables.push(PlannedVariable {
+                    name: name.clone(),
+                    id: id.clone(),
+                    plan: plan.clone(),
+                    value,
+                });
             }
         }
-        Ok(values)
+        Ok(variables)
     }
 
     /// The rows of the last query of the script, as [`Analysis::dataframe`] plans them, or no
@@ -384,6 +381,30 @@ pub struct PlannedQuery {
     /// host that follows the widgets of the script runs the query again when one of them sets a
     /// variable among these, and not when it sets another.
     pub variable_reads: std::collections::BTreeSet<String>,
+    /// The variables before the query, one for each `DECLARE` and each `SET`, in the order of
+    /// the script, each with the plan of its value and the value that the run bound. A host
+    /// that holds the plans of several queries at once, as a graph of a document's charts does,
+    /// computes the value of a `SET` or a `DEFAULT` again from these plans when a widget sets a
+    /// variable that it reads.
+    pub variables: Vec<PlannedVariable>,
+    /// The variables that the widgets of the script set, as [`Analysis::widget_variables`]
+    /// holds them.
+    pub widget_variables: Vec<WidgetVariable>,
+}
+
+/// The value that a `DECLARE` or a `SET` before a query gives a variable.
+#[derive(Clone, Debug)]
+pub struct PlannedVariable {
+    /// The name of the variable, as its `DECLARE` writes it.
+    pub name: String,
+    /// The id of the placeholder of the variable, by which the plans after the statement read
+    /// the value, until the next `SET` of the variable.
+    pub id: String,
+    /// The plan of the value: one row of one column, which reads the values of the variables
+    /// before it by their placeholders.
+    pub plan: LogicalPlan,
+    /// The value that the run bound: of the plan, or of an override of the variable.
+    pub value: datafusion::scalar::ScalarValue,
 }
 
 impl PlannedQuery {
@@ -436,6 +457,15 @@ fn variable_reads(
         .filter_map(|id| depends.get(id.as_str()))
         .flatten()
         .cloned()
+        .collect()
+}
+
+/// The value of each of `variables` after its last statement, by the id of its placeholder.
+fn last_values(
+    variables: &[PlannedVariable],
+) -> std::collections::HashMap<String, datafusion::scalar::ScalarValue> {
+    (variables.iter())
+        .map(|variable| (variable.id.clone(), variable.value.clone()))
         .collect()
 }
 
