@@ -177,6 +177,21 @@ async fn a_collect_of_a_shared_input_gives_the_rows_of_its_frame() {
     );
 }
 
+/// A column of a shared input whose type the analyzer coerces: the results of the `IF` are a
+/// string column of a table and a string literal, of two types of strings, and the mark's
+/// statistic reads the column from the shared input.
+#[tokio::test]
+async fn a_mark_reads_a_coerced_column_of_its_shared_input() {
+    let config = datafusion::prelude::SessionConfig::new().with_target_partitions(1);
+    let (_root, project, _) = project_in(SessionContext::new_with_config(config)).await;
+    let text = "FROM host |> EXTEND IF(v > 1, k, 'low') AS color \
+                |> AGGREGATE mark_bar(x => k, y => COUNT(*), fill => color) AS chart";
+    assert_eq!(
+        collected(&project, text, &Overrides::new()).await,
+        direct(&project, text).await
+    );
+}
+
 #[tokio::test]
 async fn a_chart_column_keeps_its_extension_type() {
     let (_root, project, _) = project().await;

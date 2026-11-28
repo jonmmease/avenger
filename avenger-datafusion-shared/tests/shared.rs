@@ -213,3 +213,66 @@ async fn a_reader_that_passes_its_columns_up_keeps_every_column() -> Result<()> 
     assert!(!pruned.transformed, "{}", pruned.data.display_indent());
     Ok(())
 }
+
+/// The analyzer coerces the results of a `CASE` of two string types to one type, which is not
+/// the type that the expression had when its input became shared. The shared node tells the
+/// coerced type of the column, as its input does, so the plans of its readers run.
+#[tokio::test]
+async fn a_shared_input_takes_the_types_that_the_analyzer_coerces() -> Result<()> {
+    use datafusion::arrow::datatypes::DataType;
+    use datafusion::common::ScalarValue;
+    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+    use datafusion::functions_aggregate::expr_fn::count;
+    use datafusion::logical_expr::{Expr, expr::Case};
+    use datafusion::prelude::{col, lit};
+    let ctx = context().await?;
+    let label = Expr::Case(Case::new(
+        None,
+        vec![(
+            Box::new(col("column1").gt(lit(1_i64))),
+            Box::new(lit(ScalarValue::Utf8(Some("many".into())))),
+        )],
+        Some(Box::new(lit(ScalarValue::Utf8View(Some("one".into()))))),
+    ))
+    .alias("label");
+    // An aggregate computes the input, so it stays shared.
+    let input = LogicalPlanBuilder::from(ctx.table("t").await?.into_unoptimized_plan())
+        .project(vec![label])?
+        .aggregate(vec![col("label")], vec![count(lit(1_i64)).alias("n")])?
+        .build()?;
+    assert_eq!(input.schema().field(0).data_type(), &DataType::Utf8);
+    let input = shared(input);
+    let plan = LogicalPlanBuilder::from(input.clone())
+        .union(input)?
+        .sort(vec![col("label").sort(true, false)])?
+        .build()?;
+    let mut types = Vec::new();
+    ctx.state().optimize(&plan)?.apply(|node| {
+        if let LogicalPlan::Extension(extension) = node {
+            let input = extension.node.inputs()[0]
+                .schema()
+                .field(0)
+                .data_type()
+                .clone();
+            types.push((extension.node.schema().field(0).data_type().clone(), input));
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    assert_eq!(
+        types,
+        vec![(DataType::Utf8View, DataType::Utf8View); 2],
+        "the type of the node, and of its input"
+    );
+    let rows = ctx.execute_logical_plan(plan).await?.collect().await?;
+    let expected = "\
++-------+---+
+| label | n |
++-------+---+
+| many  | 2 |
+| many  | 2 |
+| one   | 1 |
+| one   | 1 |
++-------+---+";
+    assert_eq!(pretty_format_batches(&rows)?.to_string(), expected);
+    Ok(())
+}
