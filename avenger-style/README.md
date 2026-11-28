@@ -38,7 +38,7 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `level` | A level of the axis of a nested band scale. The `label` of a level shows or hides the level's labels, which draw in the font and the text box of the axis's `label`. | |
 | `label`, `tick`, `rule`, `grid` | The parts of an axis, a facet, a colorbar, or a graticule, and the labels of the items of a widget | |
 | `swatch`, `ramp` | The symbols of a legend and the color ramp of a colorbar | |
-| `widget` | A widget that writes a selection or turns the chart's modes on and off: a slider, a range slider, a radio group, a check box list, or a check box, whose `title` is its label | `type`, `key` |
+| `widget` | A widget that writes a selection, sets a variable, or turns the chart's modes on and off: a slider, a range slider, a radio group, a check box list, or a check box, whose `title` is its label | `type`, `key` |
 | `rail`, `thumb`, `readout` | The parts of a slider or a range slider: the line that its thumbs run along, its thumbs, and the readout of its value | |
 | `other` | The variant of its parent for the Other group of a lump: under a `mark`, the marks of the Other rows, and under the `label` of an axis or a legend, the Other label. Every property applies to it, and it keeps each value of its parent that no declaration changes. | |
 | `null` | The variant of its parent for the NULL category of a band, a point, or an ordinal scale, as `other` is for the Other group: under a `mark`, the marks of the NULL rows, and under the `label` of an axis or a legend, the NULL label. | |
@@ -67,6 +67,7 @@ The parts of the tree stand below their holders, as `Element::parts` declares th
 chart
 ├── title
 │   └── subtitle
+├── widget: title, label, rail, thumb, readout
 └── plot
     ├── mark
     ├── axis: title, label, tick, rule, grid, level (label)
@@ -150,6 +151,8 @@ The initial values of the table hold on every node except these, where they depe
 
 `margin` is the space between a part and what it labels: labels and the ticks, the swatches, the lines, or the edge that they label, a title and the rest of its guide, and a colorbar's ramp and its axis.
 
+`width` on a widget is the width of the widget, in place of the width of its cell for a widget leaf, and of the width of its content for a widget in a guide area. A widget takes no `height`: its height is the height that its content needs at its width.
+
 `aspect-ratio: auto` keeps a plot's natural aspect: the aspect of what a geo plot's projection fits, and none for a Cartesian plot. `none` keeps no aspect. A polar plot keeps the shape of its sector, whatever its `aspect-ratio`.
 
 On marks, `stroke-linecap` styles the ends of the lines and outlines of line, area, path, shape, and rule marks and of polar bars and rects on the canvas route, and `stroke-linejoin` styles their corners, which a Cartesian rule does not have. `pad-angle` pads the sectors of polar bars and rects. A number of `line-height` multiplies the font size of a text, and `max-width` is the most width of a text mark without a `width` channel. `band-position` places a mark in a band where its encoding does not.
@@ -157,7 +160,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 <!-- properties -->
 | Property | Values | Initial | Inherited | Elements |
 |---|---|---|---|---|
-| `width` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `mark` |
+| `width` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `mark`, `widget` |
 | `height` | `<length [0,∞]> \| auto` | `auto` | no | `plot`, `mark` |
 | `contain-intrinsic-width` | `<length [0,∞]> \| none` | `none` | no | `plot` |
 | `contain-intrinsic-height` | `<length [0,∞]> \| none` | `none` | no | `plot` |

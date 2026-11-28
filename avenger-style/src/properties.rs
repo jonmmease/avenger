@@ -205,7 +205,7 @@ macro_rules! properties {
 
 properties! {
     // Size and composition.
-    Width = "width", false, SIZE_OR_AUTO, "auto", &[Plot, Mark];
+    Width = "width", false, SIZE_OR_AUTO, "auto", &[Plot, Mark, Widget];
     Height = "height", false, SIZE_OR_AUTO, "auto", &[Plot, Mark];
     ContainIntrinsicWidth = "contain-intrinsic-width", false, SIZE_OR_NONE, "none", PLOT;
     ContainIntrinsicHeight = "contain-intrinsic-height", false, SIZE_OR_NONE, "none", PLOT;

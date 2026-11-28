@@ -342,6 +342,12 @@ impl UpdateOptions {
 pub(crate) struct EvaluationState {
     /// The state of each selection by name, with its clauses.
     pub(crate) selections: BTreeMap<String, SelectionState>,
+    /// The value of each variable of the chart by name, a scalar of the type of the variable.
+    pub(crate) variables: BTreeMap<String, ArrayRef>,
+    /// The value of each variable when the chart was installed or when the host last set it, which
+    /// the extent of a slider of the variable holds, so the extent does not change as the thumb
+    /// moves.
+    pub(crate) held: BTreeMap<String, ArrayRef>,
     /// The view of each position group that has one, by its position in `Resolved::scales`.
     pub(crate) views: BTreeMap<usize, ScaleView>,
     /// The fitted domains that an update carried from the old chart, by scale group.

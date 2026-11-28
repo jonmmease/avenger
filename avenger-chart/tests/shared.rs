@@ -1074,3 +1074,135 @@ fn an_id_holds_no_nul_character() {
         "\0magnitude\0scatter"
     );
 }
+
+/// The tables of tracks of a concat of widget leaves alone, a panel, which takes one cell of the
+/// table of the concat around it and is a table of its own for its children.
+mod panels {
+    use avenger_chart::{prelude::*, proto::track, ChartError};
+
+    use super::support::points;
+
+    /// A check box of the variable `name`, in a leaf.
+    fn leaf(name: &str) -> NodeBuilder {
+        let widget = Widget::checkbox(CheckboxWidget::new(WidgetTarget::variable(name)));
+        NodeBuilder::from(WidgetNode::new(widget))
+    }
+
+    /// A concat of two leaves in `direction`.
+    fn panel(direction: Direction) -> ConcatBuilder {
+        Concat::new(direction).children([leaf("first"), leaf("second")])
+    }
+
+    fn symbols() -> PlotBuilder {
+        Plot::cartesian([CartesianLayer::symbol(
+            points(),
+            SymbolMark::builder().x("a").y("b"),
+        )])
+    }
+
+    fn build(root: ConcatBuilder) -> Result<Chart, ChartError> {
+        Chart::builder(root)
+            .variables([Variable::new("first", false), Variable::new("second", true)])
+            .build()
+    }
+
+    /// The table, the column tracks, and the row tracks of the node in the slot `slot`.
+    fn place(chart: &Chart, slot: &str) -> (usize, [std::ops::Range<usize>; 2]) {
+        let resolved = chart.resolve();
+        let place = (resolved.tables.place(slot)).unwrap_or_else(|| panic!("a place of `{slot}`"));
+        (place.table, place.tracks.clone())
+    }
+
+    #[test]
+    fn a_plot_with_a_height_beside_a_column_of_leaves_fixes_its_row() {
+        let row = Concat::new(Direction::Row).children([
+            NodeBuilder::from(panel(Direction::Column)),
+            symbols().height(200.0).into(),
+        ]);
+        let chart = build(row).unwrap();
+        // The panel and the plot stand in one row of the root's table, and the leaves stand in
+        // the two rows of the panel's own table.
+        assert_eq!(place(&chart, "root.concat.children[0]"), (0, [0..1, 0..1]));
+        assert_eq!(place(&chart, "root.concat.children[1]"), (0, [1..2, 0..1]));
+        let first = place(&chart, "root.concat.children[0].concat.children[0]");
+        let second = place(&chart, "root.concat.children[0].concat.children[1]");
+        assert_ne!(first.0, 0);
+        assert_eq!((first.0, &first.1), (second.0, &[0..1, 0..1]));
+        assert_eq!(second.1, [0..1, 1..2]);
+        let resolved = chart.resolve();
+        let height = resolved.tables.size(0, 1, 0).and_then(|track| track.size);
+        assert_eq!(height, Some(track::Size::Length(200.0)));
+    }
+
+    #[test]
+    fn plots_beside_a_column_of_leaves_share_y() {
+        let shared = || Resolve::builder().y(Sharing::Shared);
+        // Two plots in a row beside the panel.
+        let row = Concat::new(Direction::Row)
+            .children([
+                NodeBuilder::from(panel(Direction::Column)),
+                symbols().into(),
+                symbols().into(),
+            ])
+            .resolve(shared());
+        build(row).unwrap();
+        // A plot beside the panel and a plot below the two: each plot stands in one row, so the
+        // two rows match their lengths.
+        let top = Concat::new(Direction::Row)
+            .children([
+                NodeBuilder::from(panel(Direction::Column)),
+                symbols().into(),
+            ])
+            .resolve(shared());
+        let column = Concat::new(Direction::Column)
+            .children([NodeBuilder::from(top), symbols().into()])
+            .resolve(shared());
+        let chart = build(column).unwrap();
+        assert_eq!(
+            place(&chart, "root.concat.children[0].concat.children[1]").1[1],
+            0..1
+        );
+        assert_eq!(place(&chart, "root.concat.children[1]").1, [0..2, 1..2]);
+    }
+
+    #[test]
+    fn the_tracks_of_a_concat_size_the_track_of_a_panel_and_a_panel_sizes_its_own() {
+        // A row of leaves in a row takes one column of the outer row, which its track sizes.
+        let inner = panel(Direction::Row).tracks([Track::length(80.0), Track::length(120.0)]);
+        let row = Concat::new(Direction::Row)
+            .children([NodeBuilder::from(inner), symbols().into()])
+            .tracks([Track::length(250.0), Track::share(1.0)]);
+        let chart = build(row).unwrap();
+        assert_eq!(place(&chart, "root.concat.children[0]"), (0, [0..1, 0..1]));
+        assert_eq!(place(&chart, "root.concat.children[1]"), (0, [1..2, 0..1]));
+        let resolved = chart.resolve();
+        let length = |table, index| {
+            let track = resolved.tables.size(table, 0, index);
+            track.and_then(|track| track.size)
+        };
+        assert_eq!(length(0, 0), Some(track::Size::Length(250.0)));
+        // The tracks of the panel size the columns of its own table.
+        let (own, _) = place(&chart, "root.concat.children[0].concat.children[0]");
+        assert_ne!(own, 0);
+        assert_eq!(length(own, 0), Some(track::Size::Length(80.0)));
+        assert_eq!(length(own, 1), Some(track::Size::Length(120.0)));
+    }
+
+    #[test]
+    fn a_concat_that_holds_a_plot_keeps_its_tracks_in_the_table_around_it() {
+        // A column of a leaf and a plot is no panel, so its rows are rows of the root's table,
+        // and the plot beside it spans both.
+        let mixed = Concat::new(Direction::Column).children([leaf("first"), symbols().into()]);
+        let row = Concat::new(Direction::Row).children([
+            NodeBuilder::from(mixed),
+            leaf("second"),
+            symbols().into(),
+        ]);
+        let chart = build(row).unwrap();
+        assert_eq!(
+            place(&chart, "root.concat.children[0].concat.children[0]"),
+            (0, [0..1, 0..1])
+        );
+        assert_eq!(place(&chart, "root.concat.children[2]"), (0, [2..3, 0..2]));
+    }
+}

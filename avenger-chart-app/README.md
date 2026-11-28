@@ -19,11 +19,12 @@ above all.
 - A `Tooltip` of a plot or a layer describes the instances of its marks. A tooltip without fields
   titles each column with the title of the first encoding of its layer that reads it and sets one,
   as its axis or its legend shows it, and the others by their names.
-- A widget of a layer draws at the rectangle that the evaluation gave it, and each change of its
-  value writes its clause to its selection, or with a mode widget, turns the chart's modes on and
-  off. A
+- A widget of a layer, of a plot, or of a widget leaf draws at the rectangle that the evaluation
+  gave it, and each change of its value writes its clause to its selection, sets its variable, or
+  with a mode widget, turns the chart's modes on and off. A
   slider's drag reports as it moves and settles at its end, and each click of a radio group or a
-  check box settles at once. The app draws up to `SLOTS` drawings of widgets.
+  check box settles at once. A chart update that arrives during a drag keeps the drag. The app
+  draws up to `SLOTS` drawings of widgets.
 - A tool that names modes of the chart is active only while one of them is on. An inactive
   navigation and
   an inactive tooltip do nothing, and an inactive box or lasso still draws. On a plot whose box or
@@ -33,12 +34,17 @@ above all.
 
 A host changes the app only through one `ChartUpdates` handle, which any thread clones and sends
 to: a `ChartUpdate` with a new chart, new style inputs, or both, the chart's modes, the states of
-selections, and the reader's preferences, such as the color scheme, which `@media` conditions of the
+selections, the values of variables with `set_variable`, and the reader's preferences, such as the color scheme, which `@media` conditions of the
 chart's styles test and which its widgets, tooltips, and brushes follow. The app prepares each new chart as a job of its runtime, so a native host gives the
 built app a multi-thread runtime with `AvengerApp::with_runtime`, and it applies the updates and
 the commands in the order of the calls. A newer chart overtakes the preparation of an older one,
 and a chart that fails to prepare keeps the app's chart, with its error in `ChartUpdates::error`.
 
-The app reports each `ChartChange`, the domains, the projections, the selections, and the modes
-that a gesture changed, to the callback of `ChartApp::on_change`: every change, or with
-`Reports::Settled`, the changes when a gesture settles.
+The app reports each `ChartChange`, the domains, the projections, the selections, the variables,
+and the modes that a gesture changed, to the callback of `ChartApp::on_change`: every change, or
+with `Reports::Settled`, the changes when a gesture settles. A change holds each variable that a
+widget set, by name, with its value. The reports of a variable that a drag sets are apart by the
+throttle of selections, and the end of the drag always reports. A new chart keeps the value of
+each variable that it declares with the same type. `ChartAppState::content_size` gives the size
+that a chart of widget leaves alone lays out at for the width of the app, for a host that gives
+the chart the height of its content.

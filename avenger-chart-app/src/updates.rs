@@ -117,6 +117,8 @@ enum Command {
     Selection(String, Option<SelectionState>),
     /// The clauses of a selection, with the resolution that the chart gives it.
     Clauses(String, Vec<Clause>),
+    /// The value of a variable.
+    Variable(String, ArrayRef),
     /// The modes that are on, which turn off the chart's other toggles.
     ModesOn(Vec<String>),
     /// The domains of scale views by the identity of their scale.
@@ -127,13 +129,15 @@ enum Command {
 }
 
 /// What the app applies at a build: a prepared chart, new style inputs, a mode on or off, the
-/// state of a selection, or the reader's preferences, in the order of the calls.
+/// state of a selection, the value of a variable, or the reader's preferences, in the order of
+/// the calls.
 pub(crate) enum Applied {
     Chart(Box<PreparedUpdate>),
     Styles(Arc<Cascade>),
     Mode(String, bool),
     Selection(String, Option<SelectionState>),
     Clauses(String, Vec<Clause>),
+    Variable(String, ArrayRef),
     ModesOn(Vec<String>),
     Views(Vec<(ScaleIdentity, ArrayRef)>),
     ResetViews,
@@ -162,7 +166,8 @@ struct Queue {
 }
 
 /// The one handle through which a host changes a chart app, from any thread: updates of the chart
-/// and of the style inputs, the chart's modes, and the states of selections. The app applies
+/// and of the style inputs, the chart's modes, the states of selections, and the values of
+/// variables. The app applies
 /// them in the order of the calls at its builds. It prepares each new chart as a job of its
 /// runtime, so a native host gives the built app a multi-thread runtime with
 /// `AvengerApp::with_runtime`. Updates that wait together merge: a newer chart overtakes the
@@ -249,6 +254,16 @@ impl ChartUpdates {
     /// app draws its brushes and styles its rows, and reports no change.
     pub fn set_clauses(&self, name: &str, clauses: Vec<Clause>) {
         self.command(Command::Clauses(name.to_string(), clauses));
+    }
+
+    /// Sets the variable `name` to `value`, a scalar of the type of the variable, such as the
+    /// value of a [`ChartChange`](crate::ChartChange) from another app or a saved state. The
+    /// widgets of the variable draw the value, and the extent of a slider holds a value outside
+    /// its domain. A variable that the chart does not declare, and a value of another type than
+    /// the variable's, set nothing, so a host can send one chart's variables to another that
+    /// declares only some of them. The app reports no change.
+    pub fn set_variable(&self, name: &str, value: ArrayRef) {
+        self.command(Command::Variable(name.to_string(), value));
     }
 
     /// Turns on the modes `names`, as the modes of a [`ChartChange`](crate::ChartChange) or a saved
@@ -356,6 +371,7 @@ impl ChartUpdates {
                 Command::Mode(mode, on) => applied.push(Applied::Mode(mode, on)),
                 Command::Selection(name, state) => applied.push(Applied::Selection(name, state)),
                 Command::Clauses(name, clauses) => applied.push(Applied::Clauses(name, clauses)),
+                Command::Variable(name, value) => applied.push(Applied::Variable(name, value)),
                 Command::ModesOn(names) => applied.push(Applied::ModesOn(names)),
                 Command::Views(views) => applied.push(Applied::Views(views)),
                 Command::ResetViews => applied.push(Applied::ResetViews),

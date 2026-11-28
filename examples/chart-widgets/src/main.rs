@@ -1,11 +1,13 @@
 //! Movies filtered by widgets, built with the builders of avenger-chart and shown by a chart app.
 //!
 //! The example reads the movies of `movie-search` in six genres and draws each movie's IMDB
-//! rating against its Rotten Tomatoes rating, colored by its genre. The layer of the movies
-//! declares three widgets that write the selection `filter`: a range slider of the years and a
-//! slider of the least IMDB rating above the plot, which share a row while the window is wide
-//! enough and wrap into two rows when it is not, and a check box list of the genres beside the
-//! plot. Each widget's domain fits the movies. The selection's resolution is intersect, so a movie
+//! rating against its Rotten Tomatoes rating, colored by its genre. Three widgets write the
+//! selection `filter`. The layer of the movies declares a range slider of the years and a slider
+//! of the least IMDB rating, which stand above the plot in its guide area, share a row while the
+//! window is wide enough, and wrap into two rows when it is not. Their domains fit the movies. A
+//! check box list of the genres is a widget leaf: it stands in a cell of its own beside the plot,
+//! at the width that it sets, where its items run in a column, and it lists the genres that it
+//! names, since a leaf reads no table. The selection's resolution is intersect, so a movie
 //! matches it when it is inside every widget's clause, and the plot fades the movies outside it.
 //!
 //! A widget at its clear state, a range over every year, a rating at its least, or every genre
@@ -97,9 +99,12 @@ fn fitted() -> WidgetDomainBuilder {
     WidgetDomain::data(WidgetDataDomain::builder())
 }
 
-/// The widgets of the movies: the years and the least IMDB rating above the plot, and the genres
-/// beside it.
-fn widgets() -> [WidgetBuilder; 3] {
+/// The width of the leaf of the genres, in pixels.
+const GENRES_WIDTH: f64 = 150.0;
+
+/// The widgets of the layer of the movies, which stand above the plot: the years and the least
+/// IMDB rating.
+fn sliders() -> [WidgetBuilder; 2] {
     let years = Widget::range_slider(
         RangeSliderWidget::new(SelectionTarget::new(FILTER, YEAR), fitted())
             .step(1.0)
@@ -115,14 +120,18 @@ fn widgets() -> [WidgetBuilder; 3] {
     )
     .key("rating")
     .title("IMDB rating at least");
-    let genres = Widget::checkboxes(CheckboxesWidget::new(
+    [years, rating]
+}
+
+/// The check box list of the genres, the widget of a leaf, which lists the genres by name.
+fn genres() -> WidgetBuilder {
+    Widget::checkboxes(CheckboxesWidget::new(
         SelectionTarget::new(FILTER, GENRE),
-        fitted(),
+        WidgetDomain::explicit(GENRES.to_vec()),
     ))
     .key("genres")
-    .orient(Side::Right)
-    .title("Genres");
-    [years, rating, genres]
+    .width(GENRES_WIDTH)
+    .title("Genres")
 }
 
 /// The opacity of the movies: opaque inside the selection, and faded outside it.
@@ -156,7 +165,8 @@ fn tooltip() -> TooltipBuilder {
         ])
 }
 
-/// The chart: the movies' ratings, colored by genre, with the widgets that filter them.
+/// The chart: the movies' ratings, colored by genre, with the sliders that filter them, in a row
+/// with the leaf of the genres.
 fn chart(movies: &RecordBatch) -> Chart {
     let symbols = CartesianLayer::symbol(
         movies.clone(),
@@ -166,17 +176,20 @@ fn chart(movies: &RecordBatch) -> Chart {
             .color(GENRE)
             .opacity(filtered()),
     )
-    .widgets(widgets());
-    Chart::builder(
-        Plot::cartesian([symbols])
-            .id("movies")
-            .tools([ToolBuilder::from(tooltip())]),
-    )
-    .number_format_syntax("d3")
-    .datetime_format_syntax("d3")
-    .selections([Selection::new(FILTER, SelectionResolution::Intersect)])
-    .build()
-    .unwrap()
+    .widgets(sliders());
+    let plot = Plot::cartesian([symbols])
+        .id("movies")
+        .tools([ToolBuilder::from(tooltip())]);
+    let row = Concat::new(Direction::Row).children([
+        NodeBuilder::from(plot),
+        WidgetNode::new(genres()).id("genres").into(),
+    ]);
+    Chart::builder(row)
+        .number_format_syntax("d3")
+        .datetime_format_syntax("d3")
+        .selections([Selection::new(FILTER, SelectionResolution::Intersect)])
+        .build()
+        .unwrap()
 }
 
 fn engine() -> LabelEngine {

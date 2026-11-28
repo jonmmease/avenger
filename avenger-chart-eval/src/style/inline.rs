@@ -746,10 +746,16 @@ pub(crate) struct WidgetNodes {
     pub(crate) readout: Option<NodeId>,
 }
 
-/// A `Widget` on its nodes: whether its title shows and its font, and the fonts of the labels of
-/// its items and of its readout.
+/// A `Widget` on its nodes: its width, whether its title shows and its font, and the fonts of the
+/// labels of its items and of its readout.
 pub(crate) fn widget(tree: &mut Styled, nodes: &WidgetNodes, widget: &proto::Widget) {
     use proto::widget::Kind;
+    px(
+        tree,
+        nodes.widget,
+        Property::Width,
+        widget.width.map(|width| width as f32),
+    );
     guide_title(tree, nodes.title, widget.title.as_ref());
     let (labels, readout) = match &widget.kind {
         Some(Kind::Radio(radio)) => (radio.labels.as_ref(), None),

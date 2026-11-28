@@ -8,7 +8,7 @@ use arrow::datatypes::DataType;
 use avenger_chart::{
     layer::{CoordKind, LayerRef, MarkMessage},
     proto::{self, encoding, layer_tool, node::Node, plot::Coord, select, tool, widget},
-    resolve::{PlotRef, Resolved, ScaleGroup},
+    resolve::{PlotRef, Resolved, ScaleGroup, WidgetGroup, WidgetSite},
     Chart, FitKind,
 };
 use avenger_style::{Element, NodeId, StyleTree};
@@ -75,9 +75,15 @@ pub(crate) struct StyleNodes {
     /// The `facet` of each concat or wrap with a facet that shows, by the path of the concat or
     /// the wrap.
     pub(crate) facets: HashMap<String, FacetNodes>,
-    /// The nodes of each widget group: its `widget`, under the `plot` of the node that holds the
-    /// group, and the parts that its kind draws, in the order of `Resolved::widgets`.
-    pub(crate) widgets: Vec<WidgetNodes>,
+    /// The nodes of each widget group that a plot or a layer declares: its `widget`, under the
+    /// `plot` of the node that holds the plots and the layers of the group, and the parts that its
+    /// kind draws, in the order of `Resolved::widgets`. `None` for a group of leaves alone, which
+    /// draws in no guide area.
+    pub(crate) widgets: Vec<Option<WidgetNodes>>,
+    /// The nodes of each widget leaf: its `widget`, under the `plot` of the concat or the wrap that
+    /// holds the leaf, or under the root `chart` for a chart whose root is the leaf, and the parts
+    /// that its kind draws, in the order of `Tree::leaves`.
+    pub(crate) leaves: Vec<WidgetNodes>,
 }
 
 impl StyleNodes {
@@ -209,18 +215,39 @@ pub(crate) fn build(
         store_marks(&mut tree, plot_node, resolved, plot_ref);
     }
 
-    let mut widgets = Vec::with_capacity(resolved.widgets.len());
-    for group in &resolved.widgets {
-        let owner = nodes[owner_path(&nodes, &group.owner)].plot;
-        let node = tree.add(owner, Element::Widget);
+    // The `widget` of a group under `parent`, with the id of a leaf, and its parts.
+    let widget = |tree: &mut Styled, parent: NodeId, group: &WidgetGroup, id: &str| {
+        let node = tree.add(parent, Element::Widget);
         if let Some(kind) = &group.widget.kind {
             tree.set_attribute(node, "type", crate::widgets::kind_name(kind));
         }
         tree.set_attribute(node, "key", group.key.clone());
-        identify(&mut tree, node, "", &group.widget.classes);
-        let nodes = widget_nodes(&mut tree, node, group.widget.kind.as_ref());
-        inline::widget(&mut tree, &nodes, &group.widget);
-        widgets.push(nodes);
+        identify(tree, node, id, &group.widget.classes);
+        let nodes = widget_nodes(tree, node, group.widget.kind.as_ref());
+        inline::widget(tree, &nodes, &group.widget);
+        nodes
+    };
+    let mut widgets = Vec::with_capacity(resolved.widgets.len());
+    for group in &resolved.widgets {
+        let owner = crate::widgets::guide_owner(&resolved.tree, group);
+        widgets.push(owner.map(|owner| {
+            let owner = nodes[owner_path(&nodes, &owner)].plot;
+            widget(&mut tree, owner, group, "")
+        }));
+    }
+    let mut leaves = Vec::with_capacity(resolved.tree.leaves.len());
+    for (index, leaf) in resolved.tree.leaves.iter().enumerate() {
+        let group = (resolved.widgets.iter())
+            .find(|group| {
+                (group.members.iter()).any(|member| member.site == WidgetSite::Leaf(index))
+            })
+            .expect("a leaf is a member of the group of its widget");
+        // The leaf of a chart whose root is a leaf has no node above it but the root `chart`.
+        let parent = match leaf.path.as_str() {
+            "root.widget" => chart_node,
+            path => nodes[owner_path(&nodes, path)].plot,
+        };
+        leaves.push(widget(&mut tree, parent, group, &leaf.leaf.id));
     }
 
     let nodes = StyleNodes {
@@ -233,6 +260,7 @@ pub(crate) fn build(
         guides,
         facets,
         widgets,
+        leaves,
     };
     (tree.tree, nodes, tree.warnings)
 }
@@ -265,8 +293,8 @@ fn composition(
             &wrap.children[..],
             wrap.facet.as_ref(),
         ),
-        Node::Empty(_) => return,
-        Node::Widget(_) => unreachable!("{}", crate::evaluator::NO_WIDGET_LEAF),
+        // An empty cell has no nodes, and a widget leaf has its `widget`, which the build adds.
+        Node::Empty(_) | Node::Widget(_) => return,
     };
     let (title_node, subtitle_node) = match title {
         Some(title) => {
@@ -330,7 +358,9 @@ fn composition(
             identify(tree, plot_node, &wrap.id, &wrap.classes);
             inline::wrap(tree, plot_node, wrap);
         }
-        Node::Empty(_) | Node::Widget(_) => unreachable!("an empty node has no nodes"),
+        Node::Empty(_) | Node::Widget(_) => {
+            unreachable!("an empty node and a widget leaf have no nodes here")
+        }
     }
     if let Some(facet) = facet.filter(|facet| facet.display != Some(false)) {
         let facet_node = tree.add(plot_node, Element::Facet);
@@ -370,7 +400,7 @@ fn composition(
     );
     for (index, child) in children.iter().enumerate() {
         let child_chart = match child.node {
-            Some(Node::Empty(_)) => continue,
+            Some(Node::Empty(_) | Node::Widget(_)) => continue,
             _ => tree.add(plot_node, Element::Chart),
         };
         composition(

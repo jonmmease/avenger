@@ -2,6 +2,8 @@
 //! panes do: each selection's clauses, each widget's value, each scale's domain as the chart draws
 //! it, and the modes that are on, and a line that names what a gesture changed.
 
+use std::collections::BTreeSet;
+
 use arrow::array::{Array, ArrayRef};
 use arrow::util::display::{ArrayFormatter, FormatOptions};
 use avenger_chart::proto::Channel;
@@ -46,7 +48,11 @@ pub(crate) fn chart_state(state: &ChartAppState) -> ChartState {
     let selections = (evaluator.selections().iter())
         .map(|(name, selection)| (name.clone(), selection.clauses.iter().map(clause).collect()))
         .collect();
+    // A widget that draws in a guide area and in the cells of its leaves shows one value, so it
+    // lists once.
+    let mut listed = BTreeSet::new();
     let widgets = (state.widgets().iter())
+        .filter(|widget| listed.insert(widget.owner()))
         .map(|widget| {
             (
                 widget.key.clone(),

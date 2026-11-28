@@ -6,7 +6,11 @@
 //! hosts the shared axes of the plots in its lanes, so they stand on the edge of a grid past it, and
 //! a plot to a `Leaf` with a slab for each part of each axis nearest the plot, a stack of legends
 //! for each owner of its legends, its attribution, and outermost the facets and the title that it
-//! holds. Each slab of a guide of a scale has a tag of its scale and its part, and the owner of the
+//! holds. A widget leaf lowers to a `Leaf` that fills the width of its cell and takes the height
+//! that its widget needs at that width. A concat of widget leaves alone, a panel, is one cell of
+//! the table around it and a table of its own, as the format's tables place it, and its tracks
+//! take the sizes of their contents from its start. A track that holds widget leaves or panels,
+//! and no plot that stands in that track alone, takes the size of its content. Each slab of a guide of a scale has a tag of its scale and its part, and the owner of the
 //! scale declares the rule of the tag from its part rules, so the guides of a shared scale
 //! collapse or merge. A concat or a wrap whose rule merges a legend holds it beyond its facets,
 //! and the owner of a shared `x` or `y` whose plots stand in several tracks matches the lengths of
@@ -28,17 +32,18 @@ use std::{
 use avenger_chart::{
     proto::{self, node::Node, track, PartRuleKind},
     resolve::Resolved,
-    table::Place,
+    table::{widgets_alone, Place, Tables},
     Chart,
 };
 use avenger_guides::{axis::AxisPart, facet::FacetGuidePart, GuideSide, PartExtent};
 use avenger_layout::{
-    Column, Direction, Distribute, Edges, Gap, Layout, Leaf, Measure, Measurement, Row, Side, Size,
-    Slab, SlabStack, Solution, SolveOptions, Tag, Track, Wrap,
+    Column, Direction, Distribute, Edges, Gap, Layout, Leaf, Measure, Measurement, Placement,
+    Position, Row, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track, Wrap,
 };
 use avenger_scales::scales::ConfiguredScale;
 use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
 use avenger_style::{Computed, ComputedStyle, ComputedStyles, Property};
+use avenger_typst_label::LabelEngine;
 
 use crate::{
     geo::GeoPlots,
@@ -48,7 +53,7 @@ use crate::{
         number as style_number,
         tree::{owner_path, StyleNodes},
     },
-    widgets::PreparedWidget,
+    widgets::{PreparedWidget, WidgetPlace},
 };
 
 /// The parts of an axis, from the plot outward, which stand in a slab each.
@@ -74,8 +79,8 @@ const AXIS_RULE_PARTS: [Part; 3] = [Part::AxisTicks, Part::AxisLabels, Part::Axi
 /// The parts of the format for the facet parts of [`FACET_PARTS`], in their order.
 const FACET_RULE_PARTS: [Part; 2] = [Part::FacetLabels, Part::FacetTitle];
 
-/// The id of a node of a chart's layout: a plot, a concat, a wrap, an empty cell, or a slab of one
-/// of the guides.
+/// The id of a node of a chart's layout: a plot, a concat, a wrap, an empty cell, a widget leaf,
+/// or a slab of one of the guides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SlabId {
     /// A plot, by its position in `Tree::plots`.
@@ -110,6 +115,8 @@ pub(crate) enum SlabId {
     /// The one drawing of a widget, on the node that holds its group: a concat, a wrap, or the one
     /// plot of the group.
     HeldWidget(usize),
+    /// A widget leaf, by the position of its widget among the prepared widgets.
+    Leaf(usize),
 }
 
 /// What hosts the slabs of an axis: a plot that shows it, by its position in `Tree::plots`, or an
@@ -249,12 +256,15 @@ pub(crate) struct Lowered {
     pub(crate) nodes: HashMap<String, SlabId>,
 }
 
-/// The ids that the lowering hands out.
+/// The ids that the lowering hands out, with the tracks that take the sizes of their contents.
 #[derive(Default)]
 struct Ids {
     slabs: Vec<SlabId>,
     nodes: HashMap<String, SlabId>,
     count: usize,
+    /// The tracks that hold widget leaves or panels and no plot of their own, by their table,
+    /// their direction, and their index.
+    content: HashSet<(usize, usize, usize)>,
 }
 
 impl Ids {
@@ -284,9 +294,60 @@ enum Rule {
     Match,
 }
 
+/// The tracks of the tables of `resolved` that hold widget leaves or panels and no plot of their
+/// own: a plot that spans several tracks of a direction, such as a plot below a row of a panel and
+/// a plot, sizes none of them.
+fn content_tracks(chart: &Chart, resolved: &Resolved) -> HashSet<(usize, usize, usize)> {
+    // The places of the widget leaves and of the panels below `node`, in the slot `slot`. A panel
+    // sizes its own tracks, so the walk stops at it.
+    fn widgets<'a>(
+        node: &proto::Node,
+        slot: &str,
+        tables: &'a Tables,
+        places: &mut Vec<&'a Place>,
+    ) {
+        let children = match &node.node {
+            _ if widgets_alone([node]) => {
+                places.extend(tables.place(slot));
+                return;
+            }
+            Some(Node::Concat(concat)) => concat.children.iter(),
+            Some(Node::Wrap(wrap)) => wrap.children.iter(),
+            _ => return,
+        };
+        let path = node_path(node, slot);
+        for (index, child) in children.enumerate() {
+            widgets(child, &format!("{path}.children[{index}]"), tables, places);
+        }
+    }
+    let mut places = Vec::new();
+    widgets(chart.root(), "root", &resolved.tables, &mut places);
+    let mut content = HashSet::new();
+    for place in places {
+        for direction in 0..2 {
+            for index in place.tracks[direction].clone() {
+                content.insert((place.table, direction, index));
+            }
+        }
+    }
+    let plots = (resolved.tree.plots.iter())
+        .filter_map(|plot| resolved.tables.place(plot.path.strip_suffix(".plot")?));
+    for place in plots {
+        for direction in 0..2 {
+            if place.tracks[direction].len() == 1 {
+                content.remove(&(place.table, direction, place.tracks[direction].start));
+            }
+        }
+    }
+    content
+}
+
 /// The layout of a chart.
 pub(crate) fn lower(lowering: &Lowering) -> Lowered {
-    let mut ids = Ids::default();
+    let mut ids = Ids {
+        content: content_tracks(lowering.chart, lowering.resolved),
+        ..Ids::default()
+    };
     let layout = lowering.node(lowering.chart.root(), "root", true, &mut ids);
     Lowered {
         layout,
@@ -356,15 +417,18 @@ impl Lowering<'_> {
         owner_path(&self.nodes.nodes, &self.resolved.scales[group].owner)
     }
 
-    /// The path of the node that holds the group of the widget `widget`.
-    fn widget_owner(&self, widget: usize) -> &str {
-        owner_path(&self.nodes.nodes, &self.widgets[widget].owner)
+    /// The path of the node that holds the plots and the layers of the group of the widget
+    /// `widget`, or `None` for a widget of a leaf, which draws in no guide area.
+    fn widget_owner(&self, widget: usize) -> Option<&str> {
+        let owner = self.widgets[widget].owner()?;
+        Some(owner_path(&self.nodes.nodes, owner))
     }
 
-    /// Whether the node that holds the group of a widget draws it once, because its rule for
-    /// widgets merges or collapses them, or because it is a plot.
+    /// Whether the node that holds the plots and the layers of the group of a widget draws it
+    /// once, because its rule for widgets merges or collapses them, or because it is a plot.
     fn held_widget(&self, widget: usize) -> bool {
-        match node_rules(self.chart, self.widget_owner(widget)) {
+        let rules = (self.widget_owner(widget)).and_then(|owner| node_rules(self.chart, owner));
+        match rules {
             Some((rules, wrap)) => rule(rules, Part::Widget, wrap) != PartRuleKind::Keep,
             None => true,
         }
@@ -429,7 +493,34 @@ impl Lowering<'_> {
                     .expect("the tree has every plot");
                 self.plot(plot, ids)
             }
-            Node::Widget(_) => unreachable!("{}", crate::evaluator::NO_WIDGET_LEAF),
+            Node::Widget(_) => {
+                let leaf = (self.resolved.tree.leaves.iter())
+                    .position(|leaf| leaf.path == path)
+                    .expect("the tree has every leaf");
+                let widget = (self.widgets.iter()).position(
+                    |widget| matches!(widget.place, WidgetPlace::Leaf(own) if own == leaf),
+                );
+                // A leaf whose widget does not draw keeps its place, as an empty cell does.
+                let Some(widget) = widget else {
+                    return Leaf::new().id(ids.node(&path)).into();
+                };
+                let id = ids.slab(SlabId::Leaf(widget));
+                ids.nodes.insert(path, id);
+                // The leaf fills the width of its cell, from the top of the cell, at the height
+                // that its widget needs at that width. An empty slab on each of its sides keeps
+                // the guides of the plots beside it from merging past it.
+                let mut leaf = Leaf::new()
+                    .id(id)
+                    .content_key(format!("widget {widget}"))
+                    .place(Direction::Vertical, Placement::fit(Position::Start));
+                if let Some(width) = self.widgets[widget].width {
+                    leaf = leaf.min_width(width).max_width(width);
+                }
+                for side in Side::ALL {
+                    leaf = leaf.slab(side, Slab::new());
+                }
+                leaf.into()
+            }
             Node::Empty(_) => {
                 let id = ids.node(&path);
                 let SlabId::Node(cell) = id else {
@@ -491,7 +582,7 @@ impl Lowering<'_> {
             slabs.push((layout_side(side), Hosted::Stack(stack)));
         }
         let held = (0..self.widgets.len())
-            .filter(|&widget| self.widget_owner(widget) == path && self.held_widget(widget));
+            .filter(|&widget| self.widget_owner(widget) == Some(path) && self.held_widget(widget));
         for (side, stack) in self.widget_stacks(held, SlabId::HeldWidget, ids) {
             slabs.push((side, Hosted::Stack(stack)));
         }
@@ -557,12 +648,18 @@ impl Lowering<'_> {
         stack
     }
 
-    /// The gap between the children of the composition at `path`.
-    fn gap(&self, path: &str) -> Gap {
+    /// The gap between the children of the composition at `path`. With `clear`, the gap stands
+    /// between a child and the guides of the child beside it, so the axis of a plot does not
+    /// touch a widget leaf.
+    fn gap(&self, path: &str, clear: bool) -> Gap {
         let style = self.plot_style(path);
         let row = style_number(style, Property::RowGap);
         let column = style_number(style, Property::ColumnGap);
-        Gap::new(row.max(column))
+        let gap = row.max(column);
+        match clear {
+            true => Gap::new(gap).clearance(gap),
+            false => Gap::new(gap),
+        }
     }
 
     fn concat(
@@ -578,23 +675,49 @@ impl Lowering<'_> {
             Ok(proto::Direction::Column) => 1,
             _ => 0,
         };
+        // A panel, a concat of widget leaves alone, is one cell of the table around it and a
+        // table of its own, as the tables of the format place it, so it shares no track with the
+        // concat around it or with the panels inside it, and a panel of widgets beside a plot
+        // keeps the sizes of its contents. An empty slab on each of its sides keeps the guides
+        // of the plots beside it from merging past it.
+        let panel = widgets_alone(&concat.children);
         let children: Vec<Layout<SlabId>> = (concat.children.iter().enumerate())
             .map(|(index, child)| {
-                self.node(child, &format!("{path}.children[{index}]"), false, ids)
+                self.node(child, &format!("{path}.children[{index}]"), panel, ids)
             })
             .collect();
-        let gap = self.gap(path);
-        // Each track that the concat spans, with the size that the table gives it and the tag of
-        // a match, so every sequence of the table declares it alike.
+        // The widget leaves of a concat with plots stand apart from the guides of the plots.
+        let beside = !panel && (concat.children.iter()).any(|child| widgets_alone([child]));
+        let gap = self.gap(path, beside);
         let mut tracks = Vec::new();
-        if let Some(place) = self.resolved.tables.place(slot) {
+        if panel {
+            // Each child stands in one track of the panel's own table, with the size that the
+            // table gives the track, or else the size of its content.
+            for index in 0..concat.children.len() {
+                let tables = &self.resolved.tables;
+                let size = (tables.place(&format!("{path}.children[{index}]")))
+                    .and_then(|place| tables.size(place.table, along, place.tracks[along].start));
+                tracks.push((
+                    index,
+                    size.map_or_else(Track::auto, |size| track(Some(size))),
+                ));
+            }
+        } else if let Some(place) = self.resolved.tables.place(slot) {
+            // Each track that the concat spans, with the size that the table gives it and the tag
+            // of a match, so every sequence of the table declares it alike. A track of widget
+            // leaves or panels and no plot of its own takes the size of its content where the
+            // table gives it none.
             for (offset, index) in place.tracks[along].clone().enumerate() {
                 let size = self.resolved.tables.size(place.table, along, index);
                 let matched = (self.resolved.matches.tracks).contains(&(place.table, along, index));
-                if size.is_none() && !matched {
+                let content = size.is_none() && ids.content.contains(&(place.table, along, index));
+                if size.is_none() && !matched && !content {
                     continue;
                 }
-                let mut track = track(size);
+                let mut track = match content {
+                    true => Track::auto(),
+                    false => track(size),
+                };
                 if matched {
                     track = track.tag(TagKey::Track { direction: along });
                 }
@@ -603,18 +726,38 @@ impl Lowering<'_> {
         }
         let rules = self.rules(path, concat.parts.as_ref(), false);
         let matched = self.matched(path);
-        // Only the outermost sequence of a table sizes its tracks, so only it distributes.
-        let distributions = match table_root {
-            true => [
-                distribute(concat.horizontal_distribute),
-                distribute(concat.vertical_distribute),
-            ],
+        // Only the outermost sequence of a table sizes its tracks, so only it distributes. A panel
+        // keeps its widgets at its start along its direction, and not apart over its length, and
+        // a table keeps a track of the size of its widgets at that size, so the length that its
+        // tracks leave stays after them.
+        let declared = [
+            distribute(concat.horizontal_distribute),
+            distribute(concat.vertical_distribute),
+        ];
+        let table = self.resolved.tables.place(slot).map(|place| place.table);
+        let sized_by_widgets = |direction: usize| {
+            (ids.content.iter()).any(|(own, along, _)| Some(*own) == table && *along == direction)
+        };
+        let start = |direction: usize| {
+            let widgets = match panel {
+                true => direction == along,
+                false => sized_by_widgets(direction),
+            };
+            declared[direction].or(widgets.then_some(Distribute::Start))
+        };
+        let distributions = match panel || table_root {
+            true => [start(0), start(1)],
             false => [None, None],
         };
         let slabs = self.host_slabs(path, ids);
         macro_rules! sequence {
             ($sequence:expr) => {{
-                let mut sequence = $sequence.id(id).gap(gap);
+                let mut sequence = $sequence.id(id).gap(gap).share(!panel);
+                if panel {
+                    for side in Side::ALL {
+                        sequence = sequence.slab(side, Slab::new());
+                    }
+                }
                 for (index, track) in tracks {
                     sequence = sequence.track(index, track);
                 }
@@ -658,18 +801,24 @@ impl Lowering<'_> {
         let children: Vec<Layout<SlabId>> = (wrap.children.iter().enumerate())
             .map(|(index, child)| self.node(child, &format!("{path}.children[{index}]"), true, ids))
             .collect();
+        // The rows of a wrap of widget leaves alone take the heights of their contents, from the
+        // top of the wrap.
+        let panel = widgets_alone(&wrap.children);
         let style = self.plot_style(path);
         let mut node = Wrap::new(children)
             .id(id)
             .min_column(style.number(Property::MinColumnWidth).unwrap_or(0.0))
-            .gap(self.gap(path));
+            .gap(self.gap(path, false));
         if let Computed::Number(columns) = style.get(Property::MaxColumns) {
             node = node.max_columns(*columns as usize);
         }
-        if let Some(row) = &wrap.row_height {
-            node = node.rows(track(Some(row)));
+        match (&wrap.row_height, panel) {
+            (Some(row), _) => node = node.rows(track(Some(row))),
+            (None, true) => node = node.rows(Track::auto()),
+            (None, false) => {}
         }
-        if let Some(distribute) = distribute(wrap.distribute) {
+        let start = panel.then_some(Distribute::Start);
+        if let Some(distribute) = distribute(wrap.distribute).or(start) {
             node = node.distribute(distribute);
         }
         let rules = self.rules(path, wrap.parts.as_ref(), true);
@@ -879,13 +1028,17 @@ impl Lowering<'_> {
 
     /// The place in its table of the empty cell in the slot `slot` of a concat, which the tables
     /// leave out: the track after its siblings before it along the concat, and the first track of
-    /// the concat across it. `None` for an empty cell of a wrap, whose children each start a table.
+    /// the concat across it. `None` for an empty cell of a wrap, whose children each start a
+    /// table, and of a panel, whose own table holds no plot.
     fn empty_place(&self, slot: &str) -> Option<Place> {
         let (parent, index) = slot.rsplit_once(".children[")?;
         let index: usize = index.strip_suffix(']')?.parse().ok()?;
         let Some(Node::Concat(concat)) = &node_at(self.chart, parent)?.node else {
             return None;
         };
+        if widgets_alone(&concat.children) {
+            return None;
+        }
         let concat_place = self
             .resolved
             .tables
@@ -1012,9 +1165,8 @@ impl Lowering<'_> {
             );
         }
         // The widgets that the rule of the node holding their groups keeps beside each plot.
-        let kept = (0..self.widgets.len()).filter(|&widget| {
-            self.widgets[widget].plots.contains(&plot) && !self.held_widget(widget)
-        });
+        let kept = (0..self.widgets.len())
+            .filter(|&widget| self.widgets[widget].stands_by(plot) && !self.held_widget(widget));
         for (side, stack) in self.widget_stacks(kept, |widget| SlabId::Widget { plot, widget }, ids)
         {
             leaf = leaf.slab_stack(side, stack);
@@ -1070,7 +1222,8 @@ fn placement(guides: &Guides, id: &SlabId) -> Option<(GuideSide, f32)> {
         | SlabId::Node(_)
         | SlabId::Graticule { .. }
         | SlabId::Widget { .. }
-        | SlabId::HeldWidget(_) => return None,
+        | SlabId::HeldWidget(_)
+        | SlabId::Leaf(_) => return None,
     })
 }
 
@@ -1079,6 +1232,8 @@ pub(crate) struct Measurer<'a> {
     pub(crate) guides: &'a Guides,
     pub(crate) geo_plots: &'a GeoPlots,
     pub(crate) widgets: &'a [PreparedWidget],
+    /// The label engine, which measures the widgets of leaves at the widths of their cells.
+    pub(crate) engine: &'a LabelEngine,
 }
 
 impl Measurer<'_> {
@@ -1092,7 +1247,7 @@ impl Measurer<'_> {
         if let SlabId::Widget { widget, .. } | SlabId::HeldWidget(widget) = id {
             let widget = &self.widgets[*widget];
             return Some(PartExtent {
-                thickness: widget.thickness + widget.offset,
+                thickness: widget.extent()[1] + widget.offset,
                 overhang: [0.0, 0.0],
                 holds: 0.0..=f32::INFINITY,
             });
@@ -1116,7 +1271,8 @@ impl Measurer<'_> {
             | SlabId::Node(_)
             | SlabId::Graticule { .. }
             | SlabId::Widget { .. }
-            | SlabId::HeldWidget(_) => return None,
+            | SlabId::HeldWidget(_)
+            | SlabId::Leaf(_) => return None,
         };
         let (_, offset) = placement(guides, id)?;
         Some(PartExtent {
@@ -1131,24 +1287,43 @@ fn answer(extent: PartExtent) -> Measurement {
 }
 
 impl Measure<SlabId> for Measurer<'_> {
+    /// The height that the widget of a leaf needs at the width of its cell, and the thickness of
+    /// a slab at its length.
     fn height(&mut self, id: &SlabId, width: f32) -> Option<Measurement> {
+        if let SlabId::Leaf(widget) = id {
+            return Some(self.widgets[*widget].height(self.engine, width));
+        }
         self.extent(id, width).map(answer)
     }
 
+    /// The least width of the widget of a leaf without a `width`, and the thickness of a slab at
+    /// its length.
     fn width(&mut self, id: &SlabId, height: f32) -> Option<Measurement> {
+        if let SlabId::Leaf(widget) = id {
+            let widget = &self.widgets[*widget];
+            return match widget.width {
+                Some(_) => None,
+                None => Some(widget.min_width(self.engine, height)),
+            };
+        }
         self.extent(id, height).map(answer)
     }
 
-    /// A legend's length with its entries on as few lines as its wrap allows, and a widget's
-    /// length, along its side.
+    /// A legend's length with its entries on as few lines as its wrap allows, a widget's length
+    /// along its side, and the preferred width of the widget of a leaf. A leaf has no preferred
+    /// height, so it keeps the height that it needs at its width.
     fn max_content(&mut self, id: &SlabId, direction: Direction) -> Option<f32> {
+        if let SlabId::Leaf(widget) = id {
+            let [width, _] = self.widgets[*widget].preferred;
+            return (direction == Direction::Horizontal).then_some(width);
+        }
         if let SlabId::Widget { widget, .. } | SlabId::HeldWidget(widget) = id {
             let widget = &self.widgets[*widget];
             let along = match widget.side.is_vertical() {
                 true => Direction::Vertical,
                 false => Direction::Horizontal,
             };
-            return (direction == along).then_some(widget.length);
+            return (direction == along).then_some(widget.extent()[0]);
         }
         let (SlabId::Legend { legend, .. } | SlabId::HeldLegend(legend)) = id else {
             return None;
@@ -1266,28 +1441,33 @@ pub(crate) fn draw(
             | SlabId::Node(_)
             | SlabId::Graticule { .. }
             | SlabId::Widget { .. }
-            | SlabId::HeldWidget(_) => None,
+            | SlabId::HeldWidget(_)
+            | SlabId::Leaf(_) => None,
         };
         marks.extend(group.map(SceneMark::from));
     }
     marks
 }
 
-/// The slab of each drawing of each widget, past the widget's offset, in tree order.
+/// The widget and the rectangle of each drawing of each widget, in tree order: the slab of a
+/// widget of a guide area, past the widget's offset, and the box of a leaf.
 pub(crate) fn widget_slots(
     widgets: &[PreparedWidget],
     lowered: &Lowered,
     solution: &Solution<SlabId>,
-) -> Vec<(SlabId, [f32; 4])> {
+) -> Vec<(usize, [f32; 4])> {
     (lowered.slabs.iter())
         .filter_map(|id| {
-            let (SlabId::Widget { widget, .. } | SlabId::HeldWidget(widget)) = id else {
-                return None;
-            };
-            let widget = &widgets[*widget];
             let rect = solution.region(id)?.content;
             let slot = [rect.x, rect.y, rect.width, rect.height];
-            Some((*id, past_offset(slot, widget.side, widget.offset)))
+            match id {
+                SlabId::Widget { widget, .. } | SlabId::HeldWidget(widget) => {
+                    let side = widgets[*widget].side;
+                    Some((*widget, past_offset(slot, side, widgets[*widget].offset)))
+                }
+                SlabId::Leaf(widget) => Some((*widget, slot)),
+                _ => None,
+            }
         })
         .collect()
 }

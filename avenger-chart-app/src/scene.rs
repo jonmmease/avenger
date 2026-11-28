@@ -42,6 +42,9 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 Applied::Mode(mode, on) => state.evaluator.set_mode(mode, on),
                 Applied::Selection(name, selection) => state.set_selection(&name, selection),
                 Applied::Clauses(name, clauses) => state.set_clauses(&name, clauses),
+                Applied::Variable(name, value) => {
+                    state.evaluator.set_variable(&name, value);
+                }
                 Applied::ModesOn(names) => state.set_modes_on(&names),
                 Applied::Views(views) => {
                     for (identity, domain) in views {
@@ -63,6 +66,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
             ..HostInputs::sized(width, height)
         };
         let evaluated = (state.evaluator).evaluate(&host).map_err(app_error)?;
+        state.content_size = (state.evaluator).content_size(&host).map_err(app_error)?;
         state.plots = evaluated.plots;
         state.warnings = evaluated.warnings;
         state.controls.set(evaluated.widgets);

@@ -12,7 +12,7 @@ use arrow::{
 use avenger_chart::{
     layer::{CoordKind, LayerRef, MarkMessage},
     proto::{encoding, node::Node, plot::Coord, Channel},
-    resolve::{scale_channel, Identity, Layer, PlotRef, Resolved, WidgetSite},
+    resolve::{scale_channel, Identity, Layer, PlotRef, Resolved},
     Chart, FitKind,
 };
 use avenger_color::ColorOrGradient;
@@ -187,6 +187,8 @@ pub struct PreparedChart {
     drawn: Vec<RecordBatch>,
     kinds: Vec<FitKind>,
     states: BTreeMap<String, SelectionState>,
+    /// The initial value of each variable of the chart, by name.
+    variables: BTreeMap<String, ArrayRef>,
     warnings: Vec<EvalWarning>,
     identities: Vec<Option<ScaleIdentity>>,
     projection_identities: Vec<Option<ProjectionIdentity>>,
@@ -196,14 +198,11 @@ pub struct PreparedChart {
 impl PreparedChart {
     /// Prepares `chart` with `engine` and the custom scales of `registry`, the label engine and the
     /// registry of the evaluator that installs it. It fails for an empty chart, which this version
-    /// of the evaluator does not draw, for a chart with a widget leaf, a widget that a plot
-    /// declares, or a widget of a variable, which it does not draw either, and for a chart with a
-    /// geo plot without the `geo` feature.
+    /// of the evaluator does not draw, and for a chart with a geo plot without the `geo` feature.
     pub fn new(chart: Chart, engine: &LabelEngine, registry: &Registry) -> Result<Self> {
         if matches!(chart.root().node, Some(Node::Empty(_))) {
             return Err(EvalError::Unsupported("an empty chart".into()));
         }
-        drawn_widgets(&chart.resolve())?;
         for plot in &chart.resolve().tree.plots {
             if let (Some(Coord::Geo(_)), false) = (plot.plot.coord.as_ref(), geo::SUPPORTED) {
                 return Err(EvalError::Unsupported(
@@ -213,6 +212,12 @@ impl PreparedChart {
         }
         crate::convert::format::check(&chart, engine)?;
         let states = selection::states(&chart)?;
+        let variables = (chart.variables().iter())
+            .filter_map(|variable| {
+                let initial = chart.value(variable.initial.as_ref()?).clone();
+                Some((variable.name.clone(), initial))
+            })
+            .collect();
         let (tree, nodes, drawn, kinds, warnings, identities, projection_identities, plot_groups) = {
             let resolved = chart.resolve();
             let kinds = (resolved.scales.iter())
@@ -255,6 +260,7 @@ impl PreparedChart {
             drawn,
             kinds,
             states,
+            variables,
             warnings,
             identities,
             projection_identities,
@@ -270,7 +276,8 @@ impl PreparedChart {
 
 impl ChartEvaluator {
     /// Prepares `chart` with the cascade of its style table, a label engine, and the custom scales
-    /// of `registry`, as [`PreparedChart::new`] does, with the initial clauses of its selections.
+    /// of `registry`, as [`PreparedChart::new`] does, with the initial clauses of its selections
+    /// and the initial values of its variables.
     pub fn new(
         chart: Chart,
         cascade: Arc<Cascade>,
@@ -285,6 +292,7 @@ impl ChartEvaluator {
             drawn,
             kinds,
             states,
+            variables,
             warnings,
             identities,
             projection_identities,
@@ -308,6 +316,8 @@ impl ChartEvaluator {
             plot_groups,
             state: EvaluationState {
                 selections: states,
+                held: variables.clone(),
+                variables,
                 ..EvaluationState::default()
             },
             revision: 0,
@@ -443,6 +453,7 @@ impl ChartEvaluator {
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,
             widgets: &prepared.widgets,
+            engine: &self.engine,
         };
         let layout = &prepared.lowered.layout;
         let measured = match (self.measured.take(), size) {
@@ -741,14 +752,13 @@ impl ChartEvaluator {
                 .labels(plot, fit, guide.labels[side].0, slot);
             marks.extend(labels.map(SceneMark::from));
         }
-        // Each drawing of each widget, in its slab, at the value of its clause.
+        // Each drawing of each widget, in its slab or in the box of its leaf, at the value of its
+        // clause or of its variable.
         let mut widgets: Vec<EvaluatedWidget> = (prepared.widgets.iter())
             .map(|widget| widget.evaluated.clone())
             .collect();
-        for (id, slot) in layout::widget_slots(&prepared.widgets, &prepared.lowered, &solution) {
-            let (SlabId::Widget { widget, .. } | SlabId::HeldWidget(widget)) = id else {
-                continue;
-            };
+        for (widget, slot) in layout::widget_slots(&prepared.widgets, &prepared.lowered, &solution)
+        {
             let prepared_widget = &prepared.widgets[widget];
             let evaluated = &prepared_widget.evaluated;
             let value = self.widget_value(evaluated);
@@ -787,7 +797,9 @@ impl ChartEvaluator {
     /// Installs `prepared` in place of the chart, and carries the state of the old chart by
     /// `options`: the fitted domains of its scales and projections, the views of pans and zooms of
     /// scales of the same type and fields,
-    /// the clauses of its selections, as they stand at the installation, and the modes that a
+    /// the clauses of its selections, as they stand at the installation, the value of each
+    /// variable that the new chart declares with the same type, in place of its initial value,
+    /// and the modes that a
     /// widget or the host turned on or off, which stand while the new chart declares them. A scale carries over
     /// when the new chart has a scale with its identity and its kind of fit, and a projection when
     /// the new chart has a projection with its identity. The new chart keeps the computed styles
@@ -800,11 +812,21 @@ impl ChartEvaluator {
             drawn,
             kinds,
             states,
+            variables,
             warnings,
             identities,
             projection_identities,
             plot_groups,
         } = prepared;
+        // A variable keeps its value while the new chart declares it with the type of the value.
+        let variables: BTreeMap<String, ArrayRef> = (variables.into_iter())
+            .map(|(name, initial)| {
+                let kept = (self.state.variables.get(&name))
+                    .filter(|value| value.data_type() == initial.data_type());
+                let value = kept.cloned().unwrap_or(initial);
+                (name, value)
+            })
+            .collect();
         let new_resolved = chart.resolve();
         let old_resolved = self.chart.resolve();
         let mut views = BTreeMap::new();
@@ -883,6 +905,8 @@ impl ChartEvaluator {
         self.plot_groups = plot_groups;
         self.state = EvaluationState {
             selections: states,
+            held: variables.clone(),
+            variables,
             views,
             carried,
             projections,
@@ -955,6 +979,35 @@ impl ChartEvaluator {
         }
     }
 
+    /// The size that a chart of widget leaves alone lays out at for `host`: the width of the host,
+    /// or the chart's `width`, or else the preferred width of its widgets, and the height that its
+    /// widgets need at that width, whatever the height of the host. `None` for a chart with a
+    /// plot, which takes the size that its host gives it. A host that gives the chart the height
+    /// of its content, such as an element of a page, reads the size after each evaluation.
+    pub fn content_size(&mut self, host: &HostInputs) -> Result<Option<[f32; 2]>> {
+        if !avenger_chart::table::widgets_alone([self.chart.root()]) {
+            return Ok(None);
+        }
+        // An evaluation prepares the widgets and their layout at the styles of the host.
+        self.restyle(host);
+        if self.prepared.is_none() {
+            self.evaluate(host)?;
+        }
+        let prepared = self.prepared.as_ref().expect("the chart is prepared");
+        let styles = self.styles.as_ref().expect("the styles are computed");
+        let width = host.width.or(self.chart.message().width);
+        let options = layout::solve_options([width, None], &styles[self.nodes.chart]);
+        let mut measurer = Measurer {
+            guides: &prepared.guides,
+            geo_plots: &prepared.geo_plots,
+            widgets: &prepared.widgets,
+            engine: &self.engine,
+        };
+        let measured = prepared.lowered.layout.measure(&options, &mut measurer)?;
+        let size = measured.solution().size();
+        Ok(Some([size.width, size.height]))
+    }
+
     /// The names of the chart's modes that are on, in the chart's order: one mode of each group,
     /// the first until a mode widget or [`ChartEvaluator::set_mode`] turns on another, and each
     /// toggle that is on.
@@ -1012,27 +1065,59 @@ impl ChartEvaluator {
         modes.is_empty() || modes.iter().any(|name| self.is_on(name))
     }
 
+    /// The value of each variable of the chart, by name: a scalar of the type of the variable,
+    /// which starts from the variable's initial value.
+    pub fn variables(&self) -> &BTreeMap<String, ArrayRef> {
+        &self.state.variables
+    }
+
+    /// Sets the variable `name` to `value`, a scalar of the type of the variable, as a host does
+    /// to restore a saved value. The widgets of the variable draw the value at the next
+    /// evaluation, and the extent of a slider holds a value outside its domain. Returns whether
+    /// the chart declares the variable with the type of `value`, and sets nothing otherwise.
+    pub fn set_variable(&mut self, name: &str, value: ArrayRef) -> bool {
+        let Some(own) = self.state.variables.get_mut(name) else {
+            return false;
+        };
+        if value.len() != 1 || value.data_type() != own.data_type() {
+            return false;
+        }
+        *own = value.clone();
+        self.state.held.insert(name.to_string(), value);
+        self.prepared = None;
+        self.measured = None;
+        true
+    }
+
     /// The value that `widget`, a widget of an evaluation of the chart, shows: from its clause in
-    /// the state of its selection, or whether the chart's modes are on.
+    /// the state of its selection, from the value of its variable, or whether the chart's modes
+    /// are on.
     pub fn widget_value(&self, widget: &EvaluatedWidget) -> WidgetValue {
         let state = (widget.selection()).and_then(|name| self.state.selections.get(name));
-        widget.value(state, |name| self.is_on(name))
+        let variable = (widget.variable()).and_then(|name| self.state.variables.get(name));
+        widget.value(state, variable, |name| self.is_on(name))
     }
 
     /// Writes `value` of `widget`, a widget of an evaluation of the chart: its clause to its
-    /// selection, in place of its clause, or no clause in its clear state, or the chart's modes.
-    /// Returns the name of the selection that it wrote, or `None` for a mode widget.
+    /// selection, in place of its clause, or no clause in its clear state, the value of its
+    /// variable, or the chart's modes. Returns the selection or the variable that it wrote, or
+    /// `None` for a mode widget and for a value that the widget does not write.
     pub fn write_widget(
         &mut self,
         widget: &EvaluatedWidget,
         value: &WidgetValue,
-    ) -> Option<String> {
+    ) -> Option<Written> {
         match (&widget.target, &widget.spec, value) {
             (WidgetTarget::Selection { selection, .. }, _, _) => {
                 let mut states = self.state.selections.clone();
                 widget.write(states.get_mut(selection)?, value);
                 self.set_selections(states);
-                Some(selection.clone())
+                Some(Written::Selection(selection.clone()))
+            }
+            (WidgetTarget::Variable { variable, .. }, _, _) => {
+                let scalar = widget.scalar_for(value)?;
+                *self.state.variables.get_mut(variable)? = scalar;
+                Some(Written::Variable(variable.clone()))
             }
             (WidgetTarget::Modes, WidgetSpec::ModeGroup { modes, .. }, WidgetValue::Item(item)) => {
                 if let Some(name) = item.and_then(|item| modes.get(item)) {
@@ -1405,29 +1490,13 @@ impl ChartEvaluator {
     }
 }
 
-/// The reason that this version of the evaluator rejects a chart with a widget leaf, in the places
-/// that read the nodes of a prepared chart.
-pub(crate) const NO_WIDGET_LEAF: &str = "a prepared chart has no widget leaf";
-
-/// Fails for a chart with a widget that this version of the evaluator does not draw: a widget
-/// leaf, a widget that a plot declares, or a widget of a variable. The widgets that it draws are
-/// the widgets of layers that write selections or set the chart's modes.
-fn drawn_widgets(resolved: &Resolved) -> Result<()> {
-    for declaration in &resolved.tree.widgets {
-        let what = match declaration.site {
-            WidgetSite::Leaf(_) => "a widget leaf",
-            WidgetSite::Plot(_) => "a widget that a plot declares",
-            WidgetSite::Layer(_) if declaration.widget.variable().is_some() => {
-                "a widget of a variable"
-            }
-            WidgetSite::Layer(_) => continue,
-        };
-        return Err(EvalError::Unsupported(format!(
-            "{what}, at `{}`,",
-            declaration.path
-        )));
-    }
-    Ok(())
+/// The state of a chart that a widget wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// A clause of the selection of the name.
+    Selection(String),
+    /// The value of the variable of the name.
+    Variable(String),
 }
 
 /// The names of the owners of the clauses that the chart of `resolved` can hold of its own: the
@@ -1738,6 +1807,8 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
             drawn,
             styles,
             nodes: &nodes.widgets,
+            leaves: &nodes.leaves,
+            held: &state.held,
             engine,
         },
         &mut warnings,

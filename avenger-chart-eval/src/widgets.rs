@@ -1,20 +1,26 @@
-//! The widgets of a chart: the controls that layers declare under keys, which write clauses of the
-//! chart's selections or turn the chart's modes on and off. The copies of one key that share a widget are its
-//! group, whose spec, domain, and title the evaluator prepares once, and whose value is the clause
-//! of its identity in the state of its selection, or whether the chart's modes are on. A widget draws once on the
-//! node that holds its group, or once beside each plot of the group when the node's part rule for
-//! widgets keeps it.
+//! The widgets of a chart: the controls that layers, plots, and widget leaves declare under keys,
+//! which write clauses of the chart's selections, set the chart's variables, or turn the chart's
+//! modes on and off. The copies of one key that share a widget are its group, whose spec and
+//! domain the evaluator prepares once, and whose value is the clause of its identity in the state
+//! of its selection, the value of its variable, or whether the chart's modes are on. The copies of
+//! the plots and the layers of a group draw once in the guide area of the node that holds them, or
+//! once beside each plot when the node's part rule for widgets keeps it, and each leaf of the
+//! group draws in its own cell.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use arrow::{
-    array::{new_null_array, Array, ArrayRef, AsArray, Float64Array, RecordBatch, UInt32Array},
+    array::{
+        new_null_array, Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array,
+        ListArray, RecordBatch, StructArray, UInt32Array,
+    },
+    buffer::OffsetBuffer,
     compute::{cast, concat, sort_to_indices, take},
     datatypes::{DataType, Float64Type},
 };
 use avenger_chart::{
     proto::{self, widget, widget_domain},
-    resolve::{Identity, Resolved, WidgetGroup},
+    resolve::{Identity, Resolved, Tree, WidgetGroup, WidgetSite},
     Chart,
 };
 use avenger_eventstream::{
@@ -100,7 +106,8 @@ pub enum WidgetValue {
     /// The ends of a range slider.
     Range([f64; 2]),
     /// The position of the item of a radio group, or `None` for its clearing item, or the position
-    /// of the mode that is on in the group of a mode widget.
+    /// of the mode that is on in the group of a mode widget. A position past the items is a value
+    /// of a variable that is no item, which draws no chosen item.
     Item(Option<usize>),
     /// The positions of the checked items of a check box list.
     Items(Vec<usize>),
@@ -113,12 +120,20 @@ pub enum WidgetValue {
 pub enum WidgetTarget {
     /// The widget's clause of `selection`, over `column`.
     Selection { selection: String, column: String },
+    /// The value of the chart's variable `variable`, a scalar of `data_type`.
+    Variable {
+        variable: String,
+        data_type: DataType,
+    },
     /// The chart's modes.
     Modes,
 }
 
-/// A widget of an evaluation: its identity, what it writes, its title, its spec, its style, and
-/// the rectangle of each of its drawings in the scene.
+/// A widget of an evaluation in one place: its identity, what it writes, its title, its spec, its
+/// style, and the rectangle of each of its drawings in the scene. The copies of a widget that its
+/// plots and its layers declare are one widget of an evaluation, which draws in their guide areas,
+/// and each leaf of the widget is one more, which draws in the leaf's cell. They have one
+/// identity, so they show one value and move together.
 #[derive(Clone, Debug)]
 pub struct EvaluatedWidget {
     pub key: String,
@@ -132,8 +147,13 @@ pub struct EvaluatedWidget {
     pub spec: WidgetSpec,
     pub style: WidgetStyle,
     /// The side of the plot or the concat that the widget stands on, along which the items of a
-    /// radio group or a check box list run.
+    /// radio group or a check box list run. A leaf stands on no side.
     pub side: GuideSide,
+    /// The path of the widget leaf whose cell the widget draws in, such as
+    /// `root.concat.children[0].widget`, or `None` for a widget that draws in a guide area. The
+    /// items of a radio group or a check box list of a leaf run in a row where the row fits the
+    /// width of the cell, and in a column where it does not.
+    pub leaf: Option<String>,
     /// The left, top, width, and height of each drawing.
     pub rects: Vec<[f32; 4]>,
 }
@@ -147,11 +167,21 @@ impl EvaluatedWidget {
         )
     }
 
-    /// The name of the selection that the widget writes, or `None` for a mode widget.
+    /// The name of the selection that the widget writes, or `None` for a widget of a variable
+    /// and for a mode widget.
     pub fn selection(&self) -> Option<&str> {
         match &self.target {
             WidgetTarget::Selection { selection, .. } => Some(selection),
-            WidgetTarget::Modes => None,
+            WidgetTarget::Variable { .. } | WidgetTarget::Modes => None,
+        }
+    }
+
+    /// The name of the variable that the widget sets, or `None` for a widget of a selection and
+    /// for a mode widget.
+    pub fn variable(&self) -> Option<&str> {
+        match &self.target {
+            WidgetTarget::Variable { variable, .. } => Some(variable),
+            WidgetTarget::Selection { .. } | WidgetTarget::Modes => None,
         }
     }
 
@@ -161,11 +191,13 @@ impl EvaluatedWidget {
         Some(&state?.clauses[position])
     }
 
-    /// The value that the widget shows for `state`, the state of its selection, with `on`, which
-    /// tells whether a mode of the chart is on.
+    /// The value that the widget shows for `state`, the state of its selection, or for
+    /// `variable`, the value of its variable, with `on`, which tells whether a mode of the chart
+    /// is on.
     pub(crate) fn value(
         &self,
         state: Option<&SelectionState>,
+        variable: Option<&ArrayRef>,
         on: impl Fn(&str) -> bool,
     ) -> WidgetValue {
         match (&self.target, &self.spec) {
@@ -178,12 +210,25 @@ impl EvaluatedWidget {
             (WidgetTarget::Selection { column, .. }, spec) => {
                 spec.value(column, self.clause(state))
             }
+            (WidgetTarget::Variable { data_type, .. }, spec) => {
+                let null = new_null_array(data_type, 1);
+                spec.variable_value(variable.unwrap_or(&null))
+            }
             (WidgetTarget::Modes, _) => WidgetValue::Item(None),
         }
     }
 
-    /// The clause that the widget writes for `value`, or `None` in its clear state and for a mode
-    /// widget.
+    /// The scalar that the widget sets its variable to for `value`, or `None` for a widget that
+    /// sets no variable and for a value that is not of the widget's kind.
+    pub fn scalar_for(&self, value: &WidgetValue) -> Option<ArrayRef> {
+        let WidgetTarget::Variable { data_type, .. } = &self.target else {
+            return None;
+        };
+        self.spec.scalar(value, data_type)
+    }
+
+    /// The clause that the widget writes for `value`, or `None` in its clear state, for a widget
+    /// of a variable, and for a mode widget.
     pub fn clause_for(&self, value: &WidgetValue) -> Option<Clause> {
         let WidgetTarget::Selection { column, .. } = &self.target else {
             return None;
@@ -235,6 +280,17 @@ fn numbers(values: &ArrayRef) -> Vec<f64> {
             .flatten()
             .collect(),
         Err(_) => Vec::new(),
+    }
+}
+
+/// The numbers of `values`, the values of a variable or of the domain of its slider, without
+/// nulls: the numbers of [`numbers`], and for dates, the whole numbers that hold them, such as
+/// the days of a date, which [`number`] sets back as dates. A slider of a selection writes its
+/// range as numbers, which a column of dates does not compare with, so it reads numbers alone.
+fn variable_numbers(values: &ArrayRef) -> Vec<f64> {
+    match cast(values, &DataType::Float64) {
+        Ok(_) => numbers(values),
+        Err(_) => (cast(values, &DataType::Int64).as_ref()).map_or_else(|_| Vec::new(), numbers),
     }
 }
 
@@ -359,6 +415,122 @@ impl WidgetSpec {
         };
         condition.map(|condition| vec![condition])
     }
+
+    /// The value that the widget shows for `scalar`, the value of its variable: the number of a
+    /// slider, the `low` and the `high` of the struct of a range slider, the position of the item
+    /// of a radio group, the positions of the items that the list of a check box list holds, and
+    /// the Boolean of a check box. A variable has no clear state, so a null draws no value: a
+    /// slider at the start of its domain, a range slider at its ends, a radio group at its
+    /// clearing item, a check box list without a checked item, and a check box unchecked. A value
+    /// of a radio group that is no item is a position past the items.
+    pub fn variable_value(&self, scalar: &ArrayRef) -> WidgetValue {
+        let null = scalar.is_empty() || scalar.is_null(0);
+        match self {
+            Self::Slider { domain, .. } => {
+                let value = variable_numbers(scalar).first().copied();
+                WidgetValue::Number(value.unwrap_or(domain[0]))
+            }
+            Self::RangeSlider { domain, .. } => {
+                let end = |name: &str, end: f64| {
+                    (scalar.as_struct_opt().filter(|_| !null))
+                        .and_then(|ends| {
+                            variable_numbers(ends.column_by_name(name)?)
+                                .first()
+                                .copied()
+                        })
+                        .unwrap_or(end)
+                };
+                WidgetValue::Range([end("low", domain[0]), end("high", domain[1])])
+            }
+            Self::Radio { items, .. } => WidgetValue::Item(match null {
+                true => None,
+                false => {
+                    let value = &texts(scalar)[0];
+                    let item = texts(items).iter().position(|item| item == value);
+                    Some(item.unwrap_or(items.len()))
+                }
+            }),
+            Self::Checkboxes { items, .. } => {
+                let held = match (scalar.as_list_opt::<i32>(), null) {
+                    (Some(list), false) => texts(&list.value(0)),
+                    _ => Vec::new(),
+                };
+                let checked = (texts(items).iter().enumerate())
+                    .filter(|(_, item)| held.contains(item))
+                    .map(|(index, _)| index)
+                    .collect();
+                WidgetValue::Items(checked)
+            }
+            Self::Checkbox { .. } => WidgetValue::Checked(
+                !null && (scalar.as_boolean_opt()).is_some_and(|checked| checked.value(0)),
+            ),
+            Self::ModeGroup { .. } => WidgetValue::Item(None),
+            Self::ModeToggle { .. } => WidgetValue::Checked(false),
+        }
+    }
+
+    /// The scalar of `data_type`, the type of the widget's variable, that the widget sets for
+    /// `value`: the value at the thumb of a slider, a struct of the `low` and the `high` of a range
+    /// slider, the chosen item of a radio group or a null for its clearing item, a list of the
+    /// checked items of a check box list in the order of its items, and whether a check box is
+    /// checked. A thumb at an end of the domain sets the value of that end. `None` for a mode
+    /// widget, and for a value that is not of the widget's kind or that `data_type` cannot hold.
+    pub fn scalar(&self, value: &WidgetValue, data_type: &DataType) -> Option<ArrayRef> {
+        match (self, value) {
+            (Self::Slider { .. }, WidgetValue::Number(value)) => number(*value, data_type),
+            (Self::RangeSlider { .. }, WidgetValue::Range(ends)) => {
+                let DataType::Struct(fields) = data_type else {
+                    return None;
+                };
+                let columns = (fields.iter())
+                    .map(|field| match field.name().as_str() {
+                        "low" => number(ends[0], field.data_type()),
+                        "high" => number(ends[1], field.data_type()),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let ends = StructArray::try_new(fields.clone(), columns, None).ok()?;
+                Some(Arc::new(ends))
+            }
+            (Self::Radio { .. }, WidgetValue::Item(None)) => Some(new_null_array(data_type, 1)),
+            (Self::Radio { items, .. }, WidgetValue::Item(Some(item))) if *item < items.len() => {
+                cast(&items.slice(*item, 1), data_type).ok()
+            }
+            (Self::Checkboxes { items, .. }, WidgetValue::Items(checked)) => {
+                let DataType::List(field) = data_type else {
+                    return None;
+                };
+                let mut checked: Vec<u32> = (checked.iter().map(|item| *item as u32))
+                    .filter(|item| (*item as usize) < items.len())
+                    .collect();
+                checked.sort_unstable();
+                checked.dedup();
+                let held = take(items.as_ref(), &UInt32Array::from(checked), None).ok()?;
+                let held = cast(&held, field.data_type()).ok()?;
+                let offsets = OffsetBuffer::from_lengths([held.len()]);
+                let list = ListArray::try_new(field.clone(), offsets, held, None).ok()?;
+                Some(Arc::new(list))
+            }
+            (Self::Checkbox { .. }, WidgetValue::Checked(checked)) => {
+                let checked: ArrayRef = Arc::new(BooleanArray::from(vec![*checked]));
+                cast(&checked, data_type).ok()
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The scalar of `data_type` of the number `value` of a slider: the number itself in a type of
+/// fractions, and the nearest whole number in a type of whole numbers, of dates, or of times.
+fn number(value: f64, data_type: &DataType) -> Option<ArrayRef> {
+    if data_type.is_floating() || matches!(data_type, DataType::Decimal128(..)) {
+        let value: ArrayRef = Arc::new(Float64Array::from(vec![value]));
+        return cast(&value, data_type).ok();
+    }
+    let whole: ArrayRef = Arc::new(Int64Array::from(vec![value.round() as i64]));
+    // A date of days and a time of 32 bits cast from a whole number of 32 bits alone.
+    (cast(&whole, data_type).ok())
+        .or_else(|| cast(&cast(&whole, &DataType::Int32).ok()?, data_type).ok())
 }
 
 /// The name of a widget's kind, the `type` of its `widget` style node.
@@ -413,7 +585,8 @@ pub enum ControlView {
 
 impl<State: Send + Sync + 'static> Control<State> {
     /// The control of `widget`, named by its owner and titled by its title, without a title when
-    /// its title is empty, whose items, for a radio group or a check box list, run along its side.
+    /// its title is empty, whose items, for a radio group or a check box list, run along its side,
+    /// or for a leaf, in a row where the row fits its width.
     /// It reads its value from the state with `read` and writes each new value with `write`. A slider's gesture, which writes many
     /// values, ends with `settle` and its last value, and each change of the other kinds is a
     /// gesture of its own, which `write` alone ends.
@@ -425,9 +598,10 @@ impl<State: Send + Sync + 'static> Control<State> {
     ) -> Self {
         let owner = widget.owner();
         let (id, title, spec) = (owner.as_str(), &widget.title, &widget.spec);
-        let direction = match widget.side.is_vertical() {
-            true => RadioDirection::Column,
-            false => RadioDirection::Row,
+        let direction = match (&widget.leaf, widget.side.is_vertical()) {
+            (Some(_), _) => RadioDirection::Auto,
+            (None, true) => RadioDirection::Column,
+            (None, false) => RadioDirection::Row,
         };
         let read: Read<State> = Arc::new(read);
         let write: Write<State> = Arc::new(write);
@@ -817,22 +991,33 @@ fn part_palette(own: &Palette, style: &ComputedStyle, background: [f32; 4]) -> P
     Palette::shaded(normal, hovered, pressed, background)
 }
 
-/// A widget prepared without a size: its evaluated form without rectangles, where it stands, its
-/// measurements, and its control over its value alone.
+/// Where a prepared widget draws.
+pub(crate) enum WidgetPlace {
+    /// The guide areas of the plots and the layers of its group.
+    Guide {
+        /// The path of the node that holds the plots and the layers of the group, whose part
+        /// rule for widgets decides how many times the widget draws.
+        owner: String,
+        /// The plots of the group and of its layers, by their positions in `Tree::plots`.
+        plots: Vec<usize>,
+    },
+    /// The cell of a widget leaf, by its position in `Tree::leaves`.
+    Leaf(usize),
+}
+
+/// A widget prepared without a size in one place: its evaluated form without rectangles, where it
+/// stands, its measure, and its control over its value alone.
 pub(crate) struct PreparedWidget {
     pub(crate) evaluated: EvaluatedWidget,
+    pub(crate) place: WidgetPlace,
     pub(crate) side: GuideSide,
     /// The gap between the widget and what stands inside it.
     pub(crate) offset: f32,
-    /// The path of the node that holds the widget's group, whose part rule for widgets decides how
-    /// many times it draws.
-    pub(crate) owner: String,
-    /// The plots of the layers of the group, by their positions in `Tree::plots`.
-    pub(crate) plots: Vec<usize>,
-    /// The widget's length along its side.
-    pub(crate) length: f32,
-    /// The widget's thickness across its side.
-    pub(crate) thickness: f32,
+    /// The computed `width` of the widget, or `None` for `auto`.
+    pub(crate) width: Option<f32>,
+    /// The preferred width of the widget, its `width` or the width of its content, and the
+    /// height that it needs at that width.
+    pub(crate) preferred: [f32; 2],
     control: Control<WidgetValue>,
 }
 
@@ -842,9 +1027,28 @@ pub(crate) struct WidgetInputs<'a> {
     pub(crate) resolved: &'a Resolved<'a>,
     pub(crate) drawn: &'a [RecordBatch],
     pub(crate) styles: &'a ComputedStyles,
-    /// The nodes of each group, by its position in `Resolved::widgets`.
-    pub(crate) nodes: &'a [WidgetNodes],
+    /// The nodes of each group that a plot or a layer declares, by its position in
+    /// `Resolved::widgets`.
+    pub(crate) nodes: &'a [Option<WidgetNodes>],
+    /// The nodes of each widget leaf, by its position in `Tree::leaves`.
+    pub(crate) leaves: &'a [WidgetNodes],
+    /// The value of each variable that the extent of its slider holds, by name.
+    pub(crate) held: &'a BTreeMap<String, ArrayRef>,
     pub(crate) engine: &'a LabelEngine,
+}
+
+/// The path of the innermost node that holds the plots and the layers that declare a copy of
+/// `group`, whose guide area draws the widget, or `None` for a group of leaves alone.
+pub(crate) fn guide_owner(tree: &Tree, group: &WidgetGroup) -> Option<String> {
+    (group.members.iter())
+        .filter(|member| !matches!(member.site, WidgetSite::Leaf(_)))
+        .map(|member| tree.site_path(member.site).to_string())
+        .reduce(|held, path| {
+            let common = (held.split('.').zip(path.split('.')))
+                .take_while(|(held, path)| held == path)
+                .map(|(step, _)| step);
+            common.collect::<Vec<_>>().join(".")
+        })
 }
 
 /// The values that the domain of `group` fits, with whether its fit contains zero and whether they
@@ -881,10 +1085,10 @@ fn domain_values(
     })
 }
 
-/// The interval of `values` for a slider: the two explicit ends, or the least and the greatest
-/// number, with zero when the fit asks for it. `None` without numbers.
-fn interval(values: &ArrayRef, explicit: bool, zero: Option<bool>) -> Option<[f64; 2]> {
-    let numbers = numbers(values);
+/// The interval of `numbers`, the numbers of the values of a slider's domain: the two explicit
+/// ends, or the least and the greatest number, with zero when the fit asks for it. `None` without
+/// numbers.
+fn interval(numbers: &[f64], explicit: bool, zero: Option<bool>) -> Option<[f64; 2]> {
     if explicit {
         return (numbers.len() == 2).then(|| [numbers[0], numbers[1]]);
     }
@@ -932,8 +1136,15 @@ fn side_of(side: i32, style: &ComputedStyle) -> GuideSide {
     }
 }
 
-/// The spec of `group`, or the reason that the widget does not draw.
-fn spec(chart: &Chart, group: &WidgetGroup, drawn: &[RecordBatch]) -> Result<WidgetSpec, String> {
+/// The spec of `group`, or the reason that the widget does not draw. The extent of a slider or a
+/// range slider of a variable holds `held`, the value of its variable when the chart was
+/// installed or the host last set it, so a first value outside the domain has a place on the rail.
+fn spec(
+    chart: &Chart,
+    group: &WidgetGroup,
+    drawn: &[RecordBatch],
+    held: Option<&ArrayRef>,
+) -> Result<WidgetSpec, String> {
     let kind = (group.widget.kind.as_ref()).ok_or("the widget has no kind")?;
     let domain = domain_values(chart, group, drawn);
     let step = |step: Option<&proto::ValueRef>| {
@@ -942,8 +1153,23 @@ fn spec(chart: &Chart, group: &WidgetGroup, drawn: &[RecordBatch]) -> Result<Wid
     let format = |labels: Option<&proto::Labels>| {
         labels.map_or_else(String::new, |labels| labels.format.clone())
     };
+    // A slider of a variable runs over dates too, by the whole numbers that hold them.
+    let read = match group.widget.variable() {
+        Some(_) => variable_numbers,
+        None => numbers,
+    };
     let interval = || {
-        (domain.as_ref()).and_then(|(values, zero, explicit)| interval(values, *explicit, *zero))
+        let [low, high] = (domain.as_ref())
+            .and_then(|(values, zero, explicit)| interval(&read(values), *explicit, *zero))?;
+        // The numbers of the held value: one of a slider, and the two of a range slider's struct.
+        let held: Vec<f64> = match held.map(|held| (held, held.as_struct_opt())) {
+            Some((_, Some(ends))) => (ends.columns().iter()).flat_map(variable_numbers).collect(),
+            Some((held, None)) => variable_numbers(held),
+            None => Vec::new(),
+        };
+        Some(held.iter().fold([low, high], |[low, high], value| {
+            [low.min(*value), high.max(*value)]
+        }))
     };
     let items = || (domain.as_ref()).and_then(|(values, _, explicit)| items(values, *explicit));
     Ok(match kind {
@@ -1010,102 +1236,177 @@ fn mode_label(mode: &proto::Mode) -> Text {
     }
 }
 
-/// The widgets of a chart, with a warning for each widget that does not draw, such as a slider
-/// whose domain holds no numbers. A widget whose node is hidden does not draw.
+/// The widgets of a chart in each place that they draw in, with a warning for each widget that
+/// does not draw, such as a slider whose domain holds no numbers. A widget whose node is hidden
+/// does not draw there.
 pub(crate) fn widgets(
     inputs: &WidgetInputs,
     warnings: &mut Vec<EvalWarning>,
 ) -> Vec<PreparedWidget> {
+    let tree = &inputs.resolved.tree;
     let mut prepared = Vec::new();
     for (index, group) in inputs.resolved.widgets.iter().enumerate() {
-        let nodes = &inputs.nodes[index];
-        let style = &inputs.styles[nodes.widget];
-        if style.is_hidden() {
+        // The guide areas of the plots and the layers of the group, then the cell of each leaf.
+        let guide =
+            (guide_owner(tree, group).zip(inputs.nodes[index].as_ref())).map(|(owner, nodes)| {
+                let mut plots: Vec<usize> = (group.members.iter())
+                    .filter_map(|member| match member.site {
+                        WidgetSite::Layer(layer) => Some(tree.layers[layer].plot),
+                        WidgetSite::Plot(plot) => Some(plot),
+                        WidgetSite::Leaf(_) => None,
+                    })
+                    .collect();
+                plots.dedup();
+                (WidgetPlace::Guide { owner, plots }, nodes)
+            });
+        let leaves = group.members.iter().filter_map(|member| match member.site {
+            WidgetSite::Leaf(leaf) => Some((WidgetPlace::Leaf(leaf), &inputs.leaves[leaf])),
+            _ => None,
+        });
+        let places: Vec<(WidgetPlace, &WidgetNodes)> = (guide.into_iter().chain(leaves))
+            .filter(|(_, nodes)| !inputs.styles[nodes.widget].is_hidden())
+            .collect();
+        if places.is_empty() {
             continue;
         }
-        let spec = match spec(inputs.chart, group, inputs.drawn) {
+        let variable = group.widget.variable().and_then(|name| {
+            let mut declared = inputs.chart.variables().iter();
+            let declared = declared.find(|variable| variable.name == *name)?;
+            let initial = declared.initial.as_ref()?;
+            Some((name, inputs.chart.value(initial).data_type().clone()))
+        });
+        let held = (variable.as_ref()).and_then(|(name, _)| inputs.held.get(*name));
+        let spec = match spec(inputs.chart, group, inputs.drawn, held) {
             Ok(spec) => spec,
             Err(reason) => {
                 let member = &group.members[0];
                 warnings.push(EvalWarning::NotDrawn {
-                    path: (inputs.resolved.tree).widget_path(member.site, member.index),
+                    path: tree.widget_path(member.site, member.index),
                     reason,
                 });
                 continue;
             }
         };
-        let target = match group.widget.selection_target() {
-            Some(target) => WidgetTarget::Selection {
+        let target = match (group.widget.selection_target(), variable) {
+            (Some(target), _) => WidgetTarget::Selection {
                 selection: target.selection.clone(),
                 column: target.column.clone(),
             },
-            None => WidgetTarget::Modes,
+            (None, Some((variable, data_type))) => WidgetTarget::Variable {
+                variable: variable.to_string(),
+                data_type,
+            },
+            (None, None) => WidgetTarget::Modes,
         };
-        // A widget without a title takes the name of its column, a mode widget of a toggle takes
-        // the toggle's label, and a mode widget of a group has none. A title without a text keeps
-        // that title, and a hidden title draws none.
-        let declared = group.widget.title.as_ref();
-        let title = match (crate::guides::authored(declared), &target, &spec) {
-            _ if inputs.styles[nodes.title].is_hidden() => Text::plain(""),
-            (Some(title), _, _) => Text::new(
-                title.text.as_str(),
-                crate::guides::title_syntax(Some(title)),
-            ),
-            (None, WidgetTarget::Selection { column, .. }, _) => Text::plain(column.as_str()),
-            (None, WidgetTarget::Modes, WidgetSpec::ModeToggle { mode }) => {
-                (inputs.chart.message().modes.iter())
-                    .find(|declared| &declared.name == mode)
-                    .map_or_else(|| Text::plain(mode.as_str()), mode_label)
-            }
-            (None, WidgetTarget::Modes, _) => Text::plain(""),
-        };
-        let side = side_of(group.widget.orient, style);
-        let evaluated = EvaluatedWidget {
-            key: group.key.clone(),
-            anchor: group.anchor.clone(),
-            target,
-            title,
-            spec,
-            style: widget_style(inputs.styles, nodes),
-            side,
-            rects: Vec::new(),
-        };
-        let control = Control::new(
-            &evaluated,
-            WidgetValue::clone,
-            |_, _| Rebuild::none(),
-            |_, _| Rebuild::none(),
-        );
-        let cx = WidgetContext {
-            engine: inputs.engine,
-            style: &evaluated.style,
-        };
-        let [along, across] = match side.is_vertical() {
-            true => [Direction::Vertical, Direction::Horizontal],
-            false => [Direction::Horizontal, Direction::Vertical],
-        };
-        let mut plots: Vec<usize> = (group.members.iter())
-            .filter_map(|member| member.layer())
-            .map(|layer| inputs.resolved.tree.layers[layer].plot)
-            .collect();
-        plots.dedup();
-        prepared.push(PreparedWidget {
-            side,
-            offset: style_number(style, Property::Offset),
-            owner: group.owner.clone(),
-            plots,
-            length: control.max_content(along, &cx),
-            thickness: control.max_content(across, &cx),
-            control,
-            evaluated,
-        });
+        for (place, nodes) in places {
+            let style = &inputs.styles[nodes.widget];
+            // A widget without a title takes the name of its column or of its variable, a mode
+            // widget of a toggle takes the toggle's label, and a mode widget of a group has
+            // none. A title without a text keeps that title, and a hidden title draws none.
+            let declared = group.widget.title.as_ref();
+            let title = match (crate::guides::authored(declared), &target, &spec) {
+                _ if inputs.styles[nodes.title].is_hidden() => Text::plain(""),
+                (Some(title), _, _) => Text::new(
+                    title.text.as_str(),
+                    crate::guides::title_syntax(Some(title)),
+                ),
+                (None, WidgetTarget::Selection { column, .. }, _) => Text::plain(column.as_str()),
+                (None, WidgetTarget::Variable { variable, .. }, _) => {
+                    Text::plain(variable.as_str())
+                }
+                (None, WidgetTarget::Modes, WidgetSpec::ModeToggle { mode }) => {
+                    (inputs.chart.message().modes.iter())
+                        .find(|declared| &declared.name == mode)
+                        .map_or_else(|| Text::plain(mode.as_str()), mode_label)
+                }
+                (None, WidgetTarget::Modes, _) => Text::plain(""),
+            };
+            let side = side_of(group.widget.orient, style);
+            let evaluated = EvaluatedWidget {
+                key: group.key.clone(),
+                anchor: group.anchor.clone(),
+                target: target.clone(),
+                title,
+                spec: spec.clone(),
+                style: widget_style(inputs.styles, nodes),
+                side,
+                leaf: match &place {
+                    WidgetPlace::Leaf(leaf) => Some(tree.leaves[*leaf].path.clone()),
+                    WidgetPlace::Guide { .. } => None,
+                },
+                rects: Vec::new(),
+            };
+            let control = Control::new(
+                &evaluated,
+                WidgetValue::clone,
+                |_, _| Rebuild::none(),
+                |_, _| Rebuild::none(),
+            );
+            let cx = WidgetContext {
+                engine: inputs.engine,
+                style: &evaluated.style,
+            };
+            let width = style.number(Property::Width);
+            let preferred =
+                width.unwrap_or_else(|| control.max_content(Direction::Horizontal, &cx));
+            prepared.push(PreparedWidget {
+                place,
+                side,
+                offset: style_number(style, Property::Offset),
+                width,
+                preferred: [preferred, control.height(preferred, &cx).size],
+                control,
+                evaluated,
+            });
+        }
     }
     prepared
 }
 
 impl PreparedWidget {
-    /// The marks of the widget at `value` in `slot`, its slab's rectangle past its offset, from the
-    /// start of the slot along its side, with the rectangle that it draws in.
+    /// The path of the node that holds the plots and the layers of the widget's group, or `None`
+    /// for a widget of a leaf.
+    pub(crate) fn owner(&self) -> Option<&str> {
+        match &self.place {
+            WidgetPlace::Guide { owner, .. } => Some(owner),
+            WidgetPlace::Leaf(_) => None,
+        }
+    }
+
+    /// Whether the widget draws in the guide area of the plot at `plot` in `Tree::plots`.
+    pub(crate) fn stands_by(&self, plot: usize) -> bool {
+        match &self.place {
+            WidgetPlace::Guide { plots, .. } => plots.contains(&plot),
+            WidgetPlace::Leaf(_) => false,
+        }
+    }
+
+    /// The length of the widget along its side and its thickness across it, in a guide area: its
+    /// preferred width and the height that it needs at that width.
+    pub(crate) fn extent(&self) -> [f32; 2] {
+        let [width, height] = self.preferred;
+        match self.side.is_vertical() {
+            true => [height, width],
+            false => [width, height],
+        }
+    }
+
+    /// The height that the widget needs at `width`, as the measure of its control gives it.
+    pub(crate) fn height(&self, engine: &LabelEngine, width: f32) -> Measurement {
+        let style = &self.evaluated.style;
+        self.control.height(width, &WidgetContext { engine, style })
+    }
+
+    /// The least width of the widget at `height`, as the measure of its control gives it.
+    pub(crate) fn min_width(&self, engine: &LabelEngine, height: f32) -> Measurement {
+        let style = &self.evaluated.style;
+        self.control.width(height, &WidgetContext { engine, style })
+    }
+
+    /// The marks of the widget at `value` in `slot`, with the rectangle that it draws in. A leaf
+    /// draws at the size of `slot`, its box. A widget of a guide area draws from the start of
+    /// `slot`, its slab's rectangle past its offset, along its side, and never longer than its
+    /// preferred length.
     pub(crate) fn draw(
         &self,
         engine: &LabelEngine,
@@ -1117,9 +1418,11 @@ impl PreparedWidget {
             style: &self.evaluated.style,
         };
         let [x, y, width, height] = slot;
-        let rect = match self.side.is_vertical() {
-            true => [x, y, width, height.min(self.length)],
-            false => [x, y, width.min(self.length), height],
+        let [length, _] = self.extent();
+        let rect = match (&self.place, self.side.is_vertical()) {
+            (WidgetPlace::Leaf(_), _) => slot,
+            (WidgetPlace::Guide { .. }, true) => [x, y, width, height.min(length)],
+            (WidgetPlace::Guide { .. }, false) => [x, y, width.min(length), height],
         };
         let placed = Placed {
             rect: Rect::new(rect[0], rect[1], rect[2], rect[3]),

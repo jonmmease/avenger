@@ -52,12 +52,13 @@ const view = await ChartView.create(canvas, bytes, {
   styles,
   colorScheme: "dark",
   transparent: true,
-  onChange: (change) => send(change.bytes), // { bytes, selections, modes, settled }
+  onChange: (change) => send(change.bytes), // { bytes, selections, variables, modes, settled }
   reports: "settled",
+  onLayout: ({ height }) => (canvas.style.height = `${height}px`), // a chart of widgets alone
 });
 view.setChart(newBytes, { fit: "keep" });
 view.setState(saved); // a whole state, such as from view.state()
-other.setState(change.bytes, { modes: false, views: false }); // only a change's selections
+other.setState(change.bytes, { modes: false, views: false }); // a change's selections and variables
 view.setMode("pan", true);
 view.clearSelection("brush");
 view.resetViews();
@@ -69,9 +70,10 @@ view.free();
 - `addFonts(bytes)` registers the faces of a font file for the views made after it.
 - `ChartView.create(canvas, bytes, options)` decodes the chart message, builds its app at the canvas's CSS size and the display's pixel ratio, and draws it. It rejects with the decoder's error for an invalid message, which includes a message of another format version, and with an error that says so in a browser without WebGPU. `options` gives the project's `styles`, the `colorScheme`, light by default, whether the view is `transparent`, and `wheel`.
 - `setChart(bytes, options)` replaces the chart. By default it fits each scale to the new rows and keeps the views of the scales and the selections where the new chart has the same structure. `options` says otherwise: `fit` is `"refit"`, `"keep"`, or `"extend"`, `views` is `"keep"` or `"drop"`, and `selections` is `"keep"` or `"reset"`. It throws the decoder's error for an invalid message.
-- `onChange` hears each change of the chart by its reader, after the view applies it: `bytes`, a change message of avenger-chart's format, which a Rust server reads with `ChangeMessage`, the names of the `selections` that it wrote, the `modes` that are on when it holds them, and whether it `settled`. `reports: "settled"` reports only the changes when a gesture ends, with the selections that the gesture wrote before it.
-- `state(parts)` gives the bytes of a change message of the chart's state: every selection's clauses, the modes that are on, and the domain of each scale that a pan or a zoom moved, or the parts that `parts` keeps, `{ selections, modes, views }`, each `true` by default.
-- `setState(bytes, parts)` applies a change message, such as `state()` or an `onChange` change, or the parts of it that `parts` names: `selections` is `true`, `false`, or the names of the selections to apply, and `modes` and `views` are `true` or `false`, all `true` by default. A selection that the message holds takes its clauses, with the resolution that this chart gives it, and one without clauses clears. Its modes, when it holds them, turn on and turn off the chart's other toggles. A scale whose domain it holds shows the domain, as a pan or a zoom leaves it. What the message does not hold stays as it is, and the selections, the modes, and the scales that this chart does not declare are left out, so a page can pass one chart's brush to another.
+- `onChange` hears each change of the chart by its reader, after the view applies it: `bytes`, a change message of avenger-chart's format, which a Rust server reads with `ChangeMessage`, the names of the `selections` that it wrote, the names of the `variables` that a widget set, whose values the bytes hold, the `modes` that are on when it holds them, and whether it `settled`. `reports: "settled"` reports only the changes when a gesture ends, with the selections that the gesture wrote and the variables that it set before it.
+- `onLayout` hears the size that a chart of widgets alone lays out at, `{ width, height }` in CSS pixels: the width of the canvas, and the height that the widgets need at that width, whatever the height of the canvas. The view calls it after it first lays the chart out and whenever the size changes, such as after a resize that puts the items of a check box list in a column, so that a page can give the canvas the height of its widgets. A chart with a plot takes the size of its canvas, and the view never calls it.
+- `state(parts)` gives the bytes of a change message of the chart's state: every selection's clauses, every variable's value, the modes that are on, and the domain of each scale that a pan or a zoom moved, or the parts that `parts` keeps, `{ selections, variables, modes, views }`, each `true` by default.
+- `setState(bytes, parts)` applies a change message, such as `state()` or an `onChange` change, or the parts of it that `parts` names: `selections` is `true`, `false`, or the names of the selections to apply, `variables` is `true`, `false`, or the names of the variables to apply, and `modes` and `views` are `true` or `false`, all `true` by default. A selection that the message holds takes its clauses, with the resolution that this chart gives it, and one without clauses clears. A variable that it holds takes its value, when the value has the type of the variable. Its modes, when it holds them, turn on and turn off the chart's other toggles. A scale whose domain it holds shows the domain, as a pan or a zoom leaves it. What the message does not hold stays as it is, and the selections, the variables, the modes, and the scales that this chart does not declare are left out, so a page can pass one chart's brush to another.
 - `setMode(name, on)` turns a mode on or off, as a mode widget does, `clearSelection(name)` clears a selection, and `resetViews()` returns every scale to its fit.
 - `setColorScheme(scheme)` draws the chart for a reader who prefers `"light"` or `"dark"`: its background, and the rules of its stylesheets' `prefers-color-scheme` conditions.
 - `free()` removes the view's listeners and its resize observer, and frees its GPU resources. A page frees the views that it no longer shows.
@@ -119,4 +121,4 @@ The module holds Arrow's compute kernels, the chart evaluator, the label engine,
 
 - Tooltips draw inside the canvas, so a tooltip near an edge of a small chart is clipped.
 - The library does not draw geo plots, whose tiles and projections are a feature of `avenger-chart-eval` that it does not turn on, or image marks, which it does not fetch.
-- A page reads a change's selections only as bytes: their clause values need a server, or a decoder that the library does not export yet. A page cannot hear tooltip contents.
+- A page reads a change's selections and variables only as bytes: the values of their clauses and of the variables need a server, or a decoder that the library does not export yet. A page cannot hear tooltip contents.
