@@ -52,6 +52,6 @@ The build of the Quarto runtime measured these sizes on 2026-11-27, with avenger
 
 | File | Raw | gzip | Brotli |
 |---|---|---|---|
-| `avenger_query_web_bg.wasm` | 23.66 MB | 8.14 MB | 5.28 MB |
+| `avenger_query_web_bg.wasm` | 24.36 MB | 8.38 MB | 5.42 MB |
 
 Over avenger-chart-web's module, which is 2.33 MB as Brotli, it holds DataFusion's logical plans with their decoder, optimizer, and planner, the operators and the functions that the plans of charts reach, the query graph, the functions of avenger's marks and compositions, and the functions of avenger-sql's library and the transforms, which a page builds from their names and state.
