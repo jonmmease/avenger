@@ -103,7 +103,7 @@ Three crates build WebAssembly packages, each over the one before it, whose modu
 | Package | Input | Adds | Brotli |
 |---|---|---|---|
 | avenger-chart-web | a chart's message | the renderer and the `<avenger-chart>` element | 2.33 MB |
-| avenger-query-web | the file of a document's baked graph, which the Quarto engine writes | `ChartGraph`, which runs a document's queries for the reader's selections and widgets | 5.42 MB |
+| avenger-query-web | the file of a document's baked graph, which the Quarto engine writes | `ChartGraph`, which runs a document's queries for the reader's selections and widgets | 5.46 MB |
 | avenger-sql-web | a project's files | `SqlProject`, which builds charts from avenger-sql, with the features of an editor | 6.75 MB |
 
 ## Sizes
