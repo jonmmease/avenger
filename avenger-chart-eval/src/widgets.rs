@@ -6,8 +6,24 @@
 //! the plots and the layers of a group draw once in the guide area of the node that holds them, or
 //! once beside each plot when the node's part rule for widgets keeps it, and each leaf of the
 //! group draws in its own cell.
+//!
+//! A summary or a data domain of a widget fits by its fit fields as the domain of a scale does,
+//! through the fit of avenger-scales. The extent of a slider or a range slider is the domain that
+//! a linear scale fits from the values with the domain's `zero`, `nice`, `pin`, and
+//! `domain_empty`, or that a time scale fits for dates and timestamps. The items of a radio group
+//! or a check box list are the categories that an ordinal scale fits with the domain's `sort`,
+//! without the null category. An explicit domain takes no fit.
+//!
+//! A slider or a range slider runs over numbers. Over dates or timestamps, its numbers are the
+//! whole numbers that hold them in the type of its domain: the days of a `Date32`, the
+//! milliseconds of a `Date64`, and the units of a `Timestamp`. Its step is a duration, its
+//! readout shows dates or timestamps as the label engine formats them, and it writes the ends of
+//! its clause and the value of its variable in the type of its domain.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use arrow::{
     array::{
@@ -15,8 +31,8 @@ use arrow::{
         ListArray, RecordBatch, StructArray, UInt32Array,
     },
     buffer::OffsetBuffer,
-    compute::{cast, concat, sort_to_indices, take},
-    datatypes::{DataType, Float64Type},
+    compute::{cast, filter, is_not_null, take},
+    datatypes::{DataType, Float64Type, TimeUnit},
 };
 use avenger_chart::{
     proto::{self, widget, widget_domain},
@@ -27,13 +43,23 @@ use avenger_eventstream::{
     scene::SceneGraphEvent,
     stream::{Disposition, Rebuild},
 };
+use avenger_format::PrecisionSharing;
 use avenger_guides::GuideSide;
 use avenger_layout::{Direction, Measurement, Rect};
-use avenger_scales::scalar::Scalar;
+use avenger_scales::{
+    scalar::Scalar,
+    scales::{
+        domain_summary::{DomainOptions, DomainSummary},
+        linear::LinearScale,
+        ordinal::OrdinalScale,
+        time::TimeScale,
+        ScaleImpl,
+    },
+};
 use avenger_scenegraph::marks::mark::SceneMark;
 use avenger_selection::{Clause, Condition, SelectionState};
 use avenger_style::{ComputedStyle, ComputedStyles, NodeId, Property};
-use avenger_typst_label::LabelEngine;
+use avenger_typst_label::{LabelEngine, LabelError, LabelValue};
 use avenger_widgets::{
     Checkbox, CheckboxList, CheckboxListState, CheckboxListView, CheckboxState, CheckboxView, Look,
     Paint, Palette, Placed, RadioDirection, RadioGroup, RadioGroupState, RadioGroupView,
@@ -42,6 +68,11 @@ use avenger_widgets::{
 };
 
 use crate::{
+    convert::{
+        domain::{FitDefaults, FitFields},
+        scale::unfitted_of,
+    },
+    fit::{fitted_domain, summarize, MemberValues},
     guides::{paint_color, text_color},
     marks::{font_family, font_style, font_weight},
     style::{inline::WidgetNodes, number as style_number},
@@ -60,6 +91,11 @@ pub enum SliderComparison {
 }
 
 /// What a widget is, with its domain fitted.
+///
+/// A slider and a range slider run over numbers. Over a `data_type` of dates or of timestamps,
+/// the numbers of `domain`, of `step`, and of the widget's values are the whole numbers that hold
+/// the dates or the timestamps: the days of a `Date32`, the milliseconds of a `Date64`, and the
+/// units of a `Timestamp`.
 #[derive(Clone, Debug)]
 pub enum WidgetSpec {
     /// One thumb over `domain`, which writes a range by its comparison.
@@ -67,13 +103,20 @@ pub enum WidgetSpec {
         comparison: SliderComparison,
         domain: [f64; 2],
         step: Option<f64>,
+        /// The pattern of the readout. Without one, a slider over numbers shows no readout, and a
+        /// slider over dates or timestamps shows them in the default format of the label engine.
         readout: String,
+        /// The type of the values of the domain.
+        data_type: DataType,
     },
     /// Two thumbs over `domain`, which write the range between them.
     RangeSlider {
         domain: [f64; 2],
         step: Option<f64>,
+        /// The pattern of the readout, as for a slider.
         readout: String,
+        /// The type of the values of the domain.
+        data_type: DataType,
     },
     /// One of `items`, with a label for each, and the label of the item that clears the widget.
     Radio {
@@ -283,14 +326,27 @@ fn numbers(values: &ArrayRef) -> Vec<f64> {
     }
 }
 
-/// The numbers of `values`, the values of a variable or of the domain of its slider, without
-/// nulls: the numbers of [`numbers`], and for dates, the whole numbers that hold them, such as
-/// the days of a date, which [`number`] sets back as dates. A slider of a selection writes its
-/// range as numbers, which a column of dates does not compare with, so it reads numbers alone.
-fn variable_numbers(values: &ArrayRef) -> Vec<f64> {
-    match cast(values, &DataType::Float64) {
-        Ok(_) => numbers(values),
-        Err(_) => (cast(values, &DataType::Int64).as_ref()).map_or_else(|_| Vec::new(), numbers),
+/// Whether `data_type` is a type of dates or of timestamps, which a time scale fits.
+fn is_temporal(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Date32 | DataType::Date64 | DataType::Timestamp(..)
+    )
+}
+
+/// Each value of `values` as a number of a slider over `data_type`, or `None` for a null and for
+/// a value that is no number. Dates and timestamps are the whole numbers that hold them in
+/// `data_type`, such as the days of a `Date32`, which [`typed_numbers`] sets back.
+fn slider_numbers(values: &ArrayRef, data_type: &DataType) -> Vec<Option<f64>> {
+    let numbers = match is_temporal(data_type) && !values.data_type().is_numeric() {
+        true => cast(values, data_type)
+            .and_then(|typed| cast(&typed, &DataType::Int64))
+            .and_then(|whole| cast(&whole, &DataType::Float64)),
+        false => cast(values, &DataType::Float64),
+    };
+    match numbers {
+        Ok(numbers) => numbers.as_primitive::<Float64Type>().iter().collect(),
+        Err(_) => vec![None; values.len()],
     }
 }
 
@@ -312,16 +368,12 @@ impl WidgetSpec {
         let condition = clause.and_then(|clause| {
             (clause.conditions.iter()).find(|condition| condition.columns() == [column])
         });
-        let [low, high] = match condition {
-            Some(Condition::Range { ends, .. }) => match cast(ends, &DataType::Float64) {
-                Ok(ends) => {
-                    let ends = ends.as_primitive::<Float64Type>();
-                    [0, 1].map(|end| {
-                        (ends.len() > end && ends.is_valid(end)).then(|| ends.value(end))
-                    })
-                }
-                Err(_) => [None, None],
-            },
+        // The ends of the clause's range as the numbers of a slider over `data_type`.
+        let ends = |data_type: &DataType| match condition {
+            Some(Condition::Range { ends, .. }) => {
+                let numbers = slider_numbers(ends, data_type);
+                [0, 1].map(|end| numbers.get(end).copied().flatten())
+            }
             _ => [None, None],
         };
         let set = match condition {
@@ -334,12 +386,21 @@ impl WidgetSpec {
         };
         match self {
             Self::Slider {
-                comparison, domain, ..
-            } => WidgetValue::Number(match comparison {
-                SliderComparison::Equal | SliderComparison::AtLeast => low.unwrap_or(domain[0]),
-                SliderComparison::AtMost => high.unwrap_or(domain[1]),
-            }),
-            Self::RangeSlider { domain, .. } => {
+                comparison,
+                domain,
+                data_type,
+                ..
+            } => {
+                let [low, high] = ends(data_type);
+                WidgetValue::Number(match comparison {
+                    SliderComparison::Equal | SliderComparison::AtLeast => low.unwrap_or(domain[0]),
+                    SliderComparison::AtMost => high.unwrap_or(domain[1]),
+                })
+            }
+            Self::RangeSlider {
+                domain, data_type, ..
+            } => {
+                let [low, high] = ends(data_type);
                 WidgetValue::Range([low.unwrap_or(domain[0]), high.unwrap_or(domain[1])])
             }
             Self::Radio { items, .. } => WidgetValue::Item(set.and_then(|set| {
@@ -362,13 +423,28 @@ impl WidgetSpec {
 
     /// The conditions that the widget writes over `column` for `value`, or `None` in its clear
     /// state and for a mode widget. A slider writes a range whose end at the end of its domain is
-    /// open, so the range keeps the rows past the domain, and the other widgets write a set.
+    /// open, so the range keeps the rows past the domain, and the other widgets write a set. The
+    /// ends of the range of a slider over dates or timestamps are in the type of its domain, and
+    /// the ends of a slider over numbers are numbers of 64 bits. A thumb over dates or timestamps
+    /// stands at the nearest whole number, which is the date or the timestamp that it writes, so a
+    /// thumb less than half a unit from an end of the domain stands at the end.
     pub fn conditions(&self, column: &str, value: &WidgetValue) -> Option<Vec<Condition>> {
-        let range = |low: Option<f64>, high: Option<f64>, exclude_end: bool| {
-            (low.is_some() || high.is_some()).then(|| Condition::Range {
+        let whole = |value: f64, data_type: &DataType| match is_temporal(data_type) {
+            true => value.round(),
+            false => value,
+        };
+        let range = |ends: [Option<f64>; 2], exclude_end: bool, data_type: &DataType| {
+            if ends == [None, None] {
+                return None;
+            }
+            let ends = match is_temporal(data_type) {
+                true => typed_numbers(&ends, data_type)?,
+                false => Arc::new(Float64Array::from(ends.to_vec())) as ArrayRef,
+            };
+            Some(Condition::Range {
                 column: column.to_string(),
                 channel: None,
-                ends: Arc::new(Float64Array::from(vec![low, high])) as ArrayRef,
+                ends,
                 exclude_end,
                 cells: None,
             })
@@ -380,27 +456,46 @@ impl WidgetSpec {
                     comparison,
                     domain,
                     step,
+                    data_type,
                     ..
                 },
                 WidgetValue::Number(value),
-            ) => match comparison {
-                // Without a step, the bin is the value alone.
-                SliderComparison::Equal => match step.filter(|step| *step > 0.0) {
-                    Some(step) => range(Some(*value), Some(value + step), true),
-                    None => range(Some(*value), Some(*value), false),
+            ) => {
+                let value = whole(*value, data_type);
+                match comparison {
+                    // Without a step, the bin is the value alone.
+                    SliderComparison::Equal => match step.filter(|step| *step > 0.0) {
+                        Some(step) => range([Some(value), Some(value + step)], true, data_type),
+                        None => range([Some(value), Some(value)], false, data_type),
+                    },
+                    SliderComparison::AtLeast => range(
+                        [(value > domain[0]).then_some(value), None],
+                        false,
+                        data_type,
+                    ),
+                    SliderComparison::AtMost => range(
+                        [None, (value < domain[1]).then_some(value)],
+                        false,
+                        data_type,
+                    ),
+                }
+            }
+            (
+                Self::RangeSlider {
+                    domain, data_type, ..
                 },
-                SliderComparison::AtLeast => {
-                    range((*value > domain[0]).then_some(*value), None, false)
-                }
-                SliderComparison::AtMost => {
-                    range(None, (*value < domain[1]).then_some(*value), false)
-                }
-            },
-            (Self::RangeSlider { domain, .. }, WidgetValue::Range([low, high])) => range(
-                (*low > domain[0]).then_some(*low),
-                (*high < domain[1]).then_some(*high),
-                false,
-            ),
+                WidgetValue::Range([low, high]),
+            ) => {
+                let [low, high] = [*low, *high].map(|end| whole(end, data_type));
+                range(
+                    [
+                        (low > domain[0]).then_some(low),
+                        (high < domain[1]).then_some(high),
+                    ],
+                    false,
+                    data_type,
+                )
+            }
             (Self::Radio { items, .. }, WidgetValue::Item(Some(item))) if *item < items.len() => {
                 Some(set(items.slice(*item, 1)))
             }
@@ -426,17 +521,20 @@ impl WidgetSpec {
     pub fn variable_value(&self, scalar: &ArrayRef) -> WidgetValue {
         let null = scalar.is_empty() || scalar.is_null(0);
         match self {
-            Self::Slider { domain, .. } => {
-                let value = variable_numbers(scalar).first().copied();
+            Self::Slider {
+                domain, data_type, ..
+            } => {
+                let value = slider_numbers(scalar, data_type).first().copied().flatten();
                 WidgetValue::Number(value.unwrap_or(domain[0]))
             }
-            Self::RangeSlider { domain, .. } => {
+            Self::RangeSlider {
+                domain, data_type, ..
+            } => {
                 let end = |name: &str, end: f64| {
                     (scalar.as_struct_opt().filter(|_| !null))
                         .and_then(|ends| {
-                            variable_numbers(ends.column_by_name(name)?)
-                                .first()
-                                .copied()
+                            let numbers = slider_numbers(ends.column_by_name(name)?, data_type);
+                            numbers.first().copied().flatten()
                         })
                         .unwrap_or(end)
                 };
@@ -520,17 +618,42 @@ impl WidgetSpec {
     }
 }
 
-/// The scalar of `data_type` of the number `value` of a slider: the number itself in a type of
-/// fractions, and the nearest whole number in a type of whole numbers, of dates, or of times.
+/// The scalar of `data_type` of the number `value` of a slider, as [`typed_numbers`] gives it.
 fn number(value: f64, data_type: &DataType) -> Option<ArrayRef> {
+    typed_numbers(&[Some(value)], data_type)
+}
+
+/// The values of `data_type` of `numbers`, the numbers of a slider, with a null for each `None`:
+/// the numbers themselves in a type of fractions, and the nearest whole numbers in a type of whole
+/// numbers, of dates, or of times.
+fn typed_numbers(numbers: &[Option<f64>], data_type: &DataType) -> Option<ArrayRef> {
     if data_type.is_floating() || matches!(data_type, DataType::Decimal128(..)) {
-        let value: ArrayRef = Arc::new(Float64Array::from(vec![value]));
-        return cast(&value, data_type).ok();
+        let numbers: ArrayRef = Arc::new(Float64Array::from(numbers.to_vec()));
+        return cast(&numbers, data_type).ok();
     }
-    let whole: ArrayRef = Arc::new(Int64Array::from(vec![value.round() as i64]));
+    let whole = numbers
+        .iter()
+        .map(|number| number.map(|number| number.round() as i64));
+    let whole: ArrayRef = Arc::new(whole.collect::<Int64Array>());
     // A date of days and a time of 32 bits cast from a whole number of 32 bits alone.
     (cast(&whole, data_type).ok())
         .or_else(|| cast(&cast(&whole, &DataType::Int32).ok()?, data_type).ok())
+}
+
+/// Labels the numbers of a slider over `data_type`, a type of dates or of timestamps, as the label
+/// engine formats the dates or the timestamps that they hold through the readout's pattern, or
+/// without one in its default format, as it formats the ticks of an axis of a time scale.
+fn temporal_labels(
+    data_type: DataType,
+) -> impl Fn(&LabelEngine, &[f64], &str) -> Result<Vec<LabelValue>, LabelError> + Send + Sync + 'static
+{
+    move |engine, numbers, pattern| {
+        let numbers: Vec<Option<f64>> = numbers.iter().copied().map(Some).collect();
+        let values = typed_numbers(&numbers, &data_type).ok_or_else(|| {
+            LabelError::ArrowText(format!("the numbers of a slider are no {data_type}"))
+        })?;
+        engine.format_array(&values, pattern, PrecisionSharing::PerValue)
+    }
 }
 
 /// The name of a widget's kind, the `type` of its `widget` style node.
@@ -611,6 +734,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                 domain,
                 step,
                 readout,
+                data_type,
                 ..
             } => {
                 let mut slider = Slider::new(id, domain[0]..=domain[1]);
@@ -619,6 +743,9 @@ impl<State: Send + Sync + 'static> Control<State> {
                 }
                 if !readout.is_empty() {
                     slider = slider.readout(readout);
+                }
+                if is_temporal(data_type) {
+                    slider = slider.readout_values(temporal_labels(data_type.clone()));
                 }
                 if let Some(step) = step {
                     slider = slider.step(*step);
@@ -638,6 +765,7 @@ impl<State: Send + Sync + 'static> Control<State> {
                 domain,
                 step,
                 readout,
+                data_type,
             } => {
                 let mut slider = RangeSlider::new(id, domain[0]..=domain[1]);
                 if !title.source().is_empty() {
@@ -645,6 +773,9 @@ impl<State: Send + Sync + 'static> Control<State> {
                 }
                 if !readout.is_empty() {
                     slider = slider.readout(readout);
+                }
+                if is_temporal(data_type) {
+                    slider = slider.readout_values(temporal_labels(data_type.clone()));
                 }
                 if let Some(step) = step {
                     slider = slider.step(*step);
@@ -1051,73 +1182,152 @@ pub(crate) fn guide_owner(tree: &Tree, group: &WidgetGroup) -> Option<String> {
         })
 }
 
-/// The values that the domain of `group` fits, with whether its fit contains zero and whether they
-/// are explicit: its explicit values, the summaries of its copies, or its targets' columns in the
-/// drawn rows of the layers of its copies.
+/// The values that the domain of a widget covers.
+enum DomainValues {
+    /// The explicit ends of a slider or items of a radio group or a check box list, which take no
+    /// fit.
+    Explicit(ArrayRef),
+    /// The values of each copy of the widget, which the domain fits by its fit fields: the
+    /// summaries of the copies, or their targets' columns in the drawn rows of their layers.
+    Fitted(Vec<ArrayRef>, FitFields),
+}
+
+/// `values` without a dictionary: the values of a dictionary in their own type.
+fn plain(values: &ArrayRef) -> ArrayRef {
+    match values.data_type() {
+        DataType::Dictionary(_, value_type) => {
+            cast(values, value_type).unwrap_or_else(|_| values.clone())
+        }
+        _ => values.clone(),
+    }
+}
+
+/// The values that the domain of `group` covers, or `None` for a widget without a domain.
 fn domain_values(
     chart: &Chart,
     group: &WidgetGroup,
     drawn: &[RecordBatch],
-) -> Option<(ArrayRef, Option<bool>, bool)> {
-    let joined = |values: Vec<ArrayRef>| {
-        let refs: Vec<&dyn Array> = values.iter().map(|values| values.as_ref()).collect();
-        concat(&refs).ok()
-    };
+) -> Option<DomainValues> {
     Some(match group.widget.domain()? {
-        widget_domain::Domain::Explicit(values) => (chart.list_elements(values), None, true),
+        widget_domain::Domain::Explicit(values) => {
+            DomainValues::Explicit(chart.list_elements(values))
+        }
         widget_domain::Domain::Summary(summary) => {
             let values = (group.members.iter())
                 .filter_map(|member| member.summary.as_ref())
-                .map(|values| chart.list_elements(values))
+                .map(|values| plain(&chart.list_elements(values)))
                 .collect();
-            (joined(values)?, summary.zero, false)
+            DomainValues::Fitted(values, FitFields::from(summary))
         }
         widget_domain::Domain::Data(data) => {
             let columns = (group.members.iter())
-                .filter_map(|member| {
-                    drawn[member.layer()?]
-                        .column_by_name(&member.column)
-                        .cloned()
-                })
+                .filter_map(|member| drawn[member.layer()?].column_by_name(&member.column))
+                .map(plain)
                 .collect();
-            (joined(columns)?, data.zero, false)
+            DomainValues::Fitted(columns, FitFields::from(data))
         }
     })
 }
 
-/// The interval of `numbers`, the numbers of the values of a slider's domain: the two explicit
-/// ends, or the least and the greatest number, with zero when the fit asks for it. `None` without
-/// numbers.
-fn interval(numbers: &[f64], explicit: bool, zero: Option<bool>) -> Option<[f64; 2]> {
-    if explicit {
-        return (numbers.len() == 2).then(|| [numbers[0], numbers[1]]);
-    }
-    let low = numbers.iter().copied().fold(f64::INFINITY, f64::min);
-    let high = numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if !(low.is_finite() && high.is_finite()) {
-        return None;
-    }
-    Some(match zero.unwrap_or(false) {
-        true => [low.min(0.0), high.max(0.0)],
-        false => [low, high],
-    })
+/// The members of a scale group that hold `values`, the values of the copies of a widget, whose
+/// marks reach no farther than their values.
+fn members(values: &[ArrayRef]) -> Vec<MemberValues> {
+    values.iter().map(|values| (values.clone(), None)).collect()
 }
 
-/// The items of a radio group or a check box list from `values`: the explicit values in their
-/// order, or the distinct values that are not null, in ascending order. `None` without items.
-fn items(values: &ArrayRef, explicit: bool) -> Option<ArrayRef> {
-    if explicit {
-        return (!values.is_empty()).then(|| values.clone());
+/// The two ends of the extent of a slider over `domain`, with the type of the values of the
+/// domain: the two explicit ends, or the domain that a scale fits from the values by the fit
+/// fields, a time scale for dates and timestamps and a linear scale for numbers. Without values,
+/// the extent is the `domain_empty` of the fit fields. The error is the reason that the domain
+/// gives no extent: it has no values and no `domain_empty`, or the scale does not fit it, as a
+/// time scale fits no `zero` and no `nice`.
+fn interval(chart: &Chart, domain: &DomainValues) -> Result<(ArrayRef, DataType), String> {
+    let (values, fields) = match domain {
+        DomainValues::Explicit(ends) => return Ok((ends.clone(), ends.data_type().clone())),
+        DomainValues::Fitted(values, fields) => (values, fields),
+    };
+    let fit = fields.interval(chart, FitDefaults::default());
+    let empty = match &fit.options {
+        DomainOptions::Interval(options) => options.empty.clone(),
+        _ => None,
+    };
+    let value_type = (values.first().or(empty.as_ref()))
+        .map_or(DataType::Float64, |values| values.data_type().clone());
+    let scale_impl: Arc<dyn ScaleImpl> = match is_temporal(&value_type) {
+        true => Arc::new(TimeScale),
+        false => Arc::new(LinearScale),
+    };
+    let unfitted = unfitted_of(scale_impl, HashMap::new(), &value_type);
+    let unfit = |error: EvalError| format!("the widget's domain does not fit: {error}");
+    let ends = match summarize(&unfitted, &members(values)).map_err(unfit)? {
+        Some(DomainSummary::Interval(summary)) if summary.extent().is_some() => {
+            fitted_domain(&unfitted, &fit, &DomainSummary::Interval(summary)).map_err(unfit)?
+        }
+        // A scale without values takes its `domain_empty`, and a widget without one does not draw.
+        _ => empty.ok_or("the widget's domain holds no values and has no `domain_empty`")?,
+    };
+    Ok((ends, value_type))
+}
+
+/// The items of a radio group or a check box list over `domain`: the explicit values in their
+/// order, or the categories that an ordinal scale fits from the values by the `sort` of the fit
+/// fields, without the null category, which is no item. The error is the reason that the domain
+/// gives no items.
+fn items(chart: &Chart, domain: &DomainValues) -> Result<ArrayRef, String> {
+    let items = match domain {
+        DomainValues::Explicit(values) => values.clone(),
+        DomainValues::Fitted(values, fields) => {
+            let fit = fields.categories(chart);
+            let value_type = values
+                .first()
+                .map_or(DataType::Utf8, |values| values.data_type().clone());
+            let unfitted = unfitted_of(Arc::new(OrdinalScale), HashMap::new(), &value_type);
+            let fitted = || -> Result<Option<ArrayRef>, EvalError> {
+                let Some(summary) = summarize(&unfitted, &members(values))? else {
+                    return Ok(None);
+                };
+                let categories = fitted_domain(&unfitted, &fit, &summary)?;
+                Ok(Some(filter(&categories, &is_not_null(&categories)?)?))
+            };
+            let unfit = |error| format!("the widget's domain does not fit: {error}");
+            (fitted().map_err(unfit)?).ok_or("the widget's domain holds no items")?
+        }
+    };
+    match items.is_empty() {
+        true => Err("the widget's domain holds no items".to_string()),
+        false => Ok(items),
     }
-    let order = sort_to_indices(values.as_ref(), None, None).ok()?;
-    let sorted = take(values.as_ref(), &order, None).ok()?;
-    let labels = texts(&sorted);
-    let keep: UInt32Array = (0..sorted.len())
-        .filter(|&row| sorted.is_valid(row) && (row == 0 || labels[row] != labels[row - 1]))
-        .map(|row| row as u32)
-        .collect();
-    let items = take(sorted.as_ref(), &keep, None).ok()?;
-    (!items.is_empty()).then_some(items)
+}
+
+/// The nanoseconds of one unit of time.
+fn nanoseconds(unit: &TimeUnit) -> f64 {
+    match unit {
+        TimeUnit::Second => 1e9,
+        TimeUnit::Millisecond => 1e6,
+        TimeUnit::Microsecond => 1e3,
+        TimeUnit::Nanosecond => 1.0,
+    }
+}
+
+/// The step of a slider over `data_type` from `step`, in the numbers of the slider: the number
+/// of a step of numbers, and for a duration over dates or timestamps, the count of the units of
+/// `data_type` that the duration holds. The dates and the timestamps of a type are whole counts
+/// of its unit, so the step is the nearest whole count, and one unit at the least: a step of 12
+/// hours over the days of a `Date32` is one day.
+fn step_number(step: &ArrayRef, data_type: &DataType) -> Option<f64> {
+    let unit = match data_type {
+        DataType::Date32 => Some(86_400.0 * 1e9),
+        DataType::Date64 => Some(nanoseconds(&TimeUnit::Millisecond)),
+        DataType::Timestamp(unit, _) => Some(nanoseconds(unit)),
+        _ => None,
+    };
+    let (DataType::Duration(step_unit), Some(unit)) = (step.data_type(), unit) else {
+        return numbers(step).first().copied();
+    };
+    let count = numbers(&cast(step, &DataType::Int64).ok()?)
+        .first()
+        .copied()?;
+    Some((count * nanoseconds(step_unit) / unit).round().max(1.0))
 }
 
 /// The side of a widget: its declaration's, or the computed `orient` of its node.
@@ -1147,49 +1357,60 @@ fn spec(
 ) -> Result<WidgetSpec, String> {
     let kind = (group.widget.kind.as_ref()).ok_or("the widget has no kind")?;
     let domain = domain_values(chart, group, drawn);
-    let step = |step: Option<&proto::ValueRef>| {
-        step.and_then(|step| numbers(chart.value(step)).first().copied())
-    };
     let format = |labels: Option<&proto::Labels>| {
         labels.map_or_else(String::new, |labels| labels.format.clone())
     };
-    // A slider of a variable runs over dates too, by the whole numbers that hold them.
-    let read = match group.widget.variable() {
-        Some(_) => variable_numbers,
-        None => numbers,
-    };
-    let interval = || {
-        let [low, high] = (domain.as_ref())
-            .and_then(|(values, zero, explicit)| interval(&read(values), *explicit, *zero))?;
+    // The extent of a slider, with the type of its values and its step in its numbers.
+    let interval = |step: Option<&proto::ValueRef>| -> Result<_, String> {
+        let domain = domain.as_ref().ok_or("the widget has no domain")?;
+        let (ends, data_type) = interval(chart, domain)?;
+        let [Some(low), Some(high)] = slider_numbers(&ends, &data_type)[..] else {
+            return Err(
+                "the widget's domain is not two numbers, two dates, or two timestamps".to_string(),
+            );
+        };
         // The numbers of the held value: one of a slider, and the two of a range slider's struct.
-        let held: Vec<f64> = match held.map(|held| (held, held.as_struct_opt())) {
-            Some((_, Some(ends))) => (ends.columns().iter()).flat_map(variable_numbers).collect(),
-            Some((held, None)) => variable_numbers(held),
+        let held: Vec<Option<f64>> = match held.map(|held| (held, held.as_struct_opt())) {
+            Some((_, Some(ends))) => (ends.columns().iter())
+                .flat_map(|end| slider_numbers(end, &data_type))
+                .collect(),
+            Some((held, None)) => slider_numbers(held, &data_type),
             None => Vec::new(),
         };
-        Some(held.iter().fold([low, high], |[low, high], value| {
+        // A fitted end of negative zero, as a nice end can be, is zero, so its readout has no sign.
+        let extent = (held.iter().flatten()).fold([low + 0.0, high + 0.0], |[low, high], value| {
             [low.min(*value), high.max(*value)]
-        }))
+        });
+        let step = step.and_then(|step| step_number(chart.value(step), &data_type));
+        Ok((extent, step, data_type))
     };
-    let items = || (domain.as_ref()).and_then(|(values, _, explicit)| items(values, *explicit));
+    let items = || items(chart, domain.as_ref().ok_or("the widget has no domain")?);
     Ok(match kind {
-        widget::Kind::Slider(slider) => WidgetSpec::Slider {
-            comparison: match proto::SliderComparison::try_from(slider.comparison) {
-                Ok(proto::SliderComparison::AtLeast) => SliderComparison::AtLeast,
-                Ok(proto::SliderComparison::AtMost) => SliderComparison::AtMost,
-                _ => SliderComparison::Equal,
-            },
-            domain: interval().ok_or("the slider's domain holds no numbers")?,
-            step: step(slider.step.as_ref()),
-            readout: format(slider.readout.as_ref()),
-        },
-        widget::Kind::RangeSlider(slider) => WidgetSpec::RangeSlider {
-            domain: interval().ok_or("the range slider's domain holds no numbers")?,
-            step: step(slider.step.as_ref()),
-            readout: format(slider.readout.as_ref()),
-        },
+        widget::Kind::Slider(slider) => {
+            let (domain, step, data_type) = interval(slider.step.as_ref())?;
+            WidgetSpec::Slider {
+                comparison: match proto::SliderComparison::try_from(slider.comparison) {
+                    Ok(proto::SliderComparison::AtLeast) => SliderComparison::AtLeast,
+                    Ok(proto::SliderComparison::AtMost) => SliderComparison::AtMost,
+                    _ => SliderComparison::Equal,
+                },
+                domain,
+                step,
+                readout: format(slider.readout.as_ref()),
+                data_type,
+            }
+        }
+        widget::Kind::RangeSlider(slider) => {
+            let (domain, step, data_type) = interval(slider.step.as_ref())?;
+            WidgetSpec::RangeSlider {
+                domain,
+                step,
+                readout: format(slider.readout.as_ref()),
+                data_type,
+            }
+        }
         widget::Kind::Radio(radio) => {
-            let items = items().ok_or("the radio group's domain holds no items")?;
+            let items = items()?;
             WidgetSpec::Radio {
                 labels: texts(&items),
                 items,
@@ -1197,7 +1418,7 @@ fn spec(
             }
         }
         widget::Kind::Checkboxes(_) => {
-            let items = items().ok_or("the check box list's domain holds no items")?;
+            let items = items()?;
             WidgetSpec::Checkboxes {
                 labels: texts(&items),
                 items,
@@ -1237,7 +1458,7 @@ fn mode_label(mode: &proto::Mode) -> Text {
 }
 
 /// The widgets of a chart in each place that they draw in, with a warning for each widget that
-/// does not draw, such as a slider whose domain holds no numbers. A widget whose node is hidden
+/// does not draw, such as a slider whose domain holds no values. A widget whose node is hidden
 /// does not draw there.
 pub(crate) fn widgets(
     inputs: &WidgetInputs,

@@ -18,4 +18,5 @@ mod polar;
 mod selections;
 mod state;
 mod support;
+mod widget_domains;
 mod widgets;

@@ -149,6 +149,13 @@ axis's ticks take the precision of their step. `readout_label` wraps the formatt
 Typst markup, like `tick_label`. The readout reserves the larger of its widths at the range's
 endpoints.
 
+`readout_values` labels the values of a slider's or a range slider's readout in place of the
+number provider, for a slider whose numbers stand for other values, such as the days of dates. It
+takes the label engine, the values, and the readout's pattern, and returns a label for each
+value. Such labels differ in length, so the readout also reserves the width of the longest label
+among the slider's steps, or among 512 values across the range for a slider without a step or
+with more steps.
+
 ## Edit text
 
 A text input edits one line of plain text in app state. It reads the value through `value` and

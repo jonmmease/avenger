@@ -197,6 +197,78 @@ async fn a_drag_of_a_slider_writes_its_clause_and_settles_at_its_end() {
     assert!(thumb[0] > from[0] + 10.0, "{thumb:?} {from:?}");
 }
 
+/// A drag of a slider over dates moves its thumb by whole days, writes a clause whose low end is
+/// the date at the thumb, and shows the date in its readout.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drag_of_a_slider_over_dates_writes_a_clause_of_dates() {
+    use arrow::array::{Date32Array, DurationMillisecondArray};
+    use arrow::datatypes::Date32Type;
+
+    // A day for each car, every tenth day from the first of January of 2020.
+    let (first, last) = (18262, 18262 + 230);
+    let cars = cars();
+    let days =
+        Date32Array::from_iter_values((0..cars.num_rows() as i32).map(|row| first + row * 10));
+    let schema = cars.schema();
+    let columns = (schema.fields().iter().zip(cars.columns()))
+        .map(|(field, column)| (field.name().clone(), column.clone()))
+        .chain([("day".to_string(), Arc::new(days) as ArrayRef)]);
+    let cars = RecordBatch::try_from_iter(columns).unwrap();
+    let day = Value::scalar(Arc::new(DurationMillisecondArray::from(vec![86_400_000])));
+    let slider = Widget::slider(
+        SliderWidget::new(
+            SelectionTarget::new("filter", "day"),
+            WidgetDomain::data(WidgetDataDomain::builder()),
+        )
+        .comparison(SliderComparison::AtLeast)
+        .step(day)
+        .readout(Labels::builder().format("%Y-%m-%d")),
+    )
+    .key("day");
+    let (mut app, _, _) = app(cars_with(cars, vec![slider])).await;
+    let widgets = scene(&app, false);
+    // The thumb starts at the first day, which the readout shows.
+    assert!(text_at(&widgets, "2020-01-01").is_some());
+    let from = rect_center(&widgets, "thumb").expect("the thumb");
+    let rect = app.state().widgets()[0].rects[0];
+    let to = [rect[0] + rect[2] * 0.4, from[1]];
+    send(&mut app, drag(from, to)).await;
+
+    let widget = &app.state().widgets()[0];
+    assert!(matches!(
+        &widget.spec,
+        WidgetSpec::Slider { domain, step: Some(step), data_type, .. }
+            if *domain == [f64::from(first), f64::from(last)]
+                && *step == 1.0
+                && data_type == &DataType::Date32
+    ));
+    let evaluator = app.state().evaluator();
+    let WidgetValue::Number(value) = evaluator.widget_value(widget) else {
+        panic!("a slider's value");
+    };
+    assert!(
+        value > f64::from(first) && value < f64::from(last) && value.fract() == 0.0,
+        "{value}"
+    );
+    let clauses = &evaluator.selections()["filter"].clauses;
+    let [avenger_selection::Condition::Range { ends, .. }] = &clauses[0].conditions[..] else {
+        panic!("a range: {clauses:?}");
+    };
+    assert_eq!(
+        ends.as_ref(),
+        &Date32Array::from(vec![Some(value as i32), None]) as &dyn Array
+    );
+    // The readout shows the date of the thumb, and the thumb moved.
+    let date = (ends.as_primitive::<Date32Type>().value_as_date(0)).unwrap();
+    let widgets = scene(&app, false);
+    assert!(
+        text_at(&widgets, &date.to_string()).is_some(),
+        "the readout {date}"
+    );
+    let thumb = rect_center(&widgets, "thumb").unwrap();
+    assert!(thumb[0] > from[0] + 10.0, "{thumb:?} {from:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_chart_with_other_widgets_draws_them() {
     let (mut app, updates, _) = app(cars_with(cars(), vec![slider()])).await;

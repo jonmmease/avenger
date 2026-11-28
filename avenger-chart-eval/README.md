@@ -88,10 +88,37 @@ areas, each leaf draws in its own cell, and all of them show one value.
 
 The evaluator fits the domain once, when it prepares the chart:
 the explicit values, the summaries of the copies, or the target's column in the drawn rows of the
-copies' layers, with zero when the fit asks for it. A widget of a plot or of a leaf reads no table,
-so its domain is explicit or a summary. A slider runs between the least and the
-greatest number, and a radio group and a check box list list the distinct values in ascending
-order. A mode widget of a group lists the group's modes with their labels, and a mode widget of a
+copies' layers. A widget of a plot or of a leaf reads no table,
+so its domain is explicit or a summary. An explicit domain takes no fit: its two values are the
+ends of a slider, and its values are the items of a radio group or a check box list, in their
+order. A summary or a data domain fits by its fit fields as the domain of a scale fits by the
+fields of the same names, through the same fit of avenger-scales:
+
+- The extent of a slider or a range slider is the domain that a linear scale fits from the values,
+  or a time scale for dates and timestamps. Without fit fields it runs between the least and the
+  greatest value. `zero` holds zero, `nice` rounds the ends, at a count of 10 or at its
+  `nice_count`, and `pin` holds a value at the low end, the middle, or the high end. Values that
+  coincide take the span that the scale gives them. Without values, the extent is the
+  `domain_empty`, and a slider without values and without a `domain_empty` does not draw. A time
+  scale fits no `zero` and no `nice`, so a slider over dates or timestamps that sets one does not
+  draw, with the reason of the scale in its warning.
+- The items of a radio group or a check box list are the categories that an ordinal scale fits
+  from the values: the distinct values, ascending, or descending by the `direction` of `sort`,
+  or with the `preferred` items that the values hold first, in the order of their list. A null is
+  no item.
+
+A slider or a range slider over dates or timestamps runs over the whole numbers that hold them in
+the type of its domain: the days of a `Date32`, the milliseconds of a `Date64`, and the units of a
+`Timestamp`. The `domain` and the `step` of its `WidgetSpec` and its `WidgetValue` are these
+numbers, and the `data_type` of its `WidgetSpec` is the type. Its step is a duration of any unit,
+as the nearest whole count of the units of the type, and one unit at the least. Its readout shows
+the dates or the timestamps as the label engine formats them, through the pattern of the `readout`
+or, without one, in the engine's default format of dates and datetimes, as an axis of a time scale
+labels its ticks. A slider over numbers shows a readout only with a pattern. A slider of a
+selection over dates or timestamps writes the ends of its range in the type of its domain, and a
+slider over numbers writes numbers of 64 bits.
+
+A mode widget of a group lists the group's modes with their labels, and a mode widget of a
 toggle is a check box. The `widget` node gives the
 font, the color of the text, and with `accent-color`, the color of the checked and filled parts.
 

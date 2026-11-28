@@ -1,6 +1,6 @@
 //! Where the domains of scales come from: explicit values, the producer's summaries, the data of
 //! the layers, or the values of a selection, and how a summary or a data domain fits by the fit
-//! fields of its scale.
+//! fields of its scale. The domain of a widget fits by the same fit fields.
 
 use std::collections::BTreeMap;
 
@@ -210,8 +210,8 @@ pub(crate) fn raw_summary(chart: &Chart, value: &proto::ValueRef) -> DomainSumma
         .expect("a valid chart's summary has the layout of its scale")
 }
 
-/// How a summary or a data domain of a scale fits: the options of avenger-scales, and the order
-/// of the spec's `sort`.
+/// How a summary or a data domain of a scale or of a widget fits: the options of avenger-scales,
+/// and the order of the spec's `sort`.
 #[derive(Clone, Debug)]
 pub(crate) struct Fit {
     pub(crate) options: DomainOptions,
@@ -278,6 +278,125 @@ impl Fit {
     }
 }
 
+/// The fit fields of a scale or of the domain of a widget, which say how a summary or a data domain
+/// fits: `zero`, `nice`, `pin`, and `domain_empty` fit an interval, and `sort` fits categories.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FitFields {
+    pub(crate) zero: Option<bool>,
+    pub(crate) nice: Option<Nice>,
+    pub(crate) pin: Option<proto::DomainPin>,
+    pub(crate) domain_empty: Option<proto::ValueRef>,
+    pub(crate) sort: Option<Sort>,
+}
+
+/// The `nice` of the fit fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Nice {
+    /// Whether the domain has nice ends, at the default count.
+    Enabled(bool),
+    /// The count of the values that nice ends round to.
+    Count(f64),
+}
+
+/// The `sort` of the fit fields.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Sort {
+    /// The categories of the data, ascending or descending.
+    Direction(CategorySort),
+    /// A list of the categories that come first, in its order.
+    Preferred(proto::ValueRef),
+}
+
+impl From<&proto::Scale> for FitFields {
+    fn from(spec: &proto::Scale) -> Self {
+        Self {
+            zero: spec.zero,
+            nice: spec.nice.map(|nice| match nice {
+                scale::Nice::Enabled(enabled) => Nice::Enabled(enabled),
+                scale::Nice::NiceCount(count) => Nice::Count(count),
+            }),
+            pin: spec.pin,
+            domain_empty: spec.domain_empty,
+            sort: spec.sort.map(|sort| match sort {
+                scale::Sort::Direction(sort) => {
+                    Sort::Direction(CategorySort::try_from(sort).unwrap_or_default())
+                }
+                scale::Sort::Preferred(preferred) => Sort::Preferred(preferred),
+            }),
+        }
+    }
+}
+
+impl From<&proto::WidgetSummaryDomain> for FitFields {
+    fn from(summary: &proto::WidgetSummaryDomain) -> Self {
+        use proto::widget_summary_domain as domain;
+        Self {
+            zero: summary.zero,
+            nice: summary.nice.map(|nice| match nice {
+                domain::Nice::Enabled(enabled) => Nice::Enabled(enabled),
+                domain::Nice::NiceCount(count) => Nice::Count(count),
+            }),
+            pin: summary.pin,
+            domain_empty: summary.domain_empty,
+            sort: summary.sort.map(|sort| match sort {
+                domain::Sort::Direction(sort) => {
+                    Sort::Direction(CategorySort::try_from(sort).unwrap_or_default())
+                }
+                domain::Sort::Preferred(preferred) => Sort::Preferred(preferred),
+            }),
+        }
+    }
+}
+
+impl From<&proto::WidgetDataDomain> for FitFields {
+    fn from(data: &proto::WidgetDataDomain) -> Self {
+        use proto::widget_data_domain as domain;
+        Self {
+            zero: data.zero,
+            nice: data.nice.map(|nice| match nice {
+                domain::Nice::Enabled(enabled) => Nice::Enabled(enabled),
+                domain::Nice::NiceCount(count) => Nice::Count(count),
+            }),
+            pin: data.pin,
+            domain_empty: data.domain_empty,
+            sort: data.sort.map(|sort| match sort {
+                domain::Sort::Direction(sort) => {
+                    Sort::Direction(CategorySort::try_from(sort).unwrap_or_default())
+                }
+                domain::Sort::Preferred(preferred) => Sort::Preferred(preferred),
+            }),
+        }
+    }
+}
+
+impl FitFields {
+    /// Whether a field that fits an interval is set.
+    fn fits_interval(&self) -> bool {
+        self.zero.is_some()
+            || self.nice.is_some()
+            || self.pin.is_some()
+            || self.domain_empty.is_some()
+    }
+
+    /// The fit of an interval by these fields, with `defaults` where they leave `zero` and `nice`
+    /// absent.
+    pub(crate) fn interval(&self, chart: &Chart, defaults: FitDefaults) -> Fit {
+        Fit {
+            options: DomainOptions::Interval(interval_options(chart, self, defaults)),
+            spec_order: None,
+        }
+    }
+
+    /// The fit of categories by these fields.
+    pub(crate) fn categories(&self, chart: &Chart) -> Fit {
+        let (options, spec_order) = category_options(chart, self);
+        Fit {
+            options: DomainOptions::Categories(options),
+            spec_order,
+        }
+    }
+}
+
 /// The fit of a summary or a data domain of `spec`, or of a selection domain's fallback: the
 /// options of `kind`, the kind of fit of its type, with the fit fields of the spec.
 pub(crate) fn domain_options(
@@ -286,29 +405,22 @@ pub(crate) fn domain_options(
     kind: FitKind,
     defaults: FitDefaults,
 ) -> Fit {
+    let fields = FitFields::from(spec);
     // The fit fields that the spec sets decide the kind of a custom scale's fit, and the kind of
     // its type otherwise, since a valid spec sets the fields of its type's kind.
-    let interval = spec.zero.is_some()
-        || spec.nice.is_some()
-        || spec.pin.is_some()
-        || spec.domain_empty.is_some();
-    let mut spec_order = None;
-    let options = match kind {
-        FitKind::Sample => DomainOptions::Sample,
-        _ if spec.sort.is_some() || (kind == FitKind::Categories && !interval) => {
-            let (options, order) = category_options(chart, spec);
-            spec_order = order;
-            DomainOptions::Categories(options)
+    match kind {
+        FitKind::Sample => Fit {
+            options: DomainOptions::Sample,
+            spec_order: None,
+        },
+        _ if fields.sort.is_some() || (kind == FitKind::Categories && !fields.fits_interval()) => {
+            fields.categories(chart)
         }
-        _ => DomainOptions::Interval(interval_options(chart, spec, defaults)),
-    };
-    Fit {
-        options,
-        spec_order,
+        _ => fields.interval(chart, defaults),
     }
 }
 
-fn interval_options(chart: &Chart, fit: &proto::Scale, defaults: FitDefaults) -> IntervalOptions {
+fn interval_options(chart: &Chart, fit: &FitFields, defaults: FitDefaults) -> IntervalOptions {
     let value = |value: &proto::ValueRef| chart.value(value).clone();
     // A pinned end holds, so a pinned fit takes no default zero.
     let zero = defaults.zero && fit.pin.is_none();
@@ -316,8 +428,8 @@ fn interval_options(chart: &Chart, fit: &proto::Scale, defaults: FitDefaults) ->
         zero: fit.zero.unwrap_or(zero),
         nice: match fit.nice {
             None => defaults.nice,
-            Some(scale::Nice::Enabled(nice)) => nice.then_some(FitDefaults::NICE),
-            Some(scale::Nice::NiceCount(count)) => Some(count),
+            Some(Nice::Enabled(nice)) => nice.then_some(FitDefaults::NICE),
+            Some(Nice::Count(count)) => Some(count),
         },
         empty: (fit.domain_empty.as_ref()).map(|empty| chart.list_elements(empty)),
         pin: fit.pin.as_ref().map(|pin| {
@@ -331,14 +443,12 @@ fn interval_options(chart: &Chart, fit: &proto::Scale, defaults: FitDefaults) ->
     }
 }
 
-/// The category options of the sort of `spec`, and its preferred categories, which the fit moves
+/// The category options of the sort of `fit`, and its preferred categories, which the fit moves
 /// first after it sorts the categories ascending.
-fn category_options(chart: &Chart, spec: &proto::Scale) -> (CategoryOptions, Option<SpecOrder>) {
-    let spec_order = match &spec.sort {
-        Some(scale::Sort::Direction(sort)) => Some(SpecOrder::Sort(
-            CategorySort::try_from(*sort).unwrap_or_default(),
-        )),
-        Some(scale::Sort::Preferred(preferred)) => {
+fn category_options(chart: &Chart, fit: &FitFields) -> (CategoryOptions, Option<SpecOrder>) {
+    let spec_order = match &fit.sort {
+        Some(Sort::Direction(sort)) => Some(SpecOrder::Sort(*sort)),
+        Some(Sort::Preferred(preferred)) => {
             Some(SpecOrder::Preferred(chart.list_elements(preferred)))
         }
         None => None,
