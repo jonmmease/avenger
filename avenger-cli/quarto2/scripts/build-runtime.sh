@@ -16,8 +16,9 @@ set -euo pipefail
 quarto2="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$quarto2/../.." && pwd)"
 out="$quarto2/runtime"
-# The library, and the crates that read the graphs that the CLI writes, whose trees RUNTIME records.
-trees=(avenger-chart-web avenger-query-web avenger-query-graph avenger-chart-datafusion avenger-selection-datafusion avenger-datafusion-shared avenger-datafusion-transforms avenger-sql avenger-chart)
+# The library, the crates that read the graphs that the CLI writes, and the crates that evaluate
+# and draw a chart and its widgets, whose trees RUNTIME records.
+trees=(avenger-chart-web avenger-query-web avenger-query-graph avenger-chart-datafusion avenger-selection-datafusion avenger-datafusion-shared avenger-datafusion-transforms avenger-sql avenger-chart avenger-chart-eval avenger-chart-app avenger-style avenger-widgets)
 dirty=$(git -C "$repo" status --porcelain -- "${trees[@]}" | head -n 1)
 if [[ -n "$dirty" ]]; then
   echo "build-runtime.sh: commit the changes of ${trees[*]} first" >&2

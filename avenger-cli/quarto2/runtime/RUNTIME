@@ -7,5 +7,9 @@ avenger-datafusion-shared c1923137dca6f5e48943b5bc3917db98a14edd6a
 avenger-datafusion-transforms c484ddc0d3a16257cef542dbd2fe09cdca883eb7
 avenger-sql f9f5765386763decb06e032a402368aa6809995d
 avenger-chart f78f7a4c678d3273740ce6d50c61cb86f440f449
+avenger-chart-eval b7573079348d4402bc8193cd0d8944c9df33e423
+avenger-chart-app 7b31c068f41c6beca17af582ad349d17037ba2e9
+avenger-style a7aac3495fd12a3a8a806fbad7fff375c0e04561
+avenger-widgets 33fba4e4e68ad24feefa5415f06c96c6edfa438e
 datafusion 55.2.0
 format 3

@@ -256,14 +256,15 @@ pub(crate) fn styles(
 mod tests {
     use super::*;
 
-    /// The Git trees of the libraries and of the crates that decode and run a page's graph,
-    /// which the runtime's build saw, the version of DataFusion whose plans its graphs hold, and
+    /// The Git trees of the libraries, of the crates that decode and run a page's graph, and of
+    /// the crates that evaluate and draw a chart, which the runtime's build saw, the version of DataFusion whose plans its graphs hold, and
     /// the chart format's version that its library reads.
     const RUNTIME: &str = include_str!("../quarto2/runtime/RUNTIME");
 
-    /// The crates whose sources the runtime's build records: the library, and the crates that read
-    /// the graphs that this avenger writes.
-    const TREES: [&str; 9] = [
+    /// The crates whose sources the runtime's build records: the library, the crates that read the
+    /// graphs that this avenger writes, and the crates that evaluate and draw a chart and its
+    /// widgets.
+    const TREES: [&str; 13] = [
         "avenger-chart-web",
         "avenger-query-web",
         "avenger-query-graph",
@@ -273,6 +274,10 @@ mod tests {
         "avenger-datafusion-transforms",
         "avenger-sql",
         "avenger-chart",
+        "avenger-chart-eval",
+        "avenger-chart-app",
+        "avenger-style",
+        "avenger-widgets",
     ];
 
     #[test]
@@ -286,8 +291,8 @@ mod tests {
             include_str!("../../avenger-chart-web/element/avenger-chart.js"),
             "run quarto2/scripts/build-runtime.sh"
         );
-        // The build saw the committed sources of the library and of the graphs' readers. A
-        // checkout without Git skips it.
+        // The build saw the committed sources of the library, of the graphs' readers, and of the
+        // chart's evaluation. A checkout without Git skips it.
         for name in TREES {
             let recorded = RUNTIME
                 .lines()
