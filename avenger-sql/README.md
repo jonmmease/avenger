@@ -132,7 +132,7 @@ A constructor builds an option of a chart, and only an argument of a chart funct
 
 ## Widgets
 
-The widget functions of avenger-chart's `functions` feature are aggregates too: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` build the chart of a widget that writes a clause of a selection over a column, as a select tool of a mark does.
+The widget functions of avenger-chart's `functions` feature are aggregates too: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` build the chart of a widget. A widget of a selection writes a clause of the selection over a column, as a select tool of a mark does, and a widget of a variable sets the variable.
 
 ```sql
 DECLARE f SELECTION;
@@ -148,10 +148,13 @@ FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
 ```
 
-- The first argument is the widget's target, a selection of the script by the name of its `DECLARE`, and the second its column, an expression of the rows. The other arguments are named constants.
+- The first argument is the widget's target, a selection or a variable of the script by the name of its `DECLARE`, and the second its column, an expression of the rows. The other arguments are named constants.
 - Without `domain`, a widget fits its domain to the rows of its `AGGREGATE`: the aggregate summarizes the column, the least and the greatest value for a slider or a range slider and the distinct values for a radio group or a check box list, without nulls. `zero`, `nice`, `pin`, `domain_empty`, and `sort` take what they take in `scale(...)`. A list is an explicit domain, and `domain(summary => ...)` a summary of constants.
 - The widget's clause tests the name of its column, or its `selection_field`, which a column that is another expression needs. The analysis records the widget as a writer of its selection, so the checks of selections cover it: the fields of the selection, the ids of `exclude`, and the warning of a widget that fits its domain to rows that its own selection filters.
 - A widget's `id` is its key in its chart, and a call without one takes a generated id, as a mark with a select tool does. A chart update keeps the clause of a widget whose key the new chart still holds, so a widget keeps its value when its own query runs again.
+- A widget of a variable takes a column, to whose values it fits its domain, or a `domain`, and a `checkbox` takes its target alone, as in `slider(min_hp, horsepower)`, `slider(bins, domain => [5, 50], step => 5)`, and `checkbox(show_trend)`. The type of the variable is the type of the value of the kind: the type of the domain for a `slider` and a `radio`, `STRUCT<low T, high T>` for a `range_slider`, `ARRAY<T>` for `checkboxes`, and `BOOL` for a `checkbox`. The analysis passes the variable to the function with its placeholder, so the chart of each run declares the variable in `Chart.variables` with the value that the run binds. The aggregate summarizes the column in the Arrow type of the variable's values.
+- The variable of a widget starts from its `DEFAULT`. The analysis reports, over the whole script, a `SET` of the variable, a second widget of another id on it, and a missing `DEFAULT` for a widget other than a `radio`, so a widget in one statement or one Quarto cell checks every other. `Analysis::widget_variables` names the variables that the widgets of a script set, with their types.
+- A host follows a widget of a variable by a run with the widget's value: `Analysis::widget_overrides` takes the values that the widgets of a reader set, by the names of their variables, and gives the overrides of `Analysis::planned_query`. It leaves out a value of a variable that no widget of the script sets, and a value of another type than its variable is a `WidgetValueError`, which no run casts. The value takes the place of the variable's `DEFAULT`, so each later `SET` and `DEFAULT` that reads the variable is computed from it. `PlannedQuery::variable_reads` names the variables that the rows of a query depend on, directly or through a `SET` or a `DEFAULT`, where the target of a widget is no read, so a host runs a query again only when a widget sets one of them.
 - The chart of a widget has a widget leaf at its root. `hconcat` and `vconcat` place it in a cell, and `layer` moves it into the guide area of the plot of its marks.
 
 ## Compositions

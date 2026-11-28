@@ -2,8 +2,8 @@
 //! functions, one for each kind of widget that writes a target, with the options of each and the
 //! function that applies one of them.
 //!
-//! A widget function takes its target and its column, which are not options, and then its options
-//! by name, each a parameter of the parameter model:
+//! A widget function takes its target, a selection or a variable, and its column, which are not
+//! options, and then its options by name, each a parameter of the parameter model:
 //!
 //! - the domain and the fit options of a scale, `domain`, `zero`, `nice`, `pin`, `domain_empty`,
 //!   and `sort`, which are parameters of `Scale`, so they take the values and the constructors
@@ -52,7 +52,8 @@ const DOMAIN_INTERVAL: Source = Source::Scale(
     "The domain: a list of its two ends, in ascending order, which is an explicit domain, or \
      `domain(summary => ...)`, a list of values that the widget fits its domain to. When unset, \
      the widget fits its domain to the least and the greatest value of its column in the rows \
-     of its group. An explicit domain takes no fit option.",
+     of its group. An explicit domain takes no fit option. A widget of a variable takes a column \
+     or a domain, and not both.",
 );
 
 const DOMAIN_ITEMS: Source = Source::Scale(
@@ -60,7 +61,8 @@ const DOMAIN_ITEMS: Source = Source::Scale(
     "The domain: a list of its items, in their order, which is an explicit domain, or \
      `domain(summary => ...)`, a list of values whose distinct values are the items. When \
      unset, the items are the distinct values of the widget's column in the rows of its group. \
-     An explicit domain takes no fit option.",
+     An explicit domain takes no fit option. A widget of a variable takes a column or a domain, \
+     and not both.",
 );
 
 const ZERO: Source = Source::Scale(
@@ -99,9 +101,10 @@ const STEP: Source = Source::Kind(
     Some(
         "The step between the values of a thumb, more than 0: a number for a domain of numbers, \
          and for a domain of dates or timestamps, a duration, or an interval of days and \
-         smaller units. An `equal` slider selects the bin of its step, so without a step it \
-         steps by 1 over a column of integers and by a day over a column of dates, and over \
-         another column it takes a step. When unset otherwise, a thumb moves continuously.",
+         smaller units. An `equal` slider of a selection selects the bin of its step, so \
+         without a step it steps by 1 over a column of integers and by a day over a column of \
+         dates, and over another column it takes a step. When unset otherwise, a thumb moves \
+         continuously, as the thumb of a slider of a variable does.",
     ),
 );
 
@@ -110,7 +113,8 @@ const COMPARISON: Source = Source::Kind(
     Some(
         "How the clause compares the values of the rows with the thumb's value: `equal`, the \
          rows in the bin of the step at the value, `at_least`, the rows at or above it, or \
-         `at_most`, the rows at or below it. When unset, `equal`.",
+         `at_most`, the rows at or below it. When unset, `equal`. A slider of a variable \
+         writes no clause, so it takes no comparison.",
     ),
 );
 
@@ -125,7 +129,11 @@ const CLEAR_LABEL: Source = Source::Kind(
 
 const VALUE: Source = Source::Kind(
     "value",
-    Some("The value of the column that a checked box selects, such as `TRUE`."),
+    Some(
+        "The value of the column that a checked box selects, such as `TRUE`. A check box of a \
+         selection takes one. A check box of a variable sets whether it is checked, so it takes \
+         none.",
+    ),
 );
 
 /// The options of every widget function, which follow the options of its domain and its kind.
@@ -136,8 +144,8 @@ const COMMON: [Source; 6] = [
         "title",
         Some(
             "The title, Typst markup unless its syntax is plain. When unset, the title is the \
-             name of the column that the widget's clause tests, as plain text. A title that \
-             does not show draws no title.",
+             name of the column that the widget's clause tests, or the name of the variable \
+             that the widget sets, as plain text. A title that does not show draws no title.",
         ),
     ),
     Source::Widget("width", None),
@@ -155,14 +163,17 @@ const SPECS: [Spec; 5] = [
         kind: "Slider",
         message: "SliderWidget",
         doc:
-            "A slider with one thumb over a domain of numbers, dates, or timestamps, which writes \
-              a clause of its selection over its column. An `equal` slider, the default, selects \
+            "A slider with one thumb over a domain of numbers, dates, or timestamps. A slider of \
+              a selection writes a clause of its selection over its column. An `equal` slider, \
+              the default, selects \
               the rows in the bin of its `step` at the thumb's value. Without a `step`, it steps by 1 \
               over a column of integers and by a day over a column of dates, and it takes a \
               `step` over another column. An \
               `at_least` slider selects the rows at or above the value, and an `at_most` \
               slider the rows at or below it. A thumb at an end of the domain leaves that end \
-              open, so an `at_least` slider at the start of its domain selects every row.",
+              open, so an `at_least` slider at the start of its domain selects every row. A \
+              slider of a variable sets the variable to the value at its thumb, a value of the \
+              type of the variable.",
         options: &[
             DOMAIN_INTERVAL,
             ZERO,
@@ -178,10 +189,13 @@ const SPECS: [Spec; 5] = [
         name: "range_slider",
         kind: "RangeSlider",
         message: "RangeSliderWidget",
-        doc: "A slider with two thumbs over a domain of numbers, dates, or timestamps, which \
-              writes a clause of its selection over its column: the rows from the low thumb's \
+        doc: "A slider with two thumbs over a domain of numbers, dates, or timestamps. A range \
+              slider of a selection writes a clause of its selection over its column: the rows \
+              from the low thumb's \
               value to the high thumb's, with both ends. A thumb at an end of the domain leaves \
-              that end open, so both thumbs at the ends select every row.",
+              that end open, so both thumbs at the ends select every row. A range slider of a \
+              variable sets the variable to the values at its two thumbs, a `STRUCT<low T, high \
+              T>` of the type `T` of its domain.",
         options: &[
             DOMAIN_INTERVAL,
             ZERO,
@@ -196,9 +210,13 @@ const SPECS: [Spec; 5] = [
         name: "radio",
         kind: "Radio",
         message: "RadioWidget",
-        doc: "A radio group of the items of its domain, which writes a clause of its selection \
+        doc: "A radio group of the items of its domain. A radio group of a selection writes a \
+              clause of its selection \
               over its column: the rows of the chosen item. With no item chosen, or with the \
-              item of `clear_label` chosen, it selects every row.",
+              item of `clear_label` chosen, it selects every row. A radio group of a variable \
+              sets the variable to the chosen item, and to `NULL` with the item of \
+              `clear_label` chosen. It draws no chosen item while the variable is `NULL` or \
+              no item.",
         options: &[
             DOMAIN_ITEMS,
             SORT,
@@ -210,17 +228,23 @@ const SPECS: [Spec; 5] = [
         name: "checkboxes",
         kind: "Checkboxes",
         message: "CheckboxesWidget",
-        doc: "A list of check boxes, one for each item of its domain, which writes a clause of \
+        doc: "A list of check boxes, one for each item of its domain. A check box list of a \
+              selection writes a clause of \
               its selection over its column: the rows of the checked items. With every item \
-              checked, it selects every row, and with none checked, no row.",
+              checked, it selects every row, and with none checked, no row. A check box list of \
+              a variable sets the variable to the checked items, an `ARRAY<T>` in the order of \
+              the domain.",
         options: &[DOMAIN_ITEMS, SORT, Source::Kind("labels", None)],
     },
     Spec {
         name: "checkbox",
         kind: "Checkbox",
         message: "CheckboxWidget",
-        doc: "A check box, which writes a clause of its selection over its column: the rows \
-              whose value is its `value` when it is checked, and every row when it is not. Its \
+        doc: "A check box. A check box of a selection writes a clause of its selection over its \
+              column: the rows \
+              whose value is its `value` when it is checked, and every row when it is not. A \
+              check box of a variable takes its target alone, and sets the `BOOL` variable to \
+              whether it is checked. Its \
               title is its label.",
         options: &[VALUE],
     },
@@ -229,12 +253,14 @@ const SPECS: [Spec; 5] = [
 /// The documentation of `id`.
 const ID_DOC: &str = "The identity of the widget, which is its key in the chart: the clauses \
      that the widget writes belong to it, and the widgets of one id are copies of one widget, \
-     which show one value and move together.";
+     which show one value and move together. One widget sets a variable, so the calls that set \
+     one variable have one id.";
 
 /// The documentation of `selection_field`.
 const SELECTION_FIELD_DOC: &str = "The name of the column that the widget's clause tests, in \
      the rows that read the selection. When unset, it is the name of the widget's column, which \
-     is then a column of the rows and not another expression.";
+     is then a column of the rows and not another expression. A widget of a variable writes no \
+     clause, so it takes none.";
 
 /// The code of `widget_functions.rs`: for each widget function, its options and the function that
 /// applies one of them, and `WIDGETS`, a `WidgetFunction` for each.

@@ -1,6 +1,7 @@
 //! A logical plan that builds a chart travels through the codec: the plan of a mark's or a
 //! widget's aggregate over a table decodes to an equal plan in another session, natively and,
-//! under `wasm-pack test`, in a browser, and builds the chart of the plan that was sent.
+//! under `wasm-pack test`, in a browser, and builds the chart of the plan that was sent, with the
+//! variable that a widget sets.
 
 use std::sync::Arc;
 
@@ -170,6 +171,97 @@ async fn widgets_travel() {
             SessionContext::new_with_config(SessionConfig::new().with_target_partitions(4));
         assert_eq!(summary(&partitioned, plan).await, expected, "{name}");
     }
+}
+
+/// The plan of the chart of a slider that sets the variable `v`, whose value is `initial`, over
+/// `table`: a slider that fits its domain to the column `column`, or a slider of the explicit
+/// domain from 0 to 9, which takes a null of the type of its values in the place of a column.
+fn variable_plan(
+    table: &Arc<dyn TableProvider>,
+    initial: ArrayRef,
+    column: Option<&str>,
+) -> LogicalPlan {
+    let function = widget("slider").unwrap();
+    let mut call = function.call();
+    call.variable("v", initial.clone(), column.is_some());
+    let mut args: Vec<Option<Arg>> = vec![None; function.params.len()];
+    if column.is_none() {
+        let domain = (function.params.iter()).position(|known| known.name == "domain");
+        args[domain.unwrap()] = Some(Arg::List(vec![Some(Arg::Int(0)), Some(Arg::Int(9))]));
+    }
+    call.options(&args).unwrap();
+    let template = call.bind(FORMAT_SYNTAXES).unwrap();
+    // The summary of the column has the type of the variable, to which the aggregate casts.
+    let field = Field::new(column.unwrap_or("v"), initial.data_type().clone(), true);
+    let argument = match column {
+        Some(column) => col(column),
+        None => Expr::Literal(
+            datafusion::common::ScalarValue::try_from(initial.data_type()).unwrap(),
+            None,
+        ),
+    };
+    let instance = WidgetInstance::new(template, Arc::new(field));
+    let aggregate = AggregateUDF::new_from_impl(instance).call(vec![argument]);
+    LogicalPlanBuilder::scan("t", provider_as_source(table.clone()), None)
+        .unwrap()
+        .aggregate(Vec::<Expr>::new(), vec![aggregate.alias("chart")])
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
+/// The plans of the widgets that set variables decode in another session to the plans that were
+/// sent, and build charts there that declare the variable with its value: a slider that fits
+/// its domain to a column of another Arrow type than its variable, whose summary takes the type
+/// of the variable, and a slider of an explicit domain, which reads no column.
+async fn variable_widgets_travel() {
+    use arrow::array::Float32Array;
+    let table = table();
+    let codec = PlanCodec::new(Hosts::default(), vec![table.clone()]);
+    let reader = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+    let initial: ArrayRef = Arc::new(Float32Array::from(vec![4.0]));
+    for column in [Some("v"), None] {
+        let plan = variable_plan(&table, initial.clone(), column);
+        let bytes = codec.encode(&plan).unwrap();
+        let decoded = codec.decode(&bytes, &reader.task_ctx()).unwrap();
+        assert_eq!(decoded, plan);
+        let batches = (DataFrame::new(reader.state(), decoded).collect().await).unwrap();
+        let bytes = batches[0].column(0).as_binary_view().value(0).to_vec();
+        let chart = Chart::from_bytes(bytes).unwrap();
+        let [variable] = chart.variables() else {
+            panic!("one variable: {:?}", chart.variables());
+        };
+        assert_eq!(variable.name, "v");
+        assert_eq!(chart.value(variable.initial.as_ref().unwrap()), &initial);
+        let Some(proto::node::Node::Widget(leaf)) = &chart.root().node else {
+            panic!("the root is a widget leaf")
+        };
+        let Some(proto::widget::Kind::Slider(slider)) = &leaf.widget.as_ref().unwrap().kind else {
+            panic!("a slider")
+        };
+        let domain = slider.domain.as_ref().unwrap().domain.as_ref().unwrap();
+        let (values, expected) = match domain {
+            proto::widget_domain::Domain::Summary(summary) => {
+                (summary.values.as_ref().unwrap(), [1.0, 7.0])
+            }
+            proto::widget_domain::Domain::Explicit(values) => (values, [0.0, 9.0]),
+            other => panic!("a summary or an explicit domain, not {other:?}"),
+        };
+        let expected: ArrayRef = Arc::new(Float32Array::from(expected.to_vec()));
+        assert_eq!(&chart.list_elements(values), &expected, "{column:?}");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn the_plans_of_widgets_of_variables_travel_natively() {
+    variable_widgets_travel().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn the_plans_of_widgets_of_variables_travel_in_a_browser() {
+    variable_widgets_travel().await;
 }
 
 /// A plan that scans a table outside the codec's tables does not encode.

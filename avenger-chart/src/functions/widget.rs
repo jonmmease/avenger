@@ -4,6 +4,14 @@
 //! [`WidgetTemplate`], which builds the chart from the summary of the column that a binding
 //! computes over the rows of a group.
 //!
+//! The target of a call is a selection or a variable. A widget of a selection writes a clause
+//! that tests its column. A widget of a variable sets the value of the variable, which its chart
+//! declares with the value that the variable has when the call runs: the value at the thumb of a
+//! slider, a struct of the values `low` and `high` of a range slider, the chosen item of a radio
+//! group, the list of the checked items of a check box list, and the Boolean of a check box, as
+//! [`WidgetKind::value_type`] gives its type. Such a widget takes a column, to whose values it
+//! fits its domain, or a `domain`, and a check box takes neither.
+//!
 //! The domain of a widget follows the domain of a scale. Without `domain`, the widget fits its
 //! domain to a summary of its column: the least and the greatest value for a slider or a range
 //! slider, and the distinct values for a radio group or a check box list, as
@@ -14,7 +22,7 @@
 use arrow::{
     array::{new_empty_array, Array, ArrayRef, AsArray, DurationMillisecondArray},
     compute::cast,
-    datatypes::{DataType, Field, IntervalUnit, TimeUnit},
+    datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit},
 };
 use prost::{bytes::Bytes, Message};
 
@@ -45,6 +53,46 @@ impl WidgetKind {
             Self::Slider | Self::RangeSlider => WidgetSummary::Extent,
             Self::Radio | Self::Checkboxes => WidgetSummary::Items,
             Self::Checkbox => WidgetSummary::None,
+        }
+    }
+
+    /// The type of the value that a widget of the kind sets its variable to, over a domain of
+    /// values of the type `domain`: that type for a slider and a radio group, a struct of the
+    /// fields `low` and `high` of that type for a range slider, a list of that type for a check
+    /// box list, and a Boolean for a check box, which has no domain.
+    pub fn value_type(self, domain: &DataType) -> DataType {
+        match self {
+            Self::Slider | Self::Radio => domain.clone(),
+            Self::RangeSlider => {
+                let field = |name: &str| Field::new(name, domain.clone(), true);
+                DataType::Struct(Fields::from(vec![field("low"), field("high")]))
+            }
+            Self::Checkboxes => DataType::List(Field::new_list_field(domain.clone(), true).into()),
+            Self::Checkbox => DataType::Boolean,
+        }
+    }
+
+    /// The type of the values of the domain of a widget of the kind that sets a variable of the
+    /// type `variable`, the inverse of [`WidgetKind::value_type`]: the values of a column that
+    /// the widget fits its domain to are of this type, and so are the constants of its domain.
+    /// For a check box, the Boolean of its variable. `None` for a variable whose type is not the
+    /// type of a value of the kind, such as a number for a range slider.
+    pub fn domain_type(self, variable: &DataType) -> Option<DataType> {
+        match (self, variable) {
+            (Self::Slider | Self::Radio, variable) => Some(variable.clone()),
+            (Self::RangeSlider, DataType::Struct(fields)) => match &fields[..] {
+                [low, high]
+                    if low.name() == "low"
+                        && high.name() == "high"
+                        && low.data_type() == high.data_type() =>
+                {
+                    Some(low.data_type().clone())
+                }
+                _ => None,
+            },
+            (Self::Checkboxes, DataType::List(item)) => Some(item.data_type().clone()),
+            (Self::Checkbox, DataType::Boolean) => Some(DataType::Boolean),
+            _ => None,
         }
     }
 }
@@ -107,12 +155,32 @@ pub(crate) struct Options {
     pub(crate) selection_field: Option<String>,
 }
 
-/// The target of a call: a selection, with the column of the rows that the call reads.
+/// The target of a call: what the widget writes, and the type of the values of its domain.
 struct Target {
-    selection: String,
-    /// The name of the column, when the call reads a column and not another expression.
-    column: Option<String>,
-    data_type: DataType,
+    writes: Writes,
+    /// The type of the values of the widget's domain: the type of the column of a widget of a
+    /// selection, and for a widget of a variable, the type that [`WidgetKind::domain_type`] gives
+    /// for the variable, or `None` when the variable's type is not the type of a value of the
+    /// kind.
+    data_type: Option<DataType>,
+}
+
+/// What a call writes.
+enum Writes {
+    /// A clause of the selection, over the column of the rows that the call reads.
+    Selection {
+        selection: String,
+        /// The name of the column, when the call reads a column and not another expression.
+        column: Option<String>,
+    },
+    /// The value of the variable.
+    Variable {
+        variable: String,
+        /// The value of the variable when the call runs, a scalar that can be null.
+        initial: ArrayRef,
+        /// Whether the call reads a column of its rows, to whose values it fits its domain.
+        column: bool,
+    },
 }
 
 impl WidgetFunction {
@@ -169,9 +237,28 @@ impl WidgetCall {
             data_type => data_type.clone(),
         };
         self.target = Some(Target {
-            selection: selection.to_string(),
-            column: column.map(str::to_string),
-            data_type,
+            writes: Writes::Selection {
+                selection: selection.to_string(),
+                column: column.map(str::to_string),
+            },
+            data_type: Some(data_type),
+        });
+    }
+
+    /// Sets the target of the call to the variable `variable`, which the widget sets. `initial`
+    /// is the value of the variable when the call runs, one value that can be null, in the type
+    /// of the variable, which the chart declares as the first value of the variable. `column`
+    /// tells whether the call reads a column of its rows, to whose values the widget fits its
+    /// domain: a binding gives the summary of the column to [`WidgetTemplate::chart`] in the type
+    /// that [`WidgetKind::domain_type`] gives for the type of the variable.
+    pub fn variable(&mut self, variable: &str, initial: ArrayRef, column: bool) {
+        self.target = Some(Target {
+            data_type: self.function.kind.domain_type(initial.data_type()),
+            writes: Writes::Variable {
+                variable: variable.to_string(),
+                initial,
+                column,
+            },
         });
     }
 
@@ -192,14 +279,17 @@ impl WidgetCall {
 
     /// The template of the call, after the checks of the rules of its kind, with the format
     /// syntaxes `syntaxes` of the chart that it builds: the call has a target, its clause has a
-    /// column, its domain is a list or a summary, an explicit domain takes no fit option, and the
-    /// chart of the widget is valid for values of the type of its column.
+    /// column, a widget of a variable has a column or a domain and no option of a clause, its
+    /// domain is a list or a summary, an explicit domain takes no fit option, and the chart of
+    /// the widget is valid for values of the type of its domain.
     pub fn bind(self, syntaxes: FormatSyntaxes) -> Result<WidgetTemplate, ArgError> {
         let name = self.function.name;
         let kind = self.function.kind;
         let fail = |message: String| Err(ArgError::widget(message));
         let Some(target) = self.target else {
-            return fail(format!("{name}() takes a selection as its target"));
+            return fail(format!(
+                "{name}() takes a selection or a variable as its target"
+            ));
         };
         let Options {
             widget: mut builder,
@@ -207,25 +297,94 @@ impl WidgetCall {
             scale,
             selection_field,
         } = self.options;
-        let Some(column) = selection_field.or(target.column) else {
-            return fail(format!(
-                "{name}() tests a column by its name, and its column is an expression: name the \
-                 column that the rows of the selection's reads hold with `selection_field`"
-            ));
-        };
-        let column_type = &target.data_type;
-        // The domain and the fit options, which the scale holds, move into the widget's parts,
-        // with the constants of the fit in the type of the column.
+        // The domain and the fit options, which the scale holds, move into the widget's parts.
         let mut scale = builder.parts.embed("domain", scale);
+        let (target_message, variable) = match target.writes {
+            Writes::Selection { selection, column } => {
+                let Some(column) = selection_field.or(column) else {
+                    return fail(format!(
+                        "{name}() tests a column by its name, and its column is an expression: \
+                         name the column that the rows of the selection's reads hold with \
+                         `selection_field`"
+                    ));
+                };
+                let target =
+                    widget_target::Target::Selection(SelectionTarget { selection, column });
+                (target, None)
+            }
+            Writes::Variable {
+                variable,
+                initial,
+                column,
+            } => {
+                // A widget of a variable writes no clause, so it takes no option of one.
+                if selection_field.is_some() {
+                    return Err(ArgError::widget(format!(
+                        "names the column that a clause tests, and {name}() sets the variable \
+                         `{variable}` and writes no clause: leave out `selection_field`"
+                    ))
+                    .within("selection_field"));
+                }
+                if target.data_type.is_none() {
+                    let sets = match kind {
+                        WidgetKind::RangeSlider => {
+                            "a struct of the fields `low` and `high` of one type, the values \
+                             at its two thumbs"
+                        }
+                        WidgetKind::Checkboxes => "a list of its checked items",
+                        _ => "a Boolean, whether its box is checked",
+                    };
+                    return fail(format!(
+                        "{name}() sets {sets}, and the variable `{variable}` holds {}",
+                        initial.data_type()
+                    ));
+                }
+                let domain = scale.domain.is_some();
+                match (kind, column, domain) {
+                    (WidgetKind::Checkbox, true, _) => {
+                        return fail(format!(
+                            "checkbox() sets the variable `{variable}` to whether its box is \
+                             checked, so it takes its target alone, without a column"
+                        ))
+                    }
+                    (WidgetKind::Checkbox, false, _) => {}
+                    (_, true, true) => {
+                        return Err(ArgError::widget(format!(
+                            "gives {name}() a domain, and {name}() fits the domain of the \
+                             variable `{variable}` to its column: leave out the column, or \
+                             leave out `domain`"
+                        ))
+                        .within("domain"))
+                    }
+                    (_, false, false) => {
+                        return fail(format!(
+                            "{name}() of the variable `{variable}` takes a column, to whose \
+                             values it fits its domain, or a `domain`"
+                        ))
+                    }
+                    _ => {}
+                }
+                let declared = proto::Variable::new(variable.as_str(), Value::scalar(initial));
+                let declared = to_fragment(declared).map_err(ArgError::invalid)?;
+                let target = widget_target::Target::Variable(variable);
+                (target, Some(declared.encode_to_vec().into()))
+            }
+        };
+        let holds = match variable {
+            Some(_) => "the widget sets values of type",
+            None => "the widget's column holds",
+        };
+        let column_type = &target.data_type.expect("a type of the domain's values");
+        // The constants of the fit take the type of the domain's values.
         let values = &mut builder.parts.values;
         if let Some(value) = scale.pin.and_then(|pin| pin.value) {
-            convert(values, value, column_type, "pin")?;
+            convert(values, value, column_type, holds, "pin")?;
         }
         if let Some(value) = scale.domain_empty {
-            convert(values, value, column_type, "domain_empty")?;
+            convert(values, value, column_type, holds, "domain_empty")?;
         }
         if let Some(scale::Sort::Preferred(value)) = scale.sort {
-            convert(values, value, column_type, "sort")?;
+            convert(values, value, column_type, holds, "sort")?;
         }
         let fit = [
             ("zero", scale.zero.is_some()),
@@ -271,13 +430,25 @@ impl WidgetCall {
                     ))
                     .within(fit_name(fit)));
                 }
-                convert(&mut builder.parts.values, values, column_type, "domain")?;
+                convert(
+                    &mut builder.parts.values,
+                    values,
+                    column_type,
+                    holds,
+                    "domain",
+                )?;
                 Some(WidgetDomain {
                     domain: Some(widget_domain::Domain::Explicit(values)),
                 })
             }
             (_, Some(scale::Domain::Summary(values))) => {
-                convert(&mut builder.parts.values, values, column_type, "domain")?;
+                convert(
+                    &mut builder.parts.values,
+                    values,
+                    column_type,
+                    holds,
+                    "domain",
+                )?;
                 Some(summary_of(Some(values), &scale))
             }
             (_, Some(scale::Domain::Selection(_))) => {
@@ -288,21 +459,29 @@ impl WidgetCall {
                 .within("domain"));
             }
         };
+        let sets = variable.is_some();
         let target = Some(WidgetTarget {
-            target: Some(widget_target::Target::Selection(SelectionTarget {
-                selection: target.selection,
-                column,
-            })),
+            target: Some(target_message),
         });
         let parts = &mut builder.parts;
         let kind_message = match kind_builder {
             KindBuilder::Slider(kind) => {
                 let mut kind = parts.embed("slider", kind);
+                if sets && kind.comparison != SliderComparison::Unspecified as i32 {
+                    return Err(ArgError::widget(
+                        "compares the rows of a clause with the thumb's value, and slider() of \
+                         a variable sets the value and writes no clause: leave out `comparison`"
+                            .to_string(),
+                    )
+                    .within("comparison"));
+                }
                 let equal = matches!(
                     SliderComparison::try_from(kind.comparison),
                     Ok(SliderComparison::Unspecified | SliderComparison::Equal)
                 );
-                if equal && kind.step.is_none() {
+                // A slider of a variable selects no bin, so without a step its thumb moves
+                // continuously.
+                if !sets && equal && kind.step.is_none() {
                     // The values of a column of integers or of dates are whole steps apart, so
                     // the bin of one step holds the rows of one value.
                     let Some(step) = whole_step(column_type) else {
@@ -338,14 +517,28 @@ impl WidgetCall {
             }
             KindBuilder::Checkbox(kind) => {
                 let mut kind = parts.embed("checkbox", kind);
-                let Some(value) = kind.value else {
-                    return fail(
-                        "checkbox() takes `value`, the value of its column that a checked box \
-                         selects"
-                            .to_string(),
-                    );
-                };
-                convert(&mut parts.values, value, column_type, "value")?;
+                match (sets, kind.value) {
+                    (true, Some(_)) => {
+                        return Err(ArgError::widget(
+                            "is the value of a column that a checked box selects, and \
+                             checkbox() of a variable sets whether its box is checked: leave \
+                             out `value`"
+                                .to_string(),
+                        )
+                        .within("value"))
+                    }
+                    (true, None) => {}
+                    (false, None) => {
+                        return fail(
+                            "checkbox() takes `value`, the value of its column that a checked \
+                             box selects"
+                                .to_string(),
+                        )
+                    }
+                    (false, Some(value)) => {
+                        convert(&mut parts.values, value, column_type, holds, "value")?
+                    }
+                }
                 kind.target = target;
                 widget::Kind::Checkbox(kind)
             }
@@ -357,6 +550,7 @@ impl WidgetCall {
             widget: fragment.encode_to_vec().into(),
             summary,
             selections: self.selections,
+            variable,
         };
         // The chart of the widget over no rows is valid when the chart of every group is, apart
         // from the rules of the values themselves.
@@ -396,13 +590,14 @@ fn describe(error: ChartError) -> String {
 }
 
 /// Converts the constant at `value` of `values`, a scalar or a list, to the type `column_type` of
-/// the widget's column, whose rows its clause tests: a number to the column's type of numbers, and
-/// a string to its type of strings. A constant of another type than the column's values is the
-/// error of the option `option`.
+/// the values of the widget's domain, the type of its column or of the values that it sets: a
+/// number to the type of numbers, and a string to the type of strings. A constant of another type
+/// is the error of the option `option`, which names the type after `holds`.
 fn convert(
     values: &mut [ArrayRef],
     value: proto::ValueRef,
     column_type: &DataType,
+    holds: &str,
     option: &'static str,
 ) -> Result<(), ArgError> {
     let slot = &mut values[value.index as usize];
@@ -435,7 +630,7 @@ fn convert(
             Ok(())
         }
         None => Err(ArgError::widget(format!(
-            "holds values of type {found}, and the widget's column holds {column_type}"
+            "holds values of type {found}, and {holds} {column_type}"
         ))
         .within(option)),
     }
@@ -496,8 +691,8 @@ fn duration(values: &mut [ArrayRef], step: Option<proto::ValueRef>) -> Result<()
 }
 
 /// A checked call of a widget function: the encoded fragment of its widget, whose fitted domain
-/// lacks the values of its summary, what a binding summarizes of its column, and the selections
-/// that its chart declares.
+/// lacks the values of its summary, what a binding summarizes of its column, the selections that
+/// its chart declares, and the variable that the widget sets.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WidgetTemplate {
     name: &'static str,
@@ -505,6 +700,9 @@ pub struct WidgetTemplate {
     summary: WidgetSummary,
     /// The selections that the chart declares, each a name and a resolution.
     selections: Vec<(String, proto::SelectionResolution)>,
+    /// The encoded fragment of the variable that the widget sets, with its first value, which the
+    /// chart declares, or `None` for a widget of a selection.
+    variable: Option<Bytes>,
 }
 
 /// A widget template as bytes: the fields of [`WidgetTemplate`], which
@@ -520,6 +718,9 @@ struct TemplateBytes {
     summary: u32,
     #[prost(message, repeated, tag = "4")]
     selections: Vec<SelectionBytes>,
+    /// The fragment of the variable that the widget sets.
+    #[prost(bytes = "bytes", optional, tag = "5")]
+    variable: Option<Bytes>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -547,6 +748,7 @@ impl WidgetTemplate {
                     resolution: *resolution as i32,
                 })
                 .collect(),
+            variable: self.variable.clone(),
         }
         .encode_to_vec()
     }
@@ -576,6 +778,7 @@ impl WidgetTemplate {
             widget: decoded.widget,
             summary,
             selections,
+            variable: decoded.variable,
         })
     }
 
@@ -591,8 +794,10 @@ impl WidgetTemplate {
     }
 
     /// The chart of the widget, whose root is a widget leaf, with the format syntaxes `syntaxes`.
-    /// `values` are the values that a fitted domain fits, in the type of the widget's column, as
-    /// [`WidgetTemplate::summary`] describes them, and `None` for a widget that fits none.
+    /// `values` are the values that a fitted domain fits, in the type of the widget's column, or
+    /// for a widget of a variable in the type of the values of its domain, as
+    /// [`WidgetTemplate::summary`] describes them, and `None` for a widget that fits none. The
+    /// chart of a widget of a variable declares the variable with its first value.
     pub fn chart(
         &self,
         values: Option<ArrayRef>,
@@ -635,9 +840,18 @@ impl WidgetTemplate {
         }
         let selections = (self.selections.iter())
             .map(|(name, resolution)| proto::Selection::new(name.as_str(), *resolution));
+        let variable = match &self.variable {
+            Some(variable) => {
+                let fragment = proto::Fragment::decode(variable.clone())
+                    .map_err(|error| ChartError::invalid("", error.to_string()))?;
+                Some(from_fragment::<proto::Variable>(&fragment)?)
+            }
+            None => None,
+        };
         syntaxes
             .builder(proto::WidgetNode::new(builder))
             .selections(selections)
+            .variables(variable)
             .build()
     }
 }

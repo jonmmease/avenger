@@ -9,30 +9,48 @@
 //! |> AGGREGATE vconcat(range_slider(f, year), checkboxes(f, origin)) AS controls
 //! ```
 //!
-//! A widget writes a clause of the selection of its target over its column. Without `domain`, it
-//! fits its domain to its column in the rows of its group: the least and the greatest value for
-//! a slider or a range slider, and the distinct values for a radio group or a check box list.
+//! A widget writes a clause of the selection of its target over its column, or sets the variable
+//! of its target. Without `domain`, it fits its domain to its column in the rows of its group:
+//! the least and the greatest value for a slider or a range slider, and the distinct values for a
+//! radio group or a check box list.
+//!
+//! ```sql
+//! DECLARE bins INT64 DEFAULT 20;
+//!
+//! FROM cars
+//! |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls
+//! ```
 //!
 //! The registered function of a widget is a declaration, as the registered function of a mark
 //! is: DataFusion's expression simplifier binds each call to an aggregate of its own, which
 //! takes only the column of the call, so the errors of a call are planning errors. The analysis
-//! passes the name of the selection of the target as a string, and the script's selections
-//! after the function's parameters.
+//! passes the selection of the target as its name, a string, and the variable of the target as
+//! [`variable_target`] writes it, with the placeholder of the variable, whose value a run binds
+//! before the simplifier folds the call. It passes the script's selections after the function's
+//! parameters.
 
 use std::{
+    collections::HashSet,
     hash::{Hash, Hasher},
     sync::Arc,
 };
 
 use datafusion::{
-    arrow::datatypes::{DataType, Field, FieldRef},
-    common::{internal_err, plan_datafusion_err, plan_err, Result, ScalarValue},
+    arrow::{
+        array::Array,
+        datatypes::{DataType, Field, FieldRef},
+    },
+    common::{
+        internal_err, plan_datafusion_err, plan_err,
+        tree_node::{TreeNode, TreeNodeRecursion},
+        Result, ScalarValue,
+    },
     logical_expr::{
-        expr::AggregateFunction,
+        expr::{AggregateFunction, ScalarFunction},
         function::{AccumulatorArgs, AggregateFunctionSimplification},
         simplify::SimplifyContext,
         Accumulator, AggregateUDF, AggregateUDFImpl, DocSection, Documentation,
-        DocumentationBuilder, Expr, ExprSchemable, Signature, Volatility,
+        DocumentationBuilder, Expr, ExprSchemable, LogicalPlan, Signature, Volatility,
     },
 };
 
@@ -43,6 +61,7 @@ use avenger_chart::{
 use avenger_chart_datafusion::functions::{WidgetInstance, FORMAT_SYNTAXES};
 
 use super::declaration::{column_name, constants, declared_selections};
+use crate::library::Ty;
 
 /// The documentation section of the widget functions.
 const SECTION: DocSection = DocSection {
@@ -55,8 +74,100 @@ const SECTION: DocSection = DocSection {
 pub(crate) const TARGET: &str = "target";
 
 /// The name of the second parameter of a widget function, whose values the widget's clause
-/// tests.
+/// tests, and to whose values the widget fits its domain.
 pub(crate) const COLUMN: &str = "column";
+
+/// The target of a widget call: what its first argument names.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Target {
+    /// The selection of the name.
+    Selection(String),
+    /// The variable `name`, with its value: its placeholder in the plan of the analysis, and a
+    /// literal after a run binds it.
+    Variable { name: String, value: Expr },
+}
+
+/// The target argument of a widget of the variable `name`, whose value `value` reads, the
+/// placeholder of the variable: a struct of one field, whose name is the name of the variable and
+/// whose value is its value. A run binds the placeholder, and the simplifier folds the struct to
+/// a literal before it binds the call, so the chart of the call declares the variable with the
+/// value of the run.
+pub(crate) fn variable_target(name: &str, value: Expr) -> Expr {
+    let name = Expr::Literal(ScalarValue::from(name), None);
+    datafusion::functions::core::expr_fn::named_struct(vec![name, value])
+}
+
+/// The target that `expr`, the first argument of a widget call, names: the selection of a string,
+/// or the variable of a struct of one field, as [`variable_target`] writes it and as the
+/// simplifier folds it. `None` for another expression.
+pub(crate) fn target_of(expr: &Expr) -> Option<Target> {
+    match expr {
+        Expr::Literal(
+            ScalarValue::Utf8(Some(name))
+            | ScalarValue::Utf8View(Some(name))
+            | ScalarValue::LargeUtf8(Some(name)),
+            _,
+        ) => Some(Target::Selection(name.clone())),
+        Expr::Literal(ScalarValue::Struct(fields), _) if fields.num_columns() == 1 => {
+            let value = ScalarValue::try_from_array(fields.column(0), 0).ok()?;
+            Some(Target::Variable {
+                name: fields.fields()[0].name().clone(),
+                value: Expr::Literal(value, None),
+            })
+        }
+        Expr::ScalarFunction(ScalarFunction { func, args }) if func.name() == "named_struct" => {
+            match &args[..] {
+                [Expr::Literal(name, _), value] => Some(Target::Variable {
+                    name: name.try_as_str().flatten()?.to_string(),
+                    value: value.clone(),
+                }),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `function` is the registered function of a widget, whose call the simplifier has
+/// not bound.
+fn declares(function: &AggregateUDF) -> bool {
+    let inner: &dyn std::any::Any = function.inner().as_ref();
+    inner.is::<WidgetDeclaration>()
+}
+
+/// The ids of the placeholders whose values the rows of `plan` read, in its subqueries too. The
+/// target of a widget call is not such a read: it names the variable that the widget sets, and
+/// gives the chart of the widget the first value of the variable, so the rows of the charts
+/// beside it stay the same when the variable changes.
+pub(crate) fn placeholders(plan: &LogicalPlan) -> HashSet<String> {
+    fn collect(expr: &Expr, ids: &mut HashSet<String>) {
+        expr.apply(|expr| {
+            match expr {
+                Expr::Placeholder(placeholder) => {
+                    ids.insert(placeholder.id.clone());
+                }
+                Expr::AggregateFunction(call) if declares(&call.func) => {
+                    let params = &call.params;
+                    let read = (params.args.iter().skip(1)).chain(params.filter.as_deref());
+                    read.for_each(|expr| collect(expr, ids));
+                    return Ok(TreeNodeRecursion::Jump);
+                }
+                _ => {}
+            }
+            Ok(TreeNodeRecursion::Continue)
+        })
+        .expect("the walk does not fail");
+    }
+    let mut ids = HashSet::new();
+    plan.apply_with_subqueries(|plan| {
+        plan.apply_expressions(|expr| {
+            collect(expr, &mut ids);
+            Ok(TreeNodeRecursion::Continue)
+        })
+    })
+    .expect("the walk does not fail");
+    ids
+}
 
 /// The registered function of a widget: its signature, its parameter names, and its
 /// documentation. Its `simplify` hook binds each call to a [`WidgetInstance`], so the declaration
@@ -83,8 +194,15 @@ impl WidgetDeclaration {
             spec.doc,
             format!("{}({TARGET}, {COLUMN}, {})", spec.name, options.join(", ")),
         )
-        .with_argument(TARGET, "The selection that the widget writes.")
-        .with_argument(COLUMN, "The column whose values the widget's clause tests.");
+        .with_argument(
+            TARGET,
+            "The selection that the widget writes, or the variable that it sets.",
+        )
+        .with_argument(
+            COLUMN,
+            "The column whose values the widget's clause tests, and to whose values the widget \
+             fits its domain.",
+        );
         for param in spec.params {
             documentation = documentation.with_argument(param.name, param.doc);
         }
@@ -201,47 +319,85 @@ fn bind(
     if let Some(selections) = args.next() {
         widget.selections(declared_selections(&selections)?);
     }
-    // The analysis writes the selection of the target as its name.
-    let selection = match &target {
-        Some(Expr::Literal(
-            ScalarValue::Utf8(Some(name))
-            | ScalarValue::Utf8View(Some(name))
-            | ScalarValue::LargeUtf8(Some(name)),
-            _,
-        )) => name.clone(),
-        _ => {
+    let column =
+        column.filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
+    // The analysis writes the selection of the target as its name, and the variable of the
+    // target with its value.
+    let (field, args) = match target.as_ref().and_then(target_of) {
+        Some(Target::Selection(selection)) => {
+            let Some(column) = column else {
+                return plan_err!(
+                    "{name}() takes the column that its clause tests after its selection, as \
+                     `{name}({selection}, year)`"
+                );
+            };
+            let (_, field) = column.to_field(schema)?;
+            let bare = match &column {
+                Expr::Column(column) => Some(column.name.as_str()),
+                _ => None,
+            };
+            widget.selection(&selection, bare, field.data_type());
+            let field = Field::new(
+                column_name(&column),
+                field.data_type().clone(),
+                field.is_nullable(),
+            );
+            (field, vec![column])
+        }
+        Some(Target::Variable {
+            name: variable,
+            value,
+        }) => {
+            let Expr::Literal(initial, _) = value else {
+                return plan_err!(
+                    "{name}() declares the variable `{variable}` in its chart with the value \
+                     of the run, which binds the variable before it plans the call, and this \
+                     plan holds the variable unbound"
+                );
+            };
+            let initial = initial.to_array()?;
+            widget.variable(&variable, initial.clone(), column.is_some());
+            // The summary of the column has the type of the values of the widget's domain, as
+            // the type of the variable gives it. A type that gives none is an error of the
+            // bound call.
+            let domain = spec.kind.domain_type(initial.data_type());
+            let domain = domain.unwrap_or_else(|| initial.data_type().clone());
+            match column {
+                Some(column) => {
+                    let (_, field) = column.to_field(schema)?;
+                    if Ty::of_arrow(field.data_type()) != Ty::of_arrow(&domain) {
+                        return plan_err!(
+                            "{name}() fits the domain of the variable `{variable}` to its \
+                             column, which holds {}, and the variable takes values of type \
+                             {domain}",
+                            field.data_type()
+                        );
+                    }
+                    let field = Field::new(column_name(&column), domain, field.is_nullable());
+                    (field, vec![column])
+                }
+                // An aggregate takes an argument, so a call without a column gives a null of
+                // the type of its domain's values in its place.
+                None => {
+                    let null = Expr::Literal(ScalarValue::try_from(&domain)?, None);
+                    (Field::new(variable, domain, true), vec![null])
+                }
+            }
+        }
+        None => {
             return plan_err!(
-                "{name}() takes a selection as its target, as `{name}(f, ...)` after `DECLARE f \
-                 SELECTION`"
+                "{name}() takes a selection or a variable as its target, as `{name}(f, ...)` \
+                 after `DECLARE f SELECTION`"
             )
         }
     };
-    let column =
-        column.filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
-    let Some(column) = column else {
-        return plan_err!(
-            "{name}() takes the column that its clause tests after its selection, as \
-             `{name}({selection}, year)`"
-        );
-    };
-    let (_, field) = column.to_field(schema)?;
-    let bare = match &column {
-        Expr::Column(column) => Some(column.name.as_str()),
-        _ => None,
-    };
-    widget.selection(&selection, bare, field.data_type());
     let options = constants(name, "an option", options)?;
     widget.options(&options).map_err(failed)?;
     let template = widget.bind(FORMAT_SYNTAXES).map_err(failed)?;
-    let field = Field::new(
-        column_name(&column),
-        field.data_type().clone(),
-        field.is_nullable(),
-    );
     let instance = WidgetInstance::new(template, Arc::new(field));
     Ok(Expr::AggregateFunction(AggregateFunction::new_udf(
         Arc::new(AggregateUDF::new_from_impl(instance)),
-        vec![column],
+        args,
         false,
         params.filter,
         Vec::new(),

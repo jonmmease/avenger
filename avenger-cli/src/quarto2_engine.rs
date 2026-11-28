@@ -223,6 +223,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     // The cells whose charts act in the page: each one's response and output, its query, and the
     // size of its image, which one graph of the document's queries draws in the page.
     let mut graphed: Vec<(usize, usize, ChartQuery, [f32; 2])> = Vec::new();
+    let mut unfollowed = UnfollowedVariables::default();
     let mut responses = Vec::with_capacity(document.cells.len());
     for (index, cell) in document.cells.iter().enumerate() {
         let number = index + 1;
@@ -261,6 +262,9 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         };
         let outputs = match drawn {
             Ok((images, value, query)) => {
+                let graphs = project_dir.is_none()
+                    || unfollowed.cell(number, value.as_ref(), query.as_ref());
+                let query = query.filter(|_| graphs);
                 let tagged = images.len() > 1;
                 let size = images.first().map(|image| image.size);
                 let mut outputs: Vec<Value> = (images.into_iter().zip(&schemes))
@@ -338,6 +342,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         response["outputs"] = Value::Array(outputs);
         responses.push(response);
     }
+    warnings.extend(unfollowed.warnings());
     // A runtime that does not write leaves the page without its loader, so the charts show their
     // images.
     let header = match (interactive, project_dir) {
@@ -426,6 +431,67 @@ async fn graph(
         });
     }
     Library::Query
+}
+
+/// TEMPORARY: the charts of a page that do not follow the widgets that set variables. A page
+/// runs a chart again when a selection that its query reads changes, and not yet when a widget
+/// sets a variable that its query reads, so such a chart keeps the rows of the variable's first
+/// value, with a warning. The plan of a chart that holds such a widget stays out of the page's
+/// graph of queries, whose preparation would find the widget's variable unbound and leave every
+/// chart of the document without the graph. When a run of the graph takes the values of the
+/// variables, this type and its three uses in [`run`] go.
+#[derive(Default)]
+struct UnfollowedVariables {
+    /// The names of the variables that the widgets of the document's charts set.
+    set: std::collections::BTreeSet<String>,
+    /// Each cell's number, with the variables that the rows of its query depend on.
+    reads: Vec<(usize, std::collections::BTreeSet<String>)>,
+    /// The numbers of the cells that hold such a widget and read a selection.
+    unfiltered: Vec<usize>,
+}
+
+impl UnfollowedVariables {
+    /// Records the cell `number`, whose value is `chart` when it is one chart, and whose query is
+    /// `query`, and returns whether the page's graph can hold the query.
+    fn cell(&mut self, number: usize, chart: Option<&Chart>, query: Option<&ChartQuery>) -> bool {
+        let sets = chart.map_or(&[][..], |chart| chart.variables());
+        self.set
+            .extend(sets.iter().map(|variable| variable.name.clone()));
+        if let Some(query) = query {
+            self.reads.push((number, query.variable_reads().clone()));
+            if !sets.is_empty() && !query.reads().is_empty() {
+                self.unfiltered.push(number);
+            }
+        }
+        sets.is_empty()
+    }
+
+    /// The warning of each cell whose chart does not follow a widget's variable in the page, and
+    /// of each cell that holds such a widget and does not filter by its selections there.
+    fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for (number, reads) in &self.reads {
+            let read: Vec<String> = (reads.intersection(&self.set))
+                .map(|name| format!("`{name}`"))
+                .collect();
+            if !read.is_empty() {
+                warnings.push(format!(
+                    "cell {number} does not follow its widgets in the page: its chart reads {}, \
+                     which a widget sets, and a page does not yet run a chart again when a \
+                     widget sets a variable, so the chart keeps the rows of the first value",
+                    read.join(" and ")
+                ));
+            }
+        }
+        for number in &self.unfiltered {
+            warnings.push(format!(
+                "cell {number} does not filter by its selections in the page: its chart holds a \
+                 widget that sets a variable, which the page's graph of queries does not yet \
+                 hold"
+            ));
+        }
+        warnings
+    }
 }
 
 /// The color schemes `names` of a request, at least one, each once.

@@ -1666,7 +1666,12 @@ pub(crate) fn null_when(condition: Expr, value: Expr) -> Expr {
 }
 
 /// Whether `expr` is a parameter of the plan: a placeholder, such as a script variable or a
-/// query parameter, which the plan binds before it runs.
+/// query parameter, which the plan binds before it runs, or a cast of one, as the coercion of
+/// an `INT64` variable to a `FLOAT64` option writes it.
 pub(crate) fn is_parameter(expr: &Expr) -> bool {
-    matches!(expr, Expr::Placeholder(_))
+    match expr {
+        Expr::Placeholder(_) => true,
+        Expr::Cast(cast) => is_parameter(&cast.expr),
+        _ => false,
+    }
 }

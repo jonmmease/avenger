@@ -306,33 +306,26 @@ impl Pass<'_> {
         selection.map(|selection| selection.name)
     }
 
-    /// The name of the selection that `value`, the first argument of the widget `fname`, names
-    /// as its target: a selection that the script declares. A variable is not a target, so its
-    /// name is an error, as is any other value.
-    pub(super) fn widget_target(&mut self, value: &ast::Expr, fname: &str) -> Option<String> {
-        let reference = single_name(value);
-        if let Some((name, at)) = &reference {
-            if let Some(selection) = self.use_selection(name, *at) {
-                return Some(selection.name);
+    /// The target that `value`, the first argument of the widget `fname`, names: a selection or
+    /// a variable that the script declares, as the argument of the call, the name of the
+    /// selection or the variable with the placeholder of its value. Another value is an error.
+    pub(super) fn widget_target(&mut self, value: &ast::Expr, fname: &str) -> Option<Expr> {
+        use crate::functions::widget::variable_target;
+        if let Some((name, at)) = single_name(value) {
+            if let Some(selection) = self.use_selection(&name, at) {
+                return Some(Expr::Literal(ScalarValue::from(selection.name), None));
             }
-            let variable =
-                (self.variables.iter()).any(|variable| variable.name.eq_ignore_ascii_case(name));
-            if variable {
-                self.error(
-                    *at,
-                    format!(
-                        "a widget takes a selection as its target, and `{name}` is a variable: \
-                         declare the target as `DECLARE {name} SELECTION`"
-                    ),
-                );
-                return None;
+            if let Some(variable) = self.declared_variable(&name) {
+                let placeholder = self.variable(&name, at)?;
+                return Some(variable_target(&variable, placeholder));
             }
         }
         self.error(
             value.syntax().text_range(),
             format!(
-                "a widget takes a selection as its target, by the name of its declaration, as \
-                 `{fname}(f, ...)` after `DECLARE f SELECTION`"
+                "a widget takes a selection or a variable as its target, by the name of its \
+                 declaration, as `{fname}(f, ...)` after `DECLARE f SELECTION`, or \
+                 `{fname}(v, ...)` after `DECLARE v INT64 DEFAULT 0`"
             ),
         );
         None

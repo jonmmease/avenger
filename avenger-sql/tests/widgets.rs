@@ -1,5 +1,5 @@
 //! Widgets: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`, aggregates that
-//! build the chart of a widget that writes a selection.
+//! build the chart of a widget that writes a selection or sets a variable.
 
 mod pass;
 
@@ -729,24 +729,19 @@ FROM penguins
 #[test]
 fn the_errors_of_a_widget_call_are_at_their_arguments() {
     let cases = [
-        // The target is a selection that the script declares.
+        // The target is a selection or a variable that the script declares.
         (
             "FROM penguins |> AGGREGATE checkboxes(species, island) AS chart",
-            "a widget takes a selection as its target, by the name of its declaration, as \
-             `checkboxes(f, ...)` after `DECLARE f SELECTION`",
+            "a widget takes a selection or a variable as its target, by the name of its \
+             declaration, as `checkboxes(f, ...)` after `DECLARE f SELECTION`, or \
+             `checkboxes(v, ...)` after `DECLARE v INT64 DEFAULT 0`",
             "species",
         ),
         (
             "DECLARE f SELECTION;
 FROM penguins |> AGGREGATE checkboxes(f = TRUE, island) AS chart",
-            "a widget takes a selection as its target",
+            "a widget takes a selection or a variable as its target",
             "f = TRUE",
-        ),
-        (
-            "DECLARE n INT64 DEFAULT 20;
-FROM penguins |> AGGREGATE slider(n, body_mass_g, step => 5) AS chart",
-            "a widget takes a selection as its target, and `n` is a variable",
-            "n",
         ),
         // The column.
         (
@@ -908,4 +903,618 @@ async fn the_errors_of_folded_options_are_planning_errors() {
         .await;
         assert!(error.contains(message), "{call}: {error}");
     }
+}
+
+/// The variables of `chart`, each with its name and its first value as text.
+fn variables(chart: &Chart) -> Vec<(String, String)> {
+    (chart.variables().iter())
+        .map(|variable| {
+            let initial = chart.value(variable.initial.as_ref().expect("a first value"));
+            (
+                variable.name.clone(),
+                array_value_to_string(initial, 0).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// The rows of the examples of variables: the cars of the proposal, from the penguins.
+const CARS: &str = "FROM penguins
+|> SELECT CAST(body_mass_g AS INT64) AS horsepower, island AS origin, species AS name";
+
+#[tokio::test]
+async fn a_slider_sets_its_variable_over_an_explicit_domain() {
+    let chart = chart(&format!(
+        "DECLARE bins INT64 DEFAULT 20;
+{CARS}
+|> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS chart"
+    ))
+    .await;
+    let widget = leaf(&chart);
+    assert_eq!(widget.key, "slider_1");
+    assert_eq!(widget.variable(), Some("bins"));
+    assert!(widget.selection_target().is_none());
+    assert_eq!(explicit_values(&chart, widget), ["5", "50"]);
+    let Some(widget::Kind::Slider(slider)) = &widget.kind else {
+        panic!("a slider")
+    };
+    assert_eq!(slider.comparison, 0);
+    assert_eq!(texts(chart.value(slider.step.as_ref().unwrap())), ["5"]);
+    // The chart declares the variable with the value that the run binds, and no title, so the
+    // widget takes the name of the variable.
+    assert_eq!(variables(&chart), [("bins".to_string(), "20".to_string())]);
+    assert!(widget.title.is_none());
+    assert!(chart.selections().is_empty() && chart.tables().is_empty());
+}
+
+#[tokio::test]
+async fn a_slider_of_a_variable_fits_the_extent_of_its_column() {
+    let chart = chart(&format!(
+        "DECLARE min_hp INT64 DEFAULT 4000;
+{CARS}
+|> AGGREGATE slider(min_hp, horsepower) AS chart"
+    ))
+    .await;
+    let widget = leaf(&chart);
+    assert_eq!(widget.variable(), Some("min_hp"));
+    assert_eq!(summary_values(&chart, widget), ["2700", "6300"]);
+    // A slider of a variable selects no bin, so it takes no step of its own.
+    let Some(widget::Kind::Slider(slider)) = &widget.kind else {
+        panic!("a slider")
+    };
+    assert!(slider.step.is_none());
+    assert_eq!(
+        variables(&chart),
+        [("min_hp".to_string(), "4000".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn a_check_box_of_a_variable_takes_its_target_alone() {
+    let chart = chart(&format!(
+        "DECLARE show_trend BOOL DEFAULT TRUE;
+{CARS}
+|> AGGREGATE checkbox(show_trend) AS chart"
+    ))
+    .await;
+    let widget = leaf(&chart);
+    assert_eq!(widget.key, "checkbox_1");
+    assert_eq!(widget.variable(), Some("show_trend"));
+    let Some(widget::Kind::Checkbox(checkbox)) = &widget.kind else {
+        panic!("a check box")
+    };
+    assert!(checkbox.value.is_none());
+    assert_eq!(
+        variables(&chart),
+        [("show_trend".to_string(), "true".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn each_kind_sets_a_variable_of_the_type_of_its_value() {
+    // A range slider sets a struct of the values at its two thumbs.
+    let chart = self::chart(&format!(
+        "DECLARE power STRUCT<low INT64, high INT64> DEFAULT STRUCT(3000 AS low, 5000 AS high);
+{CARS}
+|> AGGREGATE range_slider(power, horsepower, nice => TRUE) AS chart"
+    ))
+    .await;
+    let widget = leaf(&chart);
+    assert_eq!(widget.key, "range_slider_1");
+    assert_eq!(widget.variable(), Some("power"));
+    assert_eq!(summary_values(&chart, widget), ["2700", "6300"]);
+    assert_eq!(
+        summary(widget).nice,
+        Some(widget_summary_domain::Nice::Enabled(true))
+    );
+    assert_eq!(
+        variables(&chart),
+        [("power".to_string(), "{low: 3000, high: 5000}".to_string())]
+    );
+
+    // A radio group sets its chosen item.
+    let chart = self::chart(&format!(
+        "DECLARE picked STRING DEFAULT 'Dream';
+{CARS}
+|> AGGREGATE radio(picked, origin, sort => 'descending') AS chart"
+    ))
+    .await;
+    let widget = leaf(&chart);
+    assert_eq!(widget.variable(), Some("picked"));
+    assert_eq!(
+        summary_values(&chart, widget),
+        ["Biscoe", "Dream", "Torgersen"]
+    );
+    assert_eq!(
+        variables(&chart),
+        [("picked".to_string(), "Dream".to_string())]
+    );
+
+    // A check box list sets the list of its checked items.
+    let chart = self::chart(&format!(
+        "DECLARE shown ARRAY<STRING> DEFAULT ['Dream', 'Biscoe'];
+{CARS}
+|> AGGREGATE checkboxes(shown, domain => ['Biscoe', 'Dream', 'Torgersen'], id => 'islands') AS chart"
+    ))
+    .await;
+    let widget = leaf(&chart);
+    assert_eq!(widget.key, "islands");
+    assert_eq!(widget.variable(), Some("shown"));
+    assert_eq!(
+        explicit_values(&chart, widget),
+        ["Biscoe", "Dream", "Torgersen"]
+    );
+    assert_eq!(
+        variables(&chart),
+        [("shown".to_string(), "[Dream, Biscoe]".to_string())]
+    );
+
+    // A slider runs over dates, and a domain of whole numbers takes the type of a `FLOAT64`
+    // variable, as a literal does.
+    let chart = self::chart(&format!(
+        "DECLARE day DATE DEFAULT DATE '2020-03-01';
+{CARS}
+|> AGGREGATE slider(day, domain => [DATE '2020-01-01', DATE '2020-12-31']) AS chart"
+    ))
+    .await;
+    assert_eq!(
+        explicit_values(&chart, leaf(&chart)),
+        ["2020-01-01", "2020-12-31"]
+    );
+    assert_eq!(
+        variables(&chart),
+        [("day".to_string(), "2020-03-01".to_string())]
+    );
+    let chart = self::chart(&format!(
+        "DECLARE share FLOAT64 DEFAULT 0.5;
+{CARS}
+|> AGGREGATE slider(share, domain => [0, 1], title => 'Share') AS chart"
+    ))
+    .await;
+    let widget = leaf(&chart);
+    assert_eq!(explicit_values(&chart, widget), ["0.0", "1.0"]);
+    assert_eq!(widget.title.as_ref().unwrap().text, "Share");
+    assert_eq!(
+        variables(&chart),
+        [("share".to_string(), "0.5".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn a_variable_starts_from_its_default() {
+    // A `DEFAULT` that is a query gives the first value of the widget.
+    let chart = self::chart(&format!(
+        "DECLARE min_hp INT64 DEFAULT (FROM penguins |> AGGREGATE CAST(AVG(body_mass_g) AS INT64));
+{CARS}
+|> AGGREGATE slider(min_hp, horsepower) AS chart"
+    ))
+    .await;
+    assert_eq!(
+        variables(&chart),
+        [("min_hp".to_string(), "4202".to_string())]
+    );
+    // The variable of a radio group can lack a `DEFAULT`: it starts as `NULL`, no chosen item.
+    let chart = self::chart(&format!(
+        "DECLARE picked STRING;
+{CARS}
+|> AGGREGATE radio(picked, origin, clear_label => 'All') AS chart"
+    ))
+    .await;
+    let variable = &chart.variables()[0];
+    let first = chart.value(variable.initial.as_ref().unwrap());
+    assert_eq!(variable.name, "picked");
+    assert_eq!((first.len(), first.null_count()), (1, 1));
+    // A `DEFAULT` whose query gives `NULL` is a first value outside the domain, and no error:
+    // the chart declares the variable as `NULL`.
+    let chart = self::chart(&format!(
+        "DECLARE min_hp INT64 DEFAULT (FROM penguins |> WHERE FALSE |> AGGREGATE CAST(MAX(body_mass_g) AS INT64));
+{CARS}
+|> AGGREGATE slider(min_hp, horsepower) AS chart"
+    ))
+    .await;
+    let first = chart.value(chart.variables()[0].initial.as_ref().unwrap());
+    assert_eq!((first.len(), first.null_count()), (1, 1));
+    assert_eq!(first.data_type(), &arrow::datatypes::DataType::Int64);
+    // A `SET` of another variable reads the variable, and the widget keeps the `DEFAULT`.
+    let chart = self::chart(&format!(
+        "DECLARE bins INT64 DEFAULT 20;
+DECLARE twice INT64;
+SET twice = bins * 2;
+{CARS}
+|> AGGREGATE slider(bins, domain => [5, 50]) AS chart"
+    ))
+    .await;
+    assert_eq!(variables(&chart), [("bins".to_string(), "20".to_string())]);
+}
+
+#[tokio::test]
+async fn a_widget_of_a_variable_composes_as_a_widget_of_a_selection_does() {
+    // Calls of one id are copies of one widget, and a concat holds each in a cell.
+    let chart = self::chart(&format!(
+        "DECLARE bins INT64 DEFAULT 20;
+{CARS}
+|> AGGREGATE hconcat(
+    slider(bins, domain => [5, 50], id => 'bins'),
+    slider(bins, domain => [5, 50], id => 'bins'),
+   ) AS chart"
+    ))
+    .await;
+    let Some(Node::Concat(concat)) = &chart.root().node else {
+        panic!("a concat")
+    };
+    assert_eq!(concat.children.len(), 2);
+    // The copies declare one variable.
+    assert_eq!(variables(&chart), [("bins".to_string(), "20".to_string())]);
+    // A layer moves the widget into the plot of its mark, whose chart declares the variable.
+    let chart = self::chart(&format!(
+        "DECLARE show_trend BOOL DEFAULT FALSE;
+{CARS}
+|> AGGREGATE layer(mark_symbol(x => horsepower, y => horsepower), checkbox(show_trend)) AS chart"
+    ))
+    .await;
+    let [widget] = plot_widgets(&chart) else {
+        panic!("one widget of the plot")
+    };
+    assert_eq!(widget.variable(), Some("show_trend"));
+    assert_eq!(
+        variables(&chart),
+        [("show_trend".to_string(), "false".to_string())]
+    );
+}
+
+#[test]
+fn the_errors_of_a_widget_of_a_variable_are_at_their_arguments() {
+    let cases = [
+        // The options of a clause.
+        (
+            "DECLARE v INT64 DEFAULT 0;
+FROM penguins |> AGGREGATE slider(v, domain => [0, 9], comparison => 'at_least') AS chart",
+            "`comparison` compares the rows of a clause with the thumb's value, and slider sets \
+             the variable `v` and writes no clause: leave out `comparison`",
+            "comparison => 'at_least'",
+        ),
+        (
+            "DECLARE v INT64 DEFAULT 0;
+FROM penguins |> AGGREGATE slider(v, domain => [0, 9], selection_field => 'year') AS chart",
+            "`selection_field` names the column that a clause tests, and slider sets the \
+             variable `v` and writes no clause: leave out `selection_field`",
+            "selection_field => 'year'",
+        ),
+        (
+            "DECLARE v BOOL DEFAULT FALSE;
+FROM penguins |> AGGREGATE checkbox(v, value => TRUE) AS chart",
+            "`value` is the value of a column that a checked box selects, and checkbox sets \
+             the variable `v` and writes no clause: leave out `value`",
+            "value => TRUE",
+        ),
+        // A column or a domain, and not both.
+        (
+            "DECLARE v FLOAT64 DEFAULT 0;
+FROM penguins |> AGGREGATE slider(v, body_mass_g, domain => [0, 9]) AS chart",
+            "`domain` gives slider a domain, and slider fits the domain of the variable `v` to \
+             its column: leave out the column, or leave out `domain`",
+            "domain => [0, 9]",
+        ),
+        (
+            "DECLARE v FLOAT64 DEFAULT 0;
+FROM penguins |> AGGREGATE slider(v, step => 5) AS chart",
+            "slider of the variable `v` takes a column, to whose values it fits its domain, as \
+             `slider(v, year)`, or a `domain`, as `slider(v, domain => [0, 10])`",
+            "slider",
+        ),
+        (
+            "DECLARE v STRING DEFAULT 'a';
+FROM penguins |> AGGREGATE radio(v) AS chart",
+            "radio of the variable `v` takes a column, to whose values it fits its domain, as \
+             `radio(v, year)`, or a `domain`, as `radio(v, domain => ['a', 'b'])`",
+            "radio",
+        ),
+        (
+            "DECLARE v BOOL DEFAULT FALSE;
+FROM penguins |> AGGREGATE checkbox(v, sex) AS chart",
+            "checkbox sets the variable `v` to whether its box is checked, so it takes its \
+             target alone, as `checkbox(v)`: leave out the column",
+            "sex",
+        ),
+        // The type of the variable is the type of the value of the kind.
+        (
+            "DECLARE v INT64 DEFAULT 0;
+FROM penguins |> AGGREGATE range_slider(v, body_mass_g) AS chart",
+            "range_slider sets its variable to a `STRUCT<low T, high T>` of the values at its \
+             two thumbs, and `v` is of type INT64: declare it as `DECLARE v STRUCT<low \
+             FLOAT64, high FLOAT64>`",
+            "v",
+        ),
+        (
+            "DECLARE v STRING DEFAULT 'a';
+FROM penguins |> AGGREGATE checkboxes(v, island) AS chart",
+            "checkboxes sets its variable to an `ARRAY<T>` of its checked items, and `v` is of \
+             type STRING: declare it as `DECLARE v ARRAY<STRING>`",
+            "v",
+        ),
+        (
+            "DECLARE v INT64 DEFAULT 0;
+FROM penguins |> AGGREGATE checkbox(v) AS chart",
+            "checkbox sets its variable to a `BOOL`, whether its box is checked, and `v` is of \
+             type INT64: declare it as `DECLARE v BOOL`",
+            "v",
+        ),
+        (
+            "DECLARE v INT64 DEFAULT 0;
+FROM penguins |> AGGREGATE slider(v, body_mass_g) AS chart",
+            "the variable `v` is of type INT64, and slider over a column of FLOAT64 values \
+             sets a value of type FLOAT64: declare `v` as that type, or cast the column",
+            "v",
+        ),
+        (
+            "DECLARE v STRUCT<low INT64, high INT64> DEFAULT (0, 1);
+FROM penguins |> AGGREGATE range_slider(v, body_mass_g) AS chart",
+            "the variable `v` is of type STRUCT<low INT64, high INT64>, and range_slider over \
+             a column of FLOAT64 values sets a value of type STRUCT<low FLOAT64, high \
+             FLOAT64>: declare `v` as that type, or cast the column",
+            "v",
+        ),
+        (
+            "DECLARE v INT64 DEFAULT 0;
+FROM penguins |> AGGREGATE slider(v, domain => [0.5, 9.5]) AS chart",
+            "the variable `v` is of type INT64, and slider over a domain of FLOAT64 values \
+             sets a value of type FLOAT64: declare `v` as that type, or write the domain in \
+             that type",
+            "domain => [0.5, 9.5]",
+        ),
+        (
+            "DECLARE v ARRAY<INT64> DEFAULT [1];
+FROM penguins |> AGGREGATE checkboxes(v, domain => ['a', 'b']) AS chart",
+            "the variable `v` is of type ARRAY<INT64>, and checkboxes over a domain of STRING \
+             values sets a value of type ARRAY<STRING>: declare `v` as that type, or write \
+             the domain in that type",
+            "domain => ['a', 'b']",
+        ),
+        (
+            "DECLARE v STRING DEFAULT 'a';
+FROM penguins |> AGGREGATE slider(v, island) AS chart",
+            "slider runs over numbers, dates, or timestamps, and it sets `v` to values of type \
+             STRING: a radio group or a check box list takes such values as its items",
+            "v",
+        ),
+        // A domain of dates takes no fit of numbers.
+        (
+            "DECLARE v DATE DEFAULT DATE '2020-03-01';
+FROM penguins
+|> EXTEND DATE '2020-03-01' AS day
+|> AGGREGATE slider(v, day, nice => TRUE) AS chart",
+            "`nice` fits a domain of numbers, and slider sets `v` to values of type DATE: \
+             leave out `nice`",
+            "nice => TRUE",
+        ),
+        // An explicit domain takes no fit option, as for a selection.
+        (
+            "DECLARE v INT64 DEFAULT 0;
+FROM penguins |> AGGREGATE slider(v, domain => [0, 9], zero => TRUE) AS chart",
+            "`zero` fits a domain to values, and `domain` gives slider an explicit domain",
+            "zero => TRUE",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(text);
+        assert!(
+            (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
+            "{text}: {errors:?}"
+        );
+        assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+    }
+}
+
+/// The errors of the variables that widgets set, which the analysis reports over the whole
+/// script: a widget in one statement checks the `SET`s and the widgets of every other.
+#[test]
+fn the_errors_of_the_variables_of_widgets_are_of_the_whole_script() {
+    let slider = "FROM penguins |> AGGREGATE slider(bins, domain => [5, 50]) AS chart";
+    let cases = [
+        // No `SET` assigns the variable of a widget, before the widget or after it.
+        (
+            format!("DECLARE bins INT64 DEFAULT 20;\nSET bins = 30;\n{slider}"),
+            "the widget `slider_1` sets `bins`, so SET can't assign it: give `bins` its first \
+             value with the `DEFAULT` of its `DECLARE`, and SET another variable to a value \
+             that reads `bins`",
+            "bins",
+            1,
+        ),
+        (
+            format!("DECLARE bins INT64 DEFAULT 20;\n{slider};\nSET bins = 30;\nFROM penguins"),
+            "the widget `slider_1` sets `bins`, so SET can't assign it",
+            "bins",
+            2,
+        ),
+        (
+            format!(
+                "DECLARE bins INT64 DEFAULT 20;\nDECLARE other INT64;\nSET (other, bins) = (1, \
+                 2);\n{slider}"
+            ),
+            "the widget `slider_1` sets `bins`, so SET can't assign it",
+            "bins",
+            1,
+        ),
+        // One widget sets a variable: two calls without an `id` are two widgets.
+        (
+            format!("DECLARE bins INT64 DEFAULT 20;\n{slider};\n{slider}"),
+            "the widgets `slider_1` and `slider_2` set `bins`, and one widget sets a variable: \
+             give the calls that show one widget one `id`, as `id => 'bins'`, or give this \
+             widget a variable of its own",
+            "bins",
+            2,
+        ),
+        (
+            "DECLARE bins INT64 DEFAULT 20;
+FROM penguins
+|> AGGREGATE hconcat(
+    slider(bins, domain => [5, 50], id => 'a'),
+    slider(bins, domain => [5, 50], id => 'b'),
+   ) AS chart"
+                .to_string(),
+            "the widgets `a` and `b` set `bins`, and one widget sets a variable",
+            "bins",
+            2,
+        ),
+        // The calls of one `id` are copies of one widget, which sets one variable.
+        (
+            "DECLARE bins INT64 DEFAULT 20;
+DECLARE more INT64 DEFAULT 20;
+FROM penguins |> AGGREGATE slider(bins, domain => [5, 50], id => 'a') AS chart;
+FROM penguins |> AGGREGATE slider(more, domain => [5, 50], id => 'a') AS chart"
+                .to_string(),
+            "the calls of the id `a` are copies of one widget, which sets `bins`, and this \
+             call sets `more`: give this widget an `id` of its own, or the variable of its copies",
+            "more",
+            1,
+        ),
+        // A variable without a `DEFAULT` is `NULL`, which only a radio group shows.
+        (
+            format!("DECLARE bins INT64;\n{slider}"),
+            "`bins` has no `DEFAULT`, so it starts as `NULL`, which is no value of slider: \
+             give its `DECLARE` the first value of the widget with `DEFAULT`",
+            "bins",
+            1,
+        ),
+        (
+            "DECLARE shown BOOL;\nFROM penguins |> AGGREGATE checkbox(shown) AS chart".to_string(),
+            "`shown` has no `DEFAULT`, so it starts as `NULL`, which is no value of checkbox",
+            "shown",
+            1,
+        ),
+    ];
+    for (text, message, at, occurrence) in cases {
+        let analysis = pass::analysis(&text);
+        let found: Vec<(&str, std::ops::Range<usize>)> = (analysis.diagnostics.iter())
+            .map(|diagnostic| (diagnostic.message.as_str(), diagnostic.range.into()))
+            .collect();
+        // The range of the error is the occurrence of its name in the text, counted from 0.
+        let start = (text.match_indices(at).nth(occurrence))
+            .map(|(start, _)| start)
+            .unwrap_or_else(|| panic!("{text}: `{at}` occurs {occurrence} times"));
+        let expected = start..start + at.len();
+        assert!(
+            (found.iter()).any(|(found, range)| found.contains(message) && *range == expected),
+            "{text}: {found:?}"
+        );
+        assert_eq!(found.len(), 1, "{text}: {found:?}");
+    }
+    // Calls of one `id` are copies of one widget, a radio group starts without a chosen item,
+    // and a `SET` of another variable reads the variable of a widget.
+    for text in [
+        "DECLARE bins INT64 DEFAULT 20;\nFROM penguins |> AGGREGATE slider(bins, domain => [5, \
+         50], id => 'bins') AS a;\nFROM penguins |> AGGREGATE slider(bins, domain => [5, 50], \
+         id => 'bins') AS b"
+            .to_string(),
+        "DECLARE picked STRING;\nFROM penguins |> AGGREGATE radio(picked, island) AS chart"
+            .to_string(),
+        format!(
+            "DECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nSET twice = bins * 2;\n{slider}"
+        ),
+    ] {
+        assert_eq!(pass::errors(&text), [], "{text}");
+    }
+    // A target that the call gives by name is the target of a widget too.
+    let named = "DECLARE bins INT64 DEFAULT 20;\nSET bins = 30;\nFROM penguins |> AGGREGATE \
+                 slider(domain => [5, 50], target => bins) AS chart";
+    let errors = pass::errors(named);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].0.contains("so SET can't assign it"), "{errors:?}");
+    // The analysis names the variables that widgets set, with their types.
+    let analysis = pass::analysis(&format!(
+        "DECLARE bins INT64 DEFAULT 20;\nDECLARE other INT64 DEFAULT 1;\n{slider}"
+    ));
+    let variables: Vec<(&str, &arrow::datatypes::DataType)> = (analysis.widget_variables.iter())
+        .map(|variable| (variable.name.as_str(), &variable.data_type))
+        .collect();
+    assert_eq!(variables, [("bins", &arrow::datatypes::DataType::Int64)]);
+}
+
+#[tokio::test]
+async fn the_errors_of_the_folded_options_of_a_variable_are_planning_errors() {
+    let cases = [
+        (
+            "slider(v, domain => domain(summary => ['a', 'b']))",
+            "slider(): `domain` holds values of type Utf8, and the widget sets values of type \
+             Int64",
+        ),
+        (
+            "slider(v, domain => [9, 0])",
+            "slider(): `domain`: a slider's explicit ends are in ascending order",
+        ),
+    ];
+    for (call, message) in cases {
+        let error = planning_error(&format!(
+            "DECLARE v INT64 DEFAULT 0;\nFROM penguins |> AGGREGATE {call} AS chart"
+        ))
+        .await;
+        assert!(error.contains(message), "{call}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_run_takes_the_values_of_widgets_for_the_variables_that_widgets_set() {
+    use avenger_sql::analysis::{Overrides, WidgetValueError};
+    use datafusion::common::ScalarValue;
+    let text = format!(
+        "DECLARE bins INT64 DEFAULT 20;
+DECLARE other INT64 DEFAULT 1;
+DECLARE twice INT64;
+SET twice = bins * 2;
+{CARS}
+|> AGGREGATE slider(bins, domain => [5, 50]) AS controls;
+FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
+    );
+    let analysis = pass::analysis(&text);
+    assert_eq!(pass::errors(&text), []);
+    let ctx = pass::session();
+    // The rows of the last query depend on each variable that they read, and on `bins`
+    // through the `SET` of `twice`.
+    let query = (analysis.planned_query(&ctx, &Overrides::new()).await).unwrap();
+    let reads: Vec<&str> = query.variable_reads.iter().map(String::as_str).collect();
+    assert_eq!(reads, ["bins", "other", "twice"]);
+    // The value of a widget takes the place of the `DEFAULT`, and the `SET` reads it. A value of
+    // a variable that no widget sets is left out.
+    let values = Overrides::from([
+        ("bins".to_string(), ScalarValue::Int64(Some(5))),
+        ("other".to_string(), ScalarValue::Int64(Some(100))),
+    ]);
+    let overrides = analysis.widget_overrides(&values).unwrap();
+    assert_eq!(
+        overrides,
+        Overrides::from([("bins".to_string(), ScalarValue::Int64(Some(5)))])
+    );
+    let variables = analysis.variables(&ctx, &overrides).await.unwrap();
+    assert_eq!(
+        variables,
+        [
+            ("bins".to_string(), ScalarValue::Int64(Some(5))),
+            ("other".to_string(), ScalarValue::Int64(Some(1))),
+            ("twice".to_string(), ScalarValue::Int64(Some(10))),
+        ]
+    );
+    // A value of another type is an error, and no run casts it.
+    let values = Overrides::from([("bins".to_string(), ScalarValue::Float64(Some(5.5)))]);
+    let error = analysis.widget_overrides(&values).unwrap_err();
+    let datafusion::error::DataFusionError::External(error) = error else {
+        panic!("an error of the value: {error}");
+    };
+    let error = error.downcast_ref::<WidgetValueError>().unwrap();
+    assert_eq!(error.variable, "bins");
+    assert_eq!(
+        error.to_string(),
+        "a widget set `bins` to a value of type Float64, and `bins` is of type Int64: a widget \
+         sets a value of the type of its variable"
+    );
+    // The query of the widget names its variable and reads no value of it.
+    let widget = pass::analysis(&format!(
+        "DECLARE bins INT64 DEFAULT 20;\n{CARS}\n|> AGGREGATE slider(bins, domain => [5, 50]) \
+         AS controls"
+    ));
+    let query = (widget.planned_query(&ctx, &Overrides::new()).await).unwrap();
+    assert!(
+        query.variable_reads.is_empty(),
+        "{:?}",
+        query.variable_reads
+    );
 }

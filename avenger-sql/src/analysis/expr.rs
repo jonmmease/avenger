@@ -1833,8 +1833,10 @@ impl Pass<'_> {
         let mut patterns = Vec::new();
         let mut text_type = None;
         let mut column = None;
-        // The planned column of a widget, whose name its clause tests.
+        // The planned column of a widget, whose name its clause tests, and the name that its
+        // target reads, with its range.
         let mut widget_column = None;
+        let mut widget_target = None;
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
             ranges.push(argument.syntax().text_range());
             let (named, value) = match &argument {
@@ -1967,12 +1969,10 @@ impl Pass<'_> {
             // The target of a widget, by its name.
             let widget = function.family == library::Family::Widget;
             if widget && param_is(crate::functions::widget::TARGET) {
+                widget_target = super::selection::single_name(&value);
                 match self.widget_target(&value, fname) {
-                    Some(name) => {
-                        args.push((
-                            named,
-                            Arg::Value(Expr::Literal(ScalarValue::from(name), None)),
-                        ));
+                    Some(target) => {
+                        args.push((named, Arg::Value(target)));
                         strings.push(None);
                     }
                     None => ok = false,
@@ -2036,11 +2036,16 @@ impl Pass<'_> {
                 strings.push(None);
             }
         }
-        // A widget writes clauses that it owns by its id, which the call generates when it writes
-        // none.
+        // A widget writes clauses that it owns by its id, or sets a variable as the widget of
+        // its id, which the call generates when it writes none.
         if function.family == library::Family::Widget {
-            let generated =
-                self.widget_selections(list.as_ref(), fname, widget_column.as_ref(), range);
+            let generated = self.widget_writes(
+                list.as_ref(),
+                fname,
+                widget_target,
+                widget_column.as_ref(),
+                range,
+            );
             if let Some(id) = generated {
                 args.push((
                     Some("id".to_string()),

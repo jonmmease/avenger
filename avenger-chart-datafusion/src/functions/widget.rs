@@ -23,7 +23,11 @@ use datafusion_expr::{
 /// One bound call of a widget: its template and the field of its column. It takes the column of
 /// the call, whose values it summarizes when the widget fits its domain to them: the least and
 /// the greatest value of a slider or a range slider, and the distinct values of a radio group or
-/// a check box list, without nulls, in ascending order.
+/// a check box list, without nulls, in ascending order. The summary has the type of the field, to
+/// which the aggregate casts the values of a column of another type, as a widget of a variable
+/// needs when its column and its variable hold one kind of values in two Arrow types. A widget
+/// of a variable whose call gives no column summarizes nothing: a binding gives it a null of the
+/// type of the values of its domain in the place of the column, and a field of that type.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WidgetInstance {
     template: WidgetTemplate,
@@ -32,7 +36,8 @@ pub struct WidgetInstance {
 }
 
 impl WidgetInstance {
-    /// The bound call of `template` over the column `field`.
+    /// The bound call of `template` over the column `field`, or for a call without a column, over
+    /// a null of the type of the values of the widget's domain, whose field `field` is.
     pub fn new(template: WidgetTemplate, field: FieldRef) -> Self {
         Self {
             template,

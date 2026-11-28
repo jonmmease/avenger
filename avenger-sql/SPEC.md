@@ -16,7 +16,7 @@ FROM penguins
 |> AGGREGATE avg(kg(body_mass_g)) AS kg GROUP BY species
 ```
 
-- `DECLARE name [type] [DEFAULT value]` declares variables, before any other statement. `SET name = value` and `SET (a, b) = (...)` assign them. A variable stands in the options of the transforms, as in `bin(x, step => width)`, also when its value is the result of a query, since the plan binds it before the query runs.
+- `DECLARE name [type] [DEFAULT value]` declares variables, before any other statement. `SET name = value` and `SET (a, b) = (...)` assign them, except a variable that a widget sets, which starts from its `DEFAULT` and takes no `SET`. A variable stands in the options of the transforms, as in `bin(x, step => width)`, also when its value is the result of a query, since the plan binds it before the query runs.
 - `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which the select tools of charts and the widgets write and which starts empty. `'intersect'`, the default, selects a row that the clause of every writer selects, so the brushes of several charts and the widgets of a panel narrow the rows together. `'union'` selects a row that the clause of some writer selects, and `'global'` holds one clause, which a new gesture in any chart replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark or of a widget, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, `SET` can't assign it, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
 - `CREATE TEMP TABLE t AS (query)`, or `CREATE TEMP TABLE t (columns)`, names a table for the statements after it.
 - `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO} TEMP TABLE` name a table of files for the statements after it, as in a data script below.
@@ -181,7 +181,7 @@ FROM penguins
 
 ## Widgets
 
-A widget is an aggregate function that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`. Its first argument is its target, a selection that the script declares, and its second is its column, an expression of the rows. A widget writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget.
+A widget is an aggregate function that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`. Its first argument is its target, a selection or a variable that the script declares, and its second is its column, an expression of the rows. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.
 
 ```sql
 DECLARE f SELECTION;
@@ -203,6 +203,10 @@ FROM penguins
 - The other options are named constants: `title`, `width`, `orient`, and `classes` of every widget, `step` and `readout` of the sliders, `labels` of the items, and `clear_label` of a `radio`, the label of an item that clears it. A title, a readout, and the labels take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
 - `id` is the identity of a widget in the script: the calls of one `id` are copies of one widget, which show one value and move together, so a script can place a widget in a panel and again beside a chart. A widget without an `id` takes one that names its function and its number among the calls of the script that take a generated id, the marks with select tools and the widgets, such as `slider_1`.
 - A widget is a writer of its selection, by the rules of a select tool: its column is a field of the selection, so a read over rows that lack the column is an error, and `exclude` takes its id. A query that filters the rows of a widget by the widget's own selection, without `exclude` of the widget, is a warning when the widget fits its domain to those rows, since the domain shrinks to the rows that the widget kept. A widget with an explicit `domain` gets none.
+- A widget of a variable sets the value of its kind, and the type of the variable is the type of that value: the value at the thumb of a `slider`, in the type of its domain, a number, a date, or a timestamp, `STRUCT<low T, high T>` of the values at the two thumbs of a `range_slider`, the chosen item of a `radio`, or `NULL` with the item of its `clear_label` chosen, `ARRAY<T>` of the checked items of `checkboxes`, in the order of the domain, and `BOOL` of a `checkbox`. A constant of a `domain` takes the type of the variable as a literal does, so `domain => [0, 1]` fits a `FLOAT64` variable.
+- A widget of a variable takes a column, to whose values it fits its domain, as `slider(min_hp, horsepower)`, or a `domain`, as `slider(bins, domain => [5, 50], step => 5)`, and not both. `checkbox(show_trend)` takes its target alone. Such a widget writes no clause, so it takes no `comparison`, `selection_field`, or `value`, and a slider without a `step` moves continuously. Without a `title`, its title is the name of the variable.
+- The variable of a widget starts from its `DEFAULT`, which can be a query, and an image draws the widget at that value. A first value outside the domain is no error: a slider extends its extent to hold it, and a radio group draws no chosen item. Only the variable of a `radio` can lack a `DEFAULT`: it starts as `NULL`, with no chosen item.
+- One widget sets a variable. `SET` can't assign the variable, before the widget or after it, and two widgets of different ids on one variable are an error, so the calls that show the widget in two places take one `id`. A `SET` or a `DEFAULT` of another variable can read the variable, and is computed again when the widget moves, as is each query that reads either. A window of `avenger view` runs its chart again with the widget's value. A Quarto page does not yet: there a chart that reads the variable keeps the rows of the first value, and the render warns of it.
 - A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. `layer` moves a widget into the guide area of the plot of its marks, with the plot's legends, on the side of its `orient`, whatever the order of its arguments. A `layer` of widgets alone is an error, since no plot holds them.
 
 ```sql
@@ -214,6 +218,21 @@ FROM penguins
     mark_symbol(x => bill_length_mm, y => bill_depth_mm),
     slider(f, body_mass_g, domain => [2000, 7000], comparison => 'at_least'),
    ) AS chart
+```
+
+```sql
+DECLARE bins INT64 DEFAULT 20;
+DECLARE least FLOAT64 DEFAULT 3000;
+
+FROM penguins
+|> AGGREGATE vconcat(
+    slider(bins, domain => [5, 50], step => 5),
+    slider(least, body_mass_g),
+   ) AS controls;
+
+FROM penguins
+|> WHERE body_mass_g >= least
+|> AGGREGATE mark_bar(x => bin(flipper_length_mm, maxbins => bins), y => COUNT(*)) AS chart
 ```
 
 ## Options of charts

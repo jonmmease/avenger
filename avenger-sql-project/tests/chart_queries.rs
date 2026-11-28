@@ -228,6 +228,57 @@ async fn a_new_value_of_a_variable_reruns_what_reads_it() {
     assert_eq!(some, direct_with(&project, text, &least(3)).await);
 }
 
+/// A widget sets its variable in place of the variable's `DEFAULT`, so a `SET` of another
+/// variable that reads it is computed from the widget's value, and so are the rows of a chart
+/// that reads that other variable. A run takes the values of widgets only for the variables
+/// that the widgets of the script set, and only in the types of those variables.
+#[tokio::test]
+async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_set_of_it() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE least INT64 DEFAULT 0;\n\
+                DECLARE twice INT64;\n\
+                DECLARE other INT64 DEFAULT 0;\n\
+                SET twice = least * 2;\n\
+                FROM host |> AGGREGATE slider(least, domain => [0, 5]) AS controls;\n\
+                FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
+                |> WHERE total >= twice + other |> ORDER BY k";
+    let rows = |values: Overrides| {
+        let project = &project;
+        async move {
+            let query = project.run_chart_with_widgets(CHART, text, &values).await;
+            let query = query.unwrap();
+            // The rows of the chart depend on the widget's variable through the `SET`.
+            let reads: Vec<&str> = query.variable_reads().iter().map(String::as_str).collect();
+            assert_eq!(reads, ["least", "other", "twice"]);
+            pretty_format_batches(&query.collect().await.unwrap())
+                .unwrap()
+                .to_string()
+        }
+    };
+    let value = |name: &str, value: i64| (name.to_string(), ScalarValue::Int64(Some(value)));
+    let all = rows(Overrides::new()).await;
+    assert_eq!(all, collected(&project, text, &Overrides::new()).await);
+    // The widget at 2 keeps the groups whose total is 4 or more: `a` and `c`.
+    let some = rows(Overrides::from([value("least", 2)])).await;
+    assert_ne!(some, all);
+    let filtered = "FROM host |> AGGREGATE SUM(v) AS total GROUP BY k |> WHERE total >= 4 \
+                    |> ORDER BY k";
+    assert_eq!(some, direct(&project, filtered).await);
+    // No widget sets `other`, so a value of it is no value of the run.
+    let same = rows(Overrides::from([value("least", 2), value("other", 100)])).await;
+    assert_eq!(same, some);
+    // A value of another type than the variable is an error, and not a cast of it.
+    let wrong = Overrides::from([("least".to_string(), ScalarValue::Float64(Some(2.5)))]);
+    let error = project.run_chart_with_widgets(CHART, text, &wrong).await;
+    let error = error.unwrap_err().to_string();
+    assert!(
+        error.contains(
+            "a widget set `least` to a value of type Float64, and `least` is of type Int64"
+        ),
+        "{error}"
+    );
+}
+
 /// The rows of the chart script `text` with `overrides`, collected from its frame, as a table.
 async fn direct_with(project: &LoadedProject, text: &str, overrides: &Overrides) -> String {
     let query = project

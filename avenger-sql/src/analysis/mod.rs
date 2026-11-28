@@ -43,6 +43,7 @@ pub use model::{
     MatchRecognizePart, Model, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
 };
 pub use print::{Lifted, LiftedOperator};
+pub use script::WidgetVariable;
 pub use selection::{placeholder as selection_placeholder, resolution_name, Selection};
 
 use crate::{catalog::Catalog, library::Library, types::TypeOptions};
@@ -111,10 +112,42 @@ pub struct Analysis {
     pub file_tables: Vec<crate::data::Definition>,
     /// The script's selections, by their `DECLARE`s, in the order of the text.
     pub selections: Vec<Selection>,
+    /// The variables that the script's widgets set, in the order of the text of the widgets. A
+    /// host that follows a widget runs the script again with the widget's value, as
+    /// [`Analysis::widget_overrides`] gives it.
+    pub widget_variables: Vec<WidgetVariable>,
     /// The warnings of the analysis: texts that run but likely do not do what they mean, such as
     /// a mark that filters by a selection that it writes.
     pub warnings: Vec<Diagnostic>,
 }
+
+/// A value that a widget set, which is not of the type of its variable, as a value of a widget
+/// of an earlier run is after an edit of the `DECLARE` of its variable.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WidgetValueError {
+    /// The name of the variable.
+    pub variable: String,
+    /// The type of the value, and the type of the variable.
+    pub found: datafusion::arrow::datatypes::DataType,
+    pub declared: datafusion::arrow::datatypes::DataType,
+}
+
+impl std::fmt::Display for WidgetValueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            variable,
+            found,
+            declared,
+        } = self;
+        write!(
+            f,
+            "a widget set `{variable}` to a value of type {found}, and `{variable}` is of type \
+             {declared}: a widget sets a value of the type of its variable"
+        )
+    }
+}
+
+impl std::error::Error for WidgetValueError {}
 
 /// Values of a script's variables, by name, that take the place of their own values.
 pub type Overrides = std::collections::HashMap<String, datafusion::scalar::ScalarValue>;
@@ -204,7 +237,42 @@ impl Analysis {
             params: param_values(&values),
             selections,
             fields,
+            variable_reads: variable_reads(&self.statements[..last], plan),
         })
+    }
+
+    /// The values of `values`, by the names of variables, that a run takes from the widgets of
+    /// the script, as the overrides of [`Analysis::planned_query`]: the value of each variable
+    /// that a widget of the script sets, which takes the place of the variable's `DEFAULT`, so
+    /// each later `SET` and `DEFAULT` that reads the variable is computed from it. A value of a
+    /// variable that no widget sets is left out, and a value of another type than its variable
+    /// is a [`WidgetValueError`], since a widget sets values of the type of its variable, and
+    /// no run casts one.
+    pub fn widget_overrides(&self, values: &Overrides) -> datafusion::common::Result<Overrides> {
+        let mut overrides = Overrides::new();
+        for variable in &self.widget_variables {
+            let Some(value) = values.get(&variable.name) else {
+                continue;
+            };
+            let (name, declared) = (&variable.name, &variable.data_type);
+            let found = value.data_type();
+            if !script::same_values(&found, declared) {
+                let error = WidgetValueError {
+                    variable: name.clone(),
+                    found,
+                    declared: declared.clone(),
+                };
+                return Err(DataFusionError::External(Box::new(error)));
+            }
+            // Types of the same values differ only in the names of the items of their lists
+            // and in what they say of nulls.
+            let value = match &found == declared {
+                true => value.clone(),
+                false => value.cast_to(declared)?,
+            };
+            overrides.insert(name.clone(), value);
+        }
+        Ok(overrides)
     }
 
     /// The variables of the script and their values as its last query reads them: each variable
@@ -310,6 +378,12 @@ pub struct PlannedQuery {
     /// when a tool's columns are unknown. A host that sends the query's plan to a page ships
     /// these columns of the tables below each read of the selection.
     pub fields: std::collections::BTreeMap<String, Option<Vec<String>>>,
+    /// The names of the variables whose values the rows of the query depend on: each variable
+    /// that the query reads, and each that the `DECLARE` or a `SET` of such a variable reads in
+    /// turn. The target of a widget is not such a read, since the widget sets its variable. A
+    /// host that follows the widgets of the script runs the query again when one of them sets a
+    /// variable among these, and not when it sets another.
+    pub variable_reads: std::collections::BTreeSet<String>,
 }
 
 impl PlannedQuery {
@@ -335,6 +409,34 @@ impl PlannedQuery {
         let plan = plan.with_param_values(self.params.clone())?;
         ctx.execute_logical_plan(plan).await
     }
+}
+
+/// The names of the variables that the rows of `plan` depend on, after the statements
+/// `statements` before it: each variable whose placeholder the plan reads, and each variable
+/// that the value of such a placeholder was computed from, by its `DECLARE` or by the `SET`s
+/// before the plan.
+fn variable_reads(
+    statements: &[Statement],
+    plan: &LogicalPlan,
+) -> std::collections::BTreeSet<String> {
+    use crate::functions::widget::placeholders;
+    // The variables that the value of each placeholder depends on, with its own.
+    let mut depends: std::collections::HashMap<&str, std::collections::BTreeSet<String>> =
+        Default::default();
+    for statement in statements {
+        if let StatementPlan::Variable { name, id, plan } = &statement.plan {
+            let mut names = std::collections::BTreeSet::from([name.clone()]);
+            for read in placeholders(plan) {
+                names.extend(depends.get(read.as_str()).into_iter().flatten().cloned());
+            }
+            depends.insert(id, names);
+        }
+    }
+    (placeholders(plan).iter())
+        .filter_map(|id| depends.get(id.as_str()))
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 /// The values `values` of variables, by the ids of their placeholders, as the parameters of a
@@ -394,6 +496,7 @@ pub fn analyze(
         ),
     }
     pass.check_selections(root);
+    let widget_variables = pass.check_variables();
     Analysis {
         statements,
         plan,
@@ -403,6 +506,7 @@ pub fn analyze(
         lifted: pass.lifted,
         file_tables: data.definitions,
         selections: pass.selections,
+        widget_variables,
         warnings: pass.warnings,
     }
 }
@@ -435,6 +539,10 @@ pub(crate) struct Pass<'a> {
     /// which `check_selections` checks after the pass.
     selection_writes: Vec<selection_checks::Write>,
     selection_reads: Vec<selection_checks::Read>,
+    /// The widgets of the script whose targets are variables, and the names that the script's
+    /// `SET`s assign, each with its range, which `check_variables` checks after the pass.
+    variable_widgets: Vec<script::VariableWidget>,
+    variable_sets: Vec<(String, TextRange)>,
     /// The index of the statement that the pass plans.
     statement: usize,
     warnings: Vec<Diagnostic>,
@@ -498,6 +606,8 @@ impl<'a> Pass<'a> {
             generated_ids: Vec::new(),
             selection_writes: Vec::new(),
             selection_reads: Vec::new(),
+            variable_widgets: Vec::new(),
+            variable_sets: Vec::new(),
             statement: 0,
             warnings: Vec::new(),
             temp_tables: Vec::new(),

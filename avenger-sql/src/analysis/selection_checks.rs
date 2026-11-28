@@ -6,6 +6,7 @@
 
 use super::{
     lifting::Written,
+    script::VariableWidget,
     selection::{named, select_calls, single_name},
     Diagnostic, Pass,
 };
@@ -163,14 +164,16 @@ impl Pass<'_> {
         }
     }
 
-    /// Records the widget call `fname` at `range`, whose arguments are `list` and whose planned
-    /// column is `column`, as a writer of the selection of its target, and returns the id that
-    /// the pass generates for a call without an `id`. The widget's clause tests its
-    /// `selection_field`, or the name of its column.
-    pub(super) fn widget_selections(
+    /// Records the widget call `fname` at `range`, whose arguments are `list`, whose target reads
+    /// the name `target` at its range, and whose planned column is `column`, as a writer of the
+    /// selection of its target, or as the widget of the variable of its target, and returns the
+    /// id that the pass generates for a call without an `id`. The clause of a widget of a
+    /// selection tests its `selection_field`, or the name of its column.
+    pub(super) fn widget_writes(
         &mut self,
         list: Option<&ast::ArgList>,
         fname: &str,
+        target: Option<(String, TextRange)>,
         column: Option<&Expr>,
         range: TextRange,
     ) -> Option<String> {
@@ -179,21 +182,33 @@ impl Pass<'_> {
             Some(_) => None,
             None => Some(self.next_id(fname, range)),
         };
+        let id = own.or_else(|| generated.clone());
+        let kind = avenger_chart::functions::widget(fname).map(|function| function.kind);
+        let Some((name, at)) = target else {
+            return generated;
+        };
+        let selection = (self.selections.iter())
+            .find(|selection| selection.name.eq_ignore_ascii_case(&name))
+            .map(|selection| selection.name.clone());
+        let Some(selection) = selection else {
+            // A widget of a variable, once for its range, as a lifted call plans its arguments
+            // again.
+            let known = (self.variable_widgets.iter()).any(|widget| widget.call == range);
+            if let (false, Some(variable), Some(id), Some(kind)) =
+                (known, self.declared_variable(&name), id, kind)
+            {
+                self.variable_widgets.push(VariableWidget {
+                    variable,
+                    id,
+                    kind,
+                    call: range,
+                    target: at,
+                });
+            }
+            return generated;
+        };
         let known = (self.selection_writes.iter()).any(|write| write.mark == range);
-        // The target is the first argument that the call gives by position.
-        let target = (list.into_iter().flat_map(|list| list.arguments()))
-            .find_map(|argument| match argument {
-                ast::Argument::Arg(arg) => Some(arg.expr()),
-                _ => None,
-            })
-            .flatten()
-            .and_then(|target| single_name(&target));
-        let selection = target.and_then(|(name, _)| {
-            (self.selections.iter())
-                .find(|selection| selection.name.eq_ignore_ascii_case(&name))
-                .map(|selection| selection.name.clone())
-        });
-        if let (false, Some(selection)) = (known, selection) {
+        if !known {
             let field = named(list, "selection_field")
                 .and_then(|field| string(&field))
                 .or_else(|| match column {
@@ -201,12 +216,11 @@ impl Pass<'_> {
                     _ => None,
                 });
             // A check box has no domain, and another widget fits its domain without `domain`.
-            let fits = avenger_chart::functions::widget(fname)
-                .is_some_and(|function| function.kind != WidgetKind::Checkbox);
+            let fits = kind.is_some_and(|kind| kind != WidgetKind::Checkbox);
             self.selection_writes.push(Write {
                 selection,
                 fields: field.map(|field| vec![field]),
-                id: own.or_else(|| generated.clone()),
+                id,
                 statement: self.statement,
                 mark: range,
                 writer: Writer::Widget {

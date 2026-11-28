@@ -7,7 +7,9 @@
 //! restyles the chart without running it, and a change of the manifest opens the project again.
 //! A change of another chart does nothing. A brush that writes a selection that the chart's query
 //! reads runs the query of the last run again, with the brush's clauses, so it does not analyze
-//! the chart or cut its plans again.
+//! the chart or cut its plans again. A widget that sets a variable that the chart's query reads,
+//! directly or through a `SET`, runs the chart again with the widget's value in place of the
+//! variable's `DEFAULT`, which evaluates each `SET` and `DEFAULT` that reads the variable again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -25,10 +27,13 @@ use avenger_chart::results::is_chart_field;
 use avenger_chart_app::ChartChange;
 use avenger_results_egui::{RowSource, RowStream};
 use avenger_selection::Clause;
-use datafusion::{arrow::datatypes::SchemaRef, dataframe::DataFrame};
+use avenger_sql::analysis::Overrides;
+use datafusion::{arrow::datatypes::SchemaRef, common::ScalarValue, dataframe::DataFrame};
 use futures::{future::LocalBoxFuture, StreamExt};
 
-use crate::render::{cell_aim, collect_target, load, plan_target, Failure, Planned, Target};
+use crate::render::{
+    cell_aim, collect_target, load, plan_target_with_widgets, Failure, Planned, Target,
+};
 use crate::report::{Report, Severity};
 use crate::statement::split_line;
 
@@ -45,19 +50,26 @@ pub enum Outcome {
     Restyled(ProjectStylesheet),
 }
 
-/// The chart of a window: the chart's name, as the command took it, its loaded project, and the
-/// clauses of its selections, as the brushes of its charts wrote them, which its runs read.
+/// The chart of a window: the chart's name, as the command took it, its loaded project, the
+/// clauses of its selections, as the brushes of its charts wrote them, and the values of its
+/// variables, as the widgets of its charts set them, which its runs read.
 pub struct Session {
     chart: String,
     target: Target,
     /// The clauses of each selection that a chart's brush wrote, which every run keeps, through
     /// the edits of the chart's files.
     selections: BTreeMap<String, Vec<Clause>>,
+    /// The value of each variable that a chart's widget set, by the variable's name, which every
+    /// run binds in place of the variable's `DEFAULT`, through the edits of the chart's files. A
+    /// run takes the values of the variables that the widgets of its script set, and no others.
+    variables: Overrides,
     /// The selections that the query of the last run reads.
     reads: BTreeSet<String>,
-    /// The query of the last run, without the clauses of its selections. A later change of the
-    /// selections runs it and its graph again, until a change of the files analyzes the chart
-    /// again.
+    /// The variables that the rows of the query of the last run depend on.
+    variable_reads: BTreeSet<String>,
+    /// The query of the last run, without the clauses of its selections, with the values of the
+    /// variables bound. A later change of the selections runs it and its graph again, until a
+    /// change of the files or of a variable analyzes the chart again.
     query: Option<avenger_sql_project::ChartQuery>,
 }
 
@@ -66,14 +78,15 @@ impl Session {
     /// of either as `FILE:LINE`, and runs the chart. A chart whose project does not open fails,
     /// and a chart with errors opens with them.
     pub async fn open(chart: &str) -> Result<(Session, Outcome), String> {
-        Self::open_with(chart, BTreeMap::new()).await
+        Self::open_with(chart, BTreeMap::new(), Overrides::new()).await
     }
 
     /// Opens the project of `chart`, as [`Session::open`] does, with the clauses `selections` of
-    /// its selections.
+    /// its selections and the values `variables` of its variables.
     async fn open_with(
         chart: &str,
         selections: BTreeMap<String, Vec<Clause>>,
+        variables: Overrides,
     ) -> Result<(Session, Outcome), String> {
         let target = load(chart).await.map_err(|failure| match failure {
             Failure::Usage(error) => error,
@@ -83,32 +96,66 @@ impl Session {
             chart: chart.to_string(),
             target,
             selections,
+            variables,
             reads: BTreeSet::new(),
+            variable_reads: BTreeSet::new(),
             query: None,
         };
         let outcome = session.run().await;
         Ok((session, outcome))
     }
 
-    /// What the selections that the changes `changes` of the charts' brushes wrote do to the
-    /// chart: a run with their new clauses when its query reads one of them, or nothing, since
-    /// the charts restyle by them on their own.
-    pub async fn selected(&mut self, changes: Vec<ChartChange>) -> Option<Outcome> {
-        let mut changed = BTreeSet::new();
+    /// What the changes `changes` of the gestures on the charts do to the chart, by the
+    /// selections that their brushes wrote and the variables that their widgets set. A new value
+    /// of a variable that the chart's query reads runs the chart again, with the values of the
+    /// variables in place of their `DEFAULT`s and with the clauses of the selections. Otherwise
+    /// new clauses of a selection that the query reads run the query of the last run with them.
+    /// Another change does nothing, since the charts restyle by their selections and the widgets
+    /// show their values on their own.
+    pub async fn gestured(&mut self, changes: Vec<ChartChange>) -> Option<Outcome> {
+        let mut selections = BTreeSet::new();
+        let mut variables = BTreeSet::new();
         for change in changes {
             for (name, clauses) in change.selections {
-                changed.insert(name.clone());
+                selections.insert(name.clone());
                 self.selections.insert(name, clauses);
             }
+            for (name, value) in change.variables {
+                // A chart reports the value of a variable as one value, which can be null.
+                let scalar = match value.len() {
+                    1 => ScalarValue::try_from_array(&value, 0).map_err(|error| error.to_string()),
+                    count => Err(format!("a widget sets one value, not {count}")),
+                };
+                let value = match scalar {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let error = format!("the value of the variable `{name}`: {error}");
+                        return Some(Outcome::Failed(vec![error]));
+                    }
+                };
+                if self.variables.get(&name) != Some(&value) {
+                    variables.insert(name.clone());
+                    self.variables.insert(name, value);
+                }
+            }
         }
-        match changed.is_disjoint(&self.reads) {
+        if !variables.is_disjoint(&self.variable_reads) {
+            return Some(self.run().await);
+        }
+        // The query of the last run holds the values of its run, so a later change of the
+        // selections analyzes the chart again, and its charts declare the new values.
+        if !variables.is_empty() {
+            self.query = None;
+        }
+        match selections.is_disjoint(&self.reads) {
             true => None,
             false => Some(self.rerun().await),
         }
     }
 
     /// Runs the query of the last run again with the clauses of the selections, without
-    /// analyzing the chart again, or runs the chart when the last run gave no query.
+    /// analyzing the chart again, or runs the chart when the last run gave no query, or a widget
+    /// set a variable since.
     async fn rerun(&mut self) -> Outcome {
         let Some(query) = self.query.clone() else {
             return self.run().await;
@@ -165,9 +212,11 @@ impl Session {
             Failure::Reports(reports) => Outcome::Failed(lines(&reports)),
             Failure::Usage(error) => Outcome::Failed(vec![error]),
         };
-        let planned = match plan_target(&self.target).await {
+        let planned = plan_target_with_widgets(&self.target, &mut self.variables).await;
+        let planned = match planned {
             Ok(Planned::Query(query)) => {
                 self.reads = query.reads();
+                self.variable_reads = query.variable_reads().clone();
                 self.query = Some((*query).clone());
                 let query = query.with_clauses(&self.selections).await;
                 (query.map(|query| Planned::Query(Box::new(query))))
@@ -175,6 +224,7 @@ impl Session {
             }
             planned => {
                 self.reads.clear();
+                self.variable_reads.clear();
                 self.query = None;
                 planned
             }
@@ -191,7 +241,8 @@ impl Session {
         if let (Ok((file, Some(_))), Some(line)) = (split_line(&self.chart), self.target.line) {
             self.chart = format!("{file}:{line}");
         }
-        match Session::open_with(&self.chart, self.selections.clone()).await {
+        let (selections, variables) = (self.selections.clone(), self.variables.clone());
+        match Session::open_with(&self.chart, selections, variables).await {
             Ok((session, outcome)) => {
                 let restyled = Outcome::Restyled(session.target.stylesheet.clone());
                 *self = session;

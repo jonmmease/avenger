@@ -216,6 +216,19 @@ impl Loader {
             .await
     }
 
+    /// The query of the chart script at `path`, as [`LoadedProject::run_chart_with_widgets`]
+    /// plans it with the values `values` that a reader's widgets set.
+    pub async fn run_chart_with_widgets(
+        &self,
+        path: &str,
+        text: &str,
+        values: &avenger_sql::analysis::Overrides,
+    ) -> Result<ChartQuery, ChartError> {
+        (self.project.read().await)
+            .run_chart_with_widgets(path, text, values)
+            .await
+    }
+
     /// The table of the data script at `path` after its statement at the offset `at` of its
     /// text, as [`LoadedProject::step`] builds it.
     pub async fn step(&self, path: &str, at: usize) -> Result<DataFrame, Vec<ProjectDiagnostic>> {

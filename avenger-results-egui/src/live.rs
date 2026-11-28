@@ -118,6 +118,13 @@ impl LiveChart {
         self.updates.set_clauses(name, clauses);
     }
 
+    /// Sets the variable `name` to `value`, as another chart's widget set it. A chart that does
+    /// not declare the variable, or declares it in another type, sets nothing. The chart reports
+    /// no change.
+    pub fn set_variable(&self, name: &str, value: arrow::array::ArrayRef) {
+        self.updates.set_variable(name, value);
+    }
+
     /// Replaces the chart with `chart`, keeping the views of pans and zooms and the clauses of
     /// the selections, as a chart update does by default.
     pub fn set_chart(&self, chart: Chart) {

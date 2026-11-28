@@ -1355,7 +1355,7 @@ fn a_widget_call_fails_by_the_rules_of_its_kind() {
     assert!(
         error
             .to_string()
-            .contains("checkboxes() takes a selection as its target"),
+            .contains("checkboxes() takes a selection or a variable as its target"),
         "{error}"
     );
 }
@@ -1445,4 +1445,217 @@ fn layer_moves_the_widgets_of_its_charts_into_its_plot() {
         .children
         .iter()
         .all(|child| matches!(child.node, Some(proto::node::Node::Widget(_)))));
+}
+
+/// A call of the widget function `name` that sets the variable `v`, whose value is `initial`,
+/// with the options `named`, and with a column when `column` holds.
+fn variable_call(
+    name: &str,
+    initial: ArrayRef,
+    column: bool,
+    named: Vec<(&str, Arg)>,
+) -> Result<avenger_chart::functions::WidgetTemplate, ArgError> {
+    let function = avenger_chart::functions::widget(name).expect("a widget function");
+    let mut call = function.call();
+    call.variable("v", initial, column);
+    let mut args: Vec<Option<Arg>> = vec![None; function.params.len()];
+    for (param, arg) in named {
+        let index = (function.params.iter())
+            .position(|p| p.name == param)
+            .unwrap_or_else(|| panic!("{name} has the option {param}"));
+        args[index] = Some(arg);
+    }
+    call.options(&args)?;
+    call.bind(NONE)
+}
+
+#[test]
+fn the_value_of_a_kind_has_the_type_of_its_domain() {
+    use avenger_chart::functions::WidgetKind;
+    let item = DataType::Int64;
+    let ends = DataType::Struct(
+        vec![
+            Field::new("low", item.clone(), true),
+            Field::new("high", item.clone(), true),
+        ]
+        .into(),
+    );
+    let items = DataType::List(Field::new_list_field(item.clone(), true).into());
+    let cases = [
+        (WidgetKind::Slider, item.clone()),
+        (WidgetKind::RangeSlider, ends.clone()),
+        (WidgetKind::Radio, item.clone()),
+        (WidgetKind::Checkboxes, items.clone()),
+        (WidgetKind::Checkbox, DataType::Boolean),
+    ];
+    for (kind, value) in cases {
+        assert_eq!(kind.value_type(&item), value, "{kind:?}");
+        // The type of the domain is the inverse, and a check box has its Boolean.
+        let domain = match kind {
+            WidgetKind::Checkbox => DataType::Boolean,
+            _ => item.clone(),
+        };
+        assert_eq!(kind.domain_type(&value), Some(domain), "{kind:?}");
+    }
+    // A type that is not the type of a value of the kind has no domain.
+    assert_eq!(WidgetKind::RangeSlider.domain_type(&item), None);
+    assert_eq!(WidgetKind::Checkboxes.domain_type(&item), None);
+    assert_eq!(WidgetKind::Checkbox.domain_type(&item), None);
+    let named = DataType::Struct(
+        vec![
+            Field::new("from", item.clone(), true),
+            Field::new("to", item.clone(), true),
+        ]
+        .into(),
+    );
+    assert_eq!(WidgetKind::RangeSlider.domain_type(&named), None);
+}
+
+#[test]
+fn a_widget_of_a_variable_declares_the_variable_with_its_first_value() {
+    use arrow::array::{BooleanArray, Int64Array};
+    use avenger_chart::functions::{WidgetSummary, WidgetTemplate};
+    let twenty: ArrayRef = Arc::new(Int64Array::from(vec![20]));
+    // An explicit domain, whose constants take the type of the variable.
+    let template = variable_call(
+        "slider",
+        twenty.clone(),
+        false,
+        vec![
+            ("domain", list(vec![Arg::Int(5), Arg::Int(50)])),
+            ("step", Arg::Int(5)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(template.summary(), WidgetSummary::None);
+    let chart = template.chart(None, NONE).unwrap();
+    let widget = leaf(&chart);
+    assert_eq!(widget.variable(), Some("v"));
+    // A widget without an id takes the key that the format gives it: the name of its variable.
+    assert_eq!(widget.key, "v");
+    let [variable] = chart.variables() else {
+        panic!("one variable: {:?}", chart.variables());
+    };
+    assert_eq!(variable.name, "v");
+    assert_eq!(chart.value(variable.initial.as_ref().unwrap()), &twenty);
+    assert!(chart.selections().is_empty());
+    // The template travels with its variable.
+    let read = WidgetTemplate::from_bytes(&template.to_bytes()).unwrap();
+    assert_eq!(read, template);
+    assert_eq!(read.chart(None, NONE).unwrap(), chart);
+
+    // A column, whose summary the widget fits its domain to, without a step of its own.
+    let template = variable_call("slider", twenty.clone(), true, vec![]).unwrap();
+    assert_eq!(template.summary(), WidgetSummary::Extent);
+    let extent: ArrayRef = Arc::new(Int64Array::from(vec![46, 230]));
+    let chart = template.chart(Some(extent.clone()), NONE).unwrap();
+    let Some(proto::widget::Kind::Slider(slider)) = &leaf(&chart).kind else {
+        panic!("a slider")
+    };
+    assert!(slider.step.is_none());
+    let Some(proto::widget_domain::Domain::Summary(summary)) =
+        &slider.domain.as_ref().unwrap().domain
+    else {
+        panic!("a summary domain")
+    };
+    assert_eq!(
+        &chart.list_elements(summary.values.as_ref().unwrap()),
+        &extent
+    );
+
+    // A check box takes its target alone.
+    let checked: ArrayRef = Arc::new(BooleanArray::from(vec![true]));
+    let template = variable_call("checkbox", checked.clone(), false, vec![]).unwrap();
+    let chart = template.chart(None, NONE).unwrap();
+    let Some(proto::widget::Kind::Checkbox(checkbox)) = &leaf(&chart).kind else {
+        panic!("a check box")
+    };
+    assert!(checkbox.value.is_none());
+    let initial = chart.variables()[0].initial.as_ref().unwrap();
+    assert_eq!(chart.value(initial), &checked);
+}
+
+#[test]
+fn a_widget_of_a_variable_fails_by_the_rules_of_a_variable() {
+    use arrow::array::{BooleanArray, Int64Array};
+    let number = || -> ArrayRef { Arc::new(Int64Array::from(vec![20])) };
+    let checked = || -> ArrayRef { Arc::new(BooleanArray::from(vec![true])) };
+    let domain = || ("domain", list(vec![Arg::Int(5), Arg::Int(50)]));
+    let error = |name: &str, initial: ArrayRef, column: bool, named: Vec<(&str, Arg)>| {
+        variable_call(name, initial, column, named)
+            .unwrap_err()
+            .to_string()
+    };
+    let cases = [
+        (
+            error(
+                "slider",
+                number(),
+                false,
+                vec![domain(), ("comparison", Arg::Str("at_least".into()))],
+            ),
+            "`comparison` compares the rows of a clause with the thumb's value, and slider() of \
+             a variable sets the value and writes no clause: leave out `comparison`",
+        ),
+        (
+            error(
+                "slider",
+                number(),
+                false,
+                vec![domain(), ("selection_field", Arg::Str("year".into()))],
+            ),
+            "`selection_field` names the column that a clause tests, and slider() sets the \
+             variable `v` and writes no clause: leave out `selection_field`",
+        ),
+        (
+            error("checkbox", checked(), false, vec![("value", Arg::Int(8))]),
+            "`value` is the value of a column that a checked box selects, and checkbox() of a \
+             variable sets whether its box is checked: leave out `value`",
+        ),
+        (
+            error("checkbox", checked(), true, vec![]),
+            "checkbox() sets the variable `v` to whether its box is checked, so it takes its \
+             target alone, without a column",
+        ),
+        (
+            error("slider", number(), true, vec![domain()]),
+            "`domain` gives slider() a domain, and slider() fits the domain of the variable `v` \
+             to its column: leave out the column, or leave out `domain`",
+        ),
+        (
+            error("slider", number(), false, vec![]),
+            "slider() of the variable `v` takes a column, to whose values it fits its domain, \
+             or a `domain`",
+        ),
+        // The type of the variable is the type of the value of the kind.
+        (
+            error("range_slider", number(), false, vec![domain()]),
+            "range_slider() sets a struct of the fields `low` and `high` of one type, the \
+             values at its two thumbs, and the variable `v` holds Int64",
+        ),
+        (
+            error("checkboxes", number(), false, vec![domain()]),
+            "checkboxes() sets a list of its checked items, and the variable `v` holds Int64",
+        ),
+        (
+            error("checkbox", number(), false, vec![]),
+            "checkbox() sets a Boolean, whether its box is checked, and the variable `v` holds \
+             Int64",
+        ),
+        (
+            error(
+                "slider",
+                number(),
+                false,
+                vec![(
+                    "domain",
+                    list(vec![Arg::Str("a".into()), Arg::Str("b".into())]),
+                )],
+            ),
+            "`domain` holds values of type Utf8, and the widget sets values of type Int64",
+        ),
+    ];
+    for (found, expected) in cases {
+        assert!(found.contains(expected), "{found}");
+    }
 }

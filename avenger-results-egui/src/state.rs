@@ -80,8 +80,9 @@ pub(crate) fn chart_state(state: &ChartAppState) -> ChartState {
     }
 }
 
-/// A line that names what `change` changed, as `brush: Horsepower 80 to 140`, or none. Its scales
-/// name their plots as the chart's state `state` does.
+/// A line that names what `change` changed, as `brush: Horsepower 80 to 140` for a selection and
+/// `bins: 25` for a variable, or none. Its scales name their plots as the chart's state `state`
+/// does.
 pub fn describe_change(change: &ChartChange, state: &ChartState) -> Option<String> {
     let mut parts = Vec::new();
     for (name, clauses) in &change.selections {
@@ -90,6 +91,10 @@ pub fn describe_change(change: &ChartChange, state: &ChartState) -> Option<Strin
             false => clauses.iter().map(clause).collect::<Vec<_>>().join("; "),
         };
         parts.push(format!("{name}: {value}"));
+    }
+    // The value of a variable is one value, which can be a struct or a list.
+    for (name, value) in &change.variables {
+        parts.push(format!("{name}: {}", values(value, ", ")));
     }
     for (identity, domain) in &change.domains {
         let name = (state.scales.iter())

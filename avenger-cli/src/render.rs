@@ -9,7 +9,7 @@
 //! its natural size, and a table's columns and rows the largest natural sizes of their charts.
 //! The image waits for the images of its charts, such as the tiles of a map, up to a timeout.
 
-use avenger_sql::analysis::Overrides;
+use avenger_sql::analysis::{Overrides, WidgetValueError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -586,6 +586,18 @@ pub(crate) async fn collect_target(
 /// Checks the target as `check` does, and gives the rows of its chart script, unrun, or the
 /// reports of its errors. [`Target::failure`] gives the reports of an error of their run.
 pub(crate) async fn plan_target(target: &Target) -> Result<Planned, Failure> {
+    plan_target_with_widgets(target, &mut Overrides::new()).await
+}
+
+/// The rows of the target, as [`plan_target`] plans them, with the values `widgets` that a
+/// reader's widgets set, by the names of their variables, in place of the `DEFAULT`s of the
+/// variables that the widgets of its chart script set. A value of another type than its
+/// variable, as after an edit of the variable's `DECLARE`, leaves `widgets`, and the plan starts
+/// from the `DEFAULT` of the variable.
+pub(crate) async fn plan_target_with_widgets(
+    target: &Target,
+    widgets: &mut Overrides,
+) -> Result<Planned, Failure> {
     let (analysis, loader) = (&target.analysis, &target.loader);
     // A data script's errors, such as of its load, keep its tables from showing.
     if target.data {
@@ -608,7 +620,17 @@ pub(crate) async fn plan_target(target: &Target) -> Result<Planned, Failure> {
                 .map_err(|errors| step_failure(target, file.text, errors));
         }
     }
-    plan_chart(target, &target.path, &target.text, &Overrides::new()).await
+    let values = Values::Widgets(widgets);
+    plan_chart(target, &target.path, &target.text, values).await
+}
+
+/// The values that a run of a chart script takes in place of the values of its variables.
+enum Values<'a> {
+    /// The value of each variable that the values name.
+    Overrides(&'a Overrides),
+    /// The values that a reader's widgets set, of which the run takes those of the variables
+    /// that the widgets of the script set, and which lose a value that its variable rejects.
+    Widgets(&'a mut Overrides),
 }
 
 /// The reports of the errors of a step of a data script, at their places in the script's file,
@@ -659,7 +681,7 @@ pub(crate) async fn plan_text(
 ) -> Result<Planned, Failure> {
     let project = target.analysis.project_mut();
     project.add(PART_PATH, FileRole::Chart, text);
-    plan_chart(target, PART_PATH, text, overrides).await
+    plan_chart(target, PART_PATH, text, Values::Overrides(overrides)).await
 }
 
 /// The variables of `text`, a chart script that runs a part of the target's script, and their
@@ -682,7 +704,7 @@ async fn plan_chart(
     target: &Target,
     path: &str,
     text: &str,
-    overrides: &Overrides,
+    values: Values<'_>,
 ) -> Result<Planned, Failure> {
     // The script's errors, as `check` reports them, keep it from running.
     let place = |offset| target.to_file(offset);
@@ -691,7 +713,32 @@ async fn plan_chart(
     if (reports.iter()).any(|report| report.severity == Severity::Error) {
         return Err(Failure::Reports(target.earlier(reports)));
     }
-    match target.loader.run_chart_with(path, text, overrides).await {
+    let loader = &target.loader;
+    let query = match values {
+        Values::Overrides(overrides) => loader.run_chart_with(path, text, overrides).await,
+        Values::Widgets(widgets) => loop {
+            let query = loader.run_chart_with_widgets(path, text, widgets).await;
+            // A value that its variable rejects is the value of a widget of an earlier text,
+            // whose `DECLARE` an edit changed: the run starts from the new `DEFAULT` without
+            // it, as the widget of the new chart does.
+            let rejected = match &query {
+                Err(ChartError::Run(error) | ChartError::Unloaded { error, .. }) => {
+                    match error.find_root() {
+                        DataFusionError::External(error) => error
+                            .downcast_ref::<WidgetValueError>()
+                            .map(|error| error.variable.clone()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            match rejected.and_then(|variable| widgets.remove(&variable)) {
+                Some(_) => continue,
+                None => break query,
+            }
+        },
+    };
+    match query {
         Ok(query) => Ok(Planned::Query(Box::new(query))),
         Err(ChartError::Run(error)) | Err(ChartError::Unloaded { error, .. }) => {
             Err(target.failure(error))

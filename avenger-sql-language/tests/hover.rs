@@ -307,6 +307,22 @@ fn hover_shows_a_widget_its_target_and_its_options() {
         markdown.starts_with("```googlesql\nDECLARE f SELECTION"),
         "{markdown}"
     );
+    // The target of a widget of a variable is the variable that the widget sets.
+    let variable = self::document(
+        "DECLARE bins INT64 DEFAULT 20;\nFROM penguins |> AGGREGATE slider(bins, domain => [5, \
+         50]) AS chart",
+    );
+    assert!(
+        variable.diagnostics().is_empty(),
+        "{:?}",
+        variable.diagnostics()
+    );
+    let (range, markdown) = hover(&variable, "bins,", 0).unwrap();
+    assert_eq!(range, "bins");
+    assert!(
+        markdown.contains("bins") && markdown.contains("INT64"),
+        "{markdown}"
+    );
     // A fit option takes the forms that it takes in a scale, and its constructor fills it.
     let (range, markdown) = hover(&document, "nice =>", 0).unwrap();
     assert_eq!(range, "nice");

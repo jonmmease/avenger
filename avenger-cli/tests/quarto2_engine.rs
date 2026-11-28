@@ -586,3 +586,68 @@ fn block<T>(future: impl std::future::Future<Output = datafusion::common::Result
         .unwrap();
     runtime.block_on(future).unwrap()
 }
+
+/// TEMPORARY, with `UnfollowedVariables` of the engine: a page does not yet run a chart again
+/// when a widget sets a variable. A cell whose chart reads the variable of a widget keeps the
+/// rows of the variable's first value, with a warning, and the cell of the widget draws its own
+/// chart, outside the page's graph, so the document's other charts keep their graph and filter
+/// by their selections. A cell of such a widget that reads a selection does not filter by it,
+/// with a warning.
+#[test]
+fn a_chart_that_reads_the_variable_of_a_widget_does_not_follow_it_in_the_page() {
+    let (_directory, root) = project();
+    let document = root.join("widgets.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nSET twice = bins * 2;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(least, Horsepower) AS controls\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    // The bars read `bins`, and the last chart reads it through the `SET` of `twice`.
+    let warning = |cell: usize, variable: &str| {
+        format!(
+            "cell {cell} does not follow its widgets in the page: its chart reads `{variable}`, \
+             which a widget sets, and a page does not yet run a chart again when a widget sets a \
+             variable, so the chart keeps the rows of the first value"
+        )
+    };
+    // The slider of the last cell fits its domain to the rows that the brush filters, and its
+    // chart is in no graph, so it keeps its first domain in the page.
+    let unfiltered = "cell 5 does not filter by its selections in the page: its chart holds a \
+                      widget that sets a variable, which the page's graph of queries does not \
+                      yet hold";
+    assert_eq!(
+        response["warnings"],
+        json!([warning(3, "bins"), warning(4, "bins"), unfiltered]),
+        "{response}"
+    );
+    let element = |cell: usize| {
+        let outputs = response["cells"][cell]["outputs"].as_array().unwrap();
+        assert_eq!(outputs.len(), 2, "{response}");
+        outputs[1]["data"]["text/html"].as_str().unwrap()
+    };
+    // The brushed scatter and the bars that the brush filters are of the page's graph.
+    for (cell, output) in [(0, 0), (2, 1)] {
+        let html = element(cell);
+        assert!(html.contains("graph=\""), "{html}");
+        assert!(html.contains(&format!("output=\"{output}\"")), "{html}");
+    }
+    // Each slider draws its own chart, which declares its variable, in no graph.
+    for cell in [1, 4] {
+        let html = element(cell);
+        assert!(!html.contains("graph=\""), "{html}");
+        assert!(
+            html.contains("<script type=\"application/vnd.avenger.chart+base64\">"),
+            "{html}"
+        );
+    }
+    // The last chart declares no tool and reads no selection, so it stays an image.
+    let outputs = response["cells"][3]["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 1, "{response}");
+
+    // A static request draws images, which follow nothing, so it has no warning.
+    let (status, response) = engine(&request(&document, text));
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+}

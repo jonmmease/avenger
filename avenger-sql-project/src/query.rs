@@ -84,6 +84,14 @@ impl ChartQuery {
         self.query.reads()
     }
 
+    /// The names of the variables whose values the rows of the query depend on, each one that
+    /// the query reads and each one that such a variable was computed from, so a host reruns
+    /// the chart's script when a widget sets one of them, and not when it sets another. The
+    /// target of a widget is not such a read.
+    pub fn variable_reads(&self) -> &std::collections::BTreeSet<String> {
+        &self.query.variable_reads
+    }
+
     /// The query with the clauses of `clauses`, by the names of their selections, as the states of
     /// the selections that the script declares, each with its declared resolution, as a reader's
     /// brushes wrote them. A selection that `clauses` does not name stays empty, and a name that

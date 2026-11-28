@@ -326,3 +326,36 @@ fn a_declare_starts_a_cell() {
         "{stdout}"
     );
 }
+
+/// The variable of a widget takes no `SET`, in any cell of its document: `check` reads the
+/// cells as one script, so the widget of one cell checks the `SET` and the widgets of the cells
+/// after it, which its own run does not read.
+#[test]
+fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
+    let (_directory, root) = project();
+    std::fs::create_dir_all(root.join("reports")).unwrap();
+    let cells = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 20;\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50]) AS controls\n```\n\n```{avenger-sql}\nSET bins = 30;\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50]) AS again\n```\n";
+    std::fs::write(root.join("reports/widgets.qmd"), cells).unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "reports/widgets.qmd"]);
+    assert_eq!(status, 1);
+    let errors: Vec<&str> = (stdout.lines())
+        .filter(|line| line.contains(": error: "))
+        .collect();
+    let [set, widgets] = errors.as_slice() else {
+        panic!("two errors: {stdout}");
+    };
+    assert!(
+        set.starts_with(
+            "reports/widgets.qmd:7:5: error: the widget `slider_1` sets `bins`, so SET can't \
+             assign it"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        widgets.starts_with(
+            "reports/widgets.qmd:8:45: error: the widgets `slider_1` and `slider_2` set `bins`, \
+             and one widget sets a variable"
+        ),
+        "{stdout}"
+    );
+}

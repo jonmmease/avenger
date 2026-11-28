@@ -5,7 +5,9 @@
 //!
 //! A mark is an aggregate that builds a chart of the rows of its group, as in
 //! `|> AGGREGATE mark_bar(x => species, y => n) AS chart`, and takes each channel as a parameter. A
-//! widget is an aggregate that builds the chart of a widget, as in `slider(f, year, step => 1)`:
+//! widget is an aggregate that builds the chart of a widget, as in `slider(f, year, step => 1)`,
+//! which writes the selection `f`, and `slider(bins, domain => [5, 50])`, which sets the variable
+//! `bins`:
 //! its target, its column, and its options by name. A
 //! composition aggregate composes the charts of a group, as in `facet_column(chart, island)`. A
 //! constructor returns the fragment of its message, and only an argument of a chart function
@@ -53,7 +55,7 @@ use datafusion::{
 };
 
 use super::{
-    form::{Accept, Arity, FormArg, Signature, Ty},
+    form::{coercion, Accept, Arity, FormArg, Signature, Ty},
     null, Builds, DefaultWindow, Family, Function, Need, Planned, Takes, WindowOrder,
 };
 use crate::functions::{
@@ -62,7 +64,7 @@ use crate::functions::{
     constructor::ConstructorFunction,
     declaration::MarkDeclaration,
     kind::{ChannelUdf, KindFunction},
-    widget::{WidgetDeclaration, COLUMN, TARGET},
+    widget::{target_of, Target, WidgetDeclaration, COLUMN, TARGET},
 };
 
 /// The doc of the argument of the charts of a composition aggregate.
@@ -497,20 +499,25 @@ fn positional(values: Vec<Option<Expr>>) -> Vec<Expr> {
 }
 
 /// The doc of the target of a widget.
-const TARGET_DOC: &str = "What the widget writes: a selection of the script, by its `DECLARE ... \
-     SELECTION`. The widget writes a clause of the selection, as a select tool of a mark does.";
+const TARGET_DOC: &str = "What the widget writes: a selection or a variable of the script, by \
+     the name of its `DECLARE`. A widget of a selection writes a clause of the selection, as a \
+     select tool of a mark does. A widget of a variable sets the variable, which starts from \
+     its `DEFAULT`, and each query that reads the variable follows the widget. The type of the \
+     variable is the type of the widget's value.";
 
 /// The doc of the column of a widget.
 const COLUMN_DOC: &str = "The column whose values the widget's clause tests, an expression of \
      the rows. A column of the rows gives the clause its name, and another expression takes a \
      `selection_field`. Without `domain`, the widget fits its domain to the values of the column \
-     in the rows of its group.";
+     in the rows of its group. A widget of a variable takes a column, to whose values it fits \
+     its domain, or a `domain`, and not both, and a `checkbox` of a variable takes neither.";
 
 /// The note of a widget on its id.
 const WIDGET_ID_NOTE: &str = "A widget without an `id` takes one that names its function and \
      the call's number among the calls of the script that take a generated id, the widgets and \
      the marks with select tools, such as `slider_1`. `selected(f, exclude => 'slider_1')` skips \
-     the clauses of the widget, as it skips those of a mark.";
+     the clauses of the widget, as it skips those of a mark. One widget sets a variable, so the \
+     calls that show the widget of a variable in two places take one `id`.";
 
 /// The aggregate of a widget, which builds the chart of the widget over the rows of a group: its
 /// target and its column by position, then its options by name. The form reports the errors of
@@ -549,14 +556,10 @@ fn widget(spec: &'static WidgetFunction) -> Function {
     let function = function.with_signature(signature, move |call| {
         let column = (call.value(1))
             .filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
-        let Some(column) = column else {
-            return Err(call.error_at(
-                1,
-                format!(
-                    "{name} takes the column that its clause tests after its selection, as \
-                     `{name}(f, year)`"
-                ),
-            ));
+        // The variable that the call sets, with its type, or `None` for a call of a selection.
+        let variable = match call.value(0).and_then(target_of) {
+            Some(Target::Variable { name, value }) => Some((name, call.type_of(&value)?)),
+            _ => None,
         };
         // An option is a constant, which the rows don't give.
         for (index, param) in spec.params.iter().enumerate() {
@@ -573,27 +576,188 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             }
         }
         let given = |param: &str| option(param).and_then(|index| call.value(index));
-        if !matches!(column, Expr::Column(_)) && given("selection_field").is_none() {
-            return Err(call.error_at(
-                1,
-                format!(
-                    "the clause of {name} tests a column by its name, and this column is an \
-                     expression: name the column that the rows of the selection's reads hold \
-                     with `selection_field`, as `selection_field => 'year'`"
-                ),
-            ));
-        }
-        // An explicit domain, a list, takes no fit option, which fits a domain to values.
-        let explicit = given("domain")
+        let at = |param: &str| option(param).expect("an option that the call gives");
+        let described =
+            |ty: &DataType| Ty::of_arrow(ty).map_or_else(|| ty.to_string(), |ty| ty.to_string());
+        // The type of the items of the list of an explicit domain.
+        let listed = given("domain")
             .and_then(|domain| call.type_of(domain).ok())
-            .filter(|ty| matches!(ty, DataType::List(_)));
-        if explicit.is_some() {
+            .and_then(|ty| match ty {
+                DataType::List(item) => Some(item.data_type().clone()),
+                _ => None,
+            });
+        // The type of the values of the widget's domain: the type of the column of a selection,
+        // and the type that the variable gives.
+        let ty = match &variable {
+            None => {
+                let Some(column) = column else {
+                    return Err(call.error_at(
+                        1,
+                        format!(
+                            "{name} takes the column that its clause tests after its \
+                             selection, as `{name}(f, year)`"
+                        ),
+                    ));
+                };
+                if !matches!(column, Expr::Column(_)) && given("selection_field").is_none() {
+                    return Err(call.error_at(
+                        1,
+                        format!(
+                            "the clause of {name} tests a column by its name, and this column \
+                             is an expression: name the column that the rows of the \
+                             selection's reads hold with `selection_field`, as \
+                             `selection_field => 'year'`"
+                        ),
+                    ));
+                }
+                call.type_of(column)?
+            }
+            Some((variable, declared)) => {
+                // A widget of a variable writes no clause, so it takes no option of one.
+                let clause = [
+                    (
+                        "comparison",
+                        "compares the rows of a clause with the thumb's value",
+                    ),
+                    ("selection_field", "names the column that a clause tests"),
+                    (
+                        "value",
+                        "is the value of a column that a checked box selects",
+                    ),
+                ];
+                let clause = clause.into_iter().find(|(param, _)| given(param).is_some());
+                if let Some((param, does)) = clause {
+                    return Err(call.error_at(
+                        at(param),
+                        format!(
+                            "`{param}` {does}, and {name} sets the variable `{variable}` and \
+                             writes no clause: leave out `{param}`"
+                        ),
+                    ));
+                }
+                let column_type = column.map(|column| call.type_of(column)).transpose()?;
+                // The type of the values that the call fits or lists, when its text gives one.
+                let values = column_type.as_ref().or(listed.as_ref());
+                let Some(ty) = spec.kind.domain_type(declared) else {
+                    let item = values.map_or_else(|| "T".to_string(), described);
+                    let (sets, expected) = match spec.kind {
+                        WidgetKind::RangeSlider => (
+                            "a `STRUCT<low T, high T>` of the values at its two thumbs",
+                            format!("STRUCT<low {item}, high {item}>"),
+                        ),
+                        WidgetKind::Checkboxes => (
+                            "an `ARRAY<T>` of its checked items",
+                            format!("ARRAY<{item}>"),
+                        ),
+                        _ => ("a `BOOL`, whether its box is checked", "BOOL".to_string()),
+                    };
+                    return Err(call.error_at(
+                        0,
+                        format!(
+                            "{name} sets its variable to {sets}, and `{variable}` is of type \
+                             {}: declare it as `DECLARE {variable} {expected}`",
+                            described(declared)
+                        ),
+                    ));
+                };
+                if spec.kind == WidgetKind::Checkbox {
+                    if column.is_some() {
+                        return Err(call.error_at(
+                            1,
+                            format!(
+                                "checkbox sets the variable `{variable}` to whether its box is \
+                                 checked, so it takes its target alone, as \
+                                 `checkbox({variable})`: leave out the column"
+                            ),
+                        ));
+                    }
+                    return Ok(Planned::Aggregate {
+                        func: udaf.clone(),
+                        args: positional(call.values()),
+                        filter: None,
+                        result: None,
+                    });
+                }
+                let example = match interval {
+                    true => "[0, 10]",
+                    false => "['a', 'b']",
+                };
+                match (column, given("domain")) {
+                    (Some(_), Some(_)) => {
+                        return Err(call.error_at(
+                            at("domain"),
+                            format!(
+                                "`domain` gives {name} a domain, and {name} fits the domain of \
+                                 the variable `{variable}` to its column: leave out the \
+                                 column, or leave out `domain`"
+                            ),
+                        ))
+                    }
+                    (None, None) => {
+                        return Err(super::CallError::call(format!(
+                            "{name} of the variable `{variable}` takes a column, to whose \
+                             values it fits its domain, as `{name}({variable}, year)`, or a \
+                             `domain`, as `{name}({variable}, domain => {example})`"
+                        )))
+                    }
+                    _ => {}
+                }
+                if interval && !runs(&ty) {
+                    return Err(call.error_at(
+                        0,
+                        format!(
+                            "{name} runs over numbers, dates, or timestamps, and it sets \
+                             `{variable}` to values of type {}: a radio group or a check box \
+                             list takes such values as its items",
+                            described(&ty)
+                        ),
+                    ));
+                }
+                // The values of the column, and the constants of the domain, are of the type
+                // of the values that the widget sets, to which a constant coerces as a literal
+                // does.
+                let want = Ty::of_arrow(&ty);
+                let fault = match (&column_type, &listed) {
+                    (Some(found), _) if Ty::of_arrow(found) != want => {
+                        Some((0, found, "a column", "cast the column"))
+                    }
+                    (None, Some(found))
+                        if (Ty::of_arrow(found).zip(want.as_ref()))
+                            .is_none_or(|(found, want)| coercion(&found, true, want).is_none()) =>
+                    {
+                        Some((
+                            at("domain"),
+                            found,
+                            "a domain",
+                            "write the domain in that type",
+                        ))
+                    }
+                    _ => None,
+                };
+                if let Some((index, found, over, fix)) = fault {
+                    return Err(call.error_at(
+                        index,
+                        format!(
+                            "the variable `{variable}` is of type {}, and {name} over {over} \
+                             of {} values sets a value of type {}: declare `{variable}` as \
+                             that type, or {fix}",
+                            described(declared),
+                            described(found),
+                            described(&spec.kind.value_type(found)),
+                        ),
+                    ));
+                }
+                ty
+            }
+        };
+        // An explicit domain, a list, takes no fit option, which fits a domain to values.
+        if listed.is_some() {
             let fit = ["zero", "nice", "pin", "domain_empty", "sort"]
                 .into_iter()
                 .find(|fit| given(fit).is_some());
             if let Some(fit) = fit {
                 return Err(call.error_at(
-                    option(fit).expect("a fit option that the call gives"),
+                    at(fit),
                     format!(
                         "`{fit}` fits a domain to values, and `domain` gives {name} an explicit \
                          domain: leave out `{fit}`, or give the values to fit as \
@@ -602,10 +766,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                 ));
             }
         }
-        let described =
-            |ty: &DataType| Ty::of_arrow(ty).map_or_else(|| ty.to_string(), |ty| ty.to_string());
         if interval {
-            let ty = call.type_of(column)?;
             if !runs(&ty) {
                 return Err(call.error_at(
                     1,
@@ -627,31 +788,37 @@ fn widget(spec: &'static WidgetFunction) -> Function {
                 .into_iter()
                 .find(|fit| given(fit).is_some());
             if let (true, Some(fit)) = (temporal, fit) {
+                let holds = match &variable {
+                    Some((variable, _)) => {
+                        format!("{name} sets `{variable}` to values of type")
+                    }
+                    None => format!("the column of {name} is a"),
+                };
                 return Err(call.error_at(
-                    option(fit).expect("a fit option that the call gives"),
+                    at(fit),
                     format!(
-                        "`{fit}` fits a domain of numbers, and the column of {name} is a {}: \
-                         leave out `{fit}`, and give the ends of the domain with `domain`, as \
-                         `domain => [DATE '2020-01-01', DATE '2021-01-01']`",
+                        "`{fit}` fits a domain of numbers, and {holds} {}: leave out `{fit}`, \
+                         and give the ends of the domain with `domain`, as `domain => [DATE \
+                         '2020-01-01', DATE '2021-01-01']`",
                         described(&ty)
                     ),
                 ));
             }
-            let domain = given("domain").and_then(|domain| call.type_of(domain).ok());
-            if let Some(DataType::List(item)) = domain {
-                if !runs(item.data_type()) {
+            if let Some(item) = &listed {
+                if !runs(item) {
                     return Err(call.error_at(
-                        option("domain").expect("the domain of a slider"),
+                        at("domain"),
                         format!(
                             "the domain of {name} holds its two ends, which are numbers, \
                              dates, or timestamps, not {} values",
-                            described(item.data_type())
+                            described(item)
                         ),
                     ));
                 }
             }
         }
-        if spec.kind == WidgetKind::Slider && given("step").is_none() {
+        // A slider of a variable selects no bin, so its `step` stays optional.
+        if spec.kind == WidgetKind::Slider && variable.is_none() && given("step").is_none() {
             let comparison = given("comparison");
             let equal = match comparison {
                 None => true,
@@ -663,7 +830,7 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             };
             // The values of a column of integers or of dates are whole steps apart, so the
             // slider steps by 1 or by a day and selects the rows of one value.
-            let whole = match call.type_of(column)? {
+            let whole = match &ty {
                 DataType::Dictionary(_, values) => values.is_integer(),
                 DataType::Date32 => true,
                 ty => ty.is_integer(),
@@ -718,7 +885,40 @@ fn widget(spec: &'static WidgetFunction) -> Function {
             "A check box that selects the female penguins when it is checked.",
         ),
     };
-    function.example(query, result)
+    let (variable_query, variable_result) = match spec.kind {
+        WidgetKind::Slider => (
+            "DECLARE mass FLOAT64 DEFAULT 4000; FROM penguins |> AGGREGATE slider(mass, \
+             body_mass_g) AS chart",
+            "A slider over the body masses that sets the variable `mass`, which a query reads, \
+             as `WHERE body_mass_g >= mass`.",
+        ),
+        WidgetKind::RangeSlider => (
+            "DECLARE masses STRUCT<low FLOAT64, high FLOAT64> DEFAULT (3000.0, 5000.0); FROM \
+             penguins |> AGGREGATE range_slider(masses, body_mass_g) AS chart",
+            "A slider with two thumbs that sets the variable `masses` to the masses at its \
+             thumbs, which a query reads as `masses.low` and `masses.high`.",
+        ),
+        WidgetKind::Radio => (
+            "DECLARE kind STRING; FROM penguins |> AGGREGATE radio(kind, species, clear_label \
+             => 'All') AS chart",
+            "A radio group that sets the variable `kind` to the chosen species, and to `NULL` \
+             with `All` chosen.",
+        ),
+        WidgetKind::Checkboxes => (
+            "DECLARE islands ARRAY<STRING> DEFAULT ['Biscoe', 'Dream']; FROM penguins |> \
+             AGGREGATE checkboxes(islands, island) AS chart",
+            "A check box for each island that sets the variable `islands` to the checked \
+             islands, which a query reads, as `WHERE island IN UNNEST(islands)`.",
+        ),
+        WidgetKind::Checkbox => (
+            "DECLARE trend BOOL DEFAULT TRUE; FROM penguins |> AGGREGATE checkbox(trend, title \
+             => 'Trend line') AS chart",
+            "A check box that sets the variable `trend` to whether it is checked.",
+        ),
+    };
+    function
+        .example(query, result)
+        .example(variable_query, variable_result)
 }
 
 /// Whether a slider runs over values of the type `ty`: numbers, dates, or timestamps.

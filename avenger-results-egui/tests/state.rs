@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, Float64Array, StringArray};
+use arrow::array::{ArrayRef, Float64Array, Int64Array, ListArray, StringArray, StructArray};
+use arrow::datatypes::{DataType, Field, Int64Type};
 use avenger_chart::proto::Channel;
 use avenger_chart::resolve::{Id, Identity};
 use avenger_chart_app::ChartChange;
@@ -67,6 +68,36 @@ fn a_change_names_its_selections_scales_and_modes() {
     };
     assert_eq!(describe_change(&clear, &state).unwrap(), "brush: clear");
     assert_eq!(describe_change(&ChartChange::default(), &state), None);
+    // The variables that widgets set, each with its value: a number, the struct of a range
+    // slider, the list of a check box list, and the null of a radio group that is clear.
+    let ends = |name: &str| Arc::new(Field::new(name, DataType::Int64, true));
+    let years = StructArray::from(vec![
+        (
+            ends("low"),
+            Arc::new(Int64Array::from(vec![1975])) as ArrayRef,
+        ),
+        (
+            ends("high"),
+            Arc::new(Int64Array::from(vec![1980])) as ArrayRef,
+        ),
+    ]);
+    let origins = ListArray::from_iter_primitive::<Int64Type, _, _>([Some([Some(1), Some(3)])]);
+    let set = ChartChange {
+        variables: vec![
+            ("bins".into(), Arc::new(Int64Array::from(vec![25]))),
+            ("years".into(), Arc::new(years)),
+            ("origins".into(), Arc::new(origins)),
+            (
+                "origin".into(),
+                Arc::new(StringArray::from(vec![None::<&str>])),
+            ),
+        ],
+        ..ChartChange::default()
+    };
+    assert_eq!(
+        describe_change(&set, &state).unwrap(),
+        "bins: 25, years: {low: 1975, high: 1980}, origins: [1, 3], origin: NULL"
+    );
     // A scale of the chart's state takes its name there, as a scale of several facet cells does.
     let identity = ScaleIdentity::Plot {
         plot: Identity {

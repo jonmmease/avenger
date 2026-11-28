@@ -198,3 +198,32 @@ FROM penguins |> WHERE picks |> AGGREGATE checkboxes(picks, species, domain => [
     let references = document.references(find(&document, "picks", 0));
     assert_eq!(references.len(), 3, "{references:?}");
 }
+
+#[test]
+fn the_target_of_a_widget_is_a_use_of_its_variable() {
+    let text = "DECLARE bins INT64 DEFAULT 20;
+FROM penguins |> AGGREGATE slider(bins, domain => [5, 50]) AS controls;
+FROM penguins |> AGGREGATE mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*)) AS chart";
+    let document = document(text);
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let offset = |needle: &str, n: usize| usize::from(find(&document, needle, n));
+    // The target goes to the `DECLARE` of the variable, and is one of its references.
+    assert_eq!(
+        target(&document, "bins", 1),
+        Some(("bins", offset("bins", 0)))
+    );
+    let references = document.references(find(&document, "bins", 0));
+    assert_eq!(references.len(), 3, "{references:?}");
+    // A rename of the variable edits the target of its widget.
+    let edits = document
+        .rename(find(&document, "bins", 1), "count")
+        .unwrap();
+    assert_eq!(
+        edited(&document, &edits),
+        text.replace("bins", "count").replace("maxcount", "maxbins")
+    );
+}

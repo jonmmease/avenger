@@ -159,7 +159,9 @@ fn style_entries_and_syntax_forms_have_pages() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("+ `target`: What the widget writes: a selection of the script"),
+        stdout.contains(
+            "+ `target`: What the widget writes: a selection or a variable of the script"
+        ),
         "{stdout}"
     );
     let (status, stdout, _) = avenger(&here, &["docs", "range_slider.nice"]);

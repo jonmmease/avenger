@@ -224,6 +224,15 @@ impl ScriptLoad {
     }
 }
 
+/// The values that a run of a chart takes in place of the values of its variables.
+enum Values<'a> {
+    /// The value of each variable that the values name, as a debugger sets a variable.
+    Overrides(&'a Overrides),
+    /// The values that a reader's widgets set, of which a run takes those of the variables that
+    /// the widgets of the script set.
+    Widgets(&'a Overrides),
+}
+
 impl LoadedProject {
     /// Loads the project `files` into the session `ctx`, a new `SessionContext` or a session of
     /// the host with its own tables, which the scripts read as they read the project's: it
@@ -398,7 +407,34 @@ impl LoadedProject {
         text: &str,
         overrides: &Overrides,
     ) -> Result<ChartQuery, ChartError> {
-        let error = match self.chart_query(path, text, overrides).await {
+        self.run_chart_by(path, text, Values::Overrides(overrides))
+            .await
+    }
+
+    /// The query of the chart script at `path`, as [`LoadedProject::run_chart`] plans it, with
+    /// the values `values` that a reader's widgets set, by the names of their variables, as
+    /// [`avenger_sql::analysis::Analysis::widget_overrides`] takes them: each takes the place
+    /// of the `DEFAULT` of its variable, so the `SET`s and the `DEFAULT`s that read the
+    /// variable are computed from it. A value of a variable that no widget of the script sets
+    /// is left out, and a value of another type than its variable is an error.
+    pub async fn run_chart_with_widgets(
+        &self,
+        path: &str,
+        text: &str,
+        values: &Overrides,
+    ) -> Result<ChartQuery, ChartError> {
+        self.run_chart_by(path, text, Values::Widgets(values)).await
+    }
+
+    /// The query of the chart script at `path`, as [`LoadedProject::run_chart`] plans it, with
+    /// `values` in place of the values of its variables.
+    async fn run_chart_by(
+        &self,
+        path: &str,
+        text: &str,
+        values: Values<'_>,
+    ) -> Result<ChartQuery, ChartError> {
+        let error = match self.chart_query(path, text, values).await {
             Ok(query) => return Ok(query),
             Err(error) => error,
         };
@@ -438,10 +474,14 @@ impl LoadedProject {
         &self,
         path: &str,
         text: &str,
-        overrides: &Overrides,
+        values: Values<'_>,
     ) -> Result<ChartQuery, DataFusionError> {
         let analysis = self.ready_chart(path, text).await?;
-        let query = analysis.planned_query(&self.ctx, overrides).await?;
+        let overrides = match values {
+            Values::Overrides(overrides) => std::borrow::Cow::Borrowed(overrides),
+            Values::Widgets(values) => std::borrow::Cow::Owned(analysis.widget_overrides(values)?),
+        };
+        let query = analysis.planned_query(&self.ctx, &overrides).await?;
         ChartQuery::new(query, &self.ctx, &self.store).await
     }
 
