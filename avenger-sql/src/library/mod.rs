@@ -87,7 +87,8 @@ pub enum FunctionKind {
     Table,
 }
 
-/// Where a function comes from: GoogleSQL, or avenger's marks, constructors and transforms.
+/// Where a function comes from: GoogleSQL, or avenger's marks, widgets, constructors, transforms,
+/// and compositions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
     GoogleSql,
@@ -103,6 +104,20 @@ pub enum Family {
     /// A composition of avenger-chart: an aggregate that composes the charts of a group, such as
     /// `facet_column`.
     Composition,
+    /// A widget of avenger-chart, an aggregate that builds the chart of a widget over the rows of
+    /// its group, such as `slider`.
+    Widget,
+}
+
+impl Family {
+    /// Whether the functions of the family are chart functions, whose options the constructors
+    /// build: marks, widgets, compositions, and constructors.
+    pub fn is_chart(self) -> bool {
+        matches!(
+            self,
+            Family::Mark | Family::Widget | Family::Composition | Family::Constructor
+        )
+    }
 }
 
 impl FunctionKind {
@@ -717,6 +732,7 @@ impl Function {
             Family::Constructor => FunctionRole::Constructor,
             Family::Transform => FunctionRole::Transform,
             Family::Composition => FunctionRole::Composition,
+            Family::Widget => FunctionRole::Widget,
             Family::GoogleSql => self.kind.role(),
         }
     }
@@ -1018,17 +1034,33 @@ impl Function {
 
     /// The error of an argument named `name`, which names no parameter. The error of `order` on a
     /// mark without the channel, such as a symbol, says that `ORDER BY` gives the draw order of its
-    /// rows.
+    /// rows, and the error of an option of another kind of widget names the kinds that take it.
     pub(crate) fn unknown_parameter(&self, name: &str) -> String {
         let unknown = format!("{} has no parameter named `{name}`", self.name);
-        match self.family == Family::Mark && name.eq_ignore_ascii_case("order") {
-            true => format!(
+        if self.family == Family::Mark && name.eq_ignore_ascii_case("order") {
+            return format!(
                 "{unknown}: `order` orders the path of a line or an area, and the `ORDER BY` of \
                  the call gives the draw order of the rows, as in `{}(... ORDER BY k)`",
                 self.name
-            ),
-            false => unknown,
+            );
         }
+        if self.family == Family::Widget {
+            // An option of another kind of widget, such as the `comparison` of a slider.
+            let takers: Vec<String> = (avenger_chart::functions::widgets().iter())
+                .filter(|widget| {
+                    (widget.params.iter()).any(|param| param.name.eq_ignore_ascii_case(name))
+                })
+                .map(|widget| format!("`{}`", widget.name))
+                .collect();
+            if let [rest @ .., last] = takers.as_slice() {
+                let takers = match rest {
+                    [] => last.clone(),
+                    rest => format!("{} and {last}", rest.join(", ")),
+                };
+                return format!("{unknown}, which is an option of {takers}");
+            }
+        }
+        unknown
     }
 
     /// Checks that every name of `args` names a parameter, and that the named arguments come
@@ -1461,9 +1493,9 @@ impl Library {
         LIBRARY.get_or_init(Library::new)
     }
 
-    /// The library of GoogleSQL's functions and avenger's: the marks, compositions, `datum`, and
-    /// `value` of avenger-chart, and the transforms `bin`, `stack`, and `timeunit`, with the
-    /// constructors and the channel functions of avenger-chart apart from them.
+    /// The library of GoogleSQL's functions and avenger's: the marks, widgets, compositions,
+    /// `datum`, and `value` of avenger-chart, and the transforms `bin`, `stack`, and `timeunit`,
+    /// with the constructors and the channel functions of avenger-chart apart from them.
     pub fn new() -> Self {
         let mut library = Self {
             functions: Vec::new(),
@@ -1497,19 +1529,32 @@ impl Library {
 
     /// The places of the names of the constructors: for each name, where a walk from the chart
     /// functions first finds a parameter that takes it, as ``pin => pin(...)` in `scale(...)``.
+    /// The walk reaches the widgets after the other chart functions and their constructors, so
+    /// an option that a widget shares with a scale, such as `pin`, names the scale first.
     fn find_places(&self) -> HashMap<String, Vec<String>> {
         let mut places: HashMap<String, Vec<String>> = HashMap::new();
         let mut seen = std::collections::HashSet::new();
-        let mut queue: std::collections::VecDeque<(&Function, String)> = (self.functions.iter())
-            .filter(|function| {
-                function
-                    .params
-                    .iter()
-                    .any(|p| !p.takes.constructors.is_empty())
-            })
-            .map(|function| (function, function.name.clone()))
-            .collect();
-        while let Some((function, name)) = queue.pop_front() {
+        let starts = |widgets: bool| {
+            (self.functions.iter())
+                .filter(move |function| (function.family == Family::Widget) == widgets)
+                .filter(|function| {
+                    function
+                        .params
+                        .iter()
+                        .any(|p| !p.takes.constructors.is_empty())
+                })
+                .map(|function| (function, function.name.clone()))
+        };
+        let mut queue: std::collections::VecDeque<(&Function, String)> = starts(false).collect();
+        let mut widgets: Vec<(&Function, String)> = starts(true).collect();
+        loop {
+            let Some((function, name)) = queue.pop_front() else {
+                if widgets.is_empty() {
+                    break;
+                }
+                queue.extend(widgets.drain(..));
+                continue;
+            };
             for param in &function.params {
                 let own = param.takes.constructors.iter().any(|b| b.part.is_none());
                 for builds in &param.takes.constructors {

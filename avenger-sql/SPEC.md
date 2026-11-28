@@ -17,7 +17,7 @@ FROM penguins
 ```
 
 - `DECLARE name [type] [DEFAULT value]` declares variables, before any other statement. `SET name = value` and `SET (a, b) = (...)` assign them. A variable stands in the options of the transforms, as in `bin(x, step => width)`, also when its value is the result of a query, since the plan binds it before the query runs.
-- `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which the select tools of charts write and which starts empty. `'intersect'`, the default, selects a row that the clause of every mark selects, so the brushes of several charts narrow the rows together. `'union'` selects a row that the clause of some mark selects, and `'global'` holds one clause, which a new gesture in any chart replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, `SET` can't assign it, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
+- `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which the select tools of charts and the widgets write and which starts empty. `'intersect'`, the default, selects a row that the clause of every writer selects, so the brushes of several charts and the widgets of a panel narrow the rows together. `'union'` selects a row that the clause of some writer selects, and `'global'` holds one clause, which a new gesture in any chart replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark or of a widget, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, `SET` can't assign it, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
 - `CREATE TEMP TABLE t AS (query)`, or `CREATE TEMP TABLE t (columns)`, names a table for the statements after it.
 - `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO} TEMP TABLE` name a table of files for the statements after it, as in a data script below.
 - `CREATE TEMP [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query.
@@ -126,7 +126,7 @@ There are two exceptions:
 
 ## Charts
 
-A mark is an aggregate function, so `|> AGGREGATE` builds a chart of the rows, or one chart for each group with `GROUP BY`. A mark or a composition returns a `CHART`, the bytes of the chart in a column that holds charts. Each channel is a named argument that reads each row, or aggregates them.
+A mark is an aggregate function, so `|> AGGREGATE` builds a chart of the rows, or one chart for each group with `GROUP BY`. A mark, a widget, or a composition returns a `CHART`, the bytes of the chart in a column that holds charts. Each channel is a named argument that reads each row, or aggregates them.
 
 ```sql
 FROM penguins
@@ -179,9 +179,46 @@ FROM penguins
 - The options of a composition are named constants, as in `facet_wrap(chart, species, max_columns => 2)`. `resolve => resolve(y => 'independent')` gives each child its own scale of `y`, `parts => parts(legend => 'keep')` keeps a legend beside each plot, and `tracks => [200, 400]` sets the length of each child's track. An array that mixes lengths and shares writes a constructor for each track, as in `tracks => [track(200), track(share => 2, max => 600)]`.
 - The scalars `layer(a, b, ...)`, `hconcat(...)`, and `vconcat(...)` compose the charts of one row, in the order of their arguments, such as the marks of one `AGGREGATE` item: `layer(mark_bar(...), mark_symbol(...))`. Their options follow the charts by name.
 
+## Widgets
+
+A widget is an aggregate function that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`. Its first argument is its target, a selection that the script declares, and its second is its column, an expression of the rows. A widget writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget.
+
+```sql
+DECLARE f SELECTION;
+
+FROM penguins
+|> AGGREGATE vconcat(
+    range_slider(f, body_mass_g, id => 'mass'),
+    checkboxes(f, species, id => 'kinds'),
+   ) AS controls;
+
+FROM penguins
+|> WHERE f
+|> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
+```
+
+- A `range_slider` selects the rows from its low thumb to its high thumb. A `slider` with `comparison => 'at_least'` selects the rows at or above its thumb, and with `'at_most'` the rows at or below it. An `'equal'` slider, the default, selects the rows in the bin of its `step` at the thumb. Without a `step`, it steps by 1 over a column of integers and by a day over a column of dates, so `slider(f, year)` selects the rows of one year. Over another column it takes a `step`, as `slider(f, price, step => 0.5)`. A `radio` selects the rows of its chosen item, `checkboxes` the rows of its checked items, and `checkbox(f, sex, value => 'FEMALE')` the rows whose column is its `value` while it is checked. A widget in its clear state selects every row: a thumb at an end of its domain leaves that end open, and so do a radio group without a chosen item, a check box list with every item checked, and an unchecked box.
+- The domain of a widget follows the domain of a scale. Without `domain`, the widget fits its domain to the rows of its `AGGREGATE`: the least and the greatest value of its column for a slider or a range slider, and the distinct values of its column for a radio group or a check box list. `zero`, `nice`, `pin`, and `domain_empty` change the fit of a slider, and `sort` the order of items, with the values and the constructors that they take in `scale(...)`. A slider over dates or timestamps takes no `zero` and no `nice`. `domain => [2000, 7000]` is an explicit domain of constants, which takes no fit option, and `domain => domain(summary => [2500, 6300])` fits the domain to constants. A `checkbox` has no domain.
+- The clause of a widget tests its column by its name. A column that is another expression takes `selection_field => 'name'`, the name of the column that the rows of the selection's reads hold.
+- The other options are named constants: `title`, `width`, `orient`, and `classes` of every widget, `step` and `readout` of the sliders, `labels` of the items, and `clear_label` of a `radio`, the label of an item that clears it. A title, a readout, and the labels take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
+- `id` is the identity of a widget in the script: the calls of one `id` are copies of one widget, which show one value and move together, so a script can place a widget in a panel and again beside a chart. A widget without an `id` takes one that names its function and its number among the calls of the script that take a generated id, the marks with select tools and the widgets, such as `slider_1`.
+- A widget is a writer of its selection, by the rules of a select tool: its column is a field of the selection, so a read over rows that lack the column is an error, and `exclude` takes its id. A query that filters the rows of a widget by the widget's own selection, without `exclude` of the widget, is a warning when the widget fits its domain to those rows, since the domain shrinks to the rows that the widget kept. A widget with an explicit `domain` gets none.
+- A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. `layer` moves a widget into the guide area of the plot of its marks, with the plot's legends, on the side of its `orient`, whatever the order of its arguments. A `layer` of widgets alone is an error, since no plot holds them.
+
+```sql
+DECLARE f SELECTION;
+
+FROM penguins
+|> WHERE f
+|> AGGREGATE layer(
+    mark_symbol(x => bill_length_mm, y => bill_depth_mm),
+    slider(f, body_mass_g, domain => [2000, 7000], comparison => 'at_least'),
+   ) AS chart
+```
+
 ## Options of charts
 
-A constructor builds an option of a chart, such as `scale(zero => FALSE)` for a scale or `polar(inner_radius => 0.5)` for a mark's `coord`. Its arguments are constants. Only an argument of a chart function takes a constructor: a mark, a composition, a channel function, or a constructor in them. Elsewhere its name is an error that names where it belongs. The name resolves by the option that the argument expects, so one name builds different options in different places: `type => log(base => 2)` is a log scale in `scale(...)`, where `LOG(x)` elsewhere is GoogleSQL's, and `type => point(...)` is a point scale in `scale(...)` and a point selection in `select(...)`.
+A constructor builds an option of a chart, such as `scale(zero => FALSE)` for a scale or `polar(inner_radius => 0.5)` for a mark's `coord`. Its arguments are constants. Only an argument of a chart function takes a constructor: a mark, a widget, a composition, a channel function, or a constructor in them. Elsewhere its name is an error that names where it belongs. The name resolves by the option that the argument expects, so one name builds different options in different places: `type => log(base => 2)` is a log scale in `scale(...)`, where `LOG(x)` elsewhere is GoogleSQL's, and `type => point(...)` is a point scale in `scale(...)` and a point selection in `select(...)`.
 
 A named argument takes one of three forms:
 

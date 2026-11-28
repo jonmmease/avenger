@@ -1,6 +1,6 @@
-//! A logical plan that builds a chart travels through the codec: the plan of a mark's aggregate
-//! over a table decodes to an equal plan in another session, natively and, under
-//! `wasm-pack test`, in a browser, and builds the chart of the plan that was sent.
+//! A logical plan that builds a chart travels through the codec: the plan of a mark's or a
+//! widget's aggregate over a table decodes to an equal plan in another session, natively and,
+//! under `wasm-pack test`, in a browser, and builds the chart of the plan that was sent.
 
 use std::sync::Arc;
 
@@ -9,12 +9,12 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use avenger_chart::{
-    functions::{mark, ChannelArg},
-    Chart,
+    functions::{mark, widget, Arg, ChannelArg},
+    proto, Chart,
 };
 use avenger_chart_datafusion::{
     codec::{Hosts, PlanCodec},
-    functions::MarkInstance,
+    functions::{MarkInstance, WidgetInstance, FORMAT_SYNTAXES},
 };
 use datafusion::{
     catalog::TableProvider,
@@ -94,6 +94,84 @@ async fn travels() {
     assert_eq!(sums(&reader, decoded).await, expected);
 }
 
+/// The plan of the chart of the widget `name` over the column `column` of `table`, which writes
+/// the selection `f`, with the options `named`.
+fn widget_plan(
+    table: &Arc<dyn TableProvider>,
+    name: &str,
+    column: &str,
+    named: Vec<(&str, Arg)>,
+) -> LogicalPlan {
+    let function = widget(name).unwrap();
+    let field = table.schema().field_with_name(column).unwrap().clone();
+    let mut call = function.call();
+    call.selections([("f".to_string(), proto::SelectionResolution::Intersect)]);
+    call.selection("f", Some(column), field.data_type());
+    let mut args: Vec<Option<Arg>> = vec![None; function.params.len()];
+    for (param, arg) in named {
+        let index = (function.params.iter())
+            .position(|known| known.name == param)
+            .unwrap();
+        args[index] = Some(arg);
+    }
+    call.options(&args).unwrap();
+    let instance = WidgetInstance::new(call.bind(FORMAT_SYNTAXES).unwrap(), Arc::new(field));
+    let aggregate = AggregateUDF::new_from_impl(instance).call(vec![col(column)]);
+    LogicalPlanBuilder::scan("t", provider_as_source(table.clone()), None)
+        .unwrap()
+        .aggregate(Vec::<Expr>::new(), vec![aggregate.alias("chart")])
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
+/// The values of the summary of the domain of the widget of the chart that `plan` builds in
+/// `ctx`, as text.
+async fn summary(ctx: &SessionContext, plan: LogicalPlan) -> Vec<String> {
+    let batches = DataFrame::new(ctx.state(), plan).collect().await.unwrap();
+    let bytes = batches[0].column(0).as_binary_view().value(0).to_vec();
+    let chart = Chart::from_bytes(bytes).unwrap();
+    let Some(proto::node::Node::Widget(leaf)) = &chart.root().node else {
+        panic!("the root is a widget leaf")
+    };
+    let domain = match leaf.widget.as_ref().unwrap().kind.as_ref().unwrap() {
+        proto::widget::Kind::RangeSlider(slider) => slider.domain.as_ref(),
+        proto::widget::Kind::Checkboxes(checkboxes) => checkboxes.domain.as_ref(),
+        other => panic!("a range slider or a check box list, not {other:?}"),
+    };
+    let Some(proto::widget_domain::Domain::Summary(summary)) = &domain.unwrap().domain else {
+        panic!("a summary domain")
+    };
+    let values = chart.list_elements(summary.values.as_ref().unwrap());
+    (0..values.len())
+        .map(|row| arrow::util::display::array_value_to_string(&values, row).unwrap())
+        .collect()
+}
+
+/// The plans of the widgets decode in another session to the plans that were sent, and summarize
+/// their columns there: the extent of a slider's column, and the distinct values of a check box
+/// list's, in ascending order.
+async fn widgets_travel() {
+    let table = table();
+    let codec = PlanCodec::new(Hosts::default(), vec![table.clone()]);
+    let reader = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+    let cases = [
+        ("range_slider", "v", vec!["1.0", "7.0"]),
+        ("checkboxes", "k", vec!["a", "b", "c"]),
+    ];
+    for (name, column, expected) in cases {
+        let plan = widget_plan(&table, name, column, vec![("id", Arg::Str("w".into()))]);
+        let bytes = codec.encode(&plan).unwrap();
+        let decoded = codec.decode(&bytes, &reader.task_ctx()).unwrap();
+        assert_eq!(decoded, plan);
+        assert_eq!(summary(&reader, decoded).await, expected, "{name}");
+        // The partial states of several partitions merge into one summary.
+        let partitioned =
+            SessionContext::new_with_config(SessionConfig::new().with_target_partitions(4));
+        assert_eq!(summary(&partitioned, plan).await, expected, "{name}");
+    }
+}
+
 /// A plan that scans a table outside the codec's tables does not encode.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -118,4 +196,16 @@ async fn a_chart_plan_travels_natively() {
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn a_chart_plan_travels_in_a_browser() {
     travels().await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn the_plans_of_widgets_travel_natively() {
+    widgets_travel().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn the_plans_of_widgets_travel_in_a_browser() {
+    widgets_travel().await;
 }

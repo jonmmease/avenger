@@ -1,7 +1,8 @@
 //! The functions of avenger-chart in DataFusion: an aggregate function for each mark of each layer,
-//! which builds a chart of the rows of its group, an aggregate function for each composition,
-//! which composes the charts of the rows of its group, a scalar function for each layer and
-//! concat, which composes the charts of a row, a scalar function for each constructor,
+//! which builds a chart of the rows of its group, an aggregate function for each widget, which
+//! builds the chart of a widget over the rows of its group, an aggregate function for each
+//! composition, which composes the charts of the rows of its group, a scalar function for each
+//! layer and concat, which composes the charts of a row, a scalar function for each constructor,
 //! which returns the fragment of its message, a scalar function for each channel with a scale,
 //! such as `x`, and the scalar functions `datum` and `value`. They are a binding of
 //! `avenger_chart::functions`.
@@ -45,6 +46,7 @@ pub(crate) mod composition;
 pub(crate) mod constructor;
 pub(crate) mod declaration;
 pub(crate) mod kind;
+pub(crate) mod widget;
 
 use avenger_chart::functions::Arg;
 

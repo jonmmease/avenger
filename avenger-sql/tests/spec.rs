@@ -215,12 +215,12 @@ async fn check(text: &str, count: usize) {
 
 #[tokio::test]
 async fn the_examples_of_the_guide_run() {
-    check(include_str!("../SPEC.md"), 12).await;
+    check(include_str!("../SPEC.md"), 14).await;
 }
 
 #[tokio::test]
 async fn the_examples_of_the_readme_run() {
-    check(include_str!("../README.md"), 8).await;
+    check(include_str!("../README.md"), 9).await;
 }
 
 #[tokio::test]

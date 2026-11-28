@@ -277,3 +277,57 @@ fn hover_shows_a_selection_with_its_resolution() {
         "{markdown}"
     );
 }
+
+#[test]
+fn hover_shows_a_widget_its_target_and_its_options() {
+    let document = document(
+        "DECLARE f SELECTION;\nFROM penguins |> AGGREGATE range_slider(f, body_mass_g, \
+         nice => nice(enabled => TRUE), readout => '%.0f g', id => 'mass') AS chart",
+    );
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    // The widget's function.
+    let (range, markdown) = hover(&document, "range_slider", 0).unwrap();
+    assert_eq!(range, "range_slider");
+    assert!(
+        markdown.starts_with("```googlesql\nrange_slider(...) -> CHART\n```"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("A slider with two thumbs over a domain of numbers"),
+        "{markdown}"
+    );
+    // The target is the selection that the widget writes.
+    let (range, markdown) = hover(&document, "f,", 0).unwrap();
+    assert_eq!(range, "f");
+    assert!(
+        markdown.starts_with("```googlesql\nDECLARE f SELECTION"),
+        "{markdown}"
+    );
+    // A fit option takes the forms that it takes in a scale, and its constructor fills it.
+    let (range, markdown) = hover(&document, "nice =>", 0).unwrap();
+    assert_eq!(range, "nice");
+    assert!(
+        markdown.starts_with(
+            "```googlesql\nnice => BOOL | INT64 | FLOAT64\nnice => nice([value: ANY]\
+             [, enabled => BOOL][, nice_count => ANY])\n```\n\nA parameter of `range_slider`: \
+             Whether the fitted domain has nice ends"
+        ),
+        "{markdown}"
+    );
+    let (range, markdown) = hover(&document, "nice(", 0).unwrap();
+    assert_eq!(range, "nice");
+    assert!(
+        markdown.contains("Builds the `nice` of `range_slider(...)`."),
+        "{markdown}"
+    );
+    // An option of the kind, with the forms of its labels.
+    let (_, markdown) = hover(&document, "readout =>", 0).unwrap();
+    assert!(
+        markdown.contains("A parameter of `range_slider`: The readouts of the thumbs' values."),
+        "{markdown}"
+    );
+}

@@ -137,6 +137,25 @@ fn avengers_functions_and_their_enum_values() {
 }
 
 #[test]
+fn a_widget_and_its_target() {
+    let text = "DECLARE picks SELECTION;\n\
+                FROM penguins |> AGGREGATE slider(picks, body_mass_g, comparison => 'at_least', \
+                title => 'Mass') AS chart";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let ranges = refined(text, &analysis);
+    assert_eq!(class(&ranges, "slider", 0), function(FunctionRole::Widget));
+    // The target is the selection, and the comparison a string of a set.
+    assert_eq!(class(&ranges, "picks", 1), name(NameRole::Variable));
+    assert_eq!(class(&ranges, "'at_least'", 0), Highlight::EnumValue);
+    assert_eq!(class(&ranges, "'Mass'", 0), Highlight::String);
+}
+
+#[test]
 fn what_the_pass_does_not_resolve_keeps_the_syntax_classes() {
     // An unknown column, and a string that the call rejects.
     let text = "FROM t |> WHERE nope > 0;\n\

@@ -566,6 +566,104 @@ const SURVEY: &[(&str, &str)] = &[
     ),
 ];
 
+/// The cases of the survey whose charts are widgets, by the widget's name: a widget that writes
+/// `brush` over rows that the other clauses of the brush filter, with `exclude` of the widget
+/// itself, so the widget's query runs again as the brush moves, and the attached form, a widget in
+/// the plot of the rows that the brush filters. Each case says whether the widget fits its domain
+/// to its rows, so that its chart follows the brush.
+const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
+    (
+        "range_slider",
+        "FROM events |> WHERE selected(brush, exclude => 'values') \
+         |> AGGREGATE range_slider(brush, v, nice => TRUE, id => 'values') AS chart",
+        true,
+    ),
+    (
+        "slider",
+        "FROM events |> WHERE selected(brush, exclude => 'value') \
+         |> AGGREGATE slider(brush, v, step => 1, readout => '%d', id => 'value') AS chart",
+        true,
+    ),
+    (
+        "checkboxes",
+        "FROM events |> WHERE selected(brush, exclude => 'kinds') \
+         |> AGGREGATE checkboxes(brush, k, sort => 'descending', id => 'kinds') AS chart",
+        true,
+    ),
+    (
+        "radio",
+        "FROM events |> WHERE selected(brush, exclude => 'kind') \
+         |> AGGREGATE radio(brush, k, clear_label => 'All', id => 'kind') AS chart",
+        true,
+    ),
+    (
+        "checkbox",
+        "FROM events |> WHERE selected(brush, exclude => 'a') \
+         |> AGGREGATE checkbox(brush, k, value => 'a', title => 'Only a', id => 'a') AS chart",
+        false,
+    ),
+    (
+        "a widget of a layer",
+        "FROM events |> WHERE brush |> AGGREGATE layer(mark_bar(x => k, y => SUM(v)), \
+         range_slider(brush, v, domain => [0, 10], id => 'values')) AS chart",
+        false,
+    ),
+    (
+        "a panel of widgets",
+        "FROM events |> WHERE selected(brush, exclude => ['values', 'kinds']) \
+         |> AGGREGATE vconcat(range_slider(brush, v, id => 'values'), \
+         checkboxes(brush, k, id => 'kinds')) AS chart",
+        true,
+    ),
+];
+
+/// A document whose only writer of a selection is a widget: the graph's tables hold the widget's
+/// column, so the charts that read the selection follow the widget from the graph's file, and the
+/// widget's own query, which excludes the widget, skips its clause, so its chart stays as it is.
+#[tokio::test]
+async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
+    use avenger_chart::resolve::Identity;
+    use avenger_query_graph::chart_graph::ChartGraph;
+    use avenger_selection::{Clause, Condition};
+    let (_root, project) = one_partition().await;
+    let widget = "DECLARE brush SELECTION;\n\
+                  FROM events |> WHERE selected(brush, exclude => 'values') \
+                  |> AGGREGATE range_slider(brush, v, id => 'values') AS chart";
+    let bars = "DECLARE brush SELECTION;\n\
+                FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let widget = project.run_chart(CHART, widget).await.unwrap();
+    let bars = project.run_chart(CHART, bars).await.unwrap();
+    let encoded = encode(&[widget.clone(), bars.clone()]).await;
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+    // The clause that the widget writes, as the renderer names its owner.
+    let own = vec![
+        Clause::new(Identity::owner_name("values", "")).condition(Condition::Range {
+            column: "v".into(),
+            channel: None,
+            ends: Arc::new(Int64Array::from(vec![2, 3])),
+            exclude_end: false,
+            cells: None,
+        }),
+    ];
+    let mut charts = Vec::new();
+    for clauses in [Vec::new(), own] {
+        let selections = std::collections::BTreeMap::from([("brush".to_string(), clauses)]);
+        let ran = graph.run(&selections).await.unwrap();
+        for (index, query) in [&widget, &bars].into_iter().enumerate() {
+            let native = (query.clone().with_clauses(&selections).await.unwrap())
+                .collect()
+                .await
+                .unwrap();
+            assert_eq!(chart_bytes(&ran[index]), chart_bytes(&native));
+        }
+        charts.push([chart_bytes(&ran[0]), chart_bytes(&ran[1])]);
+    }
+    assert_eq!(charts[0][0], charts[1][0], "the widget keeps its domain");
+    assert_ne!(charts[0][1], charts[1][1], "the bars follow the widget");
+}
+
 /// Each case of the survey builds, from the file of a baked graph, the charts of the project's runs
 /// for a brush that moves.
 #[tokio::test]
@@ -581,6 +679,18 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
         let query = project.run_chart(CHART, &text).await.unwrap();
         if let Err(warnings) = file_charts(&brusher, &query).await {
             wrong.push(format!("{name}: {warnings:?}"));
+        }
+    }
+    for (name, text, fits) in WIDGET_SURVEY {
+        let text = format!("DECLARE brush SELECTION;\n{text}");
+        let query = project.run_chart(CHART, &text).await.unwrap();
+        match file_charts(&brusher, &query).await {
+            // A widget that fits its domain to the brushed rows builds another chart for them.
+            Ok(charts) if *fits && charts[0] == charts[2] => {
+                wrong.push(format!("{name}: the widget does not follow the brush"))
+            }
+            Ok(_) => {}
+            Err(warnings) => wrong.push(format!("{name}: {warnings:?}")),
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

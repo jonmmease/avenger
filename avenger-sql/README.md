@@ -74,7 +74,7 @@ Each call binds at planning to an aggregate of its own, which takes only the col
 
 ## Format patterns
 
-Every chart of avenger-sql, a mark's or a composition's, names `googlesql` in `number_format_syntax` and `datetime_format_syntax`, with no option to change it. So a `format` pattern on labels, a text mark, or a tooltip field is GoogleSQL's: a `FORMAT` specifier for numbers, such as `%'.2f`, and the format elements of `FORMAT_DATE` for dates, such as `%Y-%m`. A host that draws the charts registers the two `googlesql` providers on its label engine, or evaluation fails with `MissingFormatter`, also for a chart without patterns:
+Every chart of avenger-sql, a mark's, a widget's, or a composition's, names `googlesql` in `number_format_syntax` and `datetime_format_syntax`, with no option to change it. So a `format` pattern on labels, a text mark, or a tooltip field is GoogleSQL's: a `FORMAT` specifier for numbers, such as `%'.2f`, and the format elements of `FORMAT_DATE` for dates, such as `%Y-%m`. A host that draws the charts registers the two `googlesql` providers on its label engine, or evaluation fails with `MissingFormatter`, also for a chart without patterns:
 
 ```rust
 use std::sync::Arc;
@@ -128,7 +128,31 @@ FROM penguins
 
 `avenger_sql::lift(ctx, text)`, or `Analysis::lift` of an analysis, writes a script as the script that its lifted calls plan, as pipe SQL that a user could type: each `AGGREGATE` with a lifted call becomes its stages, one operator to a line, and the rest of the text stays as written, with its layout and comments. It returns the text and the ranges that it wrote, and the printout has nothing more to lift. A call beside other items prints as a `LEFT JOIN` on the groups whose query repeats the operator's input, so the printout computes the input once for each branch, where the plan reads one run of it.
 
-A constructor builds an option of a chart, and only an argument of a chart function takes it: a mark, a composition, a channel function, or another constructor in them. A constructor is named after the place that it fills, which the argument's parameter gives, so one name builds different messages in different places, as `type => point(...)` is a point scale in `scale(...)` and a point selection in `select(...)`, and `type => log(base => 2)` is a log scale where `LOG(x)` elsewhere is GoogleSQL's logarithm. An argument takes an ordinary value, the constructor named after the argument, as `scale => scale(zero => FALSE)`, or one level down, the constructor of one of that constructor's arguments, as `scale => pin(1000, position => 'low')` is short for `scale => scale(pin => pin(1000, position => 'low'))`. A constructor takes its shorthand by position, as `title('Mass', font_size => 14)` takes the text of `title => 'Mass'`, and every other argument by name. The function of a constructor returns a fragment of its message in a `BinaryView` value whose field has the extension name `avenger.chart.fragment` and the full name of the message as its extension metadata. A call of constants folds to a literal, and its errors, such as an unknown enum name, are errors at its argument. A map takes its projection by name, as `coord => geo(projection => 'mercator')` does, or with its parameters, as `coord => geo(projection => projection('conic_conformal', parallels => [33, 45]), graticule => TRUE)` does, where an array of numbers, such as `rotate => [96, 0]`, is an ordinary SQL array, and `TRUE` draws a graticule or a sphere with its defaults. The named options of a custom projection or a custom scale are a struct, as in `projection(type => custom('healpix', options => STRUCT(4 AS lobes)))`.
+A constructor builds an option of a chart, and only an argument of a chart function takes it: a mark, a widget, a composition, a channel function, or another constructor in them. A constructor is named after the place that it fills, which the argument's parameter gives, so one name builds different messages in different places, as `type => point(...)` is a point scale in `scale(...)` and a point selection in `select(...)`, and `type => log(base => 2)` is a log scale where `LOG(x)` elsewhere is GoogleSQL's logarithm. An argument takes an ordinary value, the constructor named after the argument, as `scale => scale(zero => FALSE)`, or one level down, the constructor of one of that constructor's arguments, as `scale => pin(1000, position => 'low')` is short for `scale => scale(pin => pin(1000, position => 'low'))`. A constructor takes its shorthand by position, as `title('Mass', font_size => 14)` takes the text of `title => 'Mass'`, and every other argument by name. The function of a constructor returns a fragment of its message in a `BinaryView` value whose field has the extension name `avenger.chart.fragment` and the full name of the message as its extension metadata. A call of constants folds to a literal, and its errors, such as an unknown enum name, are errors at its argument. A map takes its projection by name, as `coord => geo(projection => 'mercator')` does, or with its parameters, as `coord => geo(projection => projection('conic_conformal', parallels => [33, 45]), graticule => TRUE)` does, where an array of numbers, such as `rotate => [96, 0]`, is an ordinary SQL array, and `TRUE` draws a graticule or a sphere with its defaults. The named options of a custom projection or a custom scale are a struct, as in `projection(type => custom('healpix', options => STRUCT(4 AS lobes)))`.
+
+## Widgets
+
+The widget functions of avenger-chart's `functions` feature are aggregates too: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` build the chart of a widget that writes a clause of a selection over a column, as a select tool of a mark does.
+
+```sql
+DECLARE f SELECTION;
+
+FROM penguins
+|> AGGREGATE vconcat(
+    range_slider(f, body_mass_g, id => 'mass'),
+    checkboxes(f, species, id => 'kinds'),
+   ) AS controls;
+
+FROM penguins
+|> WHERE f
+|> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
+```
+
+- The first argument is the widget's target, a selection of the script by the name of its `DECLARE`, and the second its column, an expression of the rows. The other arguments are named constants.
+- Without `domain`, a widget fits its domain to the rows of its `AGGREGATE`: the aggregate summarizes the column, the least and the greatest value for a slider or a range slider and the distinct values for a radio group or a check box list, without nulls. `zero`, `nice`, `pin`, `domain_empty`, and `sort` take what they take in `scale(...)`. A list is an explicit domain, and `domain(summary => ...)` a summary of constants.
+- The widget's clause tests the name of its column, or its `selection_field`, which a column that is another expression needs. The analysis records the widget as a writer of its selection, so the checks of selections cover it: the fields of the selection, the ids of `exclude`, and the warning of a widget that fits its domain to rows that its own selection filters.
+- A widget's `id` is its key in its chart, and a call without one takes a generated id, as a mark with a select tool does. A chart update keeps the clause of a widget whose key the new chart still holds, so a widget keeps its value when its own query runs again.
+- The chart of a widget has a widget leaf at its root. `hconcat` and `vconcat` place it in a cell, and `layer` moves it into the guide area of the plot of its marks.
 
 ## Compositions
 
@@ -202,7 +226,7 @@ The example `sql-chart` shows the chart of a query in a chart app, and `chart-lu
 
 ## Plans that bake
 
-The `bake` module is avenger-sql for a plan that bakes, which runs away from the session that planned it, such as in a page. `bake::bake_plan` prepares an unoptimized plan to travel: it analyzes the plan and simplifies its expressions, which binds each call of a mark and of a composition to the aggregate that holds the call's options as its state. The plan then holds no declaration or constructor of a chart function, so a baked plan needs none of them. The rest of the optimizer does not run, since a `selected` call names no column until a state binds it.
+The `bake` module is avenger-sql for a plan that bakes, which runs away from the session that planned it, such as in a page. `bake::bake_plan` prepares an unoptimized plan to travel: it analyzes the plan and simplifies its expressions, which binds each call of a mark, of a widget, and of a composition to the aggregate that holds the call's options as its state. The plan then holds no declaration or constructor of a chart function, so a baked plan needs none of them. The rest of the optimizer does not run, since a `selected` call names no column until a state binds it.
 
 `bake::baked_session` is the session in which baked plans run: one partition, DataFusion's functions, the scalar compositions, and what `register` adds. `register` also gives a session avenger-sql's host, `bake::host`, through which avenger-chart-datafusion's codec writes the extension nodes of avenger-sql's plans, such as a shared input.
 

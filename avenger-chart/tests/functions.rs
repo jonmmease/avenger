@@ -957,3 +957,492 @@ fn a_mark_template_round_trips_through_its_bytes() {
     );
     assert!(MarkTemplate::from_bytes(b"not a template").is_err());
 }
+
+/// The selections of the charts of the widget tests: `f`, which combines by intersection.
+fn filters() -> Vec<(String, proto::SelectionResolution)> {
+    vec![("f".to_string(), proto::SelectionResolution::Intersect)]
+}
+
+/// A call of the widget function `name` that writes `f` over the column `column` of the type
+/// `data_type`, with the options `named`.
+fn widget_call(
+    name: &str,
+    column: Option<&str>,
+    data_type: &DataType,
+    named: Vec<(&str, Arg)>,
+) -> Result<avenger_chart::functions::WidgetTemplate, ArgError> {
+    let function = avenger_chart::functions::widget(name).expect("a widget function");
+    let mut call = function.call();
+    call.selections(filters());
+    call.selection("f", column, data_type);
+    let mut args: Vec<Option<Arg>> = vec![None; function.params.len()];
+    for (param, arg) in named {
+        let index = (function.params.iter())
+            .position(|p| p.name == param)
+            .unwrap_or_else(|| panic!("{name} has the option {param}"));
+        args[index] = Some(arg);
+    }
+    call.options(&args)?;
+    call.bind(NONE)
+}
+
+/// The widget of the leaf at the root of `chart`.
+fn leaf(chart: &Chart) -> &proto::Widget {
+    let Some(proto::node::Node::Widget(leaf)) = &chart.root().node else {
+        panic!("the root is a widget leaf")
+    };
+    assert_eq!(leaf.id, "", "a leaf of a widget function has no id");
+    leaf.widget.as_ref().expect("a widget")
+}
+
+fn numbers(values: &[f64]) -> ArrayRef {
+    Arc::new(Float64Array::from(values.to_vec()))
+}
+
+fn list(values: Vec<Arg>) -> Arg {
+    Arg::List(values.into_iter().map(Some).collect())
+}
+
+#[test]
+fn the_widget_functions_take_the_options_of_their_kinds() {
+    let names = |name: &str| -> Vec<&str> {
+        let function = avenger_chart::functions::widget(name).unwrap();
+        function.params.iter().map(|param| param.name).collect()
+    };
+    let common = [
+        "selection_field",
+        "id",
+        "title",
+        "width",
+        "orient",
+        "classes",
+    ];
+    let with =
+        |own: &[&'static str]| -> Vec<&'static str> { own.iter().copied().chain(common).collect() };
+    let interval = ["domain", "zero", "nice", "pin", "domain_empty"];
+    assert_eq!(
+        names("slider"),
+        with(&[interval.as_slice(), &["step", "comparison", "readout"]].concat())
+    );
+    assert_eq!(
+        names("range_slider"),
+        with(&[interval.as_slice(), &["step", "readout"]].concat())
+    );
+    assert_eq!(
+        names("radio"),
+        with(&["domain", "sort", "labels", "clear_label"])
+    );
+    assert_eq!(names("checkboxes"), with(&["domain", "sort", "labels"]));
+    assert_eq!(names("checkbox"), with(&["value"]));
+    // The domain and the fit options take what they take in `scale(...)`.
+    let scale = constructor("scale").unwrap();
+    let slider = avenger_chart::functions::widget("slider").unwrap();
+    for name in interval {
+        let of = |params: &'static [avenger_chart::functions::Param]| {
+            let param = params.iter().find(|param| param.name == name).unwrap();
+            (format!("{:?}", param.accepts), param.constructor)
+        };
+        assert_eq!(of(slider.params), of(scale.params), "{name}");
+    }
+}
+
+#[test]
+fn a_slider_fits_its_domain_to_the_extent_of_its_column() {
+    use avenger_chart::functions::WidgetSummary;
+    let template = widget_call(
+        "range_slider",
+        Some("year"),
+        &DataType::Float64,
+        vec![
+            ("id", Arg::Str("years".into())),
+            ("nice", Arg::Bool(true)),
+            ("zero", Arg::Bool(false)),
+            ("title", Arg::Str("Year".into())),
+            ("width", Arg::Int(240)),
+            ("classes", list(vec![Arg::Str("filter".into())])),
+        ],
+    )
+    .unwrap();
+    assert_eq!(template.name(), "range_slider");
+    assert_eq!(template.summary(), WidgetSummary::Extent);
+    let chart = template
+        .chart(Some(numbers(&[1970.0, 1982.0])), NONE)
+        .unwrap();
+    let widget = leaf(&chart);
+    assert_eq!(widget.key, "years");
+    assert_eq!(widget.title.as_ref().unwrap().text, "Year");
+    assert_eq!(widget.width, Some(240.0));
+    assert_eq!(widget.classes, ["filter"]);
+    let Some(proto::widget::Kind::RangeSlider(slider)) = &widget.kind else {
+        panic!("a range slider")
+    };
+    let target = widget.selection_target().unwrap();
+    assert_eq!(
+        (target.selection.as_str(), target.column.as_str()),
+        ("f", "year")
+    );
+    let Some(proto::widget_domain::Domain::Summary(summary)) =
+        &slider.domain.as_ref().unwrap().domain
+    else {
+        panic!("a summary domain")
+    };
+    assert_eq!(summary.zero, Some(false));
+    assert_eq!(
+        summary.nice,
+        Some(proto::widget_summary_domain::Nice::Enabled(true))
+    );
+    let values = chart.list_elements(summary.values.as_ref().unwrap());
+    assert_eq!(&values, &numbers(&[1970.0, 1982.0]));
+    assert_eq!(chart.selections().len(), 1);
+    // The template travels as bytes.
+    let read = avenger_chart::functions::WidgetTemplate::from_bytes(&template.to_bytes()).unwrap();
+    assert_eq!(read, template);
+    // A fitted domain takes the values of its summary.
+    let error = template.chart(None, NONE).unwrap_err();
+    assert!(error.to_string().contains("the values of its summary"));
+}
+
+#[test]
+fn an_explicit_domain_holds_constants_of_the_type_of_the_column() {
+    use avenger_chart::functions::WidgetSummary;
+    let template = widget_call(
+        "slider",
+        Some("year"),
+        &DataType::Float64,
+        vec![
+            ("domain", list(vec![Arg::Int(1970), Arg::Int(1982)])),
+            ("comparison", Arg::Str("at_least".into())),
+        ],
+    )
+    .unwrap();
+    assert_eq!(template.summary(), WidgetSummary::None);
+    let chart = template.chart(None, NONE).unwrap();
+    let widget = leaf(&chart);
+    // A widget without an id takes the key that the format gives it: the name of its selection.
+    assert_eq!(widget.key, "f");
+    let Some(proto::widget::Kind::Slider(slider)) = &widget.kind else {
+        panic!("a slider")
+    };
+    assert_eq!(slider.comparison, proto::SliderComparison::AtLeast as i32);
+    let Some(proto::widget_domain::Domain::Explicit(ends)) =
+        &slider.domain.as_ref().unwrap().domain
+    else {
+        panic!("an explicit domain")
+    };
+    // The integers of the call are numbers of the column's type.
+    assert_eq!(&chart.list_elements(ends), &numbers(&[1970.0, 1982.0]));
+
+    // A summary of constants fits as the summary of a column does.
+    let summary = call(
+        "scale.domain",
+        vec![("summary", list(vec![Arg::Int(3), Arg::Int(9)]))],
+    )
+    .unwrap();
+    let template = widget_call(
+        "range_slider",
+        Some("year"),
+        &DataType::Float64,
+        vec![
+            ("domain", Arg::Fragment(summary)),
+            ("zero", Arg::Bool(true)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(template.summary(), WidgetSummary::None);
+    let chart = template.chart(None, NONE).unwrap();
+    let Some(proto::widget::Kind::RangeSlider(slider)) = &leaf(&chart).kind else {
+        panic!("a range slider")
+    };
+    let Some(proto::widget_domain::Domain::Summary(summary)) =
+        &slider.domain.as_ref().unwrap().domain
+    else {
+        panic!("a summary domain")
+    };
+    assert_eq!(summary.zero, Some(true));
+    let values = chart.list_elements(summary.values.as_ref().unwrap());
+    assert_eq!(&values, &numbers(&[3.0, 9.0]));
+}
+
+#[test]
+fn the_items_of_a_widget_are_the_distinct_values_of_its_column() {
+    use avenger_chart::functions::WidgetSummary;
+    let items: ArrayRef = Arc::new(StringArray::from(vec!["Europe", "Japan", "USA"]));
+    for name in ["radio", "checkboxes"] {
+        let template = widget_call(
+            name,
+            Some("origin"),
+            &DataType::Utf8,
+            vec![("sort", Arg::Str("descending".into()))],
+        )
+        .unwrap();
+        assert_eq!(template.summary(), WidgetSummary::Items);
+        let chart = template.chart(Some(items.clone()), NONE).unwrap();
+        let domain = match &leaf(&chart).kind {
+            Some(proto::widget::Kind::Radio(radio)) => radio.domain.as_ref(),
+            Some(proto::widget::Kind::Checkboxes(checkboxes)) => checkboxes.domain.as_ref(),
+            _ => panic!("items"),
+        };
+        let Some(proto::widget_domain::Domain::Summary(summary)) = &domain.unwrap().domain else {
+            panic!("a summary domain")
+        };
+        assert_eq!(
+            summary.sort,
+            Some(proto::widget_summary_domain::Sort::Direction(
+                proto::CategorySort::Descending as i32
+            ))
+        );
+        let values = chart.list_elements(summary.values.as_ref().unwrap());
+        assert_eq!(&values, &items);
+    }
+    let template = widget_call(
+        "radio",
+        None,
+        &DataType::Utf8,
+        vec![
+            ("selection_field", Arg::Str("origin".into())),
+            ("clear_label", Arg::Str("All".into())),
+            (
+                "domain",
+                list(vec![Arg::Str("USA".into()), Arg::Str("Japan".into())]),
+            ),
+        ],
+    )
+    .unwrap();
+    let chart = template.chart(None, NONE).unwrap();
+    let widget = leaf(&chart);
+    assert_eq!(widget.selection_target().unwrap().column, "origin");
+    let Some(proto::widget::Kind::Radio(radio)) = &widget.kind else {
+        panic!("a radio group")
+    };
+    assert_eq!(radio.clear_label, "All");
+}
+
+#[test]
+fn a_check_box_selects_its_value() {
+    let template = widget_call(
+        "checkbox",
+        Some("cylinders"),
+        &DataType::Float64,
+        vec![
+            ("value", Arg::Int(8)),
+            ("title", Arg::Str("Eight cylinders".into())),
+        ],
+    )
+    .unwrap();
+    let chart = template.chart(None, NONE).unwrap();
+    let Some(proto::widget::Kind::Checkbox(checkbox)) = &leaf(&chart).kind else {
+        panic!("a check box")
+    };
+    let value = chart.value(checkbox.value.as_ref().unwrap());
+    assert_eq!(value.as_ref(), numbers(&[8.0]).as_ref());
+}
+
+#[test]
+fn a_step_of_days_is_a_duration() {
+    use arrow::array::{Date32Array, IntervalMonthDayNanoArray};
+    use arrow::datatypes::IntervalMonthDayNano;
+    let interval = |months, days| -> Arg {
+        let value = IntervalMonthDayNano::new(months, days, 0);
+        Arg::Value(Arc::new(IntervalMonthDayNanoArray::from(vec![value])))
+    };
+    let template = widget_call(
+        "slider",
+        Some("day"),
+        &DataType::Date32,
+        vec![("step", interval(0, 7))],
+    )
+    .unwrap();
+    let days: ArrayRef = Arc::new(Date32Array::from(vec![0, 70]));
+    let chart = template.chart(Some(days), NONE).unwrap();
+    let Some(proto::widget::Kind::Slider(slider)) = &leaf(&chart).kind else {
+        panic!("a slider")
+    };
+    let step = chart.value(slider.step.as_ref().unwrap());
+    assert_eq!(
+        step.data_type(),
+        &DataType::Duration(arrow::datatypes::TimeUnit::Millisecond)
+    );
+    let error = widget_call(
+        "slider",
+        Some("day"),
+        &DataType::Date32,
+        vec![("step", interval(1, 0))],
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("a month has no fixed length"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_widget_call_fails_by_the_rules_of_its_kind() {
+    let slider = |column: Option<&str>, data_type: &DataType, named: Vec<(&str, Arg)>| {
+        widget_call("slider", column, data_type, named)
+            .unwrap_err()
+            .to_string()
+    };
+    let at_least = || ("comparison", Arg::Str("at_least".into()));
+    let cases = [
+        (
+            slider(Some("year"), &DataType::Float64, vec![]),
+            "slider() over a column that holds neither integers nor dates takes a `step`",
+        ),
+        (
+            slider(None, &DataType::Float64, vec![at_least()]),
+            "name the column that the rows of the selection's reads hold with `selection_field`",
+        ),
+        (
+            slider(Some("origin"), &DataType::Utf8, vec![at_least()]),
+            "a slider runs over numbers, dates, or timestamps, not Utf8",
+        ),
+        (
+            slider(
+                Some("year"),
+                &DataType::Float64,
+                vec![
+                    at_least(),
+                    (
+                        "domain",
+                        list(vec![Arg::Str("a".into()), Arg::Str("b".into())]),
+                    ),
+                ],
+            ),
+            "`domain` holds values of type Utf8, and the widget's column holds Float64",
+        ),
+        (
+            slider(
+                Some("year"),
+                &DataType::Float64,
+                vec![
+                    at_least(),
+                    ("domain", list(vec![Arg::Int(0), Arg::Int(5)])),
+                    ("nice", Arg::Bool(true)),
+                ],
+            ),
+            "`nice` fits a domain to values, and `domain` gives slider() an explicit domain",
+        ),
+        (
+            slider(
+                Some("year"),
+                &DataType::Float64,
+                vec![at_least(), ("domain", list(vec![Arg::Int(5), Arg::Int(0)]))],
+            ),
+            "a slider's explicit ends are in ascending order",
+        ),
+        (
+            slider(
+                Some("year"),
+                &DataType::Float64,
+                vec![at_least(), ("comparison", Arg::Str("near".into()))],
+            ),
+            "`comparison` takes equal, at_least, at_most, not 'near'",
+        ),
+        (
+            widget_call("checkbox", Some("year"), &DataType::Float64, vec![])
+                .unwrap_err()
+                .to_string(),
+            "checkbox() takes `value`",
+        ),
+    ];
+    for (error, expected) in cases {
+        assert!(error.contains(expected), "{error}");
+    }
+    // A call without a target has nothing to write.
+    let function = avenger_chart::functions::widget("checkboxes").unwrap();
+    let error = function.call().bind(NONE).unwrap_err();
+    assert!(matches!(error.reason, Reason::Widget(_)), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains("checkboxes() takes a selection as its target"),
+        "{error}"
+    );
+}
+
+#[test]
+fn layer_moves_the_widgets_of_its_charts_into_its_plot() {
+    let layer = composition("layer").unwrap();
+    let slider = |id: &str| {
+        let template = widget_call(
+            "range_slider",
+            Some("a"),
+            &DataType::Float64,
+            vec![
+                ("id", Arg::Str(id.into())),
+                ("domain", list(vec![Arg::Int(0), Arg::Int(5)])),
+            ],
+        )
+        .unwrap();
+        template.chart(None, NONE).unwrap()
+    };
+    let child = |chart: Chart| Child {
+        chart: Some(chart),
+        key: None,
+    };
+    for charts in [
+        vec![child(plot("a")), child(slider("low"))],
+        vec![child(slider("low")), child(plot("a"))],
+    ] {
+        let chart = layer
+            .compose(None, charts, ChildOrder::AsGiven, &[], NONE)
+            .unwrap();
+        let Some(proto::node::Node::Plot(plot)) = &chart.root().node else {
+            panic!("the root is a plot")
+        };
+        let keys: Vec<&str> = plot.widgets.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(keys, ["low"]);
+        assert_eq!(chart.selections().len(), 1);
+    }
+    // Widgets alone have no plot, and a plot holds one copy of a widget.
+    let cases = [
+        (
+            vec![child(slider("low")), child(slider("high"))],
+            "its charts are only widgets, so no plot holds them",
+        ),
+        (
+            vec![child(plot("a")), child(slider("low")), child(slider("low"))],
+            "layer() holds two copies of the widget `low`",
+        ),
+    ];
+    for (charts, expected) in cases {
+        let error = layer
+            .compose(None, charts, ChildOrder::AsGiven, &[], NONE)
+            .unwrap_err();
+        assert!(matches!(error.reason, Reason::Composition(_)), "{error:?}");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+    // A widget is no facet.
+    let facet = composition("facet_row").unwrap();
+    let keyed = Child {
+        chart: Some(slider("low")),
+        key: key(Some("x")),
+    };
+    let error = facet
+        .compose(Some("k"), vec![keyed], ChildOrder::ByKey, &[], NONE)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the chart of the key value x is a widget, which is no facet"),
+        "{error}"
+    );
+    // A concat gives each widget a cell of its own.
+    let vconcat = composition("vconcat").unwrap();
+    let chart = vconcat
+        .compose(
+            None,
+            vec![child(slider("low")), child(slider("high"))],
+            ChildOrder::AsGiven,
+            &[],
+            NONE,
+        )
+        .unwrap();
+    let Some(proto::node::Node::Concat(concat)) = &chart.root().node else {
+        panic!("the root is a concat")
+    };
+    assert!(concat
+        .children
+        .iter()
+        .all(|child| matches!(child.node, Some(proto::node::Node::Widget(_)))));
+}

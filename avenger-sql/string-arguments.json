@@ -32,6 +32,28 @@
         {
           "language": "avenger-typst",
           "name": "title"
+        }
+      ],
+      "function": "checkbox"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-format",
+          "name": "labels"
+        },
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "checkboxes"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-typst",
+          "name": "title"
         },
         {
           "language": "avenger-format",
@@ -417,6 +439,70 @@
     {
       "arguments": [
         {
+          "language": "avenger-format",
+          "name": "labels"
+        },
+        {
+          "language": "avenger-typst",
+          "name": "clear_label"
+        },
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "radio"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-format",
+          "name": "readout"
+        },
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "range_slider"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-format",
+          "position": 0
+        },
+        {
+          "language": "avenger-format",
+          "name": "value"
+        },
+        {
+          "language": "avenger-format",
+          "name": "format"
+        },
+        {
+          "language": "avenger-typst",
+          "name": "markup"
+        }
+      ],
+      "function": "readout"
+    },
+    {
+      "arguments": [
+        {
+          "language": "avenger-format",
+          "name": "readout"
+        },
+        {
+          "language": "avenger-typst",
+          "name": "title"
+        }
+      ],
+      "function": "slider"
+    },
+    {
+      "arguments": [
+        {
           "language": "avenger-typst",
           "position": 0
         },
@@ -430,6 +516,14 @@
         {
           "argument": "title",
           "function": "axis"
+        },
+        {
+          "argument": "title",
+          "function": "checkbox"
+        },
+        {
+          "argument": "title",
+          "function": "checkboxes"
         },
         {
           "argument": "title",
@@ -572,6 +666,18 @@
           "function": "mark_trail"
         },
         {
+          "argument": "title",
+          "function": "radio"
+        },
+        {
+          "argument": "title",
+          "function": "range_slider"
+        },
+        {
+          "argument": "title",
+          "function": "slider"
+        },
+        {
           "argument": "subtitle",
           "function": "title",
           "unless": {
@@ -648,6 +754,14 @@
         {
           "argument": "title",
           "function": "axis"
+        },
+        {
+          "argument": "title",
+          "function": "checkbox"
+        },
+        {
+          "argument": "title",
+          "function": "checkboxes"
         },
         {
           "argument": "legend",
@@ -822,8 +936,16 @@
           "function": "pattern"
         },
         {
+          "argument": "title",
+          "function": "radio"
+        },
+        {
           "argument": "axis",
           "function": "radius"
+        },
+        {
+          "argument": "title",
+          "function": "range_slider"
         },
         {
           "argument": "legend",
@@ -832,6 +954,10 @@
         {
           "argument": "legend",
           "function": "size"
+        },
+        {
+          "argument": "title",
+          "function": "slider"
         },
         {
           "argument": "legend",

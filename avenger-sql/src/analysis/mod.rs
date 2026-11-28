@@ -428,11 +428,11 @@ pub(crate) struct Pass<'a> {
     variables: Vec<script::Variable>,
     /// The script's selections, by their `DECLARE`s.
     selections: Vec<Selection>,
-    /// The ids that the pass generated for the mark calls with select tools and no `id`, by the
-    /// ranges of the calls, in the order of the text.
+    /// The ids that the pass generated for the mark calls with select tools and the widget calls
+    /// without an `id`, by the ranges of the calls, in the order of the text.
     generated_ids: Vec<(TextRange, String)>,
-    /// The select tools of the script's marks, and the reads of its selections, which
-    /// `check_selections` checks after the pass.
+    /// The select tools of the script's marks and its widgets, and the reads of its selections,
+    /// which `check_selections` checks after the pass.
     selection_writes: Vec<selection_checks::Write>,
     selection_reads: Vec<selection_checks::Read>,
     /// The index of the statement that the pass plans.

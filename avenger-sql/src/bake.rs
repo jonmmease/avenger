@@ -96,7 +96,7 @@ impl HostCodec for Host {
 }
 
 /// `plan`, an unoptimized plan of `state`, as a host sends it: analyzed, and with its expressions
-/// simplified. The simplification binds each call of a mark and of a composition to its aggregate,
+/// simplified. The simplification binds each call of a mark, a widget, and a composition to its aggregate,
 /// which holds the call's options as its state, and folds the constants of the calls' arguments, so
 /// the plan holds no declaration or constructor of avenger-sql's chart functions, which the session
 /// of a baked plan does not know.

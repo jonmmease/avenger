@@ -1829,10 +1829,12 @@ impl Pass<'_> {
         let mut plain = false;
         // The literal format patterns of the arguments of a chart's function, which take the
         // check of a chart's patterns, and the value that they format: the type of a text mark's
-        // `text`, or the name of a tooltip's `column`.
+        // `text` or of a widget's column, or the name of a tooltip's `column`.
         let mut patterns = Vec::new();
         let mut text_type = None;
         let mut column = None;
+        // The planned column of a widget, whose name its clause tests.
+        let mut widget_column = None;
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
             ranges.push(argument.syntax().text_range());
             let (named, value) = match &argument {
@@ -1894,11 +1896,7 @@ impl Pass<'_> {
             }
             // A name that no parameter of a chart function has, before its value, which would
             // resolve against no parameter.
-            let chart = matches!(
-                function.family,
-                library::Family::Mark | library::Family::Composition | library::Family::Constructor
-            );
-            if let (true, Some(name)) = (chart, &named) {
+            if let (true, Some(name)) = (function.family.is_chart(), &named) {
                 if function.param_named(name).is_none() {
                     let range = argument.syntax().text_range();
                     let params: Vec<String> = (function.params.iter())
@@ -1966,6 +1964,21 @@ impl Pass<'_> {
                 }
                 continue;
             }
+            // The target of a widget, by its name.
+            let widget = function.family == library::Family::Widget;
+            if widget && param_is(crate::functions::widget::TARGET) {
+                match self.widget_target(&value, fname) {
+                    Some(name) => {
+                        args.push((
+                            named,
+                            Arg::Value(Expr::Literal(ScalarValue::from(name), None)),
+                        ));
+                        strings.push(None);
+                    }
+                    None => ok = false,
+                }
+                continue;
+            }
             // A mark's channel restyles by selections through a CASE or an IF of them.
             let planned = self.expr(&value, arg_scope);
             let planned = match (planned, function.family == library::Family::Mark) {
@@ -2000,6 +2013,11 @@ impl Pass<'_> {
                     if formatted {
                         text_type = self.type_of(&expr, arg_scope);
                     }
+                    // The patterns of a widget's readout and labels format its column's values.
+                    if widget && param_is(crate::functions::widget::COLUMN) {
+                        text_type = self.type_of(&expr, arg_scope);
+                        widget_column = Some(expr.clone());
+                    }
                     args.push((named, Arg::Value(expr)));
                     strings.push(string_literal(&value));
                 }
@@ -2016,6 +2034,49 @@ impl Pass<'_> {
                     Arg::Value(Expr::Literal(ScalarValue::from(id), None)),
                 ));
                 strings.push(None);
+            }
+        }
+        // A widget writes clauses that it owns by its id, which the call generates when it writes
+        // none.
+        if function.family == library::Family::Widget {
+            let generated =
+                self.widget_selections(list.as_ref(), fname, widget_column.as_ref(), range);
+            if let Some(id) = generated {
+                args.push((
+                    Some("id".to_string()),
+                    Arg::Value(Expr::Literal(ScalarValue::from(id), None)),
+                ));
+                strings.push(None);
+            }
+        }
+        // A layer moves the widgets of its charts into the plot of its marks, so widgets alone
+        // have no plot.
+        if function.name == "layer" && function.family == library::Family::Composition {
+            let library = self.library;
+            let charts: Vec<ast::Expr> = (list.iter().flat_map(|list| list.arguments()))
+                .filter_map(|argument| match argument {
+                    ast::Argument::Arg(arg) => arg.expr(),
+                    _ => None,
+                })
+                .collect();
+            let widget = |chart: &ast::Expr| match chart {
+                ast::Expr::CallExpr(call) => (call.path())
+                    .and_then(|path| path.names())
+                    .and_then(|names| match names.as_slice() {
+                        [name] => library.get(name),
+                        _ => None,
+                    })
+                    .is_some_and(|called| called.family == library::Family::Widget),
+                _ => false,
+            };
+            if !charts.is_empty() && charts.iter().all(widget) {
+                self.error(
+                    range,
+                    "layer moves widgets into the plot of its marks, and its charts are only \
+                     widgets, so no plot holds them: add a mark, or place the widgets in cells \
+                     of their own with hconcat or vconcat",
+                );
+                ok = false;
             }
         }
         // A plain syntax holds for the strings of the constructors in the call too, such as a
@@ -2164,9 +2225,14 @@ impl Pass<'_> {
                         order_by,
                         null_treatment,
                     );
-                    // A mark declares the script's selections in its chart, after its parameters.
+                    // A mark or a widget declares the script's selections in its chart, after its
+                    // parameters.
                     let mut args = args;
-                    if function.family == library::Family::Mark && !self.selections.is_empty() {
+                    let declares = matches!(
+                        function.family,
+                        library::Family::Mark | library::Family::Widget
+                    );
+                    if declares && !self.selections.is_empty() {
                         let count = function.forms[0].signature.args.len();
                         args.resize(count, Expr::Literal(ScalarValue::Null, None));
                         args.push(crate::functions::declaration::selections_argument(
@@ -2300,11 +2366,7 @@ impl Pass<'_> {
             return None;
         }
         // An argument of a function of GoogleSQL, as `CONCAT`, is outside the chart functions.
-        let chart = matches!(
-            argument.owner.function.family,
-            library::Family::Mark | library::Family::Composition | library::Family::Constructor
-        );
-        if !chart {
+        if !argument.owner.function.family.is_chart() {
             return None;
         }
         let suggestion = context::suggestion(argument, name, library);

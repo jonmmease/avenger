@@ -179,3 +179,22 @@ FROM penguins |> WHERE brush |> AGGREGATE COUNTIF(selected(brush, empty => 'none
     let references = document.references(find(&document, "brush", 0));
     assert_eq!(references.len(), 3, "{references:?}");
 }
+
+#[test]
+fn the_target_of_a_widget_is_a_use_of_its_selection() {
+    let text = "DECLARE picks SELECTION;
+FROM penguins |> WHERE picks |> AGGREGATE checkboxes(picks, species, domain => ['Adelie']) AS chart";
+    let document = document(text);
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let offset = |needle: &str, n: usize| usize::from(find(&document, needle, n));
+    assert_eq!(
+        target(&document, "picks", 2),
+        Some(("picks", offset("picks", 0)))
+    );
+    let references = document.references(find(&document, "picks", 0));
+    assert_eq!(references.len(), 3, "{references:?}");
+}

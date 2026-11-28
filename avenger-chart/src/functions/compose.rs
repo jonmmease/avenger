@@ -1,7 +1,8 @@
-//! The composition functions: `layer`, which overlays the plots of charts, `hconcat` and
-//! `vconcat`, which concatenate charts, and `facet_row`, `facet_column`, and `facet_wrap`, which lay
-//! out charts by the values of a key. A binding collects the charts of the rows of a group, with
-//! their keys, and composes them with [`Composition::compose`].
+//! The composition functions: `layer`, which overlays the plots of charts and moves the widgets of
+//! their widget leaves into the plot, `hconcat` and `vconcat`, which concatenate charts, and
+//! `facet_row`, `facet_column`, and `facet_wrap`, which lay out charts by the values of a key. A
+//! binding collects the charts of the rows of a group, with their keys, and composes them with
+//! [`Composition::compose`].
 
 use std::{
     collections::{HashMap, HashSet},
@@ -119,11 +120,40 @@ impl Composition {
         }
         let node: NodeBuilder = match kind {
             CompositionKind::Layer => {
+                // A widget joins the plot that the charts overlay, wherever it stands among them.
+                let mut widgets: Vec<&proto::Widget> = Vec::new();
+                let mut plots = 0;
                 for (index, chart) in charts.iter().enumerate() {
-                    if !matches!(root(chart), Some(Node::Plot(_))) {
+                    match root(chart) {
+                        Some(Node::Plot(plot)) => {
+                            plots += 1;
+                            widgets.extend(&plot.widgets);
+                        }
+                        Some(Node::Widget(leaf)) => widgets.extend(&leaf.widget),
+                        other => {
+                            return Err(ArgError::composition(format!(
+                                "layer() overlays plots and moves widgets into them, and the \
+                                 chart of child {index} has a {} at its root",
+                                member(other)
+                            )))
+                        }
+                    }
+                }
+                if plots == 0 {
+                    return Err(ArgError::composition(
+                        "layer() moves widgets into the plot that it overlays, and its charts \
+                         are only widgets, so no plot holds them: add a mark, or place the \
+                         widgets in cells of their own with hconcat() or vconcat()"
+                            .to_string(),
+                    ));
+                }
+                for (index, widget) in widgets.iter().enumerate() {
+                    if widgets[..index].iter().any(|other| other.key == widget.key) {
                         return Err(ArgError::composition(format!(
-                            "layer() overlays plots, and the chart of child {index} has a {} at its root",
-                            member(root(chart))
+                            "layer() holds two copies of the widget `{}`, and a plot holds \
+                             one: keep one copy of the widget among the charts that the plot \
+                             overlays",
+                            widget.key
                         )));
                     }
                 }
@@ -217,6 +247,18 @@ impl Composition {
             if seen.insert(row.as_slice(), index).is_some() {
                 return Err(ArgError::composition(format!(
                     "{}() takes one chart for each value of its key, and two rows have the key value {}",
+                    self.name,
+                    describe(&all, index)
+                )));
+            }
+        }
+        // A widget leaf is no facet: it has no rows of a key value.
+        for (index, child) in children.iter().enumerate() {
+            if let Some(Node::Widget(_)) = child.chart.as_ref().and_then(root) {
+                return Err(ArgError::composition(format!(
+                    "{}() lays out the plots of the values of its key, and the chart of the key \
+                     value {} is a widget, which is no facet: place the widget beside the facet \
+                     with hconcat() or vconcat()",
                     self.name,
                     describe(&all, index)
                 )));

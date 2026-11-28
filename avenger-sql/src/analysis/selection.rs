@@ -6,6 +6,7 @@
 //! `bind_selections` before it binds the values of the variables. A read needs rows, so a
 //! selection can't stand where a constant does, and it can't be compared or assigned.
 
+use avenger_chart::resolve::Identity;
 use avenger_selection::Resolution;
 use avenger_sql_syntax::{
     ast::{self, AstNode},
@@ -305,9 +306,42 @@ impl Pass<'_> {
         selection.map(|selection| selection.name)
     }
 
+    /// The name of the selection that `value`, the first argument of the widget `fname`, names
+    /// as its target: a selection that the script declares. A variable is not a target, so its
+    /// name is an error, as is any other value.
+    pub(super) fn widget_target(&mut self, value: &ast::Expr, fname: &str) -> Option<String> {
+        let reference = single_name(value);
+        if let Some((name, at)) = &reference {
+            if let Some(selection) = self.use_selection(name, *at) {
+                return Some(selection.name);
+            }
+            let variable =
+                (self.variables.iter()).any(|variable| variable.name.eq_ignore_ascii_case(name));
+            if variable {
+                self.error(
+                    *at,
+                    format!(
+                        "a widget takes a selection as its target, and `{name}` is a variable: \
+                         declare the target as `DECLARE {name} SELECTION`"
+                    ),
+                );
+                return None;
+            }
+        }
+        self.error(
+            value.syntax().text_range(),
+            format!(
+                "a widget takes a selection as its target, by the name of its declaration, as \
+                 `{fname}(f, ...)` after `DECLARE f SELECTION`"
+            ),
+        );
+        None
+    }
+
     /// The id of the mark call `fname` at `range`, whose arguments are `list`, when it has a select
-    /// tool and no `id`: the mark's name and the call's number among such calls of the script,
-    /// so it stays while the script keeps its marks with select tools in their order.
+    /// tool and no `id`: the mark's name and the call's number among the calls of the script
+    /// that take a generated id, the marks with select tools and the widgets, so it stays while
+    /// the script keeps those calls in their order.
     pub(super) fn generated_id(
         &mut self,
         list: Option<&ast::ArgList>,
@@ -317,12 +351,19 @@ impl Pass<'_> {
         if named(list, "id").is_some() || select_calls(list).next().is_none() {
             return None;
         }
+        Some(self.next_id(fname, range))
+    }
+
+    /// The id that the pass generates for the call `fname` at `range`: the function's name and
+    /// the call's number among the calls that take a generated id, once for its range, as a
+    /// lifted call plans its arguments again.
+    pub(super) fn next_id(&mut self, fname: &str, range: TextRange) -> String {
         if let Some((_, id)) = self.generated_ids.iter().find(|(at, _)| *at == range) {
-            return Some(id.clone());
+            return id.clone();
         }
         let id = format!("{fname}_{}", self.generated_ids.len() + 1);
         self.generated_ids.push((range, id.clone()));
-        Some(id)
+        id
     }
 }
 
@@ -538,7 +579,7 @@ fn ids(expr: &ast::Expr) -> Option<Vec<(String, TextRange)>> {
 }
 
 /// The call of `selected` on the state of `selection`, with what an empty selection selects,
-/// and the owners whose clauses it skips.
+/// and the ids of the marks and the widgets whose clauses it skips.
 fn selected(selection: &Selection, empty: Option<&str>, without: &[String]) -> Expr {
     let null = || Expr::Literal(ScalarValue::Null, None);
     let state = Expr::Placeholder(Placeholder::new_with_field(
@@ -554,9 +595,13 @@ fn selected(selection: &Selection, empty: Option<&str>, without: &[String]) -> E
         });
     }
     if !without.is_empty() {
+        // An id names a mark or a widget, whose clauses have different owners: the id of the
+        // mark, and the owner name of the widget's key, which a script never splits, so its
+        // widget anchors at the root of its chart.
         let ids: Vec<ScalarValue> = without
             .iter()
-            .map(|id| ScalarValue::from(id.as_str()))
+            .flat_map(|id| [id.clone(), Identity::owner_name(id, "")])
+            .map(ScalarValue::from)
             .collect();
         let list = ScalarValue::List(ScalarValue::new_list_nullable(&ids, &DataType::Utf8));
         args.push(Expr::Literal(list, None));

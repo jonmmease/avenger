@@ -1,10 +1,12 @@
-//! avenger's own functions: the marks, compositions, `datum`, and `value` of avenger-chart, the
-//! window transforms `bin`, `stack`, and `timeunit`, `lump`, and the table function `impute`, and
-//! the constructors and the channel functions of avenger-chart, which the library holds apart
-//! from its functions.
+//! avenger's own functions: the marks, widgets, compositions, `datum`, and `value` of
+//! avenger-chart, the window transforms `bin`, `stack`, and `timeunit`, `lump`, and the table
+//! function `impute`, and the constructors and the channel functions of avenger-chart, which the
+//! library holds apart from its functions.
 //!
 //! A mark is an aggregate that builds a chart of the rows of its group, as in
 //! `|> AGGREGATE mark_bar(x => species, y => n) AS chart`, and takes each channel as a parameter. A
+//! widget is an aggregate that builds the chart of a widget, as in `slider(f, year, step => 1)`:
+//! its target, its column, and its options by name. A
 //! composition aggregate composes the charts of a group, as in `facet_column(chart, island)`. A
 //! constructor returns the fragment of its message, and only an argument of a chart function
 //! calls it, by the name that the argument's parameter gives it, as [`context`](super::context)
@@ -28,8 +30,9 @@ use std::sync::Arc;
 use avenger_chart::{
     functions::{
         channel_function, channel_functions, compositions, constructor as chart_constructor,
-        constructors as constructors_of_chart, marks, Accept as ChartAccept, ChannelFunction,
-        Class, Composition, Kind, Param as ChartParam, Shape, COORD,
+        constructors as constructors_of_chart, marks, widgets, Accept as ChartAccept,
+        ChannelFunction, Class, Composition, Kind, Param as ChartParam, Shape, WidgetFunction,
+        WidgetKind, COORD,
     },
     CoordKind,
 };
@@ -43,7 +46,7 @@ use avenger_datafusion_transforms::{
 use datafusion::{
     arrow::{
         array::{Array, AsArray},
-        datatypes::Float64Type,
+        datatypes::{DataType, Float64Type},
     },
     common::{DataFusionError, ScalarValue},
     logical_expr::{AggregateUDF, Expr, ScalarUDF, WindowFunctionDefinition, WindowUDF},
@@ -59,6 +62,7 @@ use crate::functions::{
     constructor::ConstructorFunction,
     declaration::MarkDeclaration,
     kind::{ChannelUdf, KindFunction},
+    widget::{WidgetDeclaration, COLUMN, TARGET},
 };
 
 /// The doc of the argument of the charts of a composition aggregate.
@@ -116,6 +120,9 @@ pub(super) fn functions() -> Vec<Function> {
                 result: None,
             })
         }));
+    }
+    for spec in widgets() {
+        functions.push(widget(spec));
     }
     for composition in compositions() {
         functions.push(aggregate_composition(composition));
@@ -487,6 +494,242 @@ fn positional(values: Vec<Option<Expr>>) -> Vec<Expr> {
         .take(given)
         .map(|value| value.unwrap_or_else(null))
         .collect()
+}
+
+/// The doc of the target of a widget.
+const TARGET_DOC: &str = "What the widget writes: a selection of the script, by its `DECLARE ... \
+     SELECTION`. The widget writes a clause of the selection, as a select tool of a mark does.";
+
+/// The doc of the column of a widget.
+const COLUMN_DOC: &str = "The column whose values the widget's clause tests, an expression of \
+     the rows. A column of the rows gives the clause its name, and another expression takes a \
+     `selection_field`. Without `domain`, the widget fits its domain to the values of the column \
+     in the rows of its group.";
+
+/// The note of a widget on its id.
+const WIDGET_ID_NOTE: &str = "A widget without an `id` takes one that names its function and \
+     the call's number among the calls of the script that take a generated id, the widgets and \
+     the marks with select tools, such as `slider_1`. `selected(f, exclude => 'slider_1')` skips \
+     the clauses of the widget, as it skips those of a mark.";
+
+/// The aggregate of a widget, which builds the chart of the widget over the rows of a group: its
+/// target and its column by position, then its options by name. The form reports the errors of
+/// a call that the text of its arguments shows, each at its argument, and the bound call checks
+/// the rest when the plan folds its constants.
+fn widget(spec: &'static WidgetFunction) -> Function {
+    let udaf = Arc::new(AggregateUDF::new_from_impl(WidgetDeclaration::new(spec)));
+    let name = spec.name;
+    let mut function = Function::aggregate(name, summary(spec.doc))
+        .description(spec.doc)
+        .note(WIDGET_ID_NOTE)
+        .family(Family::Widget)
+        .param(TARGET, TARGET_DOC)
+        .param(COLUMN, COLUMN_DOC);
+    function.clauses.over = super::Over::Forbidden;
+    function.clauses.having = false;
+    let mut args = vec![any(TARGET, true), any(COLUMN, false)];
+    for param in spec.params {
+        function = function.chart_param(param.name, param.doc, takes(param));
+        args.push(FormArg {
+            named_only: true,
+            ..arg(param.name, ty_of(param.accepts), false)
+        });
+    }
+    let signature = Signature {
+        args,
+        result: Ty::Chart,
+        vars: Vec::new(),
+    };
+    let option = move |param: &str| {
+        (spec.params.iter())
+            .position(|known| known.name == param)
+            .map(|index| index + 2)
+    };
+    let interval = matches!(spec.kind, WidgetKind::Slider | WidgetKind::RangeSlider);
+    let function = function.with_signature(signature, move |call| {
+        let column = (call.value(1))
+            .filter(|column| !matches!(column, Expr::Literal(value, _) if value.is_null()));
+        let Some(column) = column else {
+            return Err(call.error_at(
+                1,
+                format!(
+                    "{name} takes the column that its clause tests after its selection, as \
+                     `{name}(f, year)`"
+                ),
+            ));
+        };
+        // An option is a constant, which the rows don't give.
+        for (index, param) in spec.params.iter().enumerate() {
+            let reads = (call.value(index + 2)).is_some_and(|value| value.any_column_refs());
+            if reads {
+                return Err(call.error_at(
+                    index + 2,
+                    format!(
+                        "`{}` of {name} takes a constant, and its value reads the rows: only \
+                         the column of {name}, its second argument, reads them",
+                        param.name
+                    ),
+                ));
+            }
+        }
+        let given = |param: &str| option(param).and_then(|index| call.value(index));
+        if !matches!(column, Expr::Column(_)) && given("selection_field").is_none() {
+            return Err(call.error_at(
+                1,
+                format!(
+                    "the clause of {name} tests a column by its name, and this column is an \
+                     expression: name the column that the rows of the selection's reads hold \
+                     with `selection_field`, as `selection_field => 'year'`"
+                ),
+            ));
+        }
+        // An explicit domain, a list, takes no fit option, which fits a domain to values.
+        let explicit = given("domain")
+            .and_then(|domain| call.type_of(domain).ok())
+            .filter(|ty| matches!(ty, DataType::List(_)));
+        if explicit.is_some() {
+            let fit = ["zero", "nice", "pin", "domain_empty", "sort"]
+                .into_iter()
+                .find(|fit| given(fit).is_some());
+            if let Some(fit) = fit {
+                return Err(call.error_at(
+                    option(fit).expect("a fit option that the call gives"),
+                    format!(
+                        "`{fit}` fits a domain to values, and `domain` gives {name} an explicit \
+                         domain: leave out `{fit}`, or give the values to fit as \
+                         `domain(summary => ...)`"
+                    ),
+                ));
+            }
+        }
+        let described =
+            |ty: &DataType| Ty::of_arrow(ty).map_or_else(|| ty.to_string(), |ty| ty.to_string());
+        if interval {
+            let ty = call.type_of(column)?;
+            if !runs(&ty) {
+                return Err(call.error_at(
+                    1,
+                    format!(
+                        "{name} runs over numbers, dates, or timestamps, and its column is a \
+                         {}: a radio group or a check box list takes the values of such a \
+                         column as its items",
+                        described(&ty)
+                    ),
+                ));
+            }
+            // A domain of dates or timestamps fits as a time scale does, without `zero` and
+            // without `nice`.
+            let temporal = match &ty {
+                DataType::Dictionary(_, values) => values.is_temporal(),
+                ty => ty.is_temporal(),
+            };
+            let fit = ["zero", "nice"]
+                .into_iter()
+                .find(|fit| given(fit).is_some());
+            if let (true, Some(fit)) = (temporal, fit) {
+                return Err(call.error_at(
+                    option(fit).expect("a fit option that the call gives"),
+                    format!(
+                        "`{fit}` fits a domain of numbers, and the column of {name} is a {}: \
+                         leave out `{fit}`, and give the ends of the domain with `domain`, as \
+                         `domain => [DATE '2020-01-01', DATE '2021-01-01']`",
+                        described(&ty)
+                    ),
+                ));
+            }
+            let domain = given("domain").and_then(|domain| call.type_of(domain).ok());
+            if let Some(DataType::List(item)) = domain {
+                if !runs(item.data_type()) {
+                    return Err(call.error_at(
+                        option("domain").expect("the domain of a slider"),
+                        format!(
+                            "the domain of {name} holds its two ends, which are numbers, \
+                             dates, or timestamps, not {} values",
+                            described(item.data_type())
+                        ),
+                    ));
+                }
+            }
+        }
+        if spec.kind == WidgetKind::Slider && given("step").is_none() {
+            let comparison = given("comparison");
+            let equal = match comparison {
+                None => true,
+                Some(Expr::Literal(value, _)) => value
+                    .try_as_str()
+                    .flatten()
+                    .is_some_and(|value| value == "equal"),
+                Some(_) => false,
+            };
+            // The values of a column of integers or of dates are whole steps apart, so the
+            // slider steps by 1 or by a day and selects the rows of one value.
+            let whole = match call.type_of(column)? {
+                DataType::Dictionary(_, values) => values.is_integer(),
+                DataType::Date32 => true,
+                ty => ty.is_integer(),
+            };
+            if equal && !whole {
+                return Err(call.error_at(
+                    1,
+                    "an `'equal'` slider, the default, selects the rows in the bin of its step, \
+                     so slider over a column that holds neither integers nor dates takes a \
+                     `step`, as `step => 0.5`, or another `comparison`: `'at_least'` or \
+                     `'at_most'`",
+                ));
+            }
+        }
+        if spec.kind == WidgetKind::Checkbox && given("value").is_none() {
+            return Err(super::CallError::call(
+                "checkbox takes `value`, the value of its column that a checked box selects, \
+                 as `value => TRUE`",
+            ));
+        }
+        Ok(Planned::Aggregate {
+            func: udaf.clone(),
+            args: positional(call.values()),
+            filter: None,
+            result: None,
+        })
+    });
+    let (query, result) = match spec.kind {
+        WidgetKind::Slider => (
+            "DECLARE f SELECTION; FROM penguins |> AGGREGATE slider(f, body_mass_g, comparison \
+             => 'at_least') AS chart",
+            "A slider over the body masses, whose selection `f` selects the penguins at or \
+             above the thumb's mass.",
+        ),
+        WidgetKind::RangeSlider => (
+            "DECLARE f SELECTION; FROM penguins |> AGGREGATE range_slider(f, body_mass_g, nice \
+             => TRUE) AS chart",
+            "A slider with two thumbs over the body masses, between round ends.",
+        ),
+        WidgetKind::Radio => (
+            "DECLARE f SELECTION; FROM penguins |> AGGREGATE radio(f, species, clear_label => \
+             'All') AS chart",
+            "A radio group of the species, with an item that selects every penguin.",
+        ),
+        WidgetKind::Checkboxes => (
+            "DECLARE f SELECTION; FROM penguins |> AGGREGATE checkboxes(f, island) AS chart",
+            "A check box for each island.",
+        ),
+        WidgetKind::Checkbox => (
+            "DECLARE f SELECTION; FROM penguins |> AGGREGATE checkbox(f, sex, value => \
+             'female', title => 'Females') AS chart",
+            "A check box that selects the female penguins when it is checked.",
+        ),
+    };
+    function.example(query, result)
+}
+
+/// Whether a slider runs over values of the type `ty`: numbers, dates, or timestamps.
+fn runs(ty: &DataType) -> bool {
+    match ty {
+        DataType::Dictionary(_, values) => runs(values),
+        DataType::Date32 | DataType::Date64 | DataType::Timestamp(_, _) => true,
+        // An array without elements, whose domain the bound call checks.
+        DataType::Null => true,
+        ty => ty.is_numeric(),
+    }
 }
 
 /// The aggregate of a composition, which composes the charts of the rows of a group: the charts,

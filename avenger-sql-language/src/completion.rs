@@ -987,15 +987,10 @@ impl Document {
         }
     }
 
-    /// Whether `before` is in the arguments of a chart function: a mark, a composition, or a
-    /// constructor, whose options the constructors build.
+    /// Whether `before` is in the arguments of a chart function: a mark, a widget, a
+    /// composition, or a constructor, whose options the constructors build.
     fn in_chart_call(&self, before: &SyntaxToken) -> bool {
-        self.argument_list(before).is_some_and(|(_, function)| {
-            matches!(
-                function.family,
-                Family::Mark | Family::Composition | Family::Constructor
-            )
-        })
+        (self.argument_list(before)).is_some_and(|(_, function)| function.family.is_chart())
     }
 
     /// At the start of an argument whose parameter takes a value of a set, its values, and when

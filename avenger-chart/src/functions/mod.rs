@@ -1,10 +1,11 @@
 //! The functions of the format, behind the `functions` feature: a constructor for each message of
 //! the options, which builds the fragment of its message, a constructor for each oneof of them,
-//! which builds the oneof, and a mark function for each mark of each layer, which builds the chart
-//! of one layer. A binding, such as the SQL functions of avenger-sql, exposes them in its
-//! interface.
+//! which builds the oneof, a mark function for each mark of each layer, which builds the chart
+//! of one layer, and a widget function for each kind of widget that writes a target, which builds
+//! the chart of one widget. A binding, such as the SQL functions of avenger-sql, exposes them in
+//! its interface.
 //!
-//! The module has three parts:
+//! The module has four parts:
 //!
 //! - Tables that describe the functions: [`constructors`], [`marks`], with the options of the
 //!   plot and the layer of each mark function, and [`channel_functions`], a function for each
@@ -15,9 +16,12 @@
 //!   constant arguments that a binding converts its values to.
 //! - [`Mark::call`], which checks the arguments of a mark function and gives a
 //!   [`MarkTemplate`], which builds the chart of one layer from a table.
+//! - [`WidgetFunction::call`], which checks the arguments of a widget function, one of
+//!   [`widgets`], and gives a [`WidgetTemplate`], which builds the chart of one widget from a
+//!   summary of its column.
 //!
 //! A binding names the syntaxes of the format patterns of its charts, as [`FormatSyntaxes`], for
-//! each chart that a mark template or a composition builds.
+//! each chart that a mark template, a widget template, or a composition builds.
 //!
 //! The names of the mark functions and of the parameters are the same in every interface, and a
 //! binding escapes the names that its language reserves, such as the parameter `lambda` in Python.
@@ -32,6 +36,7 @@ mod argument;
 mod call;
 mod compose;
 mod error;
+mod widget;
 
 use std::fmt::Write;
 
@@ -39,6 +44,9 @@ pub use argument::{Arg, Class};
 pub use call::{ChannelArg, Conditional, MarkCall, MarkTemplate};
 pub use compose::{composition, compositions, Child, ChildOrder, Composition, CompositionKind};
 pub use error::{ArgError, Expected, Reason};
+pub use widget::{
+    widget, widgets, WidgetCall, WidgetFunction, WidgetKind, WidgetSummary, WidgetTemplate,
+};
 
 use crate::{
     proto,
@@ -222,12 +230,13 @@ pub struct Name {
 pub(crate) mod generated {
     use super::{
         Accept, Arg, ArgError, Class, Composition, CompositionKind, Constructor, Expected, Name,
-        Param, Shape,
+        Param, Shape, WidgetFunction, WidgetKind,
     };
     include!(concat!(env!("OUT_DIR"), "/parameters.rs"));
     include!(concat!(env!("OUT_DIR"), "/constructors.rs"));
     include!(concat!(env!("OUT_DIR"), "/compositions.rs"));
     include!(concat!(env!("OUT_DIR"), "/mark_options.rs"));
+    include!(concat!(env!("OUT_DIR"), "/widget_functions.rs"));
 }
 
 /// The constructors, in the order of the option tree.
@@ -324,10 +333,10 @@ pub fn lifts() -> &'static [&'static str] {
     generated::LIFTS
 }
 
-/// The text of every constructor's and every composition's parameters and the inputs that each
-/// accepts, and of the lifted fields, which the snapshot test of the constructors compares. A
-/// constructor is under its unique name, and a fragment that a parameter takes under the name of
-/// the parameter's own constructor.
+/// The text of every constructor's, every composition's, and every widget function's parameters
+/// and the inputs that each accepts, and of the lifted fields, which the snapshot test of the
+/// constructors compares. A constructor is under its unique name, and a fragment that a parameter
+/// takes under the name of the parameter's own constructor.
 pub fn surface() -> String {
     let mut text = String::new();
     let mut function = |name: &str, leading: &[&str], params: &[Param]| {
@@ -361,6 +370,9 @@ pub fn surface() -> String {
             false => &["chart"],
         };
         function(composition.name, leading, composition.params);
+    }
+    for widget in widgets() {
+        function(widget.name, &["target", "column"], widget.params);
     }
     writeln!(text, "lifts").unwrap();
     for lift in lifts() {

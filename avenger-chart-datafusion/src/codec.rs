@@ -1,7 +1,7 @@
 //! The codec of the logical plans that build charts, for a host that sends a plan to where it
 //! runs, such as a page. DataFusion's messages hold the plan, and the codec adds what they do not
-//! know: the bound calls of marks and compositions, the functions and the extension nodes of the
-//! host that planned the plan, and the tables that the plan scans.
+//! know: the bound calls of marks, widgets, and compositions, the functions and the extension
+//! nodes of the host that planned the plan, and the tables that the plan scans.
 //!
 //! A function with state travels as its name and the bytes of its state. A function without
 //! state travels as its name alone, and decodes from the functions of the session that reads the
@@ -26,12 +26,13 @@ use datafusion_proto::{
 };
 use prost::Message;
 
-use crate::functions::{CompositionInstance, MarkInstance};
+use crate::functions::{CompositionInstance, MarkInstance, WidgetInstance};
 
 /// The kinds of the bytes of a function's state, the first byte of each.
 const MARK: u8 = 1;
 const COMPOSITION: u8 = 2;
 const HOST: u8 = 3;
+const WIDGET: u8 = 4;
 
 /// The codec of the functions and the extension nodes that a host adds to its plans beyond
 /// DataFusion's, such as the library and the transforms of avenger-sql. Each travels as the bytes
@@ -233,6 +234,9 @@ impl LogicalExtensionCodec for PlanCodec {
             Some((&COMPOSITION, bytes)) => Ok(Arc::new(AggregateUDF::new_from_impl(
                 CompositionInstance::from_bytes(bytes)?,
             ))),
+            Some((&WIDGET, bytes)) => Ok(Arc::new(AggregateUDF::new_from_impl(
+                WidgetInstance::from_bytes(bytes)?,
+            ))),
             Some((&HOST, bytes)) => (self.hosts.0.iter())
                 .find_map(|host| host.decode_udaf(name, bytes))
                 .unwrap_or_else(|| not_impl_err!("the reader does not know the aggregate {name}")),
@@ -248,6 +252,9 @@ impl LogicalExtensionCodec for PlanCodec {
         } else if let Some(composition) = inner.downcast_ref::<CompositionInstance>() {
             buf.push(COMPOSITION);
             buf.extend(composition.to_bytes()?);
+        } else if let Some(widget) = inner.downcast_ref::<WidgetInstance>() {
+            buf.push(WIDGET);
+            buf.extend(widget.to_bytes()?);
         } else if let Some(bytes) = (self.hosts.0.iter()).find_map(|host| host.encode_udaf(node)) {
             buf.push(HOST);
             buf.extend(bytes?);

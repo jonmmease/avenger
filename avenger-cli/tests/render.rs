@@ -1,5 +1,6 @@
 //! `avenger render` on copies of avenger-sql-project's fixture project: a chart to SVG, PDF, and
-//! PNG at its natural size, `--size`, `--scale`, and `--color-scheme`, a table of charts and
+//! PNG at its natural size, `--size`, `--scale`, and `--color-scheme`, a chart of widgets, a
+//! table of charts and
 //! `--chart`, a table of text and an empty one, a cell of a Quarto document by number and by
 //! label, `--all`, and the errors that stop a render.
 //! PNG needs a wgpu adapter, and its tests pass without one after saying so.
@@ -125,6 +126,61 @@ fn a_chart_renders_to_svg_and_pdf_at_its_size() {
     assert!(std::fs::read(root.join("origins.pdf"))
         .unwrap()
         .starts_with(b"%PDF"));
+}
+
+/// A chart of widgets renders at the natural size of its widgets, each at its first value, and a
+/// widget that a layer moves into its plot renders in the plot's guide area.
+#[test]
+fn a_chart_of_widgets_renders_at_its_natural_size() {
+    let (_directory, root) = project();
+    let write = |name: &str, text: &str| {
+        std::fs::write(root.join(format!("charts/{name}.av.sql")), text).unwrap()
+    };
+    write(
+        "controls",
+        "DECLARE f SELECTION;\n\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
+         range_slider(f, Horsepower, id => 'power'),\n    \
+         checkboxes(f, Origin, id => 'origins'),\n   ) AS controls\n",
+    );
+    let plot = "FROM vega_datasets.cars\n|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart\n";
+    write("plain", plot);
+    write(
+        "attached",
+        "DECLARE f SELECTION;\n\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE layer(\n    \
+         mark_symbol(x => Horsepower, y => Miles_per_Gallon),\n    \
+         slider(f, Cylinders, domain => [3, 8], comparison => 'at_least'),\n   ) AS chart\n",
+    );
+    let size = |name: &str| -> [f32; 2] {
+        let chart = format!("charts/{name}.av.sql");
+        let output = format!("{name}.svg");
+        let (status, _, stderr) = avenger(&root, &["render", &chart, "-o", &output]);
+        assert_eq!(status, 0, "{name}: {stderr}");
+        svg_size(&std::fs::read_to_string(root.join(&output)).unwrap())
+    };
+    let (controls, plain, attached) = (size("controls"), size("plain"), size("attached"));
+    // The panel takes the size of its two widgets, which is less than the size of a plot.
+    assert!(0.0 < controls[0] && controls[0] < plain[0], "{controls:?}");
+    assert!(0.0 < controls[1] && controls[1] < plain[1], "{controls:?}");
+    // The slider of the layer stands above its plot, which keeps its width.
+    assert_eq!(attached[0], plain[0]);
+    assert!(attached[1] > plain[1], "{attached:?} {plain:?}");
+
+    // The image of the panel holds the drawing of its widgets on the background.
+    let args = ["render", "charts/controls.av.sql", "-o", "controls.png"];
+    let (status, _, stderr) = avenger(&root, &args);
+    if status != 0 && stderr.contains("without a GPU") {
+        eprintln!("no wgpu adapter, so no PNG: {stderr}");
+        return;
+    }
+    assert_eq!(status, 0, "{stderr}");
+    let image = image::open(root.join("controls.png")).unwrap().to_rgba8();
+    assert_eq!(
+        [image.width() as f32, image.height() as f32],
+        [controls[0].ceil(), controls[1].ceil()]
+    );
+    let background = image.get_pixel(0, image.height() - 1).0;
+    let drawn = (image.pixels().filter(|pixel| pixel.0 != background)).count();
+    assert!(drawn > 500, "{drawn} pixels differ from the background");
 }
 
 #[test]
