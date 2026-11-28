@@ -919,7 +919,7 @@ fn the_parts_of_widgets_take_the_styles_of_their_nodes() {
     use avenger_widgets::WidgetStyle;
     let data = || WidgetDomain::data(WidgetDataDomain::builder());
     let slider = Widget::slider(
-        SliderWidget::new("filter", "mass", data())
+        SliderWidget::new(SelectionTarget::new("filter", "mass"), data())
             .step(50.0)
             .readout(
                 Labels::builder()
@@ -931,7 +931,8 @@ fn the_parts_of_widgets_take_the_styles_of_their_nodes() {
     .key("mass")
     .title(Title::builder().text("Mass").font_weight(700.0));
     let radio = Widget::radio(
-        RadioWidget::new("filter", "species", data()).labels(Labels::builder().font_size(14.0)),
+        RadioWidget::new(SelectionTarget::new("filter", "species"), data())
+            .labels(Labels::builder().font_size(14.0)),
     )
     .key("species");
     let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
@@ -1018,16 +1019,19 @@ fn every_kind_of_widget_has_the_nodes_of_its_parts() {
     let data = || WidgetDomain::data(WidgetDataDomain::builder());
     let widgets = [
         Widget::range_slider(
-            RangeSliderWidget::new("filter", "mass", data())
+            RangeSliderWidget::new(SelectionTarget::new("filter", "mass"), data())
                 .readout(Labels::builder().format(",.0f").font_size(15.0)),
         )
         .key("mass"),
         Widget::checkboxes(
-            CheckboxesWidget::new("filter", "species", data())
+            CheckboxesWidget::new(SelectionTarget::new("filter", "species"), data())
                 .labels(Labels::builder().font_size(14.0)),
         )
         .key("species"),
-        Widget::checkbox(CheckboxWidget::new("filter", "species", "Adelie")).key("adelie"),
+        Widget::checkbox(
+            CheckboxWidget::new(SelectionTarget::new("filter", "species")).value("Adelie"),
+        )
+        .key("adelie"),
         Widget::mode(ModeWidget::group("drag")).key("drag"),
         Widget::mode(ModeWidget::toggle("tooltips")).key("tooltips"),
     ];

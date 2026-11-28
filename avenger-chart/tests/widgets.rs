@@ -1,5 +1,6 @@
-//! The widgets that layers declare: the copies of a key that sharing joins into one widget, the
-//! identity of each widget, the agreement of copies, and the initial clauses of widgets.
+//! The widgets that layers, plots, and leaves declare: the copies of a key that sharing joins into
+//! one widget, the identity of each widget, the agreement of copies, the initial clauses of
+//! widgets, and the widgets of variables.
 
 mod support;
 
@@ -9,7 +10,7 @@ use arrow::array::{ArrayRef, Float64Array};
 use avenger_chart::{
     list_value,
     proto::{self, CartesianLayer, Node, ValueRef},
-    resolve::WidgetGroup,
+    resolve::{WidgetGroup, WidgetSite},
     Chart,
 };
 use support::*;
@@ -28,8 +29,7 @@ fn range_slider() -> proto::Widget {
     proto::Widget {
         key: "magnitude".to_string(),
         kind: Some(proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
-            selection: "filters".to_string(),
-            column: "a".to_string(),
+            target: selection_target("filters", "a"),
             domain: Some(proto::WidgetDomain {
                 domain: Some(proto::widget_domain::Domain::Data(
                     proto::WidgetDataDomain::default(),
@@ -38,19 +38,6 @@ fn range_slider() -> proto::Widget {
             ..Default::default()
         })),
         ..Default::default()
-    }
-}
-
-/// The selection and the column of a widget's kind, to change.
-fn target_of(widget: &mut proto::Widget) -> (&mut String, &mut String) {
-    use proto::widget::Kind;
-    match widget.kind.as_mut().expect("a widget has a kind") {
-        Kind::Slider(slider) => (&mut slider.selection, &mut slider.column),
-        Kind::RangeSlider(slider) => (&mut slider.selection, &mut slider.column),
-        Kind::Radio(radio) => (&mut radio.selection, &mut radio.column),
-        Kind::Checkboxes(checkboxes) => (&mut checkboxes.selection, &mut checkboxes.column),
-        Kind::Checkbox(checkbox) => (&mut checkbox.selection, &mut checkbox.column),
-        Kind::Mode(_) => panic!("a mode widget has no selection"),
     }
 }
 
@@ -267,12 +254,11 @@ fn the_copies_of_one_widget_agree() {
         resolution: proto::SelectionResolution::Global as i32,
         ..Default::default()
     });
-    invalid(both, second, "selection` to different values");
+    invalid(both, second, "have different targets");
 
     let mut slider = range_slider();
     slider.kind = Some(proto::widget::Kind::Slider(proto::SliderWidget {
-        selection: "filters".to_string(),
-        column: "a".to_string(),
+        target: selection_target("filters", "a"),
         domain: Some(proto::WidgetDomain {
             domain: Some(proto::widget_domain::Domain::Data(
                 proto::WidgetDataDomain::default(),
@@ -398,8 +384,7 @@ fn copies_match_by_their_own_columns() {
     // A partition column of strings against a column of numbers.
     let mut by_species = range_slider();
     by_species.kind = Some(proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
-        selection: "filters".to_string(),
-        column: "species".to_string(),
+        target: selection_target("filters", "species"),
         domain: Some(proto::WidgetDomain {
             domain: Some(proto::widget_domain::Domain::Data(
                 proto::WidgetDataDomain::default(),
@@ -566,4 +551,366 @@ fn a_resolve_sets_channels_and_independent_widgets() {
         groups(&chart),
         [("magnitude".to_string(), Some("quakes".to_string()), 1)]
     );
+}
+
+/// A range slider with the key `magnitude` over the name `a`, with the explicit domain of value
+/// `index`, as a plot or a leaf declares it.
+fn explicit_slider(index: u32) -> proto::Widget {
+    let mut widget = range_slider();
+    if let Some(proto::widget::Kind::RangeSlider(slider)) = widget.kind.as_mut() {
+        slider.domain = Some(proto::WidgetDomain {
+            domain: Some(proto::widget_domain::Domain::Explicit(ValueRef { index })),
+        });
+    }
+    widget
+}
+
+fn ends(low: f64, high: f64) -> ArrayRef {
+    list_value(Arc::new(Float64Array::from(vec![low, high])))
+}
+
+/// A leaf, a widget of a plot, and a widget of a layer with one key are copies of one widget,
+/// whose owner is the node that holds them all.
+#[test]
+fn a_leaf_a_plot_and_a_layer_share_the_widget_of_their_key() {
+    let mut scatter = plot(vec![declaring(explicit_slider(0))]);
+    plot_mut(&mut scatter).widgets = vec![explicit_slider(0)];
+    let row = concat(
+        proto::Direction::Row,
+        vec![leaf("", explicit_slider(0)), scatter],
+    );
+    let chart = read(with_filters(row, vec![ends(0.0, 5.0)])).unwrap();
+    let resolved = chart.resolve();
+    assert_eq!(groups(&chart), [("magnitude".to_string(), None, 3)]);
+    let group = &resolved.widgets[0];
+    assert_eq!(group.owner, "root.concat");
+    let sites: Vec<WidgetSite> = group.members.iter().map(|member| member.site).collect();
+    assert_eq!(
+        sites,
+        [
+            WidgetSite::Leaf(0),
+            WidgetSite::Plot(0),
+            WidgetSite::Layer(0)
+        ]
+    );
+    let paths: Vec<String> = (group.members.iter())
+        .map(|member| resolved.tree.widget_path(member.site, member.index))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "root.concat.children[0].widget.widget",
+            "root.concat.children[1].plot.widgets[0]",
+            "root.concat.children[1].plot.cartesian.layers[0].widgets[0]",
+        ]
+    );
+    assert_eq!(group.members[0].layer(), None);
+    assert_eq!(group.members[2].layer(), Some(0));
+    // The leaf takes a track of the row, as the plot beside it does.
+    let place = |path: &str| resolved.tables.place(path).unwrap().tracks.clone();
+    assert_eq!(place("root.concat.children[0]"), [0..1, 0..1]);
+    assert_eq!(place("root.concat.children[1]"), [1..2, 0..1]);
+
+    // The widget of a plot alone, and of a leaf alone at the root, anchor at the root.
+    let mut alone = plot(vec![symbols(0)]);
+    plot_mut(&mut alone).widgets = vec![explicit_slider(0)];
+    let chart = read(with_filters(alone, vec![ends(0.0, 5.0)])).unwrap();
+    assert_eq!(groups(&chart), [("magnitude".to_string(), None, 1)]);
+    assert_eq!(chart.resolve().widgets[0].owner, "root.plot");
+    let mut parts = with_filters(leaf("", explicit_slider(0)), vec![ends(0.0, 5.0)]);
+    parts.1.clear();
+    let chart = read(parts).unwrap();
+    assert_eq!(groups(&chart), [("magnitude".to_string(), None, 1)]);
+    assert_eq!(chart.resolve().widgets[0].owner, "root.widget");
+}
+
+/// The copies of a leaf or of a plot take the type of their values from their domains, which
+/// agrees with the columns of the copies of layers.
+#[test]
+fn the_copies_without_a_table_agree_by_the_types_of_their_domains() {
+    let texts: ArrayRef = list_value(Arc::new(arrow::array::StringArray::from(vec!["a", "b"])));
+    let mut items = explicit_slider(0);
+    items.kind = Some(proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
+        target: selection_target("filters", "a"),
+        domain: Some(proto::WidgetDomain {
+            domain: Some(proto::widget_domain::Domain::Explicit(ValueRef {
+                index: 0,
+            })),
+        }),
+        ..Default::default()
+    }));
+    let mut over_numbers = items.clone();
+    if let Some(proto::widget::Kind::Checkboxes(checkboxes)) = over_numbers.kind.as_mut() {
+        checkboxes.domain = Some(proto::WidgetDomain {
+            domain: Some(proto::widget_domain::Domain::Data(
+                proto::WidgetDataDomain::default(),
+            )),
+        });
+    }
+    // The leaf's items are strings, and the layer's column `a` holds numbers.
+    let row = concat(
+        proto::Direction::Row,
+        vec![leaf("", items), plot(vec![declaring(over_numbers)])],
+    );
+    invalid(
+        with_filters(row, vec![texts]),
+        "root.concat.children[1].plot.cartesian.layers[0].widgets[0]",
+        "their columns hold different types",
+    );
+    // An explicit domain of a leaf and a data domain of a layer are of two kinds.
+    let row = concat(
+        proto::Direction::Row,
+        vec![
+            leaf("", explicit_slider(0)),
+            plot(vec![declaring(range_slider())]),
+        ],
+    );
+    invalid(
+        with_filters(row, vec![ends(0.0, 5.0)]),
+        "root.concat.children[1].plot.cartesian.layers[0].widgets[0]",
+        "an explicit domain and a summary or a data domain",
+    );
+    // The width of one copy is the width of the widget, and two widths are equal.
+    let wide = |width: f64| {
+        let mut widget = explicit_slider(0);
+        widget.width = Some(width);
+        widget
+    };
+    let pair = |a: proto::Widget, b: proto::Widget| {
+        let row = concat(proto::Direction::Column, vec![leaf("", a), leaf("", b)]);
+        let mut parts = with_filters(row, vec![ends(0.0, 5.0)]);
+        parts.1.clear();
+        parts
+    };
+    let chart = read(pair(explicit_slider(0), wide(200.0))).unwrap();
+    assert_eq!(chart.resolve().widgets[0].widget.width, Some(200.0));
+    invalid(
+        pair(wide(240.0), wide(200.0)),
+        "root.concat.children[1].widget.widget",
+        "set `widget.width` to different values",
+    );
+}
+
+/// An independent rule of a concat anchors the widget of a leaf at the leaf, which has an id, and
+/// an independent rule of a plot splits its layers and leaves the plot's own widget at the plot.
+#[test]
+fn an_independent_rule_anchors_a_leaf_and_the_widget_of_a_plot() {
+    let row = |id: &str| {
+        let mut row = concat(
+            proto::Direction::Row,
+            vec![
+                leaf(id, explicit_slider(0)),
+                plot_with("quakes", vec![], vec![declaring(explicit_slider(0))]),
+            ],
+        );
+        set_independent(&mut row);
+        with_filters(row, vec![ends(0.0, 5.0)])
+    };
+    let chart = read(row("controls")).unwrap();
+    assert_eq!(
+        groups(&chart),
+        [
+            ("magnitude".to_string(), Some("controls".to_string()), 1),
+            ("magnitude".to_string(), Some("quakes".to_string()), 1),
+        ]
+    );
+    invalid(
+        row(""),
+        "root.concat.children[0].widget",
+        "anchors one of its widgets and has an id",
+    );
+    // The id of a leaf is an identity of the tree.
+    let twice = concat(
+        proto::Direction::Row,
+        vec![
+            leaf("quakes", explicit_slider(0)),
+            plot_with("quakes", vec![], vec![symbols(0)]),
+        ],
+    );
+    invalid(
+        with_filters(twice, vec![ends(0.0, 5.0)]),
+        "root.concat.children[0].widget",
+        "have one id and one partition",
+    );
+
+    let mut layered = plot(vec![CartesianLayer {
+        id: "points".to_string(),
+        ..declaring(explicit_slider(0))
+    }]);
+    plot_mut(&mut layered).widgets = vec![explicit_slider(0)];
+    set_independent(&mut layered);
+    let chart = read(with_filters(layered, vec![ends(0.0, 5.0)])).unwrap();
+    assert_eq!(
+        groups(&chart),
+        [
+            ("magnitude".to_string(), None, 1),
+            ("magnitude".to_string(), Some("points".to_string()), 1),
+        ]
+    );
+}
+
+/// A leaf is not a child of a facet, whose children each hold a value of the facet's column.
+#[test]
+fn a_leaf_is_not_a_child_of_a_facet() {
+    let mut grid = concat(
+        proto::Direction::Row,
+        vec![
+            plot_with("panel", vec![value("species", 1)], vec![symbols(0)]),
+            leaf("", explicit_slider(0)),
+        ],
+    );
+    concat_mut(&mut grid).facet = Some(proto::Facet {
+        column: "species".to_string(),
+        ..Default::default()
+    });
+    let mut values = vec![ends(0.0, 5.0)];
+    values.extend(strings(&["Adelie"]));
+    invalid(
+        with_filters(grid, values),
+        "root.concat.children[1]",
+        "has the facet's column `species`",
+    );
+}
+
+/// The initial clause of a widget of a leaf names its key and its anchor, and the clauses follow
+/// the tree order of their owners: a leaf before the plots after it.
+#[test]
+fn the_clauses_of_leaves_follow_the_tree_order() {
+    let range = |widget: &str, owner: &str| proto::Clause {
+        owner: owner.to_string(),
+        widget: widget.to_string(),
+        conditions: vec![proto::Condition {
+            kind: Some(proto::condition::Kind::Range(proto::ValueRange {
+                column: "a".to_string(),
+                low: Some(ValueRef { index: 1 }),
+                ..Default::default()
+            })),
+        }],
+        ..Default::default()
+    };
+    let keyed = |key: &str| {
+        let mut widget = explicit_slider(0);
+        widget.key = key.to_string();
+        widget
+    };
+    let mut scatter = selecting();
+    plot_mut(&mut scatter).widgets = vec![keyed("plot")];
+    let row = concat(
+        proto::Direction::Row,
+        vec![leaf("", keyed("before")), scatter, leaf("", keyed("after"))],
+    );
+    let two: ArrayRef = Arc::new(Float64Array::from(vec![2.0]));
+    let mut parts = with_filters(row, vec![ends(0.0, 5.0), two]);
+    parts
+        .0
+        .selections
+        .push(brush(proto::SelectionResolution::Global));
+    parts.0.selections[0].initial =
+        vec![range("after", ""), range("plot", ""), range("before", "")];
+    let chart = read(parts).unwrap();
+    let order: Vec<&str> = (chart.selections().iter())
+        .find(|selection| selection.name == "filters")
+        .unwrap()
+        .initial
+        .iter()
+        .map(|clause| clause.widget.as_str())
+        .collect();
+    assert_eq!(order, ["before", "plot", "after"]);
+}
+
+/// A slider that sets the variable `level`, with the key `key` and the explicit domain of value 0.
+fn level_slider(key: &str) -> proto::Widget {
+    proto::Widget {
+        key: key.to_string(),
+        kind: Some(proto::widget::Kind::Slider(proto::SliderWidget {
+            target: variable_target("level"),
+            domain: Some(proto::WidgetDomain {
+                domain: Some(proto::widget_domain::Domain::Explicit(ValueRef {
+                    index: 0,
+                })),
+            }),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+/// The widgets of one variable have one key, so they are copies of one widget, which writes no
+/// clause, and a copy of a key writes one selection or sets one variable.
+#[test]
+fn the_widgets_of_a_variable_are_copies_of_one_widget() {
+    let level: ArrayRef = Arc::new(Float64Array::from(vec![2.0]));
+    let panel = |a: proto::Widget, b: proto::Widget| {
+        let column = concat(
+            proto::Direction::Column,
+            vec![leaf("", a), plot(vec![declaring(b)])],
+        );
+        let mut parts = with_filters(column, vec![ends(0.0, 5.0), level.clone()]);
+        parts.0.variables = vec![variable("level", 1)];
+        parts
+    };
+    let chart = read(panel(level_slider("level"), level_slider("level"))).unwrap();
+    assert_eq!(groups(&chart), [("level".to_string(), None, 2)]);
+    assert_eq!(chart.resolve().widgets[0].members[0].column, "");
+    // Without keys, both take the name of their variable.
+    let chart = read(panel(level_slider(""), level_slider(""))).unwrap();
+    assert_eq!(groups(&chart), [("level".to_string(), None, 2)]);
+    invalid(
+        panel(level_slider("level"), level_slider("threshold")),
+        "root.concat.children[1].plot.cartesian.layers[0].widgets[0].key",
+        "the widgets of one variable have one key",
+    );
+    // A copy of the key that writes a selection has another target.
+    let mut slider = level_slider("level");
+    *target_mut(&mut slider) = selection_target("filters", "a");
+    if let Some(proto::widget::Kind::Slider(slider)) = slider.kind.as_mut() {
+        slider.comparison = proto::SliderComparison::AtLeast as i32;
+    }
+    invalid(
+        panel(level_slider("level"), slider),
+        "root.concat.children[1].plot.cartesian.layers[0].widgets[0]",
+        "have different targets",
+    );
+    // A widget of a variable writes no clause.
+    let mut parts = panel(level_slider("level"), level_slider("level"));
+    parts.0.selections[0].initial = vec![proto::Clause {
+        widget: "level".to_string(),
+        conditions: vec![proto::Condition {
+            kind: Some(proto::condition::Kind::Range(proto::ValueRange {
+                column: "a".to_string(),
+                low: Some(ValueRef { index: 1 }),
+                ..Default::default()
+            })),
+        }],
+        ..Default::default()
+    }];
+    invalid(
+        parts,
+        "selections[0].initial[0]",
+        "sets the variable `level` and writes no clause",
+    );
+}
+
+/// A leaf takes a cell of a wrap, which starts a table of tracks of its own, as a plot does.
+#[test]
+fn a_leaf_takes_a_cell_of_a_wrap() {
+    let wrap = Node {
+        node: Some(proto::node::Node::Wrap(proto::Wrap {
+            children: vec![
+                leaf("", explicit_slider(0)),
+                plot(vec![declaring(explicit_slider(0))]),
+            ],
+            ..Default::default()
+        })),
+    };
+    let chart = read(with_filters(wrap, vec![ends(0.0, 5.0)])).unwrap();
+    assert_eq!(groups(&chart), [("magnitude".to_string(), None, 2)]);
+    let resolved = chart.resolve();
+    assert_eq!(resolved.widgets[0].owner, "root.wrap");
+    let cell = |index: usize| {
+        let path = format!("root.wrap.children[{index}]");
+        resolved.tables.place(&path).unwrap().clone()
+    };
+    assert_ne!(cell(0).table, cell(1).table);
+    assert_eq!(cell(0).tracks, [0..1, 0..1]);
 }

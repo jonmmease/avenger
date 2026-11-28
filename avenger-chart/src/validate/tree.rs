@@ -5,7 +5,7 @@ use arrow::{datatypes::DataType, record_batch::RecordBatch};
 
 use super::{
     classes, fail, label_settings, named, non_negative, positive, shown_labels, size, title,
-    within, Checker, Result, REQUIRED,
+    widget::Site, within, Checker, Result, REQUIRED,
 };
 use crate::{
     layer::{CoordKind, LayerRef},
@@ -45,9 +45,13 @@ impl Checker<'_> {
             Some(Node::Empty(empty)) => self
                 .values
                 .partition(&empty.partition, &format!("{path}.empty")),
+            Some(Node::Widget(leaf)) => {
+                let widget = leaf.widget.as_ref().expect(REQUIRED);
+                self.widget(widget, Site::Leaf, &format!("{path}.widget.widget"))
+            }
             None => Err(fail(
                 path,
-                "a node is a plot, a concat, a wrap, or an empty cell",
+                "a node is a plot, a concat, a wrap, an empty cell, or a widget leaf",
             )),
         }
     }
@@ -224,10 +228,11 @@ impl Checker<'_> {
                     "a layer that declares a selection has an id, which its clauses name",
                 ));
             }
-            self.widgets(layer.widgets(), table, &layer_scope, &path)?;
+            self.widgets(layer.widgets(), Site::Layer(table, &layer_scope), &path)?;
             classes(layer.classes(), &path)?;
             self.layer(*layer, table, &path)?;
         }
+        self.widgets(&plot.widgets, Site::Plot, path)?;
         let tables: Vec<&RecordBatch> = tables.into_iter().flatten().collect();
         let mut navigations = 0;
         for (index, tool) in plot.tools.iter().enumerate() {

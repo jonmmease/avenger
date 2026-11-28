@@ -510,8 +510,7 @@ fn a_widget_clause_and_a_brush_of_one_plot_keep_apart() {
     ])
     .unwrap();
     let magnitude = Widget::range_slider(RangeSliderWidget::new(
-        "brush",
-        "a",
+        SelectionTarget::new("brush", "a"),
         WidgetDataDomain::builder(),
     ))
     .key("magnitude");

@@ -50,8 +50,8 @@ message Clause {
   // The partition of the owner, as `PartitionValue` describes, keyed by column. The plots of the
   // facets of one table can share an id, so the partition tells their clauses apart.
   repeated PartitionValue partition = 3;
-  // The key of the widget that wrote the clause, or empty for a clause that a tool wrote. A widget's
-  // clause is owned by its key with its anchor.
+  // The key of the widget that wrote the clause, a widget of the selection, or empty for a clause
+  // that a tool wrote. A widget's clause is owned by its key with its anchor.
   string widget = 4;
 }
 

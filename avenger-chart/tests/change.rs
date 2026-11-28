@@ -172,3 +172,46 @@ fn a_change_follows_the_rules_of_the_clauses_and_the_partitions_of_a_chart() {
         "partition values",
     );
 }
+
+#[test]
+fn a_change_holds_the_values_of_variables_with_their_types() {
+    let fields = Fields::from(vec![
+        Field::new("low", DataType::Int64, true),
+        Field::new("high", DataType::Int64, true),
+    ]);
+    let low: ArrayRef = Arc::new(Int64Array::from(vec![1970]));
+    let high: ArrayRef = Arc::new(Int64Array::from(vec![1982]));
+    let years: ArrayRef = Arc::new(StructArray::try_new(fields, vec![low, high], None).unwrap());
+    let none: ArrayRef = Arc::new(StringArray::from(vec![None::<&str>]));
+    let change = ChartChange::builder()
+        .variables([
+            VariableValue::new("bins", 20_i64),
+            VariableValue::new("years", Value::scalar(years.clone())),
+            VariableValue::new("origin", Value::scalar(none)),
+        ])
+        .settled(true);
+    let change = ChangeMessage::new(change).unwrap();
+    let read = ChangeMessage::from_bytes(change.to_bytes().unwrap()).unwrap();
+    assert_eq!(read.message(), change.message());
+    let variables = &read.message().variables;
+    let names: Vec<&str> = (variables.iter())
+        .map(|variable| variable.name.as_str())
+        .collect();
+    assert_eq!(names, ["bins", "years", "origin"]);
+    let value = |index: usize| read.value(variables[index].value.as_ref().unwrap());
+    assert_eq!(value(0).data_type(), &DataType::Int64);
+    assert_eq!(value(1).to_data(), years.to_data());
+    assert!(value(2).is_null(0));
+
+    let unnamed = ChartChange::builder().variables([VariableValue::new("", 20_i64)]);
+    invalid(ChangeMessage::new(unnamed), "variables[0].name", "");
+    let twice = ChartChange::builder().variables([
+        VariableValue::new("bins", 20_i64),
+        VariableValue::new("bins", 30_i64),
+    ]);
+    invalid(
+        ChangeMessage::new(twice),
+        "variables",
+        "two variables with the key",
+    );
+}

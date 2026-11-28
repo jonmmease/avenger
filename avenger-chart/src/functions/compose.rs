@@ -285,6 +285,7 @@ fn member(node: Option<&Node>) -> &'static str {
         Some(Node::Concat(_)) => "concat",
         Some(Node::Wrap(_)) => "wrap",
         Some(Node::Empty(_)) => "empty node",
+        Some(Node::Widget(_)) => "widget leaf",
         None => "node without a member",
     }
 }
@@ -460,6 +461,7 @@ fn partition_value(node: &proto::Node, column: &str, values: &[ArrayRef]) -> Opt
         Node::Concat(concat) => &concat.partition,
         Node::Wrap(wrap) => &wrap.partition,
         Node::Empty(empty) => &empty.partition,
+        Node::Widget(_) => return None,
     };
     let value = partition.iter().find(|value| value.column == column)?;
     let index = value.value.as_ref()?.index as usize;
@@ -473,5 +475,6 @@ fn partition_mut(node: &mut proto::Node) -> Option<&mut Vec<PartitionValue>> {
         Node::Concat(concat) => &mut concat.partition,
         Node::Wrap(wrap) => &mut wrap.partition,
         Node::Empty(empty) => &mut empty.partition,
+        Node::Widget(_) => return None,
     })
 }

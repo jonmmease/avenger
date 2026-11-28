@@ -870,7 +870,11 @@ fn domain_values(
         }
         widget_domain::Domain::Data(data) => {
             let columns = (group.members.iter())
-                .filter_map(|member| drawn[member.layer].column_by_name(&member.column).cloned())
+                .filter_map(|member| {
+                    drawn[member.layer()?]
+                        .column_by_name(&member.column)
+                        .cloned()
+                })
                 .collect();
             (joined(columns)?, data.zero, false)
         }
@@ -1024,19 +1028,16 @@ pub(crate) fn widgets(
             Err(reason) => {
                 let member = &group.members[0];
                 warnings.push(EvalWarning::NotDrawn {
-                    path: format!(
-                        "{}.widgets[{}]",
-                        inputs.resolved.tree.layers[member.layer].path, member.index
-                    ),
+                    path: (inputs.resolved.tree).widget_path(member.site, member.index),
                     reason,
                 });
                 continue;
             }
         };
-        let target = match group.widget.target() {
-            Some((selection, column)) => WidgetTarget::Selection {
-                selection: selection.to_string(),
-                column: column.to_string(),
+        let target = match group.widget.selection_target() {
+            Some(target) => WidgetTarget::Selection {
+                selection: target.selection.clone(),
+                column: target.column.clone(),
             },
             None => WidgetTarget::Modes,
         };
@@ -1084,7 +1085,8 @@ pub(crate) fn widgets(
             false => [Direction::Horizontal, Direction::Vertical],
         };
         let mut plots: Vec<usize> = (group.members.iter())
-            .map(|member| inputs.resolved.tree.layers[member.layer].plot)
+            .filter_map(|member| member.layer())
+            .map(|layer| inputs.resolved.tree.layers[layer].plot)
             .collect();
         plots.dedup();
         prepared.push(PreparedWidget {

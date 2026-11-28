@@ -12,7 +12,7 @@ use arrow::{
 use avenger_chart::{
     layer::{CoordKind, LayerRef, MarkMessage},
     proto::{encoding, node::Node, plot::Coord, Channel},
-    resolve::{scale_channel, Identity, Layer, PlotRef, Resolved},
+    resolve::{scale_channel, Identity, Layer, PlotRef, Resolved, WidgetSite},
     Chart, FitKind,
 };
 use avenger_color::ColorOrGradient;
@@ -196,11 +196,14 @@ pub struct PreparedChart {
 impl PreparedChart {
     /// Prepares `chart` with `engine` and the custom scales of `registry`, the label engine and the
     /// registry of the evaluator that installs it. It fails for an empty chart, which this version
-    /// of the evaluator does not draw, and for a chart with a geo plot without the `geo` feature.
+    /// of the evaluator does not draw, for a chart with a widget leaf, a widget that a plot
+    /// declares, or a widget of a variable, which it does not draw either, and for a chart with a
+    /// geo plot without the `geo` feature.
     pub fn new(chart: Chart, engine: &LabelEngine, registry: &Registry) -> Result<Self> {
         if matches!(chart.root().node, Some(Node::Empty(_))) {
             return Err(EvalError::Unsupported("an empty chart".into()));
         }
+        drawn_widgets(&chart.resolve())?;
         for plot in &chart.resolve().tree.plots {
             if let (Some(Coord::Geo(_)), false) = (plot.plot.coord.as_ref(), geo::SUPPORTED) {
                 return Err(EvalError::Unsupported(
@@ -1400,6 +1403,31 @@ impl ChartEvaluator {
             .geo_plots
             .navigation(plot, self.plot_size(plot)?)
     }
+}
+
+/// The reason that this version of the evaluator rejects a chart with a widget leaf, in the places
+/// that read the nodes of a prepared chart.
+pub(crate) const NO_WIDGET_LEAF: &str = "a prepared chart has no widget leaf";
+
+/// Fails for a chart with a widget that this version of the evaluator does not draw: a widget
+/// leaf, a widget that a plot declares, or a widget of a variable. The widgets that it draws are
+/// the widgets of layers that write selections or set the chart's modes.
+fn drawn_widgets(resolved: &Resolved) -> Result<()> {
+    for declaration in &resolved.tree.widgets {
+        let what = match declaration.site {
+            WidgetSite::Leaf(_) => "a widget leaf",
+            WidgetSite::Plot(_) => "a widget that a plot declares",
+            WidgetSite::Layer(_) if declaration.widget.variable().is_some() => {
+                "a widget of a variable"
+            }
+            WidgetSite::Layer(_) => continue,
+        };
+        return Err(EvalError::Unsupported(format!(
+            "{what}, at `{}`,",
+            declaration.path
+        )));
+    }
+    Ok(())
 }
 
 /// The names of the owners of the clauses that the chart of `resolved` can hold of its own: the

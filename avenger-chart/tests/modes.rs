@@ -178,6 +178,38 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
     }
 }
 
+/// A plot and a widget leaf declare mode widgets as a layer does, and the three are copies of one
+/// widget.
+#[test]
+fn a_plot_and_a_leaf_declare_mode_widgets() {
+    let drag = || Widget::mode(ModeWidget::group("drag"));
+    let symbols =
+        CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b")).widgets([drag()]);
+    let plot = Plot::cartesian([symbols]).widgets([drag()]);
+    let row = Concat::new(Direction::Row)
+        .children([NodeBuilder::from(WidgetNode::new(drag())), plot.into()]);
+    let chart = Chart::builder(row).modes(drag_modes()).build().unwrap();
+    let resolved = chart.resolve();
+    let [group] = &resolved.widgets[..] else {
+        panic!("one widget of {} groups", resolved.widgets.len());
+    };
+    assert_eq!(group.key, "drag");
+    assert_eq!(group.members.len(), 3);
+    assert!(group.widget.target().is_none());
+
+    let leaf = |widget: ModeWidgetBuilder| {
+        Chart::builder(WidgetNode::new(Widget::mode(widget)))
+            .modes(drag_modes())
+            .build()
+    };
+    leaf(ModeWidget::toggle("tooltips")).unwrap();
+    invalid(
+        leaf(ModeWidget::group("zoom")),
+        "root.widget.widget.mode.group",
+        "no group of modes `zoom`",
+    );
+}
+
 #[test]
 fn a_box_and_a_lasso_of_one_selection_take_modes_of_one_group_apart() {
     let plot = |lasso_modes: Vec<&str>| {

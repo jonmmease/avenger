@@ -486,8 +486,8 @@ async fn images(
 type Drawn = (Vec<Image>, Option<Chart>, Option<ChartQuery>);
 
 /// Whether the browser's library draws the node `node` as its image draws it: it leaves out geo
-/// plots, whose projections and tiles it does not build, and fetches no images, so a chart with
-/// either stays an image.
+/// plots, whose projections and tiles it does not build, and widget leaves, and fetches no images,
+/// so a chart with any of them stays an image.
 fn browser_draws(node: &avenger_chart::proto::Node) -> bool {
     use avenger_chart::proto::{cartesian_layer, node::Node, plot::Coord};
     match &node.node {
@@ -499,6 +499,7 @@ fn browser_draws(node: &avenger_chart::proto::Node) -> bool {
         },
         Some(Node::Concat(concat)) => concat.children.iter().all(browser_draws),
         Some(Node::Wrap(wrap)) => wrap.children.iter().all(browser_draws),
+        Some(Node::Widget(_)) => false,
         Some(Node::Empty(_)) | None => true,
     }
 }

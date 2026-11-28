@@ -1,6 +1,7 @@
-//! The rules of the widgets that layers declare, each alone: its key, its selection, its column,
-//! and its kind, with the domain, the step, the value, and the labels of the kind, against the
-//! layer's table.
+//! The rules of the widgets that layers, plots, and leaves declare, each alone: its key, its
+//! target, and its kind, with the domain, the step, the value, and the labels of the kind, against
+//! the layer's table, or for a widget that reads no table, against its domain, and the rules of
+//! the chart's variables.
 
 use arrow::{
     array::{Array, ArrayRef},
@@ -10,10 +11,10 @@ use arrow::{
 };
 
 use super::{
-    classes, dictionary_values, fail, label_settings, shown_labels, title, tree::Scope, Checker,
-    Result, REQUIRED,
+    classes, dictionary_values, fail, keyed, label_settings, positive, shown_labels, title,
+    tree::Scope, value_key, Checker, Result, REQUIRED,
 };
-use crate::proto::{self, widget, widget_domain, SliderComparison};
+use crate::proto::{self, widget, widget_domain, widget_target, SliderComparison};
 
 /// Whether a widget's domain is an interval, for a slider, or items, for a radio group and a check
 /// box list.
@@ -23,15 +24,81 @@ enum Family {
     Items,
 }
 
+/// What declares a widget, which decides what its column is checked against.
+#[derive(Clone, Copy)]
+pub(super) enum Site<'a> {
+    /// A layer with its table, whose partition columns the scope holds.
+    Layer(&'a RecordBatch, &'a Scope),
+    /// A plot, whose widgets read no table.
+    Plot,
+    /// A widget leaf, whose widget reads no table.
+    Leaf,
+}
+
+impl Site<'_> {
+    /// The name of the site in an error.
+    fn name(self) -> &'static str {
+        match self {
+            Site::Layer(..) => "a layer",
+            Site::Plot => "a plot",
+            Site::Leaf => "a widget leaf",
+        }
+    }
+}
+
+/// What a widget's values are checked against: the type of the column of a layer's table, a
+/// partition column of a layer, whose type the rules of the tree check, a domain alone, for a
+/// widget that reads no table, or the variable that the widget sets, with its initial value.
+enum Target<'a> {
+    Column(DataType),
+    Partition,
+    Domain,
+    Variable(&'a str, &'a ArrayRef),
+}
+
+impl Target<'_> {
+    /// The type of the column, when a table gives it.
+    fn column(&self) -> Option<&DataType> {
+        match self {
+            Target::Column(data_type) => Some(data_type),
+            _ => None,
+        }
+    }
+}
+
 impl Checker<'_> {
-    /// Checks the widgets of a layer with `table`, whose partition columns `scope` holds.
-    pub(super) fn widgets(
-        &self,
-        widgets: &[proto::Widget],
-        table: &RecordBatch,
-        scope: &Scope,
-        path: &str,
-    ) -> Result<()> {
+    /// Checks the variables of the chart: the variables with one name have equal initial values,
+    /// and no variable has the name of a selection.
+    pub(super) fn variables(&self) -> Result<()> {
+        let variables = &self.chart.message.variables;
+        let mut keys = Vec::with_capacity(variables.len());
+        for (index, variable) in variables.iter().enumerate() {
+            let path = format!("variables[{index}]");
+            if self.selections.contains(variable.name.as_str()) {
+                return Err(fail(
+                    format!("{path}.name"),
+                    format!(
+                        "`{}` names a selection of the chart, and a variable has a name of its own",
+                        variable.name
+                    ),
+                ));
+            }
+            let path = format!("{path}.initial");
+            let initial = self.values.scalar(variable.initial.as_ref(), &path)?;
+            let key = value_key(initial).map_err(|reason| fail(&path, reason))?;
+            keys.push((variable.name.as_str(), key));
+        }
+        keyed(
+            &keys,
+            |(name, _)| *name,
+            |a, b| a.1 == b.1,
+            "variables",
+            "variables",
+        )
+    }
+
+    /// Checks the widgets that `site` declares at `path`, at most one for each key.
+    pub(super) fn widgets(&self, widgets: &[proto::Widget], site: Site, path: &str) -> Result<()> {
         for (index, declared) in widgets.iter().enumerate() {
             let path = format!("{path}.widgets[{index}]");
             if widgets[..index]
@@ -41,51 +108,60 @@ impl Checker<'_> {
                 return Err(fail(
                     format!("{path}.key"),
                     format!(
-                        "a layer declares the key `{}` at most once{}",
+                        "{} declares the key `{}` at most once{}",
+                        site.name(),
                         declared.key,
                         declared.default_key_hint()
                     ),
                 ));
             }
-            self.widget(declared, table, scope, &path)?;
+            self.widget(declared, site, &path)?;
         }
         Ok(())
     }
 
-    fn widget(
-        &self,
-        declared: &proto::Widget,
-        table: &RecordBatch,
-        scope: &Scope,
-        path: &str,
-    ) -> Result<()> {
+    /// Checks the widget `declared` of `site` at `path`.
+    pub(super) fn widget(&self, declared: &proto::Widget, site: Site, path: &str) -> Result<()> {
         classes(&declared.classes, path)?;
         title(declared.title.as_ref(), &format!("{path}.title"), false)?;
+        positive(declared.width, &format!("{path}.width"))?;
         let kind = declared.kind.as_ref().expect(REQUIRED);
         let kind_path = format!("{path}.{}", kind_name(kind));
         if let widget::Kind::Mode(mode) = kind {
             return self.mode_widget(mode, &kind_path);
         }
-        let (selection, column) = declared.target().expect("a widget of a selection");
-        let column = self.target(selection, column, table, scope, &kind_path)?;
-        match kind {
+        let target = declared.target().expect(REQUIRED);
+        let target = self.target(target, site, &format!("{kind_path}.target"))?;
+        let value_type = match kind {
             widget::Kind::Slider(slider) => {
-                let path = format!("{path}.slider");
+                let path = &kind_path;
                 let domain_type = self.domain(
                     slider.domain.as_ref(),
                     Family::Interval,
-                    column.as_ref(),
+                    &target,
+                    site,
                     &format!("{path}.domain"),
                 )?;
-                let equal = matches!(
-                    SliderComparison::try_from(slider.comparison),
-                    Ok(SliderComparison::Unspecified | SliderComparison::Equal)
-                );
-                if equal && slider.step.is_none() {
-                    return Err(fail(
-                        format!("{path}.step"),
-                        "an equal slider has a step, because it writes the step's bin",
-                    ));
+                match target {
+                    Target::Variable(..) if slider.comparison != 0 => {
+                        return Err(fail(
+                            format!("{path}.comparison"),
+                            "a slider of a variable writes no clause, so it has no comparison",
+                        ));
+                    }
+                    Target::Variable(..) => {}
+                    _ => {
+                        let equal = matches!(
+                            SliderComparison::try_from(slider.comparison),
+                            Ok(SliderComparison::Unspecified | SliderComparison::Equal)
+                        );
+                        if equal && slider.step.is_none() {
+                            return Err(fail(
+                                format!("{path}.step"),
+                                "an equal slider has a step, because it writes the step's bin",
+                            ));
+                        }
+                    }
                 }
                 self.step(
                     slider.step.as_ref(),
@@ -96,14 +172,16 @@ impl Checker<'_> {
                     slider.readout.as_ref(),
                     domain_type.as_ref(),
                     &format!("{path}.readout"),
-                )
+                )?;
+                domain_type
             }
             widget::Kind::RangeSlider(slider) => {
-                let path = format!("{path}.range_slider");
+                let path = &kind_path;
                 let domain_type = self.domain(
                     slider.domain.as_ref(),
                     Family::Interval,
-                    column.as_ref(),
+                    &target,
+                    site,
                     &format!("{path}.domain"),
                 )?;
                 self.step(
@@ -115,43 +193,85 @@ impl Checker<'_> {
                     slider.readout.as_ref(),
                     domain_type.as_ref(),
                     &format!("{path}.readout"),
-                )
+                )?;
+                domain_type.map(|data_type| {
+                    let field =
+                        |name: &str| arrow::datatypes::Field::new(name, data_type.clone(), true);
+                    DataType::Struct(vec![field("low"), field("high")].into())
+                })
             }
             widget::Kind::Radio(radio) => {
-                let path = format!("{path}.radio");
+                let path = &kind_path;
                 let domain_type = self.domain(
                     radio.domain.as_ref(),
                     Family::Items,
-                    column.as_ref(),
+                    &target,
+                    site,
                     &format!("{path}.domain"),
                 )?;
                 self.widget_labels(
                     radio.labels.as_ref(),
                     domain_type.as_ref(),
                     &format!("{path}.labels"),
-                )
+                )?;
+                domain_type
             }
             widget::Kind::Checkboxes(checkboxes) => {
-                let path = format!("{path}.checkboxes");
+                let path = &kind_path;
                 let domain_type = self.domain(
                     checkboxes.domain.as_ref(),
                     Family::Items,
-                    column.as_ref(),
+                    &target,
+                    site,
                     &format!("{path}.domain"),
                 )?;
                 self.widget_labels(
                     checkboxes.labels.as_ref(),
                     domain_type.as_ref(),
                     &format!("{path}.labels"),
-                )
+                )?;
+                domain_type.map(|data_type| {
+                    DataType::List(arrow::datatypes::Field::new("item", data_type, true).into())
+                })
             }
             widget::Kind::Checkbox(checkbox) => {
-                let path = format!("{path}.checkbox.value");
-                let value = self.values.scalar(checkbox.value.as_ref(), &path)?;
-                same_type(value.data_type(), column.as_ref(), &path)
+                let path = format!("{kind_path}.value");
+                match (&target, checkbox.value.as_ref()) {
+                    (Target::Variable(..), Some(_)) => {
+                        return Err(fail(
+                            path,
+                            "a check box of a variable sets a Boolean, so it has no value",
+                        ));
+                    }
+                    (Target::Variable(..), None) => {}
+                    (_, None) => {
+                        return Err(fail(
+                            path,
+                            "a check box of a selection has the value that a checked box selects",
+                        ));
+                    }
+                    (_, Some(value)) => {
+                        let value = self.values.scalar(value, &path)?;
+                        same_type(value.data_type(), target.column(), &path)?;
+                    }
+                }
+                Some(DataType::Boolean)
             }
             widget::Kind::Mode(_) => unreachable!("a mode widget returned before its target"),
+        };
+        if let (Target::Variable(name, initial), Some(value_type)) = (&target, value_type) {
+            if !same_value_type(initial.data_type(), &value_type) {
+                return Err(fail(
+                    format!("{kind_path}.target.variable"),
+                    format!(
+                        "the widget sets {}, and the initial value of the variable `{name}` is {}",
+                        described(&value_type),
+                        initial.data_type()
+                    ),
+                ));
+            }
         }
+        Ok(())
     }
 
     /// Checks that the group or the toggle of a mode widget at `path` is one of the chart's.
@@ -178,36 +298,59 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks the selection and the column of a widget's kind at `path`, the kind's path, and
-    /// returns the type of its column, or `None` for a partition column.
-    fn target(
-        &self,
-        selection: &str,
-        column: &str,
-        table: &RecordBatch,
-        scope: &Scope,
-        path: &str,
-    ) -> Result<Option<DataType>> {
-        self.selection(selection, &format!("{path}.selection"))?;
-        match table.column_by_name(column) {
-            Some(values) => Ok(Some(dictionary_values(values.data_type()).clone())),
-            None if scope.partition.iter().any(|known| known == column) => Ok(None),
-            None => Err(fail(
-                format!("{path}.column"),
-                format!("the layer's table and its partition have no column `{column}`"),
-            )),
+    /// Checks the target of a widget of `site` at `path`: its selection is one of the chart's, and
+    /// its column is a column of the layer's table or a partition column of the layer, where a
+    /// widget of a plot or of a leaf checks its column against no table, or its variable is one of
+    /// the chart's.
+    fn target(&self, target: &widget_target::Target, site: Site, path: &str) -> Result<Target<'_>> {
+        match target {
+            widget_target::Target::Selection(target) => {
+                let path = format!("{path}.selection");
+                self.selection(&target.selection, &format!("{path}.selection"))?;
+                let Site::Layer(table, scope) = site else {
+                    return Ok(Target::Domain);
+                };
+                let column = &target.column;
+                match table.column_by_name(column) {
+                    Some(values) => Ok(Target::Column(
+                        dictionary_values(values.data_type()).clone(),
+                    )),
+                    None if scope.partition.iter().any(|known| known == column) => {
+                        Ok(Target::Partition)
+                    }
+                    None => Err(fail(
+                        format!("{path}.column"),
+                        format!("the layer's table and its partition have no column `{column}`"),
+                    )),
+                }
+            }
+            widget_target::Target::Variable(name) => {
+                let variables = &self.chart.message.variables;
+                let Some(variable) = variables.iter().find(|variable| &variable.name == name)
+                else {
+                    return Err(fail(
+                        format!("{path}.variable"),
+                        format!("the chart has no variable `{name}`"),
+                    ));
+                };
+                let initial = self.values.scalar(variable.initial.as_ref(), path)?;
+                Ok(Target::Variable(&variable.name, initial))
+            }
         }
     }
 
-    /// Checks a widget's domain of `family` over a column of `column`'s type, or of an unknown type
-    /// for a partition column, and returns the domain's type, when it is known.
+    /// Checks a widget's domain of `family` for `target`, in a widget of `site`, and returns the
+    /// domain's type, when it is known: the type of its values, or the type of the column for a
+    /// data domain, which only a widget of a selection that a layer declares has.
     fn domain(
         &self,
         domain: Option<&proto::WidgetDomain>,
         family: Family,
-        column: Option<&DataType>,
+        target: &Target,
+        site: Site,
         path: &str,
     ) -> Result<Option<DataType>> {
+        let column = target.column();
         let domain = (domain.and_then(|domain| domain.domain.as_ref())).expect(REQUIRED);
         let (values, fit) = match domain {
             widget_domain::Domain::Explicit(values) => {
@@ -238,6 +381,20 @@ impl Checker<'_> {
                 )
             }
             widget_domain::Domain::Data(data) => {
+                let reason = match (target, site) {
+                    (Target::Variable(..), _) => Some(
+                        "a widget of a variable has no column, so its domain is explicit or a \
+                         summary",
+                    ),
+                    (_, Site::Plot | Site::Leaf) => Some(
+                        "a widget of a plot or of a leaf reads no table, so its domain is \
+                         explicit or a summary",
+                    ),
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    return Err(fail(format!("{path}.data"), reason));
+                }
                 let interval = [
                     ("zero", data.zero.is_some()),
                     ("nice", data.nice.is_some()),
@@ -361,6 +518,37 @@ fn is_temporal(data_type: &DataType) -> bool {
         data_type,
         DataType::Date32 | DataType::Date64 | DataType::Timestamp(_, _)
     )
+}
+
+/// Whether the type `initial` of the initial value of a variable is `value`, the type of the
+/// value that a widget sets, without their dictionaries and whatever the names and the nullability
+/// of the items of a list and of the fields of a struct.
+fn same_value_type(initial: &DataType, value: &DataType) -> bool {
+    match (dictionary_values(initial), value) {
+        (DataType::List(initial), DataType::List(value)) => {
+            same_value_type(initial.data_type(), value.data_type())
+        }
+        (DataType::Struct(initial), DataType::Struct(value)) => {
+            initial.len() == value.len()
+                && (initial.iter().zip(value)).all(|(initial, value)| {
+                    initial.name() == value.name()
+                        && same_value_type(initial.data_type(), value.data_type())
+                })
+        }
+        (initial, value) => initial == value,
+    }
+}
+
+/// The type `value` of the value that a widget sets, as an error names it.
+fn described(value: &DataType) -> String {
+    match value {
+        DataType::Struct(fields) => format!(
+            "a struct of the fields `low` and `high` of type {}",
+            fields[0].data_type()
+        ),
+        DataType::List(item) => format!("a list of {}", item.data_type()),
+        other => format!("a value of type {other}"),
+    }
 }
 
 /// Fails for values of `data_type` in a widget over a column of another type.

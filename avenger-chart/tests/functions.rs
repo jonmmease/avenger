@@ -523,7 +523,7 @@ fn cells(chart: &Chart, node: &proto::Node, column: &str) -> Vec<(Option<String>
                 Some(proto::node::Node::Concat(concat)) => (&concat.partition, false),
                 Some(proto::node::Node::Wrap(wrap)) => (&wrap.partition, false),
                 Some(proto::node::Node::Empty(empty)) => (&empty.partition, true),
-                None => panic!("a node"),
+                Some(proto::node::Node::Widget(_)) | None => panic!("a node with a partition"),
             };
             let value = partition
                 .iter()

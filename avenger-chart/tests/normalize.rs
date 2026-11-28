@@ -290,3 +290,151 @@ fn a_repeated_class_counts_once() {
     };
     same_chart(chart(true), chart(false));
 }
+
+/// The widgets of plots and of leaves take their default keys and count each class once, and the
+/// variables come in the order of their names, one for each name.
+#[test]
+fn widgets_of_plots_and_leaves_and_variables_have_one_form() {
+    let slider = |key: &str, target: Option<proto::WidgetTarget>, classes: &[&str]| proto::Widget {
+        key: key.to_string(),
+        classes: classes.iter().map(|class| class.to_string()).collect(),
+        kind: Some(proto::widget::Kind::Slider(proto::SliderWidget {
+            target,
+            domain: Some(proto::WidgetDomain {
+                domain: Some(proto::widget_domain::Domain::Explicit(ValueRef {
+                    index: 0,
+                })),
+            }),
+            step: Some(ValueRef { index: 1 }),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let root = |level: proto::Widget, filter: proto::Widget| {
+        let mut scatter = plot(vec![symbols(0)]);
+        plot_mut(&mut scatter).widgets = vec![filter];
+        row(vec![leaf("", level), scatter])
+    };
+    let filters = proto::Selection {
+        name: "filters".to_string(),
+        resolution: proto::SelectionResolution::Intersect as i32,
+        ..Default::default()
+    };
+    let domain = avenger_chart::list_value(Arc::new(Float64Array::from(vec![0.0, 10.0])));
+    let mut values = vec![domain];
+    values.extend(numbers(&[0.5, 4.0, 20.0, 4.0]));
+
+    let mut a = parts(
+        root(
+            slider("", variable_target("level"), &["wide", "wide"]),
+            slider("", selection_target("filters", "a"), &[]),
+        ),
+        values.clone(),
+    );
+    a.0.selections = vec![filters.clone()];
+    a.0.variables = vec![
+        variable("level", 2),
+        variable("bins", 3),
+        variable("level", 4),
+    ];
+
+    let mut b = parts(
+        root(
+            slider("level", variable_target("level"), &["wide"]),
+            slider("filters", selection_target("filters", "a"), &[]),
+        ),
+        values,
+    );
+    b.0.selections = vec![filters];
+    b.0.variables = vec![variable("bins", 3), variable("level", 2)];
+
+    let chart = same_chart(a, b);
+    let names: Vec<&str> = (chart.variables().iter())
+        .map(|variable| variable.name.as_str())
+        .collect();
+    assert_eq!(names, ["bins", "level"]);
+    let resolved = chart.resolve();
+    let keys: Vec<&str> = (resolved.widgets.iter())
+        .map(|group| group.key.as_str())
+        .collect();
+    assert_eq!(keys, ["level", "filters"]);
+    assert_eq!(resolved.widgets[0].widget.classes, ["wide"]);
+}
+
+/// A leaf holds no partition value of its own, so a value of the plot beside it stays below their
+/// concat in every way of writing it, and the clause of a widget that the leaf anchors names the
+/// leaf's id without a partition.
+#[test]
+fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
+    let slider = || proto::Widget {
+        key: "level".to_string(),
+        kind: Some(proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
+            target: selection_target("filters", "a"),
+            domain: Some(proto::WidgetDomain {
+                domain: Some(proto::widget_domain::Domain::Explicit(ValueRef {
+                    index: 0,
+                })),
+            }),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let clause = proto::Clause {
+        owner: "controls".to_string(),
+        widget: "level".to_string(),
+        conditions: vec![proto::Condition {
+            kind: Some(proto::condition::Kind::Range(proto::ValueRange {
+                column: "a".to_string(),
+                low: Some(ValueRef { index: 1 }),
+                ..Default::default()
+            })),
+        }],
+        ..Default::default()
+    };
+    // The plot declares the value in `a`, and its layer declares it in `b`.
+    let root = |on_layer: bool| {
+        let mut layer = symbols(0);
+        layer.widgets = vec![slider()];
+        let mut scatter = plot_with("scatter", vec![], vec![layer]);
+        match on_layer {
+            false => plot_mut(&mut scatter).partition = vec![value("sex", 2)],
+            true => {
+                let Some(proto::plot::Coord::Cartesian(cartesian)) =
+                    plot_mut(&mut scatter).coord.as_mut()
+                else {
+                    panic!("a Cartesian plot");
+                };
+                cartesian.layers[0].partition = vec![value("sex", 2)];
+            }
+        }
+        let mut node = row(vec![leaf("controls", slider()), scatter]);
+        concat_mut(&mut node).resolve = Some(proto::Resolve {
+            independent_widgets: vec!["level".to_string()],
+            ..Default::default()
+        });
+        node
+    };
+    let domain = avenger_chart::list_value(Arc::new(Float64Array::from(vec![0.0, 10.0])));
+    let mut values = vec![domain];
+    values.extend(numbers(&[2.0]));
+    values.extend(strings(&["female"]));
+    let with = |on_layer: bool| {
+        let mut parts = parts(root(on_layer), values.clone());
+        parts.0.selections = vec![proto::Selection {
+            name: "filters".to_string(),
+            resolution: proto::SelectionResolution::Intersect as i32,
+            initial: vec![clause.clone()],
+        }];
+        parts
+    };
+    let chart = same_chart(with(false), with(true));
+    let resolved = chart.resolve();
+    assert!(resolved.tree.partitions["root.concat"].is_empty());
+    assert!(resolved.tree.partitions["root.concat.children[0].widget"].is_empty());
+    assert!(resolved.tree.partitions["root.concat.children[1].plot"].contains_key("sex"));
+    let anchors: Vec<String> = (resolved.widgets.iter())
+        .map(|group| group.anchor.as_ref().unwrap().name())
+        .collect();
+    assert_eq!(anchors, ["controls", "scatter[sex=female]"]);
+    assert_eq!(chart.selections()[0].initial[0].owner, "controls");
+}

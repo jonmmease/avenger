@@ -35,13 +35,16 @@ fn cars_with(cars: RecordBatch, widgets: Vec<WidgetBuilder>) -> Chart {
 
 fn radio() -> WidgetBuilder {
     let data = WidgetDomain::data(WidgetDataDomain::builder());
-    Widget::radio(RadioWidget::new("filter", "origin", data).clear_label("All")).key("origin")
+    Widget::radio(
+        RadioWidget::new(SelectionTarget::new("filter", "origin"), data).clear_label("All"),
+    )
+    .key("origin")
 }
 
 fn slider() -> WidgetBuilder {
     let data = WidgetDomain::data(WidgetDataDomain::builder());
     Widget::slider(
-        SliderWidget::new("filter", "weight", data)
+        SliderWidget::new(SelectionTarget::new("filter", "weight"), data)
             .comparison(SliderComparison::AtLeast)
             .step(100.0),
     )

@@ -514,8 +514,7 @@ fn combined_charts_share_the_widgets_that_they_declare() {
     // A scatter plot whose layer declares a magnitude filter over `a`, which writes `filters`.
     let filtered = || {
         let magnitude = Widget::range_slider(RangeSliderWidget::new(
-            "filters",
-            "a",
+            SelectionTarget::new("filters", "a"),
             WidgetDataDomain::builder(),
         ))
         .key("magnitude");
@@ -539,6 +538,135 @@ fn combined_charts_share_the_widgets_that_they_declare() {
         assert_eq!(resolved.widgets[0].members.len(), 2);
         assert!(resolved.widgets[0].anchor.is_none());
     }
+}
+
+/// An overlay takes widget leaves among its nodes, at any place, and declares their widgets on its
+/// plot, after the widgets of the overlaid plots.
+#[test]
+fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
+    let slider = |key: &str| {
+        Widget::range_slider(RangeSliderWidget::new(
+            SelectionTarget::new("filters", "a"),
+            WidgetDomain::explicit(vec![0.0, 5.0]),
+        ))
+        .key(key)
+    };
+    let scatter = || {
+        Plot::cartesian([CartesianLayer::symbol(
+            points(),
+            SymbolMark::builder().x("a").y("b"),
+        )])
+    };
+    // A chart of one widget, whose root is a leaf, holds no table.
+    let panel = Chart::builder(WidgetNode::new(slider("leaf")).id("controls"))
+        .selections([Selection::new("filters", SelectionResolution::Intersect)])
+        .build()
+        .unwrap();
+    assert!(panel.tables().is_empty());
+    assert!(matches!(panel.root().node, Some(node::Node::Widget(_))));
+
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(panel.clone()),
+        scatter().widgets([slider("plot")]).into(),
+        WidgetNode::new(slider("last")).into(),
+    ]))
+    .build()
+    .unwrap();
+    let plot = root_plot(&chart);
+    let keys: Vec<&str> = plot
+        .widgets
+        .iter()
+        .map(|widget| widget.key.as_str())
+        .collect();
+    assert_eq!(keys, ["plot", "leaf", "last"]);
+    assert_eq!(layers(plot).len(), 1);
+    // The id of a leaf does not carry over to the plot.
+    assert_eq!(plot.id, "");
+    assert_eq!(chart.selections().len(), 1);
+    assert_eq!(chart.resolve().widgets.len(), 3);
+
+    // A plot with layers of its own holds the widgets of the leaves that it overlays.
+    let chart = Chart::builder(scatter().overlay([panel.clone()]))
+        .build()
+        .unwrap();
+    assert_eq!(root_plot(&chart).widgets.len(), 1);
+
+    // An overlay of leaves alone has no plot.
+    fails(
+        Chart::builder(Plot::overlay([panel.clone(), panel])).build(),
+        "root.plot.overlay",
+        "no plot that holds their widgets",
+    );
+}
+
+/// A widget leaf has no partition, and a plot that overlays two plots that each declare a key
+/// among their own widgets declares the key twice, which the format rejects.
+#[test]
+fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots() {
+    let slider = || {
+        Widget::range_slider(RangeSliderWidget::new(
+            SelectionTarget::new("filters", "a"),
+            WidgetDomain::explicit(vec![0.0, 5.0]),
+        ))
+        .key("magnitude")
+    };
+    let filters = || [Selection::new("filters", SelectionResolution::Intersect)];
+    let leaf = NodeBuilder::from(WidgetNode::new(slider()))
+        .partition([PartitionValue::new("sex", "female")]);
+    fails(
+        Chart::builder(leaf).selections(filters()).build(),
+        "root.widget",
+        "a widget leaf takes no partition value",
+    );
+    let scatter = || {
+        Plot::cartesian([CartesianLayer::symbol(
+            points(),
+            SymbolMark::builder().x("a").y("b"),
+        )])
+        .widgets([slider()])
+    };
+    fails(
+        Chart::builder(Plot::overlay([scatter(), scatter()]))
+            .selections(filters())
+            .build(),
+        "root.plot.widgets[1].key",
+        "a plot declares the key `magnitude` at most once",
+    );
+}
+
+/// The variables of the charts that a builder embeds join the builder's own, and equal variables
+/// with one name count as one.
+#[test]
+fn embedded_charts_bring_their_variables() {
+    let panel = |initial: i64| {
+        let bins = Widget::slider(SliderWidget::new(
+            WidgetTarget::variable("bins"),
+            WidgetDomain::explicit(vec![5_i64, 50]),
+        ));
+        Chart::builder(WidgetNode::new(bins))
+            .variables([Variable::new("bins", initial)])
+            .build()
+            .unwrap()
+    };
+    let row = |left: i64, right: i64| {
+        Chart::builder(Concat::new(Direction::Row).children([panel(left), panel(right)])).build()
+    };
+    let chart = row(20, 20).unwrap();
+    let [bins] = chart.variables() else {
+        panic!("one variable: {:?}", chart.variables());
+    };
+    let initial = chart.value(bins.initial.as_ref().unwrap());
+    assert_eq!(
+        initial
+            .as_primitive::<arrow::datatypes::Int64Type>()
+            .value(0),
+        20
+    );
+    // The two leaves are copies of one widget, whose key is the name of the variable.
+    let resolved = chart.resolve();
+    assert_eq!(resolved.widgets[0].key, "bins");
+    assert_eq!(resolved.widgets[0].members.len(), 2);
+    fails(row(20, 30), "variables", "two variables with the key");
 }
 
 #[test]

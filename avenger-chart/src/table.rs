@@ -177,6 +177,7 @@ fn place(
     tables: &mut Tables,
 ) -> Result<()> {
     let tracks = [start[0]..start[0] + span[0], start[1]..start[1] + span[1]];
+    // A widget leaf takes its place as a plot does, and gives its tracks no size.
     if !matches!(node.node, Some(Node::Empty(_))) {
         tables.places.insert(
             path.to_string(),

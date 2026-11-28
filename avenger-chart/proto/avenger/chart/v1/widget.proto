@@ -1,6 +1,6 @@
-// The widgets of layers: sliders, range sliders, radio groups, check box lists, and check boxes
-// that write clauses of the chart's selections, and mode widgets that turn the chart's modes on and
-// off.
+// The widgets of a chart: sliders, range sliders, radio groups, check box lists, and check boxes
+// that write clauses of the chart's selections or set its variables, and mode widgets that turn
+// the chart's modes on and off, with the variables that widgets set.
 
 syntax = "proto3";
 
@@ -12,22 +12,40 @@ import "avenger/chart/v1/scale.proto";
 import "avenger/chart/v1/side.proto";
 import "avenger/chart/v1/value.proto";
 
-// A widget that a layer declares, as a layer declares the scale of a channel. The kinds of this
-// file write selections: each targets a column of the layer's table with its `column` and writes
-// one clause of its `selection`. Such a widget is to a selection what a legend is to a
-// scale, and the clause is its whole state, so the widget draws the clause of its identity in
-// the selection's state, its initial clause sets its first value, and a chart update keeps it as it
-// keeps the clause of a brush.
+// A widget: a slider, a range slider, a radio group, a check box list, or a check box, which
+// writes a clause of a selection or sets a variable of the chart, as `WidgetTarget` describes, or
+// a mode widget, which turns the chart's modes on and off.
+//
+// A chart declares a widget in one of three places. A layer declares a widget as it declares the
+// scale of a channel, and a plot declares one in `Plot.widgets`: both draw in the guide area of
+// the plot, with its legends. A `WidgetNode` is a leaf of the tree whose content is one widget,
+// which draws in a cell of its own.
+//
+// A widget of a selection targets a column with the `column` of its target and writes one clause
+// of its `selection`. Such a widget is to a selection what a legend is to a scale, and the clause
+// is its whole state, so the widget draws the clause of its identity in the selection's state, its
+// initial clause sets its first value, and a chart update keeps it as it keeps the clause of a
+// brush. A widget of a variable writes no clause: its state is the value of its variable, as
+// `Variable` describes.
+//
+// A widget of a layer reads the layer's table: the column of its selection target is a column of
+// the table or a partition column of the layer, and its domain can be a data domain. A widget of
+// a plot or of a leaf reads no table. Its domain is explicit or a summary, and the column of its
+// selection target is only a name, which the clause tests in the rows of the layers that read the
+// selection. The type of that column is the type of the values of the widget's domain, or for a
+// check box, the type of its `value`. A widget of a variable has no column, so its domain is
+// explicit or a summary wherever the widget is declared.
 //
 // The declarations of one key are copies of one widget. Copies are shared by default at every
-// level: the layers of a plot, the children of a concat or a wrap, and the facets of a facet grid.
+// level: a plot with its layers, the children of a concat or a wrap, and the facets of a facet
+// grid, so a leaf and a widget of a plot with one key are one widget that draws in both places.
 // The key in the `independent_widgets` of the resolve of a plot, a concat, or a wrap, as `Resolve`
 // describes, makes the copies below it independent, so each layer or each child keeps its own
-// widget. The copies of one widget
-// are its group, and they must agree, by the rule of `Scale`: their kinds, their selections, and
-// the types of their columns are equal, an option that one copy sets and another leaves unset
-// takes the set value, two that both set are equal, and their classes join. Their domains are of
-// one kind: summary and data domains merge, and explicit domains must be equal. The columns of the
+// widget, and a widget that the plot itself declares stays the plot's. The copies of one widget
+// are its group, and they must agree, by the rule of `Scale`: their kinds, their targets, and the
+// types of their columns are equal, an option that one copy sets and another leaves unset takes
+// the set value, two that both set are equal, and their classes join. Their domains are of one
+// kind: summary and data domains merge, and explicit domains must be equal. The columns of the
 // copies can differ by name, because each layer matches the clause by its own copy's column.
 //
 // A widget's identity is its key and the anchor of its group: the child of a concat or a wrap, or
@@ -37,37 +55,47 @@ import "avenger/chart/v1/value.proto";
 // clause names its key in `Clause.widget` and its anchor in `Clause.owner` and `Clause.partition`,
 // and leaves `owner` empty for a group that anchors at the root.
 //
-// The `widget` rule of a concat's `parts` decides how many times it draws a widget whose
-// group it holds: once for the concat by default, once for each lane of plots that line up, or once
-// for each plot of the group, whose drawings show one value and move together. A widget whose group
-// is one plot draws beside that plot.
+// The `widget` rule of a concat's `parts` decides how many times it draws a widget of plots and
+// layers whose group it holds: once for the concat by default, once for each lane of plots that
+// line up, or once for each plot of the group, whose drawings show one value and move together. A
+// widget whose group is one plot draws beside that plot. Each leaf of a group draws the widget in
+// its own cell.
 message Widget {
   // The key, which lines the declaration up with the other copies of the widget. Keys are not
   // unique, and they have their own namespace, apart from the ids of nodes and layers. When empty,
-  // the key is the name of the widget's selection, or for a mode widget, the name of its group or
-  // its toggle, which a reader writes into the canonical form. So two widgets of one selection in
-  // one layer, or two widgets of different kinds of one selection that share one widget, need
-  // their own keys.
+  // the key is the name of the widget's selection or of its variable, or for a mode widget, the
+  // name of its group or its toggle, which a reader writes into the canonical form. So two
+  // widgets of one selection in one layer or in one plot, or two widgets of different kinds of one
+  // selection that share one widget, need their own keys.
   string key = 1;
   // The title, Typst markup unless its syntax is plain, as for every `Title`. When unset, the
-  // title is the name of the widget's column, as plain text, the title of a mode widget of a
-  // toggle is the toggle's label, as Typst markup, and a mode widget of a group has no title.
-  // An empty text keeps that title, and a title that does not show draws no title.
+  // title is the name of the column of the widget's selection target or the name of its variable,
+  // as plain text, the title of a mode widget of a toggle is the toggle's label, as Typst markup,
+  // and a mode widget of a group has no title. An empty text keeps that title, and a title that
+  // does not show draws no title.
   Title title = 2;
-  // The side of the plot or the concat that the widget stands on. When unset, the styles give it.
+  // The side of the plot or the concat that the widget stands on, where it draws in a guide area.
+  // When unset, the styles give it. A leaf draws in its cell, whatever the side.
   Side orient = 3;
   // The class names of the widget, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 4;
+  // The width of the widget, in pixels, more than 0 and finite. When unset, a leaf fills the
+  // width of its cell, and a widget in the guide area of a plot takes the preferred width of its
+  // content.
+  optional double width = 5;
   // The kind of the widget, with its options.
   //
-  // The sliders, whose domains are intervals, write a `ValueRange`, and the radio group, the check
-  // box list, and the check box, whose domains are items, write a `ValueSet`, each with one
-  // condition over its column, named with `CHANNEL_UNSPECIFIED`. In its clear state, a
-  // widget writes no clause, so it does not constrain the rows, including the rows whose value is
-  // null or outside its domain.
+  // On a selection, the sliders, whose domains are intervals, write a `ValueRange`, and the radio
+  // group, the check box list, and the check box, whose domains are items, write a `ValueSet`,
+  // each with one condition over its column, named with `CHANNEL_UNSPECIFIED`. In its clear state,
+  // a widget writes no clause, so it does not constrain the rows, including the rows whose value
+  // is null or outside its domain.
   //
-  // A mode widget writes no clause: it turns the chart's modes on and off.
+  // On a variable, each kind sets a value of its own type, as its message describes, and has no
+  // clear state.
+  //
+  // A mode widget writes no clause and sets no variable: it turns the chart's modes on and off.
   oneof kind {
     option (avenger.chart.v1.required_oneof) = true;
     SliderWidget slider = 10;
@@ -79,13 +107,54 @@ message Widget {
   }
 }
 
+// What a widget writes: a clause of a selection, or the value of a variable.
+message WidgetTarget {
+  oneof target {
+    option (avenger.chart.v1.required_oneof) = true;
+    // A selection and the column that the widget's clause tests.
+    SelectionTarget selection = 1;
+    // The name of a variable of `Chart.variables`, which the widget sets. The widgets that target
+    // one variable have one key, so they are copies of one widget.
+    string variable = 2 [(avenger.chart.v1.required) = true];
+  }
+}
+
+// A selection that a widget writes, with the column that its clause tests.
+message SelectionTarget {
+  // The name of the selection, a selection of `Chart.selections`.
+  string selection = 1 [(avenger.chart.v1.required) = true];
+  // The column that the widget's clause tests: for a widget of a layer, a column of the layer's
+  // table or a partition column of the layer, and for a widget of a plot or of a leaf, a name
+  // alone, which the format checks against no table.
+  string column = 2 [(avenger.chart.v1.required) = true];
+}
+
+// A variable of a chart: a named value that a widget sets and the host reads, as the host reads
+// a selection to run a query. Nothing in the chart reads a variable. The state of a chart holds
+// the value of each variable, as it holds the clauses of each selection: a widget of the variable
+// draws the value, a gesture writes it, and a `ChartChange` reports it.
+message Variable {
+  // The name. It is not the name of a selection of the chart. Two variables with one name are
+  // not a conflict when their initial values are equal: they count as one variable, as the
+  // variables of two charts that combine do.
+  string name = 1 [(avenger.chart.v1.required) = true];
+  // The value before any gesture, a scalar whose Arrow type is the type of the variable, which
+  // the kind of the widgets that target the variable decides: the type of the domain of a slider,
+  // a struct of the fields `low` and `high` of the type of the domain of a range slider, the type
+  // of the items of a radio group, a list of the type of the items of a check box list, and a
+  // Boolean for a check box. The value can be null, which no widget draws as a value: a slider
+  // draws its thumb at the start of its domain, a range slider its thumbs at the ends, a radio
+  // group no chosen item, a check box list no checked item, and a check box unchecked.
+  ValueRef initial = 2 [(avenger.chart.v1.required) = true];
+}
+
 // A slider with one thumb over its domain of numbers, dates, or timestamps.
 //
-// An `equal` slider writes the bin of its step: a range from the thumb's value to the value plus
-// the step, without its end, as the format records a click on the bin of a histogram, so a slider
-// of whole years with a step of 1 picks one year. An `at_least` slider writes a range from the
-// thumb's value without a high end, and an `at_most` slider a range up to the value, with it,
-// without a low end.
+// On a selection, an `equal` slider writes the bin of its step: a range from the thumb's value to
+// the value plus the step, without its end, as the format records a click on the bin of a
+// histogram, so a slider of whole years with a step of 1 picks one year. An `at_least` slider
+// writes a range from the thumb's value without a high end, and an `at_most` slider a range up to
+// the value, with it, without a low end.
 //
 // A thumb at an end of the domain leaves that end of the range open, because the end of a slider
 // means the value and beyond. So an `at_least` slider at the start of its domain, or an `at_most`
@@ -93,26 +162,27 @@ message Widget {
 // slider has no clear state. An open end draws its thumb at the domain's current end, so the thumb
 // follows the end when a chart update brings a new domain. A slider without a clause draws its
 // thumb at its open end, or an `equal` slider at the start of its domain.
+//
+// On a variable, a slider sets the value at its thumb, in the type of its domain, and a thumb at
+// an end of the domain sets the value of that end.
 message SliderWidget {
-  // The name of the selection that the widget writes, a selection of `Chart.selections`.
-  string selection = 1 [(avenger.chart.v1.required) = true];
-  // The column of the layer's table, or a partition column of the layer, that the widget's clause
-  // checks.
-  string column = 2 [(avenger.chart.v1.required) = true];
+  // What the widget writes.
+  WidgetTarget target = 1 [(avenger.chart.v1.required) = true];
   // The extent that the thumb runs over.
-  WidgetDomain domain = 3 [(avenger.chart.v1.required) = true];
-  // How the clause compares the rows' values with the thumb's.
-  SliderComparison comparison = 4;
+  WidgetDomain domain = 2 [(avenger.chart.v1.required) = true];
+  // How the clause compares the rows' values with the thumb's. A slider of a variable writes no
+  // clause, so it leaves the comparison unset.
+  SliderComparison comparison = 3;
   // The step between the values of the thumb: a number for a domain of numbers, or a duration for
-  // a domain of dates or timestamps, more than 0. An `equal` slider requires it, because it writes
-  // the step's bin. When unset, the thumb moves continuously.
-  ValueRef step = 5;
+  // a domain of dates or timestamps, more than 0. An `equal` slider of a selection requires it,
+  // because it writes the step's bin. When unset, the thumb moves continuously.
+  ValueRef step = 4;
   // The readout of the thumb's value. When unset, the styles give the readout.
-  Labels readout = 6;
+  Labels readout = 5;
 }
 
 enum SliderComparison {
-  // Unset, so the slider is `SLIDER_COMPARISON_EQUAL`.
+  // Unset, so a slider of a selection is `SLIDER_COMPARISON_EQUAL`.
   SLIDER_COMPARISON_UNSPECIFIED = 0;
   // The rows in the bin of the step at the thumb's value.
   SLIDER_COMPARISON_EQUAL = 1;
@@ -122,73 +192,72 @@ enum SliderComparison {
   SLIDER_COMPARISON_AT_MOST = 3;
 }
 
-// A slider with two thumbs over its domain of numbers, dates, or timestamps, which writes a range
-// from the low thumb to the high thumb, with both ends. A thumb at an end of the domain leaves that
-// end of the range open, so both thumbs at the ends write a range without ends, which is no
-// clause: its clear state. A range slider without a clause draws its thumbs at the ends of its
-// domain.
+// A slider with two thumbs over its domain of numbers, dates, or timestamps. On a selection, it
+// writes a range from the low thumb to the high thumb, with both ends. A thumb at an end of the
+// domain leaves that end of the range open, so both thumbs at the ends write a range without
+// ends, which is no clause: its clear state. A range slider without a clause draws its thumbs at
+// the ends of its domain.
+//
+// On a variable, a range slider sets a struct of the fields `low` and `high`, the values at its
+// two thumbs, each in the type of its domain.
 message RangeSliderWidget {
-  // The name of the selection that the widget writes, a selection of `Chart.selections`.
-  string selection = 1 [(avenger.chart.v1.required) = true];
-  // The column of the layer's table, or a partition column of the layer, that the widget's clause
-  // checks.
-  string column = 2 [(avenger.chart.v1.required) = true];
+  // What the widget writes.
+  WidgetTarget target = 1 [(avenger.chart.v1.required) = true];
   // The extent that the thumbs run over.
-  WidgetDomain domain = 3 [(avenger.chart.v1.required) = true];
+  WidgetDomain domain = 2 [(avenger.chart.v1.required) = true];
   // The step between the values of the thumbs, as for `SliderWidget.step`. When unset, the thumbs
   // move continuously.
-  ValueRef step = 4;
+  ValueRef step = 3;
   // The readouts of the thumbs' values. When unset, the styles give the readouts.
-  Labels readout = 5;
+  Labels readout = 4;
 }
 
-// A radio group of the items of its domain, which writes a set of the chosen item. Its clear state
-// is the item that clears, or no item chosen.
+// A radio group of the items of its domain. On a selection, it writes a set of the chosen item,
+// and its clear state is the item that clears, or no item chosen.
+//
+// On a variable, a radio group sets the chosen item, in the type of its items, or null when the
+// item that clears is chosen.
 message RadioWidget {
-  // The name of the selection that the widget writes, a selection of `Chart.selections`.
-  string selection = 1 [(avenger.chart.v1.required) = true];
-  // The column of the layer's table, or a partition column of the layer, that the widget's clause
-  // checks.
-  string column = 2 [(avenger.chart.v1.required) = true];
+  // What the widget writes.
+  WidgetTarget target = 1 [(avenger.chart.v1.required) = true];
   // The items, in their order.
-  WidgetDomain domain = 3 [(avenger.chart.v1.required) = true];
+  WidgetDomain domain = 2 [(avenger.chart.v1.required) = true];
   // The labels of the items. When unset, the styles give them.
-  Labels labels = 4;
-  // The label of an item before the others that clears the widget's clause, such as `All
-  // regions`, as Typst markup, or empty for no such item.
-  string clear_label = 5 [(avenger.chart.v1.markup) = true];
+  Labels labels = 3;
+  // The label of an item before the others that clears the widget, such as `All regions`, as
+  // Typst markup, or empty for no such item. The item clears the clause of a widget of a
+  // selection, and sets the variable of a widget of a variable to null.
+  string clear_label = 4 [(avenger.chart.v1.markup) = true];
 }
 
-// A list of check boxes, one for each item of its domain, which writes a set of the checked items.
-// With every item checked, it writes no clause, its clear state, and with none checked, it writes
-// an empty set, which matches no row.
+// A list of check boxes, one for each item of its domain. On a selection, it writes a set of the
+// checked items. With every item checked, it writes no clause, its clear state, and with none
+// checked, it writes an empty set, which matches no row.
+//
+// On a variable, a check box list sets a list of the checked items, in the order of its domain.
 message CheckboxesWidget {
-  // The name of the selection that the widget writes, a selection of `Chart.selections`.
-  string selection = 1 [(avenger.chart.v1.required) = true];
-  // The column of the layer's table, or a partition column of the layer, that the widget's clause
-  // checks.
-  string column = 2 [(avenger.chart.v1.required) = true];
+  // What the widget writes.
+  WidgetTarget target = 1 [(avenger.chart.v1.required) = true];
   // The items, in their order.
-  WidgetDomain domain = 3 [(avenger.chart.v1.required) = true];
+  WidgetDomain domain = 2 [(avenger.chart.v1.required) = true];
   // The labels of the items. When unset, the styles give them.
-  Labels labels = 4;
+  Labels labels = 3;
 }
 
-// A check box, which writes a set of its value when checked, and no clause when unchecked, its
-// clear state. Its title is its label.
+// A check box. On a selection, it writes a set of its value when checked, and no clause when
+// unchecked, its clear state. On a variable, it sets a Boolean: whether it is checked. Its title
+// is its label.
 message CheckboxWidget {
-  // The name of the selection that the widget writes, a selection of `Chart.selections`.
-  string selection = 1 [(avenger.chart.v1.required) = true];
-  // The column of the layer's table, or a partition column of the layer, that the widget's clause
-  // checks.
-  string column = 2 [(avenger.chart.v1.required) = true];
-  // The value in the type of the column, such as `true`.
-  ValueRef value = 3 [(avenger.chart.v1.required) = true];
+  // What the widget writes.
+  WidgetTarget target = 1 [(avenger.chart.v1.required) = true];
+  // The value that a checked box of a selection selects, in the type of the column, such as
+  // `true`. A check box of a selection sets it, and a check box of a variable leaves it unset.
+  ValueRef value = 2;
 }
 
 // A widget of the chart's modes, which turns them on and off and draws whether they are on. It
-// writes no clause, so it has no selection and no domain. Copies of a mode widget agree as copies
-// of the other kinds do.
+// writes no clause and sets no variable, so it has no target and no domain. Copies of a mode
+// widget agree as copies of the other kinds do.
 message ModeWidget {
   // The modes that the widget turns on and off.
   oneof modes {
@@ -203,8 +272,9 @@ message ModeWidget {
 
 // Where a widget's domain comes from: the extent of a slider's thumbs, or the items of a radio
 // group or a check box list. The values of each kind are in the type of the widget's column, and
-// the domain's type is the type of the widget's values. A widget domain does not depend on the size
-// of the chart, so a renderer fits it once for each chart.
+// the domain's type is the type of the widget's values. A widget that reads no table, or that has
+// no column, takes the type of its values from its domain. A widget domain does not depend on the
+// size of the chart, so a renderer fits it once for each chart.
 message WidgetDomain {
   oneof domain {
     option (avenger.chart.v1.required_oneof) = true;
@@ -216,7 +286,9 @@ message WidgetDomain {
     WidgetSummaryDomain summary = 2;
     // The renderer fits the widget's column in the tables of the layers of the widget's group. A
     // producer that filters its tables by the widget's own selection gives the widget a summary,
-    // because a data domain over filtered rows shrinks to the rows that the widget kept.
+    // because a data domain over filtered rows shrinks to the rows that the widget kept. It is
+    // valid only for a widget of a selection that a layer declares, which has a column of a
+    // table.
     WidgetDataDomain data = 3;
   }
 }

@@ -333,8 +333,8 @@ fn merge_domain(merged: &mut Option<Domain>, other: Option<&Domain>, same: &Same
 }
 
 /// Merges the copy `other` of a widget into `merged`, by the rule of `Widget`: their kinds are of
-/// one kind, an option that one sets is the merged value and those that both set must be equal, and
-/// their classes join. Summary and data domains merge, with their fit fields field by field into
+/// one kind, they write one selection or set one variable, an option that one sets is the merged
+/// value and those that both set must be equal, and their classes join. Summary and data domains merge, with their fit fields field by field into
 /// the domain of `merged`, and explicit domains must be equal. The columns of the copies can differ
 /// by name, so `merged` keeps its own.
 pub(crate) fn merge_widget(
@@ -347,6 +347,9 @@ pub(crate) fn merge_widget(
         != (other.kind.as_ref().map(std::mem::discriminant))
     {
         return Err("are of two kinds".to_string());
+    }
+    if (merged.selection(), merged.variable()) != (other.selection(), other.variable()) {
+        return Err("have different targets".to_string());
     }
     // The domains merge by their own rule, and the columns not at all, so the fields of the rest
     // merge one by one.

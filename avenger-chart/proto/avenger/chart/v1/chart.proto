@@ -16,8 +16,11 @@ import "avenger/chart/v1/resolve.proto";
 import "avenger/chart/v1/selection.proto";
 import "avenger/chart/v1/style.proto";
 import "avenger/chart/v1/tool.proto";
+import "avenger/chart/v1/value.proto";
+import "avenger/chart/v1/widget.proto";
 
-// A chart: a tree of nodes over data tables, and the selections that its plots write and read.
+// A chart: a tree of nodes over data tables, the selections that its plots and its widgets write
+// and its plots read, and the variables that its widgets set.
 //
 // A serialized chart is one `Chart` message. In an Arrow table, a chart is a `Binary`,
 // `LargeBinary`, or `BinaryView` value whose field has the metadata
@@ -64,7 +67,7 @@ import "avenger/chart/v1/tool.proto";
 //   list that is empty, or an enum that holds its zero value
 // - a `TableRef` or a `ValueRef` past the end of its list
 // - a column or a value of an Arrow type that is invalid for its field
-// - a name of a selection that the chart does not define
+// - a name of a selection or of a variable that the chart does not define
 // - an axis, a legend, a fit, or a tool of a kind that a comment says is invalid on its scale or
 //   its plot
 //
@@ -79,13 +82,15 @@ import "avenger/chart/v1/tool.proto";
 // default.
 //
 // Charts combine: placing their roots under a new concat or wrap, appending their tables, their
-// values, and their selections, and changing each `TableRef` and `ValueRef` to the new position of
-// its table or value gives a chart without other changes, because layers can refer to equal copies
-// of a table, partition values can stay on the old roots, selections with one name join, and the
-// specs of a shared scale merge. Two nodes or layers with one id and one partition are a conflict,
+// values, their selections, and their variables, and changing each `TableRef` and `ValueRef` to
+// the new position of its table or value gives a chart without other changes, because layers can
+// refer to equal copies of a table, partition values can stay on the old roots, selections with
+// one name join, equal variables with one name count as one, and the specs of a shared scale
+// merge. Two nodes or layers with one id and one partition are a conflict,
 // so the charts give them different ids or different partitions. Overlaying charts whose roots are
 // plots of one coordinate system moves their layers into one plot, which has one title and one
-// attribution. The outer sizes and the paddings of the charts that combine do not carry over,
+// attribution, and an overlay moves the widget of a chart whose root is a widget leaf into the
+// widgets of that plot. The outer sizes and the paddings of the charts that combine do not carry over,
 // because they belong to the canvas of a whole chart.
 message Chart {
   // The format version, which is 1 for these files. A reader rejects every other version, and this
@@ -167,6 +172,9 @@ message Chart {
   // they join into one mode at the place of the first, as the modes of two charts that combine
   // join, and they must be equal. Empty, the chart has no modes, and every tool is active.
   repeated Mode modes = 14;
+  // The variables of the chart, keyed by name, which its widgets set and its host reads, as
+  // `Variable` describes. Empty, the chart has no variables.
+  repeated Variable variables = 15;
 }
 
 // A message of the format outside a chart, with the values that its references refer to: the
@@ -222,6 +230,7 @@ message Node {
     Concat concat = 2;
     Wrap wrap = 3;
     Empty empty = 4;
+    WidgetNode widget = 5;
   }
 }
 
@@ -231,6 +240,21 @@ message Empty {
   // The partition of a child of a facet has the facet's column, so the facet labels the empty
   // cell.
   repeated PartitionValue partition = 1;
+}
+
+// A leaf of the tree whose content is one widget, which draws in a cell of its own: the root of a
+// chart of one widget, or a child of a row, a column, or a wrap, where it takes a track as a plot
+// does. It has no coordinate system, no scales, no guides, and no partition of its own. Its
+// widget reads no table, as `Widget` describes, and is a copy of its key like the widgets of
+// plots and layers, so a leaf beside a plot shares the widget of its key with that plot. A leaf
+// is not a child of a facet, whose children each hold a value of the facet's column.
+message WidgetNode {
+  // An id, or empty. With the partition of its ancestors, it identifies the leaf, as `Node`
+  // describes. A leaf that anchors the group of its widget has an id, as `Widget` describes. A
+  // stylesheet selects it with `#id`, with CSS escapes for an id that is not a CSS identifier.
+  string id = 1;
+  // The widget of the leaf.
+  Widget widget = 2 [(avenger.chart.v1.required) = true];
 }
 
 // One plot: layers of marks that draw into one coordinate system. A plot is the only node with a
@@ -295,6 +319,10 @@ message Plot {
   // The class names of the plot, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 13;
+  // The widgets that the plot declares, at most one for each key, which draw in its guide area
+  // and read no table, as `Widget` describes. They are copies of their keys as the widgets of the
+  // plot's layers are, so they share, anchor, and draw by the same rules.
+  repeated Widget widgets = 14;
 }
 
 // Children placed in a row or a column.

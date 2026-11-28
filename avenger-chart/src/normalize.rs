@@ -8,6 +8,7 @@
 //! - joins the selections with one name, orders the selections by name, and orders the initial
 //!   clauses of each by the tree order of their owners
 //! - joins the modes with one name at the place of the first, keeping the order of the modes
+//! - orders the variables by name, with one variable for each name
 //! - gives each widget without a key its default key
 //! - orders each other keyed list by its key, with one entry for each key, and the independent
 //!   widgets of each resolve by key
@@ -30,7 +31,7 @@ use prost::bytes::Bytes;
 use crate::{
     layer::MarkMessage,
     proto::{self, node::Node, plot::Coord},
-    resolve::{Identity, Tree},
+    resolve::{Identity, Tree, WidgetRef, WidgetSite},
     walk::{VisitTables, VisitValues},
     Chart,
 };
@@ -42,7 +43,7 @@ pub(crate) fn widget_keys(chart: &mut Chart) {
     fn visit(node: &mut proto::Node) {
         match node.node.as_mut() {
             Some(Node::Plot(plot)) => {
-                let widgets: Vec<&mut proto::Widget> = match plot.coord.as_mut() {
+                let layers: Vec<&mut proto::Widget> = match plot.coord.as_mut() {
                     Some(Coord::Cartesian(coord)) => (coord.layers.iter_mut())
                         .flat_map(|layer| &mut layer.widgets)
                         .collect(),
@@ -54,10 +55,15 @@ pub(crate) fn widget_keys(chart: &mut Chart) {
                         .collect(),
                     None => Vec::new(),
                 };
-                for widget in widgets {
+                for widget in plot.widgets.iter_mut().chain(layers) {
                     if widget.key.is_empty() {
                         widget.key = widget.default_key().to_string();
                     }
+                }
+            }
+            Some(Node::Widget(leaf)) => {
+                if let Some(widget) = leaf.widget.as_mut().filter(|widget| widget.key.is_empty()) {
+                    widget.key = widget.default_key().to_string();
                 }
             }
             Some(Node::Concat(concat)) => concat.children.iter_mut().for_each(visit),
@@ -97,16 +103,37 @@ pub(crate) fn tree(chart: &mut Chart) {
     hoist.node(root, "root", &BTreeMap::new());
     selections(&mut chart.message.selections, &owners, &chart.values);
     modes(&mut chart.message.modes);
+    // The variables with one name are equal in a valid chart.
+    by_key(&mut chart.message.variables, |variable| {
+        variable.name.clone()
+    });
     (chart.tables, chart.streams) =
         canonical_tables(&mut chart.message, &chart.tables, &chart.streams);
     chart.values = canonical_values(&mut chart.message, &chart.values);
 }
 
 /// The position of each owner of clauses in tree order, by the key of its widget and its identity:
-/// each identified plot, then its identified layers, then the widgets that its layers declare.
+/// each identified plot, then its identified layers, then the widgets that the plot and its layers
+/// declare, and the widget of each leaf at its place among the plots.
 fn owner_order(tree: &Tree) -> HashMap<Vec<u8>, usize> {
     let mut order = HashMap::new();
-    for plot in &tree.plots {
+    let widget = |order: &mut HashMap<Vec<u8>, usize>, declaration: &WidgetRef| {
+        let key = &declaration.widget.key;
+        if let Some(owner) = crate::resolve::widget_owner(tree, declaration.site, key) {
+            let position = order.len();
+            order.entry(owner_key(key, &owner)).or_insert(position);
+        }
+    };
+    // The declarations of widgets are in tree order: those of the leaves before a plot, then those
+    // of the plot and its layers.
+    let mut widgets = tree.widgets.iter().peekable();
+    for (index, plot) in tree.plots.iter().enumerate() {
+        while let Some(declaration) = widgets.next_if(|declaration| match declaration.site {
+            WidgetSite::Leaf(leaf) => tree.leaves[leaf].plots_before <= index,
+            WidgetSite::Plot(_) | WidgetSite::Layer(_) => false,
+        }) {
+            widget(&mut order, declaration);
+        }
         let layers = tree.layers[plot.layers.clone()].iter();
         let identities = (plot.identity.named().into_iter())
             .chain(layers.filter_map(|layer| layer.identity.named()));
@@ -114,18 +141,18 @@ fn owner_order(tree: &Tree) -> HashMap<Vec<u8>, usize> {
             let position = order.len();
             order.entry(owner_key("", identity)).or_insert(position);
         }
-        // The widgets that the plot's layers declare, by their keys and anchors, after the plot's
-        // tools and layers.
-        for layer in &tree.layers[plot.layers.clone()] {
-            for widget in layer.layer.widgets() {
-                if let Some(owner) = crate::resolve::widget_owner(tree, layer, &widget.key) {
-                    let position = order.len();
-                    order
-                        .entry(owner_key(&widget.key, &owner))
-                        .or_insert(position);
-                }
-            }
+        // The widgets that the plot and its layers declare, by their keys and anchors, after the
+        // plot's tools and layers.
+        while let Some(declaration) = widgets.next_if(|declaration| match declaration.site {
+            WidgetSite::Plot(plot) => plot == index,
+            WidgetSite::Layer(layer) => tree.layers[layer].plot == index,
+            WidgetSite::Leaf(_) => false,
+        }) {
+            widget(&mut order, declaration);
         }
+    }
+    for declaration in widgets {
+        widget(&mut order, declaration);
     }
     order
 }
@@ -155,6 +182,7 @@ fn local_node(node: &mut proto::Node, place: Place) {
         Node::Plot(plot) => {
             resolve(&mut plot.resolve);
             distinct(&mut plot.classes);
+            widgets(&mut plot.widgets);
             if place == Place::Cell {
                 plot.width = None;
                 plot.height = None;
@@ -187,6 +215,7 @@ fn local_node(node: &mut proto::Node, place: Place) {
             }
         }
         Node::Empty(_) => {}
+        Node::Widget(leaf) => widgets(leaf.widget.as_mut_slice()),
         Node::Concat(concat) => {
             resolve(&mut concat.resolve);
             distinct(&mut concat.classes);
@@ -301,6 +330,8 @@ impl Hoist<'_> {
             Node::Empty(empty) => {
                 empty.partition = self.declare(&format!("{path}.empty"), parent).0;
             }
+            // A widget leaf declares no partition values: its partition is its ancestors'.
+            Node::Widget(_) => {}
             Node::Concat(concat) => {
                 let path = format!("{path}.concat");
                 self.children(&path, &mut concat.partition, &mut concat.children, parent);
@@ -372,7 +403,7 @@ fn encoding(encoding: &mut proto::Encoding) {
     }
 }
 
-/// Rewrites the widgets of a layer: distinct classes.
+/// Rewrites the widgets of a layer, a plot, or a leaf: distinct classes.
 fn widgets(widgets: &mut [proto::Widget]) {
     for widget in widgets {
         distinct(&mut widget.classes);

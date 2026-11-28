@@ -101,24 +101,27 @@ fn fitted() -> WidgetDomainBuilder {
 /// beside it.
 fn widgets() -> [WidgetBuilder; 3] {
     let years = Widget::range_slider(
-        RangeSliderWidget::new(FILTER, YEAR, fitted())
+        RangeSliderWidget::new(SelectionTarget::new(FILTER, YEAR), fitted())
             .step(1.0)
             .readout(Labels::builder().format("d")),
     )
     .key("years")
     .title("Years");
     let rating = Widget::slider(
-        SliderWidget::new(FILTER, IMDB, fitted())
+        SliderWidget::new(SelectionTarget::new(FILTER, IMDB), fitted())
             .comparison(SliderComparison::AtLeast)
             .step(0.1)
             .readout(Labels::builder().format(".1f")),
     )
     .key("rating")
     .title("IMDB rating at least");
-    let genres = Widget::checkboxes(CheckboxesWidget::new(FILTER, GENRE, fitted()))
-        .key("genres")
-        .orient(Side::Right)
-        .title("Genres");
+    let genres = Widget::checkboxes(CheckboxesWidget::new(
+        SelectionTarget::new(FILTER, GENRE),
+        fitted(),
+    ))
+    .key("genres")
+    .orient(Side::Right)
+    .title("Genres");
     [years, rating, genres]
 }
 

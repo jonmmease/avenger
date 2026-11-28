@@ -429,6 +429,7 @@ impl Lowering<'_> {
                     .expect("the tree has every plot");
                 self.plot(plot, ids)
             }
+            Node::Widget(_) => unreachable!("{}", crate::evaluator::NO_WIDGET_LEAF),
             Node::Empty(_) => {
                 let id = ids.node(&path);
                 let SlabId::Node(cell) = id else {

@@ -30,11 +30,14 @@ use super::{model::is_map_entry, Messages, PACKAGE};
 /// The messages where the tree stops.
 const STOPS: [&str; 4] = ["ValueRef", "TableRef", "Table", "Encoding"];
 
-/// The composition nodes, each with its structural fields: its children, its partition, and what
-/// a composition sets, such as the direction of a concat. Their other fields are the options of
-/// the compositions.
+/// The composition nodes, each with its structural fields: its children, its partition, what a
+/// composition sets, such as the direction of a concat, and the widgets of a plot. Their other
+/// fields are the options of the compositions.
 pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 3] = [
-    ("Plot", &["partition", "cartesian", "polar", "geo"]),
+    (
+        "Plot",
+        &["partition", "cartesian", "polar", "geo", "widgets"],
+    ),
     ("Concat", &["direction", "children", "partition"]),
     ("Wrap", &["children", "partition"]),
 ];

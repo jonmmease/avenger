@@ -20,6 +20,7 @@ impl Checker<'_> {
         self.joined_selections()?;
         self.joined_modes()?;
         let resolved = resolve::resolve_tree(self.chart, tree)?;
+        self.variable_keys(&resolved.tree)?;
         self.clauses(&resolved.tree, &resolved.widgets)?;
         Ok(())
     }
@@ -46,6 +47,7 @@ impl Checker<'_> {
                 Some(Node::Plot(_)) => format!("{child_path}.plot"),
                 Some(Node::Concat(_)) => format!("{child_path}.concat"),
                 Some(Node::Wrap(_)) => format!("{child_path}.wrap"),
+                Some(Node::Widget(_)) => format!("{child_path}.widget"),
                 _ => format!("{child_path}.empty"),
             };
             let value = tree
@@ -102,6 +104,34 @@ impl Checker<'_> {
                 data_type,
                 &format!("{path}.facet.labels.format"),
             )?;
+        }
+        Ok(())
+    }
+
+    /// Checks that the widgets that target one variable have one key, so they are copies of one
+    /// widget.
+    fn variable_keys(&self, tree: &Tree) -> Result<()> {
+        let mut keys: HashMap<&str, (&str, &str)> = HashMap::new();
+        for declaration in &tree.widgets {
+            let Some(variable) = declaration.widget.variable() else {
+                continue;
+            };
+            let key = declaration.widget.key.as_str();
+            match keys.get(variable) {
+                Some((known, first)) if *known != key => {
+                    return Err(fail(
+                        format!("{}.key", declaration.path),
+                        format!(
+                            "the widgets `{known}` at `{first}` and `{key}` here set the variable \
+                             `{variable}`, and the widgets of one variable have one key"
+                        ),
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    keys.insert(variable, (key, &declaration.path));
+                }
+            }
         }
         Ok(())
     }
@@ -270,6 +300,14 @@ impl Checker<'_> {
                 format!(
                     "the widget `{}` sets the chart's modes and writes no clause",
                     clause.widget
+                ),
+            )),
+            Some(group) if group.widget.variable().is_some() => Err(fail(
+                path,
+                format!(
+                    "the widget `{}` sets the variable `{}` and writes no clause",
+                    clause.widget,
+                    group.widget.variable().unwrap_or_default()
                 ),
             )),
             Some(group) if writes(group) == selection.name => Ok(()),

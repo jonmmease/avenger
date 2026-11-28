@@ -266,6 +266,7 @@ fn composition(
             wrap.facet.as_ref(),
         ),
         Node::Empty(_) => return,
+        Node::Widget(_) => unreachable!("{}", crate::evaluator::NO_WIDGET_LEAF),
     };
     let (title_node, subtitle_node) = match title {
         Some(title) => {
@@ -329,7 +330,7 @@ fn composition(
             identify(tree, plot_node, &wrap.id, &wrap.classes);
             inline::wrap(tree, plot_node, wrap);
         }
-        Node::Empty(_) => unreachable!("an empty node has no nodes"),
+        Node::Empty(_) | Node::Widget(_) => unreachable!("an empty node has no nodes"),
     }
     if let Some(facet) = facet.filter(|facet| facet.display != Some(false)) {
         let facet_node = tree.add(plot_node, Element::Facet);

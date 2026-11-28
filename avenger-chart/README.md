@@ -1,6 +1,6 @@
 # avenger-chart
 
-The avenger chart format and its reader. A chart is a protobuf message of package `avenger.chart.v1`: a tree of plots, concats, and wraps over Arrow data tables, with the selections that its plots and widgets write and read, and the modes that decide which of its tools are active. A chart holds no runtime state and no size of its own, so a renderer draws it at any size, and a chart renders the same after a round trip through bytes. The crate depends on prost, Arrow, and thiserror only.
+The avenger chart format and its reader. A chart is a protobuf message of package `avenger.chart.v1`: a tree of plots, concats, wraps, and widget leaves over Arrow data tables, with the selections that its plots and widgets write and read, the variables that its widgets set, and the modes that decide which of its tools are active. A chart holds no runtime state and no size of its own, so a renderer draws it at any size, and a chart renders the same after a round trip through bytes. The crate depends on prost, Arrow, and thiserror only.
 
 ## The format
 
@@ -8,7 +8,7 @@ The `.proto` files are in `proto/avenger/chart/v1/`, and their comments are the 
 
 The data tables are Arrow IPC streams inside the message. A layer refers to its table by a `TableRef`, the position of the table in `Chart.tables`. The other Arrow values of a chart, such as constants, explicit domains, domain summaries, and partition values, are scalars that the fields of the message refer to by a `ValueRef`, so each value keeps its exact Arrow type.
 
-The schema decides the shape of a chart: a scale always has a type, a plot always has a coordinate system, and the oneofs hold the kinds of each. A rule that spans messages accepts each way of writing one chart that has one meaning. Keyed lists, such as partition values and initial clauses, come in any order, and two equal entries with one key count as one. Partition values can be declared on any node above the layers that hold them. Selections with one name join, and so do modes with one name. Equal copies of a table can stand in for one table. Two different entries with one key are a conflict, as are two layers whose shared scale has specs that disagree, and two copies of one widget that disagree.
+The schema decides the shape of a chart: a scale always has a type, a plot always has a coordinate system, and the oneofs hold the kinds of each. A rule that spans messages accepts each way of writing one chart that has one meaning. Keyed lists, such as partition values and initial clauses, come in any order, and two equal entries with one key count as one. Partition values can be declared on any node above the layers that hold them. Selections with one name join, and so do modes with one name, and equal variables with one name count as one. Equal copies of a table can stand in for one table. Two different entries with one key are a conflict, as are two layers whose shared scale has specs that disagree, and two copies of one widget that disagree.
 
 ## Reading a chart
 
@@ -29,7 +29,8 @@ The canonical form:
 - declares each partition value once, on the highest node whose layers and empty cells all hold it
 - joins the selections with one name, orders the selections by name, and orders the initial clauses of each selection by the tree order of their owners
 - orders each other keyed list by its key, with one entry for each key
-- gives each widget without a key its default key, the name of its selection, or of its mode widget's group or toggle
+- gives each widget without a key its default key, the name of its selection or of its variable, or of its mode widget's group or toggle
+- orders the variables by name, with one variable for each name
 - leaves out the fields that a comment says a reader ignores, such as the width of a plot in a cell of a wrap, and the option messages whose fields are all at their defaults where the comment says that leaving the message out means each default
 - holds one copy of each table, in the order of the first layer that refers to it, and the values in the order that `Chart.values` describes
 
@@ -152,7 +153,7 @@ The builders also compose charts:
 | Method | What it does |
 |---|---|
 | `From<Chart> for NodeBuilder` | A finished chart as a node, such as a child of a concat or a wrap, whose selections join the chart's and whose format syntaxes must agree with the chart's; its tables keep their IPC streams, and its width, height, and padding do not carry over |
-| `Plot::overlay`, `PlotBuilder::overlay` | Plots whose layers join the plot, after its own, where the plot's own fields win and the overlaid plots' fields must agree |
+| `Plot::overlay`, `PlotBuilder::overlay` | Plots whose layers join the plot, after its own, where the plot's own fields win and the overlaid plots' fields must agree, and widget leaves, at any place among the plots, whose widgets the plot declares. An overlay of widget leaves alone is an error |
 | `NodeBuilder::partition` | Partition values on the node's member, such as the cell of a finished chart in a facet |
 | `Node::partitions` | One node for each value of a column of a table, in the order in which the values appear or sorted, from the rows that hold the value |
 
@@ -198,22 +199,36 @@ A renderer or an app reads a chart through `Chart::resolve`, which builds the mo
 
 | Field of `Resolved` | What it holds |
 |---|---|
-| `tree` | The plots, the layers, and the concats, wraps, and facets with ids, in tree order, with their paths, their identities, by id or by path, and their partitions: the values that apply to every layer and empty cell below each node |
+| `tree` | The plots, the layers, the widget leaves, and the concats, wraps, and facets with ids, in tree order, with their paths, their identities, by id or by path, and their partitions: the values that apply to every layer and empty cell below each node. Its `widgets` are the declarations of widgets in tree order, each with its `WidgetSite`: a layer, a plot, or a leaf |
 | `scales` | The scales: the encodings that share each scale by the resolve rules and the share families, with the spec, the axis, and the legend that merge theirs, the node that owns the scale's axis or legend, and its identity |
 | `projections` | The geo plots that share each projection |
 | `tables` | The place of each node in its table of tracks, with the length that plots and concats fix for each track |
 | `matches` | The tracks whose lengths the plots of shared position scales and projections match |
-| `widgets` | The widgets: the copies of each key that share one widget by the resolve rules, with the declaration that merges theirs, the anchor that identifies the widget, and the node that holds its copies, whose part rules decide how many times it draws |
+| `widgets` | The widgets: the copies of each key that share one widget by the resolve rules, each the declaration of a layer, a plot, or a leaf, with the declaration that merges theirs, the anchor that identifies the widget, and the node that holds its copies, whose part rules decide how many times it draws |
 
 The `layer` module gives a view of a layer of any coordinate system, and its mark's encodings by channel.
 
-Plots, layers, concats, wraps, axes, legends, and facets share one namespace of identities, and two parts with one id and one partition are a conflict whatever their kinds, so an identity names one part of a chart. An app carries the views and the selections of a plot to a new chart by its identity, its id and its partition, so the plot of a facet keeps them when a new query reorders the facets. A plot or a layer without an id has the identity of its path in the tree and its partition, where the cells of a facet take `children[*]` for their index, so its tools keep their views in a new chart of the same structure, and start anew when the plot moves to another path. A view carries to a scale of the same type that scales the same fields. An id is needed only where something names the part: a stylesheet's `#id`, a selection's clauses, which name their owner by id, so a plot or a layer that declares a selection has one, as a plot whose navigation moves a scale whose domain reads a selection does, and the anchor of a widget.
+Plots, layers, concats, wraps, widget leaves, axes, legends, and facets share one namespace of identities, and two parts with one id and one partition are a conflict whatever their kinds, so an identity names one part of a chart. An app carries the views and the selections of a plot to a new chart by its identity, its id and its partition, so the plot of a facet keeps them when a new query reorders the facets. A plot or a layer without an id has the identity of its path in the tree and its partition, where the cells of a facet take `children[*]` for their index, so its tools keep their views in a new chart of the same structure, and start anew when the plot moves to another path. A view carries to a scale of the same type that scales the same fields. An id is needed only where something names the part: a stylesheet's `#id`, a selection's clauses, which name their owner by id, so a plot or a layer that declares a selection has one, as a plot whose navigation moves a scale whose domain reads a selection does, and the anchor of a widget.
 
-A widget is not one of these parts. Layers declare widgets under keys, which repeat: the declarations of one key are copies, and the resolve rules decide how many widgets they make, as they decide how many scales the encodings of a channel make. A widget's identity is its key with its anchor, the child or the layer that an independent rule made its group for, so a widget that the whole chart shares is its key alone, and the widgets of the facets of a facet grid are its key with each facet's plot. A widget's clause names its key in `Clause.widget` and its anchor in `Clause.owner` and `Clause.partition`, so it keeps its value across chart updates as a brush does. A declaration without a key takes the name of its selection, or for a mode widget the name of its group or its toggle, so two widgets of one selection in one layer, or two widgets of different kinds of one selection that share one widget, each need a key of their own.
+### Widgets
+
+A chart declares a widget in one of three places, and the place decides where the widget draws:
+
+| Declaration | Where it draws | What it reads |
+|---|---|---|
+| `widgets` of a layer | The guide area of the layer's plot, with its legends | The layer's table: the column of a selection target is a column of the table or a partition column, and the domain can be a data domain |
+| `Plot.widgets` | The guide area of the plot | No table: the domain is explicit or a summary |
+| `WidgetNode`, a leaf of the tree | A cell of its own: the root of a chart, or a track of a concat or a wrap, as a plot takes one | No table: the domain is explicit or a summary |
+
+A widget that reads no table takes the type of its values from its domain, or a check box from its `value`, and the column of its selection target is a name alone. `Widget.width` is the width of a widget in pixels. Without it, a leaf fills its cell, and a widget of a guide area takes the preferred width of its content. `PlotBuilder::overlay` moves the widget of a leaf into the plot that it overlays, so a producer composes a widget beside a chart with a concat and into a chart with an overlay.
+
+Each kind other than the mode widget has one `WidgetTarget`. A selection target names a selection and a column, and the widget writes one clause of the selection over the column. A variable target names a variable of `Chart.variables`, and the widget sets its value: the value at the thumb of a slider, a struct of the fields `low` and `high` for a range slider, the chosen item of a radio group or null, the list of the checked items of a check box list, and a Boolean for a check box. A `Variable` has a name, which no selection of the chart has, and an initial value, which gives its type and can be null. Nothing in a chart reads a variable: the host reads it, as it reads a selection to run a query. The widgets of one variable have one key, a widget of a variable has no column, so its domain is explicit or a summary on a layer too, and `comparison` and `value` belong to the widgets of selections.
+
+A widget is not one of the parts with identities. Layers, plots, and leaves declare widgets under keys, which repeat: the declarations of one key are copies, and the resolve rules decide how many widgets they make, as they decide how many scales the encodings of a channel make. So a leaf beside a plot and a widget of that plot with one key are one widget that draws twice. A widget's identity is its key with its anchor, the child or the layer that an independent rule made its group for, so a widget that the whole chart shares is its key alone, and the widgets of the facets of a facet grid are its key with each facet's plot. A leaf that anchors a widget has an id. A widget's clause names its key in `Clause.widget` and its anchor in `Clause.owner` and `Clause.partition`, so it keeps its value across chart updates as a brush does. A declaration without a key takes the name of its selection or of its variable, or for a mode widget the name of its group or its toggle, so two widgets of one selection in one layer or in one plot, or two widgets of different kinds of one selection that share one widget, each need a key of their own.
 
 ## Changes
 
-A `ChangeMessage` is what the reader of a chart changed, which the host that draws the chart sends to the host that builds it, such as a page to its server: the domains that a navigation settled, each by the identity of its scale, the clauses of the selections that a gesture wrote, the modes that are on, and whether the gesture ended. Its bytes are a `Fragment` of a `ChartChange`, so its domains and its clauses keep the Arrow types of their columns. `ChangeMessage::new` takes a `ChartChangeBuilder`, and `from_bytes` decodes a fragment and checks the change by the rules of a chart's clauses and partitions, so a change from a page or a network never reaches a reader unchecked. avenger-chart-eval's `change` module converts its clauses to and from avenger-selection's, and avenger-chart-app's `ChartChange::to_message` and `from_message` convert a whole change.
+A `ChangeMessage` is what the reader of a chart changed, which the host that draws the chart sends to the host that builds it, such as a page to its server: the domains that a navigation settled, each by the identity of its scale, the clauses of the selections that a gesture wrote, the values of the variables that a gesture set, the modes that are on, and whether the gesture ended. Its bytes are a `Fragment` of a `ChartChange`, so its domains and its clauses keep the Arrow types of their columns, and the values of its variables keep their types. `ChangeMessage::new` takes a `ChartChangeBuilder`, and `from_bytes` decodes a fragment and checks the change by the rules of a chart's clauses and partitions, so a change from a page or a network never reaches a reader unchecked. avenger-chart-eval's `change` module converts its clauses to and from avenger-selection's, and avenger-chart-app's `ChartChange::to_message` and `from_message` convert a whole change.
 
 ## Columns of charts
 
