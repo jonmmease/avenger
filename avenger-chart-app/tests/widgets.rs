@@ -208,6 +208,32 @@ async fn a_new_chart_with_other_widgets_draws_them() {
     assert!(marks(&scene(&app, false)).is_empty());
 }
 
+/// A new chart keeps the clause of a widget that it still declares, so the widget keeps its value
+/// when a query sends the chart again, and it drops the clause of a widget that it no longer
+/// declares, which nothing could draw or clear.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_chart_keeps_the_clause_of_a_widget_that_it_still_declares() {
+    let (mut app, updates, _) = app(cars_with(cars(), vec![radio()])).await;
+    let at = text_at(&scene(&app, false), "Japan").expect("the item's label");
+    send(&mut app, click(at)).await;
+
+    updates.send(ChartUpdate::new(cars_with(cars(), vec![radio(), slider()])));
+    refresh_until(&mut app, |app| app.state().widgets().len() == 2).await;
+    let widgets = app.state().widgets();
+    let radio = (widgets.iter()).find(|widget| widget.key == "origin");
+    let radio = radio.expect("the radio group");
+    let evaluator = app.state().evaluator();
+    assert_eq!(evaluator.widget_value(radio), WidgetValue::Item(Some(1)));
+    let clauses = &evaluator.selections()["filter"].clauses;
+    assert_eq!(clauses.len(), 1);
+    assert_eq!(clauses[0].owner, radio.owner());
+
+    updates.send(ChartUpdate::new(cars_with(cars(), vec![slider()])));
+    refresh_until(&mut app, |app| app.state().widgets().len() == 1).await;
+    let filter = app.state().evaluator().selections().get("filter");
+    assert!(filter.unwrap().clauses.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn clicks_on_mode_widgets_turn_the_modes_that_decide_the_active_tools() {
     let tools = [

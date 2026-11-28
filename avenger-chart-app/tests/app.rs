@@ -771,6 +771,64 @@ async fn the_clauses_of_one_app_s_change_apply_to_another_with_its_resolution() 
     assert!(!selections.contains_key("elsewhere"));
 }
 
+/// A scatter plot of the cars with the id `id`, alone or before a second plot `second`, in a
+/// chart that declares the union selection `brush`.
+fn brushed_plots(id: &str, with_second: bool) -> Chart {
+    let plot = |id: &str| {
+        let symbols = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+        Plot::cartesian([symbols]).id(id)
+    };
+    let chart = match with_second {
+        false => Chart::builder(plot(id)),
+        true => Chart::builder(Concat::new(Direction::Row).children([plot(id), plot("second")])),
+    };
+    chart
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .build()
+        .unwrap()
+}
+
+/// A new chart keeps the clauses that owners outside it wrote, such as the brush of another chart
+/// of its document, which the host set. It drops the clause of a plot that it no longer has, which
+/// nothing could draw or clear.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_chart_keeps_the_clauses_of_owners_that_were_never_its_own() {
+    let select = vec![ToolBuilder::from(Select::interval(
+        "brush",
+        IntervalSelect::builder(),
+    ))];
+    let (mut app, updates, _) = app(scatter(cars(), select)).await;
+    let [x, y, width, height] = app.state().plots()[0].rect;
+    let from = [x + width * 0.25, y + height * 0.1];
+    send(&mut app, drag(from, [x + width * 0.6, y + height * 0.9])).await;
+    let owners = |app: &AvengerApp<ChartAppState>| -> Vec<String> {
+        let clauses = &app.state().evaluator().selections()["brush"].clauses;
+        clauses.iter().map(|clause| clause.owner.clone()).collect()
+    };
+    assert_eq!(owners(&app), ["plot"]);
+
+    let mut clauses = app.state().evaluator().selections()["brush"]
+        .clauses
+        .clone();
+    let japan: arrow::array::ArrayRef = Arc::new(StringArray::from(vec!["Japan"]));
+    clauses.push(
+        avenger_selection::Clause::new("elsewhere")
+            .condition(avenger_selection::Condition::values("origin", None, japan)),
+    );
+    updates.set_clauses("brush", clauses);
+    refresh_until(&mut app, |app| owners(app).len() == 2).await;
+
+    // The new chart has the plot of the brush, and no node `elsewhere`.
+    updates.send(ChartUpdate::new(brushed_plots("plot", true)));
+    refresh_until(&mut app, |app| app.state().plots().len() == 2).await;
+    assert_eq!(owners(&app), ["plot", "elsewhere"]);
+
+    // The next chart has another plot in the place of the plot of the brush.
+    updates.send(ChartUpdate::new(brushed_plots("other", false)));
+    refresh_until(&mut app, |app| app.state().plots().len() == 1).await;
+    assert_eq!(owners(&app), ["elsewhere"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_modes_on_of_a_state_turn_on_and_turn_off_toggles() {
     let symbols = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));

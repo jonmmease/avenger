@@ -1,6 +1,9 @@
 //! The preparation of a chart, which reads it once, and its evaluation at a size.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use arrow::{
     array::{ArrayRef, RecordBatch},
@@ -854,7 +857,13 @@ impl ChartEvaluator {
             }
         }
         let projections = self.carry_projections(&projection_identities, options);
-        let states = carry_states(&self.state.selections, states, &new_resolved, options);
+        let states = carry_states(
+            &self.state.selections,
+            states,
+            &old_resolved,
+            &new_resolved,
+            options,
+        );
         drop(new_resolved);
         // An equal style tree keeps the computed styles, which the same cascade computed.
         if tree != self.tree {
@@ -1393,39 +1402,54 @@ impl ChartEvaluator {
     }
 }
 
-/// The states of the selections of a new chart, whose models are `resolved`, by `options`, from
-/// the states `old` of the old chart and the initial states `initial` of the new chart. A clause of
-/// a selection that is not global carries when its owner is a plot or a layer of the new chart,
-/// which can draw and clear it.
+/// The names of the owners of the clauses that the chart of `resolved` can hold of its own: the
+/// ids of its plots, its layers, and its nodes, and the owner names of its widgets.
+fn clause_owners(resolved: &Resolved) -> BTreeSet<String> {
+    let widgets = resolved.widgets.iter().map(|group| {
+        let anchor = (group.anchor.as_ref()).map_or("", |anchor| anchor.given_id().unwrap_or(""));
+        Identity::owner_name(&group.key, anchor)
+    });
+    (resolved.tree.identities())
+        .filter_map(|(identity, _)| identity.given_id().map(String::from))
+        .chain(widgets)
+        .collect()
+}
+
+/// The states of the selections of a new chart, whose models are `new`, by `options`, from the
+/// states `states` of the old chart, whose models are `old`, and the initial states `initial` of
+/// the new chart. A clause of a selection that is not global carries unless its owner was a plot,
+/// a layer, a node, or a widget of the old chart and is none of the new chart, which could not
+/// draw or clear it. So the clause of an owner outside both charts carries, such as the clause of
+/// another chart of a document, which a host set.
 fn carry_states(
-    old: &BTreeMap<String, SelectionState>,
+    states: &BTreeMap<String, SelectionState>,
     initial: BTreeMap<String, SelectionState>,
-    resolved: &Resolved,
+    old: &Resolved,
+    new: &Resolved,
     options: &UpdateOptions,
 ) -> BTreeMap<String, SelectionState> {
-    let owners: std::collections::BTreeSet<String> = (resolved.tree.identities())
-        .filter_map(|(identity, _)| identity.given_id().map(String::from))
-        .collect();
-    let names: std::collections::BTreeSet<String> =
-        old.keys().chain(initial.keys()).cloned().collect();
-    let mut states = BTreeMap::new();
+    let (old, new) = (clause_owners(old), clause_owners(new));
+    let names: BTreeSet<String> = states.keys().chain(initial.keys()).cloned().collect();
+    let mut carried = BTreeMap::new();
     for name in names {
-        let carried = match (options.carry_for(&name), old.get(&name)) {
+        let state = match (options.carry_for(&name), states.get(&name)) {
             (Carry::Keep, Some(kept)) => {
                 let global = kept.resolution == avenger_selection::Resolution::Global;
                 let mut kept = kept.clone();
                 if !global {
-                    kept.clauses.retain(|clause| owners.contains(&clause.owner));
+                    (kept.clauses).retain(|clause| {
+                        !old.contains(&clause.owner) || new.contains(&clause.owner)
+                    });
                 }
                 Some(kept)
             }
             (Carry::Keep, None) | (Carry::Reset, _) => initial.get(&name).cloned(),
         };
-        if let Some(carried) = carried {
-            states.insert(name, carried);
+        if let Some(state) = state {
+            carried.insert(name, state);
         }
     }
-    states
+    carried
 }
 
 /// What preparing a chart's scales, guides, and layout reads.
