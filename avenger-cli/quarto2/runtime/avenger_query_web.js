@@ -211,11 +211,12 @@ export class ChartView {
     /**
      * Applies a change message, such as `state()` or an `onChange` change, or the parts of it
      * that `parts` names. Each selection that it holds takes its clauses, with the resolution that
-     * the chart gives the selection, and one without clauses clears. Its modes, when it holds
+     * the chart gives the selection, and one without clauses clears. Each variable that it holds
+     * takes its value, when the value has the type of the variable. Its modes, when it holds
      * them, turn on and turn off the chart's other toggles. Each scale whose domain it holds shows
      * that domain, as a pan or a zoom leaves it. What the message does not hold stays as it is,
-     * and a selection, a mode, or a scale that the chart does not declare is left out, so a page
-     * can send one chart's changes to another. Throws for bytes that are not a change message of
+     * and a selection, a variable, a mode, or a scale that the chart does not declare is left
+     * out, so a page can send one chart's changes to another. Throws for bytes that are not a change message of
      * this format version.
      * @param {Uint8Array | number[]} bytes
      * @param {ApplyParts} [parts]
@@ -259,8 +260,8 @@ export class ChartView {
     }
     /**
      * The bytes of a change message of the chart's state: the clauses of each of its selections,
-     * the modes that are on, and the domain of each scale that a pan or a zoom moved, or the
-     * parts of `parts`. `setState` applies it, such as to the view of the same chart after a
+     * the value of each of its variables, the modes that are on, and the domain of each scale
+     * that a pan or a zoom moved, or the parts of `parts`. `setState` applies it, such as to the view of the same chart after a
      * reload. A chart that declares no modes gives no modes. It reads the state after the view's
      * last step, so a call that changes the state shows in it once the view has applied it.
      * @param {StateParts} [parts]
@@ -1049,7 +1050,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_132865(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_133034(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1083,7 +1084,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_132865(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_133034(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1846,27 +1847,27 @@ function __wbg_get_imports() {
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 17153, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_73341);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_73356);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 25202, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_132855);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 25218, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_133024);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 16832, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_71290);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_71294);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
             // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 16832, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_71290_20);
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_71294_20);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 21217, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_104716);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 21233, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_104885);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0) {
@@ -1909,30 +1910,30 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_104716(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_104716(arg0, arg1);
+function __wasm_bindgen_func_elem_104885(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_104885(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_73341(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_73341(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_73356(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_73356(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_71290(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_71290(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_71294(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_71294(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_71290_20(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_71290_20(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_71294_20(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_71294_20(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_132865(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_132865(arg0, arg1, arg2, arg3);
+function __wasm_bindgen_func_elem_133034(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_133034(arg0, arg1, arg2, arg3);
 }
 
-function __wasm_bindgen_func_elem_132855(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_133024(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        wasm.__wasm_bindgen_func_elem_132855(retptr, arg0, arg1, arg2);
+        wasm.__wasm_bindgen_func_elem_133024(retptr, arg0, arg1, arg2);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {
