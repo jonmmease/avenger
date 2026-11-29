@@ -196,6 +196,10 @@ impl ChartQuery {
     /// graph cannot hold both, and it fails for a variable of a widget that starts from two
     /// values, and for a value that two queries compute in two ways.
     ///
+    /// A run of the live graph lists the files of each table of files that its plans scan before
+    /// it reuses a kept result that reads the table, as [`ChartQuery::collect`] does, so a host
+    /// that keeps the graph, such as a window, shows the rows of a file that changed.
+    ///
     /// The graph bakes in avenger-sql's `baked_session`, and the baked graph encodes as the file
     /// that a page runs.
     pub fn chart_graph_of(
@@ -336,6 +340,10 @@ impl ChartQuery {
             }
             plans.push(plan);
         }
+        // A live graph reads the files of its tables as they are at each run.
+        for plan in plans.iter().chain(values.iter().map(|value| &value.plan)) {
+            check_files(&first.store, plan)?;
+        }
         ChartGraph::new(
             &first.store,
             &state,
@@ -349,15 +357,23 @@ impl ChartQuery {
     /// The graph of the query's plan, whose listing tables a run checks before it reuses a result
     /// that reads them.
     fn compile(&self) -> Result<QueryGraph> {
-        for table in listing_tables(&self.query.plan)? {
-            let options = SourceOptions {
-                materialize: false,
-                ttl: Some(std::time::Duration::ZERO),
-            };
-            self.store.set_source_options(&table, options);
-        }
+        check_files(&self.store, &self.query.plan)?;
         (self.store).compile(&self.ctx.state(), vec![self.query.plan.clone()])
     }
+}
+
+/// Sets each table of files that `plan` scans to be checked by every run of a graph that `store`
+/// compiles afterwards, before the run reuses a kept result that reads the table: a run lists
+/// the table's files, so a changed file gives its new rows without a reload.
+fn check_files(store: &ResultStore, plan: &LogicalPlan) -> Result<()> {
+    for table in listing_tables(plan)? {
+        let options = SourceOptions {
+            materialize: false,
+            ttl: Some(std::time::Duration::ZERO),
+        };
+        store.set_source_options(&table, options);
+    }
+    Ok(())
 }
 
 /// The names of the tables of `plan` whose providers are `ListingTable`s, as the plan's scans

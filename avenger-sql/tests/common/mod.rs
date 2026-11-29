@@ -20,7 +20,11 @@ use datafusion::{
 /// `island`, `bill_length_mm`, `bill_depth_mm`, `flipper_length_mm`, `body_mass_g`, and `sex`.
 /// Two penguins have no measurements, and eleven no sex.
 pub fn penguins() -> RecordBatch {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/penguins.csv");
+    // The path from a sibling crate too, whose tests include this file.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../avenger-sql/tests/data/penguins.csv"
+    );
     let number = |name| Field::new(name, DataType::Float64, true);
     let schema = Arc::new(Schema::new(vec![
         Field::new("species", DataType::Utf8, false),

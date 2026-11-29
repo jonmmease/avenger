@@ -34,6 +34,8 @@ notify = "8.0.0"
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [dev-dependencies]
+# The tables of avenger-sql's tests, which the tests of the guide's examples include.
+arrow = { workspace = true }
 async-trait = { workspace = true }
 avenger-chart = { path = "../avenger-chart" }
 # The tests of compressed data files read them.

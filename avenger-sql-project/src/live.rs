@@ -216,30 +216,17 @@ impl Loader {
             .await
     }
 
-    /// The query of the chart script at `path`, as [`LoadedProject::run_chart_with_widgets`]
-    /// plans it with the values `values` that a reader's widgets set.
-    pub async fn run_chart_with_widgets(
-        &self,
-        path: &str,
-        text: &str,
-        values: &avenger_sql::analysis::Overrides,
-    ) -> Result<ChartQuery, ChartError> {
-        (self.project.read().await)
-            .run_chart_with_widgets(path, text, values)
-            .await
-    }
-
     /// The query of the part `part` of the chart script at `path`, whose text is `text`, as
-    /// [`LoadedProject::run_part`] plans it with `values`.
+    /// [`LoadedProject::run_part`] plans it with `overrides`.
     pub async fn run_part(
         &self,
         path: &str,
         text: &str,
         part: crate::Part,
-        values: crate::Values<'_>,
+        overrides: &avenger_sql::analysis::Overrides,
     ) -> Result<ChartQuery, ChartError> {
         (self.project.read().await)
-            .run_part(path, text, part, values)
+            .run_part(path, text, part, overrides)
             .await
     }
 

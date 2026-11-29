@@ -17,7 +17,7 @@ pub mod watch;
 pub use live::{charts_to_run, Analysis, LoadState, Loader, ScriptState, Status, Table};
 pub use load::{
     Change, ChartError, FileReaders, FilesReload, LoadedProject, LoadedScript, Part,
-    ProjectDiagnostic, ScriptLoad, ScriptStatus, TableChange, UnloadedRead, Values,
+    ProjectDiagnostic, ScriptLoad, ScriptStatus, TableChange, UnloadedRead,
 };
 pub use manifest::{
     ChartsSection, DataSection, Manifest, ManifestError, ModulesSection, Pattern, ProjectSection,

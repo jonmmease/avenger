@@ -4,6 +4,8 @@
 //! example analyzes without errors, over files of the columns that it reads.
 
 mod common;
+#[path = "common/examples.rs"]
+mod examples;
 
 use std::sync::Arc;
 
@@ -19,75 +21,6 @@ use datafusion::{
     datasource::MemTable,
     prelude::SessionContext,
 };
-
-/// The `sql` examples of a Markdown text.
-fn examples(text: &str) -> Vec<&str> {
-    (text.split("```sql\n").skip(1))
-        .map(|rest| rest.split("```").next().unwrap())
-        .collect()
-}
-
-/// A session of the tests' tables, with the tables that only the examples read: the orders and
-/// customers of the SPEC's joins, the prices of `MATCH_RECOGNIZE`, and the catches, sales, and
-/// monthly sales of the README's transforms. These tables are empty, since those examples are not
-/// charts, and their columns are those that the examples read.
-fn session() -> SessionContext {
-    let ctx = common::session();
-    let column = |name: &str, data_type: DataType| Field::new(name, data_type, true);
-    let tables = [
-        (
-            "orders",
-            vec![
-                column("customer_id", DataType::Int64),
-                column("total", DataType::Float64),
-            ],
-        ),
-        (
-            "customers",
-            vec![
-                column("customer_id", DataType::Int64),
-                column("region", DataType::Utf8),
-            ],
-        ),
-        (
-            "prices",
-            vec![
-                column("symbol", DataType::Utf8),
-                column("day", DataType::Date32),
-                column("price", DataType::Float64),
-            ],
-        ),
-        (
-            "catches",
-            vec![
-                column("port", DataType::Utf8),
-                column("tons", DataType::Float64),
-                column("region", DataType::Utf8),
-            ],
-        ),
-        (
-            "sales",
-            vec![
-                column("month", DataType::Date32),
-                column("region", DataType::Utf8),
-                column("units", DataType::Int64),
-            ],
-        ),
-        (
-            "monthly",
-            vec![
-                column("month", DataType::Date32),
-                column("region", DataType::Utf8),
-                column("units", DataType::Int64),
-            ],
-        ),
-    ];
-    for (name, columns) in tables {
-        let table = MemTable::try_new(Arc::new(Schema::new(columns)), vec![vec![]]).unwrap();
-        ctx.register_table(name, Arc::new(table)).unwrap();
-    }
-    ctx
-}
 
 /// A catalog of a table for each file read of `parse`, whose files all have the columns
 /// `region`, `month`, and `amount`, and one row.
@@ -148,12 +81,6 @@ async fn run_chart(ctx: &SessionContext, example: &str) -> Result<usize, String>
     count_charts(frame).await
 }
 
-/// Whether the chart script `example` has its own tables of files.
-fn reads_files(example: &str) -> bool {
-    let root = avenger_sql_syntax::parse(example).syntax();
-    !avenger_sql::data::file_reads(&root, Default::default()).is_empty()
-}
-
 /// The number of charts that `example` builds in its column `chart`, or the error of its parse,
 /// its plan, its run, or the reading of a chart.
 async fn run(ctx: &SessionContext, example: &str) -> Result<usize, String> {
@@ -164,7 +91,7 @@ async fn run(ctx: &SessionContext, example: &str) -> Result<usize, String> {
     if !parse.diagnostics().is_empty() {
         return Err(format!("{:?}", parse.diagnostics()));
     }
-    if reads_files(example) {
+    if examples::reads_files(example) {
         return run_chart(ctx, example).await;
     }
     let frame = avenger_sql::sql(ctx, example)
@@ -190,9 +117,9 @@ async fn count_charts(frame: DataFrame) -> Result<usize, String> {
 /// Checks that each example of `text` fits in 100 columns, runs, and, when it names a column
 /// `chart`, builds a chart or more.
 async fn check(text: &str, count: usize) {
-    let examples = examples(text);
+    let examples = examples::examples(text);
     assert_eq!(examples.len(), count);
-    let ctx = session();
+    let ctx = examples::session(common::session());
     for example in examples {
         for line in example.lines() {
             assert!(
@@ -224,10 +151,12 @@ async fn the_examples_of_the_readme_run() {
 #[tokio::test]
 async fn a_chart_example_with_a_wrong_name_fails() {
     let guide = include_str!("../SPEC.md");
-    let example = (examples(guide).into_iter())
+    let example = (examples::examples(guide).into_iter())
         .find(|example| example.contains("axis => axis(grid => FALSE)"))
         .unwrap();
     let wrong = example.replace("axis(grid => FALSE)", "axis(show_grid => FALSE)");
-    let error = run(&session(), &wrong).await.unwrap_err();
+    let error = run(&examples::session(common::session()), &wrong)
+        .await
+        .unwrap_err();
     assert!(error.contains("show_grid"), "{error}");
 }

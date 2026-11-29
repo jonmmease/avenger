@@ -30,7 +30,6 @@ mod selection_checks;
 mod set;
 mod transforms;
 
-use avenger_chart_datafusion::functions::variable_value;
 use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode, TextRange};
 use datafusion::{
     common::{DFSchema, DataFusionError, ExprSchema},
@@ -116,44 +115,21 @@ pub struct Analysis {
     /// The script's selections, by their `DECLARE`s, in the order of the text.
     pub selections: Vec<Selection>,
     /// The variables that the script's widgets set, in the order of the text of the widgets. A
-    /// host that follows a widget runs the script again with the widget's value, as
-    /// [`Analysis::widget_overrides`] gives it.
+    /// host that follows a widget runs the graph of the script's charts with the widget's
+    /// value, which takes the place of the `DEFAULT` of the variable.
     pub widget_variables: Vec<WidgetVariable>,
     /// The warnings of the analysis: texts that run but likely do not do what they mean, such as
     /// a mark that filters by a selection that it writes.
     pub warnings: Vec<Diagnostic>,
 }
 
-/// A value that a widget set, which is not of the type of its variable, as a value of a widget
-/// of an earlier run is after an edit of the `DECLARE` of its variable.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WidgetValueError {
-    /// The name of the variable.
-    pub variable: String,
-    /// The type of the value, and the type of the variable.
-    pub found: datafusion::arrow::datatypes::DataType,
-    pub declared: datafusion::arrow::datatypes::DataType,
-}
-
-impl std::fmt::Display for WidgetValueError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            variable,
-            found,
-            declared,
-        } = self;
-        write!(
-            f,
-            "a widget set `{variable}` to a value of type {found}, and `{variable}` is of type \
-             {declared}: a widget sets a value of the type of its variable"
-        )
-    }
-}
-
-impl std::error::Error for WidgetValueError {}
-
 /// Values of a script's variables, by name, that take the place of their own values.
 pub type Overrides = std::collections::HashMap<String, datafusion::scalar::ScalarValue>;
+
+/// The rule of a value that a widget set, for a host that keeps such values: the value as a
+/// value of its variable, or `None` for a value of another type, which no run casts, as after
+/// an edit of the `DECLARE` of the variable.
+pub use avenger_chart_datafusion::functions::variable_value;
 
 /// The value that a widget set for the variable `name`, as a run takes it for the variable. The
 /// change of a chart reports the value as an array of one value, which can be null, and an array
@@ -423,33 +399,6 @@ impl Analysis {
             }
         }
         tables.into_iter().collect()
-    }
-
-    /// The values of `values`, by the names of variables, that a run takes from the widgets of
-    /// the script, as the overrides of [`Analysis::planned_query`]: the value of each variable
-    /// that a widget of the script sets, which takes the place of the variable's `DEFAULT`, so
-    /// each later `SET` and `DEFAULT` that reads the variable is computed from it. A value of a
-    /// variable that no widget sets is left out, and a value of another type than its variable
-    /// is a [`WidgetValueError`], since a widget sets values of the type of its variable, and
-    /// no run casts one, as avenger-chart-datafusion's `variable_value` checks it.
-    pub fn widget_overrides(&self, values: &Overrides) -> datafusion::common::Result<Overrides> {
-        let mut overrides = Overrides::new();
-        for variable in &self.widget_variables {
-            let Some(value) = values.get(&variable.name) else {
-                continue;
-            };
-            let (name, declared) = (&variable.name, &variable.data_type);
-            let Some(value) = variable_value(value, declared) else {
-                let error = WidgetValueError {
-                    variable: name.clone(),
-                    found: value.data_type(),
-                    declared: declared.clone(),
-                };
-                return Err(DataFusionError::External(Box::new(error)));
-            };
-            overrides.insert(name.clone(), value);
-        }
-        Ok(overrides)
     }
 
     /// The variables of the script and their values as its last query reads them: each variable

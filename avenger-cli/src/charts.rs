@@ -113,9 +113,7 @@ async fn chart_columns(
     text: &str,
     part: Part,
 ) -> Result<Vec<String>, String> {
-    let values = Overrides::new();
-    let values = avenger_sql_project::Values::Overrides(&values);
-    match loader.run_part(path, text, part, values).await {
+    match loader.run_part(path, text, part, &Overrides::new()).await {
         Ok(query) => Ok((query.schema().fields().iter())
             .filter(|field| is_chart_field(field))
             .map(|field| field.name().clone())

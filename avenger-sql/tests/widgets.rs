@@ -1468,8 +1468,8 @@ async fn the_errors_of_the_folded_options_of_a_variable_are_planning_errors() {
 }
 
 #[tokio::test]
-async fn a_run_takes_the_values_of_widgets_for_the_variables_that_widgets_set() {
-    use avenger_sql::analysis::{Overrides, WidgetValueError};
+async fn a_value_of_the_variable_of_a_widget_reaches_the_rows_through_a_set() {
+    use avenger_sql::analysis::Overrides;
     use datafusion::common::ScalarValue;
     let text = format!(
         "DECLARE bins INT64 DEFAULT 20;
@@ -1491,17 +1491,8 @@ FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
         .unwrap();
     let reads: Vec<&str> = query.variable_reads.iter().map(String::as_str).collect();
     assert_eq!(reads, ["bins", "other", "twice"]);
-    // The value of a widget takes the place of the `DEFAULT`, and the `SET` reads it. A value of
-    // a variable that no widget sets is left out.
-    let values = Overrides::from([
-        ("bins".to_string(), ScalarValue::Int64(Some(5))),
-        ("other".to_string(), ScalarValue::Int64(Some(100))),
-    ]);
-    let overrides = analysis.widget_overrides(&values).unwrap();
-    assert_eq!(
-        overrides,
-        Overrides::from([("bins".to_string(), ScalarValue::Int64(Some(5)))])
-    );
+    // A value of the variable takes the place of its `DEFAULT`, and the `SET` reads it.
+    let overrides = Overrides::from([("bins".to_string(), ScalarValue::Int64(Some(5)))]);
     let tables = avenger_sql::data::ScriptTables::default();
     let variables = (analysis.variables(&tables, &ctx, &overrides).await).unwrap();
     assert_eq!(
@@ -1511,19 +1502,6 @@ FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
             ("other".to_string(), ScalarValue::Int64(Some(1))),
             ("twice".to_string(), ScalarValue::Int64(Some(10))),
         ]
-    );
-    // A value of another type is an error, and no run casts it.
-    let values = Overrides::from([("bins".to_string(), ScalarValue::Float64(Some(5.5)))]);
-    let error = analysis.widget_overrides(&values).unwrap_err();
-    let datafusion::error::DataFusionError::External(error) = error else {
-        panic!("an error of the value: {error}");
-    };
-    let error = error.downcast_ref::<WidgetValueError>().unwrap();
-    assert_eq!(error.variable, "bins");
-    assert_eq!(
-        error.to_string(),
-        "a widget set `bins` to a value of type Float64, and `bins` is of type Int64: a widget \
-         sets a value of the type of its variable"
     );
     // The query of the widget names its variable and reads no value of it.
     let widget = pass::analysis(&format!(

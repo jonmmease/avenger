@@ -248,16 +248,6 @@ impl ScriptLoad {
     }
 }
 
-/// The values that a run of a chart takes in place of the values of its variables.
-#[derive(Clone, Copy, Debug)]
-pub enum Values<'a> {
-    /// The value of each variable that the values name, as a debugger sets a variable.
-    Overrides(&'a Overrides),
-    /// The values that a reader's widgets set, of which a run takes those of the variables that
-    /// the widgets of the script set.
-    Widgets(&'a Overrides),
-}
-
 impl LoadedProject {
     /// Loads the project `files` into the session `ctx`, a new `SessionContext` or a session of
     /// the host with its own tables, which the scripts read as they read the project's: it
@@ -435,29 +425,13 @@ impl LoadedProject {
         text: &str,
         overrides: &Overrides,
     ) -> Result<ChartQuery, ChartError> {
-        let values = Values::Overrides(overrides);
-        self.run_part(path, text, Part::default(), values).await
-    }
-
-    /// The query of the chart script at `path`, as [`LoadedProject::run_chart`] plans it, with
-    /// the values `values` that a reader's widgets set, by the names of their variables, as
-    /// [`avenger_sql::analysis::Analysis::widget_overrides`] takes them: each takes the place
-    /// of the `DEFAULT` of its variable, so the `SET`s and the `DEFAULT`s that read the
-    /// variable are computed from it. A value of a variable that no widget of the script sets
-    /// is left out, and a value of another type than its variable is an error.
-    pub async fn run_chart_with_widgets(
-        &self,
-        path: &str,
-        text: &str,
-        values: &Overrides,
-    ) -> Result<ChartQuery, ChartError> {
-        let values = Values::Widgets(values);
-        self.run_part(path, text, Part::default(), values).await
+        self.run_part(path, text, Part::default(), overrides).await
     }
 
     /// The query of the part `part` of the chart script at `path`, whose text is `text`, as
-    /// [`LoadedProject::run_chart`] plans the last query, with `values` in place of the values
-    /// of its variables.
+    /// [`LoadedProject::run_chart`] plans the last query, with the values of `overrides` in place
+    /// of the values of the variables that they name, as
+    /// [`avenger_sql::analysis::Analysis::planned_statement`] binds them.
     ///
     /// The project analyzes a text once, and the runs of its parts share the analysis, so a
     /// mark or a widget has one id in every part, and the checks over the whole script reach
@@ -474,9 +448,9 @@ impl LoadedProject {
         path: &str,
         text: &str,
         part: Part,
-        values: Values<'_>,
+        overrides: &Overrides,
     ) -> Result<ChartQuery, ChartError> {
-        let error = match self.part_query(path, text, part, values).await {
+        let error = match self.part_query(path, text, part, overrides).await {
             Ok(query) => return Ok(query),
             Err(error) => error,
         };
@@ -548,7 +522,7 @@ impl LoadedProject {
         path: &str,
         text: &str,
         part: Part,
-        values: Values<'_>,
+        overrides: &Overrides,
     ) -> Result<ChartQuery, DataFusionError> {
         let chart = self.analyzed_chart(path, text).await?;
         let analysis = &chart.script.analysis;
@@ -559,12 +533,8 @@ impl LoadedProject {
         script_errors(text, chart.script.errors(statement, part.cell))?;
         let wanted = analysis.part_file_tables(statement);
         let tables = self.chart_tables(path, text, &chart, &wanted).await?;
-        let overrides = match values {
-            Values::Overrides(overrides) => std::borrow::Cow::Borrowed(overrides),
-            Values::Widgets(values) => std::borrow::Cow::Owned(analysis.widget_overrides(values)?),
-        };
         let query = analysis
-            .planned_statement(statement, &tables, &self.ctx, &overrides)
+            .planned_statement(statement, &tables, &self.ctx, overrides)
             .await?;
         ChartQuery::new(query, &self.ctx, &self.store).await
     }

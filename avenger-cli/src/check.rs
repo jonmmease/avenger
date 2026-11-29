@@ -293,9 +293,8 @@ async fn run_chart(
     part: Part,
     file: &File<'_>,
 ) -> Vec<Report> {
-    let values = avenger_sql::analysis::Overrides::new();
-    let values = avenger_sql_project::Values::Overrides(&values);
-    let error = match loader.run_part(path, text, part, values).await {
+    let overrides = avenger_sql::analysis::Overrides::new();
+    let error = match loader.run_part(path, text, part, &overrides).await {
         Ok(query) => match query.collect().await {
             Ok(_) => return Vec::new(),
             Err(error) => error,

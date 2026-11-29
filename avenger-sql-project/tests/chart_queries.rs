@@ -279,8 +279,9 @@ async fn a_new_value_of_a_variable_reruns_what_reads_it() {
 
 /// A widget sets its variable in place of the variable's `DEFAULT`, so a `SET` of another
 /// variable that reads it is computed from the widget's value, and so are the rows of a chart
-/// that reads that other variable. A run takes the values of widgets only for the variables
-/// that the widgets of the script set, and only in the types of those variables.
+/// that reads that other variable: in a run of the script with the value, and in a run of the
+/// live graph, which a window keeps. The graph takes the values of widgets only for the
+/// variables that the widgets of the script set, and only in the types of those variables.
 #[tokio::test]
 async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_set_of_it() {
     let (_root, project, _) = project().await;
@@ -294,7 +295,7 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
     let rows = |values: Overrides| {
         let project = &project;
         async move {
-            let query = project.run_chart_with_widgets(CHART, text, &values).await;
+            let query = project.run_chart_with(CHART, text, &values).await;
             let query = query.unwrap();
             // The rows of the chart depend on the widget's variable through the `SET`.
             let reads: Vec<&str> = query.variable_reads().iter().map(String::as_str).collect();
@@ -313,19 +314,24 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
     let filtered = "FROM host |> AGGREGATE SUM(v) AS total GROUP BY k |> WHERE total >= 4 \
                     |> ORDER BY k";
     assert_eq!(some, direct(&project, filtered).await);
+    // The live graph of the query gives the same rows for the same value.
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let ran = |values: Overrides| {
+        let graph = &graph;
+        async move {
+            let ran = graph.run(&Default::default(), &graph_values(&values)).await;
+            pretty_format_batches(&ran.unwrap()[0]).unwrap().to_string()
+        }
+    };
+    assert_eq!(ran(Overrides::new()).await, all);
+    assert_eq!(ran(Overrides::from([value("least", 2)])).await, some);
     // No widget sets `other`, so a value of it is no value of the run.
-    let same = rows(Overrides::from([value("least", 2), value("other", 100)])).await;
+    let same = ran(Overrides::from([value("least", 2), value("other", 100)])).await;
     assert_eq!(same, some);
-    // A value of another type than the variable is an error, and not a cast of it.
+    // A value of another type than the variable is no value of the run, and not a cast of it.
     let wrong = Overrides::from([("least".to_string(), ScalarValue::Float64(Some(2.5)))]);
-    let error = project.run_chart_with_widgets(CHART, text, &wrong).await;
-    let error = error.unwrap_err().to_string();
-    assert!(
-        error.contains(
-            "a widget set `least` to a value of type Float64, and `least` is of type Int64"
-        ),
-        "{error}"
-    );
+    assert_eq!(ran(wrong).await, all);
 }
 
 /// The rows of the chart script `text` with `overrides`, collected from its frame, as a table.
@@ -376,6 +382,30 @@ async fn a_changed_file_gives_its_new_rows() {
             "{text}"
         );
     }
+}
+
+/// A live graph lists the files of its tables at each run, as the collect of a chart query does,
+/// so a host that keeps the graph shows the rows of a file that changed without a reload.
+#[tokio::test]
+async fn a_live_graph_gives_the_new_rows_of_a_changed_file() {
+    let (root, project, _) = project().await;
+    let text = "FROM regions |> ORDER BY region";
+    // The query does not collect, so only the builder of the graph sets the check of the files.
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let rows = || async {
+        let ran = graph.run(&Default::default(), &Default::default()).await;
+        pretty_format_batches(&ran.unwrap()[0]).unwrap().to_string()
+    };
+    let before = rows().await;
+    write(
+        root.path(),
+        "data/files/regions.csv",
+        "region,name\neast,Eastern\nwest,West\nnorth,North\n",
+    );
+    let after = rows().await;
+    assert_ne!(before, after);
+    assert_eq!(after, direct(&project, text).await);
 }
 
 /// The collected rows of each of `texts`, in order.
@@ -1455,7 +1485,7 @@ async fn the_chart_of_a_widget_alone_declares_the_value_of_each_native_run() {
     let text = FOLLOWING[0];
     for value in [4_i64, 8, 4, 6] {
         let values = Overrides::from([("bins".to_string(), ScalarValue::from(value))]);
-        let query = (project.run_chart_with_widgets(CHART, text, &values).await).unwrap();
+        let query = (project.run_chart_with(CHART, text, &values).await).unwrap();
         let collected = chart_bytes(&query.collect().await.unwrap());
         assert_eq!(initial(&collected, "bins"), value.to_string());
         let frame = chart_bytes(&query.into_frame().collect().await.unwrap());
@@ -1771,24 +1801,25 @@ async fn place_differences(
 /// What the tables of a chart say of nulls, when that is all that two charts differ in.
 const NULLS: &str = "what a column says of nulls";
 
+/// The text of the chart of `bytes` without the lines that tell whether a column can hold a
+/// null, and without the bytes of the streams of its tables, which hold the same schemas: the
+/// text has the columns and the rows of each table.
+fn chart_text(bytes: &[u8]) -> String {
+    let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
+    (format!("{chart:#?}").lines())
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with("nullable:") && !line.starts_with("b\""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// How the charts of the bytes `found` and `expected` differ: not at all, only in [`NULLS`],
 /// with equal rows, or in more.
 fn chart_difference(found: &[u8], expected: &[u8]) -> Option<&'static str> {
     if found == expected {
         return None;
     }
-    // The text of a chart without the lines that tell whether a column can hold a null, and
-    // without the bytes of the streams of its tables, which hold the same schemas: the text
-    // has the columns and the rows of each table.
-    let text = |bytes: &[u8]| {
-        let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
-        (format!("{chart:#?}").lines())
-            .map(str::trim_start)
-            .filter(|line| !line.starts_with("nullable:") && !line.starts_with("b\""))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    match text(found) == text(expected) {
+    match chart_text(found) == chart_text(expected) {
         true => Some(NULLS),
         false => Some("another chart"),
     }
@@ -1868,9 +1899,7 @@ async fn run_part(
     text: &str,
     starts: &str,
 ) -> Result<ChartQuery, avenger_sql_project::ChartError> {
-    let values = Overrides::new();
-    let values = avenger_sql_project::Values::Overrides(&values);
-    (project.run_part(CHART, text, part(text, starts), values)).await
+    (project.run_part(CHART, text, part(text, starts), &Overrides::new())).await
 }
 
 /// The rows of the part of `text` whose query starts with `starts`, as a table.
@@ -2002,4 +2031,129 @@ async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
                FROM second";
     let table = project.run_chart("<part>", cut).await.unwrap();
     assert_eq!(widget_id(&table).await, "range_slider_2");
+}
+
+#[path = "../../avenger-sql/tests/common/examples.rs"]
+mod examples;
+#[path = "../../avenger-sql/tests/common/mod.rs"]
+mod sql_tables;
+
+/// The rows of `batches`, each as the text of its values, in an order that does not depend on
+/// the order of the rows. The text of a chart is its [`chart_text`], and `exact` holds the
+/// bytes of the charts beside the other values, so two results of equal rows that differ in
+/// `exact` differ only in what the tables of their charts say of nulls.
+fn row_texts(batches: &[RecordBatch], exact: bool) -> Vec<String> {
+    use datafusion::arrow::{array::AsArray, util::display::array_value_to_string};
+    let mut rows = Vec::new();
+    for batch in batches {
+        for row in 0..batch.num_rows() {
+            let mut values = Vec::new();
+            for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+                let chart = avenger_chart::results::is_chart_field(field) && !column.is_null(row);
+                let value = match (chart, column.data_type()) {
+                    (true, DataType::BinaryView) => {
+                        let bytes = column.as_binary_view().value(row);
+                        match exact {
+                            true => format!("{bytes:?}"),
+                            false => chart_text(bytes),
+                        }
+                    }
+                    (true, _) => {
+                        let bytes = column.as_binary::<i32>().value(row);
+                        match exact {
+                            true => format!("{bytes:?}"),
+                            false => chart_text(bytes),
+                        }
+                    }
+                    (false, _) => array_value_to_string(column, row).unwrap(),
+                };
+                values.push(value);
+            }
+            rows.push(values.join(" | "));
+        }
+    }
+    rows.sort();
+    rows
+}
+
+/// A window of `avenger view` runs the live graph of its chart, so every chart that runs has
+/// to build one, and the graph has to give the rows of the chart's own run. The charts are the
+/// examples of the guide and of the README that run in a session, and the chart scripts of the
+/// fixture project. A graph plans a mark before a run binds its variables, so the tables of a
+/// chart can say other things of nulls, and nothing else differs.
+#[tokio::test]
+async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
+    let config = || datafusion::prelude::SessionConfig::new().with_target_partitions(1);
+    // The examples, in a project of no files, over the tables of avenger-sql's tests.
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "avenger.toml",
+        "[project]\nname = \"examples\"\nformat = 1\n",
+    );
+    let files = ProjectFiles::open(FileSource::directory(root.path()).unwrap())
+        .await
+        .unwrap();
+    let ctx = examples::session(sql_tables::session_with(config()));
+    let project = LoadedProject::load(files, ctx).await.unwrap();
+    let readme = include_str!("../../avenger-sql/README.md");
+    let mut charts: Vec<(String, &LoadedProject, String)> = Vec::new();
+    for (name, text) in [("SPEC", avenger_sql::SPEC), ("README", readme)] {
+        for (index, example) in examples::chart_scripts(text).into_iter().enumerate() {
+            charts.push((
+                format!("{name} {}", index + 1),
+                &project,
+                example.to_string(),
+            ));
+        }
+    }
+    // The chart scripts of the fixture project.
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/vega");
+    let files = ProjectFiles::open(FileSource::directory(&fixture).unwrap())
+        .await
+        .unwrap();
+    let paths = files.chart_scripts().to_vec();
+    let mut texts = Vec::new();
+    for path in &paths {
+        texts.push(files.source().read_text(path).await.unwrap());
+    }
+    let vega = LoadedProject::load(files, SessionContext::new_with_config(config()))
+        .await
+        .unwrap();
+    for (path, text) in paths.iter().zip(texts) {
+        charts.push((path.clone(), &vega, text));
+    }
+    assert!(charts.len() > 15, "{} charts", charts.len());
+
+    let mut wrong = Vec::new();
+    let mut nulls = Vec::new();
+    for (name, project, text) in &charts {
+        let query = match project.run_chart(CHART, text).await {
+            Ok(query) => query,
+            Err(error) => panic!("{name}: the run of the script: {error}\n{text}"),
+        };
+        let native = query.collect().await.unwrap();
+        let graph = match query.chart_graph() {
+            Ok(graph) => graph,
+            Err(error) => {
+                wrong.push(format!("{name}: the graph does not build: {error}"));
+                continue;
+            }
+        };
+        let ran = match graph.run(&Default::default(), &Default::default()).await {
+            Ok(mut ran) => ran.remove(0),
+            Err(error) => {
+                wrong.push(format!("{name}: the graph does not run: {error}"));
+                continue;
+            }
+        };
+        if row_texts(&ran, false) != row_texts(&native, false) {
+            wrong.push(format!("{name}: the graph gives other rows"));
+        } else if row_texts(&ran, true) != row_texts(&native, true) {
+            nulls.push(name.as_str());
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The charts whose graphs differ from their runs in what a column says of nulls.
+    assert_eq!(nulls, Vec::<&str>::new());
 }

@@ -4,8 +4,8 @@
 //! placeholder of its type in the plans after it, which a column of the same name hides, so a
 //! runner evaluates each variable once and binds its value, as [`super::Analysis::run`] does. A
 //! widget whose target is a variable sets it after its `DEFAULT`, so no `SET` assigns it, and a
-//! host that follows the widget runs the script again with the widget's value in place of the
-//! `DEFAULT`, as [`super::Analysis::widget_overrides`] gives it. A
+//! host that follows the widget runs the graph of the script's charts with the widget's value
+//! in place of the `DEFAULT`. A
 //! temporary table is a view: a read of it plans its query in place, under a qualifier of its
 //! own. A temporary function is inlined: a call plans its body with each parameter bound to its
 //! argument, `ANY TYPE` taking the argument's type; an aggregate function's body computes its
