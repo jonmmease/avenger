@@ -715,3 +715,43 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
     );
     assert_ne!(first.1, second.1);
 }
+
+/// A slider beside the chart that reads its variable, in one cell: the slider has a `domain` and
+/// no column, so its aggregate reads the table only for its rows, while the chart reads a column
+/// of it. The cell's chart is of the document's graph, without a warning, and the graph builds
+/// another chart for another value of the slider.
+#[test]
+fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    use datafusion::common::ScalarValue;
+    use std::collections::BTreeMap;
+    let (_directory, root) = project();
+    let document = root.join("beside.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nFROM vega_datasets.cars |> AGGREGATE hconcat(slider(bins, domain => [5, 50], step => 5), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+    let html = response["cells"][0]["outputs"][1]["data"]["text/html"]
+        .as_str()
+        .unwrap();
+    let graph = html
+        .split("graph=\"")
+        .nth(1)
+        .expect("an element of a graph");
+    let graph = graph.split('"').next().unwrap();
+    let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
+    let chart = |batches: &[arrow::array::RecordBatch]| {
+        use arrow::array::AsArray;
+        batches[0].column(0).as_binary_view().value(0).to_vec()
+    };
+    let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(30_i64))]);
+    let moved = block(graph.run(&BTreeMap::new(), &moved));
+    assert_ne!(chart(&first[0]), chart(&moved[0]));
+}

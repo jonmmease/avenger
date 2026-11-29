@@ -1402,3 +1402,36 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
         }
     }
 }
+
+/// A slider with a `domain` reads no column of its rows, so beside a chart in one query its
+/// aggregate reads the table only for its rows. The graph of the query bakes, and its file
+/// builds the chart of the project's run for each value of the slider's variable.
+#[tokio::test]
+async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
+    let (_root, project) = one_partition().await;
+    let cell = |default: i64| {
+        format!(
+            "DECLARE bins INT64 DEFAULT {default};\n\
+             FROM events |> AGGREGATE hconcat(\
+             slider(bins, domain => [1, 6], step => 1), \
+             mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart"
+        )
+    };
+    let query = project.run_chart(CHART, &cell(2)).await.unwrap();
+    let moved = project.run_chart(CHART, &cell(5)).await.unwrap();
+    let [first, expected] = [&query, &moved].map(|query| query.clone());
+    let first = native_charts(&[first]).await.remove(0);
+    let expected = native_charts(&[expected]).await.remove(0);
+    assert_ne!(first, expected);
+    let values = std::collections::BTreeMap::from([("bins".to_string(), ScalarValue::from(5_i64))]);
+    for (graph, kind) in (three_graphs(&[query]).await.iter()).zip(["live", "baked", "file"]) {
+        let ran = graph.run(&Default::default(), &values).await.unwrap();
+        assert_eq!(chart_bytes(&ran[0]), expected, "the {kind} graph");
+        let ran = (graph.run(&Default::default(), &Default::default()).await).unwrap();
+        assert_eq!(
+            chart_bytes(&ran[0]),
+            first,
+            "the {kind} graph for the first value"
+        );
+    }
+}

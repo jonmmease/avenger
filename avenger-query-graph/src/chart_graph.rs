@@ -406,14 +406,9 @@ struct Bake<'a> {
 
 impl Bake<'_> {
     /// The columns of the node at `index` that its table holds: the columns that the plans read,
-    /// or its first column when they read only its rows.
+    /// with its first column when they read only its rows.
     fn table_columns(&self, index: usize) -> Vec<usize> {
-        let columns: Vec<usize> = self.columns[index].iter().copied().collect();
-        let empty = self.nodes.nodes[index].plan.schema().fields().is_empty();
-        match columns.is_empty() && !empty {
-            true => vec![0],
-            false => columns,
-        }
+        self.columns[index].iter().copied().collect()
     }
 
     /// The result of the node at `index` with its table's columns.
@@ -844,6 +839,16 @@ impl ChartGraph {
                     columns[input].extend(wanted);
                     reached[input] = true;
                 }
+            }
+        }
+
+        // A table that the plans read only for its rows holds its first column, as a run keeps
+        // one for a reader of rows: an aggregate without a column, such as a slider with a
+        // `domain`, reads a table so.
+        for index in 0..count {
+            let empty = nodes.nodes[index].plan.schema().fields().is_empty();
+            if reached[index] && !follows[index] && columns[index].is_empty() && !empty {
+                columns[index].insert(0);
             }
         }
 

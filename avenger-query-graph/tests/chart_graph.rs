@@ -700,3 +700,39 @@ async fn a_limit_and_an_offset_by_variables_follow_from_the_file() {
         }
     }
 }
+
+/// A plan that reads a table only for its rows, beside a variable: the count of the flights
+/// times a variable reads no column. The baked graph holds the first column of the table, as a
+/// run keeps one for a reader of rows, and the graph follows the variable from its file.
+#[tokio::test]
+async fn a_plan_that_reads_only_the_rows_of_a_table_follows_its_variable() {
+    let ctx = context();
+    let sqls = [
+        "SELECT count(*) * $count AS n FROM flights",
+        // Beside a reader of a column of the same table, in one plan.
+        "SELECT c.n * $count AS n, d.far FROM (SELECT count(*) AS n FROM flights) AS c \
+         CROSS JOIN (SELECT max(distance) AS far FROM flights) AS d",
+    ];
+    let mut plans = Vec::new();
+    for sql in sqls {
+        plans.push(plan(&ctx, sql).await);
+    }
+    let variables = vec![variable("count", ScalarValue::from(5_i64))];
+    let graphs = graphs_of(&ctx, plans, &[], variables, Vec::new()).await;
+    assert_eq!(graphs.encoded.warnings, Vec::<String>::new());
+    let decoded = graphs.decoded();
+    for graph in [&graphs.live, &graphs.baked, &decoded] {
+        for count in [5_i64, 2, 9] {
+            let params = [("count", ScalarValue::from(count))];
+            let ran = graph.run(&BTreeMap::new(), &values(&params)).await.unwrap();
+            for (position, plan) in graphs.plans.iter().enumerate() {
+                let expected = uncut(&ctx, plan, &inputs(&params, &[])).await;
+                assert_eq!(
+                    rows(&ran[position]),
+                    expected,
+                    "chart {position} for {count}"
+                );
+            }
+        }
+    }
+}
