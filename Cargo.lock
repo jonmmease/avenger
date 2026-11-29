@@ -887,6 +887,7 @@ dependencies = [
  "avenger-datafusion-shared",
  "chrono",
  "datafusion",
+ "datafusion-proto",
  "datafusion-proto-common",
  "futures",
  "getrandom 0.3.4",

@@ -63,6 +63,35 @@ async fn project() -> (tempfile::TempDir, LoadedProject, Arc<AtomicUsize>) {
     project_in(SessionContext::new()).await
 }
 
+/// The lines of a file of JSON objects, of 60 trips: a table as a project reads one from a
+/// file, with a schema that the reader infers, strings of the reader's own type, a date as a
+/// string, nine columns of which the first is a name, and combinations of `kind` and `zone`
+/// that no row holds.
+fn trips() -> String {
+    let zones = ["north", "south", "east", "west"];
+    let mut lines = String::new();
+    for row in 0..60_usize {
+        let kind = ["bus", "tram", "ferry"][row % 3];
+        // A ferry stops only in two zones, so a count of each kind and zone lacks rows.
+        let zone = match kind {
+            "ferry" => zones[row % 2],
+            _ => zones[(row * 7 + row / 5) % 4],
+        };
+        let km = ((row * 37) % 101) as f64 / 4.0 + 1.0;
+        let day = format!("2024-{:02}-{:02}", 1 + (row * 5) % 6, 1 + (row * 11) % 27);
+        lines.push_str(&format!(
+            "{{\"name\": \"trip {row:02}\", \"km\": {km}, \"stops\": {}, \"wait\": {}, \
+             \"day\": \"{day}\", \"fare\": {}, \"kind\": \"{kind}\", \"zone\": \"{zone}\", \
+             \"rating\": {}}}\n",
+            1 + (row * 3) % 9,
+            (row % 13) as f64 / 2.0,
+            2 + (row * 5) % 17,
+            1 + row % 5,
+        ));
+    }
+    lines
+}
+
 /// The [`project`] in the session `ctx`.
 async fn project_in(ctx: SessionContext) -> (tempfile::TempDir, LoadedProject, Arc<AtomicUsize>) {
     let root = tempfile::tempdir().unwrap();
@@ -78,6 +107,11 @@ async fn project_in(ctx: SessionContext) -> (tempfile::TempDir, LoadedProject, A
             "data/events.av.sql",
             "CREATE EXTERNAL TABLE events (k STRING, v INT64, d DATE) \
              OPTIONS (format = 'CSV', skip_leading_rows = 1, uris = ['data/files/events.csv']);\n",
+        ),
+        ("data/files/trips.json", &trips()),
+        (
+            "data/trips.av.sql",
+            "CREATE EXTERNAL TABLE trips OPTIONS (format = 'JSON', uris = ['data/files/trips.json']);\n",
         ),
         (
             "data/regions.av.sql",
@@ -796,6 +830,17 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
             wrong.push(format!("{name}: {warnings:?}"));
         }
     }
+    // Each function again above a filter by the variable of a widget, in place of the brush.
+    for (name, pipes) in SURVEY {
+        let cells = |default: &str| {
+            let declare = format!("DECLARE least INT64 DEFAULT {default};");
+            vec![
+                format!("{declare}\nFROM events |> AGGREGATE slider(least, v) AS controls"),
+                format!("{declare}\nFROM events |> WHERE v >= least {pipes}"),
+            ]
+        };
+        wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", cells).await);
+    }
     for (name, text, fits) in WIDGET_SURVEY {
         let text = format!("DECLARE brush SELECTION;\n{text}");
         let query = project.run_chart(CHART, &text).await.unwrap();
@@ -1434,4 +1479,320 @@ async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
             "the {kind} graph for the first value"
         );
     }
+}
+
+/// A place of a script that takes a variable: its name, the `DECLARE` of the variable without
+/// its `DEFAULT`, two values of the variable as text, the call of the widget that sets it, and
+/// the query of a chart that reads the variable at the place, after the `DECLARE`.
+type Place = (
+    &'static str,
+    &'static str,
+    [&'static str; 2],
+    &'static str,
+    &'static str,
+);
+
+/// The places of a variable that a page holds to the behavior of a window, over `trips`: an
+/// expression of a `WHERE` and of a channel, the options of `bin`, `timeunit`, `lump`, `stack`,
+/// and `impute`, a `LIMIT` and an `OFFSET`, a named constant of a mark, an option of a
+/// constructor, a `SET` that reads the variable, and a subquery. Each mark orders its rows, since
+/// the order of the rows of a mark without an `ORDER BY` is unspecified, in a window too.
+const PLACES: &[Place] = &[
+    (
+        "WHERE",
+        "DECLARE least FLOAT64",
+        ["5", "18"],
+        "slider(least, km)",
+        "FROM trips |> WHERE km >= least |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a channel",
+        "DECLARE least FLOAT64",
+        ["5", "18"],
+        "slider(least, km)",
+        "FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNTIF(km >= least) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "bin, maxbins",
+        "DECLARE bins INT64",
+        ["4", "9"],
+        "slider(bins, domain => [2, 12], step => 1)",
+        "FROM trips |> AGGREGATE mark_bar(x => bin(km, maxbins => bins), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "bin, step",
+        "DECLARE width FLOAT64",
+        ["10", "4"],
+        "slider(width, domain => [1, 20])",
+        "FROM trips |> AGGREGATE mark_bar(x => bin(km, step => width), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "timeunit, unit",
+        "DECLARE unit STRING",
+        ["'month'", "'week'"],
+        "radio(unit, domain => ['month', 'week'])",
+        "FROM trips |> AGGREGATE mark_bar(\
+         x => timeunit(CAST(day AS DATE), unit => unit), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "lump, n",
+        "DECLARE top INT64",
+        ["1", "3"],
+        "slider(top, domain => [1, 4], step => 1)",
+        "FROM trips |> AGGREGATE mark_bar(x => lump(zone, n => top), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "stack, offset",
+        "DECLARE offset STRING",
+        ["'zero'", "'normalize'"],
+        "radio(offset, domain => ['zero', 'normalize'])",
+        "FROM trips |> AGGREGATE mark_bar(\
+         x => kind, y => stack(COUNT(*), offset => offset), fill => zone ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "impute, value",
+        "DECLARE gap INT64",
+        ["0", "5"],
+        "slider(gap, domain => [0, 9], step => 1)",
+        "FROM trips |> AGGREGATE COUNT(*) AS n GROUP BY kind, zone \
+         |> CALL impute(zone, [kind], n, value => gap) \
+         |> AGGREGATE mark_bar(x => zone, y => SUM(n), fill => kind ORDER BY zone, kind) AS chart",
+    ),
+    (
+        "LIMIT",
+        "DECLARE top INT64",
+        ["5", "12"],
+        "slider(top, domain => [1, 20], step => 1)",
+        "FROM trips |> ORDER BY km DESC, name |> LIMIT top \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "OFFSET",
+        "DECLARE skip INT64",
+        ["0", "20"],
+        "slider(skip, domain => [0, 40], step => 10)",
+        "FROM trips |> ORDER BY km DESC, name |> LIMIT 15 OFFSET skip \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a named constant of a mark",
+        "DECLARE label STRING",
+        ["'First'", "'Second'"],
+        "radio(label, domain => ['First', 'Second'])",
+        "FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNT(*), title => label ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "an option of a constructor",
+        "DECLARE size INT64",
+        ["12", "20"],
+        "slider(size, domain => [8, 24], step => 1)",
+        "FROM trips |> AGGREGATE mark_bar(\
+         x => zone, y => COUNT(*), title => title('Trips', font_size => size) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a SET that reads the variable",
+        "DECLARE twice FLOAT64;\nDECLARE least FLOAT64",
+        ["3", "9"],
+        "slider(least, km)",
+        "SET twice = least * 2;\n\
+         FROM trips |> WHERE km >= twice |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a subquery",
+        "DECLARE least FLOAT64",
+        ["5", "24"],
+        "slider(least, km)",
+        "FROM trips |> WHERE zone IN (FROM trips |> WHERE km >= least |> SELECT zone) \
+         OR kind = 'ferry' |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "the values of a range slider",
+        "DECLARE span STRUCT<low FLOAT64, high FLOAT64>",
+        ["(2, 20)", "(10, 14)"],
+        "range_slider(span, km)",
+        "FROM trips |> WHERE km BETWEEN span.low AND span.high \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "the items of a check box list",
+        "DECLARE kinds ARRAY<STRING>",
+        ["['bus', 'tram', 'ferry']", "['ferry']"],
+        "checkboxes(kinds, kind)",
+        "FROM trips |> WHERE kind IN UNNEST(kinds) \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a check box, in a column that a mark reads",
+        "DECLARE split BOOL",
+        ["TRUE", "FALSE"],
+        "checkbox(split)",
+        "FROM trips |> EXTEND IF(split, zone, 'every zone') AS color \
+         |> AGGREGATE mark_bar(x => kind, y => stack(COUNT(*)), fill => color ORDER BY MIN(name)) AS chart",
+    ),
+];
+
+/// The graphs of `queries`: the live graph, the graph baked, and the graph that the baked
+/// graph's file gives, or the warnings of the file, or the error of a step.
+async fn graphs_or_error(
+    queries: &[ChartQuery],
+) -> std::result::Result<Vec<avenger_query_graph::chart_graph::ChartGraph>, String> {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let live =
+        ChartQuery::chart_graph_of(queries).map_err(|error| format!("the graph: {error}"))?;
+    let baked =
+        (live.bake(&session.state()).await).map_err(|error| format!("the bake: {error}"))?;
+    let encoded = (baked.encode().await).map_err(|error| format!("the file: {error}"))?;
+    if !encoded.warnings.is_empty() {
+        return Err(format!("the file: {:?}", encoded.warnings));
+    }
+    let decoded = ChartGraph::decode(&encoded.bytes, &session.state())
+        .map_err(|error| format!("the read of the file: {error}"))?;
+    Ok(vec![live, baked, decoded])
+}
+
+/// What is wrong with the place `name` in a document of `cells`, which gives the cells of the
+/// document for a `DEFAULT` of the variable, the cell of the widget first and the chart last,
+/// for the two values `first` and `other` of the variable: nothing, or a line for each
+/// difference between the chart of a graph, for each value, and the chart of the project's run
+/// with that value.
+async fn place_differences(
+    project: &LoadedProject,
+    name: &str,
+    [first, other]: [&str; 2],
+    form: &str,
+    cells: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    let label = format!("{name}, {form}");
+    let mut queries = Vec::new();
+    for text in cells(first) {
+        match project.run_chart(CHART, &text).await {
+            Ok(query) => queries.push(query),
+            Err(error) => return vec![format!("{label}: the project's run: {error}")],
+        }
+    }
+    let position = queries.len() - 1;
+    // The other value, as the run of the chart's script with it as the `DEFAULT` binds it.
+    let moved = match project.run_chart(CHART, cells(other).last().unwrap()).await {
+        Ok(moved) => moved,
+        Err(error) => return vec![format!("{label}: the project's run of {other}: {error}")],
+    };
+    let expected = native_charts(std::slice::from_ref(&moved)).await.remove(0);
+    let started = native_charts(&queries).await.remove(position);
+    if started == expected {
+        return vec![format!("{label}: the two values give one chart")];
+    }
+    // The value of the variable, as the run of the widget's script with it as the `DEFAULT`
+    // binds it.
+    let widget = match project.run_chart(CHART, &cells(other)[0]).await {
+        Ok(widget) => widget,
+        Err(error) => return vec![format!("{label}: the project's run of the widget: {error}")],
+    };
+    let variable = (widget.chart_graph().ok()).and_then(|graph| graph.variables().first().cloned());
+    let Some(variable) = variable else {
+        return vec![format!("{label}: the graph of the widget has no variable")];
+    };
+    let values = std::collections::BTreeMap::from([(variable.name, variable.value)]);
+    let graphs = match graphs_or_error(&queries).await {
+        Ok(graphs) => graphs,
+        Err(error) => return vec![format!("{label}: {error}")],
+    };
+    let mut wrong = Vec::new();
+    for (graph, kind) in graphs.iter().zip(["live", "baked", "file"]) {
+        for (values, chart, value) in [
+            (&values, &expected, other),
+            (&Default::default(), &started, first),
+        ] {
+            match graph.run(&Default::default(), values).await {
+                Ok(ran) => match chart_difference(&chart_bytes(&ran[position]), chart) {
+                    None => {}
+                    Some(what) => {
+                        wrong.push(format!("{label}: the {kind} graph for {value}: {what}"))
+                    }
+                },
+                Err(error) => wrong.push(format!("{label}: the {kind} graph for {value}: {error}")),
+            }
+        }
+    }
+    wrong
+}
+
+/// What the tables of a chart say of nulls, when that is all that two charts differ in.
+const NULLS: &str = "what a column says of nulls";
+
+/// How the charts of the bytes `found` and `expected` differ: not at all, only in [`NULLS`],
+/// with equal rows, or in more.
+fn chart_difference(found: &[u8], expected: &[u8]) -> Option<&'static str> {
+    if found == expected {
+        return None;
+    }
+    // The text of a chart without the lines that tell whether a column can hold a null, and
+    // without the bytes of the streams of its tables, which hold the same schemas: the text
+    // has the columns and the rows of each table.
+    let text = |bytes: &[u8]| {
+        let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
+        (format!("{chart:#?}").lines())
+            .map(str::trim_start)
+            .filter(|line| !line.starts_with("nullable:") && !line.starts_with("b\""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    match text(found) == text(expected) {
+        true => Some(NULLS),
+        false => Some("another chart"),
+    }
+}
+
+/// A page holds each place of a variable to the behavior of a window: for each place, the graph
+/// of a document, live, baked, and from its file, builds the chart of the project's run for the
+/// first value of the variable and for another. The document has the widget in a cell of its
+/// own, before the cell of the chart and after it, or beside the chart in one query.
+#[tokio::test]
+async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
+    let (_root, project) = one_partition().await;
+    let mut wrong = Vec::new();
+    for place in PLACES {
+        let (_, declare, _, widget, chart) = place;
+        let controls = format!("FROM trips |> AGGREGATE {widget} AS controls");
+        let before = |default: &str| {
+            let declare = format!("{declare} DEFAULT {default};");
+            vec![
+                format!("{declare}\n{controls}"),
+                format!("{declare}\n{chart}"),
+            ]
+        };
+        let (name, values) = (place.0, place.2);
+        let differences =
+            place_differences(&project, name, values, "the widget's cell first", before).await;
+        wrong.extend(differences);
+        // The widget beside the chart in one query, where the query's last statement is one
+        // aggregate of a mark.
+        if let Some(mark) = chart.strip_suffix(" AS chart").and_then(|chart| {
+            let (head, mark) = chart.rsplit_once("|> AGGREGATE mark_bar(")?;
+            Some((head.to_string(), format!("mark_bar({mark}")))
+        }) {
+            let beside = |default: &str| {
+                let (head, mark) = &mark;
+                vec![format!(
+                    "{declare} DEFAULT {default};\n{head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
+                )]
+            };
+            let differences =
+                place_differences(&project, name, values, "beside the chart", beside).await;
+            wrong.extend(differences);
+        }
+    }
+    // One difference stays, which no reader of a chart sees. A graph plans a mark before a run
+    // binds the variables, where a window binds them first. So the column of
+    // `IF(split, zone, 'every zone')` can hold a null in the plan of a graph, as `zone` can,
+    // and holds none in the plan of a window for `split = FALSE`, where the `IF` is a constant.
+    // The chart of the graph says so of the column, with the rows of the window's chart.
+    let (nulls, wrong): (Vec<_>, Vec<_>) =
+        wrong.into_iter().partition(|line| line.ends_with(NULLS));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(
+        (nulls.iter()).all(|line| line.starts_with("a check box, in a column that a mark reads")),
+        "{nulls:#?}"
+    );
+    assert_eq!(nulls.len(), 6, "{nulls:#?}");
 }

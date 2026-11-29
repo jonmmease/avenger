@@ -793,3 +793,152 @@ fn a_chart_of_widgets_alone_fills_its_container() {
     assert!(!chart.contains("fill"), "{chart}");
     assert!(number(&chart, "width") > 0.0 && number(&chart, "height") > 0.0);
 }
+
+/// A document of each kind of widget, as a reader writes one: the widgets in one cell, a
+/// histogram that reads every variable, and a scatter whose title reads a `SET` of one.
+fn widgets_document(defaults: [&str; 5]) -> String {
+    let [bins, power, origins, cyl, by_origin] = defaults;
+    format!(
+        "```{{avenger-sql}}\n\
+         DECLARE bins INT64 DEFAULT {bins};\n\
+         DECLARE power STRUCT<low INT64, high INT64> DEFAULT {power};\n\
+         DECLARE origins ARRAY<STRING> DEFAULT {origins};\n\
+         DECLARE cyl INT64 DEFAULT {cyl};\n\
+         DECLARE by_origin BOOL DEFAULT {by_origin};\n\
+         DECLARE widest INT64;\n\
+         SET widest = power.high - power.low;\n\
+         FROM vega_datasets.cars |> AGGREGATE vconcat(\n\
+           slider(bins, domain => [5, 50], step => 5, id => 'bins'),\n\
+           range_slider(power, Horsepower, id => 'power'),\n\
+           checkboxes(origins, Origin, id => 'origins'),\n\
+           radio(cyl, Cylinders, clear_label => 'All', id => 'cyl'),\n\
+           checkbox(by_origin, id => 'by_origin')) AS controls\n\
+         ```\n\n\
+         ```{{avenger-sql}}\n\
+         FROM vega_datasets.cars\n\
+         |> WHERE Horsepower BETWEEN power.low AND power.high AND Origin IN UNNEST(origins)\n\
+              AND (cyl IS NULL OR Cylinders = cyl)\n\
+         |> EXTEND IF(by_origin, Origin, 'All cars') AS color\n\
+         |> AGGREGATE mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), \
+         y => stack(COUNT(*)), fill => color ORDER BY MIN(Name)) AS chart\n\
+         ```\n\n\
+         ```{{avenger-sql}}\n\
+         FROM vega_datasets.cars |> WHERE Horsepower BETWEEN power.low AND power.high\n\
+         |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, \
+         title => CONCAT('A range of ', CAST(widest AS STRING)) ORDER BY Name) AS chart\n\
+         ```\n"
+    )
+}
+
+/// The graph of the document `text`, as the engine writes its file for a page.
+fn graph_of(root: &Path, text: &str) -> avenger_query_graph::chart_graph::ChartGraph {
+    let document = root.join("every.qmd");
+    std::fs::write(&document, "").unwrap();
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+    let html = response["cells"][0]["outputs"][1]["data"]["text/html"]
+        .as_str()
+        .unwrap();
+    let graph = html
+        .split("graph=\"")
+        .nth(1)
+        .expect("an element of a graph");
+    let graph = graph.split('"').next().unwrap();
+    let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    avenger_query_graph::chart_graph::ChartGraph::decode(&bytes, &session.state()).unwrap()
+}
+
+/// The text of the chart of `bytes` without what its tables say of nulls: the lines that tell
+/// whether a column can hold a null, and the bytes of the streams of the tables, which hold the
+/// same schemas. A graph plans a mark before a run binds the variables, so a column that is a
+/// constant for one value of a variable can hold a null in the graph's plan.
+fn rows_of(bytes: &[u8]) -> String {
+    let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
+    (format!("{chart:#?}").lines())
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with("nullable:") && !line.starts_with("b\""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A page follows each kind of widget with the value that the widget reports. The values are
+/// those of the chart's evaluator, as a page's view reports them for a gesture: a number, a
+/// struct of two numbers, a list of the checked items, an item, and a Boolean. For each, the
+/// file of the document's graph builds the charts of a render of the document whose `DEFAULT`
+/// is that value.
+#[test]
+fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
+    use arrow::array::AsArray;
+    use avenger_chart_eval::WidgetValue;
+    use datafusion::common::ScalarValue;
+    use std::collections::BTreeMap;
+    let (_directory, root) = project();
+    let first = [
+        "10",
+        "(50, 230)",
+        "['Europe', 'Japan', 'USA']",
+        "NULL",
+        "TRUE",
+    ];
+    let graph = graph_of(&root, &widgets_document(first));
+    let chart = |batches: &[arrow::array::RecordBatch]| {
+        batches[0].column(0).as_binary_view().value(0).to_vec()
+    };
+    let started = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    // The evaluator of the chart of the widgets, as a page's view holds one.
+    let controls = avenger_chart::Chart::from_bytes(chart(&started[0])).unwrap();
+    let engine = avenger_sql_project::charts::label_engine();
+    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let registry = avenger_chart_eval::Registry::new();
+    let mut evaluator =
+        avenger_chart_eval::ChartEvaluator::new(controls, cascade, engine, registry).unwrap();
+    let host = avenger_style::HostInputs::sized(640.0, 400.0);
+    // Each gesture, with the `DEFAULT` that gives its value: the place of the default among
+    // the document's, and its text.
+    let gestures = [
+        ("bins", WidgetValue::Number(30.0), 0, "30"),
+        ("power", WidgetValue::Range([70.0, 150.0]), 1, "(70, 150)"),
+        (
+            "origins",
+            WidgetValue::Items(vec![0, 2]),
+            2,
+            "['Europe', 'USA']",
+        ),
+        ("cyl", WidgetValue::Item(Some(1)), 3, "4"),
+        ("by_origin", WidgetValue::Checked(false), 4, "FALSE"),
+    ];
+    for (name, value, place, default) in gestures {
+        let evaluated = evaluator.evaluate(&host).unwrap();
+        let widget = (evaluated.widgets.iter())
+            .find(|widget| widget.key == name)
+            .unwrap_or_else(|| panic!("the widget `{name}` draws"));
+        evaluator.write_widget(widget, &value);
+        let reported = evaluator.variables()[name].clone();
+        let reported = ScalarValue::try_from_array(&reported, 0).unwrap();
+        let values = BTreeMap::from([(name.to_string(), reported.clone())]);
+        let ran = block(graph.run(&BTreeMap::new(), &values));
+        let mut defaults = first;
+        defaults[place] = default;
+        let expected = graph_of(&root, &widgets_document(defaults));
+        let expected = block(expected.run(&BTreeMap::new(), &BTreeMap::new()));
+        for cell in [1, 2] {
+            assert_eq!(
+                rows_of(&chart(&ran[cell])),
+                rows_of(&chart(&expected[cell])),
+                "cell {} for `{name}` = {reported:?}",
+                cell + 1
+            );
+        }
+        // Each gesture changes the histogram, which reads every variable.
+        assert_ne!(
+            chart(&ran[1]),
+            chart(&started[1]),
+            "`{name}` = {reported:?}"
+        );
+    }
+}

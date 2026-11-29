@@ -15,7 +15,7 @@ use prost::Message;
 
 use crate::{
     bin,
-    impute::{Fill, GapKind, Gaps, Spec, Stat, Step},
+    impute::{self, Fill, GapKind, Gaps, ImputeCall, ImputeTransform, Named, Spec, Stat, Step},
     match_recognize::{Anchor, Program, Skip, node::PartitionMatch, pattern::Inst},
     stack,
     table_function::{PartitionTransform, TableFunctionNode, TableTransform},
@@ -234,10 +234,177 @@ impl TableTransform for Resolved {
     }
 }
 
+/// The first byte of the bytes of a call of `impute` whose values wait for the parameters of
+/// its plan.
+const IMPUTE_CALL: u8 = 2;
+
+/// A call of `impute` with a placeholder among its values, as [`ImputeCall`] holds it: its
+/// columns, and its named arguments with their expressions, which the plan that reads it binds.
+#[derive(Clone, PartialEq, Message)]
+struct ImputeCallBytes {
+    #[prost(message, optional, tag = "1")]
+    key: Option<protobuf::Column>,
+    #[prost(message, repeated, tag = "2")]
+    groups: Vec<protobuf::Column>,
+    #[prost(message, optional, tag = "3")]
+    value: Option<protobuf::Column>,
+    #[prost(message, repeated, tag = "4")]
+    named: Vec<NamedBytes>,
+}
+
+/// A named argument of a call of `impute`, as [`Named`] holds it.
+#[derive(Clone, PartialEq, Message)]
+struct NamedBytes {
+    #[prost(string, tag = "1")]
+    name: String,
+    /// value, list, name, or columns.
+    #[prost(string, tag = "2")]
+    kind: String,
+    /// The expression of a value, or the expressions of a list, each as DataFusion's message of
+    /// an expression.
+    #[prost(bytes = "vec", repeated, tag = "3")]
+    exprs: Vec<Vec<u8>>,
+    /// The name of a `flag`.
+    #[prost(string, tag = "4")]
+    text: String,
+    /// The columns of a `partition_by`.
+    #[prost(message, repeated, tag = "5")]
+    columns: Vec<protobuf::Column>,
+}
+
+/// The bytes of the expression `expr` of a constant or of a placeholder.
+fn expr_bytes(expr: &Expr) -> Result<Vec<u8>> {
+    use datafusion_proto::logical_plan::{DefaultLogicalExtensionCodec, to_proto::serialize_expr};
+    let node = serialize_expr(expr, &DefaultLogicalExtensionCodec {}).map_err(invalid)?;
+    Ok(node.encode_to_vec())
+}
+
+/// The expression of `bytes`, which [`expr_bytes`] wrote.
+fn expr_of(bytes: &[u8]) -> Result<Expr> {
+    use datafusion::execution::TaskContext;
+    use datafusion_proto::{
+        logical_plan::{DefaultLogicalExtensionCodec, from_proto::parse_expr},
+        protobuf::LogicalExprNode,
+    };
+    let node = LogicalExprNode::decode(bytes).map_err(invalid)?;
+    parse_expr(
+        &node,
+        &TaskContext::default(),
+        &DefaultLogicalExtensionCodec {},
+    )
+    .map_err(invalid)
+}
+
+/// The bytes of the call of `impute` of `node`, when a value of the call holds a placeholder: a
+/// parameter that the plan has not bound, as a variable that a run of a page binds. The call
+/// travels as it was planned, and the plan that reads it binds it.
+fn impute_call_bytes(node: &TableFunctionNode) -> Option<Result<Vec<u8>>> {
+    let transform = (node.transform.as_any()).downcast_ref::<ImputeTransform>()?;
+    let exprs = transform
+        .value_arguments
+        .iter()
+        .flat_map(|(_, _, named)| match named {
+            Named::Value(expr) => std::slice::from_ref(expr),
+            Named::List(list) => list.as_slice(),
+            Named::Name(_) | Named::Columns(_) => &[],
+        });
+    let placeholder = |expr: &Expr| {
+        use datafusion::common::tree_node::TreeNode;
+        expr.exists(|expr| Ok(matches!(expr, Expr::Placeholder(_))))
+            .unwrap_or(false)
+    };
+    if !exprs.clone().any(placeholder) {
+        return None;
+    }
+    Some((|| {
+        let mut named = Vec::new();
+        for (_, name, arg) in &transform.value_arguments {
+            let (kind, exprs) = match arg {
+                Named::Value(expr) => ("value", vec![expr_bytes(expr)?]),
+                Named::List(list) => ("list", list.iter().map(expr_bytes).collect::<Result<_>>()?),
+                Named::Name(_) | Named::Columns(_) => continue,
+            };
+            named.push(NamedBytes {
+                name: name.clone(),
+                kind: kind.to_string(),
+                exprs,
+                ..NamedBytes::default()
+            });
+        }
+        if let Some(flag) = &transform.flag {
+            named.push(NamedBytes {
+                name: "flag".to_string(),
+                kind: "name".to_string(),
+                text: flag.clone(),
+                ..NamedBytes::default()
+            });
+        }
+        if !node.partition_by.is_empty() {
+            named.push(NamedBytes {
+                name: "partition_by".to_string(),
+                kind: "columns".to_string(),
+                columns: node.partition_by.iter().map(Into::into).collect(),
+                ..NamedBytes::default()
+            });
+        }
+        let bytes = ImputeCallBytes {
+            key: Some((&transform.key).into()),
+            groups: transform.groupby.iter().map(Into::into).collect(),
+            value: Some((&transform.val).into()),
+            named,
+        };
+        let mut buf = vec![IMPUTE_CALL];
+        bytes.encode(&mut buf).map_err(invalid)?;
+        Ok(buf)
+    })())
+}
+
+/// The node of the call of `impute` of `bytes` over `input`, planned as the call was.
+fn impute_call_of(bytes: &[u8], input: &LogicalPlan) -> Result<Arc<dyn UserDefinedLogicalNode>> {
+    let decoded = ImputeCallBytes::decode(bytes).map_err(invalid)?;
+    let column = |column: Option<protobuf::Column>| {
+        column.map(Column::from).ok_or_else(|| invalid("no column"))
+    };
+    let mut named = Vec::new();
+    for arg in decoded.named {
+        let exprs = || {
+            arg.exprs
+                .iter()
+                .map(|bytes| expr_of(bytes))
+                .collect::<Result<Vec<_>>>()
+        };
+        let value = match arg.kind.as_str() {
+            "value" => match exprs()?.pop() {
+                Some(expr) => Named::Value(expr),
+                None => return Err(invalid("no expression of a value")),
+            },
+            "list" => Named::List(exprs()?),
+            "name" => Named::Name(arg.text),
+            "columns" => Named::Columns(arg.columns.iter().map(Column::from).collect()),
+            kind => return Err(invalid(format!("the argument kind {kind}"))),
+        };
+        named.push((arg.name, value));
+    }
+    let call = ImputeCall {
+        key: column(decoded.key)?,
+        groups: decoded.groups.iter().map(Column::from).collect(),
+        value: column(decoded.value)?,
+        named,
+    };
+    match impute::plan(input.clone(), call).map_err(|error| invalid(error.message))? {
+        LogicalPlan::Extension(extension) => Ok(extension.node),
+        plan => Err(invalid(format!("a call of impute planned as {plan:?}"))),
+    }
+}
+
 /// The bytes of `node` without its input, when it is a [`TableFunctionNode`]: its transform as
-/// the transform of each partition, so the plan's parameters are bound.
+/// the transform of each partition, with the plan's parameters bound, or the call of an
+/// `impute` whose values hold a parameter that the plan has not bound.
 pub fn encode_node(node: &dyn UserDefinedLogicalNode) -> Option<Result<Vec<u8>>> {
     let node = node.as_any().downcast_ref::<TableFunctionNode>()?;
+    if let Some(call) = impute_call_bytes(node) {
+        return Some(call);
+    }
     Some((|| {
         let input = node.input.schema();
         let transform = node.transform.partition_transform(input)?;
@@ -261,6 +428,12 @@ pub fn decode_node(
     bytes: &[u8],
     inputs: &[LogicalPlan],
 ) -> Option<Result<Arc<dyn UserDefinedLogicalNode>>> {
+    if let Some((&IMPUTE_CALL, bytes)) = bytes.split_first() {
+        let [input] = inputs else {
+            return Some(Err(invalid("a call of impute has one input")));
+        };
+        return Some(impute_call_of(bytes, input));
+    }
     let (&TABLE_FUNCTION, bytes) = bytes.split_first()? else {
         return None;
     };
