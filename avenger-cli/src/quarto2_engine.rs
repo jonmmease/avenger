@@ -278,12 +278,14 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                 let chart =
                     value.filter(|chart| project_dir.is_some() && browser_draws(chart.root()));
                 if let (Some(chart), Some(size)) = (chart, size) {
+                    let sized = size_attributes(&chart, size, options.size[0]);
                     drawable.push(Drawable {
                         number,
                         response: responses.len(),
                         chart,
                         query,
                         size,
+                        sized,
                         svg: format != Format::Png,
                     });
                 }
@@ -345,23 +347,42 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
 }
 
 /// A cell whose chart a page can draw: its number, its response, its chart, its query, the size
-/// of its image, and whether its images are SVG.
+/// of its image, the size attributes of its element, and whether its images are SVG.
 struct Drawable {
     number: usize,
     response: usize,
     chart: Chart,
     query: Option<ChartQuery>,
     size: [f32; 2],
+    sized: String,
     svg: bool,
 }
 
 /// A cell whose chart acts in the page: its response and the output of its element there, its
-/// query, when it has one, and the size of its image.
+/// query, when it has one, and the size attributes of its element.
 struct Element {
     response: usize,
     at: usize,
     query: Option<ChartQuery>,
-    size: [f32; 2],
+    sized: String,
+}
+
+/// The size attributes of the `<avenger-chart>` element of `chart`, whose image has the natural
+/// size `size`, in a cell whose `fig-width` is `fig_width` pixels, when it sets one.
+///
+/// An element has the width and the height of its image, and takes less width on a narrower
+/// page. A chart of widgets alone also fills the width of its container, with `fill`, unless
+/// its cell sets a `fig-width`, which is then its width. It takes the height that its widgets
+/// need at the width that it gets, which the page lays out: the items of a check box list stand
+/// in a row where they fit and in a column where they do not. Its `height` is the room that the
+/// element keeps until the page has laid the chart out.
+fn size_attributes(chart: &Chart, size: [f32; 2], fig_width: Option<f32>) -> String {
+    let [width, height] = size.map(f32::round);
+    let fill = avenger_chart::table::widgets_alone([chart.root()]) && fig_width.is_none();
+    match fill {
+        true => format!("width=\"{width}\" height=\"{height}\" fill"),
+        false => format!("width=\"{width}\" height=\"{height}\""),
+    }
 }
 
 /// Gives each cell of `drawable` whose chart acts in the page its `<avenger-chart>` element,
@@ -386,7 +407,7 @@ fn elements(
         let chart = &cell.chart;
         let acts = chart.is_interactive() || !chart.selections().is_empty();
         let element = match acts {
-            true => element(chart, cell.size)?,
+            true => element(chart, &cell.sized)?,
             false => None,
         };
         if let (true, Some(query)) = (element.is_some(), &cell.query) {
@@ -407,7 +428,7 @@ fn elements(
         let element_of = match (element_of, acts, follows) {
             (Some(element), _, _) => Some(element),
             (None, false, true) => {
-                let element = element(chart, cell.size)?;
+                let element = element(chart, &cell.sized)?;
                 if element.is_none() {
                     warnings.push(too_large(cell.number));
                 }
@@ -440,7 +461,7 @@ fn elements(
             response: cell.response,
             at: outputs.len(),
             query: cell.query,
-            size: cell.size,
+            sized: cell.sized,
         });
         outputs.push(element);
     }
@@ -508,9 +529,8 @@ async fn graph(
     };
     for (output, (element, _)) in graphed.iter().enumerate() {
         let html = format!(
-            "<avenger-chart width=\"{}\" height=\"{}\" graph=\"{name}\" output=\"{output}\"></avenger-chart>",
-            element.size[0].round(),
-            element.size[1].round(),
+            "<avenger-chart {} graph=\"{name}\" output=\"{output}\"></avenger-chart>",
+            element.sized,
         );
         responses[element.response]["outputs"][element.at] = json!({
             "output_type": "display_data",
@@ -596,12 +616,12 @@ fn browser_draws(node: &avenger_chart::proto::Node) -> bool {
     }
 }
 
-/// The `display_data` output of the `<avenger-chart>` element of `chart`, at the natural size of
-/// its image, `size`, which holds the chart's bytes as base64, or none for a chart whose message
+/// The `display_data` output of the `<avenger-chart>` element of `chart`, with the size
+/// attributes `sized`, which holds the chart's bytes as base64, or none for a chart whose message
 /// is above [`MAX_INTERACTIVE_BYTES`]. A chart with selections or with the variables of widgets
 /// is of the document's group, whose elements restyle by each other's selections and show the
 /// values of each other's widgets.
-fn element(chart: &Chart, size: [f32; 2]) -> Result<Option<Value>, String> {
+fn element(chart: &Chart, sized: &str) -> Result<Option<Value>, String> {
     let bytes = chart.to_bytes().map_err(|error| error.to_string())?;
     if bytes.len() > MAX_INTERACTIVE_BYTES {
         return Ok(None);
@@ -611,9 +631,7 @@ fn element(chart: &Chart, size: [f32; 2]) -> Result<Option<Value>, String> {
         false => " group=\"document\"",
     };
     let html = format!(
-        "<avenger-chart width=\"{}\" height=\"{}\"{group}>\n<script type=\"application/vnd.avenger.chart+base64\">{}</script>\n</avenger-chart>",
-        size[0].round(),
-        size[1].round(),
+        "<avenger-chart {sized}{group}>\n<script type=\"application/vnd.avenger.chart+base64\">{}</script>\n</avenger-chart>",
         base64::engine::general_purpose::STANDARD.encode(bytes),
     );
     Ok(Some(json!({
@@ -687,9 +705,10 @@ mod tests {
 
     #[test]
     fn a_chart_whose_message_is_too_large_for_a_page_has_no_element() {
-        assert!(element(&points(10), [300.0, 200.0]).unwrap().is_some());
+        let sized = "width=\"300\" height=\"200\"";
+        assert!(element(&points(10), sized).unwrap().is_some());
         let large = points(MAX_INTERACTIVE_BYTES / 8);
         assert!(large.to_bytes().unwrap().len() > MAX_INTERACTIVE_BYTES);
-        assert!(element(&large, [300.0, 200.0]).unwrap().is_none());
+        assert!(element(&large, sized).unwrap().is_none());
     }
 }

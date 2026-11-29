@@ -9,4 +9,37 @@ The engine extension that runs the `{avenger-sql}` cells of a Quarto 2 document 
 - `tests/avenger-engine.test.ts`: its tests with a fake `avenger`, `node --test tests/*.test.ts` with Node 24, which runs TypeScript by stripping its types.
 - `tests/e2e.mjs`: renders of the documents of `tests/fixtures/` in a temporary project that takes the extension by `q2 add` of this folder, with `avenger` from `AVENGER` or `PATH`.
 
+## Widgets and dashboards
+
+A cell whose chart holds widgets alone is a panel of controls. Its element fills the width of its container and takes the height that its widgets need there. The widgets of a document write its selections and set its variables, so a widget in one cell reaches the charts of every other cell: the page runs each chart again when a widget sets a variable or writes a selection that its query reads.
+
+`tests/fixtures/dashboard.qmd` is an example dashboard: two cells of widgets in a sidebar, a slider in the toolbar of a card, and the card's chart, which reads the variables of all three.
+
+````markdown
+---
+title: Values
+format: dashboard
+---
+
+## {.sidebar}
+
+```{avenger-sql}
+DECLARE bins INT64 DEFAULT 10;
+
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> AGGREGATE slider(bins, domain => [2, 40], step => 2, title => 'Bins') AS controls
+```
+
+## Column
+
+```{avenger-sql}
+#| title: Values in bins
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND MOD(n * 37, 101) AS value
+|> AGGREGATE mark_bar(x => bin(value, maxbins => bins), y => COUNT(*)) AS chart
+```
+````
+
+A cell below a `{.toolbar}` heading puts its widgets in a toolbar, and a cell with `#| content: card-toolbar` puts them in the header of the next card.
+
 A checkout installs the extension in a project, as it is, with `q2 add <PATH_OF_THIS_FOLDER> --no-prompt`.

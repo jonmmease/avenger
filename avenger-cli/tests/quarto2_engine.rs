@@ -755,3 +755,41 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
     let moved = block(graph.run(&BTreeMap::new(), &moved));
     assert_ne!(chart(&first[0]), chart(&moved[0]));
 }
+
+/// The size of an element: a chart with a plot has the width and the height of its image. A
+/// chart of widgets alone also fills its container, with `fill`, and the page gives it the height
+/// that its widgets need at the width that it gets. A `fig-width` of its cell is its width, and
+/// it then fills nothing.
+#[test]
+fn a_chart_of_widgets_alone_fills_its_container() {
+    let (_directory, root) = project();
+    let document = root.join("sizes.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nFROM vega_datasets.cars |> AGGREGATE vconcat(slider(bins, domain => [5, 50], step => 5), slider(bins, domain => [5, 50], step => 5, id => 'slider_1')) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5, id => 'slider_1') AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+    let sized = |cell: usize| {
+        let outputs = response["cells"][cell]["outputs"].as_array().unwrap();
+        let html = outputs[1]["data"]["text/html"].as_str().unwrap();
+        let attributes = html.strip_prefix("<avenger-chart ").unwrap();
+        attributes.split(" graph=").next().unwrap().to_string()
+    };
+    let number = |sized: &str, name: &str| -> f64 {
+        let value = sized.split(&format!("{name}=\"")).nth(1).unwrap();
+        value.split('"').next().unwrap().parse().unwrap()
+    };
+    let panel = sized(0);
+    assert!(panel.ends_with(" fill"), "{panel}");
+    assert!(number(&panel, "width") > 0.0 && number(&panel, "height") > 0.0);
+    // Three inches, at the 96 pixels of an inch of CSS.
+    let narrow = sized(1);
+    assert!(!narrow.contains("fill"), "{narrow}");
+    assert_eq!(number(&narrow, "width"), 288.0);
+    let chart = sized(2);
+    assert!(!chart.contains("fill"), "{chart}");
+    assert!(number(&chart, "width") > 0.0 && number(&chart, "height") > 0.0);
+}

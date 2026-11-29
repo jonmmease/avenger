@@ -4,8 +4,9 @@
 // report.qmd's figure, cross-reference, errors, and code, themed.qmd's chart in the light and the
 // dark scheme of its themes, and interactive.qmd's charts with tools, which load the runtime of
 // interactive charts once, deck.qmd's chart alone on a slide, which revealjs's auto-stretch
-// leaves with its element, and widgets.qmd's slider and the chart that reads its variable, which
-// are elements of one graph of the page's larger library. Run with `node tests/e2e.mjs`.
+// leaves with its element, widgets.qmd's slider and the chart that reads its variable, which
+// are elements of one graph of the page's larger library, and dashboard.qmd's widgets in a
+// sidebar and in the toolbar of a card. Run with `node tests/e2e.mjs`.
 
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
@@ -95,15 +96,35 @@ assert.doesNotMatch(deck, /r-stretch/);
 cpSync(join(here, "fixtures", "widgets.qmd"), join(project, "widgets.qmd"));
 run("q2", ["render", "widgets.qmd"]);
 const widgets = readFileSync(join(project, "widgets.html"), "utf8");
-const elements = [...widgets.matchAll(/<avenger-chart width="\d+" height="\d+" graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g)];
+const elements = [...widgets.matchAll(/<avenger-chart width="\d+" height="\d+"( fill)? graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g)];
 assert.equal(widgets.match(/<avenger-chart /g)?.length, 2);
-assert.deepEqual(elements.map((element) => element[2]), ["0", "1"]);
-assert.equal(elements[0][1], elements[1][1]);
+assert.deepEqual(elements.map((element) => element[3]), ["0", "1"]);
+assert.equal(elements[0][2], elements[1][2]);
+// The slider alone fills the width of its container, and the chart has the width of its image.
+assert.deepEqual(elements.map((element) => element[1]), [" fill", undefined]);
 assert.deepEqual(readdirSync(join(project, "_avenger")).sort(), ["graphs", "runtime"]);
-assert.deepEqual(readdirSync(join(project, "_avenger", "graphs")), [elements[0][1]]);
+assert.deepEqual(readdirSync(join(project, "_avenger", "graphs")), [elements[0][2]]);
 const widgetsConfig = JSON.parse(widgets.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1].replaceAll("<\\/", "</"));
 assert.equal(widgetsConfig.library, "avenger_query_web");
 assert.equal(widgets.match(/<img src="widgets_files\/figure-html\/[^"]+\.svg"/g)?.length, 2);
 const widgetsFigure = widgets.match(/<div id="fig-values"[\s\S]*?<\/figure>/)?.[0] ?? "";
 assert.match(widgetsFigure, /<avenger-chart [^>]*output="1">/);
+// A dashboard: two cells of widgets in its sidebar, a slider in the toolbar of a card, and the
+// card's chart, which reads the variables of all three. Each is an element of one graph, at its
+// place: the sidebar holds the outputs of its cells without a cell around them, and the card
+// holds the outputs of its toolbar's cell and its own. The widgets fill their containers.
+cpSync(join(here, "fixtures", "dashboard.qmd"), join(project, "dashboard.qmd"));
+run("q2", ["render", "dashboard.qmd"]);
+const dashboard = readFileSync(join(project, "dashboard.html"), "utf8");
+const element = /<avenger-chart width="\d+" height="\d+"( fill)? graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g;
+const placed = (html) => [...html.matchAll(element)].map((found) => `${found[3]}${found[1] ?? ""}`);
+assert.equal(dashboard.match(/<avenger-chart /g)?.length, 4);
+assert.equal(new Set([...dashboard.matchAll(element)].map((found) => found[2])).size, 1);
+const sidebar = dashboard.match(/<aside[\s\S]*?<\/aside>/)?.[0] ?? "";
+assert.deepEqual(placed(sidebar), ["0 fill", "1 fill"]);
+assert.doesNotMatch(sidebar, /class="(?:[^"]* )?cell(?: [^"]*)?"/);
+const header = dashboard.match(/<div class="card-header[\s\S]*?<div class="card-body/)?.[0] ?? "";
+assert.deepEqual(placed(header), ["2 fill"]);
+const body = dashboard.slice(dashboard.indexOf('<div class="card-body'), dashboard.indexOf("<aside"));
+assert.deepEqual(placed(body), ["3"]);
 console.log(`ok: ${project}`);

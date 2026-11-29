@@ -11,6 +11,11 @@
 //     <script type="application/vnd.avenger.chart+base64">…</script>
 //   </avenger-chart>
 //
+// A chart of widgets alone takes the height that its widgets need at the width of the element,
+// whatever its `height`, which is the room that the element keeps before its view lays the chart
+// out. With the attribute `fill`, the element takes at least the width of its container, so a
+// panel of widgets fills the sidebar of a dashboard.
+//
 // An element creates its view as it nears the screen and frees it as it leaves, and keeps the
 // state of its selections, its variables, and its modes for its next view. Inside a Quarto figure or cell, it hides
 // the chart's images once its canvas draws, and shows them again when the view goes away, so a
@@ -298,6 +303,8 @@ class AvengerChart extends HTMLElement {
     this.drawn = false;
     /** The graph that the element takes its chart from, once it joins it. */
     this.group = undefined;
+    /** The height that the last view laid a chart of widgets alone out at, or none. */
+    this.laidOut = undefined;
   }
 
   connectedCallback() {
@@ -305,9 +312,29 @@ class AvengerChart extends HTMLElement {
     this.style.display = "block";
     this.style.height = "0";
     this.style.overflow = "hidden";
+    this.fit();
     connected.add(this);
     near.observe(this);
     far.observe(this);
+  }
+
+  static observedAttributes = ["width", "fill"];
+
+  attributeChangedCallback() {
+    if (this.isConnected) this.fit();
+  }
+
+  /**
+   * Gives the element its width: the width of its `width`, or less in a narrower container, where
+   * the chart lays out again at the width it gets, as its image would shrink. With `fill`, it
+   * takes at least the width of its container, as a chart of widgets alone does in the sidebar of
+   * a dashboard. Where its container takes the width of its content, as the toolbar of a
+   * dashboard does, the element has the width of its `width` in both cases.
+   */
+  fit() {
+    this.style.width = `${this.size()[0]}px`;
+    this.style.maxWidth = "100%";
+    this.style.minWidth = this.hasAttribute("fill") ? "100%" : "";
   }
 
   disconnectedCallback() {
@@ -319,9 +346,13 @@ class AvengerChart extends HTMLElement {
     this.leave();
   }
 
+  /**
+   * The width of the element's `width`, and its height: the height that its view laid a chart of
+   * widgets alone out at, or its `height`.
+   */
   size() {
     const width = Number(this.getAttribute("width")) || 300;
-    const height = Number(this.getAttribute("height")) || 200;
+    const height = this.laidOut ?? (Number(this.getAttribute("height")) || 200);
     return [width, height];
   }
 
@@ -385,11 +416,9 @@ class AvengerChart extends HTMLElement {
     const schemes = config.colorSchemes;
     const transparent = schemes.length > 1;
     const canvas = document.createElement("canvas");
-    const [width, height] = this.size();
-    // The canvas takes the chart's width, or less on a narrower page, where the chart lays out
-    // again at the width it gets, as its image would shrink.
+    const [, height] = this.size();
+    // The canvas takes the width of the element.
     canvas.style.width = "100%";
-    canvas.style.maxWidth = `${width}px`;
     canvas.style.height = `${height}px`;
     canvas.style.display = "block";
     this.append(canvas);
@@ -400,6 +429,13 @@ class AvengerChart extends HTMLElement {
         colorScheme: transparent ? pageScheme() : schemes[0],
         transparent,
         reports: this.getAttribute("reports") ?? (this.group ? "every" : "settled"),
+        // A chart of widgets alone takes the height that its widgets need at the canvas's width,
+        // which changes as the width does: the items of a check box list stand in a row where
+        // they fit, and in a column where they do not.
+        onLayout: ({ height }) => {
+          this.laidOut = height;
+          canvas.style.height = `${height}px`;
+        },
         onChange: (change) => {
           if (this.group) changed(this.group, this, change);
           this.dispatchEvent(new CustomEvent("avenger-change", { detail: change, bubbles: true }));
@@ -547,19 +583,42 @@ class AvengerChart extends HTMLElement {
    * Hides the chart's images: each image of the element's figure, or of its Quarto cell, with the
    * wrapper that holds it, the image's ancestor just below the one that holds the element too, so
    * it hides the image's output whether q2 writes each output in its own `.cell-output-display`,
-   * as an HTML page does, or a figure's outputs in one, as a dashboard does.
+   * as an HTML page does, or a figure's outputs in one, as a dashboard does. Where neither a
+   * figure nor a cell holds the element, the images are those of `imagesBefore`.
    */
   hideImages() {
     const scope = this.closest("figure") ?? this.closest(".cell");
-    if (!scope) return;
-    for (const image of scope.querySelectorAll("img")) {
+    const images = scope ? scope.querySelectorAll("img") : this.imagesBefore();
+    for (const image of images) {
       if (this.contains(image)) continue;
       let output = image;
       while (output.parentElement && !output.parentElement.contains(this)) output = output.parentElement;
+      // An output that holds another element holds the images of that element's chart, as the
+      // header of a dashboard's card holds the outputs of the cell of its toolbar, in one cell
+      // with the card's own.
+      if (output.querySelector("avenger-chart")) continue;
       if (output.style.display === "none") continue;
       output.style.display = "none";
       this.hiddenOutputs.push(output);
     }
+  }
+
+  /**
+   * The images of the element's chart where no figure and no cell holds them with the element, as
+   * in the sidebar or a toolbar of a dashboard, where q2 writes the outputs of every cell of the
+   * section side by side: the images of the outputs just before the element's own output, back to
+   * the output of another element, or to what is no output of an image.
+   */
+  imagesBefore() {
+    const output = this.closest(".cell-output-display");
+    const images = [];
+    for (let before = output?.previousElementSibling; before; before = before.previousElementSibling) {
+      const found = before.querySelectorAll("img");
+      const stop = !before.classList.contains("cell-output-display") || before.querySelector("avenger-chart");
+      if (stop || !found.length) break;
+      images.push(...found);
+    }
+    return images;
   }
 
   showImages() {
