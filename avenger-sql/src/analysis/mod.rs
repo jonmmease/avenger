@@ -62,12 +62,6 @@ pub struct Options {
     /// The default locale of the format and parse functions, the full name of a bundled locale,
     /// such as `fr-FR`. Without one, the functions use GoogleSQL's names.
     pub locale: Option<String>,
-    /// The ids of calls of the text, each by the range of its call, in place of the ids that
-    /// the analysis would generate for them. A host that analyzes a part of a script on a copy
-    /// of the script without its other statements, as one cell of a document runs, passes
-    /// [`Analysis::generated_ids`] of the whole script, so a mark or a widget has one id in the
-    /// script and in each of its parts: a count of the part alone would start again.
-    pub ids: Vec<(TextRange, String)>,
 }
 
 impl Default for Options {
@@ -75,7 +69,6 @@ impl Default for Options {
         Self {
             time_zone: crate::types::UTC.to_string(),
             locale: None,
-            ids: Vec::new(),
         }
     }
 }
@@ -116,16 +109,12 @@ pub struct Analysis {
     /// The script's own tables of files, in the order of the text: each `CREATE TEMP EXTERNAL
     /// TABLE` and `LOAD DATA ... TEMP TABLE`, analyzed as a data script's statement is. A read of
     /// one plans a scan of the [`ScriptTable`] of its definition, which a loader replaces with
-    /// the table of its files before the plans run, as [`Analysis::with_tables`] does.
+    /// the table of its files before the plans run, as [`Analysis::planned_statement`] does.
     ///
     /// [`ScriptTable`]: crate::data::ScriptTable
     pub file_tables: Vec<crate::data::Definition>,
     /// The script's selections, by their `DECLARE`s, in the order of the text.
     pub selections: Vec<Selection>,
-    /// The ids that the analysis generated, each with the range of its call: of the marks with
-    /// select tools and of the widgets that give no `id`, in the order of the script, with the
-    /// ids of [`Options::ids`] before them.
-    pub generated_ids: Vec<(TextRange, String)>,
     /// The variables that the script's widgets set, in the order of the text of the widgets. A
     /// host that follows a widget runs the script again with the widget's value, as
     /// [`Analysis::widget_overrides`] gives it.
@@ -210,9 +199,10 @@ pub enum StatementPlan {
 }
 
 impl Analysis {
-    /// The rows of the last query of the script, as a DataFrame of `ctx`: each variable before
-    /// it evaluates in `ctx` in order and binds its value into the plans after it. The queries
-    /// before the last don't run. A script without a query is an error.
+    /// The rows of the last query of the script, as a DataFrame of `ctx`: each variable that
+    /// the query reads evaluates in `ctx` in order and binds its value into the plans after
+    /// it, as [`Analysis::planned_statement`] plans a part. The queries before the last don't
+    /// run. A script without a query is an error.
     pub async fn dataframe(
         &self,
         ctx: &datafusion::prelude::SessionContext,
@@ -228,18 +218,18 @@ impl Analysis {
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
     ) -> datafusion::common::Result<datafusion::dataframe::DataFrame> {
-        self.planned_query(ctx, overrides)
+        self.planned_query(&crate::data::ScriptTables::default(), ctx, overrides)
             .await?
             .dataframe(ctx)
             .await
     }
 
-    /// The last query of the script, ready to run: its plan, and the values of the variables
-    /// before it, each evaluated in `ctx` in order with the values before it bound, or the value
-    /// of `overrides` for a variable that it names, as [`Analysis::dataframe_with`] binds them. A
-    /// script without a query is an error.
+    /// The last query of the script, ready to run, as [`Analysis::planned_statement`] plans a
+    /// statement, with the script's own tables of files `tables`. A script without a query is
+    /// an error.
     pub async fn planned_query(
         &self,
+        tables: &crate::data::ScriptTables,
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
     ) -> datafusion::common::Result<PlannedQuery> {
@@ -247,10 +237,56 @@ impl Analysis {
         let Some(last) = self.last_query() else {
             return plan_err!("The script has no query");
         };
-        let variables = self.bind(&self.statements[..last], ctx, overrides).await?;
-        let StatementPlan::Query(plan) = &self.statements[last].plan else {
-            unreachable!("the last query");
+        self.planned_at(last, tables, ctx, overrides).await
+    }
+
+    /// The query at `statement`, the range of a statement of the script, ready to run: a part
+    /// of the script, which is one statement with what it reads. The part holds the plan of the
+    /// query, and the values of the variables that the plan depends on, as the statements
+    /// before the query leave them: each `DECLARE` and each `SET` before the query of a variable
+    /// that the plan reads, or that the value of such a variable reads in turn, evaluated in
+    /// `ctx` in order with the values before it bound, or the value of `overrides` for a
+    /// variable that it names. No other variable evaluates, so a `SET` after the query does not
+    /// apply, and a variable that the query does not depend on costs nothing and cannot fail
+    /// it. The selections and the widget variables are those of the whole script.
+    ///
+    /// The plans read `tables`, the script's own tables of files, in place of their
+    /// placeholders, as [`crate::data::ScriptTables::replace`] replaces them, so `tables` holds
+    /// the tables that [`Analysis::part_file_tables`] names.
+    ///
+    /// A range of no query of the script, or of a query with an error, is an error.
+    pub async fn planned_statement(
+        &self,
+        statement: TextRange,
+        tables: &crate::data::ScriptTables,
+        ctx: &datafusion::prelude::SessionContext,
+        overrides: &Overrides,
+    ) -> datafusion::common::Result<PlannedQuery> {
+        use datafusion::common::plan_err;
+        let Some(at) = self.query_at(statement) else {
+            return plan_err!("The statement is no query of the script, or it has an error");
         };
+        self.planned_at(at, tables, ctx, overrides).await
+    }
+
+    /// The query at the index `at` of the statements, as [`Analysis::planned_statement`] plans
+    /// it.
+    async fn planned_at(
+        &self,
+        at: usize,
+        tables: &crate::data::ScriptTables,
+        ctx: &datafusion::prelude::SessionContext,
+        overrides: &Overrides,
+    ) -> datafusion::common::Result<PlannedQuery> {
+        let part = self.part(at);
+        let before = (self.statements[..at].iter()).filter(|statement| {
+            matches!(&statement.plan, StatementPlan::Variable { name, .. } if part.variables.contains(name))
+        });
+        let variables = self.bind(before, tables, ctx, overrides).await?;
+        let StatementPlan::Query(plan) = &self.statements[at].plan else {
+            unreachable!("a query");
+        };
+        let plan = with_tables(plan, tables)?;
         // Each selection starts empty, with its resolution.
         let selections = (self.selections.iter())
             .map(|selection| {
@@ -262,15 +298,131 @@ impl Analysis {
         let fields = (self.selections.iter())
             .map(|selection| (selection.name.clone(), selection.fields.clone()))
             .collect();
+        // The selections that the statements of the part name.
+        let named_selections = (part.statements.iter())
+            .map(|index| self.statements[*index].range)
+            .flat_map(|range| {
+                (self.model.names.iter()).filter(move |name| range.contains_range(name.range))
+            })
+            .filter_map(|name| match &name.definition {
+                Definition::Selection { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
         Ok(PlannedQuery {
-            plan: plan.clone(),
             params: param_values(&last_values(&variables)),
             selections,
+            named_selections,
             fields,
-            variable_reads: variable_reads(&self.statements[..last], plan),
+            variable_reads: variable_reads(&self.statements[..at], &plan),
+            plan,
             variables,
             widget_variables: self.widget_variables.clone(),
         })
+    }
+
+    /// The index among the statements of the query whose statement has the range `statement`.
+    fn query_at(&self, statement: TextRange) -> Option<usize> {
+        (self.statements.iter()).position(|planned| {
+            planned.range == statement && matches!(planned.plan, StatementPlan::Query(_))
+        })
+    }
+
+    /// The part of the statement at the index `at`: the statement, and the statements with
+    /// plans before it that it reads, in turn.
+    ///
+    /// A statement reads a variable when its plan holds the placeholder of a `DECLARE` or a
+    /// `SET` of the variable, as a value or as the target of a widget, and the plan of a
+    /// temporary table or a temporary function is part of each plan that reads it. A part holds
+    /// every `DECLARE` and `SET` before `at` of a variable that it reads. A statement reads a
+    /// definition, such as a temporary table, a temporary function, or a selection, when the
+    /// model resolves a name of its text to the definition.
+    fn part(&self, at: usize) -> Part {
+        let mut part = Part {
+            statements: std::collections::BTreeSet::from([at]),
+            variables: std::collections::BTreeSet::new(),
+        };
+        let mut queue = vec![at];
+        while let Some(index) = queue.pop() {
+            let statement = &self.statements[index];
+            if let StatementPlan::Query(plan) | StatementPlan::Variable { plan, .. } =
+                &statement.plan
+            {
+                for read in placeholders(plan) {
+                    let variable =
+                        self.statements[..at]
+                            .iter()
+                            .find_map(|before| match &before.plan {
+                                StatementPlan::Variable { name, id, .. } if *id == read => {
+                                    Some(name)
+                                }
+                                _ => None,
+                            });
+                    let Some(variable) = variable else {
+                        continue;
+                    };
+                    if !part.variables.insert(variable.clone()) {
+                        continue;
+                    }
+                    for (index, before) in self.statements[..at].iter().enumerate() {
+                        let names = matches!(
+                            &before.plan,
+                            StatementPlan::Variable { name, .. } if name == variable
+                        );
+                        if names && part.statements.insert(index) {
+                            queue.push(index);
+                        }
+                    }
+                }
+            }
+            let definitions = (self.model.names.iter())
+                .filter(|name| statement.range.contains_range(name.range))
+                .filter_map(|name| name.definition.range());
+            for definition in definitions {
+                for (index, before) in self.statements.iter().enumerate() {
+                    let defines =
+                        before.range != statement.range && before.range.contains_range(definition);
+                    if defines && part.statements.insert(index) {
+                        queue.push(index);
+                    }
+                }
+            }
+        }
+        part
+    }
+
+    /// The ranges of the statements of the part of the statement whose range is `statement`:
+    /// the statement, and the statements with plans that it reads, in turn, as
+    /// [`Analysis::planned_statement`] describes a part. A range of a statement without a plan
+    /// gives none.
+    pub fn part_statements(&self, statement: TextRange) -> Vec<TextRange> {
+        let Some(at) = (self.statements.iter()).position(|planned| planned.range == statement)
+        else {
+            return Vec::new();
+        };
+        let mut ranges: Vec<TextRange> = (self.part(at).statements.into_iter())
+            .map(|index| self.statements[index].range)
+            .collect();
+        ranges.dedup();
+        ranges
+    }
+
+    /// The script's own tables of files that the part of the query at `statement` reads, by
+    /// their indices in [`Analysis::file_tables`], in order: each table that the plan of the
+    /// query, or the plan of a variable of its part, scans.
+    pub fn part_file_tables(&self, statement: TextRange) -> Vec<usize> {
+        let Some(at) = self.query_at(statement) else {
+            return Vec::new();
+        };
+        let mut tables = std::collections::BTreeSet::new();
+        for index in self.part(at).statements {
+            if let StatementPlan::Query(plan) | StatementPlan::Variable { plan, .. } =
+                &self.statements[index].plan
+            {
+                tables.extend(crate::data::script_tables(plan));
+            }
+        }
+        tables.into_iter().collect()
     }
 
     /// The values of `values`, by the names of variables, that a run takes from the widgets of
@@ -305,16 +457,20 @@ impl Analysis {
     /// before the query, or of its `DECLARE`, evaluated in `ctx` as [`Analysis::dataframe`]
     /// evaluates them, in the order of their `DECLARE`s, or the value of `overrides` for a
     /// variable that it names, as [`Analysis::dataframe_with`] binds it. A script without a query
-    /// has its variables after all its statements.
+    /// has its variables after all its statements. The plans read `tables`, the script's own
+    /// tables of files, in place of their placeholders: the tables that
+    /// [`Analysis::variable_file_tables`] names.
     pub async fn variables(
         &self,
+        tables: &crate::data::ScriptTables,
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
     ) -> datafusion::common::Result<Vec<(String, datafusion::scalar::ScalarValue)>> {
         let last = self.last_query().unwrap_or(self.statements.len());
         let statements = &self.statements[..last];
         let mut variables: Vec<(String, datafusion::scalar::ScalarValue)> = Vec::new();
-        for PlannedVariable { name, value, .. } in self.bind(statements, ctx, overrides).await? {
+        let bound = (self.bind(statements.iter(), tables, ctx, overrides)).await?;
+        for PlannedVariable { name, value, .. } in bound {
             // A `SET` gives the variable of its `DECLARE` a new value, in its place.
             match variables.iter_mut().find(|(other, _)| *other == name) {
                 Some((_, current)) => *current = value,
@@ -322,6 +478,19 @@ impl Analysis {
             }
         }
         Ok(variables)
+    }
+
+    /// The script's own tables of files that the plans of the variables of
+    /// [`Analysis::variables`] scan, by their indices in [`Analysis::file_tables`], in order.
+    pub fn variable_file_tables(&self) -> Vec<usize> {
+        let last = self.last_query().unwrap_or(self.statements.len());
+        let mut tables = std::collections::BTreeSet::new();
+        for statement in &self.statements[..last] {
+            if let StatementPlan::Variable { plan, .. } = &statement.plan {
+                tables.extend(crate::data::script_tables(plan));
+            }
+        }
+        tables.into_iter().collect()
     }
 
     /// The index of the script's last query among its statements.
@@ -332,10 +501,12 @@ impl Analysis {
 
     /// The variables of `statements`, one for each `DECLARE` and each `SET`, in their order:
     /// each with its value, evaluated in `ctx` with the values before it bound, or the value of
-    /// `overrides` for a variable that it names.
-    async fn bind(
+    /// `overrides` for a variable that it names. The plans read `tables` in place of the
+    /// placeholders of the script's own tables of files.
+    async fn bind<'a>(
         &self,
-        statements: &[Statement],
+        statements: impl Iterator<Item = &'a Statement>,
+        tables: &crate::data::ScriptTables,
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
     ) -> datafusion::common::Result<Vec<PlannedVariable>> {
@@ -344,6 +515,7 @@ impl Analysis {
         let mut variables = Vec::new();
         for statement in statements {
             if let StatementPlan::Variable { name, id, plan } = &statement.plan {
+                let plan = with_tables(plan, tables)?;
                 let value = match overrides.get(name) {
                     Some(value) => value.clone(),
                     None => {
@@ -359,7 +531,7 @@ impl Analysis {
                 variables.push(PlannedVariable {
                     name: name.clone(),
                     id: id.clone(),
-                    plan: plan.clone(),
+                    plan,
                     value,
                 });
             }
@@ -382,9 +554,10 @@ impl Analysis {
     }
 }
 
-/// The last query of a script, ready to run, as [`Analysis::planned_query`] gives it: its plan,
-/// unoptimized, whose placeholders read the values of the variables before it and the states of
-/// the script's selections, those values, and those states. A host that runs the plan
+/// A query of a script, ready to run, as [`Analysis::planned_statement`] gives it, and
+/// [`Analysis::planned_query`] for the last query: its plan, unoptimized, whose placeholders
+/// read the values of the variables that it reads and the states of the script's selections,
+/// those values, and those states. A host that runs the plan
 /// itself, such as a cache of results keyed by plans, binds each state to the placeholder that
 /// [`selection_placeholder`] names, and then `params` as the plan's parameters.
 #[derive(Clone, Debug)]
@@ -392,11 +565,18 @@ pub struct PlannedQuery {
     /// The plan of the query, with a placeholder for each variable and each selection that it
     /// reads.
     pub plan: LogicalPlan,
-    /// The value of each variable before the query, by the name of its placeholder.
+    /// The value of each variable that the query reads, by the name of its placeholder.
     pub params: datafusion::common::ParamValues,
     /// The state of each selection of the script, by the selection's name: empty, with the
     /// selection's resolution, until a host sets it.
     pub selections: std::collections::BTreeMap<String, avenger_selection::SelectionState>,
+    /// The names of the selections that the statements of the query's part name: those that a
+    /// tool or a widget of its charts writes, that a mark restyles by, and that the query
+    /// reads. Each chart of a script declares every selection that the script declares before
+    /// it, so a host that shows the charts of several parts, as a page of a document does,
+    /// tells by these names the charts that act on a selection from the charts that only
+    /// declare one.
+    pub named_selections: std::collections::BTreeSet<String>,
     /// The columns that each selection's clauses test, by the selection's name, as the script's
     /// tools that write it name them: none when no tool of the script writes it, and `None`
     /// when a tool's columns are unknown. A host that sends the query's plan to a page ships
@@ -408,8 +588,10 @@ pub struct PlannedQuery {
     /// host that follows the widgets of the script runs the query again when one of them sets a
     /// variable among these, and not when it sets another.
     pub variable_reads: std::collections::BTreeSet<String>,
-    /// The variables before the query, one for each `DECLARE` and each `SET`, in the order of
-    /// the script, each with the plan of its value and the value that the run bound. A host
+    /// The variables that the query reads, as the target of a widget too, and those that their
+    /// values read in turn: one for each `DECLARE` and each `SET` of such a variable before
+    /// the query, in the order of the script, each with the plan of its value and the value
+    /// that the run bound. A host
     /// that holds the plans of several queries at once, as a graph of a document's charts does,
     /// computes the value of a `SET` or a `DEFAULT` again from these plans when a widget sets a
     /// variable that it reads.
@@ -485,6 +667,40 @@ fn variable_reads(
         .flatten()
         .cloned()
         .collect()
+}
+
+/// The statements of a part of a script, by their indices among the statements with plans, and
+/// the names of the variables that the part reads.
+struct Part {
+    statements: std::collections::BTreeSet<usize>,
+    variables: std::collections::BTreeSet<String>,
+}
+
+/// The ids of the placeholders of `plan`, in its subqueries too: those that its rows read, and
+/// those of the targets of its widgets, whose charts hold the values of their variables.
+fn placeholders(plan: &LogicalPlan) -> std::collections::HashSet<String> {
+    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+    let mut ids = std::collections::HashSet::new();
+    plan.apply_with_subqueries(|plan| {
+        plan.apply_expressions(|expr| {
+            expr.apply(|expr| {
+                if let datafusion::logical_expr::Expr::Placeholder(placeholder) = expr {
+                    ids.insert(placeholder.id.clone());
+                }
+                Ok(TreeNodeRecursion::Continue)
+            })
+        })
+    })
+    .expect("the walk does not fail");
+    ids
+}
+
+/// `plan` with each scan of a script's own table of files reading its table of `tables`.
+fn with_tables(
+    plan: &LogicalPlan,
+    tables: &crate::data::ScriptTables,
+) -> datafusion::common::Result<LogicalPlan> {
+    tables.replace(plan).map_err(DataFusionError::Plan)
 }
 
 /// The value of each of `variables` after its last statement, by the id of its placeholder.
@@ -564,7 +780,6 @@ pub fn analyze(
         lifted: pass.lifted,
         file_tables: data.definitions,
         selections: pass.selections,
-        generated_ids: pass.generated_ids,
         widget_variables,
         warnings: pass.warnings,
     }
@@ -665,7 +880,7 @@ impl<'a> Pass<'a> {
             with_names: Vec::new(),
             variables: Vec::new(),
             selections: Vec::new(),
-            generated_ids: options.ids.clone(),
+            generated_ids: Vec::new(),
             selection_writes: Vec::new(),
             selection_reads: Vec::new(),
             variable_widgets: Vec::new(),

@@ -246,6 +246,59 @@ fn fmt_formats_the_cells_of_a_document() {
     assert_eq!(avenger(&root, &["fmt", "--check", "reports"]).0, 0);
 }
 
+/// `render` runs a cell, a chart script, and an earlier query of a chart script as parts of their
+/// scripts, from the analysis of the whole text: a part fails for the errors that belong to it,
+/// and `check` reports every error.
+#[test]
+fn render_runs_the_parts_of_a_script_that_have_no_error() {
+    let (_directory, root) = project();
+    let out = tempfile::tempdir().unwrap();
+    let image = out.path().join("chart.svg").to_string_lossy().into_owned();
+    let render = |target: &str| avenger(&root, &["render", target, "-o", &image]);
+    let bars = "FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart";
+    // A `SET` of a variable that the widget of another cell sets is an error of the whole
+    // document at the `SET`: of its cell and of a later cell that reads the variable, and not
+    // of the cell of the widget.
+    let cells = [
+        "DECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> AGGREGATE slider(least, Horsepower) AS chart".to_string(),
+        format!("SET least = 150;\n{bars}"),
+        bars.replace("|> AGGREGATE", "|> WHERE Horsepower >= least |> AGGREGATE"),
+    ];
+    let document: String = (cells.iter())
+        .map(|cell| format!("```{{avenger-sql}}\n{cell}\n```\n\n"))
+        .collect();
+    std::fs::create_dir_all(root.join("reports")).unwrap();
+    std::fs::write(root.join("reports/widget.qmd"), document).unwrap();
+    let (status, _, stderr) = render("reports/widget.qmd#1");
+    assert_eq!(status, 0, "{stderr}");
+    for cell in [2, 3] {
+        let (status, stdout, _) = render(&format!("reports/widget.qmd#{cell}"));
+        assert_eq!(status, 1, "cell {cell}");
+        assert!(stdout.contains("SET can't assign it"), "{stdout}");
+    }
+    // A chart script renders its last query beside a statement with an error that the query
+    // does not read, and `check` reports the error.
+    let script = format!("CREATE TEMP TABLE broken AS (FROM nope);\n{bars}\n");
+    std::fs::write(root.join("charts/part.av.sql"), script).unwrap();
+    let (status, _, stderr) = render("charts/part.av.sql");
+    assert_eq!(status, 0, "{stderr}");
+    let (status, stdout, _) = avenger(&root, &["check", "charts/part.av.sql"]);
+    assert_eq!(status, 1);
+    assert!(stdout.contains("part.av.sql:1:35: error:"), "{stdout}");
+    // A line at an earlier query runs the part of that query, whatever the later statements
+    // hold, and the script's value has its own error.
+    std::fs::write(
+        root.join("charts/part.av.sql"),
+        format!("{bars};\nFROM broken\n"),
+    )
+    .unwrap();
+    let (status, _, stderr) = render("charts/part.av.sql:1");
+    assert_eq!(status, 0, "{stderr}");
+    let (status, stdout, _) = render("charts/part.av.sql");
+    assert_eq!(status, 1);
+    assert!(stdout.contains("part.av.sql:2:6: error:"), "{stdout}");
+}
+
 /// A document whose cells read what earlier cells define: a temporary table of cell 1, read by
 /// cells 2, 4, and 5, a variable that cell 3 declares and cell 4 reads, and a table of cell 3
 /// with an error, which only cell 5 reads.

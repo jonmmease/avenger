@@ -126,7 +126,7 @@ async fn value(text: &str, states: &[(&str, SelectionState)]) -> String {
     let ctx = pass::session();
     let analysis = analysis(text);
     let mut query = analysis
-        .planned_query(&ctx, &Overrides::new())
+        .planned_query(&Default::default(), &ctx, &Overrides::new())
         .await
         .unwrap();
     for (name, state) in states {

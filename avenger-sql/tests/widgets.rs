@@ -1485,7 +1485,10 @@ FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
     let ctx = pass::session();
     // The rows of the last query depend on each variable that they read, and on `bins`
     // through the `SET` of `twice`.
-    let query = (analysis.planned_query(&ctx, &Overrides::new()).await).unwrap();
+    let query = (analysis
+        .planned_query(&Default::default(), &ctx, &Overrides::new())
+        .await)
+        .unwrap();
     let reads: Vec<&str> = query.variable_reads.iter().map(String::as_str).collect();
     assert_eq!(reads, ["bins", "other", "twice"]);
     // The value of a widget takes the place of the `DEFAULT`, and the `SET` reads it. A value of
@@ -1499,7 +1502,8 @@ FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
         overrides,
         Overrides::from([("bins".to_string(), ScalarValue::Int64(Some(5)))])
     );
-    let variables = analysis.variables(&ctx, &overrides).await.unwrap();
+    let tables = avenger_sql::data::ScriptTables::default();
+    let variables = (analysis.variables(&tables, &ctx, &overrides).await).unwrap();
     assert_eq!(
         variables,
         [
@@ -1526,7 +1530,10 @@ FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
         "DECLARE bins INT64 DEFAULT 20;\n{CARS}\n|> AGGREGATE slider(bins, domain => [5, 50]) \
          AS controls"
     ));
-    let query = (widget.planned_query(&ctx, &Overrides::new()).await).unwrap();
+    let query = (widget
+        .planned_query(&Default::default(), &ctx, &Overrides::new())
+        .await)
+        .unwrap();
     assert!(
         query.variable_reads.is_empty(),
         "{:?}",

@@ -140,13 +140,11 @@ async fn run_chart(ctx: &SessionContext, example: &str) -> Result<usize, String>
     let tables = ScriptTables::build(ctx, &analysis.file_tables, &catalog)
         .await
         .map_err(|errors| format!("{errors:?}"))?;
-    let analysis = analysis
-        .with_tables(&tables)
-        .map_err(|error| error.to_string())?;
-    let frame = analysis
-        .dataframe(ctx)
+    let query = analysis
+        .planned_query(&tables, ctx, &Default::default())
         .await
         .map_err(|error| error.to_string())?;
+    let frame = (query.dataframe(ctx).await).map_err(|error| error.to_string())?;
     count_charts(frame).await
 }
 

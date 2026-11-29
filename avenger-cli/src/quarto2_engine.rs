@@ -17,9 +17,9 @@
 //! tool, a widget, or a mode an `<avenger-chart>` element too, after its images, which draws the
 //! chart in a canvas with its tools. The engine then writes the runtime of interactive charts to
 //! the q2 project's `_avenger/` folder, and the response holds the page's `header`, which loads
-//! the runtime once, when the first chart nears the screen. The charts of a document that declares
-//! a selection act in the page too, and so does a chart whose query reads a variable that a
-//! widget of the document sets, in a cell before the widget's or after it. When the query of one
+//! the runtime once, when the first chart nears the screen. A chart whose cell names a selection,
+//! which it restyles by or filters by, acts in the page too, and so does a chart whose query
+//! reads a variable that a widget of the document sets, in a cell before the widget's or after it. When the query of one
 //! of them reads the selection or the variable, the page loads the runtime's larger library,
 //! which runs the graph of the document's queries with the clauses of the selections and the
 //! values of the widgets. Otherwise each element holds its own chart and restyles by the other
@@ -358,6 +358,19 @@ struct Drawable {
     svg: bool,
 }
 
+impl Drawable {
+    /// Whether the cell's chart acts on a selection: a statement of its part names one, which
+    /// a tool or a widget of the chart writes, a mark restyles by, or the query reads. Each
+    /// chart of a document declares every selection that the document declares before it, so
+    /// the selections of the chart alone do not tell.
+    fn selects(&self) -> bool {
+        match &self.query {
+            Some(query) => !query.named_selections().is_empty(),
+            None => !self.chart.selections().is_empty(),
+        }
+    }
+}
+
 /// A cell whose chart acts in the page: its response and the output of its element there, its
 /// query, when it has one, and the size attributes of its element.
 struct Element {
@@ -388,8 +401,8 @@ fn size_attributes(chart: &Chart, size: [f32; 2], fig_width: Option<f32>) -> Str
 /// Gives each cell of `drawable` whose chart acts in the page its `<avenger-chart>` element,
 /// after its images in its response of `responses`, and returns those cells.
 ///
-/// A chart that declares a tool or a widget acts in the page, and so does a chart of a document
-/// that declares a selection, which another chart can restyle or filter. A chart whose query
+/// A chart that declares a tool or a widget acts in the page, and so does a chart whose part
+/// names a selection, which it restyles by or filters by. A chart whose query
 /// reads a variable that a widget of one of those charts sets acts too, wherever its cell stands,
 /// since the page runs it again when the widget moves. A chart whose message is too large for a
 /// page stays an image, with a warning.
@@ -405,9 +418,9 @@ fn elements(
     let mut set: std::collections::BTreeSet<String> = Default::default();
     for cell in &drawable {
         let chart = &cell.chart;
-        let acts = chart.is_interactive() || !chart.selections().is_empty();
+        let acts = chart.is_interactive() || cell.selects();
         let element = match acts {
-            true => element(chart, &cell.sized)?,
+            true => element(chart, &cell.sized, cell.selects())?,
             false => None,
         };
         if let (true, Some(query)) = (element.is_some(), &cell.query) {
@@ -422,13 +435,13 @@ fn elements(
     let mut acting = Vec::new();
     for (cell, element_of) in drawable.into_iter().zip(built) {
         let chart = &cell.chart;
-        let acts = chart.is_interactive() || !chart.selections().is_empty();
+        let acts = chart.is_interactive() || cell.selects();
         let follows = (cell.query.as_ref())
             .is_some_and(|query| query.variable_reads().iter().any(|name| set.contains(name)));
         let element_of = match (element_of, acts, follows) {
             (Some(element), _, _) => Some(element),
             (None, false, true) => {
-                let element = element(chart, &cell.sized)?;
+                let element = element(chart, &cell.sized, cell.selects())?;
                 if element.is_none() {
                     warnings.push(too_large(cell.number));
                 }
@@ -618,15 +631,15 @@ fn browser_draws(node: &avenger_chart::proto::Node) -> bool {
 
 /// The `display_data` output of the `<avenger-chart>` element of `chart`, with the size
 /// attributes `sized`, which holds the chart's bytes as base64, or none for a chart whose message
-/// is above [`MAX_INTERACTIVE_BYTES`]. A chart with selections or with the variables of widgets
-/// is of the document's group, whose elements restyle by each other's selections and show the
-/// values of each other's widgets.
-fn element(chart: &Chart, sized: &str) -> Result<Option<Value>, String> {
+/// is above [`MAX_INTERACTIVE_BYTES`]. A chart that `selects`, as [`Drawable::selects`] tells, or
+/// with the variables of widgets is of the document's group, whose elements restyle by each
+/// other's selections and show the values of each other's widgets.
+fn element(chart: &Chart, sized: &str, selects: bool) -> Result<Option<Value>, String> {
     let bytes = chart.to_bytes().map_err(|error| error.to_string())?;
     if bytes.len() > MAX_INTERACTIVE_BYTES {
         return Ok(None);
     }
-    let group = match chart.selections().is_empty() && chart.variables().is_empty() {
+    let group = match !selects && chart.variables().is_empty() {
         true => "",
         false => " group=\"document\"",
     };
@@ -706,9 +719,9 @@ mod tests {
     #[test]
     fn a_chart_whose_message_is_too_large_for_a_page_has_no_element() {
         let sized = "width=\"300\" height=\"200\"";
-        assert!(element(&points(10), sized).unwrap().is_some());
+        assert!(element(&points(10), sized, false).unwrap().is_some());
         let large = points(MAX_INTERACTIVE_BYTES / 8);
         assert!(large.to_bytes().unwrap().len() > MAX_INTERACTIVE_BYTES);
-        assert!(element(&large, sized).unwrap().is_none());
+        assert!(element(&large, sized, false).unwrap().is_none());
     }
 }

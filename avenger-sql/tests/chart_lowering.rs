@@ -79,7 +79,9 @@ async fn rows(ctx: &SessionContext, text: &str) -> String {
     let tables = ScriptTables::build(ctx, &analysis.file_tables, &catalog)
         .await
         .unwrap();
-    let frame = analysis.with_tables(&tables).unwrap().dataframe(ctx).await;
+    let overrides = Default::default();
+    let query = analysis.planned_query(&tables, ctx, &overrides).await;
+    let frame = query.unwrap().dataframe(ctx).await;
     let batches = frame.unwrap().collect().await.unwrap();
     pretty_format_batches(&batches).unwrap().to_string()
 }

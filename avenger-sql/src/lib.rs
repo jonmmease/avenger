@@ -40,6 +40,7 @@ pub mod catalog;
 pub mod data;
 mod functions;
 pub mod library;
+mod parts;
 mod pipeline;
 pub mod project;
 pub mod streaming;
@@ -51,9 +52,8 @@ pub const SPEC: &str = include_str!("../SPEC.md");
 use datafusion::{common::Result, prelude::SessionContext};
 
 pub use analysis::{analyze, analyze_data};
-pub use pipeline::{
-    lift, lift_with_modules, script_analysis, script_tree, sql, sql_with_modules, ScriptError,
-};
+pub use parts::AnalyzedScript;
+pub use pipeline::{lift, lift_with_modules, sql, sql_with_modules, ScriptError};
 
 /// Registers in `ctx` what the plans of avenger-sql need to run: [`QueryPlanner`], which plans the
 /// extension nodes of avenger, so `ctx` must have DataFusion's default query planner, the rule that

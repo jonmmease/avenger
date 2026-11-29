@@ -982,11 +982,10 @@ async fn the_widget_of_a_variable_builds_a_graph() {
     assert_eq!(chart_bytes(&ran[0]), native_charts(&[query]).await[0]);
 }
 
-/// A cell runs on a copy of its document's script with only the statements that it reads, so the
-/// run of one cell does not see the widget of another. The graph of the document's queries is
-/// then the one place that holds them all: it fails for a `SET` of a variable that the widget of
-/// another query sets, for a variable that starts from two values, and for a value that two
-/// queries compute in two ways.
+/// Each query of a graph evaluated its variables in its own run, so two queries can hold two
+/// values of one variable, as when its `DEFAULT` reads the time. Two texts that differ stand for
+/// two such runs here. The graph fails for a variable that starts from two values, and for a
+/// value that two queries compute in two ways.
 #[tokio::test]
 async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
     let (_root, project) = one_partition().await;
@@ -1001,13 +1000,6 @@ async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
         )
     };
     let cases = [
-        (
-            vec![
-                slider.to_string(),
-                format!("DECLARE bins INT64 DEFAULT 10;\nSET bins = 30;\n{bars}"),
-            ],
-            "a `SET` assigns `bins`, which a widget of another chart of the document sets",
-        ),
         (
             vec![
                 slider.to_string(),
@@ -1854,4 +1846,160 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
         "{nulls:#?}"
     );
     assert_eq!(nulls.len(), 6, "{nulls:#?}");
+}
+
+/// The part of `text` whose query starts with `starts`.
+fn part(text: &str, starts: &str) -> avenger_sql_project::Part {
+    use avenger_sql_syntax::ast::{self, AstNode};
+    let root = ast::Script::cast(avenger_sql_syntax::parse(text).syntax()).unwrap();
+    let statement = (root.stmts())
+        .map(|stmt| stmt.syntax().text_range())
+        .find(|range| text[*range].trim_start().starts_with(starts))
+        .unwrap_or_else(|| panic!("{text} has no statement {starts}"));
+    avenger_sql_project::Part {
+        statement: Some(statement),
+        cell: None,
+    }
+}
+
+/// The run of the part of `text` whose query starts with `starts`.
+async fn run_part(
+    project: &LoadedProject,
+    text: &str,
+    starts: &str,
+) -> Result<ChartQuery, avenger_sql_project::ChartError> {
+    let values = Overrides::new();
+    let values = avenger_sql_project::Values::Overrides(&values);
+    (project.run_part(CHART, text, part(text, starts), values)).await
+}
+
+/// The rows of the part of `text` whose query starts with `starts`, as a table.
+async fn part_rows(project: &LoadedProject, text: &str, starts: &str) -> String {
+    let query = run_part(project, text, starts).await.unwrap();
+    pretty_format_batches(&query.collect().await.unwrap())
+        .unwrap()
+        .to_string()
+}
+
+/// The errors of the script of the run `run`, which failed.
+fn part_errors(
+    run: Result<ChartQuery, avenger_sql_project::ChartError>,
+) -> Vec<avenger_sql::analysis::Diagnostic> {
+    let Err(avenger_sql_project::ChartError::Run(error)) = run else {
+        panic!("an error of the run");
+    };
+    let datafusion::common::DataFusionError::External(error) = error else {
+        panic!("a script error: {error}");
+    };
+    let error = error.downcast_ref::<avenger_sql::ScriptError>().unwrap();
+    error.diagnostics.clone()
+}
+
+/// A project runs any query of a text as a part: the query with what it reads, as the
+/// statements before it leave its variables. A part fails only for the errors that belong to
+/// it, so an earlier query runs beside a later statement with an error, and a later query runs
+/// beside an earlier one that it does not read.
+#[tokio::test]
+async fn a_part_runs_a_query_of_a_text_with_what_it_reads() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE most INT64 DEFAULT 2;\n\
+                FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS n;\n\
+                SET most = 3;\n\
+                CREATE TEMP TABLE broken AS (FROM no_such_table);\n\
+                FROM broken;\n\
+                FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS m";
+    // The first query reads the `DEFAULT`, and the last one the `SET`.
+    let first = part_rows(
+        &project,
+        text,
+        "FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS n",
+    )
+    .await;
+    assert!(first.contains("| 2 |"), "{first}");
+    let last = project.run_chart(CHART, text).await.unwrap();
+    let last = pretty_format_batches(&last.collect().await.unwrap())
+        .unwrap()
+        .to_string();
+    assert!(last.contains("| 3 |"), "{last}");
+    // The query of the failed table has its own error and the error of the table.
+    let errors = part_errors(run_part(&project, text, "FROM broken").await);
+    let messages: Vec<&str> = (errors.iter())
+        .map(|error| error.message.as_str())
+        .collect();
+    assert_eq!(errors.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("no_such_table"), "{messages:?}");
+}
+
+/// Two parts of one text that read one table of files build the table once: the second part
+/// reads the rows that the first part loaded, and not the file as it is now.
+#[tokio::test]
+async fn two_parts_of_a_text_build_a_table_of_files_once() {
+    let (root, project, _) = project().await;
+    let text = "LOAD DATA OVERWRITE TEMP TABLE sales \
+                FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+                FROM sales |> AGGREGATE SUM(amount) AS total;\n\
+                FROM sales |> AGGREGATE COUNT(*) AS n, SUM(amount) AS total";
+    let first = part_rows(&project, text, "FROM sales |> AGGREGATE SUM").await;
+    assert!(first.contains("| 30    |"), "{first}");
+    write(root.path(), "data/files/sales.csv", "k,amount\na,1\n");
+    let second = part_rows(&project, text, "FROM sales |> AGGREGATE COUNT").await;
+    assert!(second.contains("| 2 | 30    |"), "{second}");
+}
+
+/// A part builds the tables of files that its plans read and no other, so a part runs beside
+/// a statement whose table of files does not build, and a part that reads that table fails
+/// with the error at the statement.
+#[tokio::test]
+async fn a_part_builds_only_the_tables_of_files_that_it_reads() {
+    let (_root, project, _) = project().await;
+    // The files have two columns, and the column list one, so their rows fail to load.
+    let text = "LOAD DATA OVERWRITE TEMP TABLE bad (k STRING) FROM FILES \
+                (format = 'CSV', uris = ['data/files/sales.csv'], skip_leading_rows = 1);\n\
+                LOAD DATA OVERWRITE TEMP TABLE sales \
+                FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+                FROM bad |> AGGREGATE COUNT(*) AS n;\n\
+                DECLARE most INT64 DEFAULT (FROM sales |> AGGREGATE MAX(amount));\n\
+                FROM sales |> WHERE amount < most |> AGGREGATE COUNT(*) AS n";
+    let errors = part_errors(run_part(&project, text, "FROM bad").await);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(text[errors[0].range].starts_with("LOAD DATA OVERWRITE TEMP TABLE bad"));
+    // The last query reads the other table, in its plan and in the plan of its variable.
+    let rows = part_rows(&project, text, "FROM sales").await;
+    assert!(rows.contains("| 1 |"), "{rows}");
+}
+
+/// The id of the widget of the chart of `query`, a widget alone.
+async fn widget_id(query: &ChartQuery) -> String {
+    let bytes = chart_bytes(&query.collect().await.unwrap());
+    let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+    let Some(avenger_chart::proto::node::Node::Widget(node)) = &chart.root().node else {
+        panic!("a widget alone")
+    };
+    node.widget.as_ref().unwrap().id.clone()
+}
+
+/// The parts of one text share its analysis, so a call without an `id` has the id that the
+/// whole text gives it, in every part: a part alone would count its calls again from one.
+#[tokio::test]
+async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE f SELECTION;\n\
+                FROM events |> AGGREGATE range_slider(f, v) AS first;\n\
+                FROM events |> AGGREGATE range_slider(f, v) AS second";
+    let first = run_part(
+        &project,
+        text,
+        "FROM events |> AGGREGATE range_slider(f, v) AS first",
+    );
+    assert_eq!(widget_id(&first.await.unwrap()).await, "range_slider_1");
+    let second = project.run_chart(CHART, text).await.unwrap();
+    assert_eq!(widget_id(&second).await, "range_slider_2");
+    // A text of its own that a host cuts from a script after a statement, as a debugger's
+    // stage is, holds every earlier call, so its ids are those of the script.
+    let cut = "DECLARE f SELECTION;\n\
+               FROM events |> AGGREGATE range_slider(f, v) AS first;\n\
+               CREATE TEMP TABLE second AS (FROM events |> AGGREGATE range_slider(f, v) AS c);\n\
+               FROM second";
+    let table = project.run_chart("<part>", cut).await.unwrap();
+    assert_eq!(widget_id(&table).await, "range_slider_2");
 }

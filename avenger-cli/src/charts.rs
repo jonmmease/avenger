@@ -6,7 +6,8 @@
 use std::path::Path;
 
 use avenger_chart::results::is_chart_field;
-use avenger_sql_project::{ChartError, Loader};
+use avenger_sql::analysis::Overrides;
+use avenger_sql_project::{ChartError, Loader, Part};
 use serde_json::json;
 
 use crate::{
@@ -37,13 +38,12 @@ pub async fn run(project: Option<&Path>, output: &Output) -> Result<Status, Stri
             listed.push(Listed {
                 target: output.display(&opened.root.join(path)),
                 cell: None,
-                charts: chart_columns(loader, path, document.text()).await,
+                charts: chart_columns(loader, path, document.text(), Part::default()).await,
             });
         }
     }
     for (document, qmd) in opened.analysis.documents() {
         let file = output.display(&opened.root.join(document));
-        crate::cells::number(&opened.analysis, loader, document, document).await;
         let statements = crate::cells::statements(qmd);
         for (index, cell) in qmd.cells.iter().enumerate() {
             // A cell without a value, which only defines what later cells read, lists nothing.
@@ -52,7 +52,10 @@ pub async fn run(project: Option<&Path>, output: &Output) -> Result<Status, Stri
             }
             let pick = Pick::Name((index + 1).to_string());
             let charts = match cell_aim(qmd, document, &pick) {
-                Ok(aim) => chart_columns(loader, document, &aim.masked).await,
+                Ok(aim) => {
+                    let part = aim.part(qmd);
+                    chart_columns(loader, document, &qmd.script.text, part).await
+                }
                 Err(error) => Err(error),
             };
             let name = (cell.options.label.clone()).unwrap_or_else(|| (index + 1).to_string());
@@ -101,10 +104,18 @@ pub async fn run(project: Option<&Path>, output: &Output) -> Result<Status, Stri
     })
 }
 
-/// The names of the columns of charts of the chart script at `path` with `text`, from its
-/// frame's schema, unrun, or the first line of the error that keeps it from planning.
-async fn chart_columns(loader: &Loader, path: &str, text: &str) -> Result<Vec<String>, String> {
-    match loader.run_chart(path, text).await {
+/// The names of the columns of charts of the part `part` of the chart script at `path` with
+/// `text`, from its frame's schema, unrun, or the first line of the error that keeps it from
+/// planning.
+async fn chart_columns(
+    loader: &Loader,
+    path: &str,
+    text: &str,
+    part: Part,
+) -> Result<Vec<String>, String> {
+    let values = Overrides::new();
+    let values = avenger_sql_project::Values::Overrides(&values);
+    match loader.run_part(path, text, part, values).await {
         Ok(query) => Ok((query.schema().fields().iter())
             .filter(|field| is_chart_field(field))
             .map(|field| field.name().clone())

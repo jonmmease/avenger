@@ -386,6 +386,38 @@ fn a_cell_s_stops_and_breakpoints_have_the_lines_of_its_document() {
     assert!(client.child.wait().unwrap().success());
 }
 
+/// A session of a cell walks the statements of the cell's part: those of its own cell, and those
+/// of the earlier cells that its statement reads. A cell that it does not read takes no stop and
+/// no breakpoint, though its statement has an error.
+#[test]
+fn a_cell_s_session_stops_at_the_statements_of_its_part() {
+    let (_directory, root) = project();
+    // Line 4 holds a table that the last cell reads, line 8 a query with an error that it does
+    // not read, and lines 12 and 13 its own query.
+    let text = "# Parts\n\n```{avenger-sql}\nCREATE TEMP TABLE wet AS (FROM wet_days |> WHERE weather = 'rain')\n```\n\n```{avenger-sql}\nFROM wet_days |> SELECT nope\n```\n\n```{avenger-sql}\nFROM wet\n|> AGGREGATE mark_bar(x => weather, y => COUNT(*)) AS chart\n```\n";
+    std::fs::write(root.join("reports/parts.qmd"), text).unwrap();
+    let (mut client, breakpoints) = launched(
+        &root,
+        "reports/parts.qmd#3",
+        "reports/parts.qmd",
+        &[4, 8, 13],
+    );
+    assert_eq!(breakpoints[0]["verified"], true, "{breakpoints:?}");
+    assert_eq!(breakpoints[1]["verified"], false, "{breakpoints:?}");
+    assert!(
+        (breakpoints[1]["message"].as_str().unwrap()).contains("reads no statement at line 8"),
+        "{breakpoints:?}"
+    );
+    assert_eq!(breakpoints[2]["verified"], true, "{breakpoints:?}");
+    // The session stops at the table of the first cell, then in the cell's own query.
+    let frame = client.frame();
+    assert_eq!(frame.1, 4, "{frame:?}");
+    assert_eq!(client.step("continue").1, ("|> AGGREGATE".to_string(), 13));
+    assert_eq!(client.step("continue").1, ("result".to_string(), 12));
+    client.request("disconnect", json!({}));
+    assert!(client.child.wait().unwrap().success());
+}
+
 /// The layers of the chart of the first row of the result at the client's stop, each by its name
 /// and its value, the count of its rows.
 fn layers_at_result(client: &mut Client) -> Vec<(String, String)> {

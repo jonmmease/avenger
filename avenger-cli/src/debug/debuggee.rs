@@ -27,9 +27,12 @@ pub(crate) struct Debuggee {
     /// The target as the session launched it, which `restart` opens again.
     name: String,
     session: Session,
-    /// The text of the target's script, or for a cell, its document's script masked to what the
-    /// cell's statement reads, whose lines are the document's.
+    /// The text of the target's script, or for a cell, its document's script cut after the
+    /// cell's statement, whose lines are the document's.
     text: String,
+    /// For a cell, the ranges of the text of the part of the document's script that its
+    /// statement runs: its own cell's statements, and the statements that the statement reads.
+    part: Option<Vec<avenger_sql_syntax::TextRange>>,
     stops: Stops,
     /// The values that the debugger gives the script's variables, by name.
     overrides: Overrides,
@@ -41,13 +44,26 @@ pub(crate) struct Ran {
     pub(crate) variables: Result<Vec<(String, ScalarValue)>, Vec<String>>,
 }
 
-/// The text of `target`'s script and its stops.
-fn stops_of(target: &Target, name: &str) -> Result<(String, Stops), String> {
+/// What a session stops at in its target's script.
+type Script = (String, Option<Vec<avenger_sql_syntax::TextRange>>, Stops);
+
+/// The text of `target`'s script, the part of it that a cell's statement runs, and its stops.
+async fn stops_of(target: &Target, name: &str) -> Result<Script, String> {
     let text = target.script_text();
     let statement = target.statement.as_ref().map(|statement| statement.start);
-    let stops = Stops::new(&text, target.script_kind(), statement)
+    // A cell stops at the statements of its part, and a script at each of its statements.
+    let part = match &target.document {
+        Some(_) => {
+            let part = (target.loader)
+                .part_text(&target.path, &target.text, target.part)
+                .await;
+            Some(part.map_err(|error| format!("{name}: {error}"))?)
+        }
+        None => None,
+    };
+    let stops = Stops::new(&text, target.script_kind(), statement, part.as_deref())
         .ok_or_else(|| format!("{name}: the script has no query, so no stage to stop at"))?;
-    Ok((text, stops))
+    Ok((text, part, stops))
 }
 
 impl Debuggee {
@@ -55,11 +71,12 @@ impl Debuggee {
     /// or the statement at a line of either, `FILE:LINE`, of a chart script or a data script.
     pub(crate) async fn open(target: &str) -> Result<Debuggee, String> {
         let (session, _) = Session::open(target).await?;
-        let (text, stops) = stops_of(session.target(), target)?;
+        let (text, part, stops) = stops_of(session.target(), target).await?;
         Ok(Debuggee {
             name: target.to_string(),
             session,
             text,
+            part,
             stops,
             overrides: Overrides::new(),
         })
@@ -78,7 +95,7 @@ impl Debuggee {
     /// stops are read again.
     pub(crate) async fn changed(&mut self, paths: &[PathBuf]) -> Result<Vec<Outcome>, String> {
         let outcomes = self.session.changed(paths).await;
-        (self.text, self.stops) = stops_of(self.session.target(), &self.name)?;
+        (self.text, self.part, self.stops) = stops_of(self.session.target(), &self.name).await?;
         Ok(outcomes)
     }
 
@@ -124,13 +141,6 @@ impl Debuggee {
     /// line takes no stop: a line after the script's text, a line of a document in no cell, or
     /// a statement of an earlier cell that the cell's statement doesn't read.
     pub(crate) fn script_line(&self, line: usize) -> Result<usize, String> {
-        let nth = |text: &str| {
-            text.lines()
-                .nth(line.wrapping_sub(1))
-                .unwrap_or("")
-                .trim()
-                .to_string()
-        };
         if let Some(document) = &self.target().document {
             let line_of = |offset: usize| document.text[..offset].matches('\n').count() + 1;
             let in_cell = (document.cells.iter())
@@ -138,7 +148,17 @@ impl Debuggee {
             if !in_cell {
                 return Err("the line is in no `{avenger-sql}` cell of the document".into());
             }
-            if !nth(&document.script.text).is_empty() && nth(&self.text).is_empty() {
+            // The line of the document's script, and the start of its text.
+            let script = &document.script.text;
+            let start: usize = (script.split_inclusive('\n'))
+                .take(line.wrapping_sub(1))
+                .map(str::len)
+                .sum();
+            let content = script[start..].lines().next().unwrap_or("");
+            let at = start + content.len() - content.trim_start().len();
+            let read = at < self.text.len()
+                && (self.part.iter().flatten()).any(|range| range.contains((at as u32).into()));
+            if !content.trim().is_empty() && !read {
                 return Err(format!(
                     "the statement that the session debugs reads no statement at line {line}"
                 ));

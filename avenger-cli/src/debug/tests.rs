@@ -26,7 +26,7 @@ FROM heavy
 ";
 
 fn stops() -> Stops {
-    Stops::new(SCRIPT, Script::Chart, None).expect("the script's value")
+    Stops::new(SCRIPT, Script::Chart, None, None).expect("the script's value")
 }
 
 /// The name and the line of each stop.
@@ -54,9 +54,34 @@ fn a_session_stops_at_each_stage_and_each_result_through_its_target() {
     assert_eq!(names(&stops), expected);
     // A target's statement ends the session: the earlier query's.
     let earlier = SCRIPT.find("FROM heavy |>").unwrap();
-    let through = Stops::new(SCRIPT, Script::Chart, Some(earlier)).unwrap();
+    let through = Stops::new(SCRIPT, Script::Chart, Some(earlier), None).unwrap();
     assert_eq!(names(&through), expected[..4].to_vec());
     assert_eq!(through.get(3).place, Place::Result);
+}
+
+#[test]
+fn a_session_of_a_part_stops_at_the_statements_of_the_part() {
+    // The part of the chart's query holds the table that it reads, and not the earlier query.
+    let query = SCRIPT.find("FROM heavy |>").unwrap() as u32;
+    let chart = SCRIPT.find("-- the chart").unwrap() as u32;
+    let part = [
+        avenger_sql_syntax::TextRange::new(0.into(), query.into()),
+        avenger_sql_syntax::TextRange::new(chart.into(), (SCRIPT.len() as u32).into()),
+    ];
+    let stops = Stops::new(SCRIPT, Script::Chart, None, Some(&part)).unwrap();
+    let expected = [
+        ("|> WHERE", 5),
+        ("table heavy", 2),
+        ("|> AGGREGATE", 10),
+        ("|> AGGREGATE", 11),
+        ("result", 9),
+    ];
+    let expected: Vec<(String, usize)> = (expected.iter())
+        .map(|(name, line)| (name.to_string(), *line))
+        .collect();
+    assert_eq!(names(&stops), expected);
+    // A line of the query that the part leaves out binds to no stop.
+    assert!(stops.bind(7).is_err());
 }
 
 #[test]
@@ -102,7 +127,7 @@ fn breakpoints_bind_to_stages_results_and_the_next_stage_line() {
     assert_eq!(unbound(8), "no statement holds the line");
     // Past the target's statement.
     let earlier = SCRIPT.find("FROM heavy |>").unwrap();
-    let through = Stops::new(SCRIPT, Script::Chart, Some(earlier)).unwrap();
+    let through = Stops::new(SCRIPT, Script::Chart, Some(earlier), None).unwrap();
     assert!(through.bind(10).unwrap_err().contains("the session ends"));
 }
 

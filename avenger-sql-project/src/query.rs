@@ -84,6 +84,14 @@ impl ChartQuery {
         self.query.reads()
     }
 
+    /// The names of the selections that the statements of the query's part name: those that its
+    /// charts write or restyle by, and those that the query reads. A chart declares every
+    /// selection that its script declares before it, so a host of several queries, such as the
+    /// cells of a document, tells by these names whether the query's chart acts on a selection.
+    pub fn named_selections(&self) -> &std::collections::BTreeSet<String> {
+        &self.query.named_selections
+    }
+
     /// The names of the variables whose values the rows of the query depend on, each one that
     /// the query reads and each one that such a variable was computed from, so a host reruns
     /// the chart's script when a widget sets one of them, and not when it sets another. The
@@ -181,6 +189,13 @@ impl ChartQuery {
     /// only as the target of its widgets holds its first value, so its chart stays as it is when
     /// the widget moves.
     ///
+    /// The queries are parts of one script, as [`crate::LoadedProject::run_part`] plans them, so
+    /// they hold the same statements of each variable, and the analysis of the script reports a
+    /// `SET` of a variable that a widget sets. Each query's run evaluated its variables, so two
+    /// queries can hold two values of one variable, as when its `DEFAULT` reads the time. A
+    /// graph cannot hold both, and it fails for a variable of a widget that starts from two
+    /// values, and for a value that two queries compute in two ways.
+    ///
     /// The graph bakes in avenger-sql's `baked_session`, and the baked graph encodes as the file
     /// that a page runs.
     pub fn chart_graph_of(
@@ -252,16 +267,10 @@ impl ChartQuery {
                 let statement = *count;
                 *count += 1;
                 if let Some(declared) = set.get(name.as_str()) {
-                    // The analysis reports this over a whole script. A cell of a document runs
-                    // on a copy of the script without the widgets of the other cells, so only
-                    // the queries together show it.
-                    if statement > 0 {
-                        return plan_err!(
-                            "a `SET` assigns `{name}`, which a widget of another chart of the \
-                             document sets: a widget is the one writer of its variable after \
-                             its `DEFAULT`"
-                        );
-                    }
+                    // The analysis of the script reports a `SET` of the variable, so the
+                    // statement is its `DECLARE`. Each query's run evaluated the `DEFAULT`, and
+                    // a `DEFAULT` whose value changes between runs, such as one that reads the
+                    // time, can give two values.
                     let value = variable.value.cast_to(declared)?;
                     match variables.iter().find(|known| known.name == *name) {
                         Some(known) if known.value != value => {

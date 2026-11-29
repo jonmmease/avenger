@@ -229,14 +229,31 @@ impl Loader {
             .await
     }
 
-    /// Gives the calls of the chart at `path` the ids of its whole script, as
-    /// [`LoadedProject::number_chart`] takes them, for the runs of the parts of the script.
-    pub async fn number_chart(
+    /// The query of the part `part` of the chart script at `path`, whose text is `text`, as
+    /// [`LoadedProject::run_part`] plans it with `values`.
+    pub async fn run_part(
         &self,
         path: &str,
-        ids: Vec<(avenger_sql_syntax::TextRange, String)>,
-    ) {
-        self.project.read().await.number_chart(path, ids);
+        text: &str,
+        part: crate::Part,
+        values: crate::Values<'_>,
+    ) -> Result<ChartQuery, ChartError> {
+        (self.project.read().await)
+            .run_part(path, text, part, values)
+            .await
+    }
+
+    /// The ranges of the text of the part `part` of the chart script at `path`, whose text is
+    /// `text`, as [`LoadedProject::part_text`] gives them.
+    pub async fn part_text(
+        &self,
+        path: &str,
+        text: &str,
+        part: crate::Part,
+    ) -> Result<Vec<avenger_sql_syntax::TextRange>, DataFusionError> {
+        (self.project.read().await)
+            .part_text(path, text, part)
+            .await
     }
 
     /// The table of the data script at `path` after its statement at the offset `at` of its

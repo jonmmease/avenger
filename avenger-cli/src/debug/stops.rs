@@ -90,9 +90,16 @@ pub(crate) struct Stops {
 impl Stops {
     /// The stops of the script `text`, of the kind `script`, through its statement that starts at
     /// the offset `target`, or through its value, its last query, without one. `None` when the
-    /// script has no such statement.
-    pub(crate) fn new(text: &str, script: Script, target: Option<usize>) -> Option<Stops> {
-        let mut statements = staged(text, script);
+    /// script has no such statement. With `part`, the ranges of the text of the part of the
+    /// script that the target runs, the stops are of the statements of the part: a cell of a
+    /// document stops at its own statements and at those that its statement reads.
+    pub(crate) fn new(
+        text: &str,
+        script: Script,
+        target: Option<usize>,
+        part: Option<&[avenger_sql_syntax::TextRange]>,
+    ) -> Option<Stops> {
+        let mut statements = staged(text, script, part);
         let end = match target {
             Some(start) => (statements.iter()).position(|at| at.statement.start == start)?,
             None => (statements.iter()).position(|at| at.statement.key == Key::Value)?,
@@ -118,7 +125,7 @@ impl Stops {
         Some(Stops {
             statements,
             stops,
-            spans: spans(text, script),
+            spans: spans(text, script, part),
         })
     }
 

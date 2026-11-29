@@ -280,6 +280,25 @@ pub enum Definition {
     },
 }
 
+impl Definition {
+    /// The range of the definition in the script's text, of a definition that the script
+    /// writes: a range variable, a pipe `WITH` name or a temporary table, a variable, a
+    /// selection, or a temporary function.
+    pub fn range(&self) -> Option<TextRange> {
+        match self {
+            Definition::RangeVariable { definition, .. }
+            | Definition::Query { definition, .. }
+            | Definition::Variable { definition, .. }
+            | Definition::Selection { definition, .. }
+            | Definition::Function { definition, .. } => *definition,
+            Definition::Column(_)
+            | Definition::Field { .. }
+            | Definition::Table { .. }
+            | Definition::Module { .. } => None,
+        }
+    }
+}
+
 /// The form of a resolved call or operator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallForm {

@@ -39,6 +39,7 @@ use datafusion::{
     physical_plan::ExecutionPlan,
 };
 
+pub(crate) use lowering::script_tables;
 pub use lowering::{lower, schema_name, LoweringError, Registered, Registration, ScriptTables};
 pub(crate) use options::{column_list, file_options, table_options, FileStatement};
 pub use options::{

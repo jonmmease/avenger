@@ -580,6 +580,25 @@ fn the_charts_of_a_document_that_only_restyle_share_a_group_without_a_graph() {
     assert_eq!(config["library"], "avenger_chart_web");
 }
 
+/// Each chart of a document declares every selection that the document declares before it, as
+/// the charts of one script do. A chart without a tool whose part names no selection still
+/// stays an image: it does not act in the page.
+#[test]
+fn a_chart_that_names_no_selection_stays_an_image_after_a_selection_s_declare() {
+    let (_directory, root) = project();
+    let document = root.join("plain.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    let outputs = |cell: usize| response["cells"][cell]["outputs"].as_array().unwrap().len();
+    // The scatter has its image and its element, and the bars their image alone.
+    assert_eq!((outputs(0), outputs(1)), (2, 1), "{response}");
+}
+
 /// The rows of a run of a page's graph, run to its end on a runtime of the test's own.
 fn block<T>(future: impl std::future::Future<Output = datafusion::common::Result<T>>) -> T {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -675,9 +694,8 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
 
 /// The widgets of two cells that take generated ids are two widgets: each takes the id that the
 /// document's script gives it, as `check` and an editor show it, so the clauses that the two
-/// write to one selection have two owners, and the selection holds both. A cell runs on a copy
-/// of the script without the statements that it does not read, whose own count of ids starts
-/// again in each cell.
+/// write to one selection have two owners, and the selection holds both. A cell runs as a part
+/// of the document's script, from the analysis of the whole document, which counts the ids.
 #[test]
 fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
     use avenger_query_graph::chart_graph::ChartGraph;
@@ -935,4 +953,115 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
             "`{name}` = {reported:?}"
         );
     }
+}
+
+/// The outcome of each cell of the document `text` in a project: the message of its error, or
+/// `None` for a cell that drew its value. The errors are the outputs of their cells.
+fn outcomes(root: &Path, text: &str) -> Vec<Option<String>> {
+    let document = root.join("parts.qmd");
+    std::fs::write(&document, "").unwrap();
+    let mut request = request(&document, text);
+    request["error"] = json!(true);
+    let (status, response) = engine(&request);
+    assert_eq!(status, 0, "{response}");
+    (response["cells"].as_array().unwrap().iter())
+        .map(|cell| {
+            let output = &cell["outputs"][0];
+            assert!(output.is_object(), "{response}");
+            (output["output_type"] == "error")
+                .then(|| output["evalue"].as_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+/// The cells of `cells` as a document.
+fn cells_document(cells: &[&str]) -> String {
+    (cells.iter())
+        .map(|cell| format!("```{{avenger-sql}}\n{cell}\n```\n\n"))
+        .collect()
+}
+
+/// A cell runs as a part of its document's script, from one analysis of the whole document,
+/// and fails only for the errors that belong to its part.
+#[test]
+fn a_cell_fails_only_for_the_errors_of_its_part() {
+    let (_directory, root) = project();
+    let count = "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n";
+    // A cell beside a cell with a syntax error inside a statement draws its value.
+    let ran = outcomes(
+        &root,
+        &cells_document(&["FROM vega_datasets.cars |> WHERE", count]),
+    );
+    assert!(ran[0].is_some() && ran[1].is_none(), "{ran:?}");
+    // Text that is no statement could define or set any name, so it fails its cell and each
+    // cell after it, and not the cell before it.
+    let ran = outcomes(&root, &cells_document(&[count, "SE n = 3", count]));
+    assert!(ran[0].is_none(), "{ran:?}");
+    assert!(ran[1].is_some(), "{ran:?}");
+    let after = ran[2].as_deref().unwrap();
+    assert!(after.contains("the cell reads cell 2"), "{after}");
+    // A cell whose value is right fails for an error of another statement of the cell.
+    let broken = format!("CREATE TEMP TABLE broken AS (FROM nope);\n{count}");
+    let ran = outcomes(&root, &cells_document(&[count, &broken]));
+    assert!(ran[0].is_none(), "{ran:?}");
+    assert!(ran[1].as_deref().unwrap().contains("nope"), "{ran:?}");
+}
+
+/// The checks over a whole script reach each cell. A `SET` in one cell of a variable that the
+/// widget of another cell sets is an error at the `SET`: the cell of the `SET` fails, a later
+/// cell that reads the variable fails, and the cell of the widget draws its value.
+#[test]
+fn a_set_of_the_variable_of_a_widget_of_another_cell_fails_the_cells_that_read_it() {
+    let (_directory, root) = project();
+    let cells = [
+        "DECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> AGGREGATE slider(least, Horsepower) AS chart",
+        "SET least = 150;\nFROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
+        "FROM vega_datasets.cars |> WHERE Horsepower >= least |> AGGREGATE COUNT(*) AS n",
+        "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
+    ];
+    let ran = outcomes(&root, &cells_document(&cells));
+    assert!(ran[0].is_none(), "{ran:?}");
+    assert!(
+        ran[1].as_deref().unwrap().contains("SET can't assign it"),
+        "{ran:?}"
+    );
+    assert!(
+        ran[2].as_deref().unwrap().contains("SET can't assign it"),
+        "{ran:?}"
+    );
+    assert!(ran[3].is_none(), "{ran:?}");
+}
+
+/// A cell builds the tables of files that its part reads and no other, so the first cell of a
+/// document draws its value when a later cell's table of files does not build.
+#[test]
+fn a_cell_draws_beside_a_table_of_files_that_does_not_build() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("data/files/pairs.csv"), "k,v\na,1\nb,2\n").unwrap();
+    // The file has two columns, and the column list one, so its rows fail to load.
+    let load = "LOAD DATA OVERWRITE TEMP TABLE bad (k STRING) FROM FILES \
+                (format = 'CSV', uris = ['data/files/pairs.csv'], skip_leading_rows = 1)";
+    let cells = [
+        "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
+        load,
+        "FROM bad |> AGGREGATE COUNT(*) AS n",
+    ];
+    let document = cells_document(&cells);
+    let (document_path, mut all) = (root.join("parts.qmd"), Vec::new());
+    std::fs::write(&document_path, "").unwrap();
+    let mut request = request(&document_path, &document);
+    request["error"] = json!(true);
+    let (status, response) = engine(&request);
+    assert_eq!(status, 0, "{response}");
+    for cell in response["cells"].as_array().unwrap() {
+        all.push(
+            cell["outputs"][0]["output_type"]
+                .as_str()
+                .map(str::to_string),
+        );
+    }
+    // The cell of the statement of files has no value, and the cell that reads its table fails.
+    assert_eq!(all[0].as_deref(), Some("display_data"), "{response}");
+    assert_eq!(all[1], None, "{response}");
+    assert_eq!(all[2].as_deref(), Some("error"), "{response}");
 }

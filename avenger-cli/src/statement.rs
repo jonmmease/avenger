@@ -43,8 +43,9 @@ pub(crate) enum Shows {
     Step(String),
 }
 
-/// The statement at a line: what it shows, its key, the line of its first token, from 1, and the
-/// range of its tokens in the text.
+/// The statement at a line: what it shows, its key, the line of its first token, from 1, the
+/// range of its tokens in the text, and the range of its node, by which a run chooses it as a
+/// part of its script.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Statement {
     pub(crate) shows: Shows,
@@ -52,6 +53,7 @@ pub(crate) struct Statement {
     pub(crate) line: usize,
     pub(crate) start: usize,
     pub(crate) end: usize,
+    pub(crate) range: avenger_sql_syntax::TextRange,
 }
 
 /// What finds a statement again after edits around it: the script's value, its last query, so it
@@ -80,11 +82,13 @@ impl Shows {
 }
 
 impl Statement {
-    /// The text of a chart script that runs the statement of the script `text`: the whole text
-    /// for its value, the text through the statement for another query, which becomes the
-    /// script's last, the text through the statement and a query of its table for a chart's
-    /// table, and a query of a data script's table in the project's session. A step of a data
-    /// script runs through its loader, so its text is the script's.
+    /// The text of a chart script whose last query gives the rows of the statement of the
+    /// script `text`: the whole text for its value, the text through the statement for another
+    /// query, which becomes the text's last, the text through the statement and a query of its
+    /// table for a chart's table, and a query of a data script's table in the project's
+    /// session. A step of a data script runs through its loader, so its text is the script's.
+    /// A target runs a query as a part of its script, and its table and the stages of a
+    /// debugger from this text.
     pub(crate) fn text(&self, text: &str) -> String {
         match &self.shows {
             Shows::Value | Shows::Step(_) => text.to_string(),
@@ -125,6 +129,7 @@ pub(crate) enum Script {
 /// token and its last.
 struct Located {
     stmt: ast::Stmt,
+    range: avenger_sql_syntax::TextRange,
     start: usize,
     end: usize,
     first: usize,
@@ -144,6 +149,7 @@ fn statements(text: &str, script: Script) -> Vec<Located> {
         .filter_map(|stmt| {
             let (start, end) = token_range(stmt.syntax())?;
             Some(Located {
+                range: stmt.syntax().text_range(),
                 stmt,
                 start,
                 end,
@@ -309,6 +315,7 @@ fn describe(
         line: at.first,
         start: at.start,
         end: at.end,
+        range: at.range,
     })
 }
 
@@ -443,11 +450,30 @@ fn operators(text: &str, query: &ast::Query) -> Vec<Operator> {
         .collect()
 }
 
+/// The statements of `statements` that start in `part`, the ranges of the text of a part of a
+/// script, or all of them without one.
+fn in_part(
+    statements: Vec<Located>,
+    part: Option<&[avenger_sql_syntax::TextRange]>,
+) -> Vec<Located> {
+    let Some(part) = part else {
+        return statements;
+    };
+    (statements.into_iter())
+        .filter(|at| (part.iter()).any(|range| range.contains((at.start as u32).into())))
+        .collect()
+}
+
 /// The statements with rows of the script `text`, of the kind `script`, in order, each with the
 /// stages of its query. The statements without rows, such as `DECLARE`, have none. Their lines
-/// count from the text's first line.
-pub(crate) fn staged(text: &str, script: Script) -> Vec<Staged> {
-    let statements = statements(text, script);
+/// count from the text's first line. With `part`, the ranges of the text of a part of the
+/// script, the statements are those of the part, and a query has its ordinal among them.
+pub(crate) fn staged(
+    text: &str,
+    script: Script,
+    part: Option<&[avenger_sql_syntax::TextRange]>,
+) -> Vec<Staged> {
+    let statements = in_part(statements(text, script), part);
     (0..statements.len())
         .filter_map(|index| {
             let statement = describe(&statements, index, 0, script).ok()?;
@@ -467,9 +493,13 @@ pub(crate) fn staged(text: &str, script: Script) -> Vec<Staged> {
 }
 
 /// The first and last lines of each top-level statement of the script `text`, of the kind
-/// `script`, from 1.
-pub(crate) fn spans(text: &str, script: Script) -> Vec<(usize, usize)> {
-    (statements(text, script).iter())
+/// `script`, from 1, or of each statement of `part`, as [`staged`] takes it.
+pub(crate) fn spans(
+    text: &str,
+    script: Script,
+    part: Option<&[avenger_sql_syntax::TextRange]>,
+) -> Vec<(usize, usize)> {
+    (in_part(statements(text, script), part).iter())
         .map(|at| (at.first, at.last))
         .collect()
 }

@@ -74,7 +74,10 @@ async fn a_chart_with_a_shared_input_runs_in_a_baked_session() {
 FROM penguins |> WHERE brush |> AGGREGATE mark_bar(x => species, y => AVG(body_mass_g), color => species) AS chart";
     let session = pass::session();
     let analysis = pass::analysis(text);
-    let mut query = (analysis.planned_query(&session, &Overrides::new()).await).unwrap();
+    let mut query = (analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await)
+        .unwrap();
     assert!(
         shared_nodes(&query.plan) > 1,
         "{}",
@@ -148,7 +151,10 @@ FROM penguins |> AGGREGATE hconcat(
 ) AS chart";
     let session = pass::session();
     let analysis = pass::analysis(text);
-    let query = (analysis.planned_query(&session, &Overrides::new()).await).unwrap();
+    let query = (analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await)
+        .unwrap();
     let ids: Vec<&str> = query.variables.iter().map(|v| v.id.as_str()).collect();
     assert_eq!(ids, ["$__var_bins", "$__var_label"]);
     assert_eq!(variable_placeholder("bins"), "__var_bins");
@@ -190,7 +196,10 @@ FROM penguins |> AGGREGATE hconcat(
 
     for bins in [10_i64, 25] {
         let overrides = Overrides::from([("bins".to_string(), ScalarValue::from(bins))]);
-        let expected = (analysis.planned_query(&session, &overrides).await).unwrap();
+        let expected = (analysis
+            .planned_query(&Default::default(), &session, &overrides)
+            .await)
+            .unwrap();
         let expected = chart(expected.dataframe(&session).await.unwrap()).await;
         let params = ParamValues::from(vec![("__var_bins", ScalarValue::from(bins))]);
         let bound = decoded.clone().with_param_values(params).unwrap();
