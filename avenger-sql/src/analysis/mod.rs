@@ -123,6 +123,13 @@ pub struct Analysis {
     pub warnings: Vec<Diagnostic>,
 }
 
+/// The name of the built-in table of one row and no columns, which a query reads where it needs
+/// a row and no data, as a control of a fixed domain does under `FROM one_row |> AGGREGATE`. A
+/// path of this one name, without regard to case, is the built-in table when no pipe `WITH`, no
+/// temporary table, no table of a data script, and no table of the catalog has the name. The
+/// table reads no source, so a query over it runs where no table is at hand.
+pub const ONE_ROW: &str = "one_row";
+
 /// Values of a script's variables, by name, that take the place of their own values.
 pub type Overrides = std::collections::HashMap<String, datafusion::scalar::ScalarValue>;
 

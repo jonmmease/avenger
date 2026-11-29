@@ -44,6 +44,17 @@ fn a_table_completes_from_the_catalog_and_the_script() {
 }
 
 #[test]
+fn a_table_completes_the_built_in_table_of_one_row() {
+    let (completions, _) = complete("FROM $0");
+    let one_row = item(&completions, "one_row").expect("the built-in table");
+    assert_eq!(one_row.kind, CompletionKind::Table);
+    // A table of the script of that name takes its place.
+    let (completions, _) = complete("CREATE TEMP TABLE one_row AS FROM penguins;\nFROM $0");
+    assert!(!labels(&completions, CompletionKind::Table).contains(&"one_row"));
+    assert!(labels(&completions, CompletionKind::Query).contains(&"one_row"));
+}
+
+#[test]
 fn an_expression_completes_the_columns_of_its_input() {
     let (completions, replaced) = complete("FROM penguins |> WHERE bod$0");
     assert_eq!(replaced, "bod");

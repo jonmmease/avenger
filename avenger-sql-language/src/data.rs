@@ -16,6 +16,11 @@ use avenger_sql_syntax::{
 
 use crate::{node_at, Document, Offset};
 
+pub(crate) use avenger_sql::analysis::ONE_ROW;
+
+/// What an editor says of the built-in table [`ONE_ROW`].
+pub(crate) const ONE_ROW_DESCRIPTION: &str = "The built-in table of one row and no columns, for a query that needs a row and no data. A table of the same name takes its place.";
+
 /// Whether the analysis of a text of `role` reads the statement `stmt` of files or of a data
 /// script, with its options: each such statement of a data script, and of a chart script only
 /// its own tables of files, `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`. A
@@ -360,7 +365,11 @@ impl Document {
         if let Some(index) = self.own_table(names, offset) {
             return Some(table_hover(self.definitions(), index));
         }
-        let table = self.catalog.table(names)?;
+        let Some(table) = self.catalog.table(names) else {
+            // The built-in table, which the analysis reads when no table has its name.
+            return matches!(names, [single] if single.eq_ignore_ascii_case(ONE_ROW))
+                .then(|| format!("```googlesql\nTABLE {ONE_ROW}\n```\n\n{ONE_ROW_DESCRIPTION}"));
+        };
         let mut markdown = format!("```googlesql\nTABLE {}\n```", names.join("."));
         if let Some(definition) = self.catalog.definition(names) {
             if let Some(description) = &definition.description {
