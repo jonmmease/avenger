@@ -78,9 +78,9 @@ fn text_at(app: &App, text: &str) -> Option<[f32; 2]> {
 /// The rectangle of the widget `key`.
 fn rect(app: &App, key: &str) -> [f32; 4] {
     let widget = (app.state().widgets().iter())
-        .find(|widget| widget.key == key)
+        .find(|widget| widget.id == key)
         .unwrap_or_else(|| panic!("the widget {key}"));
-    widget.rects[0]
+    widget.rect
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -95,8 +95,19 @@ async fn the_sliders_share_a_row_above_the_plot_until_the_window_narrows() {
     assert_eq!(years[1], rating[1], "{years:?} {rating:?}");
     assert!(rating[0] >= years[0] + years[2], "{years:?} {rating:?}");
     assert!(years[1] + years[3] <= plot[1], "{years:?} {plot:?}");
-    // The genres stand right of the plot.
+    // The leaf of the genres stands right of the plot, at its width, with its items in a column.
     assert!(genres[0] >= plot[0] + plot[2], "{genres:?} {plot:?}");
+    assert_eq!(genres[2], GENRES_WIDTH as f32);
+    let genres = (wide.state().widgets().iter()).find(|widget| widget.id == "genres");
+    assert_eq!(
+        genres.unwrap().leaf.as_deref(),
+        Some("root.concat.children[1].widget")
+    );
+    let (action, drama) = (text_at(&wide, "Action"), text_at(&wide, "Drama"));
+    assert!(
+        drama.unwrap()[1] > action.unwrap()[1],
+        "{action:?} {drama:?}"
+    );
 
     // A narrow window puts the rating on a row above the years.
     let narrow = app([480.0, 640.0], Arc::default()).await;

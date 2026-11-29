@@ -7,17 +7,17 @@ use std::{collections::HashMap, sync::Arc};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
     catalog::{CatalogProvider, MemorySchemaProvider, SchemaProvider, TableProvider},
-    common::{tree_node::Transformed, Column, DataFusionError, Result},
+    common::{
+        tree_node::{Transformed, TreeNodeRecursion},
+        Column, DataFusionError, Result,
+    },
     datasource::{provider_as_source, source_as_provider, MemTable, ViewTable},
     logical_expr::{cast, Expr, LogicalPlan, TableScan},
     prelude::SessionContext,
 };
 
 use super::{DataAnalysis, Definition, DefinitionKind, Files, ScriptTable};
-use crate::{
-    analysis::{Analysis, StatementPlan},
-    catalog::{find, Catalog},
-};
+use crate::catalog::{find, Catalog};
 
 /// A table, a view, or a schema that [`lower`] registers in a session, for a definition of the
 /// script that the script exports.
@@ -89,6 +89,9 @@ pub struct ScriptTables {
     tables: Vec<Option<Arc<dyn TableProvider>>>,
     /// The schema of each definition, which the scans of its placeholder keep.
     schemas: Vec<Option<SchemaRef>>,
+    /// The rows of each definition that keeps rows, a `LOAD DATA` or a `CREATE TABLE ... AS`,
+    /// with the rows of the loads before it for an append.
+    rows: Vec<Option<Vec<Vec<RecordBatch>>>>,
 }
 
 impl ScriptTables {
@@ -102,6 +105,66 @@ impl ScriptTables {
         catalog: &dyn Catalog,
     ) -> std::result::Result<ScriptTables, Vec<LoweringError>> {
         Ok(Lowering::run(ctx, definitions, catalog).await?.tables)
+    }
+
+    /// Builds the tables of the definitions at `wanted` of `definitions` that these tables
+    /// lack, as [`ScriptTables::build`] builds them, and keeps the tables that they hold, so a
+    /// host that runs the parts of a script builds the tables that each part reads, each once.
+    /// An append of `LOAD DATA INTO` builds with the table that it appends to and the appends
+    /// before it. Tables of other definitions than `definitions`, by their count, start again.
+    /// The error is that of each definition that fails, which stays without a table.
+    pub async fn build_more(
+        &mut self,
+        ctx: &SessionContext,
+        definitions: &[Definition],
+        catalog: &dyn Catalog,
+        wanted: &[usize],
+    ) -> std::result::Result<(), Vec<LoweringError>> {
+        if self.tables.len() != definitions.len() {
+            *self = ScriptTables::empty(definitions);
+        }
+        let mut needed = std::collections::BTreeSet::new();
+        for &index in wanted {
+            needed.insert(index);
+            if let Some(root) = definitions[index].appends() {
+                needed.insert(root);
+                let earlier = |other: &usize| definitions[*other].appends() == Some(root);
+                needed.extend((root..index).filter(earlier));
+            }
+        }
+        let mut lowering = Lowering {
+            tables: std::mem::take(self),
+            last_load: HashMap::new(),
+        };
+        let mut errors = Vec::new();
+        for index in needed {
+            if lowering.tables.tables[index].is_some() {
+                continue;
+            }
+            match lowering.definition(ctx, catalog, definitions, index).await {
+                Ok(table) => lowering.tables.tables[index] = table,
+                Err(message) => errors.push(LoweringError {
+                    definition: index,
+                    message,
+                }),
+            }
+        }
+        *self = lowering.tables;
+        match errors.is_empty() {
+            true => Ok(()),
+            false => Err(errors),
+        }
+    }
+
+    /// The tables of `definitions` before any builds.
+    fn empty(definitions: &[Definition]) -> ScriptTables {
+        ScriptTables {
+            tables: vec![None; definitions.len()],
+            schemas: (definitions.iter())
+                .map(|definition| definition.schema.clone())
+                .collect(),
+            rows: vec![None; definitions.len()],
+        }
     }
 
     /// The table of the definition at `definition`, as the reads after it see it: a temporary
@@ -160,35 +223,28 @@ impl ScriptTables {
     }
 }
 
-impl Analysis {
-    /// The analysis with each plan of its statements reading `tables`, the tables of its own
-    /// tables of files, in place of their placeholders, as [`ScriptTables::replace`] replaces
-    /// them, so that [`Analysis::dataframe`] runs it.
-    pub fn with_tables(mut self, tables: &ScriptTables) -> Result<Analysis> {
-        let replace = |plan: &mut LogicalPlan| -> Result<()> {
-            *plan = tables.replace(plan).map_err(DataFusionError::Plan)?;
-            Ok(())
-        };
-        for statement in &mut self.statements {
-            match &mut statement.plan {
-                StatementPlan::Query(plan) | StatementPlan::Variable { plan, .. } => replace(plan)?,
-                StatementPlan::Definition => {}
-            }
+/// The definitions whose tables `plan` scans, in its subqueries too, by the indices that its
+/// scans of [`ScriptTable`]s hold.
+pub(crate) fn script_tables(plan: &LogicalPlan) -> Vec<usize> {
+    let mut definitions = Vec::new();
+    plan.apply_with_subqueries(|node| {
+        if let LogicalPlan::TableScan(scan) = node {
+            let provider = source_as_provider(&scan.source).ok();
+            let script = provider
+                .as_ref()
+                .and_then(|provider| provider.downcast_ref::<ScriptTable>());
+            definitions.extend(script.map(|script| script.definition()));
         }
-        if let Some(plan) = &mut self.plan {
-            replace(plan)?;
-        }
-        Ok(self)
-    }
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .expect("the walk does not fail");
+    definitions
 }
 
 /// The state of the lowering of a script, by the index of each definition.
 struct Lowering {
     /// The table and the schema of each definition, as the reads after it see it.
     tables: ScriptTables,
-    /// The rows of each definition that keeps rows, a `LOAD DATA` or a `CREATE TABLE ... AS`,
-    /// with the rows of the loads before it for an append.
-    rows: Vec<Option<Vec<Vec<RecordBatch>>>>,
     /// The last append of `LOAD DATA INTO` to each table that has one, by its definition.
     last_load: HashMap<usize, usize>,
 }
@@ -202,13 +258,7 @@ impl Lowering {
         catalog: &dyn Catalog,
     ) -> std::result::Result<Lowering, Vec<LoweringError>> {
         let mut lowering = Lowering {
-            tables: ScriptTables {
-                tables: vec![None; definitions.len()],
-                schemas: (definitions.iter())
-                    .map(|definition| definition.schema.clone())
-                    .collect(),
-            },
-            rows: vec![None; definitions.len()],
+            tables: ScriptTables::empty(definitions),
             last_load: HashMap::new(),
         };
         let mut errors = Vec::new();
@@ -260,8 +310,11 @@ impl Lowering {
                     None => Vec::new(),
                     Some(root) => {
                         // The last load of the table before this one holds its rows.
-                        let last = self.last_load.insert(*root, index).unwrap_or(*root);
-                        self.rows[last].clone().ok_or_else(|| {
+                        self.last_load.insert(*root, index);
+                        let last = ((*root..index).rev())
+                            .find(|other| definitions[*other].appends() == Some(*root))
+                            .unwrap_or(*root);
+                        self.tables.rows[last].clone().ok_or_else(|| {
                             format!(
                                 "LOAD DATA INTO {name} appends to a table whose earlier statement failed"
                             )
@@ -289,7 +342,7 @@ impl Lowering {
         }
         let table =
             MemTable::try_new(schema.clone(), partitions).map_err(|error| error.to_string())?;
-        self.rows[index] = Some(rows);
+        self.tables.rows[index] = Some(rows);
         Ok(Arc::new(table))
     }
 

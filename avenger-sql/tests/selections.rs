@@ -25,7 +25,7 @@ fn a_script_declares_selections_of_each_resolution() {
     let analysis = analysis(
         "DECLARE brush SELECTION;
 DECLARE picks SELECTION OPTIONS (resolution = 'union');
-DECLARE both SELECTION OPTIONS (resolution = 'INTERSECT');
+DECLARE one SELECTION OPTIONS (resolution = 'GLOBAL');
 FROM penguins",
     );
     let declared: Vec<(&str, Resolution)> = (analysis.selections.iter())
@@ -34,9 +34,9 @@ FROM penguins",
     assert_eq!(
         declared,
         [
-            ("brush", Resolution::Global),
+            ("brush", Resolution::Intersect),
             ("picks", Resolution::Union),
-            ("both", Resolution::Intersect),
+            ("one", Resolution::Global),
         ]
     );
     // A selection plans nothing: the script's one statement is its query.
@@ -126,7 +126,7 @@ async fn value(text: &str, states: &[(&str, SelectionState)]) -> String {
     let ctx = pass::session();
     let analysis = analysis(text);
     let mut query = analysis
-        .planned_query(&ctx, &Overrides::new())
+        .planned_query(&Default::default(), &ctx, &Overrides::new())
         .await
         .unwrap();
     for (name, state) in states {
@@ -170,12 +170,31 @@ async fn a_read_of_a_selection_tests_each_row_by_its_state() {
 }
 
 #[tokio::test]
+async fn exclude_skips_the_clause_of_a_widget_by_its_id() {
+    // The owner of the clause of a widget is its id, as the renderer writes it.
+    let adelie = species("kinds", "Adelie");
+    let script = |filter: &str| {
+        format!(
+            "DECLARE f SELECTION;
+CREATE TEMP TABLE controls AS (
+  FROM penguins |> AGGREGATE checkboxes(f, species, id => 'kinds') AS chart
+);
+FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
+        )
+    };
+    assert_eq!(value(&script("f"), &[("f", adelie.clone())]).await, "152");
+    let skipped = script("selected(f, exclude => 'kinds')");
+    assert_eq!(value(&skipped, &[("f", adelie)]).await, "344");
+}
+
+#[tokio::test]
 async fn a_select_tool_writes_a_selection_that_every_chart_declares() {
     use avenger_chart::proto::{layer_tool::Kind, SelectionResolution};
     let script = |item: &str| {
         format!(
             "DECLARE brush SELECTION;
 DECLARE picks SELECTION OPTIONS (resolution = 'union');
+DECLARE one SELECTION OPTIONS (resolution = 'global');
 FROM penguins |> AGGREGATE {item} AS chart"
         )
     };
@@ -192,7 +211,8 @@ FROM penguins |> AGGREGATE {item} AS chart"
         assert_eq!(
             declared,
             [
-                ("brush", SelectionResolution::Global),
+                ("brush", SelectionResolution::Intersect),
+                ("one", SelectionResolution::Global),
                 ("picks", SelectionResolution::Union),
             ]
         );
@@ -244,6 +264,30 @@ FROM penguins
         })
         .collect();
     assert_eq!(ids, ["mark_symbol_1", "mark_bar_2", ""]);
+}
+
+/// Two marks that write one selection without a resolution each keep their own clause: their
+/// charts declare the selection with the default resolution, which intersects the clauses.
+#[tokio::test]
+async fn the_marks_that_write_a_selection_without_a_resolution_intersect_their_clauses() {
+    use avenger_chart::{charts_from_arrow, proto::SelectionResolution, Decode};
+    let text = "DECLARE brush SELECTION;
+FROM penguins
+|> AGGREGATE
+     mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(brush)]) AS first,
+     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(keys => ['species']))]) AS second";
+    let batches = pass::run(text).await.unwrap();
+    for name in ["first", "second"] {
+        let column = batches[0].column_by_name(name).unwrap();
+        let chart = charts_from_arrow(column, Decode::Auto)
+            .unwrap()
+            .remove(0)
+            .unwrap();
+        let declared: Vec<(&str, SelectionResolution)> = (chart.selections().iter())
+            .map(|selection| (selection.name.as_str(), selection.resolution()))
+            .collect();
+        assert_eq!(declared, [("brush", SelectionResolution::Intersect)]);
+    }
 }
 
 /// The encoding of the channel `channel` of the first layer of `chart`, a symbol layer.
@@ -442,12 +486,149 @@ fn exclude_names_a_mark_that_writes_the_selection() {
     assert_eq!(
         errors,
         [(
-            "`nope` is not the `id` of a mark whose select tool writes `brush`, which `exclude` \
-             names"
+            "`nope` is not the `id` of a mark whose select tool writes `brush`, or of a widget \
+             that writes it, which `exclude` names"
                 .to_string(),
             "'nope'".to_string()
         )]
     );
+}
+
+/// A script whose first statement holds a panel of two widgets that write `f`, a range slider
+/// of the body mass with the id `mass` and a check box list of the species without an id, before
+/// the statements `after`.
+fn with_widgets(after: &str) -> String {
+    format!(
+        "DECLARE f SELECTION;
+CREATE TEMP TABLE controls AS (
+  FROM penguins
+  |> AGGREGATE vconcat(
+      range_slider(f, body_mass_g, id => 'mass'),
+      checkboxes(f, species),
+     ) AS chart
+);
+{after}"
+    )
+}
+
+#[test]
+fn a_widget_is_a_writer_of_its_selection() {
+    // The fields of the selection are the columns of its widgets.
+    let analysis = analysis(&with_widgets("FROM penguins |> WHERE f"));
+    assert_eq!(
+        analysis.selections[0].fields,
+        Some(vec!["body_mass_g".to_string(), "species".to_string()])
+    );
+    // A widget of an expression tests its `selection_field`, beside the columns of a brush.
+    let analysis = self::analysis(
+        "DECLARE f SELECTION;
+FROM penguins
+|> AGGREGATE
+     checkboxes(f, LOWER(island), selection_field => 'place') AS places,
+     mark_symbol(x => body_mass_g, y => bill_length_mm, tools => [select(f)]) AS chart",
+    );
+    assert_eq!(
+        analysis.selections[0].fields,
+        Some(vec![
+            "place".to_string(),
+            "body_mass_g".to_string(),
+            "bill_length_mm".to_string()
+        ])
+    );
+    // A read over rows that lack the column of a widget is an error, and so is a restyle of a
+    // mark whose items lack it.
+    let text = with_widgets(
+        "CREATE TEMP TABLE counts AS (FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY species);
+FROM counts |> WHERE f",
+    );
+    let errors = pass::errors(&text);
+    assert!(
+        (errors.iter()).any(|(message, at)| at == "f"
+            && message.starts_with("`f` tests `body_mass_g`, which these rows lack")),
+        "{errors:?}"
+    );
+    let text = with_widgets(
+        "FROM penguins
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), fill => IF(f, value('red'), value('gray'))) AS chart",
+    );
+    let errors = pass::errors(&text);
+    assert!(
+        (errors.iter()).any(|(message, _)| message
+            .starts_with("`f` tests `body_mass_g`, which the items of this mark lack")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn exclude_names_a_widget_by_its_id_or_its_generated_id() {
+    // The slider's own id, and the id that the check box list takes: the second call of the
+    // script that takes a generated id would be `checkboxes_2`, and it is the first.
+    let text =
+        with_widgets("FROM penguins |> WHERE selected(f, exclude => ['mass', 'checkboxes_1'])");
+    assert!(pass::errors(&text).is_empty(), "{:?}", pass::errors(&text));
+    let text = with_widgets("FROM penguins |> WHERE selected(f, exclude => 'checkboxes_2')");
+    let errors = pass::errors(&text);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].1, "'checkboxes_2'");
+    assert!(
+        errors[0]
+            .0
+            .starts_with("`checkboxes_2` is not the `id` of a mark"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn a_widget_that_fits_rows_that_its_own_selection_filters_gets_a_warning() {
+    // A fitted domain follows the rows, so it shrinks to the rows that the widget kept.
+    let text = "DECLARE f SELECTION;
+FROM penguins
+|> WHERE f
+|> AGGREGATE checkboxes(f, species) AS chart";
+    let found = warnings(text);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1, "f");
+    assert_eq!(
+        found[0].0,
+        "`f` filters the rows of the widget that writes it, so the widget's domain shrinks to \
+         the rows that it kept: skip its clauses with `selected(f, exclude => 'checkboxes_1')`, \
+         or give the widget a `domain`, which does not follow its rows"
+    );
+    // The widget's own clauses skipped, by its generated id or by its own.
+    let skipped = text.replace("WHERE f", "WHERE selected(f, exclude => 'checkboxes_1')");
+    assert!(warnings(&skipped).is_empty(), "{:?}", warnings(&skipped));
+    assert!(pass::errors(&skipped).is_empty());
+    let named = text
+        .replace("WHERE f", "WHERE selected(f, exclude => 'kinds')")
+        .replace("species)", "species, id => 'kinds')");
+    assert!(warnings(&named).is_empty(), "{:?}", warnings(&named));
+    // An explicit domain does not follow the rows, so its widget gets no warning: the attached
+    // form of a filter, whose widget stands in the plot of the rows that it filters.
+    let attached = "DECLARE f SELECTION;
+FROM penguins
+|> WHERE f
+|> AGGREGATE layer(
+    mark_symbol(x => bill_length_mm, y => bill_depth_mm),
+    range_slider(f, body_mass_g, domain => [2000, 7000]),
+   ) AS chart";
+    assert!(warnings(attached).is_empty(), "{:?}", warnings(attached));
+    assert!(pass::errors(attached).is_empty());
+    let fitted = attached.replace(", domain => [2000, 7000]", "");
+    let found = warnings(&fitted);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].0.contains("exclude => 'range_slider_1'"),
+        "{found:?}"
+    );
+    // A check box has no domain that its rows could shrink.
+    let checkbox = "DECLARE f SELECTION;
+FROM penguins
+|> WHERE f
+|> AGGREGATE checkbox(f, island, value => 'Dream') AS chart";
+    assert!(warnings(checkbox).is_empty(), "{:?}", warnings(checkbox));
+    // A widget in a query of its own, over rows that no selection filters, gets none.
+    let text = with_widgets("FROM penguins |> WHERE f");
+    assert!(warnings(&text).is_empty(), "{:?}", warnings(&text));
 }
 
 #[test]

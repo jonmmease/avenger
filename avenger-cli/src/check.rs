@@ -13,7 +13,7 @@ use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library, S
 use avenger_sql_language::{Diagnostic, Document, Role as TextRole, Severity as LanguageSeverity};
 use avenger_sql_project::{
     qmd::{is_document, Cell, Qmd},
-    Analysis, ChartError, Loader, ProjectStylesheet, Role, MODULE_SUFFIX,
+    Analysis, ChartError, Loader, Part, ProjectStylesheet, Role, MODULE_SUFFIX,
 };
 use datafusion::{common::DataFusionError, prelude::SessionContext};
 
@@ -117,8 +117,8 @@ async fn check_project(project: &ProjectSelection, run: bool) -> Result<Vec<Repo
 }
 
 /// The reports of the runs of the values of the cells of `document`, at `path` in the project,
-/// whose file on disk is `file`: each runs on its document's script masked to what it reads, and
-/// a failure is at the cell's first line or at the errors of its script.
+/// whose file on disk is `file`: each runs as a part of its document's script, and a failure is
+/// at the cell's first line or at the errors of its script.
 async fn run_cells(loader: &Loader, path: &str, document: &Qmd, file: &Path) -> Vec<Report> {
     let mut reports = Vec::new();
     let statements = crate::cells::statements(document);
@@ -144,7 +144,8 @@ async fn run_cells(loader: &Loader, path: &str, document: &Qmd, file: &Path) -> 
             place: &place,
             first_line: Some(line),
         };
-        reports.extend(run_chart(loader, path, &aim.masked, &on_disk).await);
+        let text = &document.script.text;
+        reports.extend(run_chart(loader, path, text, aim.part(document), &on_disk).await);
     }
     reports
 }
@@ -186,9 +187,31 @@ pub(crate) async fn check_text(
         .map(|diagnostic| language_report(file, diagnostic))
         .collect();
     if run && !errors {
-        reports.extend(run_chart(loader, path, text, file).await);
+        reports.extend(run_chart(loader, path, text, Part::default(), file).await);
     }
     reports
+}
+
+/// The reports of the part of the file at `path` of the analysis, with `text`, in `file`: the
+/// diagnostics of the file that start in `ranges`, the ranges of the text of the part, as the
+/// loader's `part_text` gives them. A diagnostic at the end of the text belongs to a part whose
+/// text ends there.
+pub(crate) fn part_reports(
+    analysis: &Analysis,
+    path: &str,
+    text: &str,
+    ranges: &[avenger_sql_syntax::TextRange],
+    file: &File<'_>,
+) -> Vec<Report> {
+    let in_part = |diagnostic: &Diagnostic| {
+        let start = diagnostic.range.start();
+        let at_end = usize::from(start) == text.len();
+        (ranges.iter()).any(|range| range.contains(start) || (at_end && range.end() == start))
+    };
+    (analysis.project().diagnostics(path).iter())
+        .filter(|diagnostic| in_part(diagnostic))
+        .map(|diagnostic| language_report(file, diagnostic))
+        .collect()
 }
 
 /// The reports of the stylesheet at `path`, the file `file` with `text`, from the load of the
@@ -259,11 +282,19 @@ fn language_report(file: &File, diagnostic: &Diagnostic) -> Report {
         .with_help(diagnostic.help.clone())
 }
 
-/// The errors of a run of the chart script at `path`, with `text`, in `file`: the errors of its
-/// script, at their ranges, or the error of its query, of the whole file. A read of a table that
-/// did not load has the project's error already, so it reports nothing more.
-async fn run_chart(loader: &Loader, path: &str, text: &str, file: &File<'_>) -> Vec<Report> {
-    let error = match loader.run_chart(path, text).await {
+/// The errors of a run of the part `part` of the chart script at `path`, with `text`, in `file`:
+/// the errors of its script, at their ranges, or the error of its query, of the whole file. A
+/// read of a table that did not load has the project's error already, so it reports nothing
+/// more.
+async fn run_chart(
+    loader: &Loader,
+    path: &str,
+    text: &str,
+    part: Part,
+    file: &File<'_>,
+) -> Vec<Report> {
+    let overrides = avenger_sql::analysis::Overrides::new();
+    let error = match loader.run_part(path, text, part, &overrides).await {
         Ok(query) => match query.collect().await {
             Ok(_) => return Vec::new(),
             Err(error) => error,

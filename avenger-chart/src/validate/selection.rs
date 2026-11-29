@@ -35,14 +35,11 @@ impl Values<'_> {
     /// Checks the fields of `clause`, which read only the values, so a clause of a chart and a
     /// clause of a change follow one set of rules.
     pub(super) fn clause(self, clause: &proto::Clause, path: &str) -> Result<()> {
-        // A widget whose group anchors at the root writes a clause without an owner.
-        if clause.widget.is_empty() {
-            named(
-                &clause.owner,
-                &format!("{path}.owner"),
-                "the owner of a clause",
-            )?;
-        }
+        named(
+            &clause.owner,
+            &format!("{path}.owner"),
+            "the owner of a clause",
+        )?;
         self.partition(&clause.partition, path)?;
         for (index, condition) in clause.conditions.iter().enumerate() {
             let path = format!("{path}.conditions[{index}]");

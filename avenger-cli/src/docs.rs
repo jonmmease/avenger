@@ -57,6 +57,7 @@ impl Kind {
 pub enum FamilyName {
     Googlesql,
     Mark,
+    Widget,
     Constructor,
     Transform,
     Composition,
@@ -67,6 +68,7 @@ impl FamilyName {
         match self {
             FamilyName::Googlesql => Family::GoogleSql,
             FamilyName::Mark => Family::Mark,
+            FamilyName::Widget => Family::Widget,
             FamilyName::Constructor => Family::Constructor,
             FamilyName::Transform => Family::Transform,
             FamilyName::Composition => Family::Composition,
@@ -474,6 +476,7 @@ fn entry_kind(entry: &Entry<'_>) -> &'static str {
     let function = entry.function();
     match function.family {
         Family::Mark => "mark",
+        Family::Widget => "widget",
         Family::Composition => "composition",
         Family::Transform => "transform",
         Family::Constructor => "constructor",

@@ -476,6 +476,12 @@ async fn a_script_variable_stands_in_the_options_of_the_transforms() {
             "FROM penguins |> EXTEND bin(body_mass_g, step => width) OVER () AS b |> SELECT b.start, b.end",
             "FROM penguins |> EXTEND bin(body_mass_g, step => 500) OVER () AS b |> SELECT b.start, b.end",
         ),
+        // An `INT64` variable coerces to a `FLOAT64` option, as an `INT64` literal does.
+        (
+            "DECLARE most INT64 DEFAULT 5;",
+            "FROM penguins |> EXTEND bin(body_mass_g, maxbins => most) OVER () AS b |> SELECT b.start, b.end",
+            "FROM penguins |> EXTEND bin(body_mass_g, maxbins => 5) OVER () AS b |> SELECT b.start, b.end",
+        ),
         (
             "DECLARE n INT64 DEFAULT (FROM penguins |> AGGREGATE COUNT(DISTINCT species) - 2);",
             "FROM penguins |> EXTEND lump(island, n => n, other => o) OVER () AS l |> SELECT l.value, l.other",

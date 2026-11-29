@@ -529,7 +529,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
         use arrow::array::AsArray;
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
-    let empty = block(graph.run(&BTreeMap::new()));
+    let empty = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
     let clause = Clause::new("scatter").condition(Condition::Range {
         column: "Horsepower".into(),
         channel: None,
@@ -537,7 +537,8 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
         exclude_end: false,
         cells: None,
     });
-    let brushed = block(graph.run(&BTreeMap::from([("brush".to_string(), vec![clause])])));
+    let brushed = BTreeMap::from([("brush".to_string(), vec![clause])]);
+    let brushed = block(graph.run(&brushed, &BTreeMap::new()));
     assert_eq!(chart(&empty[0]), chart(&brushed[0]));
     assert_ne!(chart(&empty[2]), chart(&brushed[2]));
 }
@@ -579,10 +580,488 @@ fn the_charts_of_a_document_that_only_restyle_share_a_group_without_a_graph() {
     assert_eq!(config["library"], "avenger_chart_web");
 }
 
+/// Each chart of a document declares every selection that the document declares before it, as
+/// the charts of one script do. A chart without a tool whose part names no selection still
+/// stays an image: it does not act in the page.
+#[test]
+fn a_chart_that_names_no_selection_stays_an_image_after_a_selection_s_declare() {
+    let (_directory, root) = project();
+    let document = root.join("plain.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    let outputs = |cell: usize| response["cells"][cell]["outputs"].as_array().unwrap().len();
+    // The scatter has its image and its element, and the bars their image alone.
+    assert_eq!((outputs(0), outputs(1)), (2, 1), "{response}");
+}
+
 /// The rows of a run of a page's graph, run to its end on a runtime of the test's own.
 fn block<T>(future: impl std::future::Future<Output = datafusion::common::Result<T>>) -> T {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     runtime.block_on(future).unwrap()
+}
+
+/// The evaluator of `chart`, as a page's view holds one.
+fn evaluator_of(chart: avenger_chart::Chart) -> avenger_chart_eval::ChartEvaluator {
+    let engine = avenger_sql_project::charts::label_engine();
+    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let registry = avenger_chart_eval::Registry::new();
+    avenger_chart_eval::ChartEvaluator::new(chart, cascade, engine, registry).unwrap()
+}
+
+/// A page follows the variables of its widgets. A cell whose chart reads the variable of a
+/// widget is of the page's graph, with the cell of the widget before it or after it, and so is
+/// a cell whose chart reads the variable through a `SET` and declares no tool and no selection.
+/// The cell of the widget is of the graph too, so its changes reach the graph, and its own chart
+/// keeps its rows when the widget moves. The render has no warning.
+#[test]
+fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    use avenger_selection::{Clause, Condition};
+    use datafusion::common::ScalarValue;
+    use std::{collections::BTreeMap, sync::Arc};
+    let (_directory, root) = project();
+    let document = root.join("widgets.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nSET twice = bins * 2;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, id => 'scatter', tools => [select(brush, type => interval(channels => ['x']))]) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> ORDER BY Name |> LIMIT twice |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n\n```{avenger-sql}\nDECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> WHERE brush |> AGGREGATE slider(least, Horsepower) AS controls\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+    // Each cell has its element of the one graph, at its output: the brushed scatter, the bars
+    // that read `bins` before the cell of its widget, the widget, the bars that read `bins`
+    // through the `SET` of `twice`, which declare no tool and read no selection, and the widget
+    // of `least`, which the brush filters.
+    let mut graphs = Vec::new();
+    for cell in 0..5 {
+        let outputs = response["cells"][cell]["outputs"].as_array().unwrap();
+        assert_eq!(outputs.len(), 2, "{response}");
+        let html = outputs[1]["data"]["text/html"].as_str().unwrap();
+        assert!(html.contains(&format!("output=\"{cell}\"")), "{html}");
+        let graph = html.split("graph=\"").nth(1).unwrap();
+        graphs.push(graph.split('"').next().unwrap().to_string());
+    }
+    assert!(graphs.iter().all(|graph| *graph == graphs[0]));
+    let config = runtime_config(response["header"].as_str().unwrap());
+    assert_eq!(config["library"], "avenger_query_web");
+
+    // The graph runs without the project. A new value of `bins` gives the bars of both cells
+    // that read it other rows, and leaves the scatter and the two widgets as they are.
+    let bytes = std::fs::read(root.join("_avenger/graphs").join(&graphs[0])).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
+    let read: Vec<String> = graph.variable_reads().into_iter().collect();
+    assert_eq!(read, ["bins"]);
+    let chart = |batches: &[arrow::array::RecordBatch]| {
+        use arrow::array::AsArray;
+        batches[0].column(0).as_binary_view().value(0).to_vec()
+    };
+    let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(10_i64))]);
+    let moved = block(graph.run(&BTreeMap::new(), &moved));
+    for (cell, follows) in [false, true, false, true, false].into_iter().enumerate() {
+        let same = chart(&first[cell]) == chart(&moved[cell]);
+        assert_eq!(same, !follows, "cell {}", cell + 1);
+    }
+    // A brush filters the bars and the rows that the widget of `least` fits its domain to.
+    let clause = Clause::new("scatter").condition(Condition::Range {
+        column: "Horsepower".into(),
+        channel: None,
+        ends: Arc::new(arrow::array::Float64Array::from(vec![150.0, 230.0])),
+        exclude_end: false,
+        cells: None,
+    });
+    let brushed = BTreeMap::from([("brush".to_string(), vec![clause])]);
+    let brushed = block(graph.run(&brushed, &BTreeMap::new()));
+    for (cell, follows) in [false, true, false, false, true].into_iter().enumerate() {
+        let same = chart(&first[cell]) == chart(&brushed[cell]);
+        assert_eq!(same, !follows, "cell {}", cell + 1);
+    }
+
+    // A static request draws images, which follow nothing, and has no warning.
+    let (status, response) = engine(&request(&document, text));
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+}
+
+/// The widgets of two cells that take generated ids are two widgets: each takes the id that the
+/// document's script gives it, as `check` and an editor show it, so the clauses that the two
+/// write to one selection have two owners, and the selection holds both. A cell runs as a part
+/// of the document's script, from the analysis of the whole document, which counts the ids.
+#[test]
+fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    use std::collections::BTreeMap;
+    let (_directory, root) = project();
+    let document = root.join("ids.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE f SELECTION;\nFROM vega_datasets.cars |> AGGREGATE range_slider(f, Horsepower) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE range_slider(f, Miles_per_Gallon) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    let html = response["cells"][0]["outputs"][1]["data"]["text/html"]
+        .as_str()
+        .unwrap();
+    let graph = html.split("graph=\"").nth(1).unwrap();
+    let graph = graph.split('"').next().unwrap();
+    let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
+    let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let widget = |cell: usize| {
+        use arrow::array::AsArray;
+        let bytes = ran[cell][0].column(0).as_binary_view().value(0).to_vec();
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let mut evaluator = evaluator_of(chart);
+        let host = avenger_style::HostInputs::sized(640.0, 400.0);
+        let evaluated = evaluator.evaluate(&host).unwrap();
+        let [widget] = evaluated.widgets.as_slice() else {
+            panic!("one widget: {:#?}", evaluated.widgets);
+        };
+        widget.id.clone()
+    };
+    assert_eq!([widget(0), widget(1)], ["range_slider_1", "range_slider_2"]);
+}
+
+/// A slider beside the chart that reads its variable, in one cell: the slider has a `domain` and
+/// no column, so its aggregate reads the table only for its rows, while the chart reads a column
+/// of it. The cell's chart is of the document's graph, without a warning, and the graph builds
+/// another chart for another value of the slider.
+#[test]
+fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    use datafusion::common::ScalarValue;
+    use std::collections::BTreeMap;
+    let (_directory, root) = project();
+    let document = root.join("beside.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nFROM vega_datasets.cars |> AGGREGATE hconcat(slider(bins, domain => [5, 50], step => 5), mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), y => COUNT(*))) AS chart\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+    let html = response["cells"][0]["outputs"][1]["data"]["text/html"]
+        .as_str()
+        .unwrap();
+    let graph = html
+        .split("graph=\"")
+        .nth(1)
+        .expect("an element of a graph");
+    let graph = graph.split('"').next().unwrap();
+    let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
+    let chart = |batches: &[arrow::array::RecordBatch]| {
+        use arrow::array::AsArray;
+        batches[0].column(0).as_binary_view().value(0).to_vec()
+    };
+    let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(30_i64))]);
+    let moved = block(graph.run(&BTreeMap::new(), &moved));
+    assert_ne!(chart(&first[0]), chart(&moved[0]));
+}
+
+/// The size of an element: a chart with a plot has the width and the height of its image. A
+/// chart of widgets alone also fills its container, with `fill`, and the page gives it the height
+/// that its widgets need at the width that it gets. A `fig-width` of its cell is its width, and
+/// it then fills nothing.
+#[test]
+fn a_chart_of_widgets_alone_fills_its_container() {
+    let (_directory, root) = project();
+    let document = root.join("sizes.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nDECLARE most INT64 DEFAULT 100;\nFROM vega_datasets.cars |> AGGREGATE vconcat(slider(bins, domain => [5, 50], step => 5), slider(most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5, id => 'slider_1') AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+    let sized = |cell: usize| {
+        let outputs = response["cells"][cell]["outputs"].as_array().unwrap();
+        let html = outputs[1]["data"]["text/html"].as_str().unwrap();
+        let attributes = html.strip_prefix("<avenger-chart ").unwrap();
+        attributes.split(" graph=").next().unwrap().to_string()
+    };
+    let number = |sized: &str, name: &str| -> f64 {
+        let value = sized.split(&format!("{name}=\"")).nth(1).unwrap();
+        value.split('"').next().unwrap().parse().unwrap()
+    };
+    let panel = sized(0);
+    assert!(panel.ends_with(" fill"), "{panel}");
+    assert!(number(&panel, "width") > 0.0 && number(&panel, "height") > 0.0);
+    // Three inches, at the 96 pixels of an inch of CSS.
+    let narrow = sized(1);
+    assert!(!narrow.contains("fill"), "{narrow}");
+    assert_eq!(number(&narrow, "width"), 288.0);
+    let chart = sized(2);
+    assert!(!chart.contains("fill"), "{chart}");
+    assert!(number(&chart, "width") > 0.0 && number(&chart, "height") > 0.0);
+}
+
+/// A document of each kind of widget, as a reader writes one: the widgets in one cell, a
+/// histogram that reads every variable, and a scatter whose title reads a `SET` of one.
+fn widgets_document(defaults: [&str; 5]) -> String {
+    let [bins, power, origins, cyl, by_origin] = defaults;
+    format!(
+        "```{{avenger-sql}}\n\
+         DECLARE bins INT64 DEFAULT {bins};\n\
+         DECLARE power STRUCT<low INT64, high INT64> DEFAULT {power};\n\
+         DECLARE origins ARRAY<STRING> DEFAULT {origins};\n\
+         DECLARE cyl INT64 DEFAULT {cyl};\n\
+         DECLARE by_origin BOOL DEFAULT {by_origin};\n\
+         DECLARE widest INT64;\n\
+         SET widest = power.high - power.low;\n\
+         FROM vega_datasets.cars |> AGGREGATE vconcat(\n\
+           slider(bins, domain => [5, 50], step => 5, id => 'bins'),\n\
+           range_slider(power, Horsepower, id => 'power'),\n\
+           checkboxes(origins, Origin, id => 'origins'),\n\
+           radio(cyl, Cylinders, clear_label => 'All', id => 'cyl'),\n\
+           checkbox(by_origin, id => 'by_origin')) AS controls\n\
+         ```\n\n\
+         ```{{avenger-sql}}\n\
+         FROM vega_datasets.cars\n\
+         |> WHERE Horsepower BETWEEN power.low AND power.high AND Origin IN UNNEST(origins)\n\
+              AND (cyl IS NULL OR Cylinders = cyl)\n\
+         |> EXTEND IF(by_origin, Origin, 'All cars') AS color\n\
+         |> AGGREGATE mark_bar(x => bin(Miles_per_Gallon, maxbins => bins), \
+         y => stack(COUNT(*)), fill => color ORDER BY MIN(Name)) AS chart\n\
+         ```\n\n\
+         ```{{avenger-sql}}\n\
+         FROM vega_datasets.cars |> WHERE Horsepower BETWEEN power.low AND power.high\n\
+         |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, \
+         title => CONCAT('A range of ', CAST(widest AS STRING)) ORDER BY Name) AS chart\n\
+         ```\n"
+    )
+}
+
+/// The graph of the document `text`, as the engine writes its file for a page.
+fn graph_of(root: &Path, text: &str) -> avenger_query_graph::chart_graph::ChartGraph {
+    let document = root.join("every.qmd");
+    std::fs::write(&document, "").unwrap();
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+    let html = response["cells"][0]["outputs"][1]["data"]["text/html"]
+        .as_str()
+        .unwrap();
+    let graph = html
+        .split("graph=\"")
+        .nth(1)
+        .expect("an element of a graph");
+    let graph = graph.split('"').next().unwrap();
+    let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    avenger_query_graph::chart_graph::ChartGraph::decode(&bytes, &session.state()).unwrap()
+}
+
+/// The text of the chart of `bytes` without what its tables say of nulls: the lines that tell
+/// whether a column can hold a null, and the bytes of the streams of the tables, which hold the
+/// same schemas. A graph plans a mark before a run binds the variables, so a column that is a
+/// constant for one value of a variable can hold a null in the graph's plan.
+fn rows_of(bytes: &[u8]) -> String {
+    let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
+    (format!("{chart:#?}").lines())
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with("nullable:") && !line.starts_with("b\""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A page follows each kind of widget with the value that the widget reports. The values are
+/// those of the chart's evaluator, as a page's view reports them for a gesture: a number, a
+/// struct of two numbers, a list of the checked items, an item, and a Boolean. For each, the
+/// file of the document's graph builds the charts of a render of the document whose `DEFAULT`
+/// is that value.
+#[test]
+fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
+    use arrow::array::AsArray;
+    use avenger_chart_eval::WidgetValue;
+    use datafusion::common::ScalarValue;
+    use std::collections::BTreeMap;
+    let (_directory, root) = project();
+    let first = [
+        "10",
+        "(50, 230)",
+        "['Europe', 'Japan', 'USA']",
+        "NULL",
+        "TRUE",
+    ];
+    let graph = graph_of(&root, &widgets_document(first));
+    let chart = |batches: &[arrow::array::RecordBatch]| {
+        batches[0].column(0).as_binary_view().value(0).to_vec()
+    };
+    let started = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let controls = avenger_chart::Chart::from_bytes(chart(&started[0])).unwrap();
+    let mut evaluator = evaluator_of(controls);
+    let host = avenger_style::HostInputs::sized(640.0, 400.0);
+    // Each gesture, with the `DEFAULT` that gives its value: the place of the default among
+    // the document's, and its text.
+    let gestures = [
+        ("bins", WidgetValue::Number(30.0), 0, "30"),
+        ("power", WidgetValue::Range([70.0, 150.0]), 1, "(70, 150)"),
+        (
+            "origins",
+            WidgetValue::Items(vec![0, 2]),
+            2,
+            "['Europe', 'USA']",
+        ),
+        ("cyl", WidgetValue::Item(Some(1)), 3, "4"),
+        ("by_origin", WidgetValue::Checked(false), 4, "FALSE"),
+    ];
+    for (name, value, place, default) in gestures {
+        let evaluated = evaluator.evaluate(&host).unwrap();
+        let widget = (evaluated.widgets.iter())
+            .find(|widget| widget.id == name)
+            .unwrap_or_else(|| panic!("the widget `{name}` draws"));
+        evaluator.write_widget(widget, &value);
+        let reported = evaluator.variables()[name].clone();
+        let reported = ScalarValue::try_from_array(&reported, 0).unwrap();
+        let values = BTreeMap::from([(name.to_string(), reported.clone())]);
+        let ran = block(graph.run(&BTreeMap::new(), &values));
+        let mut defaults = first;
+        defaults[place] = default;
+        let expected = graph_of(&root, &widgets_document(defaults));
+        let expected = block(expected.run(&BTreeMap::new(), &BTreeMap::new()));
+        for cell in [1, 2] {
+            assert_eq!(
+                rows_of(&chart(&ran[cell])),
+                rows_of(&chart(&expected[cell])),
+                "cell {} for `{name}` = {reported:?}",
+                cell + 1
+            );
+        }
+        // Each gesture changes the histogram, which reads every variable.
+        assert_ne!(
+            chart(&ran[1]),
+            chart(&started[1]),
+            "`{name}` = {reported:?}"
+        );
+    }
+}
+
+/// The outcome of each cell of the document `text` in a project: the message of its error, or
+/// `None` for a cell that drew its value. The errors are the outputs of their cells.
+fn outcomes(root: &Path, text: &str) -> Vec<Option<String>> {
+    let document = root.join("parts.qmd");
+    std::fs::write(&document, "").unwrap();
+    let mut request = request(&document, text);
+    request["error"] = json!(true);
+    let (status, response) = engine(&request);
+    assert_eq!(status, 0, "{response}");
+    (response["cells"].as_array().unwrap().iter())
+        .map(|cell| {
+            let output = &cell["outputs"][0];
+            assert!(output.is_object(), "{response}");
+            (output["output_type"] == "error")
+                .then(|| output["evalue"].as_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+/// The cells of `cells` as a document.
+fn cells_document(cells: &[&str]) -> String {
+    (cells.iter())
+        .map(|cell| format!("```{{avenger-sql}}\n{cell}\n```\n\n"))
+        .collect()
+}
+
+/// A cell runs as a part of its document's script, from one analysis of the whole document,
+/// and fails only for the errors that belong to its part.
+#[test]
+fn a_cell_fails_only_for_the_errors_of_its_part() {
+    let (_directory, root) = project();
+    let count = "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n";
+    // A cell beside a cell with a syntax error inside a statement draws its value.
+    let ran = outcomes(
+        &root,
+        &cells_document(&["FROM vega_datasets.cars |> WHERE", count]),
+    );
+    assert!(ran[0].is_some() && ran[1].is_none(), "{ran:?}");
+    // Text that is no statement could define or set any name, so it fails its cell and each
+    // cell after it, and not the cell before it.
+    let ran = outcomes(&root, &cells_document(&[count, "SE n = 3", count]));
+    assert!(ran[0].is_none(), "{ran:?}");
+    assert!(ran[1].is_some(), "{ran:?}");
+    let after = ran[2].as_deref().unwrap();
+    assert!(after.contains("the cell reads cell 2"), "{after}");
+    // A cell whose value is right fails for an error of another statement of the cell.
+    let broken = format!("CREATE TEMP TABLE broken AS (FROM nope);\n{count}");
+    let ran = outcomes(&root, &cells_document(&[count, &broken]));
+    assert!(ran[0].is_none(), "{ran:?}");
+    assert!(ran[1].as_deref().unwrap().contains("nope"), "{ran:?}");
+}
+
+/// The checks over a whole script reach each cell. A `SET` in one cell of a variable that the
+/// widget of another cell sets is an error at the `SET`: the cell of the `SET` fails, a later
+/// cell that reads the variable fails, and the cell of the widget draws its value.
+#[test]
+fn a_set_of_the_variable_of_a_widget_of_another_cell_fails_the_cells_that_read_it() {
+    let (_directory, root) = project();
+    let cells = [
+        "DECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> AGGREGATE slider(least, Horsepower) AS chart",
+        "SET least = 150;\nFROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
+        "FROM vega_datasets.cars |> WHERE Horsepower >= least |> AGGREGATE COUNT(*) AS n",
+        "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
+    ];
+    let ran = outcomes(&root, &cells_document(&cells));
+    assert!(ran[0].is_none(), "{ran:?}");
+    assert!(
+        ran[1].as_deref().unwrap().contains("SET can't assign it"),
+        "{ran:?}"
+    );
+    assert!(
+        ran[2].as_deref().unwrap().contains("SET can't assign it"),
+        "{ran:?}"
+    );
+    assert!(ran[3].is_none(), "{ran:?}");
+}
+
+/// A cell builds the tables of files that its part reads and no other, so the first cell of a
+/// document draws its value when a later cell's table of files does not build.
+#[test]
+fn a_cell_draws_beside_a_table_of_files_that_does_not_build() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("data/files/pairs.csv"), "k,v\na,1\nb,2\n").unwrap();
+    // The file has two columns, and the column list one, so its rows fail to load.
+    let load = "LOAD DATA OVERWRITE TEMP TABLE bad (k STRING) FROM FILES \
+                (format = 'CSV', uris = ['data/files/pairs.csv'], skip_leading_rows = 1)";
+    let cells = [
+        "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
+        load,
+        "FROM bad |> AGGREGATE COUNT(*) AS n",
+    ];
+    let document = cells_document(&cells);
+    let (document_path, mut all) = (root.join("parts.qmd"), Vec::new());
+    std::fs::write(&document_path, "").unwrap();
+    let mut request = request(&document_path, &document);
+    request["error"] = json!(true);
+    let (status, response) = engine(&request);
+    assert_eq!(status, 0, "{response}");
+    for cell in response["cells"].as_array().unwrap() {
+        all.push(
+            cell["outputs"][0]["output_type"]
+                .as_str()
+                .map(str::to_string),
+        );
+    }
+    // The cell of the statement of files has no value, and the cell that reads its table fails.
+    assert_eq!(all[0].as_deref(), Some("display_data"), "{response}");
+    assert_eq!(all[1], None, "{response}");
+    assert_eq!(all[2].as_deref(), Some("error"), "{response}");
 }

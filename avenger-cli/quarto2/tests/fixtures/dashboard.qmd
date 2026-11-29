@@ -1,0 +1,38 @@
+---
+title: Values
+format: dashboard
+---
+
+## {.sidebar}
+
+```{avenger-sql}
+DECLARE bins INT64 DEFAULT 10;
+DECLARE most INT64 DEFAULT 100;
+DECLARE parity ARRAY<STRING> DEFAULT ['even', 'odd'];
+
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> AGGREGATE slider(bins, domain => [2, 40], step => 2, title => 'Bins') AS controls
+```
+
+```{avenger-sql}
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND IF(MOD(n, 2) = 0, 'even', 'odd') AS kind
+|> AGGREGATE checkboxes(parity, kind, title => 'Numbers') AS controls
+```
+
+## Column
+
+```{avenger-sql}
+#| content: card-toolbar
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND MOD(n * 37, 101) AS value
+|> AGGREGATE slider(most, value, title => 'At most') AS controls
+```
+
+```{avenger-sql}
+#| title: Values in bins
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND MOD(n * 37, 101) AS value, IF(MOD(n, 2) = 0, 'even', 'odd') AS kind
+|> WHERE value <= most AND kind IN UNNEST(parity)
+|> AGGREGATE mark_bar(x => bin(value, maxbins => bins), y => COUNT(*)) AS chart
+```

@@ -218,3 +218,68 @@ pub fn selecting() -> Node {
     }];
     node
 }
+
+/// A target of the selection `selection` over the column `column`.
+pub fn selection_target(selection: &str, column: &str) -> Option<proto::WidgetTarget> {
+    Some(proto::WidgetTarget {
+        target: Some(proto::widget_target::Target::Selection(
+            proto::SelectionTarget {
+                selection: selection.to_string(),
+                column: column.to_string(),
+            },
+        )),
+    })
+}
+
+/// A target of the variable `name`.
+pub fn variable_target(name: &str) -> Option<proto::WidgetTarget> {
+    Some(proto::WidgetTarget {
+        target: Some(proto::widget_target::Target::Variable(name.to_string())),
+    })
+}
+
+/// The target of a widget's kind, to change.
+pub fn target_mut(widget: &mut proto::Widget) -> &mut Option<proto::WidgetTarget> {
+    use proto::widget::Kind;
+    match widget.kind.as_mut().expect("a widget has a kind") {
+        Kind::Slider(slider) => &mut slider.target,
+        Kind::RangeSlider(slider) => &mut slider.target,
+        Kind::Radio(radio) => &mut radio.target,
+        Kind::Checkboxes(checkboxes) => &mut checkboxes.target,
+        Kind::Checkbox(checkbox) => &mut checkbox.target,
+        Kind::Mode(_) => panic!("a mode widget has no target"),
+    }
+}
+
+/// The selection and the column of the selection target of a widget's kind, to change. A widget
+/// without a target gets an empty selection target.
+pub fn target_of(widget: &mut proto::Widget) -> (&mut String, &mut String) {
+    let target = target_mut(widget).get_or_insert_with(|| proto::WidgetTarget {
+        target: Some(proto::widget_target::Target::Selection(
+            proto::SelectionTarget::default(),
+        )),
+    });
+    match target.target.as_mut() {
+        Some(proto::widget_target::Target::Selection(target)) => {
+            (&mut target.selection, &mut target.column)
+        }
+        _ => panic!("the widget writes a selection"),
+    }
+}
+
+/// A variable `name` whose initial value is value `index`.
+pub fn variable(name: &str, index: u32) -> proto::Variable {
+    proto::Variable {
+        name: name.to_string(),
+        initial: Some(ValueRef { index }),
+    }
+}
+
+/// A widget leaf of `widget`.
+pub fn leaf(widget: proto::Widget) -> Node {
+    Node {
+        node: Some(node::Node::Widget(proto::WidgetNode {
+            widget: Some(widget),
+        })),
+    }
+}

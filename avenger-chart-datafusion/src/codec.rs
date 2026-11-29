@@ -1,7 +1,8 @@
 //! The codec of the logical plans that build charts, for a host that sends a plan to where it
 //! runs, such as a page. DataFusion's messages hold the plan, and the codec adds what they do not
-//! know: the bound calls of marks and compositions, the functions and the extension nodes of the
-//! host that planned the plan, and the tables that the plan scans.
+//! know: the bound calls of marks, widgets, and compositions, the functions and the extension
+//! nodes of the host that planned the plan, the tables that the plan scans, and a limit whose
+//! count or offset is not a literal, as that of a variable that a run binds.
 //!
 //! A function with state travels as its name and the bytes of its state. A function without
 //! state travels as its name alone, and decodes from the functions of the session that reads the
@@ -12,26 +13,33 @@ use std::{any::Any, fmt::Debug, sync::Arc};
 use arrow::datatypes::SchemaRef;
 use datafusion::{
     catalog::TableProvider,
-    common::{exec_datafusion_err, not_impl_err, DataFusionError, Result, TableReference},
+    common::{
+        exec_datafusion_err, not_impl_err,
+        tree_node::{Transformed, TransformedResult},
+        DFSchemaRef, DataFusionError, Result, TableReference,
+    },
     execution::{config::SessionConfig, TaskContext},
     logical_expr::{
-        AggregateUDF, Extension, LogicalPlan, ScalarUDF, UserDefinedLogicalNode, WindowUDF,
+        AggregateUDF, Expr, Extension, FetchType, Limit, LogicalPlan, ScalarUDF, SkipType,
+        UserDefinedLogicalNode, UserDefinedLogicalNodeCore, WindowUDF,
     },
 };
 use datafusion_proto::{
     bytes::{
         logical_plan_from_bytes_with_extension_codec, logical_plan_to_bytes_with_extension_codec,
     },
-    logical_plan::LogicalExtensionCodec,
+    logical_plan::{from_proto::parse_expr, to_proto::serialize_expr, LogicalExtensionCodec},
+    protobuf::LogicalExprNode,
 };
 use prost::Message;
 
-use crate::functions::{CompositionInstance, MarkInstance};
+use crate::functions::{CompositionInstance, MarkInstance, WidgetInstance};
 
 /// The kinds of the bytes of a function's state, the first byte of each.
 const MARK: u8 = 1;
 const COMPOSITION: u8 = 2;
 const HOST: u8 = 3;
+const WIDGET: u8 = 4;
 
 /// The codec of the functions and the extension nodes that a host adds to its plans beyond
 /// DataFusion's, such as the library and the transforms of avenger-sql. Each travels as the bytes
@@ -122,6 +130,101 @@ fn invalid(error: impl std::fmt::Display) -> DataFusionError {
     exec_datafusion_err!("the bytes of a plan's extension: {error}")
 }
 
+/// The name that the codec writes in place of a host's for its own node, the limit of
+/// [`WireLimit`]. No host has an empty name.
+const OWN: &str = "";
+
+/// A limit whose offset or count is not a literal, as the bytes of a plan hold it: DataFusion's
+/// message of a limit holds two numbers, so a limit by an expression, such as the placeholder of
+/// a variable that a run binds, travels as this node. Only the bytes of a plan hold it:
+/// [`PlanCodec::encode`] writes it in place of the limit, and [`PlanCodec::decode`] gives the
+/// limit back.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd)]
+struct WireLimit {
+    skip: Option<Expr>,
+    fetch: Option<Expr>,
+    input: LogicalPlan,
+}
+
+impl UserDefinedLogicalNodeCore for WireLimit {
+    fn name(&self) -> &str {
+        "Limit"
+    }
+    fn inputs(&self) -> Vec<&LogicalPlan> {
+        vec![&self.input]
+    }
+    fn schema(&self) -> &DFSchemaRef {
+        self.input.schema()
+    }
+    fn expressions(&self) -> Vec<Expr> {
+        self.skip.iter().chain(&self.fetch).cloned().collect()
+    }
+    fn fmt_for_explain(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Limit: skip={:?}, fetch={:?}", self.skip, self.fetch)
+    }
+    fn with_exprs_and_inputs(&self, exprs: Vec<Expr>, inputs: Vec<LogicalPlan>) -> Result<Self> {
+        let mut exprs = exprs.into_iter();
+        Ok(WireLimit {
+            skip: self.skip.as_ref().and_then(|_| exprs.next()),
+            fetch: self.fetch.as_ref().and_then(|_| exprs.next()),
+            input: inputs.into_iter().next().expect("the input of a limit"),
+        })
+    }
+}
+
+/// The offset and the count of a [`WireLimit`], each as DataFusion's message of an expression.
+#[derive(Clone, PartialEq, Message)]
+struct WireLimitExprs {
+    #[prost(message, optional, tag = "1")]
+    skip: Option<LogicalExprNode>,
+    #[prost(message, optional, tag = "2")]
+    fetch: Option<LogicalExprNode>,
+}
+
+/// Whether DataFusion's message of a limit holds `limit`: its offset and its count are literals.
+fn is_literal(limit: &Limit) -> Result<bool> {
+    let skip = matches!(limit.get_skip_type()?, SkipType::Literal(_));
+    let fetch = matches!(limit.get_fetch_type()?, FetchType::Literal(_));
+    Ok(skip && fetch)
+}
+
+/// `plan` with a [`WireLimit`] in place of each limit that DataFusion's message does not hold,
+/// in its subqueries too.
+fn with_wire_limits(plan: LogicalPlan) -> Result<LogicalPlan> {
+    plan.transform_up_with_subqueries(|plan| match plan {
+        LogicalPlan::Limit(limit) if !is_literal(&limit)? => {
+            let node = WireLimit {
+                skip: limit.skip.map(|skip| *skip),
+                fetch: limit.fetch.map(|fetch| *fetch),
+                input: Arc::unwrap_or_clone(limit.input),
+            };
+            Ok(Transformed::yes(LogicalPlan::Extension(Extension {
+                node: Arc::new(node),
+            })))
+        }
+        plan => Ok(Transformed::no(plan)),
+    })
+    .data()
+}
+
+/// `plan` with the limit of each [`WireLimit`], in its subqueries too.
+fn without_wire_limits(plan: LogicalPlan) -> Result<LogicalPlan> {
+    plan.transform_up_with_subqueries(|plan| {
+        let LogicalPlan::Extension(extension) = &plan else {
+            return Ok(Transformed::no(plan));
+        };
+        let Some(node) = extension.node.as_any().downcast_ref::<WireLimit>() else {
+            return Ok(Transformed::no(plan));
+        };
+        Ok(Transformed::yes(LogicalPlan::Limit(Limit {
+            skip: node.skip.clone().map(Box::new),
+            fetch: node.fetch.clone().map(Box::new),
+            input: Arc::new(node.input.clone()),
+        })))
+    })
+    .data()
+}
+
 /// The codec of a logical plan, with the functions and the nodes of `hosts`. A scan travels as
 /// the position of its table in `tables`.
 #[derive(Debug, Default)]
@@ -138,12 +241,15 @@ impl PlanCodec {
 
     /// The bytes of `plan`.
     pub fn encode(&self, plan: &LogicalPlan) -> Result<Vec<u8>> {
-        Ok(logical_plan_to_bytes_with_extension_codec(plan, self)?.to_vec())
+        let plan = with_wire_limits(plan.clone())?;
+        Ok(logical_plan_to_bytes_with_extension_codec(&plan, self)?.to_vec())
     }
 
     /// The plan of `bytes`, whose functions without state are the functions of `ctx`.
     pub fn decode(&self, bytes: &[u8], ctx: &TaskContext) -> Result<LogicalPlan> {
-        logical_plan_from_bytes_with_extension_codec(bytes, ctx, self)
+        without_wire_limits(logical_plan_from_bytes_with_extension_codec(
+            bytes, ctx, self,
+        )?)
     }
 }
 
@@ -152,9 +258,28 @@ impl LogicalExtensionCodec for PlanCodec {
         &self,
         buf: &[u8],
         inputs: &[LogicalPlan],
-        _ctx: &TaskContext,
+        ctx: &TaskContext,
     ) -> Result<Extension> {
         let decoded = HostNode::decode(buf).map_err(invalid)?;
+        if decoded.host == OWN {
+            let exprs = WireLimitExprs::decode(decoded.bytes.as_slice()).map_err(invalid)?;
+            let parse = |expr: &Option<LogicalExprNode>| {
+                (expr.as_ref())
+                    .map(|expr| parse_expr(expr, ctx, self))
+                    .transpose()
+            };
+            let [input] = inputs else {
+                return Err(invalid("a limit has one input"));
+            };
+            let node = WireLimit {
+                skip: parse(&exprs.skip)?,
+                fetch: parse(&exprs.fetch)?,
+                input: input.clone(),
+            };
+            return Ok(Extension {
+                node: Arc::new(node),
+            });
+        }
         let Some(host) = (self.hosts.0.iter()).find(|host| host.name() == decoded.host) else {
             return not_impl_err!(
                 "a node of the host {}, which the reader lacks",
@@ -167,6 +292,22 @@ impl LogicalExtensionCodec for PlanCodec {
     }
 
     fn try_encode(&self, node: &Extension, buf: &mut Vec<u8>) -> Result<()> {
+        if let Some(limit) = node.node.as_any().downcast_ref::<WireLimit>() {
+            let serialize = |expr: &Option<Expr>| {
+                (expr.as_ref())
+                    .map(|expr| serialize_expr(expr, self))
+                    .transpose()
+            };
+            let exprs = WireLimitExprs {
+                skip: serialize(&limit.skip)?,
+                fetch: serialize(&limit.fetch)?,
+            };
+            let node = HostNode {
+                host: OWN.to_string(),
+                bytes: exprs.encode_to_vec(),
+            };
+            return node.encode(buf).map_err(invalid);
+        }
         let encoded = (self.hosts.0.iter()).find_map(|host| {
             let bytes = host.encode_node(node.node.as_ref())?;
             Some((host.name().to_string(), bytes))
@@ -233,6 +374,9 @@ impl LogicalExtensionCodec for PlanCodec {
             Some((&COMPOSITION, bytes)) => Ok(Arc::new(AggregateUDF::new_from_impl(
                 CompositionInstance::from_bytes(bytes)?,
             ))),
+            Some((&WIDGET, bytes)) => Ok(Arc::new(AggregateUDF::new_from_impl(
+                WidgetInstance::from_bytes(bytes)?,
+            ))),
             Some((&HOST, bytes)) => (self.hosts.0.iter())
                 .find_map(|host| host.decode_udaf(name, bytes))
                 .unwrap_or_else(|| not_impl_err!("the reader does not know the aggregate {name}")),
@@ -248,6 +392,9 @@ impl LogicalExtensionCodec for PlanCodec {
         } else if let Some(composition) = inner.downcast_ref::<CompositionInstance>() {
             buf.push(COMPOSITION);
             buf.extend(composition.to_bytes()?);
+        } else if let Some(widget) = inner.downcast_ref::<WidgetInstance>() {
+            buf.push(WIDGET);
+            buf.extend(widget.to_bytes()?);
         } else if let Some(bytes) = (self.hosts.0.iter()).find_map(|host| host.encode_udaf(node)) {
             buf.push(HOST);
             buf.extend(bytes?);

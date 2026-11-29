@@ -36,23 +36,22 @@ enum SelectionResolution {
   SELECTION_RESOLUTION_INTERSECT = 3;
 }
 
-// The part of a selection that one plot wrote: conditions that a row matches when it matches all
-// of them.
+// The part of a selection that one owner wrote, a tool of a plot or of a layer, or a widget:
+// conditions that a row matches when it matches all of them.
 message Clause {
-  // The id of the plot or the layer that declares the tool that wrote the clause, or of the anchor
-  // of the widget that wrote it, as `Widget` describes. With `partition`, it names the owner, as
-  // `Node` describes. It is empty only for a widget whose group anchors at the root.
+  // The owner: the id of the plot or the layer that declares the tool that wrote the clause, which
+  // with `partition` names it, as `Node` describes, or the id of the widget that wrote the
+  // clause, a widget of the selection. An id names one thing, so the id of a widget is the id of
+  // no plot and of no layer.
   string owner = 1;
   // The conditions, at least one. A row matches the clause when it matches every condition, so
   // a box of `x` and `y` is two ranges, and the clicked bars of a grouped chart are one set of
   // two columns.
   repeated Condition conditions = 2 [(avenger.chart.v1.required) = true];
   // The partition of the owner, as `PartitionValue` describes, keyed by column. The plots of the
-  // facets of one table can share an id, so the partition tells their clauses apart.
+  // facets of one table can share an id, so the partition tells their clauses apart. It is empty
+  // for the clause of a widget, whose key alone is its identity.
   repeated PartitionValue partition = 3;
-  // The key of the widget that wrote the clause, or empty for a clause that a tool wrote. A widget's
-  // clause is owned by its key with its anchor.
-  string widget = 4;
 }
 
 // A check of one or more columns of a row. A null value matches no condition. A partition column of

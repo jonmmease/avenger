@@ -99,8 +99,9 @@ impl Chart {
     }
 
     /// Whether the chart declares what a reader acts on: a tool of a plot or of a layer, or a
-    /// widget, such as a mode widget. A chart without one draws the same however a host shows it,
-    /// as its image does, since its modes change only by a widget or by its host.
+    /// widget of a plot or of a leaf, such as a mode widget. A chart without one draws the same
+    /// however a host shows it, as its image does, since its modes change only by a widget or by
+    /// its host.
     pub fn is_interactive(&self) -> bool {
         node_is_interactive(self.root())
     }
@@ -108,6 +109,11 @@ impl Chart {
     /// The selections of the chart, in the order of their names.
     pub fn selections(&self) -> &[proto::Selection] {
         &self.message.selections
+    }
+
+    /// The variables of the chart, in the order of their names.
+    pub fn variables(&self) -> &[proto::Variable] {
+        &self.message.variables
     }
 
     /// The tables that the layers refer to by `TableRef`.
@@ -162,20 +168,24 @@ fn node_is_interactive(node: &proto::Node) -> bool {
     use proto::{node::Node, plot::Coord};
     match &node.node {
         Some(Node::Plot(plot)) => {
-            let acts = |tools: usize, widgets: usize| tools + widgets > 0;
             !plot.tools.is_empty()
+                || !plot.widgets.is_empty()
                 || match &plot.coord {
-                    Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter())
-                        .any(|layer| acts(layer.tools.len(), layer.widgets.len())),
-                    Some(Coord::Polar(polar)) => (polar.layers.iter())
-                        .any(|layer| acts(layer.tools.len(), layer.widgets.len())),
-                    Some(Coord::Geo(geo)) => (geo.layers.iter())
-                        .any(|layer| acts(layer.tools.len(), layer.widgets.len())),
+                    Some(Coord::Cartesian(cartesian)) => {
+                        (cartesian.layers.iter()).any(|layer| !layer.tools.is_empty())
+                    }
+                    Some(Coord::Polar(polar)) => {
+                        (polar.layers.iter()).any(|layer| !layer.tools.is_empty())
+                    }
+                    Some(Coord::Geo(geo)) => {
+                        (geo.layers.iter()).any(|layer| !layer.tools.is_empty())
+                    }
                     None => false,
                 }
         }
         Some(Node::Concat(concat)) => concat.children.iter().any(node_is_interactive),
         Some(Node::Wrap(wrap)) => wrap.children.iter().any(node_is_interactive),
+        Some(Node::Widget(_)) => true,
         Some(Node::Empty(_)) | None => false,
     }
 }

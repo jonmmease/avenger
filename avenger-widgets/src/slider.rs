@@ -9,7 +9,7 @@ use avenger_eventstream::window::{Key, MouseButton, NamedKey};
 use avenger_format::{FormatValues, PrecisionSharing, TickStep};
 use avenger_layout::{Direction, Rect};
 use avenger_scenegraph::marks::mark::SceneMark;
-use avenger_typst_label::{bind, LabelError, LabelValue, LabelValues};
+use avenger_typst_label::{bind, LabelEngine, LabelError, LabelValue, LabelValues};
 
 use crate::binding::{self, Get, Set};
 use crate::draw::{focus_ring, rect, Text};
@@ -33,10 +33,32 @@ pub struct Slider<State> {
     enabled: Option<Get<State, bool>>,
 }
 
-/// Number formatting and optional Typst markup for a slider's readout.
+/// Labels the values of a slider's readout in place of the label engine's number provider, from
+/// the label engine, the values, and the readout's pattern: a label for each value.
+pub(crate) type ReadoutValues =
+    Arc<dyn Fn(&LabelEngine, &[f64], &str) -> Result<Vec<LabelValue>, LabelError> + Send + Sync>;
+
+/// The pattern, optional Typst markup, and optional labels of the values of a slider's readout.
+#[derive(Default)]
 struct Readout {
     pattern: String,
     label: Option<String>,
+    values: Option<ReadoutValues>,
+}
+
+impl Readout {
+    /// The text of the readout of a formatted value.
+    fn text(&self, formatted: LabelValue) -> Result<Text, LabelError> {
+        let bound = |template: &str, value| {
+            bind(template, &LabelValues::from([("value".to_string(), value)]))
+        };
+        Ok(match (&self.label, formatted) {
+            (Some(label), value) => Text::markup(bound(label, value)?),
+            (None, LabelValue::Str(text)) => Text::plain(text),
+            (None, LabelValue::Markup(markup)) => Text::markup(markup),
+            (None, value) => Text::markup(bound("#value", value)?),
+        })
+    }
 }
 
 impl<State> Slider<State> {
@@ -106,10 +128,9 @@ impl<State> Slider<State> {
     /// width is the larger readout width at the range's endpoints. Wider values can overflow
     /// it, as when a pattern trims trailing zeros.
     pub fn readout(mut self, pattern: &str) -> Self {
-        let label = self.readout.take().and_then(|readout| readout.label);
         self.readout = Some(Readout {
             pattern: pattern.to_string(),
-            label,
+            ..self.readout.take().unwrap_or_default()
         });
         self
     }
@@ -118,13 +139,29 @@ impl<State> Slider<State> {
     /// `tick_label`. Use [`readout`](Slider::readout) to override the provider's default number
     /// format.
     pub fn readout_label(mut self, markup: &str) -> Self {
-        let pattern = self
-            .readout
-            .take()
-            .map_or(String::new(), |readout| readout.pattern);
         self.readout = Some(Readout {
-            pattern,
             label: Some(markup.to_string()),
+            ..self.readout.take().unwrap_or_default()
+        });
+        self
+    }
+
+    /// Show the value as `values` labels it, in place of the label engine's number provider, for
+    /// a slider whose numbers stand for other values, such as the days of dates. `values` takes
+    /// the label engine, the values to label, and the pattern of [`readout`](Slider::readout),
+    /// which is empty without one, and returns a label for each value. The reserved width holds
+    /// the readouts at the range's endpoints and the longest label among the slider's steps, or
+    /// among values across the range for a slider without a step or with many steps.
+    pub fn readout_values(
+        mut self,
+        values: impl Fn(&LabelEngine, &[f64], &str) -> Result<Vec<LabelValue>, LabelError>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        self.readout = Some(Readout {
+            values: Some(Arc::new(values)),
+            ..self.readout.take().unwrap_or_default()
         });
         self
     }
@@ -213,7 +250,8 @@ impl<State> Slider<State> {
     /// The readout of `value`, if the slider shows one. As an axis's ticks share the precision
     /// of the step between them, the readout takes the precision of the slider's step, or of one
     /// hundredth of its range without a step, so it keeps its decimals during a drag. A value
-    /// that no step admits, which only app state sets, keeps the precision that it needs.
+    /// that no step admits, which only app state sets, keeps the precision that it needs. A
+    /// readout of [`readout_values`](Slider::readout_values) shows the value as they label it.
     fn readout_text(&self, value: f64, cx: &WidgetContext<'_>) -> Result<Option<Text>, LabelError> {
         let Some(readout) = &self.readout else {
             return Ok(None);
@@ -222,40 +260,50 @@ impl<State> Slider<State> {
         let step =
             (self.step.filter(|step| *step > 0.0)).unwrap_or((self.range.end() - start) / 100.0);
         let pattern = &readout.pattern;
-        let formatted = match TickStep::infer(&[start, start + step]) {
-            Some(grid) if self.normalize(value) == value => {
+        let formatted = match (&readout.values, TickStep::infer(&[start, start + step])) {
+            (Some(values), _) => values(cx.engine, &[value], pattern)?,
+            (None, Some(grid)) if self.normalize(value) == value => {
                 let shown = round_to(value, grid.resolution);
                 let values = FormatValues::Numbers(&[shown, shown + step]);
                 cx.engine
                     .format(values, pattern, PrecisionSharing::Shared)?
             }
-            _ => {
+            (None, _) => {
                 let values = FormatValues::Numbers(&[value]);
                 cx.engine
                     .format(values, pattern, PrecisionSharing::PerValue)?
             }
         };
         let formatted = formatted.into_iter().next().unwrap_or(LabelValue::None);
-        let bound = |template: &str, value| {
-            bind(template, &LabelValues::from([("value".to_string(), value)]))
-        };
-        Ok(Some(match (&readout.label, formatted) {
-            (Some(label), value) => Text::markup(bound(label, value)?),
-            (None, LabelValue::Str(text)) => Text::plain(text),
-            (None, LabelValue::Markup(markup)) => Text::markup(markup),
-            (None, value) => Text::markup(bound("#value", value)?),
-        }))
+        Ok(Some(readout.text(formatted)?))
     }
 
-    /// The maximum readout width and height at the range's endpoints. Formatting or typesetting
-    /// failures measure as empty.
+    /// The maximum readout width and height at the range's endpoints, and for a readout of
+    /// [`readout_values`](Slider::readout_values), whose labels differ in length, at the longest
+    /// label of [`readout_samples`] too. Formatting or typesetting failures measure as empty.
     fn readout_size(&self, cx: &WidgetContext<'_>) -> [f32; 2] {
-        let size = |value: f64| match self.readout_text(value, cx) {
+        let size = |text: Result<Option<Text>, LabelError>| match text {
             Ok(Some(text)) => text.size(cx, &cx.style.readout),
             _ => [0.0; 2],
         };
-        let [start, end] = [size(*self.range.start()), size(*self.range.end())];
-        [start[0].max(end[0]), start[1].max(end[1])]
+        let (start, end) = (*self.range.start(), *self.range.end());
+        let longest = self.readout.as_ref().and_then(|readout| {
+            let values = readout.values.as_ref()?;
+            let labels = values(
+                cx.engine,
+                &readout_samples(start, end, self.step),
+                &readout.pattern,
+            );
+            Some(readout.text(longest_label(labels.ok()?)?).map(Some))
+        });
+        let sizes = [
+            size(self.readout_text(start, cx)),
+            size(self.readout_text(end, cx)),
+            longest.map_or([0.0; 2], size),
+        ];
+        (sizes.iter()).fold([0.0; 2], |[width, height], size| {
+            [width.max(size[0]), height.max(size[1])]
+        })
     }
 
     /// The label's width, and its height with the gap below it, or zero without a label.
@@ -610,6 +658,38 @@ pub(crate) fn round_to(value: f64, exponent: i32) -> f64 {
     } else {
         (value / unit).round() * unit
     }
+}
+
+/// The most values whose labels measure a readout of labeled values.
+const READOUT_SAMPLES: usize = 512;
+
+/// The values whose labels measure a readout of labeled values over the range from `start` to
+/// `end`: each value that `step` admits, or without a positive step or with more steps than
+/// [`READOUT_SAMPLES`], that many values at even distances across the range.
+pub(crate) fn readout_samples(start: f64, end: f64, step: Option<f64>) -> Vec<f64> {
+    if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
+        return vec![start];
+    }
+    let steps = (step.filter(|step| *step > 0.0))
+        .map(|step| (step, ((end - start) / step).floor()))
+        .filter(|(_, count)| *count <= READOUT_SAMPLES as f64);
+    match steps {
+        Some((step, count)) => (0..=count as usize)
+            .map(|index| start + index as f64 * step)
+            .collect(),
+        None => (0..READOUT_SAMPLES)
+            .map(|index| start + (end - start) * index as f64 / (READOUT_SAMPLES - 1) as f64)
+            .collect(),
+    }
+}
+
+/// The label of `labels` with the most characters of text or markup.
+pub(crate) fn longest_label(labels: Vec<LabelValue>) -> Option<LabelValue> {
+    let length = |label: &LabelValue| match label {
+        LabelValue::Str(text) | LabelValue::Markup(text) => text.chars().count(),
+        _ => 0,
+    };
+    labels.into_iter().max_by_key(length)
 }
 
 /// The gap between the end of the rail and the readout, which holds the thumb's focus ring.

@@ -21,6 +21,7 @@ avenger-color = { path = "../avenger-color" }
 avenger-common = { path = "../avenger-common" }
 avenger-image = { path = "../avenger-image" }
 avenger-pdf = { path = "../avenger-pdf" }
+avenger-query-graph = { path = "../avenger-query-graph" }
 avenger-results-egui = { path = "../avenger-results-egui" }
 avenger-scenegraph = { path = "../avenger-scenegraph" }
 # Parquet, for the data files that data scripts read and the rows of `query --output parquet`.
@@ -60,7 +61,6 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 
 [dev-dependencies]
 arrow = { workspace = true }
-avenger-query-graph = { path = "../avenger-query-graph" }
 image = { workspace = true }
 lsp-server = "0.7"
 lsp-types = "0.95"

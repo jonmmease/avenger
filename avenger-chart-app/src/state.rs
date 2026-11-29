@@ -29,8 +29,8 @@ use crate::{
 };
 
 /// What one gesture changed, which a chart app reports to its host: the domains of the scales and
-/// the projections that a navigation settled, and the selections that a brush or a navigation
-/// wrote. A navigation of `x` and `y` reports both of its scales in one change, with the
+/// the projections that a navigation settled, the selections that a brush, a navigation, or a
+/// widget wrote, and the variables that a widget set. A navigation of `x` and `y` reports both of its scales in one change, with the
 /// selections that its scales read, so a host can load the data of the next chart with one query.
 #[derive(Clone, Debug, Default)]
 pub struct ChartChange {
@@ -43,6 +43,9 @@ pub struct ChartChange {
     pub projections: Vec<(ProjectionIdentity, ProjectionView)>,
     /// Each selection that the gesture wrote, by name, with all of its clauses.
     pub selections: Vec<(String, Vec<Clause>)>,
+    /// Each variable that the gesture set, by name, with its value: a scalar of the type of the
+    /// variable, which can be null.
+    pub variables: Vec<(String, ArrayRef)>,
     /// The names of the chart's modes that are on, when a mode widget turned one on or off.
     pub modes: Option<Vec<String>>,
     /// Whether the gesture ended, at a release, a click, a double click, or a wheel that stopped.
@@ -57,8 +60,15 @@ impl ChartChange {
             .map(|(_, clauses)| clauses.as_slice())
     }
 
+    /// The value of the variable `name`, when the gesture set it.
+    pub fn variable(&self, name: &str) -> Option<&ArrayRef> {
+        (self.variables.iter())
+            .find(|(set, _)| set == name)
+            .map(|(_, value)| value)
+    }
+
     /// The change in the format, as a page sends it to its server: its domains, its selections,
-    /// its modes, and whether it settled, without its projections. It fails for a domain or a
+    /// its variables, its modes, and whether it settled, without its projections. It fails for a domain or a
     /// clause that the format cannot hold, such as a value of a type that Arrow cannot write.
     pub fn to_message(&self) -> Result<ChangeMessage, EvalError> {
         let domains = (self.domains.iter()).map(|(identity, domain)| {
@@ -72,9 +82,13 @@ impl ChartChange {
                 Ok(proto::SelectionClauses::new(name.clone()).clauses(clauses))
             })
             .collect::<Result<Vec<_>, EvalError>>()?;
+        let variables = (self.variables.iter()).map(|(name, value)| {
+            proto::VariableValue::new(name.clone(), Value::scalar(value.clone()))
+        });
         let mut builder = proto::ChartChange::builder()
             .domains(domains)
             .selections(selections)
+            .variables(variables)
             .settled(self.settled);
         if let Some(modes) = &self.modes {
             builder = builder.modes(proto::ModesOn::builder().names(modes.clone()));
@@ -106,20 +120,32 @@ impl ChartChange {
                 Ok((selection.name.clone(), clauses))
             })
             .collect::<Result<Vec<_>, EvalError>>()?;
+        let variables = (change.variables.iter())
+            .map(|variable| {
+                let value = variable
+                    .value
+                    .as_ref()
+                    .expect("a valid variable has a value");
+                (variable.name.clone(), message.value(value).clone())
+            })
+            .collect();
         Ok(Self {
             domains,
             projections: Vec::new(),
             selections,
+            variables,
             modes: change.modes.as_ref().map(|modes| modes.names.clone()),
             settled: change.settled,
         })
     }
 
-    /// Whether the change holds no domain, no projection, no selection, and no modes.
+    /// Whether the change holds no domain, no projection, no selection, no variable, and no
+    /// modes.
     fn is_empty(&self) -> bool {
         self.domains.is_empty()
             && self.projections.is_empty()
             && self.selections.is_empty()
+            && self.variables.is_empty()
             && self.modes.is_none()
     }
 }
@@ -273,6 +299,9 @@ pub struct ChartAppState {
     declarations: Vec<Declaration>,
     pub(crate) plots: Vec<EvaluatedPlot>,
     pub(crate) warnings: Vec<EvalWarning>,
+    /// The size that a chart of widget leaves alone lays out at for the width of the app, as of
+    /// the last evaluation.
+    pub(crate) content_size: Option<[f32; 2]>,
     /// The scales that navigations move in place of the scales whose domains read a selection,
     /// by plot and channel, until the next build writes them to their selections.
     pub(crate) moved: Vec<(Identity, Channel, ConfiguredScale)>,
@@ -284,6 +313,8 @@ pub struct ChartAppState {
     pub(crate) focused: Option<SelectionFocus>,
     /// The selections written since the last report, in the order of their first writes.
     written: Vec<String>,
+    /// The variables that widgets set since the last report, in the order of their first writes.
+    set: Vec<String>,
     /// When the app last reported a change, which throttles the reports of a gesture.
     reported: Option<Instant>,
     /// Each lasso with keys, by its area: its paths and the keys that they wrote, so a lasso
@@ -314,6 +345,7 @@ impl ChartAppState {
             declarations,
             plots: Vec::new(),
             warnings: Vec::new(),
+            content_size: None,
             moved: Vec::new(),
             updates,
             on_change,
@@ -321,6 +353,7 @@ impl ChartAppState {
             on_focus,
             focused: None,
             written: Vec::new(),
+            set: Vec::new(),
             reported: None,
             lassos: Vec::new(),
             controls: WidgetControls::default(),
@@ -352,6 +385,15 @@ impl ChartAppState {
     /// The warnings of the last evaluation.
     pub fn warnings(&self) -> &[EvalWarning] {
         &self.warnings
+    }
+
+    /// The size that a chart of widget leaves alone lays out at for the width of the app: that
+    /// width, and the height that its widgets need at it, whatever the height of the app. `None`
+    /// for a chart with a plot, which takes the size of the app, and before the first
+    /// evaluation. A host that gives the chart the height of its content reads it after each
+    /// build.
+    pub fn content_size(&self) -> Option<[f32; 2]> {
+        self.content_size
     }
 
     /// The names of the chart's modes that are on, which decide the tools that are active.
@@ -465,6 +507,13 @@ impl ChartAppState {
         }
     }
 
+    /// Holds the variable `name` in the next report, after a widget set it.
+    pub(crate) fn touch_variable(&mut self, name: &str) {
+        if !self.set.iter().any(|set| set == name) {
+            self.set.push(name.to_string());
+        }
+    }
+
     /// Sets the clauses of the selection `name` with the resolution that it has, and leaves a
     /// selection that the chart does not define undefined.
     pub(crate) fn set_clauses(&mut self, name: &str, clauses: Vec<Clause>) {
@@ -511,20 +560,22 @@ impl ChartAppState {
         }
     }
 
-    /// Reports `change` with the selections written since the last report and their clauses. It
-    /// reports nothing without a domain, a projection, or a selection, and with
-    /// [`Reports::Settled`], nothing before the gesture settles, whose report holds the selections
-    /// written until then.
+    /// Reports `change` with the selections written since the last report and their clauses, and
+    /// the variables set since then and their values. It reports nothing without a domain, a
+    /// projection, a selection, a variable, or modes, and with [`Reports::Settled`], nothing
+    /// before the gesture settles, whose report holds the selections written and the variables
+    /// set until then.
     pub(crate) fn report(&mut self, mut change: ChartChange) {
         if self.reports == Reports::Settled && !change.settled {
             return;
         }
-        // A gesture of select tools reports at most once in their throttle, and the selections that
-        // it wrote meanwhile join its next report.
+        // A gesture of select tools or of a widget reports at most once in their throttle, and
+        // the selections that it wrote and the variables that it set meanwhile join its next
+        // report.
         let selecting = change.domains.is_empty()
             && change.projections.is_empty()
             && change.modes.is_none()
-            && !self.written.is_empty();
+            && !(self.written.is_empty() && self.set.is_empty());
         if selecting && !change.settled {
             let throttle = self.throttle();
             if (self.reported).is_some_and(|reported| reported.elapsed() < throttle) {
@@ -539,6 +590,13 @@ impl ChartAppState {
                 (name, clauses.unwrap_or_default())
             })
             .collect();
+        change.variables = std::mem::take(&mut self.set)
+            .into_iter()
+            .filter_map(|name| {
+                let value = self.evaluator.variables().get(&name)?.clone();
+                Some((name, value))
+            })
+            .collect();
         if change.is_empty() {
             return;
         }
@@ -548,8 +606,9 @@ impl ChartAppState {
         self.reported = Some(Instant::now());
     }
 
-    /// The throttle of the reports of the selections written since the last report: the least
-    /// throttle of the select tools that write them.
+    /// The throttle of the reports of the selections written and the variables set since the last
+    /// report: the least throttle of the select tools that write the selections, or the throttle
+    /// of a select tool that sets none.
     fn throttle(&self) -> Duration {
         let milliseconds = (self.declarations.iter())
             .flat_map(|declaration| &declaration.tools)

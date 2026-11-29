@@ -1,6 +1,6 @@
 //! The fit of scales: each position scale group's fitting scale, whose domain fits the plot's
 //! length with room for the reach of its marks, and each non-position scale, whose domain needs
-//! no length.
+//! no length, as the domain of a widget needs none.
 
 use std::collections::BTreeMap;
 
@@ -39,7 +39,7 @@ pub(crate) struct FitInputs<'a> {
 pub(crate) type MemberValues = (ArrayRef, Option<(Vec<f64>, Vec<f64>)>);
 
 /// The summary of `values` for `scale`, with the reach of each value's mark.
-fn summarize<'a>(
+pub(crate) fn summarize<'a>(
     scale: &ConfiguredScale,
     values: impl IntoIterator<Item = &'a MemberValues>,
 ) -> Result<Option<DomainSummary>> {
@@ -271,6 +271,21 @@ fn explicit(
     )
 }
 
+/// The domain that `unfitted`, a scale without a domain, fits to `summary` by `fit` without a
+/// length, with its categories in the fit's preferred order when it has one: the domain of a
+/// non-position scale, and of a widget.
+pub(crate) fn fitted_domain(
+    unfitted: &ConfiguredScale,
+    fit: &Fit,
+    summary: &DomainSummary,
+) -> Result<ArrayRef> {
+    let domain = (unfitted.clone().with_range_interval((0.0, 1.0)))
+        .fit_domain(&fit.options, summary)?
+        .config
+        .domain;
+    fit.order(domain)
+}
+
 /// A non-position scale with its domain and its range: the domain from its source, fitted without
 /// a length, and the range from the computed `scheme` or `range` of its `scale` node. A scale whose
 /// styles give no range keeps the range from 0 to 1, with a warning.
@@ -311,13 +326,7 @@ pub(crate) fn non_position(
                 Some(summary) if lumps.is_some() => {
                     lump_domain(&unfitted, &summary, &fit, lumps.expect("lumps"))?
                 }
-                Some(summary) => {
-                    let domain = (unfitted.clone().with_range_interval((0.0, 1.0)))
-                        .fit_domain(&fit.options, &summary)?
-                        .config
-                        .domain;
-                    fit.order(domain)?
-                }
+                Some(summary) => fitted_domain(&unfitted, &fit, &summary)?,
                 None => unfitted.config.domain.clone(),
             }
         }

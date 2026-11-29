@@ -2,7 +2,7 @@
 name = "avenger-query-web"
 version = "0.1.0"
 edition = "2021"
-description = "A WebAssembly library that runs a document's queries in a page, so its avenger charts follow the reader's selections without a server"
+description = "A WebAssembly library that runs a document's queries in a page, so its avenger charts follow the reader's selections and widgets without a server"
 license = "BSD-3-Clause"
 repository = "https://github.com/jonmmease/avenger"
 readme = "README.md"
@@ -18,6 +18,7 @@ avenger-chart-web = { path = "../avenger-chart-web" }
 avenger-query-graph = { path = "../avenger-query-graph" }
 avenger-selection = { path = "../avenger-selection" }
 avenger-sql = { path = "../avenger-sql" }
+datafusion-common = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.107"

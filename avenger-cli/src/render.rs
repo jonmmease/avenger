@@ -31,7 +31,8 @@ use avenger_sql_project::{
     charts::label_engine,
     find_root,
     qmd::{is_document, Cell, Qmd},
-    Analysis, ChartError, ChartQuery, FileSource, Loader, ProjectFiles, ProjectStylesheet, Role,
+    Analysis, ChartError, ChartQuery, FileSource, Loader, Part, ProjectFiles, ProjectStylesheet,
+    Role,
 };
 use avenger_style::{Cascade, ColorScheme, HostInputs, ParseOptions, Sheet, SourceId};
 use avenger_typst_label::{LabelEngine, LabelOptions, LabelWidth, TextStyle};
@@ -40,7 +41,7 @@ use datafusion::{arrow::array::RecordBatch, common::DataFusionError, dataframe::
 
 use crate::{
     cells,
-    check::{check_text, failure_reports, first_line, File, Place},
+    check::{check_text, failure_reports, first_line, part_reports, File, Place},
     project::{load_files, targets},
     report::{Output, Report, Severity},
     statement::{at_line, by_key, cell_at_line, data_tables, split_line, Script, Shows, Statement},
@@ -298,9 +299,12 @@ pub(crate) struct Target {
     pub(crate) file: PathBuf,
     pub(crate) document: Option<Qmd>,
     pub(crate) cell: Option<usize>,
-    /// For a cell, its document's script with only the statements that its statement reads, cut
-    /// after it, and how the target names it, which finds it again after the document changes.
-    pub(crate) masked: Option<String>,
+    /// The part of the text that the target runs: the last query of the text, or the query of
+    /// the target's statement, with its cell.
+    pub(crate) part: Part,
+    /// For a cell, its document's script cut after its statement, whose stages a debugger
+    /// runs, and how the target names it, which finds it again after the document changes.
+    pub(crate) cut: Option<String>,
     pub(crate) pick: Option<Pick>,
     /// The files of the project, and its root on disk, or `None` for a loose file, which runs as
     /// a project of one file.
@@ -372,8 +376,7 @@ impl Target {
     /// changed.
     pub(crate) fn retarget(&mut self, aim: CellAim) {
         self.cell = Some(aim.cell);
-        self.text = aim.masked.clone();
-        self.masked = Some(aim.masked);
+        self.cut = Some(aim.cut);
         self.show(aim.statement);
     }
 
@@ -390,23 +393,45 @@ impl Target {
         Ok(())
     }
 
-    /// Shows the statement `statement` of the target's text: the script's value as the target's
-    /// text, and another statement as a chart script of its own at [`STATEMENT_PATH`].
+    /// Shows the statement `statement` of the target's script. A query runs as a part of the
+    /// script: the query with what it reads, at the script's path. A statement that makes a
+    /// table runs a text of its own at [`STATEMENT_PATH`]: the script cut after the statement,
+    /// with a query of the table.
     fn show(&mut self, statement: Statement) {
-        // A cell's statement runs in its masked script, whose cells can start with `DECLARE`s.
-        let role = (self.document.as_ref()).map(|document| FileRole::Cells {
-            cells: document.script.cell_starts(),
-        });
-        if role.is_some() || !matches!(statement.shows, Shows::Value | Shows::Step(_)) {
-            let text = statement.text(&self.text);
-            let project = self.analysis.project_mut();
-            project.add(
-                STATEMENT_PATH,
-                role.unwrap_or(FileRole::Chart),
-                text.as_str(),
-            );
-            self.path = STATEMENT_PATH.to_string();
-            self.text = text;
+        let cell = (self.document.as_ref().zip(self.cell))
+            .and_then(|(document, cell)| cells::cell_range(document, cell));
+        match &statement.shows {
+            Shows::Value | Shows::Query(_) => {
+                if let Some(document) = &self.document {
+                    self.text = document.script.text.clone();
+                }
+                self.path = self.script.clone();
+                self.part = Part {
+                    statement: Some(statement.range),
+                    cell,
+                };
+            }
+            Shows::Table(_) | Shows::Loaded(_) => {
+                // The text of a cell's statement is its document's script, whose cells can
+                // start with `DECLARE`s.
+                let role = (self.document.as_ref()).map(|document| FileRole::Cells {
+                    cells: document.script.cell_starts(),
+                });
+                let text = statement.text(self.cut.as_deref().unwrap_or(&self.text));
+                let project = self.analysis.project_mut();
+                project.add(
+                    STATEMENT_PATH,
+                    role.unwrap_or(FileRole::Chart),
+                    text.as_str(),
+                );
+                self.path = STATEMENT_PATH.to_string();
+                self.text = text;
+                self.part = Part {
+                    statement: None,
+                    cell,
+                };
+            }
+            Shows::Step(_) => {}
         }
         self.line = Some(statement.line);
         self.statement = Some(statement);
@@ -507,12 +532,18 @@ impl Target {
     }
 
     /// The text of the target's script, whose statements a statement's run runs: the script's,
-    /// or its cell's.
+    /// or for a cell, its document's script cut after the cell's statement.
     pub(crate) fn script_text(&self) -> String {
-        match &self.masked {
-            Some(masked) => masked.clone(),
+        match &self.cut {
+            Some(cut) => cut.clone(),
             None => self.source().to_string(),
         }
+    }
+
+    /// The range of the target's cell in its document's script.
+    pub(crate) fn cell_range(&self) -> Option<avenger_sql_syntax::TextRange> {
+        let (document, cell) = self.document.as_ref().zip(self.cell)?;
+        cells::cell_range(document, cell)
     }
 
     /// The file on disk of the target, whose reports `check` places with `place`.
@@ -608,7 +639,8 @@ pub(crate) async fn plan_target(target: &Target) -> Result<Planned, Failure> {
                 .map_err(|errors| step_failure(target, file.text, errors));
         }
     }
-    plan_chart(target, &target.path, &target.text, &Overrides::new()).await
+    let overrides = Overrides::new();
+    plan_chart(target, &target.path, &target.text, target.part, &overrides).await
 }
 
 /// The reports of the errors of a step of a data script, at their places in the script's file,
@@ -648,18 +680,26 @@ pub(crate) async fn step_text(target: &Target, text: &str, at: usize) -> Result<
     (step.map(Planned::Step)).map_err(|errors| step_failure(target, &target.script_text(), errors))
 }
 
-/// Checks `text`, a chart script that runs a part of the target's script, such as the rows that
-/// enter an operator of its query, and gives its rows, unrun, or the reports of its errors. The
-/// text keeps the offsets of the target's script, so its reports have their places in the file.
-/// The variables that `overrides` names take its values in place of their own.
+/// Checks `text`, a chart script that a stage of the target's script runs, such as the rows that
+/// enter an operator of its query, and gives the rows of its last query, unrun, or the reports of
+/// its errors. The text is the target's script cut at the stage, so it keeps the offsets of the
+/// script, and its reports have their places in the file. The variables that `overrides` names
+/// take its values in place of their own.
 pub(crate) async fn plan_text(
     target: &mut Target,
     text: &str,
     overrides: &Overrides,
 ) -> Result<Planned, Failure> {
+    let role = (target.document.as_ref()).map(|document| FileRole::Cells {
+        cells: document.script.cell_starts(),
+    });
     let project = target.analysis.project_mut();
-    project.add(PART_PATH, FileRole::Chart, text);
-    plan_chart(target, PART_PATH, text, overrides).await
+    project.add(PART_PATH, role.unwrap_or(FileRole::Chart), text);
+    let part = Part {
+        statement: None,
+        cell: target.cell_range(),
+    };
+    plan_chart(target, PART_PATH, text, part, overrides).await
 }
 
 /// The variables of `text`, a chart script that runs a part of the target's script, and their
@@ -676,22 +716,28 @@ pub(crate) async fn text_variables(
     variables.map_err(|error| target.failure(error))
 }
 
-/// Checks the chart script `text` at `path` of the target's analysis, as `check` does, and gives
-/// its rows, unrun, or the reports of its errors.
+/// Gives the rows of the part `part` of the chart script `text` at `path` of the target's
+/// analysis, unrun, or the reports of the errors of the part, as `check` reports them. An error
+/// of a statement that is no statement of the part does not stop it. The variables that
+/// `overrides` names take its values in place of their own.
 async fn plan_chart(
     target: &Target,
     path: &str,
     text: &str,
+    part: Part,
     overrides: &Overrides,
 ) -> Result<Planned, Failure> {
-    // The script's errors, as `check` reports them, keep it from running.
+    let loader = &target.loader;
+    // The errors of the part, as `check` reports them, keep it from running.
     let place = |offset| target.to_file(offset);
     let file = target.on_disk(&place);
-    let reports = check_text(&target.analysis, &target.loader, path, text, false, &file).await;
+    let ranges = (loader.part_text(path, text, part).await).map_err(|e| target.failure(e))?;
+    let reports = part_reports(&target.analysis, path, text, &ranges, &file);
     if (reports.iter()).any(|report| report.severity == Severity::Error) {
         return Err(Failure::Reports(target.earlier(reports)));
     }
-    match target.loader.run_chart_with(path, text, overrides).await {
+    let query = loader.run_part(path, text, part, overrides).await;
+    match query {
         Ok(query) => Ok(Planned::Query(Box::new(query))),
         Err(ChartError::Run(error)) | Err(ChartError::Unloaded { error, .. }) => {
             Err(target.failure(error))
@@ -930,12 +976,12 @@ impl Project {
                 )?;
             return Ok(Aim {
                 path: relative.clone(),
-                text: aim.masked.clone(),
+                text: document.script.text.clone(),
                 script: relative,
                 file,
                 document: Some(document.clone()),
                 cell: Some(aim.cell),
-                masked: Some(aim.masked),
+                cut: Some(aim.cut),
                 pick: Some(pick),
                 statement: Some(aim.statement),
                 data: false,
@@ -977,7 +1023,7 @@ impl Project {
             file,
             document: None,
             cell: None,
-            masked: None,
+            cut: None,
             pick: None,
             statement,
             data,
@@ -994,17 +1040,26 @@ pub(crate) enum Pick {
     Only,
 }
 
-/// What a target of a cell runs: the cell's index, the document's script masked to what the
-/// cell's statement reads, and the statement.
+/// What a target of a cell runs: the cell's index, the statement in the document's script, and
+/// the script cut after the statement, in which the statement is the last.
 pub(crate) struct CellAim {
     pub(crate) cell: usize,
-    pub(crate) masked: String,
+    pub(crate) cut: String,
     pub(crate) statement: Statement,
 }
 
-/// What the target that `pick` names in `document`, the file `file`, runs. A cell runs with the
-/// statements of its cell before its statement and the statements that those read, in the cells
-/// before it, and none of the others, as [`cells`] finds them.
+impl CellAim {
+    /// The part of the document's script that the aim runs: its statement, with its cell.
+    pub(crate) fn part(&self, document: &Qmd) -> Part {
+        Part {
+            statement: Some(self.statement.range),
+            cell: cells::cell_range(document, self.cell),
+        }
+    }
+}
+
+/// What the target that `pick` names in `document`, the file `file`, runs: a statement of a
+/// cell, which runs as a part of the document's script.
 pub(crate) fn cell_aim(document: &Qmd, file: &str, pick: &Pick) -> Result<CellAim, String> {
     let statements = cells::statements(document);
     let values: Vec<usize> = (0..document.cells.len())
@@ -1047,13 +1102,17 @@ pub(crate) fn cell_aim(document: &Qmd, file: &str, pick: &Pick) -> Result<CellAi
             }
         },
     };
-    let keep = cells::closure(&statements, at);
-    let masked = cells::masked(document, &statements, &keep, at);
-    let line = masked[..statements[at].start].matches('\n').count() + 1;
-    let statement = at_line(&masked, line, 0, Script::Chart)?;
+    // The statement is the last of the script cut after it, so a query is the value of that
+    // text, and its key finds it again as the value.
+    let cut = document.script.text[..statements[at].end].to_string();
+    let line = cut[..statements[at].start].matches('\n').count() + 1;
+    let statement = Statement {
+        range: statements[at].range,
+        ..at_line(&cut, line, 0, Script::Chart)?
+    };
     Ok(CellAim {
         cell: statements[at].cell.expect("a statement of a cell"),
-        masked,
+        cut,
         statement,
     })
 }
@@ -1067,7 +1126,7 @@ pub(crate) struct Aim {
     file: PathBuf,
     document: Option<Qmd>,
     cell: Option<usize>,
-    masked: Option<String>,
+    cut: Option<String>,
     pick: Option<Pick>,
     statement: Option<Statement>,
     data: bool,
@@ -1089,7 +1148,8 @@ impl Aim {
             file: self.file,
             document: self.document,
             cell: self.cell,
-            masked: self.masked,
+            part: Part::default(),
+            cut: self.cut,
             pick: self.pick,
             line: None,
             statement: None,

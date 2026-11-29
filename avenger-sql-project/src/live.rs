@@ -216,6 +216,33 @@ impl Loader {
             .await
     }
 
+    /// The query of the part `part` of the chart script at `path`, whose text is `text`, as
+    /// [`LoadedProject::run_part`] plans it with `overrides`.
+    pub async fn run_part(
+        &self,
+        path: &str,
+        text: &str,
+        part: crate::Part,
+        overrides: &avenger_sql::analysis::Overrides,
+    ) -> Result<ChartQuery, ChartError> {
+        (self.project.read().await)
+            .run_part(path, text, part, overrides)
+            .await
+    }
+
+    /// The ranges of the text of the part `part` of the chart script at `path`, whose text is
+    /// `text`, as [`LoadedProject::part_text`] gives them.
+    pub async fn part_text(
+        &self,
+        path: &str,
+        text: &str,
+        part: crate::Part,
+    ) -> Result<Vec<avenger_sql_syntax::TextRange>, DataFusionError> {
+        (self.project.read().await)
+            .part_text(path, text, part)
+            .await
+    }
+
     /// The table of the data script at `path` after its statement at the offset `at` of its
     /// text, as [`LoadedProject::step`] builds it.
     pub async fn step(&self, path: &str, at: usize) -> Result<DataFrame, Vec<ProjectDiagnostic>> {

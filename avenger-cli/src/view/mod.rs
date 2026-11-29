@@ -84,8 +84,8 @@ impl Sink {
         &self.events
     }
 
-    /// The changes of the charts' gestures that write selections, from every live chart of the
-    /// window.
+    /// The changes of the charts' gestures that write selections or set variables, from every
+    /// live chart of the window.
     pub(crate) fn changes(&self) -> &crossbeam_channel::Receiver<ChartChange> {
         &self.changes
     }
@@ -167,15 +167,15 @@ impl Window {
         let closed = Arc::new(AtomicBool::new(false));
         let (events, window_events) = crossbeam_channel::unbounded();
         // The charts' apps report each gesture that settles, and the gestures that write
-        // selections, which the session's runs read.
+        // selections or set variables, which the session's runs read.
         let (settle, settled) = channel();
-        let (selections, changes) = crossbeam_channel::unbounded();
+        let (written, changes) = crossbeam_channel::unbounded();
         let mut view = ResultView::new();
         {
             let ctx = cc.egui_ctx.clone();
             view.set_on_change(move |change| {
-                if !change.selections.is_empty() {
-                    let _ = selections.send(change.clone());
+                if !change.selections.is_empty() || !change.variables.is_empty() {
+                    let _ = written.send(change.clone());
                 }
                 if change.settled {
                     let _ = settle.send(change.clone());
@@ -456,10 +456,11 @@ fn follow(chart: String, sink: Sink) {
         crossbeam_channel::select! {
             recv(wakes) -> _ => {}
             recv(sink.changes()) -> change => {
-                // The changes that arrived meanwhile run once, with the newest clauses.
+                // The changes that arrived meanwhile run once, with the newest clauses and the
+                // newest values.
                 let mut changes: Vec<ChartChange> = change.into_iter().collect();
                 changes.extend(sink.changes().try_iter());
-                if let Some(outcome) = runtime.block_on(session.selected(changes)) {
+                if let Some(outcome) = runtime.block_on(session.gestured(changes)) {
                     if !send(Message::Outcome(outcome)) {
                         return;
                     }

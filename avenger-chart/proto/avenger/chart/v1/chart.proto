@@ -16,8 +16,11 @@ import "avenger/chart/v1/resolve.proto";
 import "avenger/chart/v1/selection.proto";
 import "avenger/chart/v1/style.proto";
 import "avenger/chart/v1/tool.proto";
+import "avenger/chart/v1/value.proto";
+import "avenger/chart/v1/widget.proto";
 
-// A chart: a tree of nodes over data tables, and the selections that its plots write and read.
+// A chart: a tree of nodes over data tables, the selections that its plots and its widgets write
+// and its plots read, and the variables that its widgets set.
 //
 // A serialized chart is one `Chart` message. In an Arrow table, a chart is a `Binary`,
 // `LargeBinary`, or `BinaryView` value whose field has the metadata
@@ -64,7 +67,7 @@ import "avenger/chart/v1/tool.proto";
 //   list that is empty, or an enum that holds its zero value
 // - a `TableRef` or a `ValueRef` past the end of its list
 // - a column or a value of an Arrow type that is invalid for its field
-// - a name of a selection that the chart does not define
+// - a name of a selection or of a variable that the chart does not define
 // - an axis, a legend, a fit, or a tool of a kind that a comment says is invalid on its scale or
 //   its plot
 //
@@ -79,13 +82,15 @@ import "avenger/chart/v1/tool.proto";
 // default.
 //
 // Charts combine: placing their roots under a new concat or wrap, appending their tables, their
-// values, and their selections, and changing each `TableRef` and `ValueRef` to the new position of
-// its table or value gives a chart without other changes, because layers can refer to equal copies
-// of a table, partition values can stay on the old roots, selections with one name join, and the
-// specs of a shared scale merge. Two nodes or layers with one id and one partition are a conflict,
+// values, their selections, and their variables, and changing each `TableRef` and `ValueRef` to
+// the new position of its table or value gives a chart without other changes, because layers can
+// refer to equal copies of a table, partition values can stay on the old roots, selections with
+// one name join, equal variables with one name count as one, and the specs of a shared scale
+// merge. Two nodes or layers with one id and one partition are a conflict,
 // so the charts give them different ids or different partitions. Overlaying charts whose roots are
 // plots of one coordinate system moves their layers into one plot, which has one title and one
-// attribution. The outer sizes and the paddings of the charts that combine do not carry over,
+// attribution, and an overlay moves the widget of a chart whose root is a widget leaf into the
+// widgets of that plot. The outer sizes and the paddings of the charts that combine do not carry over,
 // because they belong to the canvas of a whole chart.
 message Chart {
   // The format version, which is 1 for these files. A reader rejects every other version, and this
@@ -167,6 +172,9 @@ message Chart {
   // they join into one mode at the place of the first, as the modes of two charts that combine
   // join, and they must be equal. Empty, the chart has no modes, and every tool is active.
   repeated Mode modes = 14;
+  // The variables of the chart, keyed by name, which its widgets set and its host reads, as
+  // `Variable` describes. Empty, the chart has no variables.
+  repeated Variable variables = 15;
 }
 
 // A message of the format outside a chart, with the values that its references refer to: the
@@ -202,7 +210,8 @@ message Table {
 // for a layer, an axis, a legend, and a facet, whose ids share one namespace with the
 // nodes': two of them with one id and one partition are a conflict, whatever their kinds, but two
 // with one id and different partitions are not, so the charts of the facets of one table can give
-// their plots one id. The partition of an axis or a legend holds the values that every layer of its
+// their plots one id. The id of a widget is in the namespace too, without a partition: it is the
+// id of none of them, as `Widget` describes. The partition of an axis or a legend holds the values that every layer of its
 // scale shares, and the partition of a facet is its concat's or its wrap's. A clause names
 // the plot or the layer that wrote it by both, and an app carries the views and the selections of a
 // plot to a new chart by both, so the plot of a facet keeps them when a new query reorders the
@@ -213,8 +222,7 @@ message Table {
 // scales the same fields. An id is needed only where something names the part: a stylesheet's
 // `#id`, a clause of a selection, which names its owner by id, so a plot or a layer that declares
 // a selection has one, as a plot whose navigation moves a scale whose domain reads a selection
-// does, and the anchor of a widget. An id holds no NUL character, which the name of the owner of a widget's clause begins with in a
-// selection state, so that name equals no id.
+// does.
 message Node {
   oneof node {
     option (avenger.chart.v1.required_oneof) = true;
@@ -222,6 +230,7 @@ message Node {
     Concat concat = 2;
     Wrap wrap = 3;
     Empty empty = 4;
+    WidgetNode widget = 5;
   }
 }
 
@@ -231,6 +240,19 @@ message Empty {
   // The partition of a child of a facet has the facet's column, so the facet labels the empty
   // cell.
   repeated PartitionValue partition = 1;
+}
+
+// A leaf of the tree whose content is one widget, which draws in a cell of its own: the root of a
+// chart of one widget, or a child of a row, a column, or a wrap, where it takes a track as a plot
+// does. A concat of widget leaves alone, with or without empty cells, is a panel: it takes one
+// cell of the table of the concat around it, as a plot does, and is a table of its own for its
+// children, as `Concat.tracks` describes. A leaf has no coordinate system, no scales, no guides,
+// and no partition of its own. The id of its widget identifies the leaf, which holds its widget
+// alone, as `Widget` describes. A leaf is not a child of a facet, whose children each hold a
+// value of the facet's column.
+message WidgetNode {
+  // The widget of the leaf.
+  Widget widget = 1 [(avenger.chart.v1.required) = true];
 }
 
 // One plot: layers of marks that draw into one coordinate system. A plot is the only node with a
@@ -295,6 +317,9 @@ message Plot {
   // The class names of the plot, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 13;
+  // The widgets that the plot declares, at most one for each id, which draw in its guide area,
+  // as `Widget` describes.
+  repeated Widget widgets = 14;
 }
 
 // Children placed in a row or a column.
@@ -324,20 +349,27 @@ message Concat {
   // has no size, and its own tracks size its children's tracks. The fixed lengths that concats and
   // plots give one track of the table take the largest, as `Plot.width` describes, and the shares
   // that concats give one track must be equal, with equal maximums.
+  //
+  // A concat whose nodes below it are widget leaves alone, with or without empty cells, is a
+  // panel. A panel is one cell of the table of the concat around it, as a plot is, whatever the
+  // count and the direction of its children, so a track of that concat can size it, a plot beside
+  // a column of widgets stands in one row and can fix its `height`, and the plots beside it share
+  // their scales as they do without it. A panel is a table of its own for its children, which its
+  // own tracks size. A concat with a plot anywhere below it is no panel.
   repeated Track tracks = 6 [(avenger.chart.v1.element) = "track"];
   // The rules of the parts whose rule differs from the default. The default collapses the ticks
-  // and the labels of an axis, merges the title of an axis, legends, attributions, and widgets,
-  // and collapses the labels and the title of a facet. The rules apply to the axes and legends of
+  // and the labels of an axis, merges the title of an axis, legends, and attributions, and
+  // collapses the labels and the title of a facet. The rules apply to the axes and legends of
   // the scales that the concat owns: the scales that it shares, and the share families whose
-  // layers are all below it. The rules for widgets apply to the widgets whose groups the concat
-  // holds, as `Widget` describes. The rules for the parts of facets and for attributions apply to
+  // layers are all below it. The rules for the parts of facets and for attributions apply to
   // the facets and to the attributions of the plots below the concat.
   PartRules parts = 7;
   // Where the outermost concat of a table puts the width that its tracks leave. Shares take the
   // free length first, so width is left only when every horizontal track has a fixed length or a
   // share at its maximum. It applies only to the outermost concat of a table, because it sizes the
-  // tracks of every concat inside it: the root, or a concat that is a child of a wrap, which starts
-  // a table of its own. A reader ignores it on another concat. The tracks across the direction of
+  // tracks of every concat inside it: the root, a concat that is a child of a wrap, which starts
+  // a table of its own, or a panel of widget leaves alone, which is a table of its own. A reader
+  // ignores it on another concat. The tracks across the direction of
   // that concat come from the concats of the other direction inside it, so the distribution across
   // that direction applies only when those concats give fixed lengths or maximums.
   Distribute horizontal_distribute = 8;

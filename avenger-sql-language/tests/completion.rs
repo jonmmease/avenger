@@ -677,3 +677,52 @@ fn a_selection_completes_its_option_and_the_values_of_its_option() {
         ["'global'", "'intersect'", "'union'"]
     );
 }
+
+#[test]
+fn an_aggregate_completes_widgets_and_a_widget_its_options() {
+    let script = |rest: &str| format!("DECLARE f SELECTION;\nFROM penguins |> AGGREGATE {rest}");
+    let (completions, _) = complete(&script("$0"));
+    let slider = item(&completions, "slider").unwrap();
+    assert_eq!(slider.kind, CompletionKind::Function(FunctionRole::Widget));
+    assert!(slider
+        .documentation
+        .as_deref()
+        .unwrap()
+        .contains("## `slider`"));
+    for name in ["range_slider", "radio", "checkboxes", "checkbox"] {
+        assert!(item(&completions, name).is_some(), "{name}");
+    }
+    // A widget's options complete by name, after its target and its column.
+    let (completions, _) = complete(&script("slider(f, body_mass_g, $0) AS chart"));
+    let parameters = labels(&completions, CompletionKind::Parameter);
+    for name in ["domain", "nice", "step", "comparison", "readout", "id"] {
+        assert!(parameters.contains(&name), "{name}: {parameters:?}");
+    }
+    assert!(!parameters.contains(&"sort"), "{parameters:?}");
+    assert_eq!(item(&completions, "step").unwrap().insert, "step => ");
+    // The values of a set, and the constructors of an option.
+    let (completions, _) = complete(&script("slider(f, body_mass_g, comparison => $0) AS chart"));
+    assert!(
+        item(&completions, "'at_least'").is_some(),
+        "{:?}",
+        completions.items
+    );
+    let (completions, _) = complete(&script("slider(f, body_mass_g, pin => $0) AS chart"));
+    let constructors = labels(
+        &completions,
+        CompletionKind::Function(FunctionRole::Constructor),
+    );
+    assert!(constructors.contains(&"pin"), "{constructors:?}");
+    // The target of a widget completes the script's selections and its variables.
+    let (completions, _) = complete(
+        "DECLARE f SELECTION;\nDECLARE bins INT64 DEFAULT 20;\nFROM penguins |> AGGREGATE \
+         slider($0) AS chart",
+    );
+    for name in ["f", "bins"] {
+        assert!(
+            item(&completions, name).is_some(),
+            "{name}: {:?}",
+            completions.items
+        );
+    }
+}

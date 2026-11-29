@@ -203,14 +203,16 @@ pub(crate) struct Syntaxes {
 }
 
 /// What a builder collects beside its message: the tables with their kept IPC streams and the
-/// values that its references refer to, the selections, the modes, and the format syntaxes of the
-/// charts that it embeds, and the errors that its setters found, each at its path from the builder.
+/// values that its references refer to, the selections, the modes, the variables, and the format
+/// syntaxes of the charts that it embeds, and the errors that its setters found, each at its path
+/// from the builder.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Parts {
     pub(crate) tables: Vec<(RecordBatch, Option<Bytes>)>,
     pub(crate) values: Vec<ArrayRef>,
     pub(crate) selections: Vec<proto::Selection>,
     pub(crate) modes: Vec<proto::Mode>,
+    pub(crate) variables: Vec<proto::Variable>,
     pub(crate) syntaxes: Vec<Syntaxes>,
     pub(crate) errors: Vec<(String, String)>,
     /// The path of the first table, value, or chart, for the error of a `build` below `Chart`.
@@ -274,6 +276,7 @@ impl Parts {
             values: own_values,
             selections,
             modes,
+            variables,
             syntaxes,
             errors,
             datum,
@@ -291,6 +294,10 @@ impl Parts {
         for mut selection in selections {
             selection.renumber(values, 0);
             self.selections.push(selection);
+        }
+        for mut variable in variables {
+            variable.renumber(values, 0);
+            self.variables.push(variable);
         }
         self.syntaxes
             .extend(syntaxes.into_iter().map(|syntaxes| Syntaxes {

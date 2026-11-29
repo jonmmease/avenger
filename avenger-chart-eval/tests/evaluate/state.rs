@@ -19,6 +19,11 @@ use crate::support::*;
 
 /// The cars in a plot `cars`, with a layer `points`, colored gray outside the selection `brush`.
 fn cars_chart(table: RecordBatch) -> Chart {
+    cars_chart_of(table, "cars")
+}
+
+/// The chart of [`cars_chart`] whose plot has the id `plot`.
+fn cars_chart_of(table: RecordBatch, plot: &str) -> Chart {
     let color = Encoding::scaled_field("origin").conditional([ConditionalValue::direct_value(
         Predicate::negate(Predicate::selected("brush")),
         "lightgray",
@@ -29,7 +34,7 @@ fn cars_chart(table: RecordBatch) -> Chart {
     )
     .id("points");
     let plot = Plot::cartesian([symbols])
-        .id("cars")
+        .id(plot)
         .tools([Select::interval("brush", IntervalSelect::builder())]);
     Chart::builder(plot)
         .selections([Selection::new("brush", SelectionResolution::Union)])
@@ -310,14 +315,20 @@ fn an_update_keeps_or_resets_the_clauses() {
         0
     );
 
-    // A clause whose owner the new chart lacks does not carry.
+    // A clause of a plot of the old chart that the new chart lacks does not carry, and a clause
+    // whose owner neither chart has, such as a plot of another chart, carries.
+    let other = cars_chart_of(more_cars(4), "other");
     let mut evaluator = evaluator(&old);
     let mut states = brushed(2500.0, 3500.0);
-    states.get_mut("brush").unwrap().clauses[0].owner = "gone".into();
+    let mut elsewhere = states["brush"].clauses[0].clone();
+    elsewhere.owner = "elsewhere".into();
+    states.get_mut("brush").unwrap().clauses.push(elsewhere);
     evaluator.set_selections(states);
-    let prepared = PreparedChart::new(new.clone(), &engine(), &Registry::new()).unwrap();
+    let prepared = PreparedChart::new(other, &engine(), &Registry::new()).unwrap();
     evaluator.install(prepared, &UpdateOptions::new()).unwrap();
-    assert!(evaluator.selections()["brush"].clauses.is_empty());
+    let clauses = &evaluator.selections()["brush"].clauses;
+    let owners: Vec<&str> = clauses.iter().map(|clause| clause.owner.as_str()).collect();
+    assert_eq!(owners, ["elsewhere"]);
 }
 
 #[test]

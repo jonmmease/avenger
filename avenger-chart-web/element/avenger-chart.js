@@ -11,33 +11,42 @@
 //     <script type="application/vnd.avenger.chart+base64">…</script>
 //   </avenger-chart>
 //
+// A chart of widgets alone takes the height that its widgets need at the width of the element,
+// whatever its `height`, which is the room that the element keeps before its view lays the chart
+// out. With the attribute `fill`, the element takes at least the width of its container, so a
+// panel of widgets fills the sidebar of a dashboard.
+//
 // An element creates its view as it nears the screen and frees it as it leaves, and keeps the
-// state of its selections and modes for its next view. Inside a Quarto figure or cell, it hides
+// state of its selections, its variables, and its modes for its next view. Inside a Quarto figure or cell, it hides
 // the chart's images once its canvas draws, and shows them again when the view goes away, so a
 // page without WebGPU keeps its images.
 //
 // Once the element is defined, a page listens to the reader's changes as `avenger-change` events,
-// whose `detail` is the view's change, `{ bytes, selections, modes, settled }`, and updates the
+// whose `detail` is the view's change, `{ bytes, selections, variables, modes, settled }`, and
+// updates the
 // element with `setChart(bytes, options)`, `setState(bytes, parts)`, `setMode(name, on)`,
 // `clearSelection(name)`, and `resetViews()`, which apply at once or when the element's next view
-// appears. `state(parts)` gives the bytes of the element's state: its selections, its modes, and
-// its views. The `reports` attribute picks the changes that the events carry: `settled`, by default,
+// appears. `state(parts)` gives the bytes of the element's state: its selections, the values of
+// its variables, its modes, and its views. The `reports` attribute picks the changes that the events carry: `settled`, by default,
 // the changes when a gesture ends, or `every`, such as each move of a brush's drag.
 //
 // An element can take its chart from a document's graph instead of its own bytes: `graph` names the
 // graph's file, relative to `start`'s `graphs`, and `output` the graph's output whose chart it
-// draws. The elements of one graph share one decoded graph and their selections: a change of one
-// element's selections restyles the others at once, an element that draws its first view later
-// starts from them, and when the graph reads the selection, as a
-// chart filtered by `WHERE brush` does, the graph runs again and each element whose chart changed
-// draws its new chart with its views and its brushes. Such an element reports every change, at most
-// once in its tool's throttle during a gesture, unless its `reports` attribute says otherwise.
+// draws. The elements of one graph share one decoded graph, their selections, and the variables
+// that their widgets set: a change of one element's selections restyles the others at once, a
+// widget that sets a variable moves its copies in the others, an element that draws its first
+// view later starts from them, and when the graph reads the selection or the variable, as a
+// chart filtered by `WHERE brush` or binned by `maxbins => bins` does, the graph runs again and
+// each element whose chart changed draws its new chart with its views, its brushes, and the
+// values of its widgets. Such an element reports every change, at most once in its tool's
+// throttle during a gesture, unless its `reports` attribute says otherwise.
 // Graphs run in avenger-query-web's library, whose module holds this library's exports too. With
 // avenger-chart-web's own library, an element of a graph keeps its images, and the page warns once.
 //
-// Elements with their own bytes share their selections without a graph when they name one `group`:
-// a change of one element's selections restyles the others of its group, as the elements of a graph
-// restyle, with either library. An element that names a `graph` is of its graph's group.
+// Elements with their own bytes share their selections and their variables without a graph when
+// they name one `group`: a change of one element's selections restyles the others of its group,
+// and a widget moves its copies there, as in the elements of a graph, with either library. An
+// element that names a `graph` is of its graph's group.
 
 const CHART_TYPE = "application/vnd.avenger.chart+base64";
 
@@ -137,10 +146,11 @@ function frame() {
 }
 
 /**
- * The groups of the page, whose elements share their selections: the elements of one graph, by the
- * URL of its file, and the elements that name one `group`, by its name. Each holds its elements and
- * the last change of each selection. A graph's group also holds its decoded graph and the charts of
- * its last run once it loads, and whether a run is in progress or due again.
+ * The groups of the page, whose elements share their selections and their variables: the elements
+ * of one graph, by the URL of its file, and the elements that name one `group`, by its name. Each
+ * holds its elements, the last change of each selection, and the last change of each variable. A
+ * graph's group also holds its decoded graph and the charts of its last run once it loads, and
+ * whether a run is in progress or due again.
  */
 const groups = new Map();
 
@@ -148,7 +158,15 @@ const groups = new Map();
 function join(key, element) {
   let group = groups.get(key);
   if (!group) {
-    group = { elements: new Set(), graph: undefined, charts: [], selections: new Map(), running: false, again: false };
+    group = {
+      elements: new Set(),
+      graph: undefined,
+      charts: [],
+      selections: new Map(),
+      variables: new Map(),
+      running: false,
+      again: false,
+    };
     groups.set(key, group);
   }
   group.elements.add(element);
@@ -169,23 +187,42 @@ function graphOf(element) {
 }
 
 /**
- * Gives a change of `from`'s selections to the other elements of its group, which restyle by them,
- * keeps it for the elements that draw their first views later, and runs the group's graph again
- * when the change writes a selection that the graph reads.
+ * Gives a change of `from`'s selections and variables to the other elements of its group, which
+ * restyle by the selections and show the values of the variables in their widgets, keeps it for
+ * the elements that draw their first views later, and runs the group's graph again when the
+ * change writes a selection or sets a variable that the graph reads.
  */
 function changed(group, from, change) {
-  // The last change of each selection, in the order of the changes.
-  for (const name of change.selections) {
-    group.selections.delete(name);
-    group.selections.set(name, change.bytes);
-  }
+  // The last change of each selection and of each variable.
+  for (const name of change.selections) group.selections.set(name, change.bytes);
+  for (const name of change.variables) group.variables.set(name, change.bytes);
   for (const other of group.elements) {
     if (other !== from) other.setState(change.bytes, { modes: false, views: false });
   }
-  if (group.graph && change.selections.length && group.graph.change(change.bytes)) rerun(group);
+  const wrote = change.selections.length || change.variables.length;
+  if (group.graph && wrote && group.graph.change(change.bytes)) rerun(group);
 }
 
-/** Runs `group`'s graph, once more for each change that arrives meanwhile, and gives each element whose chart changed its new chart. */
+/**
+ * Applies to `view` the last change of each selection and of each variable of `group`: of each
+ * change, only the selection or the variable that it wrote last, since a change holds everything
+ * that its gesture wrote.
+ */
+function applyGroup(view, group) {
+  for (const [name, bytes] of group.selections) {
+    view.setState(bytes, { selections: [name], variables: false, modes: false, views: false });
+  }
+  for (const [name, bytes] of group.variables) {
+    view.setState(bytes, { selections: false, variables: [name], modes: false, views: false });
+  }
+}
+
+/**
+ * Runs `group`'s graph, once more for each change that arrives meanwhile, and gives each element
+ * whose chart changed its new chart. An element keeps the values of its widgets across the new
+ * chart, so a chart that holds a widget beside the marks that read its variable keeps the
+ * widget's gesture.
+ */
 async function rerun(group) {
   if (group.running) {
     group.again = true;
@@ -266,6 +303,8 @@ class AvengerChart extends HTMLElement {
     this.drawn = false;
     /** The graph that the element takes its chart from, once it joins it. */
     this.group = undefined;
+    /** The height that the last view laid a chart of widgets alone out at, or none. */
+    this.laidOut = undefined;
   }
 
   connectedCallback() {
@@ -273,9 +312,29 @@ class AvengerChart extends HTMLElement {
     this.style.display = "block";
     this.style.height = "0";
     this.style.overflow = "hidden";
+    this.fit();
     connected.add(this);
     near.observe(this);
     far.observe(this);
+  }
+
+  static observedAttributes = ["width", "fill"];
+
+  attributeChangedCallback() {
+    if (this.isConnected) this.fit();
+  }
+
+  /**
+   * Gives the element its width: the width of its `width`, or less in a narrower container, where
+   * the chart lays out again at the width it gets, as its image would shrink. With `fill`, it
+   * takes at least the width of its container, as a chart of widgets alone does in the sidebar of
+   * a dashboard. Where its container takes the width of its content, as the toolbar of a
+   * dashboard does, the element has the width of its `width` in both cases.
+   */
+  fit() {
+    this.style.width = `${this.size()[0]}px`;
+    this.style.maxWidth = "100%";
+    this.style.minWidth = this.hasAttribute("fill") ? "100%" : "";
   }
 
   disconnectedCallback() {
@@ -287,9 +346,13 @@ class AvengerChart extends HTMLElement {
     this.leave();
   }
 
+  /**
+   * The width of the element's `width`, and its height: the height that its view laid a chart of
+   * widgets alone out at, or its `height`.
+   */
   size() {
     const width = Number(this.getAttribute("width")) || 300;
-    const height = Number(this.getAttribute("height")) || 200;
+    const height = this.laidOut ?? (Number(this.getAttribute("height")) || 200);
     return [width, height];
   }
 
@@ -353,11 +416,9 @@ class AvengerChart extends HTMLElement {
     const schemes = config.colorSchemes;
     const transparent = schemes.length > 1;
     const canvas = document.createElement("canvas");
-    const [width, height] = this.size();
-    // The canvas takes the chart's width, or less on a narrower page, where the chart lays out
-    // again at the width it gets, as its image would shrink.
+    const [, height] = this.size();
+    // The canvas takes the width of the element.
     canvas.style.width = "100%";
-    canvas.style.maxWidth = `${width}px`;
     canvas.style.height = `${height}px`;
     canvas.style.display = "block";
     this.append(canvas);
@@ -368,6 +429,13 @@ class AvengerChart extends HTMLElement {
         colorScheme: transparent ? pageScheme() : schemes[0],
         transparent,
         reports: this.getAttribute("reports") ?? (this.group ? "every" : "settled"),
+        // A chart of widgets alone takes the height that its widgets need at the canvas's width,
+        // which changes as the width does: the items of a check box list stand in a row where
+        // they fit, and in a column where they do not.
+        onLayout: ({ height }) => {
+          this.laidOut = height;
+          canvas.style.height = `${height}px`;
+        },
         onChange: (change) => {
           if (this.group) changed(this.group, this, change);
           this.dispatchEvent(new CustomEvent("avenger-change", { detail: change, bubbles: true }));
@@ -387,14 +455,11 @@ class AvengerChart extends HTMLElement {
     this.view = view;
     this.canvas = canvas;
     // The state of the last view, and the calls since, apply before the first frame shows. A first
-    // view starts from the selections of its graph, which changed before the element joined it.
+    // view starts from the selections and the variables of its group, which changed before the
+    // element joined it.
     try {
       if (this.saved) view.setState(this.saved);
-      else if (this.group) {
-        for (const bytes of new Set(this.group.selections.values())) {
-          view.setState(bytes, { modes: false, views: false });
-        }
-      }
+      else if (this.group) applyGroup(view, this.group);
       for (const call of this.pending) apply(view, call);
     } catch (error) {
       console.warn("avenger-chart: the saved state did not apply", error);
@@ -518,19 +583,42 @@ class AvengerChart extends HTMLElement {
    * Hides the chart's images: each image of the element's figure, or of its Quarto cell, with the
    * wrapper that holds it, the image's ancestor just below the one that holds the element too, so
    * it hides the image's output whether q2 writes each output in its own `.cell-output-display`,
-   * as an HTML page does, or a figure's outputs in one, as a dashboard does.
+   * as an HTML page does, or a figure's outputs in one, as a dashboard does. Where neither a
+   * figure nor a cell holds the element, the images are those of `imagesBefore`.
    */
   hideImages() {
     const scope = this.closest("figure") ?? this.closest(".cell");
-    if (!scope) return;
-    for (const image of scope.querySelectorAll("img")) {
+    const images = scope ? scope.querySelectorAll("img") : this.imagesBefore();
+    for (const image of images) {
       if (this.contains(image)) continue;
       let output = image;
       while (output.parentElement && !output.parentElement.contains(this)) output = output.parentElement;
+      // An output that holds another element holds the images of that element's chart, as the
+      // header of a dashboard's card holds the outputs of the cell of its toolbar, in one cell
+      // with the card's own.
+      if (output.querySelector("avenger-chart")) continue;
       if (output.style.display === "none") continue;
       output.style.display = "none";
       this.hiddenOutputs.push(output);
     }
+  }
+
+  /**
+   * The images of the element's chart where no figure and no cell holds them with the element, as
+   * in the sidebar or a toolbar of a dashboard, where q2 writes the outputs of every cell of the
+   * section side by side: the images of the outputs just before the element's own output, back to
+   * the output of another element, or to what is no output of an image.
+   */
+  imagesBefore() {
+    const output = this.closest(".cell-output-display");
+    const images = [];
+    for (let before = output?.previousElementSibling; before; before = before.previousElementSibling) {
+      const found = before.querySelectorAll("img");
+      const stop = !before.classList.contains("cell-output-display") || before.querySelector("avenger-chart");
+      if (stop || !found.length) break;
+      images.push(...found);
+    }
+    return images;
   }
 
   showImages() {

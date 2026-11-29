@@ -203,3 +203,24 @@ fn a_channel_function_shows_the_options_of_its_channel() {
         "{color}"
     );
 }
+
+#[test]
+fn a_widget_shows_its_target_its_column_and_its_options() {
+    let at = |call: &str| {
+        let text = format!("DECLARE f SELECTION;\nFROM penguins |> AGGREGATE {call} AS chart");
+        let help = help(&text).unwrap();
+        let signature = &help.signatures[help.active_signature];
+        assert!(
+            (signature.label).starts_with("slider(target: ANY[, column: ANY][, domain => ANY]"),
+            "{}",
+            signature.label
+        );
+        active(signature).map(str::to_string)
+    };
+    assert_eq!(at("slider($0)").as_deref(), Some("target: ANY"));
+    assert_eq!(at("slider(f, $0)").as_deref(), Some("column: ANY"));
+    assert_eq!(
+        at("slider(f, body_mass_g, comparison => $0)").as_deref(),
+        Some("comparison => 'equal' | 'at_least' | 'at_most'")
+    );
+}

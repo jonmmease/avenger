@@ -16,7 +16,7 @@ In a table, the columns and the rows resize by dragging: a column by its header'
 
 ## The chart's state
 
-`ResultView::set_on_change` has a host hear the changes of the gestures on the chart that fills the view, as `avenger_chart_app::ChartChange`s, and `ResultView::chart_state` reads the chart's state as text, a `ChartState`: each selection's clauses, each widget's value, each scale's domain as the chart draws it, an interval or its categories, and the visible one of a panned or zoomed position scale, and the modes that are on. `describe_change` names what a change changed, as `brush: Horsepower 80.0 to 140.0`, for a host that shows the state apart from the chart, as a debugger's panes do.
+`ResultView::set_on_change` has a host hear the changes of the gestures on the chart that fills the view, as `avenger_chart_app::ChartChange`s, and `ResultView::chart_state` reads the chart's state as text, a `ChartState`: each selection's clauses, each widget's value, each scale's domain as the chart draws it, an interval or its categories, and the visible one of a panned or zoomed position scale, and the modes that are on. `describe_change` names what a change changed, as `brush: Horsepower 80.0 to 140.0` for a selection and `bins: 25` for a variable that a widget set, for a host that shows the state apart from the chart, as a debugger's panes do. The live charts of a view share the clauses of their selections and the values of their variables: a change that one chart reports goes to the others, and to a chart that builds later, so the copies of a widget in two charts show one value.
 
 ## What a host gives
 

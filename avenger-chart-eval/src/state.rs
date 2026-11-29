@@ -240,8 +240,10 @@ pub enum Views {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Carry {
     /// The clauses of the old chart, without the clauses of a selection that is not global whose
-    /// owner is not a plot or a layer of the new chart. A selection that the new chart does not
-    /// define stays.
+    /// owner was a plot, a layer, a node, or a widget of the old chart and is none of the new
+    /// chart. So a widget that the new chart still declares keeps its value, and a clause that an
+    /// owner outside the chart wrote, such as a plot of another chart of a document, stays. A
+    /// selection that the new chart does not define stays.
     #[default]
     Keep,
     /// The initial clauses of the new chart, or none. A selection that the new chart does not
@@ -340,6 +342,12 @@ impl UpdateOptions {
 pub(crate) struct EvaluationState {
     /// The state of each selection by name, with its clauses.
     pub(crate) selections: BTreeMap<String, SelectionState>,
+    /// The value of each variable of the chart by name, a scalar of the type of the variable.
+    pub(crate) variables: BTreeMap<String, ArrayRef>,
+    /// The value of each variable when the chart was installed or when the host last set it, which
+    /// the extent of a slider of the variable holds, so the extent does not change as the thumb
+    /// moves.
+    pub(crate) held: BTreeMap<String, ArrayRef>,
     /// The view of each position group that has one, by its position in `Resolved::scales`.
     pub(crate) views: BTreeMap<usize, ScaleView>,
     /// The fitted domains that an update carried from the old chart, by scale group.

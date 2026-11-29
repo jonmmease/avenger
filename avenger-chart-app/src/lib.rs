@@ -15,10 +15,12 @@
 //! selects ranges of longitude and latitude, and a lasso selects the places inside it.
 //!
 //! A host changes the app only through one [`ChartUpdates`] handle: a [`ChartUpdate`] with a new
-//! chart, new style inputs, or both, the chart's modes, and the states of selections. Each scale of a
+//! chart, new style inputs, or both, the chart's modes, the states of selections, and the values of
+//! variables. Each scale of a
 //! new chart fits the new rows, keeps its old domain, or extends it ([`Fit`]), the views of pans
-//! and zooms stay or go ([`Views`]), and each selection keeps its clauses or takes the new chart's
-//! ([`Carry`]). A [`ChartChange`] reports the domains, the projections, the selections, and the
+//! and zooms stay or go ([`Views`]), each selection keeps its clauses or takes the new chart's
+//! ([`Carry`]), and each variable that the new chart still declares keeps its value. A
+//! [`ChartChange`] reports the domains, the projections, the selections, the variables, and the
 //! modes that one gesture changed, so a host can load the data of the next chart.
 
 mod app;

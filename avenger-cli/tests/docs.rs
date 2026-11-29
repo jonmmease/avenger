@@ -76,7 +76,10 @@ fn a_name_prints_the_page_of_its_function_or_its_constructors() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("Builds `pin => pin(...)` in `scale(...)`."),
+        stdout.contains(
+            "Builds `pin => pin(...)` in `scale(...)`, `pin => pin(...)` in `slider(...)`, \
+             `pin => pin(...)` in `range_slider(...)`."
+        ),
         "{stdout}"
     );
     assert!(
@@ -147,6 +150,26 @@ fn style_entries_and_syntax_forms_have_pages() {
         stdout.starts_with("## `axis`") && stdout.contains("Parts: "),
         "{stdout}"
     );
+    // A widget, and a parameter of it that takes what it takes in a scale.
+    let (status, stdout, _) = avenger(&here, &["docs", "checkboxes"]);
+    assert_eq!(status, 0);
+    assert!(
+        stdout
+            .starts_with("## `checkboxes`\n\n```googlesql\ncheckboxes(target: ANY[, column: ANY]"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "+ `target`: What the widget writes: a selection or a variable of the script"
+        ),
+        "{stdout}"
+    );
+    let (status, stdout, _) = avenger(&here, &["docs", "range_slider.nice"]);
+    assert_eq!(status, 0);
+    assert!(
+        stdout.starts_with("## `range_slider.nice`\n\nA parameter of `range_slider(...)`.\n"),
+        "{stdout}"
+    );
     let (_, stdout, _) = avenger(&here, &["docs", "style:padding"]);
     assert!(stdout.contains("A shorthand of `padding-top`"), "{stdout}");
     let (status, stdout, _) = avenger(&here, &["docs", "LOAD DATA"]);
@@ -157,6 +180,8 @@ fn style_entries_and_syntax_forms_have_pages() {
     for name in [
         "## `COUNT`",
         "## `mark_bar`",
+        "## `range_slider`",
+        "## Widgets",
         "# Constructors",
         "## `stroke-width`",
         "## `padding`\n\nA shorthand of ",
@@ -200,6 +225,15 @@ fn search_ranks_the_entries_and_names_an_alias() {
     assert!(
         !results.is_empty() && results.iter().all(|r| r["kind"] == "mark"),
         "{value}"
+    );
+    let (_, value) = json(&here, &["docs", "--family", "widget"]);
+    let widgets: Vec<&str> = (value["results"].as_array().unwrap().iter())
+        .inspect(|r| assert_eq!(r["kind"], "widget", "{value}"))
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        widgets,
+        ["slider", "range_slider", "radio", "checkboxes", "checkbox"]
     );
     let (_, value) = json(&here, &["docs", "search", "date", "--returns", "INT64"]);
     let names: Vec<&str> = (value["results"].as_array().unwrap().iter())

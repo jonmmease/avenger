@@ -1,5 +1,6 @@
 // The file of a baked graph: the tables that the plans of a document's charts scan, the charts
-// with their rows and their plans, and the document's selections.
+// with their rows and their plans, the document's selections, the variables that its widgets
+// set, and the values that it computes from them.
 //
 // A `bytes` field holds a value in a format that avenger does not define, which its comment names:
 // an encoded message of DataFusion, or an Arrow IPC stream.
@@ -20,8 +21,13 @@ message ChartGraphFile {
   // The selections of the document.
   repeated SelectionFile selections = 4;
   // The version of DataFusion whose messages the file holds, such as `55.2.0`: the plans of the
-  // charts and the schemas.
+  // charts and of the values, and the schemas.
   string datafusion = 5;
+  // The variables of the document that its widgets set, whose values a run takes.
+  repeated VariableFile variables = 6;
+  // The values that the document computes from its variables, in the order in which a run
+  // computes them: each can read the variables and the values before it.
+  repeated ValueFile values = 7;
 }
 
 // A table that the plans scan.
@@ -41,12 +47,12 @@ message ChartFile {
   // The schema of the chart's rows: an encoded `datafusion_common.Schema` of the DataFusion
   // version that `ChartGraphFile.datafusion` names.
   bytes schema = 1;
-  // The chart's rows for empty selections.
+  // The chart's rows for empty selections and the first values of the variables.
   ResultFile first = 2;
   // The chart's plan above the tables of the file: an encoded `datafusion.LogicalPlanNode` of the
   // DataFusion version that `ChartGraphFile.datafusion` names. It is set when the chart reads a
-  // selection and its plan travels. A chart without a plan shows the chart of `first` for every
-  // state of the selections.
+  // selection, a variable, or a value, and its plan travels. A chart without a plan shows the
+  // chart of `first` for every state of the selections and every value of the variables.
   optional bytes plan = 3;
 }
 
@@ -84,6 +90,33 @@ message SelectionFile {
   string placeholder = 2;
   // How the clauses of the selection replace each other and combine.
   Resolution resolution = 3;
+}
+
+// A variable of the document that a widget sets.
+message VariableFile {
+  // The name of the variable.
+  string name = 1;
+  // The placeholder of the variable's value in the plans, without `$`.
+  string placeholder = 2;
+  // The first value of the variable, which gives its type: an Arrow IPC stream of one column and
+  // one row.
+  bytes value = 3;
+}
+
+// A value that the document computes from its variables, as the `SET` of a script variable does.
+message ValueFile {
+  // The name of the variable that takes the value.
+  string name = 1;
+  // The placeholder of the value in the plans, without `$`.
+  string placeholder = 2;
+  // The value for the first values of the variables: an Arrow IPC stream of one column and one
+  // row.
+  bytes first = 3;
+  // The plan of the value above the tables of the file, of one row and one column: an encoded
+  // `datafusion.LogicalPlanNode` of the DataFusion version that `ChartGraphFile.datafusion`
+  // names. It is set when the plan travels. A value without a plan is `first` for every value of
+  // the variables.
+  optional bytes plan = 4;
 }
 
 // How the clauses of a selection replace each other and combine.

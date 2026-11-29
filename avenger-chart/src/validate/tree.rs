@@ -45,9 +45,13 @@ impl Checker<'_> {
             Some(Node::Empty(empty)) => self
                 .values
                 .partition(&empty.partition, &format!("{path}.empty")),
+            Some(Node::Widget(leaf)) => {
+                let widget = leaf.widget.as_ref().expect(REQUIRED);
+                self.widget(widget, &format!("{path}.widget.widget"))
+            }
             None => Err(fail(
                 path,
-                "a node is a plot, a concat, a wrap, or an empty cell",
+                "a node is a plot, a concat, a wrap, an empty cell, or a widget leaf",
             )),
         }
     }
@@ -224,10 +228,10 @@ impl Checker<'_> {
                     "a layer that declares a selection has an id, which its clauses name",
                 ));
             }
-            self.widgets(layer.widgets(), table, &layer_scope, &path)?;
             classes(layer.classes(), &path)?;
             self.layer(*layer, table, &path)?;
         }
+        self.widgets(&plot.widgets, path)?;
         let tables: Vec<&RecordBatch> = tables.into_iter().flatten().collect();
         let mut navigations = 0;
         for (index, tool) in plot.tools.iter().enumerate() {
@@ -844,9 +848,8 @@ fn track_size(track: &proto::Track, path: &str) -> Result<()> {
     positive(track.max.map(f64::from), &format!("{path}.max"))
 }
 
-/// Checks the sharing rules of a plot, a concat, or a wrap at `path`: each independent widget's
-/// key is not empty and appears once, and a plot, whose layers share one projection, sets no
-/// sharing of the projection.
+/// Checks the sharing rules of a plot, a concat, or a wrap at `path`: a plot, whose layers share
+/// one projection, sets no sharing of the projection.
 fn resolve(resolve: Option<&proto::Resolve>, path: &str, plot: bool) -> Result<()> {
     let Some(resolve) = resolve else {
         return Ok(());
@@ -857,18 +860,6 @@ fn resolve(resolve: Option<&proto::Resolve>, path: &str, plot: bool) -> Result<(
             format!("{path}.projection"),
             "the layers of a plot share one projection, so its resolve sets no `projection`",
         ));
-    }
-    for (index, key) in resolve.independent_widgets.iter().enumerate() {
-        let at = format!("{path}.independent_widgets[{index}]");
-        if key.is_empty() {
-            return Err(fail(at, "the key of an independent widget is not empty"));
-        }
-        if resolve.independent_widgets[..index].contains(key) {
-            return Err(fail(
-                at,
-                format!("the key `{key}` of an independent widget appears once"),
-            ));
-        }
     }
     Ok(())
 }

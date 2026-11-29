@@ -3,6 +3,9 @@
 //! A `DECLARE` or a `SET` is a plan of its own, of one row and one column, and a variable is a
 //! placeholder of its type in the plans after it, which a column of the same name hides, so a
 //! runner evaluates each variable once and binds its value, as [`super::Analysis::run`] does. A
+//! widget whose target is a variable sets it after its `DEFAULT`, so no `SET` assigns it, and a
+//! host that follows the widget runs the graph of the script's charts with the widget's value
+//! in place of the `DEFAULT`. A
 //! temporary table is a view: a read of it plans its query in place, under a qualifier of its
 //! own. A temporary function is inlined: a call plans its body with each parameter bound to its
 //! argument, `ANY TYPE` taking the argument's type; an aggregate function's body computes its
@@ -15,6 +18,7 @@
 //! functions and the modules it imports are visible too. An error in a module is reported at the
 //! import, or at the call of the module's function.
 
+use avenger_chart::functions::WidgetKind;
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt, Scope as CreateScope},
     FunctionRole, TextRange,
@@ -49,6 +53,58 @@ pub(crate) struct Variable {
     pub id: String,
     pub ty: DataType,
     pub definition: TextRange,
+    /// Whether its `DECLARE` gives it a `DEFAULT`.
+    pub default: bool,
+}
+
+/// A widget call whose target is a variable, which it sets.
+#[derive(Clone, Debug)]
+pub(super) struct VariableWidget {
+    /// The name of the variable, as its `DECLARE` writes it.
+    pub variable: String,
+    /// The id of the widget, its own or the one that the pass generated.
+    pub id: String,
+    pub kind: WidgetKind,
+    /// The range of the call, and of its target.
+    pub call: TextRange,
+    pub target: TextRange,
+}
+
+/// A variable that a widget of a script sets: its name, as its `DECLARE` writes it, and its type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WidgetVariable {
+    pub name: String,
+    pub data_type: DataType,
+}
+
+/// The prefix of the name of the placeholder of a variable's value.
+const VARIABLE: &str = "__var_";
+
+/// The prefix of the name of the placeholder of the value that a variable takes from one of its
+/// statements.
+const STATEMENT: &str = "__set_";
+
+/// The name of the placeholder of the value of the variable `name`, as its `DECLARE` writes the
+/// name, without its `$`, as a run binds it. A script has one variable of a name, and a `SET`
+/// gives the placeholder its next value, so the plans of two scripts that declare a variable
+/// read it by one placeholder.
+pub fn variable_placeholder(name: &str) -> String {
+    format!("{VARIABLE}{name}")
+}
+
+/// The name of a placeholder of the value that the variable `name` takes from its statement
+/// `index`, where 0 is its `DECLARE` and the others are its `SET`s in the order of the script,
+/// without its `$`. A host that holds the plans of several places of one script at once, as a
+/// graph of a document's charts does, reads each value of a variable by a placeholder of its own.
+pub fn statement_placeholder(name: &str, index: usize) -> String {
+    format!("{STATEMENT}{index}_{name}")
+}
+
+/// Whether `id`, the id of a placeholder with or without its `$`, is that of the value of a
+/// variable, as [`variable_placeholder`] and [`statement_placeholder`] name them.
+pub fn is_variable_placeholder(id: &str) -> bool {
+    let id = id.trim_start_matches('$');
+    id.starts_with(VARIABLE) || id.starts_with(STATEMENT)
 }
 
 /// The kind of a temporary function.
@@ -227,7 +283,7 @@ impl Pass<'_> {
                 self.error(definition, format!("Variable '{name}' redeclaration"));
                 continue;
             }
-            let id = format!("$__var_{}", self.variables.len() + 1);
+            let id = format!("${}", variable_placeholder(&name));
             let Some(plan) = self.value_plan(value.clone(), definition) else {
                 continue;
             };
@@ -236,6 +292,7 @@ impl Pass<'_> {
                 id: id.clone(),
                 ty: ty.clone(),
                 definition,
+                default: declare.expr().is_some(),
             });
             plans.push(StatementPlan::Variable { name, id, plan });
         }
@@ -256,7 +313,10 @@ impl Pass<'_> {
             };
             let at = target.syntax().text_range();
             match self.use_variable(&name, at) {
-                Some(variable) => variables.push(variable),
+                Some(variable) => {
+                    self.variable_sets.push((variable.name.clone(), at));
+                    variables.push(variable)
+                }
                 None if self.use_selection(&name, at).is_some() => {
                     self.error(
                         at,
@@ -337,6 +397,97 @@ impl Pass<'_> {
             },
         );
         Some(variable)
+    }
+
+    /// The name of the script variable `name` as its `DECLARE` writes it, when the script
+    /// declares one.
+    pub(super) fn declared_variable(&self, name: &str) -> Option<String> {
+        (self.variables.iter())
+            .find(|variable| variable.name.eq_ignore_ascii_case(name))
+            .map(|variable| variable.name.clone())
+    }
+
+    /// The errors of the variables that the widgets of the script set, and those variables. A
+    /// widget is the one writer of its variable after the `DEFAULT`, so a `SET` of the variable
+    /// is an error, wherever it stands, and so is a second widget of another id. A variable
+    /// without a `DEFAULT` is `NULL`, which only a radio group shows, as no chosen item. The
+    /// checks run after the pass, so a widget in one statement or one Quarto cell checks the
+    /// `SET`s and the widgets of every other.
+    pub(super) fn check_variables(&mut self) -> Vec<WidgetVariable> {
+        let widgets = std::mem::take(&mut self.variable_widgets);
+        let sets = std::mem::take(&mut self.variable_sets);
+        let mut targeted: Vec<(WidgetVariable, &VariableWidget)> = Vec::new();
+        for (index, widget) in widgets.iter().enumerate() {
+            let name = &widget.variable;
+            // The calls of one id are copies of one widget, which sets one variable.
+            let copy = (widgets[..index].iter())
+                .find(|earlier| earlier.id == widget.id && &earlier.variable != name);
+            if let Some(copy) = copy {
+                self.error(
+                    widget.target,
+                    format!(
+                        "the calls of the id `{}` are copies of one widget, which sets `{}`, \
+                         and this call sets `{name}`: give this widget an `id` of its own, or \
+                         the variable of its copies",
+                        widget.id, copy.variable
+                    ),
+                );
+                continue;
+            }
+            let first = targeted.iter().find(|(variable, _)| &variable.name == name);
+            if let Some((_, first)) = first {
+                if first.id != widget.id {
+                    self.error(
+                        widget.target,
+                        format!(
+                            "the widgets `{}` and `{}` set `{name}`, and one widget sets a \
+                             variable: give the calls that show one widget one `id`, as `id \
+                             => '{name}'`, or give this widget a variable of its own",
+                            first.id, widget.id
+                        ),
+                    );
+                }
+                continue;
+            }
+            let Some(variable) = (self.variables.iter()).find(|variable| &variable.name == name)
+            else {
+                continue;
+            };
+            let declared = WidgetVariable {
+                name: variable.name.clone(),
+                data_type: variable.ty.clone(),
+            };
+            if !variable.default && widget.kind != WidgetKind::Radio {
+                let fname = avenger_chart::functions::widgets()
+                    .iter()
+                    .find(|function| function.kind == widget.kind)
+                    .map_or("the widget", |function| function.name);
+                self.error(
+                    widget.target,
+                    format!(
+                        "`{name}` has no `DEFAULT`, so it starts as `NULL`, which is no value \
+                         of {fname}: give its `DECLARE` the first value of the widget with \
+                         `DEFAULT`"
+                    ),
+                );
+            }
+            targeted.push((declared, widget));
+        }
+        for (name, at) in sets {
+            let widget = targeted.iter().find(|(variable, _)| variable.name == name);
+            if let Some((_, widget)) = widget {
+                self.error(
+                    at,
+                    format!(
+                        "the widget `{}` sets `{name}`, so SET can't assign it: give `{name}` \
+                         its first value with the `DEFAULT` of its `DECLARE`, and SET another \
+                         variable to a value that reads `{name}`",
+                        widget.id
+                    ),
+                );
+            }
+        }
+        targeted.into_iter().map(|(variable, _)| variable).collect()
     }
 
     /// The placeholder of the script variable `name`, when the script declares one.

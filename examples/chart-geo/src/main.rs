@@ -148,7 +148,7 @@ fn tooltip() -> TooltipBuilder {
 
 /// The layers of a map `id`: the plate boundaries, colored by kind, and the earthquakes, sized by
 /// magnitude, colored by depth, and ringed inside the selection, with the tooltip of an earthquake
-/// while the toggle `tooltips` is on, and the widgets of the chart's modes.
+/// while the toggle `tooltips` is on.
 fn layers(id: &str, plates: &RecordBatch, quakes: &RecordBatch) -> [GeoLayerBuilder; 2] {
     let boundaries = GeoLayer::shape(
         plates.clone(),
@@ -197,11 +197,7 @@ fn layers(id: &str, plates: &RecordBatch, quakes: &RecordBatch) -> [GeoLayerBuil
             ),
     )
     .id(format!("{id} quakes"))
-    .tools([LayerToolBuilder::from(tooltip().modes(["tooltips"]))])
-    .widgets([
-        Widget::mode(ModeWidget::group("drag")).key("drag"),
-        Widget::mode(ModeWidget::toggle("tooltips")).key("tooltips"),
-    ]);
+    .tools([LayerToolBuilder::from(tooltip().modes(["tooltips"]))]);
     [boundaries, earthquakes]
 }
 
@@ -221,7 +217,8 @@ fn graticule() -> GraticuleBuilder {
 }
 
 /// A map `id` titled `title` in `projection`, with `graticule`, which pans in `pan_mode` and zooms
-/// out to `min_zoom` of its fitted scale, over OpenStreetMap's tiles.
+/// out to `min_zoom` of its fitted scale, over OpenStreetMap's tiles. It declares the widgets of
+/// the chart's modes, which the maps share by their ids.
 fn map(
     id: &str,
     title: &str,
@@ -245,6 +242,10 @@ fn map(
         .id(id)
         .title(title)
         .tools(tools())
+        .widgets([
+            Widget::mode(ModeWidget::group("drag")).id("drag"),
+            Widget::mode(ModeWidget::toggle("tooltips")).id("tooltips"),
+        ])
         .attribution(Attribution::builder().credits(["© OpenStreetMap contributors"]))
 }
 

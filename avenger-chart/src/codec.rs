@@ -25,7 +25,7 @@ use prost::{
 use crate::{proto, Chart, ChartError};
 
 /// The format version that this crate reads and writes.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 6;
 
 /// The alignment of the IPC stream of each table and of the values from the start of a chart,
 /// which the IPC writer also uses for the buffers inside a stream.
@@ -93,6 +93,7 @@ impl Chart {
             padding_bottom: message.padding_bottom.take(),
             padding_left: message.padding_left.take(),
             modes: std::mem::take(&mut message.modes),
+            variables: std::mem::take(&mut message.variables),
             ..Default::default()
         };
 

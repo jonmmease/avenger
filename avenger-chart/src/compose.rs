@@ -32,13 +32,14 @@ impl Chart {
 
 impl ChartBuilder {
     /// The chart: the builder's message with the version of the format, the tables and the values
-    /// that its references refer to, and the selections, the modes, and the format syntaxes of the
-    /// charts that it embeds, read as [`Chart::from_parts`] reads a chart: with its absent scales inferred,
-    /// checked against every rule of the format, and in its canonical form.
+    /// that its references refer to, and the selections, the modes, the variables, and the format
+    /// syntaxes of the charts that it embeds, read as [`Chart::from_parts`] reads a chart: with its
+    /// absent scales inferred, checked against every rule of the format, and in its canonical form.
     ///
-    /// The selections and the modes of the embedded charts join the builder's own, after them. A format syntax that the
-    /// builder or one embedded chart sets is the chart's, and two different syntaxes are an error.
-    /// The width, the height, and the padding of an embedded chart do not carry over.
+    /// The selections, the modes, and the variables of the embedded charts join the builder's own,
+    /// after them. A format syntax that the builder or one embedded chart sets is the chart's, and
+    /// two different syntaxes are an error. The width, the height, and the padding of an embedded
+    /// chart do not carry over.
     pub fn build(self) -> Result<Chart, ChartError> {
         let ChartBuilder { mut message, parts } = self;
         parts.error("")?;
@@ -58,6 +59,7 @@ impl ChartBuilder {
         }
         message.selections.extend(parts.selections);
         message.modes.extend(parts.modes);
+        message.variables.extend(parts.variables);
         message.version = FORMAT_VERSION;
         let (tables, streams): (Vec<RecordBatch>, Vec<_>) = parts.tables.into_iter().unzip();
         Chart::read_parts(message, tables, streams, parts.values)
@@ -87,7 +89,8 @@ fn agree(known: &mut String, syntax: &str, field: &str, path: &str) -> Result<()
 }
 
 /// A finished chart as a node: its root, with its tables, their IPC streams, its values, its
-/// selections, its modes, and its format syntaxes, which [`ChartBuilder::build`] merges.
+/// selections, its modes, its variables, and its format syntaxes, which [`ChartBuilder::build`]
+/// merges.
 impl From<Chart> for NodeBuilder {
     fn from(chart: Chart) -> Self {
         let Chart {
@@ -102,6 +105,7 @@ impl From<Chart> for NodeBuilder {
             values,
             selections: std::mem::take(&mut message.selections),
             modes: std::mem::take(&mut message.modes),
+            variables: std::mem::take(&mut message.variables),
             syntaxes: vec![Syntaxes {
                 path: String::new(),
                 number: message.number_format_syntax,
@@ -135,6 +139,13 @@ impl NodeBuilder {
                 Some(Node::Concat(concat)) => ("concat", &mut concat.partition),
                 Some(Node::Wrap(wrap)) => ("wrap", &mut wrap.partition),
                 Some(Node::Empty(empty)) => ("empty", &mut empty.partition),
+                Some(Node::Widget(_)) => {
+                    parts.errors.push((
+                        "widget".to_string(),
+                        "a widget leaf takes no partition value".to_string(),
+                    ));
+                    continue;
+                }
                 None => {
                     parts.errors.push((
                         String::new(),
@@ -213,7 +224,7 @@ impl proto::Node {
 
 impl Plot {
     /// A builder of a plot of the layers of `plots`, which gives the plot its coordinate system,
-    /// as [`PlotBuilder::overlay`] describes.
+    /// with the widgets of the widget leaves among them, as [`PlotBuilder::overlay`] describes.
     pub fn overlay(plots: impl IntoIterator<Item = impl Into<NodeBuilder>>) -> PlotBuilder {
         PlotBuilder::default().overlay(plots)
     }
@@ -227,14 +238,21 @@ impl PlotBuilder {
     /// - the id, the title, the attribution, the sizes, and the options of the coordinate system
     ///   are those that one overlaid plot sets, where two different values are an error
     /// - the sharing of a channel that the plot's resolve sets wins over the overlaid plots', which
-    ///   are those that one overlaid plot sets, where two different sharings are an error, and the
-    ///   independent widgets of the plot and of the overlaid plots join
+    ///   are those that one overlaid plot sets, where two different sharings are an error
     /// - the tools are those of the plot, then those of the overlaid plots, where the overlaid
     ///   plots' navigations join when they are equal and are a conflict when they differ, and give
     ///   way to a navigation of the plot itself, and the classes are those of the plot, then the
     ///   overlaid plots' classes that the plot lacks
     /// - the plot's own layers come first, then the layers of each overlaid plot in order, and the
     ///   partition values of each overlaid plot move to its layers
+    /// - the plot's own widgets come first, then the widgets of each overlaid plot in order, and a
+    ///   plot declares the id of a widget once, so two overlaid plots that declare one widget
+    ///   are an error of the chart
+    ///
+    /// An overlaid node can also be a widget leaf, a finished chart or a builder whose root is one,
+    /// at any place among the plots: the plot declares its widget after the widgets of the plots,
+    /// in the order of the leaves. An overlay of widget leaves alone, on a plot without layers of
+    /// its own, is an error, because no plot holds the widgets.
     pub fn overlay(mut self, plots: impl IntoIterator<Item = impl Into<NodeBuilder>>) -> Self {
         self.parts
             .overlays
@@ -243,25 +261,37 @@ impl PlotBuilder {
     }
 }
 
-/// A plot's builder ends with the plots that it overlays merged into the plot.
+/// A plot's builder ends with the plots that it overlays merged into the plot, and the widgets of
+/// the widget leaves that it overlays among the plot's widgets.
 impl Finish for proto::Plot {
     fn finish(mut message: Self, mut parts: Parts) -> (Self, Parts) {
         let overlays = std::mem::take(&mut parts.overlays);
         let mut plots = Vec::with_capacity(overlays.len());
+        let mut widgets = Vec::new();
         for (index, overlay) in overlays.into_iter().enumerate() {
             let path = format!("overlay[{index}]");
             match parts.embed(&path, overlay).node {
                 Some(Node::Plot(plot)) => plots.push((path, plot)),
-                _ => parts
-                    .errors
-                    .push((path, "an overlaid node is a plot".to_string())),
+                Some(Node::Widget(leaf)) => widgets.extend(leaf.widget),
+                _ => parts.errors.push((
+                    path,
+                    "an overlaid node is a plot or a widget leaf".to_string(),
+                )),
             }
+        }
+        if plots.is_empty() && !widgets.is_empty() && message.coord.is_none() {
+            parts.errors.push((
+                "overlay".to_string(),
+                "an overlay of widget leaves alone has no plot that holds their widgets"
+                    .to_string(),
+            ));
         }
         if !plots.is_empty() {
             if let Err((path, reason)) = merge(&mut message, plots) {
                 parts.errors.push((path, reason));
             }
         }
+        message.widgets.extend(widgets);
         (message, parts)
     }
 }
@@ -325,7 +355,7 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
         )?;
     }
     // The plot's own sharing of a channel wins, and the overlaid plots' sharings of a channel
-    // that the plot leaves unset must agree. The independent widgets join.
+    // that the plot leaves unset must agree.
     let mut resolve = plot.resolve.take().unwrap_or_default();
     for channel in crate::resolve::RESOLVE_CHANNELS {
         let own = crate::resolve::resolve_sharing(&resolve, channel);
@@ -342,13 +372,6 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
         if let Some(sharing) = pick(sharings, &field)? {
             *crate::resolve::resolve_sharing_mut(&mut resolve, channel)
                 .expect("a channel of `Resolve`") = sharing;
-        }
-    }
-    for (_, child) in &plots {
-        for key in child.resolve.iter().flat_map(|r| &r.independent_widgets) {
-            if !resolve.independent_widgets.contains(key) {
-                resolve.independent_widgets.push(key.clone());
-            }
         }
     }
     plot.resolve = (resolve != proto::Resolve::default()).then_some(resolve);
@@ -385,6 +408,7 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
                 plot.classes.push(class.clone());
             }
         }
+        plot.widgets.extend(child.widgets.iter().cloned());
     }
     // The options of the plot's own coordinate system win over those of the overlaid plots.
     let own_options = has_options(plot.coord.as_ref());

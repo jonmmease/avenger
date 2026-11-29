@@ -12,7 +12,6 @@ use arrow::{
 use avenger_chart::{
     builder::Value,
     proto::{self, condition, predicate, Channel, SelectionResolution},
-    resolve::Identity,
     ChangeMessage, Chart,
 };
 use avenger_scales::{
@@ -80,10 +79,10 @@ pub(crate) fn states(chart: &Chart) -> Result<BTreeMap<String, SelectionState>> 
         .collect()
 }
 
-/// A clause of the format as avenger-selection holds it, owned by the name that
-/// [`Identity::owner_name`] gives it.
+/// A clause of the format as avenger-selection holds it, with its owner: the id of a plot or of
+/// a layer, or the id of a widget.
 pub(crate) fn clause(values: &impl Values, clause: &proto::Clause) -> Result<Clause> {
-    let mut converted = Clause::new(Identity::owner_name(&clause.widget, &clause.owner));
+    let mut converted = Clause::new(clause.owner.as_str());
     for value in &clause.partition {
         converted = converted.partition(
             value.column.clone(),
@@ -173,12 +172,11 @@ fn condition(values: &impl Values, condition: &proto::Condition) -> Result<Condi
     })
 }
 
-/// The clause of the format of `clause`, with its values: its owner and its widget from its owner
-/// name, its partition, and its conditions. A range or a polygon records its ends or its paths
+/// The clause of the format of `clause`, with its values: its owner, its partition, and its
+/// conditions. A range or a polygon records its ends or its paths
 /// without its cells, since a box snaps its ends to the cells that it covers, and a lasso writes
 /// none.
 pub(crate) fn format_clause(clause: &Clause) -> Result<proto::ClauseBuilder> {
-    let (widget, owner) = Identity::owner_parts(&clause.owner);
     let conditions = (clause.conditions.iter())
         .map(format_condition)
         .collect::<Result<Vec<_>>>()?;
@@ -186,8 +184,7 @@ pub(crate) fn format_clause(clause: &Clause) -> Result<proto::ClauseBuilder> {
         proto::PartitionValue::new(column.clone(), Value::scalar(value.0.clone()))
     });
     Ok(proto::Clause::new(conditions)
-        .owner(owner)
-        .widget(widget)
+        .owner(clause.owner.clone())
         .partition(partition))
 }
 

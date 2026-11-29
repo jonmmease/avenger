@@ -887,6 +887,7 @@ dependencies = [
  "avenger-datafusion-shared",
  "chrono",
  "datafusion",
+ "datafusion-proto",
  "datafusion-proto-common",
  "futures",
  "getrandom 0.3.4",
@@ -1231,6 +1232,7 @@ dependencies = [
  "avenger-query-graph",
  "avenger-selection",
  "avenger-sql",
+ "datafusion-common",
  "js-sys",
  "tokio",
  "wasm-bindgen",
@@ -1411,6 +1413,7 @@ dependencies = [
 name = "avenger-sql-project"
 version = "0.1.0"
 dependencies = [
+ "arrow",
  "async-trait",
  "avenger-chart",
  "avenger-format-datetime-googlesql",

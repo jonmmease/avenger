@@ -26,7 +26,7 @@ use super::{expr::Scope, model::Definition, selection_checks::Read, Pass, Statem
 #[derive(Clone, Debug, PartialEq)]
 pub struct Selection {
     pub name: String,
-    /// How the selection combines the clauses of its owners, `'global'` by default.
+    /// How the selection combines the clauses of its owners, `'intersect'` by default.
     pub resolution: Resolution,
     /// The range of its name in its `DECLARE`.
     pub definition: TextRange,
@@ -113,7 +113,7 @@ impl Pass<'_> {
             );
             return Vec::new();
         }
-        let mut resolved = Resolution::Global;
+        let mut resolved = Resolution::Intersect;
         if let Some(options) = declare.options() {
             let mut seen = false;
             for entry in options
@@ -305,9 +305,35 @@ impl Pass<'_> {
         selection.map(|selection| selection.name)
     }
 
+    /// The target that `value`, the first argument of the widget `fname`, names: a selection or
+    /// a variable that the script declares, as the argument of the call, the name of the
+    /// selection or the variable with the placeholder of its value. Another value is an error.
+    pub(super) fn widget_target(&mut self, value: &ast::Expr, fname: &str) -> Option<Expr> {
+        use crate::functions::widget::variable_target;
+        if let Some((name, at)) = single_name(value) {
+            if let Some(selection) = self.use_selection(&name, at) {
+                return Some(Expr::Literal(ScalarValue::from(selection.name), None));
+            }
+            if let Some(variable) = self.declared_variable(&name) {
+                let placeholder = self.variable(&name, at)?;
+                return Some(variable_target(&variable, placeholder));
+            }
+        }
+        self.error(
+            value.syntax().text_range(),
+            format!(
+                "a widget takes a selection or a variable as its target, by the name of its \
+                 declaration, as `{fname}(f, ...)` after `DECLARE f SELECTION`, or \
+                 `{fname}(v, ...)` after `DECLARE v INT64 DEFAULT 0`"
+            ),
+        );
+        None
+    }
+
     /// The id of the mark call `fname` at `range`, whose arguments are `list`, when it has a select
-    /// tool and no `id`: the mark's name and the call's number among such calls of the script,
-    /// so it stays while the script keeps its marks with select tools in their order.
+    /// tool and no `id`: the mark's name and the call's number among the calls of the script
+    /// that take a generated id, the marks with select tools and the widgets, so it stays while
+    /// the script keeps those calls in their order.
     pub(super) fn generated_id(
         &mut self,
         list: Option<&ast::ArgList>,
@@ -317,12 +343,19 @@ impl Pass<'_> {
         if named(list, "id").is_some() || select_calls(list).next().is_none() {
             return None;
         }
+        Some(self.next_id(fname, range))
+    }
+
+    /// The id that the pass generates for the call `fname` at `range`: the function's name and
+    /// the call's number among the calls that take a generated id, once for its range, as a
+    /// lifted call plans its arguments again.
+    pub(super) fn next_id(&mut self, fname: &str, range: TextRange) -> String {
         if let Some((_, id)) = self.generated_ids.iter().find(|(at, _)| *at == range) {
-            return Some(id.clone());
+            return id.clone();
         }
         let id = format!("{fname}_{}", self.generated_ids.len() + 1);
         self.generated_ids.push((range, id.clone()));
-        Some(id)
+        id
     }
 }
 
@@ -538,7 +571,7 @@ fn ids(expr: &ast::Expr) -> Option<Vec<(String, TextRange)>> {
 }
 
 /// The call of `selected` on the state of `selection`, with what an empty selection selects,
-/// and the owners whose clauses it skips.
+/// and the ids of the marks and the widgets whose clauses it skips.
 fn selected(selection: &Selection, empty: Option<&str>, without: &[String]) -> Expr {
     let null = || Expr::Literal(ScalarValue::Null, None);
     let state = Expr::Placeholder(Placeholder::new_with_field(
@@ -554,10 +587,8 @@ fn selected(selection: &Selection, empty: Option<&str>, without: &[String]) -> E
         });
     }
     if !without.is_empty() {
-        let ids: Vec<ScalarValue> = without
-            .iter()
-            .map(|id| ScalarValue::from(id.as_str()))
-            .collect();
+        // An id names one mark or one widget, and it owns the clauses of what it names.
+        let ids: Vec<ScalarValue> = without.iter().cloned().map(ScalarValue::from).collect();
         let list = ScalarValue::List(ScalarValue::new_list_nullable(&ids, &DataType::Utf8));
         args.push(Expr::Literal(list, None));
     }

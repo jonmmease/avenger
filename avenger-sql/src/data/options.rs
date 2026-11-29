@@ -173,7 +173,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         required: false,
         place: OptionPlace::Selection,
         formats: &[],
-        meaning: "How the selection combines the clauses of the marks that write it: 'global' holds one clause, which a new gesture in any chart replaces, 'union' selects a row that some mark's clause selects, and 'intersect' a row that every mark's clause selects. When omitted, it is 'global'.",
+        meaning: "How the selection combines the clauses of the marks that write it: 'global' holds one clause, which a new gesture in any chart replaces, 'union' selects a row that some mark's clause selects, and 'intersect' a row that every mark's clause selects. When omitted, it is 'intersect'.",
         values: &["global", "union", "intersect"],
     },
 ];

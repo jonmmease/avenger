@@ -71,6 +71,11 @@ impl ConstructorFunction {
         }
     }
 
+    /// The name that the call writes.
+    pub(crate) fn written(&self) -> &str {
+        &self.written
+    }
+
     /// The fragment of the arguments `values`, one for each parameter, or the error of the call.
     fn build(&self, values: Vec<Option<ScalarValue>>) -> std::result::Result<Vec<u8>, String> {
         let args = (values.iter())

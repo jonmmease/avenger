@@ -33,12 +33,13 @@ start({
 ```
 
 - `wasm` and the font files load as they are, or as gzip when a URL ends in `.gz`, which the page decompresses with `DecompressionStream` while the module compiles.
-- An element holds its chart's bytes as base64 in its inner script, and its size in CSS pixels in `width` and `height`. On a narrower page its canvas takes the width it gets, and the chart lays out again at that width. It creates its view as it nears the screen and frees it as it leaves.
+- An element holds its chart's bytes as base64 in its inner script, and its size in CSS pixels in `width` and `height`. In a narrower container it takes the width it gets, and the chart lays out again at that width. A chart of widgets alone takes the height that its widgets need at the element's width, whatever its `height`, which is the room that the element keeps before its view lays the chart out. With the attribute `fill`, the element takes at least the width of its container, as a panel of widgets in the sidebar of a dashboard does. It creates its view as it nears the screen and frees it as it leaves.
+- Once its canvas draws, an element hides the images of its chart: the images of its figure, or of its Quarto cell, apart from an output that holds another element, as the header of a dashboard's card holds the outputs of the cell of its toolbar. Where no figure and no cell holds the element, as in the sidebar of a dashboard, the images are those of the outputs just before its own.
 - In a revealjs deck, which lays every slide out in one place, only the charts of the present slide hold views, and a change of slide creates and frees them. A pointer on a slide that revealjs scales lands in the canvas's own pixels.
 - With one color scheme, a chart draws in it on its background. With two, a chart draws on a transparent canvas and follows the `quarto-light` and `quarto-dark` classes of `body`, as the light and dark themes of Quarto switch.
 - Until its canvas draws, an element takes no room. Inside a Quarto figure or cell, it then hides the chart's images, each with the wrapper of its output, and shows them again when its view goes away, so a page without WebGPU, or whose library fails to load, keeps its images.
-- An element can draw a chart of a document's graph instead of its own bytes: `graph` names the graph's file, relative to `start`'s `graphs` URL, and `output` the graph's output. The elements of one graph share one decoded graph and their selections: a change of one element's selections restyles the others at once, an element that draws its first view later starts from them, and when the graph's queries read the selection, the graph runs again in the page and each element whose chart changed draws its new chart with its views and its brushes. Such an element reports every change, at most once in its tool's throttle during a gesture, unless its `reports` attribute says otherwise. Graphs run in avenger-query-web's library, which `glue` and `wasm` name instead of this one's. With this library, an element of a graph keeps its images, and the page warns once.
-- Elements with their own bytes share their selections without a graph when they name one `group`: a change of one element's selections restyles the others of its group, with either library.
+- An element can draw a chart of a document's graph instead of its own bytes: `graph` names the graph's file, relative to `start`'s `graphs` URL, and `output` the graph's output. The elements of one graph share one decoded graph, their selections, and the variables that their widgets set: a change of one element's selections restyles the others at once, a widget that sets a variable moves its copies in the others, an element that draws its first view later starts from them, and when the graph's queries read the selection or the variable, the graph runs again in the page and each element whose chart changed draws its new chart with its views, its brushes, and the values of its widgets. Such an element reports every change, at most once in its tool's throttle during a gesture, unless its `reports` attribute says otherwise. Graphs run in avenger-query-web's library, which `glue` and `wasm` name instead of this one's. With this library, an element of a graph keeps its images, and the page warns once.
+- Elements with their own bytes share their selections and their variables without a graph when they name one `group`: a change of one element's selections restyles the others of its group, and a widget moves its copies there, with either library.
 - Once the element is defined (`await customElements.whenDefined("avenger-chart")`), it fires an `avenger-change` event, which bubbles, for each change by the reader, whose `detail` is the view's change. Its `reports` attribute picks the changes: `settled`, by default, or `every`, as the view's option names them. `setChart(bytes, options)`, `setState(bytes, parts)`, `setMode(name, on)`, `clearSelection(name)`, and `resetViews()` update it in place, at once or when its next view appears, and `state(parts)` gives the bytes of its state. As its view leaves, the element saves the view's state, its selections, its modes, and its views, and its next view applies it, then the calls since, in order, so a brush survives a scroll away and back. A chart that `setChart` replaced keeps the element's room and the first chart's images hidden.
 
 ## The library
@@ -52,12 +53,13 @@ const view = await ChartView.create(canvas, bytes, {
   styles,
   colorScheme: "dark",
   transparent: true,
-  onChange: (change) => send(change.bytes), // { bytes, selections, modes, settled }
+  onChange: (change) => send(change.bytes), // { bytes, selections, variables, modes, settled }
   reports: "settled",
+  onLayout: ({ height }) => (canvas.style.height = `${height}px`), // a chart of widgets alone
 });
 view.setChart(newBytes, { fit: "keep" });
 view.setState(saved); // a whole state, such as from view.state()
-other.setState(change.bytes, { modes: false, views: false }); // only a change's selections
+other.setState(change.bytes, { modes: false, views: false }); // a change's selections and variables
 view.setMode("pan", true);
 view.clearSelection("brush");
 view.resetViews();
@@ -69,9 +71,10 @@ view.free();
 - `addFonts(bytes)` registers the faces of a font file for the views made after it.
 - `ChartView.create(canvas, bytes, options)` decodes the chart message, builds its app at the canvas's CSS size and the display's pixel ratio, and draws it. It rejects with the decoder's error for an invalid message, which includes a message of another format version, and with an error that says so in a browser without WebGPU. `options` gives the project's `styles`, the `colorScheme`, light by default, whether the view is `transparent`, and `wheel`.
 - `setChart(bytes, options)` replaces the chart. By default it fits each scale to the new rows and keeps the views of the scales and the selections where the new chart has the same structure. `options` says otherwise: `fit` is `"refit"`, `"keep"`, or `"extend"`, `views` is `"keep"` or `"drop"`, and `selections` is `"keep"` or `"reset"`. It throws the decoder's error for an invalid message.
-- `onChange` hears each change of the chart by its reader, after the view applies it: `bytes`, a change message of avenger-chart's format, which a Rust server reads with `ChangeMessage`, the names of the `selections` that it wrote, the `modes` that are on when it holds them, and whether it `settled`. `reports: "settled"` reports only the changes when a gesture ends, with the selections that the gesture wrote before it.
-- `state(parts)` gives the bytes of a change message of the chart's state: every selection's clauses, the modes that are on, and the domain of each scale that a pan or a zoom moved, or the parts that `parts` keeps, `{ selections, modes, views }`, each `true` by default.
-- `setState(bytes, parts)` applies a change message, such as `state()` or an `onChange` change, or the parts of it that `parts` names: `selections` is `true`, `false`, or the names of the selections to apply, and `modes` and `views` are `true` or `false`, all `true` by default. A selection that the message holds takes its clauses, with the resolution that this chart gives it, and one without clauses clears. Its modes, when it holds them, turn on and turn off the chart's other toggles. A scale whose domain it holds shows the domain, as a pan or a zoom leaves it. What the message does not hold stays as it is, and the selections, the modes, and the scales that this chart does not declare are left out, so a page can pass one chart's brush to another.
+- `onChange` hears each change of the chart by its reader, after the view applies it: `bytes`, a change message of avenger-chart's format, which a Rust server reads with `ChangeMessage`, the names of the `selections` that it wrote, the names of the `variables` that a widget set, whose values the bytes hold, the `modes` that are on when it holds them, and whether it `settled`. `reports: "settled"` reports only the changes when a gesture ends, with the selections that the gesture wrote and the variables that it set before it.
+- `onLayout` hears the size that a chart of widgets alone lays out at, `{ width, height }` in CSS pixels: the width of the canvas, and the height that the widgets need at that width, whatever the height of the canvas. The view calls it after it first lays the chart out and whenever the size changes, such as after a resize that puts the items of a check box list in a column, so that a page can give the canvas the height of its widgets. A chart with a plot takes the size of its canvas, and the view never calls it.
+- `state(parts)` gives the bytes of a change message of the chart's state: every selection's clauses, every variable's value, the modes that are on, and the domain of each scale that a pan or a zoom moved, or the parts that `parts` keeps, `{ selections, variables, modes, views }`, each `true` by default.
+- `setState(bytes, parts)` applies a change message, such as `state()` or an `onChange` change, or the parts of it that `parts` names: `selections` is `true`, `false`, or the names of the selections to apply, `variables` is `true`, `false`, or the names of the variables to apply, and `modes` and `views` are `true` or `false`, all `true` by default. A selection that the message holds takes its clauses, with the resolution that this chart gives it, and one without clauses clears. A variable that it holds takes its value, when the value has the type of the variable. Its modes, when it holds them, turn on and turn off the chart's other toggles. A scale whose domain it holds shows the domain, as a pan or a zoom leaves it. What the message does not hold stays as it is, and the selections, the variables, the modes, and the scales that this chart does not declare are left out, so a page can pass one chart's brush to another.
 - `setMode(name, on)` turns a mode on or off, as a mode widget does, `clearSelection(name)` clears a selection, and `resetViews()` returns every scale to its fit.
 - `setColorScheme(scheme)` draws the chart for a reader who prefers `"light"` or `"dark"`: its background, and the rules of its stylesheets' `prefers-color-scheme` conditions.
 - `free()` removes the view's listeners and its resize observer, and frees its GPU resources. A page frees the views that it no longer shows.
@@ -100,8 +103,8 @@ Three crates build WebAssembly packages, each over the one before it, whose modu
 
 | Package | Input | Adds | Brotli |
 |---|---|---|---|
-| avenger-chart-web | a chart's message | the renderer and the `<avenger-chart>` element | 2.31 MB |
-| avenger-query-web | the file of a document's baked graph, which the Quarto engine writes | `ChartGraph`, which runs a document's queries for the reader's selections | 5.24 MB |
+| avenger-chart-web | a chart's message | the renderer and the `<avenger-chart>` element | 2.33 MB |
+| avenger-query-web | the file of a document's baked graph, which the Quarto engine writes | `ChartGraph`, which runs a document's queries for the reader's selections and widgets | 5.47 MB |
 | avenger-sql-web | a project's files | `SqlProject`, which builds charts from avenger-sql, with the features of an editor | 6.75 MB |
 
 ## Sizes
@@ -110,8 +113,8 @@ Three crates build WebAssembly packages, each over the one before it, whose modu
 
 | File | Raw | gzip | Brotli |
 |---|---|---|---|
-| `avenger_chart_web_bg.wasm` | 9.66 MB | 3.30 MB | 2.31 MB |
-| `avenger_chart_web.js` | 0.08 MB | 0.02 MB | 0.01 MB |
+| `avenger_chart_web_bg.wasm` | 9.72 MB | 3.33 MB | 2.33 MB |
+| `avenger_chart_web.js` | 0.09 MB | 0.02 MB | 0.01 MB |
 
 The module holds Arrow's compute kernels, the chart evaluator, the label engine, and wgpu's WebGPU interface. It does not hold `wgpu-core` or `naga`, which only WebGL needs, or the fonts, whose seven faces are 2.09 MB raw and 1.19 MB as gzip.
 
@@ -119,4 +122,4 @@ The module holds Arrow's compute kernels, the chart evaluator, the label engine,
 
 - Tooltips draw inside the canvas, so a tooltip near an edge of a small chart is clipped.
 - The library does not draw geo plots, whose tiles and projections are a feature of `avenger-chart-eval` that it does not turn on, or image marks, which it does not fetch.
-- A page reads a change's selections only as bytes: their clause values need a server, or a decoder that the library does not export yet. A page cannot hear tooltip contents.
+- A page reads a change's selections and variables only as bytes: the values of their clauses and of the variables need a server, or a decoder that the library does not export yet. A page cannot hear tooltip contents.

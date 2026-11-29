@@ -189,13 +189,16 @@ impl AggregateUDFImpl for CompositionDeclaration {
 }
 
 /// The call `call` of the composition `spec`, bound to an instance with its checked options and
-/// the name of its key.
+/// the name of its key, or the call as it is while it holds a variable that no run bound.
 fn bind(
     spec: &'static Composition,
     call: AggregateFunction,
     context: &SimplifyContext,
 ) -> Result<Expr> {
     let name = aggregate_name(spec);
+    if super::unbound(&call.params) {
+        return Ok(Expr::AggregateFunction(call));
+    }
     let params = call.params;
     if params.distinct {
         return plan_err!("{name}() takes no DISTINCT");

@@ -1714,6 +1714,7 @@ pub(crate) fn node_path(node: &proto::Node, slot: &str) -> String {
         Node::Concat(_) => "concat",
         Node::Wrap(_) => "wrap",
         Node::Empty(_) => "empty",
+        Node::Widget(_) => "widget",
     };
     format!("{slot}.{kind}")
 }
@@ -1792,7 +1793,7 @@ fn node_titles(
         Node::Plot(plot) => (plot.title.as_ref(), &[][..]),
         Node::Concat(concat) => (concat.title.as_ref(), &concat.children[..]),
         Node::Wrap(wrap) => (wrap.title.as_ref(), &wrap.children[..]),
-        Node::Empty(_) => return Ok(()),
+        Node::Empty(_) | Node::Widget(_) => return Ok(()),
     };
     if let Some(spec) = spec {
         if let Some(guide) = title(inputs, &path, spec)? {

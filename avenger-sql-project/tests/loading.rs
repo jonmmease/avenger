@@ -404,8 +404,9 @@ async fn an_unloaded_read_keeps_the_other_errors_of_the_chart() {
         .replace("seattle-weather.csv", "seattle-weather-2013.csv");
     let project = embedded(&[(VEGA, Some(&vega))]).await;
     // The error of the read, of a table of one name in the default schema, and then the run's,
-    // with the chart's error of its module.
-    let text = "IMPORT MODULE no_such_module;\nFROM public.heavy_by_origin";
+    // with the error of the module that the query names.
+    let text = "IMPORT MODULE no_such_module;\n\
+                FROM public.heavy_by_origin |> EXTEND no_such_module.f(1) AS v";
     let Err(error @ ChartError::Unloaded { .. }) = project.run_chart(ORIGINS, text).await else {
         panic!("the chart reads a table that did not load");
     };

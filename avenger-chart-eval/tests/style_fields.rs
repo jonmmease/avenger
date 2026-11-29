@@ -26,11 +26,14 @@ const CONTENT: &[(&str, &[&str])] = &[
             "width",
             "height",
             "modes",
+            "variables",
         ],
     ),
     ("Fragment", &["version", "type", "message", "values"]),
     ("Table", &["padding", "ipc"]),
-    ("Node", &["plot", "concat", "wrap", "empty"]),
+    ("Node", &["plot", "concat", "wrap", "empty", "widget"]),
+    ("WidgetNode", &["widget"]),
+    ("Variable", &["name", "initial"]),
     (
         "Plot",
         &[
@@ -44,6 +47,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "polar",
             "geo",
             "classes",
+            "widgets",
         ],
     ),
     ("Title", &["text", "syntax"]),
@@ -123,7 +127,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "facet_labels",
             "facet_title",
             "attribution",
-            "widget",
         ],
     ),
     ("Labels", &["format", "markup", "frame", "sides"]),
@@ -304,7 +307,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "path",
             "shape",
             "classes",
-            "widgets",
         ],
     ),
     (
@@ -491,7 +493,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "rule",
             "text",
             "classes",
-            "widgets",
         ],
     ),
     ("Polar", &["start_angle", "end_angle", "inner_radius"]),
@@ -646,7 +647,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "image",
             "path",
             "classes",
-            "widgets",
         ],
     ),
     (
@@ -669,7 +669,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "angle",
             "pattern",
             "projection",
-            "independent_widgets",
         ],
     ),
     (
@@ -749,11 +748,12 @@ const CONTENT: &[(&str, &[&str])] = &[
     ),
     ("DomainPin", &["value", "position"]),
     ("Selection", &["name", "resolution", "initial"]),
-    ("Clause", &["owner", "conditions", "partition", "widget"]),
+    ("Clause", &["owner", "conditions", "partition"]),
     (
         "ChartChange",
-        &["domains", "selections", "modes", "settled"],
+        &["domains", "selections", "modes", "settled", "variables"],
     ),
+    ("VariableValue", &["name", "value"]),
     ("ScaleDomain", &["scale", "domain"]),
     ("ScaleKey", &["channel", "family", "plot", "position"]),
     ("PlotKey", &["given", "path", "partition"]),
@@ -817,7 +817,8 @@ const CONTENT: &[(&str, &[&str])] = &[
 const DEFERRED_FIELDS: &[(&str, &[&str])] = &[];
 
 /// The messages that the test does not classify field by field: the widgets, whose style fields are
-/// their `Title` and `Labels`, which the evaluator maps as those messages.
+/// their `width`, which the evaluator maps to the `width` of the `widget`, and their `Title` and
+/// `Labels`, which it maps as those messages.
 const DEFERRED: &[(&str, &[&str])] = &[(
     "PR 7, widgets",
     &[
@@ -828,9 +829,10 @@ const DEFERRED: &[(&str, &[&str])] = &[(
         "CheckboxesWidget",
         "CheckboxWidget",
         "ModeWidget",
+        "WidgetTarget",
+        "SelectionTarget",
         "WidgetDomain",
         "WidgetSummaryDomain",
-        "WidgetDataDomain",
     ],
 )];
 

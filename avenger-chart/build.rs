@@ -42,6 +42,8 @@ mod model;
 mod options;
 #[path = "codegen/parameters.rs"]
 mod parameters;
+#[path = "codegen/widget_functions.rs"]
+mod widget_functions;
 use prost_types::{
     field_descriptor_proto::{Label, Type},
     DescriptorProto, EnumDescriptorProto, FieldDescriptorProto, FileDescriptorSet,
@@ -133,11 +135,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &options::excluded(&messages),
     )?;
     // The messages with constructors: those of the tree with fields, except the marks and their
-    // layer, whose mark functions take their parameters, and the composition nodes, whose
-    // compositions take them.
+    // layer, whose mark functions take their parameters, the composition nodes, whose
+    // compositions take them, and the messages of the widget functions, which take theirs.
     let mut functions_own = options::marks(&messages);
     functions_own
         .extend((options::COMPOSITION_NODES.iter()).map(|(node, _)| format!("{PACKAGE}.{node}")));
+    functions_own
+        .extend((options::WIDGET_MESSAGES.iter()).map(|(node, _)| format!("{PACKAGE}.{node}")));
     functions_own.insert(format!("{PACKAGE}.{}", options::MARK_LAYER.0));
     let constructors: Vec<&model::MessageModel> = (model.messages.iter())
         .filter(|message| tree.contains(&message.name) && !functions_own.contains(&message.name))
@@ -194,6 +198,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(
             out.join("mark_functions.rs"),
             mark_functions::mark_functions(&set, &messages, &annotations)?,
+        )?;
+        std::fs::write(
+            out.join("widget_functions.rs"),
+            widget_functions::widget_functions(&model)?,
         )?;
     }
     Ok(())

@@ -105,27 +105,6 @@ impl Identity {
         format!("{}[{}]", self.label(), values.join(", "))
     }
 
-    /// The name of the owner of a clause in a selection state, which a renderer and a query give
-    /// avenger-selection: the id of the plot or the layer of a tool's clause, and for the clause of
-    /// the widget `widget`, a name that begins with a NUL character and joins the key with the id
-    /// of the widget's anchor, empty for a widget that the whole chart shares. No id holds a NUL
-    /// character, so the clauses of tools and widgets never share an owner. The partition of either
-    /// clause stays apart from its name.
-    pub fn owner_name(widget: &str, owner: &str) -> String {
-        match widget {
-            "" => owner.to_string(),
-            widget => format!("\0{widget}\0{owner}"),
-        }
-    }
-
-    /// The key of the widget and the owner of an owner name of [`Identity::owner_name`], with an
-    /// empty key for the name of a tool's clause.
-    pub fn owner_parts(name: &str) -> (&str, &str) {
-        name.strip_prefix('\0')
-            .and_then(|rest| rest.split_once('\0'))
-            .unwrap_or(("", name))
-    }
-
     /// The key of the identity, equal exactly for equal identities.
     pub(crate) fn key(&self) -> Vec<u8> {
         // An id and a path differ in their first byte, so they never share a key.
@@ -188,17 +167,52 @@ pub struct Layer<'a> {
     pub partition: BTreeMap<String, ArrayRef>,
 }
 
-/// A concat, a wrap, or a facet of a chart with an id.
+/// A concat, a wrap, a widget leaf, or a facet of a chart with an id.
 pub struct NodeRef {
     pub path: String,
     pub identity: Identity,
 }
 
-/// The plots, the layers, and the identified concats, wraps, and facets of a chart, in
-/// tree order.
+/// A widget leaf of a chart, by its place in the tree.
+pub struct LeafRef<'a> {
+    /// Its path, such as `root.concat.children[1].widget`.
+    pub path: String,
+    pub leaf: &'a proto::WidgetNode,
+    /// Its partition: the values that its ancestors declare.
+    pub partition: BTreeMap<String, ArrayRef>,
+    /// The count of the plots before the leaf in tree order.
+    pub plots_before: usize,
+}
+
+/// Where a chart declares a widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WidgetSite {
+    /// A plot, by its position in `Tree::plots`, which declares the widget in `Plot.widgets`.
+    Plot(usize),
+    /// A widget leaf, by its position in `Tree::leaves`.
+    Leaf(usize),
+}
+
+/// A declaration of a widget: a widget of a plot or of a leaf.
+pub struct WidgetRef<'a> {
+    pub site: WidgetSite,
+    /// The position of the widget among the widgets of its plot, and 0 for a leaf.
+    pub index: usize,
+    /// Its path, such as `root.plot.widgets[0]` or `root.concat.children[1].widget.widget`.
+    pub path: String,
+    pub widget: &'a proto::Widget,
+}
+
+/// The plots, the layers, the widget leaves, and the identified concats, wraps, and facets of a
+/// chart, in tree order.
 pub struct Tree<'a> {
     pub plots: Vec<PlotRef<'a>>,
     pub layers: Vec<Layer<'a>>,
+    /// The widget leaves.
+    pub leaves: Vec<LeafRef<'a>>,
+    /// The declarations of widgets: those of each plot, and the widget of each leaf.
+    pub widgets: Vec<WidgetRef<'a>>,
+    /// The concats, the wraps, and the widget leaves with ids.
     pub nodes: Vec<NodeRef>,
     /// The facets with ids, each with the partition of its concat or wrap.
     pub facets: Vec<NodeRef>,
@@ -218,6 +232,8 @@ impl<'a> Tree<'a> {
             tree: Tree {
                 plots: Vec::new(),
                 layers: Vec::new(),
+                leaves: Vec::new(),
+                widgets: Vec::new(),
                 nodes: Vec::new(),
                 facets: Vec::new(),
                 partitions: HashMap::new(),
@@ -234,8 +250,8 @@ impl<'a> Tree<'a> {
         Ok(tree)
     }
 
-    /// The identities of the plots, the layers, and the concats, the wraps, and the facets with
-    /// ids, with their paths.
+    /// The identities of the plots, the layers, and the concats, the wraps, the widget leaves, and
+    /// the facets with ids, with their paths.
     pub fn identities(&self) -> impl Iterator<Item = (&Identity, &str)> {
         (self.plots.iter())
             .map(|plot| (&plot.identity, plot.path.as_str()))
@@ -245,18 +261,28 @@ impl<'a> Tree<'a> {
                     .map(|node| (&node.identity, node.path.as_str())),
             )
     }
+
+    /// The path of the node that declares a widget at `site`: its plot or its leaf.
+    pub fn site_path(&self, site: WidgetSite) -> &str {
+        match site {
+            WidgetSite::Plot(plot) => &self.plots[plot].path,
+            WidgetSite::Leaf(leaf) => &self.leaves[leaf].path,
+        }
+    }
+
+    /// The path of the widget at `index` among the widgets of `site`.
+    pub fn widget_path(&self, site: WidgetSite, index: usize) -> String {
+        match site {
+            WidgetSite::Leaf(_) => format!("{}.widget", self.site_path(site)),
+            _ => format!("{}.widgets[{index}]", self.site_path(site)),
+        }
+    }
 }
 
 /// Fails for two of `identities` that are equal, naming both by their paths.
 fn unique<'a>(identities: impl IntoIterator<Item = (&'a Identity, &'a str)>) -> Result<()> {
     let mut seen: HashMap<Vec<u8>, &str> = HashMap::new();
     for (identity, path) in identities {
-        if identity.given_id().is_some_and(|id| id.contains('\0')) {
-            return Err(ChartError::invalid(
-                path,
-                "an id holds no NUL character, which the owners of widgets' clauses begin with",
-            ));
-        }
         if let Some(first) = seen.insert(identity.key(), path) {
             return Err(ChartError::invalid(
                 path,
@@ -325,6 +351,14 @@ impl<'a> Walk<'a> {
                 let index = self.tree.plots.len();
                 let start = self.tree.layers.len();
                 let coord = kind.field();
+                for (position, widget) in plot.widgets.iter().enumerate() {
+                    self.tree.widgets.push(WidgetRef {
+                        site: WidgetSite::Plot(index),
+                        index: position,
+                        path: format!("{path}.widgets[{position}]"),
+                        widget,
+                    });
+                }
                 let mut leaves = Vec::new();
                 for (position, layer) in LayerRef::of(plot).into_iter().enumerate() {
                     let layer_path = format!("{path}.{coord}.layers[{position}]");
@@ -375,6 +409,28 @@ impl<'a> Walk<'a> {
                 let path = format!("{path}.empty");
                 let partition = self.add(inherited, &empty.partition, &path)?;
                 self.tree.partitions.insert(path, partition.clone());
+                Ok(vec![partition])
+            }
+            // A widget leaf holds its place as an empty cell does, with the partition of its
+            // ancestors, so no ancestor takes a value that the leaf does not hold.
+            Node::Widget(leaf) => {
+                let path = format!("{path}.widget");
+                let partition = inherited.clone();
+                self.tree.partitions.insert(path.clone(), partition.clone());
+                if let Some(widget) = &leaf.widget {
+                    self.tree.widgets.push(WidgetRef {
+                        site: WidgetSite::Leaf(self.tree.leaves.len()),
+                        index: 0,
+                        path: format!("{path}.widget"),
+                        widget,
+                    });
+                }
+                self.tree.leaves.push(LeafRef {
+                    path,
+                    leaf,
+                    partition: partition.clone(),
+                    plots_before: self.tree.plots.len(),
+                });
                 Ok(vec![partition])
             }
             Node::Concat(proto::Concat {
@@ -454,44 +510,30 @@ fn common(partitions: &[BTreeMap<String, ArrayRef>]) -> Option<BTreeMap<String, 
 
 include!(concat!(env!("OUT_DIR"), "/resolve_channels.rs"));
 
-/// What a sharing rule shares: the scale of a channel, or the copies of a widget's key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Shares<'a> {
-    Channel(Channel),
-    Widget(&'a str),
-}
-
-/// The sharing of `key` among the children of `node`, a concat or a wrap: its rule, or the default
-/// of its kind. A concat or a wrap shares every channel with a facet, and without one, every channel
-/// but `x`, `y`, `theta`, and `radius`. It shares the copies of every widget, with or without a
-/// facet.
-pub(crate) fn sharing(node: &Node, key: Shares) -> Sharing {
+/// The sharing of the scale of `channel` among the children of `node`, a concat or a wrap: its
+/// rule, or the default of its kind. A concat or a wrap shares every channel with a facet, and
+/// without one, every channel but `x`, `y`, `theta`, and `radius`.
+pub(crate) fn sharing(node: &Node, channel: Channel) -> Sharing {
     let (resolve, facet) = match node {
         Node::Concat(concat) => (concat.resolve.as_ref(), concat.facet.is_some()),
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
-        Node::Plot(plot) => return rule(plot.resolve.as_ref(), key).unwrap_or(Sharing::Shared),
-        Node::Empty(_) => return Sharing::Shared,
+        Node::Plot(plot) => return rule(plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared),
+        Node::Empty(_) | Node::Widget(_) => return Sharing::Shared,
     };
-    let default = match key {
-        Shares::Channel(Channel::X | Channel::Y | Channel::Theta | Channel::Radius) if !facet => {
+    let default = match channel {
+        Channel::X | Channel::Y | Channel::Theta | Channel::Radius if !facet => {
             Sharing::Independent
         }
         _ => Sharing::Shared,
     };
-    rule(resolve, key).unwrap_or(default)
+    rule(resolve, channel).unwrap_or(default)
 }
 
-/// The sharing that `resolve` sets for `key`, or `None` when it sets none.
-fn rule(resolve: Option<&proto::Resolve>, key: Shares) -> Option<Sharing> {
-    let resolve = resolve?;
-    match key {
-        Shares::Channel(channel) => match Sharing::try_from(resolve_sharing(resolve, channel)) {
-            Ok(sharing @ (Sharing::Shared | Sharing::Independent)) => Some(sharing),
-            _ => None,
-        },
-        Shares::Widget(key) => (resolve.independent_widgets.iter())
-            .any(|independent| independent == key)
-            .then_some(Sharing::Independent),
+/// The sharing that `resolve` sets for the scale of `channel`, or `None` when it sets none.
+fn rule(resolve: Option<&proto::Resolve>, channel: Channel) -> Option<Sharing> {
+    match Sharing::try_from(resolve_sharing(resolve?, channel)) {
+        Ok(sharing @ (Sharing::Shared | Sharing::Independent)) => Some(sharing),
+        _ => None,
     }
 }
 
@@ -501,7 +543,7 @@ pub(crate) fn projection_sharing(node: &Node) -> Sharing {
     let (resolve, facet) = match node {
         Node::Concat(concat) => (concat.resolve.as_ref(), concat.facet.is_some()),
         Node::Wrap(wrap) => (wrap.resolve.as_ref(), wrap.facet.is_some()),
-        Node::Plot(_) | Node::Empty(_) => return Sharing::Shared,
+        Node::Plot(_) | Node::Empty(_) | Node::Widget(_) => return Sharing::Shared,
     };
     match Sharing::try_from(resolve.map_or(0, |resolve| resolve.projection)) {
         Ok(sharing @ (Sharing::Shared | Sharing::Independent)) => sharing,
@@ -524,17 +566,17 @@ pub fn scale_channel(channel: Channel) -> Channel {
     }
 }
 
-/// The path of the node at which the layer shares `key`: its plot when the plot shares it among its
-/// layers, then its outermost ancestor up to which each ancestor shares it among its children. An
-/// inner independent rule therefore wins over an outer shared rule.
-fn scope<'a>(tree: &'a Tree, layer: &'a Layer, key: Shares) -> &'a str {
+/// The path of the node at which the layer shares the scale of `channel`: its plot when the plot
+/// shares it among its layers, then its outermost ancestor up to which each ancestor shares it
+/// among its children. An inner independent rule therefore wins over an outer shared rule.
+fn scope<'a>(tree: &'a Tree, layer: &'a Layer, channel: Channel) -> &'a str {
     let plot = &tree.plots[layer.plot];
-    if rule(plot.plot.resolve.as_ref(), key).unwrap_or(Sharing::Shared) != Sharing::Shared {
+    if rule(plot.plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared) != Sharing::Shared {
         return &layer.path;
     }
     let mut scope = plot.path.as_str();
     for ancestor in plot.ancestors.iter().rev() {
-        if sharing(ancestor.node, key) != Sharing::Shared {
+        if sharing(ancestor.node, channel) != Sharing::Shared {
             break;
         }
         scope = &ancestor.path;
@@ -703,8 +745,7 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
     for (index, layer) in tree.layers.iter().enumerate() {
         for (channel, encoding) in layer.mark.encodings() {
             if let Some(spec) = &encoding.scale {
-                let mut entry_keys =
-                    vec![(channel, false, scope(tree, layer, Shares::Channel(channel)))];
+                let mut entry_keys = vec![(channel, false, scope(tree, layer, channel))];
                 if !spec.family.is_empty() {
                     entry_keys.push((channel, true, spec.family.as_str()));
                 }
@@ -930,14 +971,14 @@ pub struct Resolved<'a> {
     pub tables: Tables,
     /// The tracks whose lengths the plots of shared position scales and projections match.
     pub matches: Matches,
-    /// The widgets: the copies of each key that share one widget, with the declaration that
+    /// The widgets: the declarations of each id, which are one widget, with the declaration that
     /// merges theirs.
     pub widgets: Vec<WidgetGroup>,
 }
 
 /// The models of `chart`, whose messages are each valid, from its tree. It fails for a chart whose
-/// shared scales, projections, or tracks conflict, and for an axis or a legend whose identity is
-/// another part's.
+/// shared scales, projections, or tracks conflict, for an axis or a legend whose identity is
+/// another part's, and for a widget whose id is the id of another part.
 pub(crate) fn resolve_tree<'a>(chart: &'a Chart, tree: Tree<'a>) -> Result<Resolved<'a>> {
     let scales = groups(chart, &tree)?;
     check_groups(&tree, &scales)?;
@@ -957,6 +998,28 @@ pub(crate) fn resolve_tree<'a>(chart: &'a Chart, tree: Tree<'a>) -> Result<Resol
     )?;
     let projections = projections(&tree)?;
     let widgets = widgets(chart, &tree)?;
+    // The id of a widget is the id of no other part, whatever the partition of the part. The
+    // declarations of one widget on several plots are one widget, so they are no conflict.
+    for group in &widgets {
+        let mut parts = tree.identities().chain(
+            guides
+                .iter()
+                .map(|(identity, path)| (identity, path.as_str())),
+        );
+        let named = parts.find(|(identity, _)| identity.given_id() == Some(group.id.as_str()));
+        if let Some((_, path)) = named {
+            let member = &group.members[0];
+            return Err(ChartError::invalid(
+                format!("{}.id", tree.widget_path(member.site, member.index)),
+                format!(
+                    "the id `{}` of the widget is the id of `{path}`, and an id names one part \
+                     of a chart{}",
+                    group.id,
+                    group.widget.default_id_hint()
+                ),
+            ));
+        }
+    }
     let tables = table::tables(chart)?;
     let matches = table::matches(&tree, &scales, &projections, &tables)?;
     Ok(Resolved {
@@ -1059,203 +1122,212 @@ pub(crate) fn check_groups(tree: &Tree, groups: &[ScaleGroup]) -> Result<()> {
     Ok(())
 }
 
-/// One widget: the copies of one key that share it, as `Widget` describes, and the declaration
-/// that merges theirs.
+/// One widget: the declarations of one id, as `Widget` describes, and the declaration that
+/// merges theirs.
 pub struct WidgetGroup {
-    /// The key of the copies.
-    pub key: String,
+    /// The id of the widget, which owns its clause.
+    pub id: String,
     /// The declaration that merges the copies'. Its column is the first copy's, and its domain is
-    /// the first copy's, which for summary and data domains holds the merged fit, and each member
-    /// holds its own summary.
+    /// the first copy's, which for a summary holds the merged fit, and each member holds its own
+    /// summary.
     pub widget: proto::Widget,
     /// The copies, in tree order.
     pub members: Vec<WidgetMember>,
-    /// The identity of the anchor of the group, or `None` for a group that anchors at the root. A
-    /// clause of the widget names the anchor as its owner and its partition.
-    pub anchor: Option<Identity>,
-    /// The path of the innermost node that holds every layer of the group, whose part rules decide
-    /// how many times the widget draws.
+    /// The path of the innermost node that holds every plot and leaf of the group, whose part
+    /// rules decide how many times the widget draws.
     pub owner: String,
 }
 
-/// A copy of a widget: the layer that declares it, the column of the layer that the widget's
-/// clause checks, and where its part of the domain comes from.
+/// A copy of a widget: the plot or the leaf that declares it, and its part of a summary domain.
 pub struct WidgetMember {
-    /// The position of the layer in `Tree::layers`.
-    pub layer: usize,
-    /// The position of the copy in the layer's widgets.
+    /// The plot or the leaf that declares the copy.
+    pub site: WidgetSite,
+    /// The position of the copy among the widgets of its plot, and 0 for a leaf.
     pub index: usize,
-    /// The column of the layer's table, or a partition column of the layer.
-    pub column: String,
     /// The copy's summary, for a summary domain.
     pub summary: Option<proto::ValueRef>,
 }
 
-/// The type of `column` of `layer`: of its table, or of its partition value, without a
-/// dictionary.
-fn widget_column_type(layer: &Layer, column: &str) -> Option<arrow::datatypes::DataType> {
-    let data_type = match layer.table.column_by_name(column) {
-        Some(values) => values.data_type().clone(),
-        None => layer.partition.get(column)?.data_type().clone(),
+/// The type of the values of `widget`, without a dictionary: the type of the values of its
+/// domain, of the value of a check box of a selection, or a Boolean for a check box of a
+/// variable. `None` for a mode widget.
+fn widget_value_type(chart: &Chart, widget: &proto::Widget) -> Option<arrow::datatypes::DataType> {
+    use arrow::datatypes::DataType;
+    use proto::{widget::Kind, widget_domain::Domain};
+    let data_type = match widget.kind.as_ref()? {
+        Kind::Checkbox(checkbox) => match &checkbox.value {
+            Some(value) => chart.value(value).data_type().clone(),
+            None => DataType::Boolean,
+        },
+        _ => {
+            let values = match widget.domain()? {
+                Domain::Explicit(values) => values,
+                Domain::Summary(summary) => summary.values.as_ref()?,
+            };
+            match chart.value(values).data_type() {
+                DataType::List(field) => field.data_type().clone(),
+                _ => return None,
+            }
+        }
     };
     Some(crate::validate::dictionary_values(&data_type).clone())
 }
 
-/// The widgets of the layers of `tree`. The copies of one key whose layers share it at one node
-/// are one group. The copies of each group must agree, the columns of their layers have one type,
-/// and the anchor of each group other than the root has an identity.
+/// The widgets of `tree`. The declarations of one id are one group, wherever they stand. The
+/// copies of each group must agree, and their values have one type.
 pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
     let same = |a: proto::ValueRef, b: proto::ValueRef| {
         chart.value(&a).as_ref() == chart.value(&b).as_ref()
     };
     let mut groups: Vec<WidgetGroup> = Vec::new();
-    let mut group_of: HashMap<(&str, &str), usize> = HashMap::new();
-    for (position, layer) in tree.layers.iter().enumerate() {
-        for (index, declared) in layer.layer.widgets().iter().enumerate() {
-            let path = format!("{}.widgets[{index}]", layer.path);
-            let (anchor, identity) = anchor(tree, layer, &declared.key);
-            let summary = match declared.domain() {
-                Some(proto::widget_domain::Domain::Summary(summary)) => summary.values,
-                _ => None,
-            };
-            let member = WidgetMember {
-                layer: position,
-                index,
-                column: declared.column().to_string(),
-                summary,
-            };
-            match group_of.get(&(declared.key.as_str(), anchor)) {
-                Some(&group) => {
-                    let merged = &mut groups[group];
-                    let first = &merged.members[0];
-                    let first_path =
-                        format!("{}.widgets[{}]", tree.layers[first.layer].path, first.index);
-                    let types = (
-                        widget_column_type(&tree.layers[first.layer], &first.column),
-                        widget_column_type(layer, declared.column()),
-                    );
-                    if types.0 != types.1 {
-                        return Err(ChartError::invalid(
-                            path,
-                            format!(
-                                "the copies of the widget `{}` at `{first_path}` and here share \
-                                 one widget, and their columns hold different types{}",
-                                declared.key,
-                                declared.default_key_hint()
-                            ),
-                        ));
-                    }
-                    if let Err(reason) = merge::merge_widget(&mut merged.widget, declared, &same) {
-                        return Err(ChartError::invalid(
-                            path,
-                            format!(
-                                "the copies of the widget `{}` at `{first_path}` and here share \
-                                 one widget and {reason}{}",
-                                declared.key,
-                                declared.default_key_hint()
-                            ),
-                        ));
-                    }
-                    merged.owner = common_path(&merged.owner, &layer.path);
-                    merged.members.push(member);
+    let mut group_of: HashMap<&str, usize> = HashMap::new();
+    for declaration in &tree.widgets {
+        let declared = declaration.widget;
+        let site = declaration.site;
+        let summary = match declared.domain() {
+            Some(proto::widget_domain::Domain::Summary(summary)) => summary.values,
+            _ => None,
+        };
+        let member = WidgetMember {
+            site,
+            index: declaration.index,
+            summary,
+        };
+        match group_of.get(declared.id.as_str()) {
+            Some(&group) => {
+                let merged = &mut groups[group];
+                let first = &merged.members[0];
+                let first_path = tree.widget_path(first.site, first.index);
+                // The plots of a widget hold it together, and a leaf holds it alone. Two widgets
+                // of one selection can take keys of their own.
+                if matches!(first.site, WidgetSite::Leaf(_)) || matches!(site, WidgetSite::Leaf(_))
+                {
+                    let hint = match declared.selection() {
+                        Some(_) => declared.default_id_hint(),
+                        None => String::new(),
+                    };
+                    return Err(ChartError::invalid(
+                        declaration.path.clone(),
+                        format!(
+                            "the widget `{}` at `{first_path}` and here would draw twice, and a \
+                             widget draws in one place of its chart: declare it on the plots \
+                             that hold it together, or in one widget leaf{hint}",
+                            declared.id
+                        ),
+                    ));
                 }
-                None => {
-                    let identity = identity.ok_or_else(|| {
-                        ChartError::invalid(
-                            anchor,
-                            format!(
-                                "a resolve rule makes the widget `{}` independent above this \
-                                 node, so the node anchors one of its widgets and has an id",
-                                declared.key
-                            ),
-                        )
-                    })?;
-                    group_of.insert((declared.key.as_str(), anchor), groups.len());
-                    groups.push(WidgetGroup {
-                        key: declared.key.clone(),
-                        widget: declared.clone(),
-                        members: vec![member],
-                        anchor: identity,
-                        owner: layer.path.clone(),
-                    });
+                // The first copy keeps its own column and domain in the merged declaration, so
+                // its type is the type of the group.
+                let types = (
+                    widget_value_type(chart, member_widget(tree, first)),
+                    widget_value_type(chart, declared),
+                );
+                if types.0 != types.1 {
+                    return Err(ChartError::invalid(
+                        declaration.path.clone(),
+                        format!(
+                            "the copies of the widget `{}` at `{first_path}` and here are one \
+                             widget, and their values have different types{}",
+                            declared.id,
+                            declared.default_id_hint()
+                        ),
+                    ));
                 }
+                if let Err(reason) = merge::merge_widget(&mut merged.widget, declared, &same) {
+                    return Err(ChartError::invalid(
+                        declaration.path.clone(),
+                        format!(
+                            "the copies of the widget `{}` at `{first_path}` and here are one \
+                             widget and {reason}{}",
+                            declared.id,
+                            declared.default_id_hint()
+                        ),
+                    ));
+                }
+                merged.owner = common_path(&merged.owner, tree.site_path(site));
+                merged.members.push(member);
+            }
+            None => {
+                group_of.insert(declared.id.as_str(), groups.len());
+                groups.push(WidgetGroup {
+                    id: declared.id.clone(),
+                    widget: declared.clone(),
+                    members: vec![member],
+                    owner: tree.site_path(site).to_string(),
+                });
             }
         }
     }
     Ok(groups)
 }
 
-/// The anchor of the group of the widget `key` that `layer` declares: its path, and its identity,
-/// `Some(None)` for a group that anchors at the root, the node at a path of one step, and `None`
-/// for an anchor without an id.
-fn anchor<'t>(tree: &'t Tree, layer: &'t Layer, key: &str) -> (&'t str, Option<Option<Identity>>) {
-    let path = scope(tree, layer, Shares::Widget(key));
-    if path.matches('.').count() == 1 {
-        return (path, Some(None));
-    }
-    let identity = (tree.plots.iter())
-        .find(|plot| plot.path == path)
-        .and_then(|plot| plot.identity.named())
-        .or_else(|| {
-            (tree.layers.iter())
-                .find(|layer| layer.path == path)
-                .and_then(|layer| layer.identity.named())
-        })
-        .or_else(|| {
-            (tree.nodes.iter())
-                .find(|node| node.path == path)
-                .map(|node| &node.identity)
-        });
-    (path, identity.map(|identity| Some(identity.clone())))
-}
-
-/// The owner of the clause of the widget `key` that `layer` declares: its anchor's identity, or an
-/// identity with an empty id and no partition for a group that anchors at the root. `None` for an
-/// anchor without an id, which a valid chart does not have.
-pub(crate) fn widget_owner(tree: &Tree, layer: &Layer, key: &str) -> Option<Identity> {
-    let (_, identity) = anchor(tree, layer, key);
-    Some(identity?.unwrap_or(Identity::given("", BTreeMap::new())))
+/// The declaration of the copy `member` in `tree`.
+fn member_widget<'a>(tree: &Tree<'a>, member: &WidgetMember) -> &'a proto::Widget {
+    (tree.widgets.iter())
+        .find(|declaration| declaration.site == member.site && declaration.index == member.index)
+        .map(|declaration| declaration.widget)
+        .expect("a member is a declaration of the tree")
 }
 
 impl proto::Widget {
-    /// The selection and the column that the widget's kind writes, or `None` for a mode widget,
-    /// which sets the chart's modes.
-    pub fn target(&self) -> Option<(&str, &str)> {
+    /// What the widget's kind writes, or `None` for a mode widget, which sets the chart's modes.
+    pub fn target(&self) -> Option<&proto::widget_target::Target> {
         use proto::widget::Kind;
-        match self.kind.as_ref()? {
-            Kind::Slider(slider) => Some((&slider.selection, &slider.column)),
-            Kind::RangeSlider(slider) => Some((&slider.selection, &slider.column)),
-            Kind::Radio(radio) => Some((&radio.selection, &radio.column)),
-            Kind::Checkboxes(checkboxes) => Some((&checkboxes.selection, &checkboxes.column)),
-            Kind::Checkbox(checkbox) => Some((&checkbox.selection, &checkbox.column)),
+        let target = match self.kind.as_ref()? {
+            Kind::Slider(slider) => slider.target.as_ref(),
+            Kind::RangeSlider(slider) => slider.target.as_ref(),
+            Kind::Radio(radio) => radio.target.as_ref(),
+            Kind::Checkboxes(checkboxes) => checkboxes.target.as_ref(),
+            Kind::Checkbox(checkbox) => checkbox.target.as_ref(),
             Kind::Mode(_) => None,
+        };
+        target?.target.as_ref()
+    }
+
+    /// The selection and the column that the widget's kind writes, or `None` for a widget of a
+    /// variable and for a mode widget.
+    pub fn selection_target(&self) -> Option<&proto::SelectionTarget> {
+        match self.target()? {
+            proto::widget_target::Target::Selection(target) => Some(target),
+            proto::widget_target::Target::Variable(_) => None,
         }
     }
 
-    /// The name of the selection that the widget writes, or `None` for a mode widget.
+    /// The name of the selection that the widget writes, or `None` for a widget of a variable and
+    /// for a mode widget.
     pub fn selection(&self) -> Option<&str> {
-        self.target().map(|(selection, _)| selection)
+        (self.selection_target()).map(|target| target.selection.as_str())
     }
 
-    /// The key that a widget without a `key` takes: the name of its selection, or for a mode
-    /// widget, the name of its group or its toggle. Empty for a widget without a kind.
-    pub fn default_key(&self) -> &str {
+    /// The name of the variable that the widget sets, or `None` for a widget of a selection and
+    /// for a mode widget.
+    pub fn variable(&self) -> Option<&str> {
+        match self.target()? {
+            proto::widget_target::Target::Variable(name) => Some(name),
+            proto::widget_target::Target::Selection(_) => None,
+        }
+    }
+
+    /// The id that a widget without an `id` takes: the name of its selection or of its variable,
+    /// or for a mode widget, the name of its group or its toggle. Empty for a widget without a
+    /// kind.
+    pub fn default_id(&self) -> &str {
         use proto::{mode_widget::Modes, widget::Kind};
         match self.kind.as_ref() {
             Some(Kind::Mode(mode)) => match mode.modes.as_ref() {
                 Some(Modes::Group(name) | Modes::Toggle(name)) => name,
                 None => "",
             },
-            _ => self.selection().unwrap_or(""),
+            _ => (self.selection().or(self.variable())).unwrap_or(""),
         }
     }
 
-    /// The end of an error about the key of this widget, when its key is its default key: what
-    /// the default stands for, and the advice to give each widget an explicit `key`. Empty for a
-    /// widget whose key is not its default.
-    pub(crate) fn default_key_hint(&self) -> String {
+    /// The end of an error about the id of this widget, when its id is its default id: what the
+    /// default stands for, and the advice to give each widget an explicit `id`. Empty for a
+    /// widget whose id is not its default.
+    pub(crate) fn default_id_hint(&self) -> String {
         use proto::{mode_widget::Modes, widget::Kind};
-        if self.key.is_empty() || self.key != self.default_key() {
+        if self.id.is_empty() || self.id != self.default_id() {
             return String::new();
         }
         let of = match self.kind.as_ref() {
@@ -1264,11 +1336,14 @@ impl proto::Widget {
                 Some(Modes::Toggle(toggle)) => format!("a mode widget of the toggle `{toggle}`"),
                 None => return String::new(),
             },
-            _ => format!("a widget of the selection `{}`", self.default_key()),
+            _ => match self.variable() {
+                Some(variable) => format!("a widget of the variable `{variable}`"),
+                None => format!("a widget of the selection `{}`", self.default_id()),
+            },
         };
         format!(
-            ", and `{}` is the default key of {of}, so give each widget an explicit `key`",
-            self.key
+            ", and `{}` is the default id of {of}, so give each widget an explicit `id`",
+            self.id
         )
     }
 
@@ -1286,21 +1361,27 @@ impl proto::Widget {
         domain?.domain.as_ref()
     }
 
-    /// The column that the widget's kind writes, or an empty name for a mode widget.
+    /// The column of the widget's selection target, or an empty name for a widget of a variable
+    /// and for a mode widget.
     pub fn column(&self) -> &str {
-        self.target().map_or("", |(_, column)| column)
+        (self.selection_target()).map_or("", |target| target.column.as_str())
     }
 
-    /// The column that the widget's kind writes, to change, or `None` for a mode widget.
+    /// The column of the widget's selection target, to change, or `None` for a widget of a
+    /// variable and for a mode widget.
     pub(crate) fn column_mut(&mut self) -> Option<&mut String> {
         use proto::widget::Kind;
-        match self.kind.as_mut()? {
-            Kind::Slider(slider) => Some(&mut slider.column),
-            Kind::RangeSlider(slider) => Some(&mut slider.column),
-            Kind::Radio(radio) => Some(&mut radio.column),
-            Kind::Checkboxes(checkboxes) => Some(&mut checkboxes.column),
-            Kind::Checkbox(checkbox) => Some(&mut checkbox.column),
+        let target = match self.kind.as_mut()? {
+            Kind::Slider(slider) => slider.target.as_mut(),
+            Kind::RangeSlider(slider) => slider.target.as_mut(),
+            Kind::Radio(radio) => radio.target.as_mut(),
+            Kind::Checkboxes(checkboxes) => checkboxes.target.as_mut(),
+            Kind::Checkbox(checkbox) => checkbox.target.as_mut(),
             Kind::Mode(_) => None,
+        };
+        match target?.target.as_mut()? {
+            proto::widget_target::Target::Selection(target) => Some(&mut target.column),
+            proto::widget_target::Target::Variable(_) => None,
         }
     }
 }

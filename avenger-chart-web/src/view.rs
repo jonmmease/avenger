@@ -56,24 +56,40 @@ export interface ViewOptions {
   /** Hears each change of the chart by its reader, after the view applies it. */
   onChange?: (change: ChartChange) => void;
   /** Which changes `onChange` hears: each one, such as each move of a brush's drag, or the
-   * changes when a gesture settles, with the selections that the gesture wrote before it. */
+   * changes when a gesture settles, with the selections that the gesture wrote and the
+   * variables that it set before it. */
   reports?: "every" | "settled";
+  /** Hears the size that a chart of widgets alone lays out at, after the view first lays the
+   * chart out and whenever the size changes, so that an element can take its height from it. A
+   * chart with a plot takes the size of its canvas, and the view never calls it. */
+  onLayout?: (layout: ChartLayout) => void;
 }
 
 /** A change of a chart by its reader: the bytes of its change message, which a server reads
  * with avenger-chart's `ChangeMessage` and `setState` applies, the names of the selections that
- * it wrote, the modes that are on when it holds the modes, and whether its gesture ended. */
+ * it wrote, the names of the variables that it set, whose values the bytes hold, the modes that
+ * are on when it holds the modes, and whether its gesture ended. */
 export interface ChartChange {
   bytes: Uint8Array;
   selections: string[];
+  variables: string[];
   modes: string[] | null;
   settled: boolean;
+}
+
+/** The size that a chart of widgets alone lays out at, in CSS pixels: the width of its canvas,
+ * and the height that its widgets need at that width, whatever the height of the canvas. */
+export interface ChartLayout {
+  width: number;
+  height: number;
 }
 
 /** The parts of a chart's state that `state` writes. Each is `true` by default. */
 export interface StateParts {
   /** The clauses of every selection. */
   selections?: boolean;
+  /** The value of every variable. */
+  variables?: boolean;
   /** The modes that are on, for a chart that declares modes. */
   modes?: boolean;
   /** The domains of the scales that a pan or a zoom moved. */
@@ -81,9 +97,10 @@ export interface StateParts {
 }
 
 /** The parts of a change message that `setState` applies, each `true` by default. `selections`
- * also takes the names of the selections to apply. */
+ * and `variables` also take the names of the selections and of the variables to apply. */
 export interface ApplyParts {
   selections?: boolean | string[];
+  variables?: boolean | string[];
   modes?: boolean;
   views?: boolean;
 }
@@ -128,6 +145,8 @@ struct ViewOptions {
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_change: JsValue,
     reports: Option<ReportsOption>,
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    on_layout: JsValue,
 }
 
 /// Which changes a view reports, as the page names them.
@@ -143,6 +162,7 @@ enum ReportsOption {
 #[serde(default)]
 struct StateParts {
     selections: bool,
+    variables: bool,
     modes: bool,
     views: bool,
 }
@@ -151,6 +171,7 @@ impl Default for StateParts {
     fn default() -> Self {
         Self {
             selections: true,
+            variables: true,
             modes: true,
             views: true,
         }
@@ -161,7 +182,8 @@ impl Default for StateParts {
 #[derive(Deserialize)]
 #[serde(default)]
 struct ApplyParts {
-    selections: SelectionsPart,
+    selections: NamedPart,
+    variables: NamedPart,
     modes: bool,
     views: bool,
 }
@@ -169,26 +191,28 @@ struct ApplyParts {
 impl Default for ApplyParts {
     fn default() -> Self {
         Self {
-            selections: SelectionsPart::All(true),
+            selections: NamedPart::All(true),
+            variables: NamedPart::All(true),
             modes: true,
             views: true,
         }
     }
 }
 
-/// The selections that `setState` applies: all of them or none, or those of the names.
+/// The selections or the variables that `setState` applies: all of them or none, or those of the
+/// names.
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum SelectionsPart {
+enum NamedPart {
     All(bool),
     Names(Vec<String>),
 }
 
-impl SelectionsPart {
+impl NamedPart {
     fn takes(&self, name: &str) -> bool {
         match self {
-            SelectionsPart::All(all) => *all,
-            SelectionsPart::Names(names) => names.iter().any(|own| own == name),
+            NamedPart::All(all) => *all,
+            NamedPart::Names(names) => names.iter().any(|own| own == name),
         }
     }
 }
@@ -344,6 +368,10 @@ struct View {
     /// that made them. The app's callback must be `Send`, so it queues them here.
     changes: Arc<Mutex<Vec<ChartChange>>>,
     on_change: Option<Function>,
+    /// The callback that hears the size that a chart of widgets alone lays out at, and the size
+    /// that it last heard.
+    on_layout: Option<Function>,
+    layout: Cell<Option<[f32; 2]>>,
     /// The state of the app after its last step, which `state()` reads while the driver holds the
     /// app.
     state: RefCell<State>,
@@ -364,14 +392,17 @@ struct View {
     observer: RefCell<Option<Observer>>,
 }
 
-/// What `state()` reads of an app: the clauses of each selection, the modes that are on, or none
-/// for a chart that declares no modes, whose state then turns off no toggle of another chart, and
-/// the domain of each scale that a pan or a zoom moved.
+/// What `state()` reads of an app: the clauses of each selection, the value of each variable,
+/// the modes that are on, or none for a chart that declares no modes, whose state then turns off
+/// no toggle of another chart, and the domain of each scale that a pan or a zoom moved, with the
+/// size that a chart of widgets alone lays out at.
 #[derive(Default)]
 struct State {
     selections: BTreeMap<String, Vec<Clause>>,
+    variables: BTreeMap<String, ArrayRef>,
     modes: Option<Vec<String>>,
     views: Vec<(ScaleIdentity, ArrayRef)>,
+    layout: Option<[f32; 2]>,
 }
 
 impl State {
@@ -380,6 +411,8 @@ impl State {
             selections: (app.evaluator().selections().iter())
                 .map(|(name, state)| (name.clone(), state.clauses.clone()))
                 .collect(),
+            variables: app.evaluator().variables().clone(),
+            layout: app.content_size(),
             modes: (!app.chart().message().modes.is_empty())
                 .then(|| app.modes().into_iter().map(str::to_string).collect()),
             views: app.evaluator().scale_views(),
@@ -469,6 +502,8 @@ impl ChartView {
             updates,
             changes,
             on_change: options.on_change.dyn_into::<Function>().ok(),
+            on_layout: options.on_layout.dyn_into::<Function>().ok(),
+            layout: Cell::new(None),
             state: RefCell::new(State::of(app.state())),
             sheet: RefCell::new(sheet),
             scheme: Cell::new(scheme),
@@ -554,8 +589,8 @@ impl ChartView {
     }
 
     /// The bytes of a change message of the chart's state: the clauses of each of its selections,
-    /// the modes that are on, and the domain of each scale that a pan or a zoom moved, or the
-    /// parts of `parts`. `setState` applies it, such as to the view of the same chart after a
+    /// the value of each of its variables, the modes that are on, and the domain of each scale
+    /// that a pan or a zoom moved, or the parts of `parts`. `setState` applies it, such as to the view of the same chart after a
     /// reload. A chart that declares no modes gives no modes. It reads the state after the view's
     /// last step, so a call that changes the state shows in it once the view has applied it.
     pub fn state(
@@ -571,6 +606,12 @@ impl ChartView {
             selections: match parts.selections {
                 true => (state.selections.iter())
                     .map(|(name, clauses)| (name.clone(), clauses.clone()))
+                    .collect(),
+                false => Vec::new(),
+            },
+            variables: match parts.variables {
+                true => (state.variables.iter())
+                    .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
                 false => Vec::new(),
             },
@@ -590,11 +631,12 @@ impl ChartView {
 
     /// Applies a change message, such as `state()` or an `onChange` change, or the parts of it
     /// that `parts` names. Each selection that it holds takes its clauses, with the resolution that
-    /// the chart gives the selection, and one without clauses clears. Its modes, when it holds
+    /// the chart gives the selection, and one without clauses clears. Each variable that it holds
+    /// takes its value, when the value has the type of the variable. Its modes, when it holds
     /// them, turn on and turn off the chart's other toggles. Each scale whose domain it holds shows
     /// that domain, as a pan or a zoom leaves it. What the message does not hold stays as it is,
-    /// and a selection, a mode, or a scale that the chart does not declare is left out, so a page
-    /// can send one chart's changes to another. Throws for bytes that are not a change message of
+    /// and a selection, a variable, a mode, or a scale that the chart does not declare is left
+    /// out, so a page can send one chart's changes to another. Throws for bytes that are not a change message of
     /// this format version.
     #[wasm_bindgen(js_name = setState)]
     pub fn set_state(
@@ -612,6 +654,11 @@ impl ChartView {
         for (name, clauses) in change.selections {
             if parts.selections.takes(&name) {
                 self.view.updates.set_clauses(&name, clauses);
+            }
+        }
+        for (name, value) in change.variables {
+            if parts.variables.takes(&name) {
+                self.view.updates.set_variable(&name, value);
             }
         }
         if let (Some(on), true) = (change.modes, parts.modes) {
@@ -835,8 +882,32 @@ async fn drive(view: Rc<View>) {
         }
         *view.core.borrow_mut() = Some(core);
         report(&view);
+        report_layout(&view);
     }
     view.driving.set(false);
+}
+
+/// Passes the size that a chart of widgets alone lays out at to the page's `onLayout`, when it
+/// differs from the size that the callback last heard.
+fn report_layout(view: &Rc<View>) {
+    let Some(on_layout) = (view.on_layout.as_ref()).filter(|_| !view.destroyed.get()) else {
+        return;
+    };
+    let layout = view.state.borrow().layout;
+    let Some([width, height]) = layout.filter(|layout| view.layout.get() != Some(*layout)) else {
+        return;
+    };
+    view.layout.set(layout);
+    let object = Object::new();
+    for (key, value) in [("width", width), ("height", height)] {
+        let _ = Reflect::set(&object, &JsValue::from_str(key), &JsValue::from(value));
+    }
+    if let Err(error) = on_layout.call1(&JsValue::NULL, &object) {
+        web_sys::console::error_2(
+            &JsValue::from_str("avenger-chart-web: onLayout threw"),
+            &error,
+        );
+    }
 }
 
 /// Passes the changes that the app reported to the page's `onChange`, after the step that made
@@ -871,6 +942,10 @@ fn report(view: &Rc<View>) {
             .map(|(name, _)| JsValue::from_str(name))
             .collect();
         set("selections", names.into());
+        let names: Array = (change.variables.iter())
+            .map(|(name, _)| JsValue::from_str(name))
+            .collect();
+        set("variables", names.into());
         let modes = (change.modes.as_ref()).map_or(JsValue::NULL, |modes| {
             modes
                 .iter()

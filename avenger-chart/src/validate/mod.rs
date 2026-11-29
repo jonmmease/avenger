@@ -92,6 +92,7 @@ pub(crate) fn check(chart: &Chart) -> Result<()> {
         values: Values(&chart.values),
         selections,
     };
+    checker.variables()?;
     checker.node(root, "root", &tree::Scope::default())?;
     checker.initial_clauses()?;
     Ok(())
@@ -99,8 +100,9 @@ pub(crate) fn check(chart: &Chart) -> Result<()> {
 
 /// Checks a change of a chart, `message`, with the values that its references refer to, which are
 /// in range, against the rules of the format that the change decides alone: its required fields
-/// and its enums, one element in each value, a list for each domain, and the clauses of its
-/// selections and the partitions of its plots by the rules of a chart's.
+/// and its enums, one element in each value, a list for each domain, the clauses of its
+/// selections and the partitions of its plots by the rules of a chart's, and one value for each
+/// variable.
 pub(crate) fn change(message: &proto::ChartChange, values: &[ArrayRef]) -> Result<()> {
     if let Some(index) = values.iter().position(|value| value.len() != 1) {
         return Err(fail(
@@ -137,7 +139,21 @@ pub(crate) fn change(message: &proto::ChartChange, values: &[ArrayRef]) -> Resul
             values.clause(clause, &format!("selections[{index}].clauses[{position}]"))?;
         }
     }
-    Ok(())
+    let mut variables = Vec::with_capacity(message.variables.len());
+    for (index, variable) in message.variables.iter().enumerate() {
+        let path = format!("variables[{index}].value");
+        variables.push((
+            variable.name.as_str(),
+            values.key(variable.value.as_ref(), &path)?,
+        ));
+    }
+    keyed(
+        &variables,
+        |(name, _)| *name,
+        |a, b| a.1 == b.1,
+        "variables",
+        "variables",
+    )
 }
 
 /// Checks the rules that span the messages of `chart`, whose messages are each valid.

@@ -12,10 +12,11 @@ import "avenger/chart/v1/selection.proto";
 import "avenger/chart/v1/value.proto";
 
 // A change of a chart by its reader: the domains that a navigation settled, the clauses of the
-// selections that a gesture wrote, and the modes that are on. A `Fragment` carries it with the
-// values that its `ValueRef` fields refer to, so the domains and the clauses keep the types of
-// their columns. A change of one gesture holds what the gesture changed, and a change that
-// restores a chart's state holds every selection.
+// selections that a gesture wrote, the values of the variables that a gesture set, and the modes
+// that are on. A `Fragment` carries it with the values that its `ValueRef` fields refer to, so the
+// domains and the clauses keep the types of their columns, and the values of the variables their
+// types. A change of one gesture holds what the gesture changed, and a change that restores a
+// chart's state holds every selection and every variable.
 message ChartChange {
   // The domain that each scale a navigation moved shows when the navigation settles.
   repeated ScaleDomain domains = 1;
@@ -26,6 +27,8 @@ message ChartChange {
   ModesOn modes = 3;
   // Whether the gesture ended, at a release, a click, a double click, or a wheel that stopped.
   bool settled = 4;
+  // Each variable that the change writes, keyed by name, with its value.
+  repeated VariableValue variables = 5;
 }
 
 // The domain of one scale.
@@ -73,6 +76,15 @@ message SelectionClauses {
   string name = 1 [(avenger.chart.v1.required) = true];
   // The clauses, as `Selection.initial` holds them. None clears the selection.
   repeated Clause clauses = 2;
+}
+
+// The value of one variable.
+message VariableValue {
+  // The name of the variable, a variable of `Chart.variables`.
+  string name = 1 [(avenger.chart.v1.required) = true];
+  // The value, a scalar in the type of the variable, as `Variable.initial` describes, which can
+  // be null.
+  ValueRef value = 2 [(avenger.chart.v1.required) = true];
 }
 
 // The names of the modes that are on.

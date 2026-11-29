@@ -1,6 +1,6 @@
 //! The widgets of a chart in its app: a `Widgets` tool of slots, each of which draws one drawing of
 //! one widget of the last evaluation at its rectangle, and writes the widget's clause to its
-//! selection, or turns the chart's modes on and off, as its value changes.
+//! selection, sets its variable, or turns the chart's modes on and off, as its value changes.
 //!
 //! A `Widgets` tool holds a fixed set of widgets, and a chart update can change the widgets of the
 //! chart, so the tool holds [`SLOTS`] slots, and the slot at a position draws the drawing at that
@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use avenger_chart_eval::{Control, ControlState, ControlView, EvaluatedWidget, WidgetValue};
+use avenger_chart_eval::{
+    Control, ControlState, ControlView, EvaluatedWidget, WidgetValue, Written,
+};
 use avenger_eventstream::{
     scene::SceneGraphEvent,
     stream::{Disposition, Rebuild},
@@ -52,21 +54,21 @@ impl WidgetControls {
             .map(|widget| {
                 format!(
                     "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
-                    widget.key,
-                    widget.anchor,
+                    widget.id,
                     widget.target,
                     widget.title,
                     widget.spec,
                     widget.style,
-                    widget.side
+                    widget.side,
+                    widget.leaf
                 )
             })
             .collect::<Vec<_>>()
             .join("\n");
         self.drawings = (widgets.iter().enumerate())
-            .flat_map(|(index, widget)| {
-                (widget.rects.iter())
-                    .map(move |[x, y, width, height]| (index, Rect::new(*x, *y, *width, *height)))
+            .map(|(index, widget)| {
+                let [x, y, width, height] = widget.rect;
+                (index, Rect::new(x, y, width, height))
             })
             .take(SLOTS)
             .collect();
@@ -81,8 +83,8 @@ impl WidgetControls {
     }
 }
 
-/// The control of the widget `index` of the app, which reads its value from the widget's clause or
-/// the chart's modes and writes its clause or the modes.
+/// The control of the widget `index` of the app, which reads its value from the widget's clause,
+/// its variable, or the chart's modes, and writes its clause, its variable, or the modes.
 fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
     Control::new(
         widget,
@@ -98,14 +100,15 @@ impl ChartAppState {
         &self.controls.widgets
     }
 
-    /// The value of the widget `index`, from its clause or the chart's modes.
+    /// The value of the widget `index`, from its clause, its variable, or the chart's modes.
     fn widget_value(&self, index: usize) -> WidgetValue {
         self.evaluator.widget_value(&self.controls.widgets[index])
     }
 
-    /// Writes `value` of the widget `index`: its clause to its selection, or the chart's modes.
-    /// Reports the selection or the modes that are on, as settled when `settled` holds or the
-    /// widget is not a slider, whose gesture settles at its end.
+    /// Writes `value` of the widget `index`: its clause to its selection, the value of its
+    /// variable, or the chart's modes. Reports the selection, the variable, or the modes that are
+    /// on, as settled when `settled` holds or the widget is not a slider, whose gesture settles at
+    /// its end.
     fn write_widget(&mut self, index: usize, value: WidgetValue, settled: bool) -> Rebuild {
         let widget = self.controls.widgets[index].clone();
         let on = |state: &Self| -> Vec<String> {
@@ -114,9 +117,13 @@ impl ChartAppState {
         let before = on(self);
         let written = self.evaluator.write_widget(&widget, &value);
         let slider = matches!(value, WidgetValue::Number(_) | WidgetValue::Range(_));
-        let modes = match written {
-            Some(name) => {
-                self.touch(&name);
+        let modes = match &written {
+            Some(Written::Selection(name)) => {
+                self.touch(name);
+                None
+            }
+            Some(Written::Variable(name)) => {
+                self.touch_variable(name);
                 None
             }
             None => Some(on(self)).filter(|after| *after != before),
@@ -127,11 +134,13 @@ impl ChartAppState {
             modes,
             ..ChartChange::default()
         });
-        match turned {
+        match (turned, written) {
             // New modes change the tools that are active: the handles of the boxes and the
             // tooltips that show.
-            true => Rebuild::scene(BRUSH_SCENE).and_scene(TOOLTIP_SCENE),
-            false => Rebuild::scene(CHART_SCENE),
+            (true, _) => Rebuild::scene(BRUSH_SCENE).and_scene(TOOLTIP_SCENE),
+            // Nothing in the chart reads a variable, so only the widgets draw again.
+            (false, Some(Written::Variable(_))) => Rebuild::none(),
+            (false, _) => Rebuild::scene(CHART_SCENE),
         }
     }
 }

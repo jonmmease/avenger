@@ -246,6 +246,59 @@ fn fmt_formats_the_cells_of_a_document() {
     assert_eq!(avenger(&root, &["fmt", "--check", "reports"]).0, 0);
 }
 
+/// `render` runs a cell, a chart script, and an earlier query of a chart script as parts of their
+/// scripts, from the analysis of the whole text: a part fails for the errors that belong to it,
+/// and `check` reports every error.
+#[test]
+fn render_runs_the_parts_of_a_script_that_have_no_error() {
+    let (_directory, root) = project();
+    let out = tempfile::tempdir().unwrap();
+    let image = out.path().join("chart.svg").to_string_lossy().into_owned();
+    let render = |target: &str| avenger(&root, &["render", target, "-o", &image]);
+    let bars = "FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart";
+    // A `SET` of a variable that the widget of another cell sets is an error of the whole
+    // document at the `SET`: of its cell and of a later cell that reads the variable, and not
+    // of the cell of the widget.
+    let cells = [
+        "DECLARE least INT64 DEFAULT 100;\nFROM vega_datasets.cars |> AGGREGATE slider(least, Horsepower) AS chart".to_string(),
+        format!("SET least = 150;\n{bars}"),
+        bars.replace("|> AGGREGATE", "|> WHERE Horsepower >= least |> AGGREGATE"),
+    ];
+    let document: String = (cells.iter())
+        .map(|cell| format!("```{{avenger-sql}}\n{cell}\n```\n\n"))
+        .collect();
+    std::fs::create_dir_all(root.join("reports")).unwrap();
+    std::fs::write(root.join("reports/widget.qmd"), document).unwrap();
+    let (status, _, stderr) = render("reports/widget.qmd#1");
+    assert_eq!(status, 0, "{stderr}");
+    for cell in [2, 3] {
+        let (status, stdout, _) = render(&format!("reports/widget.qmd#{cell}"));
+        assert_eq!(status, 1, "cell {cell}");
+        assert!(stdout.contains("SET can't assign it"), "{stdout}");
+    }
+    // A chart script renders its last query beside a statement with an error that the query
+    // does not read, and `check` reports the error.
+    let script = format!("CREATE TEMP TABLE broken AS (FROM nope);\n{bars}\n");
+    std::fs::write(root.join("charts/part.av.sql"), script).unwrap();
+    let (status, _, stderr) = render("charts/part.av.sql");
+    assert_eq!(status, 0, "{stderr}");
+    let (status, stdout, _) = avenger(&root, &["check", "charts/part.av.sql"]);
+    assert_eq!(status, 1);
+    assert!(stdout.contains("part.av.sql:1:35: error:"), "{stdout}");
+    // A line at an earlier query runs the part of that query, whatever the later statements
+    // hold, and the script's value has its own error.
+    std::fs::write(
+        root.join("charts/part.av.sql"),
+        format!("{bars};\nFROM broken\n"),
+    )
+    .unwrap();
+    let (status, _, stderr) = render("charts/part.av.sql:1");
+    assert_eq!(status, 0, "{stderr}");
+    let (status, stdout, _) = render("charts/part.av.sql");
+    assert_eq!(status, 1);
+    assert!(stdout.contains("part.av.sql:2:6: error:"), "{stdout}");
+}
+
 /// A document whose cells read what earlier cells define: a temporary table of cell 1, read by
 /// cells 2, 4, and 5, a variable that cell 3 declares and cell 4 reads, and a table of cell 3
 /// with an error, which only cell 5 reads.
@@ -322,6 +375,64 @@ fn a_declare_starts_a_cell() {
     assert!(
         stdout.starts_with(
             "reports/late.qmd:4:1: error: a DECLARE comes before the other statements of its cell"
+        ),
+        "{stdout}"
+    );
+}
+
+/// The variable of a widget takes no `SET`, in any cell of its document: `check` reads the
+/// cells as one script, so the widget of one cell checks the `SET` and the widgets of the cells
+/// after it, which its own run does not read.
+#[test]
+fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
+    let (_directory, root) = project();
+    std::fs::create_dir_all(root.join("reports")).unwrap();
+    let cells = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 20;\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50]) AS controls\n```\n\n```{avenger-sql}\nSET bins = 30;\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50]) AS again\n```\n";
+    std::fs::write(root.join("reports/widgets.qmd"), cells).unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "reports/widgets.qmd"]);
+    assert_eq!(status, 1);
+    let errors: Vec<&str> = (stdout.lines())
+        .filter(|line| line.contains(": error: "))
+        .collect();
+    let [set, widgets] = errors.as_slice() else {
+        panic!("two errors: {stdout}");
+    };
+    assert!(
+        set.starts_with(
+            "reports/widgets.qmd:7:5: error: the widget `slider_1` sets `bins`, so SET can't \
+             assign it"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        widgets.starts_with(
+            "reports/widgets.qmd:8:45: error: the widgets `slider_1` and `slider_2` set `bins`, \
+             and one widget sets a variable"
+        ),
+        "{stdout}"
+    );
+}
+
+/// An id names one thing in a document: the widget of one cell whose `id` a mark of an earlier
+/// cell has is an error at the widget's `id`, since `check` reads the cells as one script.
+#[test]
+fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
+    let (_directory, root) = project();
+    std::fs::create_dir_all(root.join("reports")).unwrap();
+    let cells = "```{avenger-sql}\nDECLARE f SELECTION;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE checkboxes(f, Origin, id => 'cars') AS controls\n```\n";
+    std::fs::write(root.join("reports/ids.qmd"), cells).unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "reports/ids.qmd"]);
+    assert_eq!(status, 1);
+    let errors: Vec<&str> = (stdout.lines())
+        .filter(|line| line.contains(": error: "))
+        .collect();
+    let [id] = errors.as_slice() else {
+        panic!("one error: {stdout}");
+    };
+    assert!(
+        id.starts_with(
+            "reports/ids.qmd:7:66: error: the id `cars` names a mark and this widget, and an \
+             id names one part"
         ),
         "{stdout}"
     );

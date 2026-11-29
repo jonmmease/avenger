@@ -1,11 +1,14 @@
 //! Movies filtered by widgets, built with the builders of avenger-chart and shown by a chart app.
 //!
 //! The example reads the movies of `movie-search` in six genres and draws each movie's IMDB
-//! rating against its Rotten Tomatoes rating, colored by its genre. The layer of the movies
-//! declares three widgets that write the selection `filter`: a range slider of the years and a
-//! slider of the least IMDB rating above the plot, which share a row while the window is wide
-//! enough and wrap into two rows when it is not, and a check box list of the genres beside the
-//! plot. Each widget's domain fits the movies. The selection's resolution is intersect, so a movie
+//! rating against its Rotten Tomatoes rating, colored by its genre. Three widgets write the
+//! selection `filter`. The plot of the movies declares a range slider of the years and a slider
+//! of the least IMDB rating, which stand above the plot in its guide area, share a row while the
+//! window is wide enough, and wrap into two rows when it is not. Their domains fit a summary of
+//! the movies' values. A
+//! check box list of the genres is a widget leaf: it stands in a cell of its own beside the plot,
+//! at the width that it sets, where its items run in a column, and it lists the genres that it
+//! names, since a leaf reads no table. The selection's resolution is intersect, so a movie
 //! matches it when it is inside every widget's clause, and the plot fades the movies outside it.
 //!
 //! A widget at its clear state, a range over every year, a rating at its least, or every genre
@@ -92,34 +95,45 @@ fn movies() -> RecordBatch {
     RecordBatch::try_from_iter(columns).unwrap()
 }
 
-/// A domain that fits the movies' values of the widget's column.
-fn fitted() -> WidgetDomainBuilder {
-    WidgetDomain::data(WidgetDataDomain::builder())
+/// A domain that fits a summary of the movies' values of `column`: its values.
+fn fitted(movies: &RecordBatch, column: &str) -> WidgetDomainBuilder {
+    let values = movies.column_by_name(column).unwrap().clone();
+    WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(values)))
 }
 
-/// The widgets of the movies: the years and the least IMDB rating above the plot, and the genres
-/// beside it.
-fn widgets() -> [WidgetBuilder; 3] {
+/// The width of the leaf of the genres, in pixels.
+const GENRES_WIDTH: f64 = 150.0;
+
+/// The widgets of the plot of the movies, which stand above it: the years and the least IMDB
+/// rating.
+fn sliders(movies: &RecordBatch) -> [WidgetBuilder; 2] {
     let years = Widget::range_slider(
-        RangeSliderWidget::new(FILTER, YEAR, fitted())
+        RangeSliderWidget::new(SelectionTarget::new(FILTER, YEAR), fitted(movies, YEAR))
             .step(1.0)
             .readout(Labels::builder().format("d")),
     )
-    .key("years")
+    .id("years")
     .title("Years");
     let rating = Widget::slider(
-        SliderWidget::new(FILTER, IMDB, fitted())
+        SliderWidget::new(SelectionTarget::new(FILTER, IMDB), fitted(movies, IMDB))
             .comparison(SliderComparison::AtLeast)
             .step(0.1)
             .readout(Labels::builder().format(".1f")),
     )
-    .key("rating")
+    .id("rating")
     .title("IMDB rating at least");
-    let genres = Widget::checkboxes(CheckboxesWidget::new(FILTER, GENRE, fitted()))
-        .key("genres")
-        .orient(Side::Right)
-        .title("Genres");
-    [years, rating, genres]
+    [years, rating]
+}
+
+/// The check box list of the genres, the widget of a leaf, which lists the genres by name.
+fn genres() -> WidgetBuilder {
+    Widget::checkboxes(CheckboxesWidget::new(
+        SelectionTarget::new(FILTER, GENRE),
+        WidgetDomain::explicit(GENRES.to_vec()),
+    ))
+    .id("genres")
+    .width(GENRES_WIDTH)
+    .title("Genres")
 }
 
 /// The opacity of the movies: opaque inside the selection, and faded outside it.
@@ -153,7 +167,8 @@ fn tooltip() -> TooltipBuilder {
         ])
 }
 
-/// The chart: the movies' ratings, colored by genre, with the widgets that filter them.
+/// The chart: the movies' ratings, colored by genre, with the sliders that filter them, in a row
+/// with the leaf of the genres.
 fn chart(movies: &RecordBatch) -> Chart {
     let symbols = CartesianLayer::symbol(
         movies.clone(),
@@ -162,18 +177,19 @@ fn chart(movies: &RecordBatch) -> Chart {
             .y(axis(IMDB, "IMDB rating"))
             .color(GENRE)
             .opacity(filtered()),
-    )
-    .widgets(widgets());
-    Chart::builder(
-        Plot::cartesian([symbols])
-            .id("movies")
-            .tools([ToolBuilder::from(tooltip())]),
-    )
-    .number_format_syntax("d3")
-    .datetime_format_syntax("d3")
-    .selections([Selection::new(FILTER, SelectionResolution::Intersect)])
-    .build()
-    .unwrap()
+    );
+    let plot = Plot::cartesian([symbols])
+        .id("movies")
+        .tools([ToolBuilder::from(tooltip())])
+        .widgets(sliders(movies));
+    let row = Concat::new(Direction::Row)
+        .children([NodeBuilder::from(plot), WidgetNode::new(genres()).into()]);
+    Chart::builder(row)
+        .number_format_syntax("d3")
+        .datetime_format_syntax("d3")
+        .selections([Selection::new(FILTER, SelectionResolution::Intersect)])
+        .build()
+        .unwrap()
 }
 
 fn engine() -> LabelEngine {
@@ -200,12 +216,6 @@ fn cascade() -> Arc<Cascade> {
     Arc::new(Cascade::new(
         &StyleTable::new().with_author(sheet, Env::new()),
     ))
-}
-
-/// The key of the widget that wrote a clause of `owner`, which names the widget's key and its
-/// anchor, apart by NUL characters.
-fn widget_key(owner: &str) -> &str {
-    owner.split('\0').nth(1).unwrap_or(owner)
 }
 
 /// A condition as text: the ends of a range, a null end unbounded, or the values of a set.
@@ -239,17 +249,14 @@ fn describe(condition: &Condition) -> String {
     }
 }
 
-/// The clause of each widget of the settled selection, as text, by the widget's key.
+/// The clause of each widget of the settled selection, as text, by the widget's id, the owner of
+/// its clause.
 fn clauses(change: &ChartChange) -> Vec<String> {
     (change.selections.iter())
         .flat_map(|(_, clauses)| clauses.iter())
         .map(|clause| {
             let conditions = clause.conditions.iter().map(describe).collect::<Vec<_>>();
-            format!(
-                "{}: {}",
-                widget_key(&clause.owner),
-                conditions.join(" and ")
-            )
+            format!("{}: {}", clause.owner, conditions.join(" and "))
         })
         .collect()
 }

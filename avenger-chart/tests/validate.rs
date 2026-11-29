@@ -1452,7 +1452,7 @@ fn a_class_is_not_empty_and_holds_no_whitespace() {
     read(parts).unwrap();
 }
 
-/// The base chart with a selection `filters` and `widget` declared on its layer.
+/// The base chart with a selection `filters` and `widget` declared on its plot.
 fn with_widget(
     widget: proto::Widget,
     values: Vec<ArrayRef>,
@@ -1463,7 +1463,7 @@ fn with_widget(
         resolution: proto::SelectionResolution::Intersect as i32,
         ..Default::default()
     }];
-    layer_mut(&mut parts.0).widgets = vec![widget];
+    plot_mut(&mut parts.0).widgets = vec![widget];
     parts.2 = values;
     parts
 }
@@ -1471,7 +1471,7 @@ fn with_widget(
 /// A widget of `kind` that writes `filters` over the column `a`.
 fn widget(kind: proto::widget::Kind) -> proto::Widget {
     let mut widget = proto::Widget {
-        key: "a".to_string(),
+        id: "a".to_string(),
         kind: Some(kind),
         ..Default::default()
     };
@@ -1481,43 +1481,28 @@ fn widget(kind: proto::widget::Kind) -> proto::Widget {
     widget
 }
 
-/// The selection and the column of a widget's kind, to change.
-fn target_of(widget: &mut proto::Widget) -> (&mut String, &mut String) {
-    use proto::widget::Kind;
-    match widget.kind.as_mut().expect("a widget has a kind") {
-        Kind::Slider(slider) => (&mut slider.selection, &mut slider.column),
-        Kind::RangeSlider(slider) => (&mut slider.selection, &mut slider.column),
-        Kind::Radio(radio) => (&mut radio.selection, &mut radio.column),
-        Kind::Checkboxes(checkboxes) => (&mut checkboxes.selection, &mut checkboxes.column),
-        Kind::Checkbox(checkbox) => (&mut checkbox.selection, &mut checkbox.column),
-        Kind::Mode(_) => panic!("a mode widget has no selection"),
-    }
-}
-
-fn data_domain() -> Option<proto::WidgetDomain> {
-    Some(proto::WidgetDomain {
-        domain: Some(proto::widget_domain::Domain::Data(
-            proto::WidgetDataDomain::default(),
-        )),
-    })
-}
-
 fn explicit_domain(index: u32) -> Option<proto::WidgetDomain> {
     Some(proto::WidgetDomain {
         domain: Some(proto::widget_domain::Domain::Explicit(ValueRef { index })),
     })
 }
 
+/// A slider over the explicit domain of value 0, with the step of value `step`.
 fn slider(comparison: proto::SliderComparison, step: Option<u32>) -> proto::widget::Kind {
     proto::widget::Kind::Slider(proto::SliderWidget {
-        domain: data_domain(),
+        domain: explicit_domain(0),
         comparison: comparison as i32,
         step: step.map(|index| ValueRef { index }),
         ..Default::default()
     })
 }
 
-const WIDGET: &str = "root.plot.cartesian.layers[0].widgets[0]";
+const WIDGET: &str = "root.plot.widgets[0]";
+
+/// The ends of a slider's domain.
+fn ends() -> ArrayRef {
+    floats(vec![0.0, 10.0])
+}
 
 fn one(value: f64) -> ArrayRef {
     Arc::new(Float64Array::from(vec![value]))
@@ -1525,15 +1510,15 @@ fn one(value: f64) -> ArrayRef {
 
 #[test]
 fn each_kind_of_widget_reads() {
-    let step = vec![one(0.5)];
+    let step = vec![ends(), one(0.5)];
     for (kind, values) in [
         (
-            slider(proto::SliderComparison::Equal, Some(0)),
+            slider(proto::SliderComparison::Equal, Some(1)),
             step.clone(),
         ),
-        (slider(proto::SliderComparison::AtLeast, None), vec![]),
+        (slider(proto::SliderComparison::AtLeast, None), vec![ends()]),
         (
-            slider(proto::SliderComparison::AtMost, Some(0)),
+            slider(proto::SliderComparison::AtMost, Some(1)),
             step.clone(),
         ),
         (
@@ -1563,10 +1548,10 @@ fn each_kind_of_widget_reads() {
         ),
         (
             proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
-                domain: data_domain(),
+                domain: summary_domain(0),
                 ..Default::default()
             }),
-            vec![],
+            vec![floats(vec![3.0, 1.0, 3.0])],
         ),
         (
             proto::widget::Kind::Checkbox(proto::CheckboxWidget {
@@ -1581,72 +1566,65 @@ fn each_kind_of_widget_reads() {
 }
 
 #[test]
-fn a_widget_names_its_selection_column_and_kind() {
+fn a_widget_names_its_selection_and_its_kind() {
     let valid = || widget(slider(proto::SliderComparison::AtLeast, None));
     let mut unknown = valid();
     *target_of(&mut unknown).0 = "brush".to_string();
     invalid(
-        with_widget(unknown, vec![]),
-        &format!("{WIDGET}.slider.selection"),
+        with_widget(unknown, vec![ends()]),
+        &format!("{WIDGET}.slider.target.selection.selection"),
         "no selection `brush`",
     );
+    // The column is a name alone, which no table of the chart needs to hold.
     let mut absent = valid();
     *target_of(&mut absent).1 = "c".to_string();
-    invalid(
-        with_widget(absent, vec![]),
-        &format!("{WIDGET}.slider.column"),
-        "no column `c`",
-    );
+    read(with_widget(absent, vec![ends()])).unwrap();
     let mut unselected = valid();
     target_of(&mut unselected).0.clear();
     invalid(
-        with_widget(unselected, vec![]),
-        &format!("{WIDGET}.slider.selection"),
+        with_widget(unselected, vec![ends()]),
+        &format!("{WIDGET}.slider.target.selection.selection"),
         "`selection` is required",
     );
     let mut kindless = valid();
     kindless.kind = None;
-    invalid(with_widget(kindless, vec![]), WIDGET, "`kind` is required");
-    let mut parts = with_widget(valid(), vec![]);
-    layer_mut(&mut parts.0).widgets.push(valid());
     invalid(
-        parts,
-        "root.plot.cartesian.layers[0].widgets[1].key",
-        "at most once",
+        with_widget(kindless, vec![ends()]),
+        WIDGET,
+        "`kind` is required",
     );
 }
 
 #[test]
-fn a_widget_without_a_key_takes_the_name_of_its_selection() {
+fn a_widget_without_an_id_takes_the_name_of_its_selection() {
     let mut keyless = widget(slider(proto::SliderComparison::AtLeast, None));
-    keyless.key.clear();
-    let chart = read(with_widget(keyless, vec![])).unwrap();
+    keyless.id.clear();
+    let chart = read(with_widget(keyless, vec![ends()])).unwrap();
     let mut message = chart.message().clone();
-    assert_eq!(layer_mut(&mut message).widgets[0].key, "filters");
+    assert_eq!(plot_mut(&mut message).widgets[0].id, "filters");
 }
 
 #[test]
-fn two_widgets_of_one_selection_without_keys_in_one_layer_fail_at_the_default_key() {
+fn two_widgets_of_one_selection_without_ids_in_one_plot_fail_at_the_default_id() {
     let keyless = || {
         let mut keyless = widget(slider(proto::SliderComparison::AtLeast, None));
-        keyless.key.clear();
+        keyless.id.clear();
         keyless
     };
-    let mut parts = with_widget(keyless(), vec![]);
-    layer_mut(&mut parts.0).widgets.push(keyless());
+    let mut parts = with_widget(keyless(), vec![ends()]);
+    plot_mut(&mut parts.0).widgets.push(keyless());
     let error = read(parts).unwrap_err().to_string();
     assert!(
-        error.contains("root.plot.cartesian.layers[0].widgets[1].key")
-            && error.contains("declares the key `filters` at most once")
-            && error
-                .contains("`filters` is the default key of a widget of the selection `filters`")
-            && error.contains("give each widget an explicit `key`"),
+        error.contains("root.plot.widgets[1].id")
+            && error.contains("declares the id `filters` of a widget at most once")
+            && error.contains("`filters` is the default id of a widget of the selection `filters`")
+            && error.contains("give each widget an explicit `id`"),
         "{error}"
     );
 }
 
 #[test]
-fn a_widget_domain_fits_its_kind_and_its_column() {
+fn a_widget_domain_fits_its_kind() {
     let slider_path = format!("{WIDGET}.slider");
     let mut no_domain = widget(slider(proto::SliderComparison::AtLeast, None));
     if let Some(proto::widget::Kind::Slider(slider)) = no_domain.kind.as_mut() {
@@ -1676,13 +1654,6 @@ fn a_widget_domain_fits_its_kind_and_its_column() {
         &format!("{WIDGET}.range_slider.domain.explicit"),
         "two ends",
     );
-    invalid(
-        range(list_value(Arc::new(arrow::array::Int64Array::from(vec![
-            0, 10,
-        ])))),
-        &format!("{WIDGET}.range_slider.domain"),
-        "column holds Float64",
-    );
     let items = with_widget(
         widget(proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
             domain: explicit_domain(0),
@@ -1698,9 +1669,10 @@ fn a_widget_domain_fits_its_kind_and_its_column() {
     let mut fit = widget(slider(proto::SliderComparison::AtLeast, None));
     if let Some(proto::widget::Kind::Slider(slider)) = fit.kind.as_mut() {
         slider.domain = Some(proto::WidgetDomain {
-            domain: Some(proto::widget_domain::Domain::Data(
-                proto::WidgetDataDomain {
-                    sort: Some(proto::widget_data_domain::Sort::Direction(
+            domain: Some(proto::widget_domain::Domain::Summary(
+                proto::WidgetSummaryDomain {
+                    values: Some(ValueRef { index: 0 }),
+                    sort: Some(proto::widget_summary_domain::Sort::Direction(
                         proto::CategorySort::Ascending as i32,
                     )),
                     ..Default::default()
@@ -1709,35 +1681,17 @@ fn a_widget_domain_fits_its_kind_and_its_column() {
         });
     }
     invalid(
-        with_widget(fit, vec![]),
-        &format!("{slider_path}.domain.data.sort"),
+        with_widget(fit, vec![ends()]),
+        &format!("{slider_path}.domain.summary.sort"),
         "fits as an interval",
     );
-    // A slider runs over numbers, dates, or timestamps.
-    let mut strings = with_widget(
-        widget(slider(proto::SliderComparison::AtLeast, None)),
-        vec![],
-    );
-    strings.1 = vec![RecordBatch::try_from_iter([
-        (
-            "a",
-            Arc::new(StringArray::from(vec!["x", "y", "z"])) as ArrayRef,
-        ),
-        (
-            "b",
-            Arc::new(Float64Array::from(vec![4.0, 6.0, 5.0])) as ArrayRef,
-        ),
-    ])
-    .unwrap()];
-    symbol_mut(&mut strings.0).x = Some(column(
-        "a",
-        proto::Scale {
-            r#type: Some(scale::Type::Band(proto::BandScale::default())),
-            ..Default::default()
-        },
-    ));
+    // A slider runs over numbers, dates, or timestamps, which its domain holds.
+    let texts = list_value(Arc::new(StringArray::from(vec!["x", "y"])));
     invalid(
-        strings,
+        with_widget(
+            widget(slider(proto::SliderComparison::AtLeast, None)),
+            vec![texts],
+        ),
         &format!("{slider_path}.domain"),
         "numbers, dates, or timestamps",
     );
@@ -1747,22 +1701,25 @@ fn a_widget_domain_fits_its_kind_and_its_column() {
 fn a_slider_step_is_positive_and_an_equal_slider_has_one() {
     let step = format!("{WIDGET}.slider.step");
     invalid(
-        with_widget(widget(slider(proto::SliderComparison::Equal, None)), vec![]),
-        &step,
-        "writes the step's bin",
-    );
-    invalid(
         with_widget(
-            widget(slider(proto::SliderComparison::Unspecified, None)),
-            vec![],
+            widget(slider(proto::SliderComparison::Equal, None)),
+            vec![ends()],
         ),
         &step,
         "writes the step's bin",
     );
     invalid(
         with_widget(
-            widget(slider(proto::SliderComparison::AtLeast, Some(0))),
-            vec![one(0.0)],
+            widget(slider(proto::SliderComparison::Unspecified, None)),
+            vec![ends()],
+        ),
+        &step,
+        "writes the step's bin",
+    );
+    invalid(
+        with_widget(
+            widget(slider(proto::SliderComparison::AtLeast, Some(1))),
+            vec![ends(), one(0.0)],
         ),
         &step,
         "more than 0",
@@ -1770,63 +1727,404 @@ fn a_slider_step_is_positive_and_an_equal_slider_has_one() {
     let duration: ArrayRef = Arc::new(arrow::array::DurationSecondArray::from(vec![60]));
     invalid(
         with_widget(
-            widget(slider(proto::SliderComparison::AtLeast, Some(0))),
-            vec![duration],
+            widget(slider(proto::SliderComparison::AtLeast, Some(1))),
+            vec![ends(), duration],
         ),
         &step,
         "a number for a domain of numbers",
     );
 }
 
-#[test]
-fn a_checkbox_value_has_the_column_type() {
-    invalid(
-        with_widget(
-            widget(proto::widget::Kind::Checkbox(proto::CheckboxWidget {
-                value: Some(ValueRef { index: 0 }),
+/// A widget of a selection, on the plot when `leaf` is unset and as a leaf beside the plot when it
+/// is set.
+fn table_free(
+    widget: proto::Widget,
+    leaf: bool,
+    values: Vec<ArrayRef>,
+) -> (proto::Chart, Vec<RecordBatch>, Vec<ArrayRef>) {
+    let mut parts = with_widget(widget.clone(), values);
+    match leaf {
+        false => {}
+        true => {
+            plot_mut(&mut parts.0).widgets.clear();
+            let scatter = parts.0.root.take().unwrap();
+            parts.0.root = Some(concat(
+                proto::Direction::Row,
+                vec![support::leaf(widget), scatter],
+            ));
+        }
+    }
+    parts
+}
+
+const LEAF_WIDGET: &str = "root.concat.children[0].widget.widget";
+
+fn summary_domain(index: u32) -> Option<proto::WidgetDomain> {
+    Some(proto::WidgetDomain {
+        domain: Some(proto::widget_domain::Domain::Summary(
+            proto::WidgetSummaryDomain {
+                values: Some(ValueRef { index }),
                 ..Default::default()
-            })),
-            vec![Arc::new(StringArray::from(vec!["yes"]))],
-        ),
-        &format!("{WIDGET}.checkbox.value"),
-        "column holds Float64",
+            },
+        )),
+    })
+}
+
+/// A widget of a plot or of a leaf reads no table: its domain is explicit or a summary, and its
+/// column is a name that no table needs to hold.
+#[test]
+fn a_widget_reads_no_table() {
+    let texts = |values: &[&str]| list_value(Arc::new(StringArray::from(values.to_vec())));
+    for leaf in [false, true] {
+        let at = if leaf { LEAF_WIDGET } else { WIDGET };
+        let kinds = [
+            (
+                proto::widget::Kind::Slider(proto::SliderWidget {
+                    domain: explicit_domain(0),
+                    comparison: proto::SliderComparison::AtMost as i32,
+                    ..Default::default()
+                }),
+                vec![floats(vec![0.0, 10.0])],
+            ),
+            (
+                proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
+                    domain: summary_domain(0),
+                    ..Default::default()
+                }),
+                vec![floats(vec![3.0, 1.0, 7.0])],
+            ),
+            (
+                proto::widget::Kind::Radio(proto::RadioWidget {
+                    domain: explicit_domain(0),
+                    ..Default::default()
+                }),
+                vec![texts(&["Europe", "Japan"])],
+            ),
+            (
+                proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
+                    domain: summary_domain(0),
+                    ..Default::default()
+                }),
+                vec![texts(&["USA", "Japan", "USA"])],
+            ),
+            (
+                proto::widget::Kind::Checkbox(proto::CheckboxWidget {
+                    value: Some(ValueRef { index: 0 }),
+                    ..Default::default()
+                }),
+                vec![Arc::new(StringArray::from(vec!["Japan"])) as ArrayRef],
+            ),
+        ];
+        for (kind, values) in kinds {
+            // The column `origin` is in no table of the chart.
+            let mut declared = widget(kind);
+            *target_of(&mut declared).1 = "origin".to_string();
+            read(table_free(declared, leaf, values)).unwrap();
+        }
+        // The domain alone gives the type of the values, which a slider runs over.
+        invalid(
+            table_free(
+                widget(proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
+                    domain: summary_domain(0),
+                    ..Default::default()
+                })),
+                leaf,
+                vec![texts(&["a", "b"])],
+            ),
+            &format!("{at}.range_slider.domain"),
+            "numbers, dates, or timestamps",
+        );
+        let mut unknown = widget(proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
+            domain: explicit_domain(0),
+            ..Default::default()
+        }));
+        *target_of(&mut unknown).0 = "brush".to_string();
+        invalid(
+            table_free(unknown, leaf, vec![texts(&["USA"])]),
+            &format!("{at}.checkboxes.target.selection.selection"),
+            "no selection `brush`",
+        );
+    }
+}
+
+/// A plot declares an id at most once among its widgets.
+#[test]
+fn a_plot_declares_the_id_of_a_widget_once() {
+    let checkboxes = || {
+        widget(proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
+            domain: explicit_domain(0),
+            ..Default::default()
+        }))
+    };
+    let mut parts = table_free(checkboxes(), false, vec![floats(vec![1.0, 2.0])]);
+    plot_mut(&mut parts.0).widgets.push(checkboxes());
+    invalid(
+        parts,
+        "root.plot.widgets[1].id",
+        "a plot declares the id `a` of a widget at most once",
     );
 }
 
-/// A plot's layers share one projection, so its resolve sets none, and the keys of independent
-/// widgets are not empty and appear once.
+/// The width of a widget is more than 0, and a widget leaf has its widget.
 #[test]
-fn a_resolve_names_each_independent_widget_once() {
+fn a_widget_width_is_positive_and_a_leaf_has_a_widget() {
+    let mut wide = widget(slider(proto::SliderComparison::AtLeast, None));
+    wide.width = Some(240.0);
+    read(with_widget(wide.clone(), vec![ends()])).unwrap();
+    wide.width = Some(0.0);
+    invalid(
+        with_widget(wide, vec![ends()]),
+        &format!("{WIDGET}.width"),
+        "more than 0",
+    );
+    let mut parts = base();
+    parts.0.root = Some(proto::Node {
+        node: Some(node::Node::Widget(proto::WidgetNode::default())),
+    });
+    invalid(parts, "root.widget.widget", "`widget` is required");
+}
+
+/// A chart whose root is a widget leaf holds no table.
+#[test]
+fn a_chart_of_one_widget_leaf_reads() {
+    let mut message = chart(leaf(widget(proto::widget::Kind::Radio(
+        proto::RadioWidget {
+            domain: explicit_domain(0),
+            ..Default::default()
+        },
+    ))));
+    message.selections = vec![Selection {
+        name: "filters".to_string(),
+        resolution: proto::SelectionResolution::Intersect as i32,
+        ..Default::default()
+    }];
+    let items = list_value(Arc::new(StringArray::from(vec!["Europe", "Japan"])));
+    let chart = read((message, vec![], vec![items])).unwrap();
+    assert!(chart.tables().is_empty());
+    assert_eq!(chart.resolve().tree.leaves[0].path, "root.widget");
+}
+
+/// The base chart with the variable `level`, whose initial value is the last of `values`, and
+/// `widget`, which sets it, declared on its plot.
+fn with_variable(
+    mut widget: proto::Widget,
+    mut values: Vec<ArrayRef>,
+    initial: ArrayRef,
+) -> (proto::Chart, Vec<RecordBatch>, Vec<ArrayRef>) {
+    *target_mut(&mut widget) = variable_target("level");
+    values.push(initial);
+    let mut parts = with_widget(widget, values);
+    parts.0.variables = vec![variable("level", (parts.2.len() - 1) as u32)];
+    parts
+}
+
+/// The fields `low` and `high` of a range slider's variable.
+fn low_high(low: ArrayRef, high: ArrayRef) -> ArrayRef {
+    Arc::new(arrow::array::StructArray::from(vec![
+        (
+            Arc::new(Field::new("low", low.data_type().clone(), true)),
+            low,
+        ),
+        (
+            Arc::new(Field::new("high", high.data_type().clone(), true)),
+            high,
+        ),
+    ]))
+}
+
+/// Each kind sets a variable whose initial value has the type of the kind's value, which can be
+/// null.
+#[test]
+fn each_kind_of_widget_sets_a_variable_of_its_type() {
+    let texts = |values: &[&str]| list_value(Arc::new(StringArray::from(values.to_vec())));
+    let text = |value: Option<&str>| Arc::new(StringArray::from(vec![value])) as ArrayRef;
+    let slider = || {
+        proto::widget::Kind::Slider(proto::SliderWidget {
+            domain: explicit_domain(0),
+            ..Default::default()
+        })
+    };
+    let range = || {
+        proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
+            domain: summary_domain(0),
+            ..Default::default()
+        })
+    };
+    let radio = || {
+        proto::widget::Kind::Radio(proto::RadioWidget {
+            domain: explicit_domain(0),
+            ..Default::default()
+        })
+    };
+    let checkboxes = || {
+        proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
+            domain: explicit_domain(0),
+            ..Default::default()
+        })
+    };
+    let checkbox = || proto::widget::Kind::Checkbox(proto::CheckboxWidget::default());
+    let ends = || vec![floats(vec![0.0, 10.0])];
+    let origins = || vec![texts(&["Europe", "Japan"])];
+    let truth: ArrayRef = Arc::new(arrow::array::BooleanArray::from(vec![true]));
+    let null: ArrayRef = Arc::new(Float64Array::from(vec![None::<f64>]));
+    let valid: Vec<(proto::widget::Kind, Vec<ArrayRef>, ArrayRef)> = vec![
+        (slider(), ends(), one(4.0)),
+        (slider(), ends(), null),
+        (range(), ends(), low_high(one(2.0), one(8.0))),
+        (radio(), origins(), text(Some("Japan"))),
+        (radio(), origins(), text(None)),
+        (checkboxes(), origins(), texts(&["Japan"])),
+        (checkbox(), vec![], truth.clone()),
+    ];
+    for (kind, values, initial) in valid {
+        let chart = read(with_variable(widget(kind), values, initial)).unwrap();
+        assert_eq!(chart.variables()[0].name, "level");
+        assert_eq!(chart.resolve().widgets[0].widget.variable(), Some("level"));
+    }
+
+    let wrong: Vec<(proto::widget::Kind, &str, Vec<ArrayRef>, ArrayRef, &str)> = vec![
+        (
+            slider(),
+            "slider",
+            ends(),
+            text(Some("high")),
+            "a value of type Float64",
+        ),
+        (
+            range(),
+            "range_slider",
+            ends(),
+            one(2.0),
+            "a struct of the fields `low` and `high` of type Float64",
+        ),
+        (
+            range(),
+            "range_slider",
+            ends(),
+            low_high(one(2.0), text(Some("8"))),
+            "a struct of the fields `low` and `high`",
+        ),
+        (
+            radio(),
+            "radio",
+            origins(),
+            one(1.0),
+            "a value of type Utf8",
+        ),
+        (
+            checkboxes(),
+            "checkboxes",
+            origins(),
+            text(Some("Japan")),
+            "a list of Utf8",
+        ),
+        (
+            checkbox(),
+            "checkbox",
+            vec![],
+            one(1.0),
+            "a value of type Boolean",
+        ),
+    ];
+    for (kind, name, values, initial, reason) in wrong {
+        invalid(
+            with_variable(widget(kind), values, initial),
+            &format!("{WIDGET}.{name}.target.variable"),
+            reason,
+        );
+    }
+
+    // A widget of a variable writes no clause, so it takes no comparison and no value.
+    let mut compared = widget(slider());
+    if let Some(proto::widget::Kind::Slider(slider)) = compared.kind.as_mut() {
+        slider.comparison = proto::SliderComparison::AtLeast as i32;
+    }
+    invalid(
+        with_variable(compared, ends(), one(4.0)),
+        &format!("{WIDGET}.slider.comparison"),
+        "writes no clause",
+    );
+    let valued = widget(proto::widget::Kind::Checkbox(proto::CheckboxWidget {
+        value: Some(ValueRef { index: 0 }),
+        ..Default::default()
+    }));
+    invalid(
+        with_variable(valued, vec![truth.clone()], truth.clone()),
+        &format!("{WIDGET}.checkbox.value"),
+        "sets a Boolean, so it has no value",
+    );
+    // A check box of a selection has its value.
+    invalid(
+        with_widget(widget(checkbox()), vec![]),
+        &format!("{WIDGET}.checkbox.value"),
+        "a check box of a selection has the value",
+    );
+}
+
+/// A variable target names a variable of the chart, whose name no selection has, and the
+/// variables with one name are equal.
+#[test]
+fn the_variables_of_a_chart_are_keyed_by_name() {
+    let slider = || {
+        widget(proto::widget::Kind::Slider(proto::SliderWidget {
+            domain: explicit_domain(0),
+            ..Default::default()
+        }))
+    };
+    let ends = || vec![floats(vec![0.0, 10.0])];
+    let mut absent = with_variable(slider(), ends(), one(4.0));
+    absent.0.variables.clear();
+    invalid(
+        absent,
+        &format!("{WIDGET}.slider.target.variable"),
+        "the chart has no variable `level`",
+    );
+    let mut unnamed = with_variable(slider(), ends(), one(4.0));
+    unnamed.0.variables[0].name.clear();
+    invalid(unnamed, "variables[0].name", "`name` is required");
+    let mut unset = with_variable(slider(), ends(), one(4.0));
+    unset.0.variables[0].initial = None;
+    invalid(unset, "variables[0].initial", "`initial` is required");
+    let mut selection = with_variable(slider(), ends(), one(4.0));
+    selection.0.variables.push(variable("filters", 1));
+    invalid(
+        selection,
+        "variables[1].name",
+        "`filters` names a selection of the chart",
+    );
+    // Two variables with one name count as one when their values are equal.
+    let mut twice = with_variable(slider(), ends(), one(4.0));
+    twice.2.push(one(4.0));
+    twice.0.variables.push(variable("level", 2));
+    let chart = read(twice).unwrap();
+    assert_eq!(chart.variables().len(), 1);
+    let mut differ = with_variable(slider(), ends(), one(4.0));
+    differ.2.push(one(5.0));
+    differ.0.variables.push(variable("level", 2));
+    invalid(differ, "variables", "two variables with the key");
+    // The variables come in the order of their names.
+    let mut unordered = with_variable(slider(), ends(), one(4.0));
+    unordered.0.variables.push(variable("bins", 1));
+    let chart = read(unordered).unwrap();
+    let names: Vec<&str> = (chart.variables().iter())
+        .map(|variable| variable.name.as_str())
+        .collect();
+    assert_eq!(names, ["bins", "level"]);
+}
+
+/// A plot's layers share one projection, so its resolve sets none.
+#[test]
+fn a_resolve_of_a_plot_sets_no_projection() {
     let mut parts = base();
     plot_mut(&mut parts.0).resolve = Some(proto::Resolve {
         projection: proto::Sharing::Shared as i32,
         ..Default::default()
     });
     invalid(
-        parts.clone(),
+        parts,
         "root.plot.resolve.projection",
         "sets no `projection`",
     );
-    let resolve = |keys: &[&str]| {
-        Some(proto::Resolve {
-            independent_widgets: keys.iter().map(|key| key.to_string()).collect(),
-            ..Default::default()
-        })
-    };
-    plot_mut(&mut parts.0).resolve = resolve(&[""]);
-    invalid(
-        parts.clone(),
-        "root.plot.resolve.independent_widgets[0]",
-        "not empty",
-    );
-    plot_mut(&mut parts.0).resolve = resolve(&["magnitude", "magnitude"]);
-    invalid(
-        parts.clone(),
-        "root.plot.resolve.independent_widgets[1]",
-        "appears once",
-    );
-    plot_mut(&mut parts.0).resolve = resolve(&["magnitude", "depth"]);
-    read(parts).unwrap();
 }
 
 /// A track's share is more than 0, and a track has a maximum only with a share, in the tracks of
@@ -2180,11 +2478,11 @@ fn facets_and_widgets_always_show_their_labels() {
     invalid(
         with_widget(
             widget(proto::widget::Kind::Radio(proto::RadioWidget {
-                domain: data_domain(),
+                domain: summary_domain(0),
                 labels: hidden,
                 ..Default::default()
             })),
-            vec![],
+            vec![floats(vec![3.0, 1.0])],
         ),
         &format!("{WIDGET}.radio.labels.display"),
         "a widget always shows its labels",

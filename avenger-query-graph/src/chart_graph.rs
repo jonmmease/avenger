@@ -1,36 +1,46 @@
 //! The charts of one document as one graph: [`ChartGraph`] runs the plans of the charts for the
-//! clauses of the document's selections, and returns the rows of each chart.
+//! clauses of the document's selections and the values of the variables that its widgets set,
+//! and returns the rows of each chart.
 //!
 //! [`ChartGraph::new`] compiles the plans over their sources, and its graph is live.
-//! [`ChartGraph::bake`] runs a live graph once for empty selections and keeps what the plans read
-//! below their selections, so the baked graph reads no source, and runs where the sources are
-//! not, such as a page, without a server. A baked graph holds the tables that its plans scan,
-//! each the result of a node that reads no selection, the plan of each chart that reads a
-//! selection, above those tables, and each chart's rows for empty selections, which a host
-//! draws before any selection changes. [`ChartGraph::encode`] writes a baked graph as a file,
-//! and [`ChartGraph::decode`] reads the file as a baked graph, which runs as a native host runs
-//! a graph. The messages of a file are those of [`crate::proto`].
+//! [`ChartGraph::with_variables`] names the variables that the document's widgets set, each a
+//! [`ChartVariable`], and the values that the document computes from them, each a
+//! [`ChartValue`], which a run computes in their order before the charts.
+//! [`ChartGraph::bake`] runs a live graph once for empty selections and the first values of the
+//! variables, and keeps what the plans read below their selections and their variables, so the
+//! baked graph reads no source, and runs where the sources are not, such as a page, without a
+//! server. A baked graph holds the tables that its plans scan, each the result of a node that
+//! reads no selection and no variable, the plan of each chart and of each value that reads one,
+//! above those tables, and each chart's rows for the first state, which a host draws before
+//! anything changes. [`ChartGraph::encode`] writes a baked graph as a file, and
+//! [`ChartGraph::decode`] reads the file as a baked graph, which runs as a native host runs a
+//! graph. The messages of a file are those of [`crate::proto`].
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::Cursor,
     sync::Arc,
 };
 
-use avenger_chart_datafusion::codec::{Hosts, PlanCodec};
+use avenger_chart_datafusion::{
+    codec::{Hosts, PlanCodec},
+    functions::variable_value,
+};
 use avenger_selection::{Clause, Resolution, SelectionState};
 use datafusion::{
     arrow::{
         array::RecordBatch,
         compute::SortOptions,
-        datatypes::{DataType, Schema, SchemaRef},
+        datatypes::{DataType, Field, Schema, SchemaRef},
         ipc::{reader::StreamReader, writer::StreamWriter},
     },
     catalog::TableProvider,
     common::{
-        exec_datafusion_err, internal_err, plan_err, project_schema,
+        exec_datafusion_err, internal_err,
+        metadata::ScalarAndMetadata,
+        plan_err, project_schema,
         tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion},
-        Column, DataFusionError, ParamValues, Result,
+        Column, DataFusionError, ParamValues, Result, ScalarValue,
     },
     datasource::{provider_as_source, source_as_provider},
     execution::{SessionState, TaskContext},
@@ -47,14 +57,17 @@ use prost::Message;
 
 use crate::{
     cut::{cut_requests, cut_schema, kept_table, scan_under, CutSource, Kept},
-    graph::{Nodes, QueryGraph},
-    proto::{self, ChartFile, ChartGraphFile, OrderFile, ResultFile, SelectionFile, TableFile},
+    graph::{Nodes, QueryGraph, QueryNode},
+    proto::{
+        self, ChartFile, ChartGraphFile, OrderFile, ResultFile, SelectionFile, TableFile,
+        ValueFile, VariableFile,
+    },
     run::{node_key, projected, resolve, versions, Inputs},
     store::{ResultStore, StoreConfig},
 };
 
 /// The version of a graph's file, which a reader checks before it reads the rest.
-pub const FILE_VERSION: u32 = 2;
+pub const FILE_VERSION: u32 = 3;
 
 /// The bytes of the results that a baked graph's store keeps, and of the largest that it keeps.
 const STORE: StoreConfig = StoreConfig {
@@ -76,6 +89,50 @@ fn schema_bytes(schema: &Schema) -> Result<Vec<u8>> {
 fn schema_of(bytes: &[u8]) -> Result<SchemaRef> {
     let schema = protobuf::Schema::decode(bytes).map_err(invalid)?;
     Ok(Arc::new(Schema::try_from(&schema).map_err(invalid)?))
+}
+
+/// The name of the column of a value in a file.
+const VALUE: &str = "value";
+
+/// The bytes of `value` in a file: an Arrow IPC stream of one column and one row.
+fn value_bytes(value: &ScalarValue) -> Result<Vec<u8>> {
+    let array = value.to_array()?;
+    let field = Field::new(VALUE, array.data_type().clone(), true);
+    let schema = Arc::new(Schema::new(vec![field]));
+    let batch = RecordBatch::try_new(schema.clone(), vec![array])?;
+    let mut ipc = Vec::new();
+    let mut writer = StreamWriter::try_new(&mut ipc, &schema)?;
+    writer.write(&batch)?;
+    writer.finish()?;
+    drop(writer);
+    Ok(ipc)
+}
+
+/// The value of `bytes`, which [`value_bytes`] wrote.
+fn value_of(bytes: &[u8]) -> Result<ScalarValue> {
+    let mut reader = StreamReader::try_new(Cursor::new(bytes), None)?;
+    match reader.next() {
+        Some(batch) => {
+            let batch = batch?;
+            match (batch.num_columns(), batch.num_rows()) {
+                (1, 1) => ScalarValue::try_from_array(batch.column(0), 0),
+                _ => Err(invalid("a value of several columns or rows")),
+            }
+        }
+        None => Err(invalid("no value")),
+    }
+}
+
+/// The value of the one row and the first column of `batches`, the rows of the plan of a value
+/// whose schema is `schema`, or a null of the column's type for no row.
+fn first_value(batches: &[RecordBatch], schema: &Schema) -> Result<ScalarValue> {
+    match batches.iter().find(|batch| batch.num_rows() > 0) {
+        Some(batch) => ScalarValue::try_from_array(batch.column(0), 0),
+        None => match schema.fields().first() {
+            Some(field) => ScalarValue::try_from(field.data_type()),
+            None => plan_err!("the plan of a value has no column"),
+        },
+    }
 }
 
 /// The resolution of a selection as a file names it.
@@ -166,11 +223,33 @@ pub struct ChartSelection {
     pub fields: Option<Vec<String>>,
 }
 
+/// A variable of a document that a widget sets: its name, the placeholder of its value without
+/// `$`, and its first value, which gives its type. A run takes the value of the variable by its
+/// name, as it takes the clauses of a selection.
+#[derive(Clone, Debug)]
+pub struct ChartVariable {
+    pub name: String,
+    pub placeholder: String,
+    pub value: ScalarValue,
+}
+
+/// A value that a document computes from its variables, as the `SET` of a script variable or
+/// the `DEFAULT` of a later one does: the name of the variable that takes it, the placeholder of
+/// the value without `$`, and its plan, of one row and one column, which reads the variables and
+/// the values before it by their placeholders. A run computes the values in their order, and
+/// binds each for the plans after it.
+#[derive(Clone, Debug)]
+pub struct ChartValue {
+    pub name: String,
+    pub placeholder: String,
+    pub plan: LogicalPlan,
+}
+
 /// The file of a baked graph, with the number of its charts that travel with their plans, which
-/// run again where the file runs, and a warning for each chart that reads a selection and
-/// travels without its plan, so it does not follow the selections there. A file without a plan
-/// shows the charts of its rows for every state of its selections, so a host can draw them
-/// without the file.
+/// run again where the file runs, and a warning for each chart or value that reads a selection
+/// or a variable and travels without its plan, so it does not follow them there. A file without
+/// a plan shows the charts of its rows for every state of its selections and every value of its
+/// variables, so a host can draw them without the file.
 #[derive(Clone, Debug)]
 pub struct Encoded {
     pub bytes: Vec<u8>,
@@ -265,12 +344,13 @@ fn for_any_state(
     .data()
 }
 
-/// `plan` with the placeholder of each parameter of `ids` replaced by its value in `params`. The
-/// placeholders of selections stay, where `LogicalPlan::with_param_values` fails on a
-/// placeholder without a value.
+/// `plan` with the placeholder of each parameter that `bound` accepts, by its id, replaced by
+/// its value in `params`. The other placeholders stay, as those of selections and of the
+/// variables that a run binds, where `LogicalPlan::with_param_values` fails on a placeholder
+/// without a value.
 fn with_params(
     plan: LogicalPlan,
-    ids: &BTreeSet<String>,
+    bound: impl Fn(&str) -> bool,
     params: &ParamValues,
 ) -> Result<LogicalPlan> {
     plan.transform_up_with_subqueries(|plan| {
@@ -278,7 +358,7 @@ fn with_params(
         plan.map_expressions(|expr| {
             let name = names.save(&expr);
             let bound = expr.transform_up(|expr| match &expr {
-                Expr::Placeholder(Placeholder { id, .. }) if ids.contains(id) => {
+                Expr::Placeholder(Placeholder { id, .. }) if bound(id) => {
                     let value = params.get_placeholders_with_values(id)?;
                     Ok(Transformed::yes(Expr::Literal(value.value, value.metadata)))
                 }
@@ -314,24 +394,21 @@ struct Tables {
     tables: Vec<BakedTable>,
 }
 
-/// What a bake knows of the graph that it runs: the nodes, the columns of each node that the
-/// plans read for any state, and the result of each node for empty selections.
+/// What a bake knows of the graph that it runs: the nodes, whether each reads a selection or a
+/// variable that a run binds, the columns of each node that the plans read for any state, and
+/// the result of each node for the first state.
 struct Bake<'a> {
     nodes: &'a Nodes,
+    follows: Vec<bool>,
     columns: Vec<BTreeSet<usize>>,
     results: Vec<Option<Arc<Kept>>>,
 }
 
 impl Bake<'_> {
     /// The columns of the node at `index` that its table holds: the columns that the plans read,
-    /// or its first column when they read only its rows.
+    /// with its first column when they read only its rows.
     fn table_columns(&self, index: usize) -> Vec<usize> {
-        let columns: Vec<usize> = self.columns[index].iter().copied().collect();
-        let empty = self.nodes.nodes[index].plan.schema().fields().is_empty();
-        match columns.is_empty() && !empty {
-            true => vec![0],
-            false => columns,
-        }
+        self.columns[index].iter().copied().collect()
     }
 
     /// The result of the node at `index` with its table's columns.
@@ -352,9 +429,9 @@ impl Bake<'_> {
     }
 
     /// The plan of the node at `index` with the plans of the nodes below it that read a
-    /// selection in place of their cuts, and a scan of a table of `tables` at each cut over a
-    /// node that reads none. A cut is `cut_scan`'s projection over the scan of an input, with the
-    /// schema of the plan below it, so the plan below replaces the projection.
+    /// selection or a variable in place of their cuts, and a scan of a table of `tables` at each
+    /// cut over a node that reads none. A cut is `cut_scan`'s projection over the scan of an
+    /// input, with the schema of the plan below it, so the plan below replaces the projection.
     fn assemble(&self, index: usize, tables: &mut Tables) -> Result<LogicalPlan> {
         let node = &self.nodes.nodes[index];
         node.plan
@@ -370,7 +447,7 @@ impl Bake<'_> {
                     return Ok(Transformed::no(plan));
                 };
                 let input = node.inputs[cut.input];
-                if !self.nodes.nodes[input].reads.selections.is_empty() {
+                if self.follows[input] {
                     let below = self.assemble(input, tables)?;
                     return Ok(Transformed::new(below, true, TreeNodeRecursion::Jump));
                 }
@@ -419,7 +496,48 @@ fn tables_of(plan: &LogicalPlan, tables: &[BakedTable]) -> Result<Vec<usize>> {
     Ok(found)
 }
 
-/// A chart of a graph: the schema of its rows, its rows for empty selections, which a baked
+/// What the encoder of a graph's file checks a plan with: the graph's session and tables, the
+/// columns that the tools of the selections test, the hosts of the session, and the first values
+/// of the variables and of the values.
+struct Travel<'a> {
+    state: &'a SessionState,
+    tables: &'a [BakedTable],
+    fields: &'a BTreeMap<String, Option<Vec<String>>>,
+    hosts: Hosts,
+    context: TaskContext,
+    /// The ids of the placeholders that a run binds, and their first values.
+    bound: BTreeSet<String>,
+    first: ParamValues,
+}
+
+impl Travel<'_> {
+    /// The bytes of `plan` when it travels, with the tables of the file, `used`, and the tables
+    /// that the plan scans, by their positions among the graph's.
+    async fn of(&self, plan: &LogicalPlan, used: &[usize]) -> Result<(Vec<u8>, Vec<usize>)> {
+        let mut with_plan = used.to_vec();
+        for table in tables_of(plan, self.tables)? {
+            if !with_plan.contains(&table) {
+                with_plan.push(table);
+            }
+        }
+        let providers = (with_plan.iter())
+            .map(|table| self.tables[*table].provider.clone())
+            .collect();
+        let codec = PlanCodec::new(self.hosts.clone(), providers);
+        let bytes = codec.encode(plan)?;
+        // The reader's check: the plan decodes, optimizes, and plans in the graph's session, for
+        // a state that tests the selections' columns and the first values of the variables.
+        let decoded = for_any_state(codec.decode(&bytes, &self.context)?, self.fields)?;
+        let decoded = with_params(decoded, |id| self.bound.contains(id), &self.first)?;
+        let state = self.state;
+        state
+            .create_physical_plan(&state.optimize(&decoded)?)
+            .await?;
+        Ok((bytes, with_plan))
+    }
+}
+
+/// A chart of a graph: the schema of its rows, its rows for the first state, which a baked
 /// graph holds, and the position of its plan among the graph's plans, when it has one.
 #[derive(Clone)]
 struct Chart {
@@ -428,34 +546,109 @@ struct Chart {
     plan: Option<usize>,
 }
 
+/// A value of a graph: the name of the variable that takes it, the placeholder of the value
+/// without `$`, the value for the first values of the variables, which a baked graph holds, and
+/// the graph of its plan, when it has one. A value without a plan is its first value in every
+/// run.
+#[derive(Clone)]
+struct Value {
+    name: String,
+    placeholder: String,
+    first: Option<ScalarValue>,
+    graph: Option<QueryGraph>,
+}
+
 /// Where the plans of a graph read their rows.
 #[derive(Clone)]
 enum Source {
-    /// The sources of the charts' plans `plans`, which the graph compiled on `store` in `state`.
+    /// The sources of the charts' plans `plans` and of the values' plans `values`, which the
+    /// graph compiled on `store` in `state`.
     Live {
         store: ResultStore,
         state: SessionState,
         plans: Vec<LogicalPlan>,
+        values: Vec<LogicalPlan>,
     },
-    /// The graph's own tables `tables`, which its plans `plans` scan in `state`.
+    /// The graph's own tables `tables`, which its plans `plans` scan in `state`, and the plans
+    /// `values` of its values, one for each value, or none for a value without a plan.
     Baked {
         state: SessionState,
         tables: Vec<BakedTable>,
         plans: Vec<LogicalPlan>,
+        values: Vec<Option<LogicalPlan>>,
     },
 }
 
 /// The charts of one document as one graph, which returns the rows of each chart for the clauses
-/// of the document's selections. A live graph reads the sources of its plans. A baked graph
-/// reads its own tables, so it runs where the sources are not, and it encodes as a file. Clones
-/// share the graph.
+/// of the document's selections and the values of the variables that its widgets set. A live
+/// graph reads the sources of its plans. A baked graph reads its own tables, so it runs where
+/// the sources are not, and it encodes as a file. Clones share the graph.
 #[derive(Clone)]
 pub struct ChartGraph {
     graph: Option<QueryGraph>,
     charts: Vec<Chart>,
     selections: Vec<ChartSelection>,
+    variables: Vec<ChartVariable>,
+    values: Vec<Value>,
     params: ParamValues,
     source: Source,
+}
+
+/// `plan` with its subqueries as joins, by the rules of DataFusion's optimizer that rewrite them
+/// when a plan runs, in the optimizer's order: a comparison with `ANY` or `ALL` becomes a scalar
+/// subquery, an `IN` or an `EXISTS` subquery of a filter becomes a semi join, an anti join, or,
+/// inside another expression, as under an `OR`, a mark join whose mark the filter reads, and a
+/// scalar subquery becomes a join with its one row. The filter stays above the join with the
+/// rest of its predicate, so a read of a selection or of a variable beside the subquery stays
+/// where it was.
+///
+/// A graph rewrites its plans before it cuts them, for two reasons. The subquery is then a
+/// node of the graph, whose rows a run keeps, where the cells of a subquery expression are no
+/// nodes of their own. And DataFusion's message of a plan holds no `IN`, no `EXISTS`, no
+/// comparison with `ANY` or `ALL`, and no reference of a subquery to the query outside it, so
+/// only the joins pass through a graph's file. A subquery that the rules leave stays an
+/// expression.
+///
+/// Equal extension nodes stay equal: the rules name each join by a counter, so they would
+/// rewrite two copies of one node, such as the two references of an input that its readers
+/// share, to two plans. The rewrite takes each extension node once, innermost first, and gives
+/// every copy the one result. The counter is of the plan, so equal plans rewrite equally.
+fn subqueries_as_joins(plan: LogicalPlan) -> Result<LogicalPlan> {
+    use datafusion::optimizer::{
+        decorrelate_predicate_subquery::DecorrelatePredicateSubquery,
+        rewrite_set_comparison::RewriteSetComparison,
+        scalar_subquery_to_join::ScalarSubqueryToJoin, Optimizer, OptimizerContext,
+    };
+    let optimizer = Optimizer::with_rules(vec![
+        Arc::new(RewriteSetComparison::new()),
+        Arc::new(DecorrelatePredicateSubquery::new()),
+        Arc::new(ScalarSubqueryToJoin::new()),
+    ]);
+    let config = OptimizerContext::new();
+    let rewrite = |plan: LogicalPlan| optimizer.optimize(plan, &config, |_, _| {});
+    let mut rewritten: HashMap<LogicalPlan, LogicalPlan> = HashMap::new();
+    let plan = plan
+        .transform_up_with_subqueries(|node| {
+            if !matches!(node, LogicalPlan::Extension(_)) {
+                return Ok(Transformed::no(node));
+            }
+            if let Some(known) = rewritten.get(&node) {
+                return Ok(Transformed::yes(known.clone()));
+            }
+            let inputs = (node.inputs().into_iter().cloned())
+                .map(&rewrite)
+                .collect::<Result<Vec<_>>>()?;
+            let result = node.with_new_exprs(node.expressions(), inputs)?;
+            rewritten.insert(node, result.clone());
+            Ok(Transformed::yes(result))
+        })
+        .data()?;
+    rewrite(plan)
+}
+
+/// The id of the placeholder whose name is `placeholder`, as a plan holds it.
+fn id(placeholder: &str) -> String {
+    format!("${placeholder}")
 }
 
 impl ChartGraph {
@@ -463,8 +656,8 @@ impl ChartGraph {
     /// parameters and selection states are placeholders, with the values `params` of the
     /// parameters and the document's selections `selections`. It compiles the plans on `store`
     /// with `state`'s settings, as [`ResultStore::compile`] does, and runs nothing. Its plans
-    /// hold the aggregates of their charts and not a front end's declarations of them, so the
-    /// graph bakes.
+    /// plan in the session that bakes the graph, so the graph bakes: they hold the aggregates of
+    /// their charts, or the declarations that the session's hosts write.
     pub fn new(
         store: &ResultStore,
         state: &SessionState,
@@ -472,6 +665,9 @@ impl ChartGraph {
         params: ParamValues,
         selections: Vec<ChartSelection>,
     ) -> Result<Self> {
+        let plans = (plans.into_iter())
+            .map(subqueries_as_joins)
+            .collect::<Result<Vec<_>>>()?;
         let charts = (plans.iter().enumerate())
             .map(|(position, plan)| Chart {
                 schema: Arc::new(plan.schema().as_arrow().clone()),
@@ -487,13 +683,57 @@ impl ChartGraph {
             graph,
             charts,
             selections,
+            variables: Vec::new(),
+            values: Vec::new(),
             params,
             source: Source::Live {
                 store: store.clone(),
                 state: state.clone(),
                 plans,
+                values: Vec::new(),
             },
         })
+    }
+
+    /// The live graph with the variables `variables` that the document's widgets set, and the
+    /// values `values` that the document computes from them, in the order in which a run
+    /// computes them. The plans of the charts and of the values read each by its placeholder,
+    /// which the parameters of the graph do not name, so the parameters are named too.
+    pub fn with_variables(
+        mut self,
+        variables: Vec<ChartVariable>,
+        values: Vec<ChartValue>,
+    ) -> Result<Self> {
+        let Source::Live {
+            store,
+            state,
+            values: plans,
+            ..
+        } = &mut self.source
+        else {
+            return plan_err!("a baked graph holds its variables, and takes no others");
+        };
+        match &self.params {
+            ParamValues::List(list) if !list.is_empty() => {
+                return plan_err!(
+                    "a graph with variables names its parameters, and these are in a list"
+                )
+            }
+            ParamValues::List(_) => self.params = ParamValues::Map(HashMap::new()),
+            ParamValues::Map(_) => {}
+        }
+        for value in values {
+            let plan = subqueries_as_joins(value.plan)?;
+            self.values.push(Value {
+                name: value.name,
+                placeholder: value.placeholder,
+                first: None,
+                graph: Some(store.compile(state, vec![plan.clone()])?),
+            });
+            plans.push(plan);
+        }
+        self.variables = variables;
+        Ok(self)
     }
 
     /// Whether the graph is baked, so its plans read no source and it encodes.
@@ -501,33 +741,64 @@ impl ChartGraph {
         matches!(self.source, Source::Baked { .. })
     }
 
+    /// The ids of the placeholders that a run binds: those of the variables and of the values.
+    fn bound(&self) -> BTreeSet<String> {
+        (self.variables.iter().map(|variable| &variable.placeholder))
+            .chain(self.values.iter().map(|value| &value.placeholder))
+            .map(|placeholder| id(placeholder))
+            .collect()
+    }
+
     /// The graph baked: a graph that reads no source, whose plans plan in `session`, such as
     /// avenger-sql's `baked_session`. A baked graph bakes to itself.
     ///
-    /// The bake runs the graph once for empty selections. A chart that reads no selection keeps
-    /// its rows. A chart that reads one keeps its rows and its plan, above the tables of the
-    /// nodes that read none, with the values of its parameters. A table holds the columns that
-    /// the plans read for any state of the selections, and the columns that each selection's
-    /// tools test.
+    /// The bake runs the graph once for empty selections and the first values of the variables.
+    /// A chart that reads no selection and no variable keeps its rows. A chart that reads one
+    /// keeps its rows and its plan, above the tables of the nodes that read none, with the
+    /// values of its parameters, and so does a value. A table holds the columns that the plans
+    /// read for any state of the selections and any value of the variables, and the columns
+    /// that each selection's tools test.
     pub async fn bake(&self, session: &SessionState) -> Result<ChartGraph> {
         let Source::Live {
             store,
             state,
             plans,
+            values,
         } = &self.source
         else {
             return Ok(self.clone());
         };
-        let cut = store.compile_cut_scans(state, plans.clone())?;
+        // The first state: empty selections, the first value of each variable, and the values
+        // that the document computes from them.
+        let inputs = self.inputs(&BTreeMap::new(), &BTreeMap::new()).await?;
+        let params = &inputs.params;
+        let all: Vec<LogicalPlan> = plans.iter().chain(values).cloned().collect();
+        let cut = store.compile_cut_scans(state, all)?;
         let inner = &cut.inner;
-        let params = &self.params;
         let selections = &self.selections;
         let nodes = inner.direct.clone();
         let count = nodes.nodes.len();
         let fields = fields(selections);
+        let bound = self.bound();
+        // A node follows when a run can give it other rows: it reads a selection, or a variable
+        // or a value that a run binds.
+        let follows: Vec<bool> = (nodes.nodes.iter())
+            .map(|node| {
+                !node.reads.selections.is_empty()
+                    || node.reads.params.iter().any(|id| bound.contains(id))
+            })
+            .collect();
+        // The parameters that a node reads and that no run binds, whose values its plan holds.
+        let constant = |node: &QueryNode| {
+            let ids: BTreeSet<String> = (node.reads.params.iter())
+                .filter(|id| !bound.contains(*id))
+                .cloned()
+                .collect();
+            move |id: &str| ids.contains(id)
+        };
 
         // From the top down: the columns that the plans read of each node for any state of the
-        // selections, through the nodes that read a selection.
+        // selections and any value of the variables, through the nodes that follow.
         let mut columns: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
         let mut reached = vec![false; count];
         for top in &nodes.tops {
@@ -536,7 +807,7 @@ impl ChartGraph {
         }
         for index in (0..count).rev() {
             let node = &nodes.nodes[index];
-            if !reached[index] || node.reads.selections.is_empty() {
+            if !reached[index] || !follows[index] {
                 continue;
             }
             let shared: Vec<&String> = (node.reads.params.iter())
@@ -547,14 +818,20 @@ impl ChartGraph {
                     "the parameter {id} has the name of a selection, which a baked graph's plans cannot hold"
                 );
             }
-            if columns[index].is_empty() && !node.plan.schema().fields().is_empty() {
-                // A reader that needs only the rows keeps one column, as a run does.
+            if !node.plan.schema().fields().is_empty() {
+                // A reader that needs only the rows keeps the first column, as a run does. The
+                // baked graph cuts its plans on a store of its own, so a reader of its rows can
+                // read a node of this graph that another reader reads for its columns here, as
+                // when this store keeps a result of a subplan and cuts there. So each node that
+                // follows keeps its first column, whatever its readers read here.
                 columns[index].insert(0);
             }
+            // The placeholders of the variables stay, so the optimizer folds nothing on the
+            // first value of one, and the plan reads the columns that it reads for any value.
             let plan = for_any_state(projected(node, &columns[index])?, &fields)?;
             let plan = inner
                 .state
-                .optimize(&plan.with_param_values(params.clone())?)?;
+                .optimize(&with_params(plan, constant(node), params)?)?;
             let wanted = cut_requests(&plan, node.inputs.len())?;
             for (position, wanted) in wanted.into_iter().enumerate() {
                 if let Some(wanted) = wanted {
@@ -565,101 +842,164 @@ impl ChartGraph {
             }
         }
 
-        // The results for empty selections, with each table's columns.
-        let states = (selections.iter())
-            .map(|selection| {
-                let state = SelectionState::new(selection.resolution, Vec::new());
-                (selection.placeholder.clone(), state)
-            })
-            .collect();
-        let inputs = Inputs {
-            params: params.clone(),
-            selections: states,
-            ..Inputs::default()
-        };
+        // A table that the plans read only for its rows holds its first column, as a run keeps
+        // one for a reader of rows: an aggregate without a column, such as a slider with a
+        // `domain`, reads a table so.
+        for index in 0..count {
+            let empty = nodes.nodes[index].plan.schema().fields().is_empty();
+            if reached[index] && !follows[index] && columns[index].is_empty() && !empty {
+                columns[index].insert(0);
+            }
+        }
+
+        // The results for the first state, with each table's columns.
         let extra: Vec<(usize, BTreeSet<usize>)> = (0..count)
-            .filter(|index| reached[*index] && nodes.nodes[*index].reads.selections.is_empty())
+            .filter(|index| reached[*index] && !follows[*index])
             .map(|index| (index, columns[index].clone()))
             .collect();
         let resolved = resolve(&cut, &inputs, &extra).await?;
         let bake = Bake {
             nodes: &nodes,
+            follows,
             columns,
             results: resolved.results,
         };
 
         let mut tables = Tables::default();
-        let mut charts = Vec::with_capacity(nodes.tops.len());
+        let mut charts = Vec::with_capacity(plans.len());
         let mut baked = Vec::new();
+        let mut baked_values = Vec::with_capacity(values.len());
+        let mut firsts = Vec::with_capacity(values.len());
         for (position, top) in nodes.tops.iter().enumerate() {
             let node = &nodes.nodes[*top];
             let Some(first) = &bake.results[*top] else {
-                return internal_err!("the bake of a graph has no result of the chart {position}");
+                return internal_err!("the bake of a graph has no result of the plan {position}");
             };
-            let plan = match node.reads.selections.is_empty() {
-                true => None,
-                false => {
+            let plan = match bake.follows[*top] {
+                true => {
                     let plan = bake.assemble(*top, &mut tables)?;
-                    baked.push(with_params(plan, &node.reads.params, params)?);
-                    Some(baked.len() - 1)
+                    Some(with_params(plan, constant(node), params)?)
                 }
+                false => None,
             };
-            charts.push(Chart {
-                schema: Arc::new(node.plan.schema().as_arrow().clone()),
-                first: Some(first.clone()),
-                plan,
-            });
+            let schema: SchemaRef = Arc::new(node.plan.schema().as_arrow().clone());
+            if position < plans.len() {
+                let plan = plan.map(|plan| {
+                    baked.push(plan);
+                    baked.len() - 1
+                });
+                charts.push(Chart {
+                    schema,
+                    first: Some(first.clone()),
+                    plan,
+                });
+            } else {
+                let columns: Vec<usize> = (0..schema.fields().len()).collect();
+                let batches = first.project(&columns, schema.clone())?;
+                firsts.push(first_value(&batches, &schema)?);
+                baked_values.push(plan);
+            }
         }
-        Self::baked(session, tables.tables, baked, charts, selections.clone())
+        let values = (self.values.iter().zip(firsts))
+            .map(|(value, first)| Value {
+                first: Some(first),
+                graph: None,
+                ..value.clone()
+            })
+            .collect();
+        Self::baked(
+            session,
+            tables.tables,
+            baked,
+            charts,
+            selections.clone(),
+            self.variables.clone(),
+            values,
+            baked_values,
+        )
     }
 
-    /// The baked graph of `tables`, of the plans `plans` over them, which it compiles in `state`
-    /// on a store of its own, and of `charts`. Each chart's rows for empty selections go into
-    /// the store, so the first run computes nothing.
+    /// The baked graph of `tables`, of the plans `plans` of its charts `charts` over them, and
+    /// of its values `values` with their plans `value_plans`, which it compiles in `state` on a
+    /// store of its own. Each chart's rows and each value for the first state go into the store,
+    /// so the first run computes nothing.
+    #[allow(clippy::too_many_arguments)]
     fn baked(
         state: &SessionState,
         tables: Vec<BakedTable>,
         plans: Vec<LogicalPlan>,
         charts: Vec<Chart>,
         selections: Vec<ChartSelection>,
+        variables: Vec<ChartVariable>,
+        mut values: Vec<Value>,
+        value_plans: Vec<Option<LogicalPlan>>,
     ) -> Result<Self> {
+        let store = ResultStore::new(STORE);
         let graph = match plans.is_empty() {
             true => None,
-            false => Some(ResultStore::new(STORE).compile(state, plans.clone())?),
+            false => Some(store.compile(state, plans.clone())?),
         };
+        for (value, plan) in values.iter_mut().zip(&value_plans) {
+            value.graph = match plan {
+                Some(plan) => Some(store.compile(state, vec![plan.clone()])?),
+                None => None,
+            };
+        }
         let graph = ChartGraph {
             graph,
             charts,
             selections,
-            params: ParamValues::List(Vec::new()),
+            variables,
+            values,
+            params: ParamValues::Map(HashMap::new()),
             source: Source::Baked {
                 state: state.clone(),
                 tables,
                 plans,
+                values: value_plans,
             },
         };
         graph.seed()?;
         Ok(graph)
     }
 
-    /// The file of the graph, which is baked. A chart that reads no selection travels as its
-    /// rows. A chart that reads one travels as its rows and its plan, with the tables that the
-    /// plan scans. A plan that does not encode, or that does not decode and plan in the graph's
-    /// session, does not travel, and a warning names its chart and the reason.
+    /// The file of the graph, which is baked. A chart that reads no selection and no variable
+    /// travels as its rows. A chart that reads one travels as its rows and its plan, with the
+    /// tables that the plan scans, and a value travels as its first value and its plan. A plan
+    /// that does not encode, or that does not decode and plan in the graph's session, does not
+    /// travel, and a warning names its chart or its value, what it reads, and the reason.
     pub async fn encode(&self) -> Result<Encoded> {
         let Source::Baked {
             state,
             tables,
             plans,
+            values: value_plans,
         } = &self.source
         else {
             return plan_err!("a graph encodes after it bakes, since its file holds no source");
         };
         let fields = fields(&self.selections);
-        let hosts = Hosts::of(state.config());
-        let context = TaskContext::from(state);
         // The tables of the file, by their positions among the graph's.
         let mut used: Vec<usize> = Vec::new();
+        let travel = Travel {
+            state,
+            tables,
+            fields: &fields,
+            hosts: Hosts::of(state.config()),
+            context: TaskContext::from(state),
+            bound: self.bound(),
+            first: self.first_inputs()?.params,
+        };
+        // What the top node of `graph` reads, as a warning names it.
+        let reads = |graph: &QueryGraph, top: usize| {
+            let inner = &graph.inner;
+            let node = &inner.direct.nodes[inner.direct.tops[top]];
+            (node.reads.selections.keys())
+                .chain(node.reads.params.iter())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let mut charts = Vec::with_capacity(self.charts.len());
         let mut warnings = Vec::new();
         for (position, chart) in self.charts.iter().enumerate() {
@@ -672,47 +1012,48 @@ impl ChartGraph {
                 plan: None,
             };
             if let (Some(index), Some(graph)) = (chart.plan, &self.graph) {
-                let plan = &plans[index];
                 // The tables of a chart whose plan does not travel stay out of the file.
-                let mut with_chart = used.clone();
-                for table in tables_of(plan, tables)? {
-                    if !with_chart.contains(&table) {
-                        with_chart.push(table);
-                    }
-                }
-                let travels: Result<Vec<u8>> = async {
-                    let providers = (with_chart.iter())
-                        .map(|table| tables[*table].provider.clone())
-                        .collect();
-                    let codec = PlanCodec::new(hosts.clone(), providers);
-                    let bytes = codec.encode(plan)?;
-                    // The reader's check: the plan decodes, optimizes, and plans in the graph's
-                    // session, for a state that tests the selections' columns.
-                    let decoded = for_any_state(codec.decode(&bytes, &context)?, &fields)?;
-                    state
-                        .create_physical_plan(&state.optimize(&decoded)?)
-                        .await?;
-                    Ok(bytes)
-                }
-                .await;
-                match travels {
-                    Ok(bytes) => {
+                match travel.of(&plans[index], &used).await {
+                    Ok((bytes, with_chart)) => {
                         file.plan = Some(bytes);
                         used = with_chart;
                     }
-                    Err(error) => {
-                        let inner = &graph.inner;
-                        let node = &inner.direct.nodes[inner.direct.tops[index]];
-                        warnings.push(format!(
-                            "the chart {position} reads {} and does not follow it from the graph's file: {error}",
-                            (node.reads.selections.keys().cloned())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ))
-                    }
+                    Err(error) => warnings.push(format!(
+                        "the chart {position} reads {} and does not follow it from the graph's file: {error}",
+                        reads(graph, index)
+                    )),
                 }
             }
             charts.push(file);
+        }
+        let mut values = Vec::with_capacity(self.values.len());
+        for (value, plan) in self.values.iter().zip(value_plans) {
+            let Some(first) = &value.first else {
+                return internal_err!(
+                    "the value of `{}` of a baked graph has no value",
+                    value.name
+                );
+            };
+            let mut file = ValueFile {
+                name: value.name.clone(),
+                placeholder: value.placeholder.clone(),
+                first: value_bytes(first)?,
+                plan: None,
+            };
+            if let (Some(plan), Some(graph)) = (plan, &value.graph) {
+                match travel.of(plan, &used).await {
+                    Ok((bytes, with_value)) => {
+                        file.plan = Some(bytes);
+                        used = with_value;
+                    }
+                    Err(error) => warnings.push(format!(
+                        "the value of `{}` reads {} and does not follow it from the graph's file: {error}",
+                        value.name,
+                        reads(graph, 0)
+                    )),
+                }
+            }
+            values.push(file);
         }
 
         let tables = (used.iter())
@@ -738,6 +1079,16 @@ impl ChartGraph {
                 })
                 .collect(),
             datafusion: datafusion::DATAFUSION_VERSION.to_string(),
+            variables: (self.variables.iter())
+                .map(|variable| {
+                    Ok(VariableFile {
+                        name: variable.name.clone(),
+                        placeholder: variable.placeholder.clone(),
+                        value: value_bytes(&variable.value)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+            values,
         };
         Ok(Encoded {
             plans: (file.charts.iter())
@@ -793,51 +1144,186 @@ impl ChartGraph {
                 fields: None,
             })
             .collect();
-        Self::baked(state, tables, plans, charts, selections)
+        let variables = (file.variables.iter())
+            .map(|variable| {
+                Ok(ChartVariable {
+                    name: variable.name.clone(),
+                    placeholder: variable.placeholder.clone(),
+                    value: value_of(&variable.value)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut values = Vec::with_capacity(file.values.len());
+        let mut value_plans = Vec::with_capacity(file.values.len());
+        for value in &file.values {
+            values.push(Value {
+                name: value.name.clone(),
+                placeholder: value.placeholder.clone(),
+                first: Some(value_of(&value.first)?),
+                graph: None,
+            });
+            value_plans.push(match &value.plan {
+                Some(bytes) => Some(codec.decode(bytes, &context)?),
+                None => None,
+            });
+        }
+        Self::baked(
+            state,
+            tables,
+            plans,
+            charts,
+            selections,
+            variables,
+            values,
+            value_plans,
+        )
     }
 
-    /// Puts each chart's rows for empty selections into the store, as the kept result of the top
-    /// node of its plan. A top node that is not kept, because its plan calls a volatile or a
-    /// stable function, takes no rows, and each run computes it.
+    /// Puts each chart's rows and each value for the first state into the store, as the kept
+    /// result of the top node of its plan. A top node that is not kept, because its plan calls
+    /// a volatile or a stable function, takes no rows, and each run computes it.
     fn seed(&self) -> Result<()> {
-        let Some(graph) = &self.graph else {
-            return Ok(());
-        };
-        let inner = &graph.inner;
-        let inputs = self.inputs(&BTreeMap::new());
-        let versions = versions(inner);
-        for chart in &self.charts {
-            let (Some(plan), Some(first)) = (chart.plan, &chart.first) else {
+        let inputs = self.first_inputs()?;
+        if let Some(graph) = &self.graph {
+            let inner = &graph.inner;
+            let versions = versions(inner);
+            for chart in &self.charts {
+                let (Some(plan), Some(first)) = (chart.plan, &chart.first) else {
+                    continue;
+                };
+                let node = &inner.direct.nodes[inner.direct.tops[plan]];
+                if node.kept {
+                    let key = node_key(inner, node, &inputs, &versions)?;
+                    let mut store = inner.store.state();
+                    store.keep(inner.store.config(), key, first.clone());
+                }
+            }
+        }
+        for value in &self.values {
+            let (Some(graph), Some(first)) = (&value.graph, &value.first) else {
                 continue;
             };
-            let node = &inner.direct.nodes[inner.direct.tops[plan]];
+            let inner = &graph.inner;
+            let node = &inner.direct.nodes[inner.direct.tops[0]];
             if node.kept {
-                let key = node_key(inner, node, &inputs, &versions)?;
+                let schema: SchemaRef = Arc::new(node.plan.schema().as_arrow().clone());
+                let batch = RecordBatch::try_new(schema, vec![first.to_array()?])?;
+                let kept = Arc::new(Kept::new(vec![0], vec![batch], true, Vec::new()));
+                let key = node_key(inner, node, &inputs, &versions(inner))?;
                 let mut store = inner.store.state();
-                store.keep(inner.store.config(), key, first.clone());
+                store.keep(inner.store.config(), key, kept);
             }
         }
         Ok(())
     }
 
-    /// The inputs of a run with `clauses`, by the names of their selections.
-    fn inputs(&self, clauses: &BTreeMap<String, Vec<Clause>>) -> Inputs {
-        let selections = (self.selections.iter())
+    /// The states of the selections with `clauses`, by the placeholders of the selections.
+    fn states(&self, clauses: &BTreeMap<String, Vec<Clause>>) -> BTreeMap<String, SelectionState> {
+        (self.selections.iter())
             .map(|selection| {
                 let clauses = clauses.get(&selection.name).cloned().unwrap_or_default();
                 let state = SelectionState::new(selection.resolution, clauses);
                 (selection.placeholder.clone(), state)
             })
-            .collect();
-        Inputs {
-            params: self.params.clone(),
+            .collect()
+    }
+
+    /// The graph's parameters by name, with the value of each variable: its value of
+    /// `variables`, by its name, or its first value when `variables` does not name it, or names
+    /// it with a value of another type than the variable's, which no run casts.
+    fn named(
+        &self,
+        variables: &BTreeMap<String, ScalarValue>,
+    ) -> Result<HashMap<String, ScalarAndMetadata>> {
+        let mut params = match &self.params {
+            ParamValues::Map(map) => map.clone(),
+            ParamValues::List(_) => {
+                return internal_err!("a graph with variables names its parameters")
+            }
+        };
+        for variable in &self.variables {
+            let declared = variable.value.data_type();
+            let value = (variables.get(&variable.name))
+                .and_then(|value| variable_value(value, &declared))
+                .unwrap_or_else(|| variable.value.clone());
+            params.insert(variable.placeholder.clone(), value.into());
+        }
+        Ok(params)
+    }
+
+    /// The inputs of a run with `clauses`, by the names of their selections, and with the
+    /// values `variables` of the variables, by their names: the run computes each value of the
+    /// graph in order, with the variables and the values before it bound.
+    async fn inputs(
+        &self,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
+    ) -> Result<Inputs> {
+        let selections = self.states(clauses);
+        if self.variables.is_empty() && self.values.is_empty() {
+            return Ok(Inputs {
+                params: self.params.clone(),
+                selections,
+                ..Inputs::default()
+            });
+        }
+        let mut params = self.named(variables)?;
+        for value in &self.values {
+            let computed = match (&value.graph, &value.first) {
+                (Some(graph), _) => {
+                    let inputs = Inputs {
+                        params: ParamValues::Map(params.clone()),
+                        selections: selections.clone(),
+                        ..Inputs::default()
+                    };
+                    let run = graph.run(&inputs).await?;
+                    let schema = graph.inner.plans[0].schema();
+                    first_value(&run.batches[0], schema.as_arrow())?
+                }
+                (None, Some(first)) => first.clone(),
+                (None, None) => {
+                    return internal_err!("the value of `{}` has no plan and no value", value.name)
+                }
+            };
+            params.insert(value.placeholder.clone(), computed.into());
+        }
+        Ok(Inputs {
+            params: ParamValues::Map(params),
             selections,
             ..Inputs::default()
+        })
+    }
+
+    /// The inputs of the first state of a baked graph: empty selections, the first value of
+    /// each variable, and the first value of each value, which the graph holds.
+    fn first_inputs(&self) -> Result<Inputs> {
+        let selections = self.states(&BTreeMap::new());
+        if self.variables.is_empty() && self.values.is_empty() {
+            return Ok(Inputs {
+                params: self.params.clone(),
+                selections,
+                ..Inputs::default()
+            });
         }
+        let mut params = self.named(&BTreeMap::new())?;
+        for value in &self.values {
+            let Some(first) = &value.first else {
+                return internal_err!(
+                    "the value of `{}` of a baked graph has no value",
+                    value.name
+                );
+            };
+            params.insert(value.placeholder.clone(), first.clone().into());
+        }
+        Ok(Inputs {
+            params: ParamValues::Map(params),
+            selections,
+            ..Inputs::default()
+        })
     }
 
     /// The graph of the charts' plans, or `None` when no chart has a plan, as in a baked graph
-    /// whose charts read no selection.
+    /// whose charts read no selection and no variable.
     pub fn graph(&self) -> Option<&QueryGraph> {
         self.graph.as_ref()
     }
@@ -849,13 +1335,21 @@ impl ChartGraph {
             .map(|selection| selection.name.as_str())
     }
 
+    /// The variables of the document that its widgets set, each with its first value.
+    pub fn variables(&self) -> &[ChartVariable] {
+        &self.variables
+    }
+
+    /// The graphs of the charts' plans and of the values' plans.
+    fn graphs(&self) -> impl Iterator<Item = &QueryGraph> {
+        (self.graph.iter()).chain(self.values.iter().filter_map(|value| value.graph.as_ref()))
+    }
+
     /// The names of the selections that the charts read, so a caller runs the graph when one of
     /// them changes.
     pub fn reads(&self) -> BTreeSet<String> {
-        let Some(graph) = &self.graph else {
-            return BTreeSet::new();
-        };
-        let placeholders: BTreeSet<&str> = (graph.inner.direct.nodes.iter())
+        let placeholders: BTreeSet<&str> = (self.graphs())
+            .flat_map(|graph| graph.inner.direct.nodes.iter())
             .flat_map(|node| node.reads.selections.keys())
             .map(|id| id.trim_start_matches('$'))
             .collect();
@@ -865,14 +1359,44 @@ impl ChartGraph {
             .collect()
     }
 
+    /// The names of the variables that the rows of the charts depend on, directly or through the
+    /// values that the document computes from them, so a caller runs the graph when a widget
+    /// sets one of them.
+    pub fn variable_reads(&self) -> BTreeSet<String> {
+        let params = |graph: &QueryGraph| -> BTreeSet<String> {
+            (graph.inner.direct.nodes.iter())
+                .flat_map(|node| node.reads.params.iter())
+                .map(|id| id.trim_start_matches('$').to_string())
+                .collect()
+        };
+        let mut read = self.graph.as_ref().map(params).unwrap_or_default();
+        // A value reads the variables and the values before it.
+        for value in self.values.iter().rev() {
+            if let (true, Some(graph)) = (read.contains(&value.placeholder), &value.graph) {
+                read.extend(params(graph));
+            }
+        }
+        (self.variables.iter())
+            .filter(|variable| read.contains(&variable.placeholder))
+            .map(|variable| variable.name.clone())
+            .collect()
+    }
+
     /// The rows of each chart, in the order of the charts, with the clauses `clauses` of the
-    /// selections, by their names. A selection that `clauses` does not name is empty.
+    /// selections, by their names, and the values `variables` of the variables that the
+    /// document's widgets set, by their names. A selection that `clauses` does not name is
+    /// empty, and a variable that `variables` does not name has its first value, as does one
+    /// whose value is of another type than the variable's.
     pub async fn run(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<Vec<Vec<RecordBatch>>> {
         let mut batches = match &self.graph {
-            Some(graph) => graph.run(&self.inputs(clauses)).await?.batches,
+            Some(graph) => {
+                let inputs = self.inputs(clauses, variables).await?;
+                graph.run(&inputs).await?.batches
+            }
             None => Vec::new(),
         };
         (self.charts.iter().enumerate())

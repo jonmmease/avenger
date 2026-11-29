@@ -9,6 +9,8 @@
 //! - the `options` of each plot of a coordinate system: `CartesianPlot`, `PolarPlot`, and `GeoPlot`
 //! - the composition nodes `Plot`, `Concat`, and `Wrap`, whose fields other than the structural ones
 //!   are the options of the compositions that build them
+//! - `Widget` and the messages of its kinds that write a target, whose fields other than the
+//!   structural ones are options of the widget functions
 //!
 //! The tree stops at `ValueRef`, `TableRef`, `Table`, and `Encoding`, which are values, tables,
 //! and channels, not options, and at the entries of maps, whose values a struct sets. build.rs fails, in every build, when a oneof of the tree has two
@@ -30,13 +32,38 @@ use super::{model::is_map_entry, Messages, PACKAGE};
 /// The messages where the tree stops.
 const STOPS: [&str; 4] = ["ValueRef", "TableRef", "Table", "Encoding"];
 
-/// The composition nodes, each with its structural fields: its children, its partition, and what
-/// a composition sets, such as the direction of a concat. Their other fields are the options of
-/// the compositions.
+/// The composition nodes, each with its structural fields: its children, its partition, what a
+/// composition sets, such as the direction of a concat, and the widgets of a plot. Their other
+/// fields are the options of the compositions.
 pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 3] = [
-    ("Plot", &["partition", "cartesian", "polar", "geo"]),
+    (
+        "Plot",
+        &["partition", "cartesian", "polar", "geo", "widgets"],
+    ),
     ("Concat", &["direction", "children", "partition"]),
     ("Wrap", &["children", "partition"]),
+];
+
+/// The messages of the widget functions, each with its structural fields: the kind of a widget,
+/// and the target and the domain of a kind, which a widget function sets from its target, its
+/// column, and its domain. Their other fields are options of the widget functions.
+pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 6] = [
+    (
+        "Widget",
+        &[
+            "slider",
+            "range_slider",
+            "radio",
+            "checkboxes",
+            "checkbox",
+            "mode",
+        ],
+    ),
+    ("SliderWidget", &["target", "domain"]),
+    ("RangeSliderWidget", &["target", "domain"]),
+    ("RadioWidget", &["target", "domain"]),
+    ("CheckboxesWidget", &["target", "domain"]),
+    ("CheckboxWidget", &["target"]),
 ];
 
 /// The layer of the mark functions, with the fields that a mark call takes: its id and its
@@ -91,6 +118,20 @@ pub(super) fn option_tree(messages: &Messages) -> Vec<String> {
     let layer = format!("{PACKAGE}.{}", MARK_LAYER.0);
     seen.insert(layer.clone());
     tree.push(layer);
+    // The messages of the widget functions are members of the tree, and the walk follows only
+    // their options, after the options of the other roots, which it reaches first.
+    for (node, structural) in WIDGET_MESSAGES {
+        let name = format!("{PACKAGE}.{node}");
+        let Some((_, _, message)) = messages.get(&name) else {
+            continue;
+        };
+        let options = (message.field.iter())
+            .filter(|field| !structural.contains(&field.name()))
+            .filter_map(message_type);
+        roots.splice(0..0, options);
+        seen.insert(name.clone());
+        tree.push(name);
+    }
     while let Some(name) = roots.pop() {
         if !seen.insert(name.clone()) || stops(&name) {
             continue;
@@ -105,14 +146,15 @@ pub(super) fn option_tree(messages: &Messages) -> Vec<String> {
 }
 
 /// The fields that are not options of a message of the tree or of `Encoding`, by the message's
-/// full name and the field's name: the structural fields of the composition nodes, the column of a
+/// full name and the field's name: the structural fields of the composition nodes and of the
+/// messages of the widget functions, the column of a
 /// facet, which the composition that builds a facet sets from its key, the members of
 /// `Encoding.kind`, which the value of a channel function, `datum`, and `value` set, and
 /// `Encoding.conditional`.
 pub(super) fn excluded(messages: &Messages) -> BTreeSet<(String, String)> {
     let encoding = format!("{PACKAGE}.Encoding");
     let mut excluded = BTreeSet::new();
-    for (node, structural) in COMPOSITION_NODES {
+    for (node, structural) in COMPOSITION_NODES.into_iter().chain(WIDGET_MESSAGES) {
         for field in structural {
             excluded.insert((format!("{PACKAGE}.{node}"), field.to_string()));
         }

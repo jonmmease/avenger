@@ -180,15 +180,29 @@ pub(crate) fn unfitted(
     registry: &Registry,
     value_type: &DataType,
 ) -> Result<ConfiguredScale> {
-    Ok(ConfiguredScale {
-        scale_impl: scale_impl(spec, registry)?,
+    Ok(unfitted_of(
+        scale_impl(spec, registry)?,
+        options(spec, style),
+        value_type,
+    ))
+}
+
+/// A scale of `scale_impl` with `options`, without its domain and its range: an empty domain of
+/// `value_type`, and the range from 0 to 1.
+pub(crate) fn unfitted_of(
+    scale_impl: Arc<dyn ScaleImpl>,
+    options: HashMap<String, Scalar>,
+    value_type: &DataType,
+) -> ConfiguredScale {
+    ConfiguredScale {
+        scale_impl,
         config: ScaleConfig {
             domain: new_empty_array(value_type),
             range: Arc::new(Float64Array::from(vec![0.0, 1.0])),
-            options: options(spec, style),
+            options,
             context: Default::default(),
         },
-    })
+    }
 }
 
 /// The range of a non-position scale, from the computed styles of its `scale` node.

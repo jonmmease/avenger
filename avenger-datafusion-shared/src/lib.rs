@@ -57,10 +57,12 @@ use futures::lock::Mutex as AsyncMutex;
 /// equally, as a cache of results keyed by their plans needs. A volatile input, such as one that
 /// calls `random()`, takes an id of its own instead, so two shared copies of it never run as one.
 ///
-/// The node keeps the schema of its input when it was made. A rule that rebuilds the node over
+/// The node keeps the columns of its input when it was made. A rule that rebuilds the node over
 /// an input with more columns, as DataFusion's pushdown of struct fields toward the leaves does,
 /// finds its columns missing from the node and leaves the node as it was, so every reference
-/// reads one input.
+/// reads one input. A rule that rebuilds the node over the same columns in other types, as the
+/// analyzer's coercion of an expression of the input does, gives the node those types, so the
+/// node tells the types of the rows that it gives.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SharedNode {
     pub id: u64,
@@ -142,10 +144,25 @@ impl UserDefinedLogicalNodeCore for SharedNode {
             .into_iter()
             .next()
             .expect("the input of a shared node");
+        // The same columns in another type, as the analyzer's coercion of an expression of the
+        // input leaves them, are the node's columns in that type. Other columns leave the node's
+        // schema as it was.
+        let same_columns = |schema: &DFSchemaRef| {
+            let names = |schema: &DFSchemaRef| -> Vec<_> {
+                (schema.iter())
+                    .map(|(qualifier, field)| (qualifier.cloned(), field.name().clone()))
+                    .collect()
+            };
+            names(schema) == names(&self.schema)
+        };
+        let schema = match same_columns(input.schema()) {
+            true => Arc::clone(input.schema()),
+            false => Arc::clone(&self.schema),
+        };
         Ok(Self {
             id: self.id,
             input,
-            schema: Arc::clone(&self.schema),
+            schema,
         })
     }
 }

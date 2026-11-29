@@ -65,16 +65,40 @@ pub struct LoadedProject {
     store: avenger_query_graph::ResultStore,
 }
 
-/// The own tables of files of a chart script, as its last run read and built them: a run of the
-/// chart reuses them while its statements of files stay the same.
-#[derive(Clone, Debug, Default)]
+/// What the project keeps of a chart script by its path: its own tables of files, as its last
+/// run read and built them, which a run of the chart reuses while its statements of files stay
+/// the same, and the analysis of its text, which the runs of the parts of one text share.
+#[derive(Clone, Default)]
 struct ChartTables {
     /// The table of each set of files that the chart's statements read, in the order of its
     /// text, or the error of reading it.
     files: Vec<(Files, FilesTable)>,
-    /// The texts of the chart's statements of files, and the tables that they built, which the
-    /// chart's plans read.
-    built: Option<(Vec<String>, avenger_sql::data::ScriptTables)>,
+    /// The texts of the chart's statements of files, and the tables that the runs of its parts
+    /// built of them so far, which the chart's plans read.
+    built: Option<(Vec<String>, ScriptTables)>,
+    /// The analysis of the text of the chart's last run, while every read of its files is a
+    /// table: a read that failed, such as of a file that did not exist yet, reads again.
+    analyzed: Option<AnalyzedChart>,
+}
+
+/// The analysis of the text of a chart script, with its errors, and the catalog that it read.
+#[derive(Clone)]
+struct AnalyzedChart {
+    text: String,
+    script: Arc<avenger_sql::AnalyzedScript>,
+    catalog: ProjectCatalog,
+}
+
+/// A part of a chart script, which a run of the script chooses: one query with what it reads,
+/// as [`avenger_sql::AnalyzedScript`] describes a part. The default is the last query of the
+/// text, which a whole chart script runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Part {
+    /// The range of the statement of the query, or `None` for the last query of the text.
+    pub statement: Option<TextRange>,
+    /// The range of the cell of a document that holds the query. The part of a cell's value
+    /// fails for an error of any statement that starts in the cell.
+    pub cell: Option<TextRange>,
 }
 
 /// An error at a range of the text of a file of a project.
@@ -369,10 +393,13 @@ impl LoadedProject {
     /// The last query of the chart script at `path`, whose text is `text`, which reads the
     /// tables of the session and its own tables of files, and imports the project's modules: it
     /// analyzes the chart with a catalog of the tables that it reads, its tables of files, and
-    /// the modules that it imports, plans its statements, and evaluates its variables. The
-    /// [`ChartQuery`] gives the query's frame, unrun, and collects its rows through the
-    /// project's store of results, which keeps them for later runs of the project's charts. An
-    /// error of the script is an [`avenger_sql::ScriptError`], and a statement of files that
+    /// the modules that it imports, plans its statements, and evaluates the variables that the
+    /// query reads. The query runs as a part of the script, as [`LoadedProject::run_part`]
+    /// runs any query of the text, so it fails for the errors of the statements that it reads,
+    /// and not for an error of another statement. The [`ChartQuery`] gives the query's frame,
+    /// unrun, and collects its rows through the project's store of results, which keeps them
+    /// for later runs of the project's charts. An error of the part is an
+    /// [`avenger_sql::ScriptError`], and a statement of files that the query reads and that
     /// fails, such as a `LOAD DATA` whose rows don't load, is an error at the statement.
     ///
     /// The chart's tables of files are its own: they register in no session. The project keeps
@@ -391,19 +418,54 @@ impl LoadedProject {
 
     /// The query of the chart script at `path`, as [`LoadedProject::run_chart`] plans it, with
     /// the values of `overrides` in place of the values of the variables that they name, as
-    /// [`avenger_sql::analysis::Analysis::planned_query`] binds them.
+    /// [`avenger_sql::analysis::Analysis::planned_statement`] binds them.
     pub async fn run_chart_with(
         &self,
         path: &str,
         text: &str,
         overrides: &Overrides,
     ) -> Result<ChartQuery, ChartError> {
-        let error = match self.chart_query(path, text, overrides).await {
+        self.run_part(path, text, Part::default(), overrides).await
+    }
+
+    /// The query of the part `part` of the chart script at `path`, whose text is `text`, as
+    /// [`LoadedProject::run_chart`] plans the last query, with the values of `overrides` in place
+    /// of the values of the variables that they name, as
+    /// [`avenger_sql::analysis::Analysis::planned_statement`] binds them.
+    ///
+    /// The project analyzes a text once, and the runs of its parts share the analysis, so a
+    /// mark or a widget has one id in every part, and the checks over the whole script reach
+    /// each part. A part fails only for the errors that belong to it, as
+    /// [`avenger_sql::AnalyzedScript::errors`] lists them, and its error holds each of them. It
+    /// evaluates the variables that its query reads and no other, and it builds the script's
+    /// own tables of files that its plans read and no other, so a table that fails to build
+    /// fails the parts that read it. The project keeps the tables that the parts of a path
+    /// built, so two parts that read one table build it once.
+    ///
+    /// The errors of [`ChartError::Unloaded`] are at the reads of the statements of the part.
+    pub async fn run_part(
+        &self,
+        path: &str,
+        text: &str,
+        part: Part,
+        overrides: &Overrides,
+    ) -> Result<ChartQuery, ChartError> {
+        let error = match self.part_query(path, text, part, overrides).await {
             Ok(query) => return Ok(query),
             Err(error) => error,
         };
-        let root = avenger_sql_syntax::parse(text).syntax();
-        let reads: Vec<UnloadedRead> = (table_reads(&root).into_iter())
+        let parse = avenger_sql_syntax::parse(text);
+        let ranges = match self.chart(path).analyzed.filter(|chart| chart.text == text) {
+            Some(chart) => (part.statement.or_else(|| chart.script.last_query()))
+                .map(|statement| chart.script.part_text(statement, part.cell)),
+            None => None,
+        };
+        let in_part = |range: TextRange| match &ranges {
+            Some(ranges) => ranges.iter().any(|part| part.contains_range(range)),
+            None => true,
+        };
+        let reads: Vec<UnloadedRead> = (table_reads(&parse.syntax()).into_iter())
+            .filter(|reference| in_part(reference.range))
             .filter_map(|reference| {
                 let (script, kind, names) = self.unloaded_definer(&reference.names)?;
                 Some(UnloadedRead {
@@ -420,113 +482,159 @@ impl LoadedProject {
         }
     }
 
+    /// The ranges of the text of the part `part` of the chart script at `path`, whose text is
+    /// `text`, in order: of each statement whose errors belong to the part, with the `;` after
+    /// it, as [`avenger_sql::AnalyzedScript::part_text`] gives them, so a host tells the errors
+    /// of its own analysis of the text that belong to the part. A text without a query is one
+    /// range, the whole text.
+    pub async fn part_text(
+        &self,
+        path: &str,
+        text: &str,
+        part: Part,
+    ) -> Result<Vec<TextRange>, DataFusionError> {
+        let chart = self.analyzed_chart(path, text).await?;
+        Ok(match part.statement.or_else(|| chart.script.last_query()) {
+            Some(statement) => chart.script.part_text(statement, part.cell),
+            None => vec![TextRange::up_to((text.len() as u32).into())],
+        })
+    }
+
     /// The chart script at `path`, whose text is `text`, as the script that its lifted calls
     /// plan, with the tables of the session, its own tables of files, and the project's modules,
     /// as [`LoadedProject::run_chart`] analyzes it and [`avenger_sql::analysis::Analysis::lift`]
-    /// prints it.
+    /// prints it. A text with an error in any statement is an error.
     pub async fn lift(
         &self,
         path: &str,
         text: &str,
     ) -> Result<avenger_sql::analysis::Lifted, DataFusionError> {
-        let (analysis, _) = self.chart_analysis(path, text).await?;
-        Ok(analysis.lift(text).expect("a script without errors lifts"))
+        let chart = self.analyzed_chart(path, text).await?;
+        script_errors(text, chart.script.diagnostics())?;
+        let lifted = chart.script.analysis.lift(text);
+        Ok(lifted.expect("a script without errors lifts"))
     }
 
-    /// The query of the chart script at `path`, as [`LoadedProject::run_chart_with`] plans it.
-    async fn chart_query(
+    /// The query of the part `part` of the chart script at `path`, as
+    /// [`LoadedProject::run_part`] plans it.
+    async fn part_query(
         &self,
         path: &str,
         text: &str,
+        part: Part,
         overrides: &Overrides,
     ) -> Result<ChartQuery, DataFusionError> {
-        let analysis = self.ready_chart(path, text).await?;
-        let query = analysis.planned_query(&self.ctx, overrides).await?;
+        let chart = self.analyzed_chart(path, text).await?;
+        let analysis = &chart.script.analysis;
+        let Some(statement) = part.statement.or_else(|| chart.script.last_query()) else {
+            script_errors(text, chart.script.diagnostics())?;
+            return datafusion::common::plan_err!("The script has no query");
+        };
+        script_errors(text, chart.script.errors(statement, part.cell))?;
+        let wanted = analysis.part_file_tables(statement);
+        let tables = self.chart_tables(path, text, &chart, &wanted).await?;
+        let query = analysis
+            .planned_statement(statement, &tables, &self.ctx, overrides)
+            .await?;
         ChartQuery::new(query, &self.ctx, &self.store).await
     }
 
     /// The variables of the chart script at `path`, whose text is `text`, and their values as its
     /// last query reads them, as [`avenger_sql::analysis::Analysis::variables`] evaluates them,
-    /// with the tables that [`LoadedProject::run_chart`] gives the script.
+    /// with the tables that [`LoadedProject::run_chart`] gives the script. The list fails for
+    /// the errors of the part of the last query, or for any error of a text without a query.
     pub async fn chart_variables(
         &self,
         path: &str,
         text: &str,
         overrides: &Overrides,
     ) -> Result<Vec<(String, ScalarValue)>, DataFusionError> {
-        let analysis = self.ready_chart(path, text).await?;
-        analysis.variables(&self.ctx, overrides).await
+        let chart = self.analyzed_chart(path, text).await?;
+        let analysis = &chart.script.analysis;
+        let errors = match chart.script.last_query() {
+            Some(statement) => chart.script.errors(statement, None),
+            None => chart.script.diagnostics(),
+        };
+        script_errors(text, errors)?;
+        let wanted = analysis.variable_file_tables();
+        let tables = self.chart_tables(path, text, &chart, &wanted).await?;
+        analysis.variables(&tables, &self.ctx, overrides).await
     }
 
-    /// The analysis of the chart script at `path`, whose text is `text`, ready to run: with the
-    /// tables of its statements of files, built again only when those statements change.
-    async fn ready_chart(
+    /// The chart's own tables of files at the indices `wanted` of the definitions of `chart`,
+    /// the analysis of the text `text` of the chart script at `path`: the tables that the runs
+    /// of the parts of the text built so far, with those of `wanted` that they lack, which
+    /// build now. The tables build again when the chart's statements of files change. A table
+    /// that fails to build is an error at its statement.
+    async fn chart_tables(
         &self,
         path: &str,
         text: &str,
-    ) -> Result<avenger_sql::analysis::Analysis, DataFusionError> {
-        let (analysis, catalog) = self.chart_analysis(path, text).await?;
-        if analysis.file_tables.is_empty() {
-            return Ok(analysis);
+        chart: &AnalyzedChart,
+        wanted: &[usize],
+    ) -> Result<ScriptTables, DataFusionError> {
+        let definitions = &chart.script.analysis.file_tables;
+        if wanted.is_empty() {
+            return Ok(ScriptTables::default());
         }
-        let statements: Vec<String> = (analysis.file_tables.iter())
+        let statements: Vec<String> = (definitions.iter())
             .map(|definition| text[definition.range].to_string())
             .collect();
-        let built = self
-            .chart(path)
-            .built
-            .filter(|(texts, _)| *texts == statements);
-        let tables = match built {
-            Some((_, tables)) => tables,
-            None => {
-                let built = avenger_sql::data::ScriptTables::build(
-                    &self.ctx,
-                    &analysis.file_tables,
-                    &catalog,
-                )
-                .await;
-                let tables = built.map_err(|errors| {
-                    let diagnostics = (errors.into_iter())
-                        .map(|error| avenger_sql::analysis::Diagnostic {
-                            range: analysis.file_tables[error.definition].range,
-                            message: error.message,
-                            code: None,
-                        })
-                        .collect();
-                    let error = avenger_sql::ScriptError::new(text, diagnostics);
-                    DataFusionError::External(Box::new(error))
-                })?;
-                let mut charts = self.charts.lock().expect("the tables of the charts");
-                let chart = charts.entry(path.to_string()).or_default();
-                chart.built = Some((statements, tables.clone()));
-                tables
-            }
-        };
-        analysis.with_tables(&tables)
+        let built = self.chart(path).built;
+        let mut tables = (built.filter(|(texts, _)| *texts == statements))
+            .map(|(_, tables)| tables)
+            .unwrap_or_default();
+        let built = tables
+            .build_more(&self.ctx, definitions, &chart.catalog, wanted)
+            .await;
+        {
+            let mut charts = self.charts.lock().expect("the tables of the charts");
+            let kept = charts.entry(path.to_string()).or_default();
+            kept.built = Some((statements, tables.clone()));
+        }
+        if let Err(errors) = built {
+            let diagnostics = (errors.into_iter())
+                .map(|error| avenger_sql::analysis::Diagnostic {
+                    range: definitions[error.definition].range,
+                    message: error.message,
+                    code: None,
+                })
+                .collect();
+            script_errors(text, diagnostics)?;
+        }
+        Ok(tables)
     }
 
-    /// The analysis of the chart script at `path`, whose text is `text`, without errors, and its
-    /// catalog, as [`LoadedProject::script_catalog`] gives it, with the table of each set of
-    /// files of its own tables that the chart keeps from its last run, or reads.
-    async fn chart_analysis(
+    /// The analysis of the chart script at `path`, whose text is `text`, with its errors, and
+    /// its catalog, as [`LoadedProject::script_catalog`] gives it, with the table of each set
+    /// of files of its own tables that the chart keeps from its last run, or reads. The project
+    /// keeps the analysis by `path`, and the next run of the same text takes it, until a reload
+    /// changes what the text reads.
+    async fn analyzed_chart(
         &self,
         path: &str,
         text: &str,
-    ) -> Result<(avenger_sql::analysis::Analysis, ProjectCatalog), DataFusionError> {
-        let root = avenger_sql::script_tree(text)?;
-        let kept = self.chart(path).files;
-        let (catalog, files) = self.script_catalog(&root, &kept).await?;
-        {
-            let mut charts = self.charts.lock().expect("the tables of the charts");
-            match files.is_empty() {
-                true => {
-                    charts.remove(path);
-                }
-                false => charts.entry(path.to_string()).or_default().files = files,
-            }
+    ) -> Result<AnalyzedChart, DataFusionError> {
+        let kept = self.chart(path);
+        if let Some(chart) = kept.analyzed.filter(|chart| chart.text == text) {
+            return Ok(chart);
         }
-        let analysis = avenger_sql::script_analysis(text, &root, &catalog)?;
-        Ok((analysis, catalog))
+        let parse = avenger_sql_syntax::parse(text);
+        let (catalog, files) = self.script_catalog(&parse.syntax(), &kept.files).await?;
+        let script = avenger_sql::AnalyzedScript::new(&parse, &catalog, &Options::default());
+        let chart = AnalyzedChart {
+            text: text.to_string(),
+            script: Arc::new(script),
+            catalog,
+        };
+        let mut charts = self.charts.lock().expect("the tables of the charts");
+        let kept = charts.entry(path.to_string()).or_default();
+        kept.analyzed = (files.iter().all(|(_, table)| table.is_ok())).then(|| chart.clone());
+        kept.files = files;
+        if kept.files.is_empty() {
+            kept.built = None;
+        }
+        Ok(chart)
     }
 
     /// The catalog of the script `root`, a data script or a chart script, and the table of each
@@ -640,6 +748,10 @@ impl LoadedProject {
     /// that the project still has in the order of the graph, and returns the tables that
     /// changed.
     async fn load_scripts(&mut self, set: BTreeSet<String>) -> Vec<TableChange> {
+        // The charts read the tables and the modules that change, so their analyses go.
+        for chart in (self.charts.get_mut().expect("the tables of the charts")).values_mut() {
+            chart.analyzed = None;
+        }
         let mut before: Vec<Vec<String>> = Vec::new();
         for path in &set {
             let Some(load) = self.scripts.remove(path) else {
@@ -1047,6 +1159,20 @@ impl LoadedProject {
 }
 
 /// The texts of the data scripts of `files` and of its modules, each by path.
+/// The error of the errors `diagnostics` of the script `text`, when it has one.
+fn script_errors(
+    text: &str,
+    diagnostics: Vec<avenger_sql::analysis::Diagnostic>,
+) -> Result<(), DataFusionError> {
+    match diagnostics.is_empty() {
+        true => Ok(()),
+        false => {
+            let error = avenger_sql::ScriptError::new(text, diagnostics);
+            Err(DataFusionError::External(Box::new(error)))
+        }
+    }
+}
+
 async fn read(
     files: &ProjectFiles,
 ) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>), ProjectError> {

@@ -46,7 +46,7 @@ subtitle(text, font_family, font_size, font_weight, color)
   font_size: number
   font_weight: number
   color: string
-part_rules(axis_ticks, axis_labels, axis_title, legend, facet_labels, facet_title, attribution, widget)
+part_rules(axis_ticks, axis_labels, axis_title, legend, facet_labels, facet_title, attribution)
   axis_ticks: one of keep, collapse, merge
   axis_labels: one of keep, collapse, merge
   axis_title: one of keep, collapse, merge
@@ -54,13 +54,12 @@ part_rules(axis_ticks, axis_labels, axis_title, legend, facet_labels, facet_titl
   facet_labels: one of keep, collapse, merge
   facet_title: one of keep, collapse, merge
   attribution: one of keep, collapse, merge
-  widget: one of keep, collapse, merge
 track(value, length, share, max)
   value (positional): integer -> length; float -> length
   length: number
   share: number
   max: number
-resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, projection, independent_widgets)
+resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, projection)
   x: one of shared, independent
   y: one of shared, independent
   theta: one of shared, independent
@@ -78,7 +77,6 @@ resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_
   angle: one of shared, independent
   pattern: one of shared, independent
   projection: one of shared, independent
-  independent_widgets: array of string
 tool(value, navigate, tooltip, select)
   value (positional): one of navigate, tooltip
   navigate: navigate(...)
@@ -447,6 +445,64 @@ facet_wrap(chart, key, id, resolve, min_column_width, max_columns, row_height, g
   distribute: one of start, center, end, space_between, space_around, space_evenly
   title: Boolean -> display; Typst markup -> text; title(...)
   facet: Boolean -> display; facet(...)
+  classes: array of string
+slider(target, column, domain, zero, nice, pin, domain_empty, step, comparison, readout, selection_field, id, title, width, orient, classes)
+  domain: Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit; domain(...)
+  zero: Boolean
+  nice: Boolean -> enabled; integer -> nice_count; float -> nice_count; nice(...)
+  pin: pin(...)
+  domain_empty: any constant
+  step: any constant
+  comparison: one of equal, at_least, at_most
+  readout: Boolean -> display; format pattern -> format; readout(...)
+  selection_field: string
+  id: string
+  title: Boolean -> display; Typst markup -> text; title(...)
+  width: number
+  orient: one of bottom, top, left, right
+  classes: array of string
+range_slider(target, column, domain, zero, nice, pin, domain_empty, step, readout, selection_field, id, title, width, orient, classes)
+  domain: Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit; domain(...)
+  zero: Boolean
+  nice: Boolean -> enabled; integer -> nice_count; float -> nice_count; nice(...)
+  pin: pin(...)
+  domain_empty: any constant
+  step: any constant
+  readout: Boolean -> display; format pattern -> format; readout(...)
+  selection_field: string
+  id: string
+  title: Boolean -> display; Typst markup -> text; title(...)
+  width: number
+  orient: one of bottom, top, left, right
+  classes: array of string
+radio(target, column, domain, sort, labels, clear_label, selection_field, id, title, width, orient, classes)
+  domain: Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit; domain(...)
+  sort: Boolean -> preferred; integer -> preferred; float -> preferred; string -> direction; array -> preferred; struct -> preferred; other -> preferred; sort(...)
+  labels: Boolean -> display; format pattern -> format; labels(...)
+  clear_label: Typst markup
+  selection_field: string
+  id: string
+  title: Boolean -> display; Typst markup -> text; title(...)
+  width: number
+  orient: one of bottom, top, left, right
+  classes: array of string
+checkboxes(target, column, domain, sort, labels, selection_field, id, title, width, orient, classes)
+  domain: Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit; domain(...)
+  sort: Boolean -> preferred; integer -> preferred; float -> preferred; string -> direction; array -> preferred; struct -> preferred; other -> preferred; sort(...)
+  labels: Boolean -> display; format pattern -> format; labels(...)
+  selection_field: string
+  id: string
+  title: Boolean -> display; Typst markup -> text; title(...)
+  width: number
+  orient: one of bottom, top, left, right
+  classes: array of string
+checkbox(target, column, value, selection_field, id, title, width, orient, classes)
+  value: any constant
+  selection_field: string
+  id: string
+  title: Boolean -> display; Typst markup -> text; title(...)
+  width: number
+  orient: one of bottom, top, left, right
   classes: array of string
 lifts
   Axis.display

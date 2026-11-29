@@ -2,7 +2,8 @@
 
 /**
  * A document's graph, as `avenger render` and the Quarto engine write its file, which runs the
- * document's queries for the clauses of its selections.
+ * document's queries for the clauses of its selections and the values of the variables that
+ * its widgets set.
  */
 export class ChartGraph {
     __destroy_into_raw() {
@@ -17,7 +18,13 @@ export class ChartGraph {
     }
     /**
      * Takes the clauses of the selections that the change message `bytes`, as a view's
-     * `onChange` gives it, writes. Returns whether a selection that the graph reads changed.
+     * `onChange` gives it, writes, and the values of the variables that it sets. Returns
+     * whether a selection or a variable that the graph reads changed.
+     *
+     * A change holds one value for each variable that it sets, as a window reads it, and the call
+     * fails for a change that holds another count. The graph checks each value against the type
+     * of its variable when it runs: a value of another type is no value of the run, which then
+     * takes the first value of the variable.
      * @param {Uint8Array | number[]} bytes
      * @returns {boolean}
      */
@@ -82,14 +89,33 @@ export class ChartGraph {
         }
     }
     /**
-     * Runs the graph with the clauses that it took, and resolves to the chart of each of its
-     * outputs, in order: the bytes of the first chart of the output's first row, or `null` for an
-     * output without a chart.
+     * Runs the graph with the clauses and the values that it took, and resolves to the chart of
+     * each of its outputs, in order: the bytes of the first chart of the output's first row, or
+     * `null` for an output without a chart.
      * @returns {Promise<any>}
      */
     run() {
         const ret = wasm.chartgraph_run(this.__wbg_ptr);
         return ret;
+    }
+    /**
+     * The names of the variables that the graph's queries read, directly or through a value
+     * that the document computes from them, so a page runs the graph when a widget sets one of
+     * them.
+     * @returns {string[]}
+     */
+    get variableReads() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.chartgraph_variableReads(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayJsValueFromWasm0(r0, r1);
+            wasm.__wbindgen_export3(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
     }
 }
 if (Symbol.dispose) ChartGraph.prototype[Symbol.dispose] = ChartGraph.prototype.free;
@@ -211,11 +237,12 @@ export class ChartView {
     /**
      * Applies a change message, such as `state()` or an `onChange` change, or the parts of it
      * that `parts` names. Each selection that it holds takes its clauses, with the resolution that
-     * the chart gives the selection, and one without clauses clears. Its modes, when it holds
+     * the chart gives the selection, and one without clauses clears. Each variable that it holds
+     * takes its value, when the value has the type of the variable. Its modes, when it holds
      * them, turn on and turn off the chart's other toggles. Each scale whose domain it holds shows
      * that domain, as a pan or a zoom leaves it. What the message does not hold stays as it is,
-     * and a selection, a mode, or a scale that the chart does not declare is left out, so a page
-     * can send one chart's changes to another. Throws for bytes that are not a change message of
+     * and a selection, a variable, a mode, or a scale that the chart does not declare is left
+     * out, so a page can send one chart's changes to another. Throws for bytes that are not a change message of
      * this format version.
      * @param {Uint8Array | number[]} bytes
      * @param {ApplyParts} [parts]
@@ -259,8 +286,8 @@ export class ChartView {
     }
     /**
      * The bytes of a change message of the chart's state: the clauses of each of its selections,
-     * the modes that are on, and the domain of each scale that a pan or a zoom moved, or the
-     * parts of `parts`. `setState` applies it, such as to the view of the same chart after a
+     * the value of each of its variables, the modes that are on, and the domain of each scale
+     * that a pan or a zoom moved, or the parts of `parts`. `setState` applies it, such as to the view of the same chart after a
      * reload. A chart that declares no modes gives no modes. It reads the state after the view's
      * last step, so a call that changes the state shows in it once the view has applied it.
      * @param {StateParts} [parts]
@@ -1049,7 +1076,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_132760(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_136818(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1083,7 +1110,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_132760(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_136818(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1845,28 +1872,28 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, arg2, arg3, arg4);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 17153, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_73338);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 17415, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_75922);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 25198, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_132750);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 25639, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_136808);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 16832, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_71288);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 17094, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_73861);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 16832, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_71288_20);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 17094, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_73861_21);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 21213, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_104611);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 21654, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_108650);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0) {
@@ -1909,30 +1936,30 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_104611(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_104611(arg0, arg1);
+function __wasm_bindgen_func_elem_108650(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_108650(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_73338(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_73338(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_75922(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_75922(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_71288(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_71288(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_73861(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_73861(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_71288_20(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_71288_20(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_73861_21(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_73861_21(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_132760(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_132760(arg0, arg1, arg2, arg3);
+function __wasm_bindgen_func_elem_136818(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_136818(arg0, arg1, arg2, arg3);
 }
 
-function __wasm_bindgen_func_elem_132750(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_136808(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        wasm.__wasm_bindgen_func_elem_132750(retptr, arg0, arg1, arg2);
+        wasm.__wasm_bindgen_func_elem_136808(retptr, arg0, arg1, arg2);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {

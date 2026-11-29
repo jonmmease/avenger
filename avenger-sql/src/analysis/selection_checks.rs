@@ -1,34 +1,81 @@
-//! The checks of a script's selections against the tools that write them: each selection's
-//! fields, the columns that its tools' clauses test, which every read of it needs among the
-//! columns of its rows, the ids of `exclude`, and the warning of a mark that filters by its own
-//! selection. The checks run after the pass, so a tool in one statement or one Quarto cell checks
-//! the reads in every other.
+//! The checks of a script's selections against the tools and the widgets that write them: each
+//! selection's fields, the columns that its writers' clauses test, which every read of it needs
+//! among the columns of its rows, the ids of `exclude`, and the warnings of a mark and of a
+//! widget whose rows its own selection filters, and the check that an id names one thing. The
+//! checks run after the pass, so a writer in one statement or one Quarto cell checks the reads
+//! in every other.
 
 use super::{
     lifting::Written,
+    script::VariableWidget,
     selection::{named, select_calls, single_name},
     Diagnostic, Pass,
 };
+use avenger_chart::functions::WidgetKind;
 use avenger_sql_syntax::{
     ast::{self, AstNode},
     SyntaxNode, TextRange,
 };
+use datafusion::logical_expr::Expr;
 
 /// The positional channels, whose columns a box or a lasso tests when its tool names none.
 const POSITIONS: [&str; 6] = ["x", "y", "theta", "radius", "longitude", "latitude"];
 
-/// A select tool of a mark.
+/// A writer of a selection: a select tool of a mark, or a widget.
 #[derive(Clone, Debug)]
 pub(super) struct Write {
     pub selection: String,
-    /// The columns that the tool's clauses test, or `None` when the tool does not name them, as a
+    /// The columns that the writer's clauses test, or `None` when it does not name them, as a
     /// point tool without keys.
     pub fields: Option<Vec<String>>,
-    /// The mark's own `id`.
+    /// The mark's own `id`, or the id of a widget, its own or the one that the pass generated.
     pub id: Option<String>,
     pub statement: usize,
-    /// The range of the mark's call.
+    /// The range of the call of the mark or of the widget.
     pub mark: TextRange,
+    pub writer: Writer,
+}
+
+/// The id of a call of a mark, a composition, or a widget, which names a part of its chart.
+#[derive(Clone, Debug)]
+pub(super) struct OwnerId {
+    pub id: String,
+    pub owner: Owner,
+    /// The range of the call.
+    pub call: TextRange,
+    /// The range of the `id` that the call writes, or of the call for an id that the pass
+    /// generated.
+    pub at: TextRange,
+}
+
+/// What an id names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Owner {
+    Mark,
+    Layer,
+    /// A concat or a facet.
+    Composition,
+    Widget,
+}
+
+impl Owner {
+    fn name(self) -> &'static str {
+        match self {
+            Owner::Mark => "mark",
+            Owner::Layer => "layer",
+            Owner::Composition => "composition",
+            Owner::Widget => "widget",
+        }
+    }
+}
+
+/// What writes a selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Writer {
+    /// A select tool of a mark.
+    Tool,
+    /// A widget, and whether it fits its domain to its rows: its call gives no `domain`.
+    Widget { fitted: bool },
 }
 
 /// A read of a selection.
@@ -146,13 +193,135 @@ impl Pass<'_> {
                 id: id.clone(),
                 statement: self.statement,
                 mark: range,
+                writer: Writer::Tool,
             });
         }
     }
 
+    /// Records the widget call `fname` at `range`, whose arguments are `list`, whose target reads
+    /// the name `target` at its range, and whose planned column is `column`, as a writer of the
+    /// selection of its target, or as the widget of the variable of its target, and returns the
+    /// id that the pass generates for a call without an `id`. The clause of a widget of a
+    /// selection tests its `selection_field`, or the name of its column.
+    pub(super) fn widget_writes(
+        &mut self,
+        list: Option<&ast::ArgList>,
+        fname: &str,
+        target: Option<(String, TextRange)>,
+        column: Option<&Expr>,
+        range: TextRange,
+    ) -> Option<String> {
+        let own = named(list, "id").and_then(|expr| string(&expr));
+        let generated = match named(list, "id") {
+            Some(_) => None,
+            None => Some(self.next_id(fname, range)),
+        };
+        let id = own.or_else(|| generated.clone());
+        let kind = avenger_chart::functions::widget(fname).map(|function| function.kind);
+        let Some((name, at)) = target else {
+            return generated;
+        };
+        let selection = (self.selections.iter())
+            .find(|selection| selection.name.eq_ignore_ascii_case(&name))
+            .map(|selection| selection.name.clone());
+        let Some(selection) = selection else {
+            // A widget of a variable, once for its range, as a lifted call plans its arguments
+            // again.
+            let known = (self.variable_widgets.iter()).any(|widget| widget.call == range);
+            if let (false, Some(variable), Some(id), Some(kind)) =
+                (known, self.declared_variable(&name), id, kind)
+            {
+                self.variable_widgets.push(VariableWidget {
+                    variable,
+                    id,
+                    kind,
+                    call: range,
+                    target: at,
+                });
+            }
+            return generated;
+        };
+        let known = (self.selection_writes.iter()).any(|write| write.mark == range);
+        if !known {
+            let field = named(list, "selection_field")
+                .and_then(|field| string(&field))
+                .or_else(|| match column {
+                    Some(Expr::Column(column)) => Some(column.name.clone()),
+                    _ => None,
+                });
+            // A check box has no domain, and another widget fits its domain without `domain`.
+            let fits = kind.is_some_and(|kind| kind != WidgetKind::Checkbox);
+            self.selection_writes.push(Write {
+                selection,
+                fields: field.map(|field| vec![field]),
+                id,
+                statement: self.statement,
+                mark: range,
+                writer: Writer::Widget {
+                    fitted: fits && named(list, "domain").is_none(),
+                },
+            });
+        }
+        generated
+    }
+
+    /// Records the id of the call at `range`, whose arguments are `list`, as the id of `owner`:
+    /// the `id` that the call writes, or `generated`, once for its range, as a lifted call plans
+    /// its arguments again.
+    pub(super) fn owner_id(
+        &mut self,
+        list: Option<&ast::ArgList>,
+        generated: Option<&str>,
+        owner: Owner,
+        range: TextRange,
+    ) {
+        if self.owner_ids.iter().any(|known| known.call == range) {
+            return;
+        }
+        let written =
+            named(list, "id").and_then(|expr| Some((string(&expr)?, expr.syntax().text_range())));
+        let id = written.or_else(|| Some((generated?.to_string(), range)));
+        if let Some((id, at)) = id {
+            self.owner_ids.push(OwnerId {
+                id,
+                owner,
+                call: range,
+                at,
+            });
+        }
+    }
+
+    /// The errors of the ids that name two things. An id names one part of the charts of a
+    /// script: the id of a mark and of a layer own the clauses of their select tools, the id of
+    /// a widget owns the clause of the widget, and a stylesheet selects each part by its id. So
+    /// a widget whose id a mark, a layer, or another composition has is an error, at the later
+    /// call. The calls of one id that are widgets are one widget.
+    pub(super) fn check_ids(&mut self) {
+        let mut ids = std::mem::take(&mut self.owner_ids);
+        ids.sort_by_key(|id| (id.call.start(), id.call.end()));
+        for (index, later) in ids.iter().enumerate() {
+            let earlier = ids[..index].iter().find(|earlier| {
+                earlier.id == later.id
+                    && (earlier.owner == Owner::Widget) != (later.owner == Owner::Widget)
+            });
+            if let Some(earlier) = earlier {
+                let (other, this) = (earlier.owner.name(), later.owner.name());
+                self.error(
+                    later.at,
+                    format!(
+                        "the id `{}` names a {other} and this {this}, and an id names one \
+                         part of the charts of a script: give this {this} another `id`",
+                        later.id
+                    ),
+                );
+            }
+        }
+    }
+
     /// The errors of the reads of selections whose rows lack a field of the selection, and of
-    /// `exclude` ids that name no mark that writes it, and the warnings of a mark that filters by
-    /// its own selection. A selection that no tool of the script writes has nothing to check.
+    /// `exclude` ids that name no mark and no widget that writes it, and the warnings of a mark
+    /// that filters by its own selection and of a widget that fits its domain to rows that its
+    /// own selection filters. A selection that the script does not write has nothing to check.
     pub(super) fn check_selections(&mut self, root: &SyntaxNode) {
         let reads = std::mem::take(&mut self.selection_reads);
         let writes = std::mem::take(&mut self.selection_writes);
@@ -210,8 +379,8 @@ impl Pass<'_> {
                     self.error(
                         *at,
                         format!(
-                            "`{id}` is not the `id` of a mark whose select tool writes `{}`, \
-                             which `exclude` names",
+                            "`{id}` is not the `id` of a mark whose select tool writes `{}`, or \
+                             of a widget that writes it, which `exclude` names",
                             read.selection
                         ),
                     );
@@ -235,7 +404,7 @@ impl Pass<'_> {
                     continue;
                 }
                 let name = &read.selection;
-                let fix = match &write.id {
+                let skip = match &write.id {
                     Some(id) => {
                         format!("skip its clauses with `selected({name}, exclude => '{id}')`")
                     }
@@ -244,12 +413,22 @@ impl Pass<'_> {
                          exclude => ...)`"
                     ),
                 };
+                let message = match write.writer {
+                    Writer::Tool => format!(
+                        "`{name}` filters the rows of the mark that writes it, so its rows change \
+                         under the pointer: {skip}"
+                    ),
+                    // An explicit domain does not follow the rows, so the widget keeps it.
+                    Writer::Widget { fitted: false } => continue,
+                    Writer::Widget { fitted: true } => format!(
+                        "`{name}` filters the rows of the widget that writes it, so the \
+                         widget's domain shrinks to the rows that it kept: {skip}, or give the \
+                         widget a `domain`, which does not follow its rows"
+                    ),
+                };
                 self.warnings.push(Diagnostic {
                     range: read.range,
-                    message: format!(
-                        "`{name}` filters the rows of the mark that writes it, so its rows change \
-                         under the pointer: {fix}"
-                    ),
+                    message,
                     code: None,
                 });
             }

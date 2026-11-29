@@ -55,6 +55,8 @@ pub enum Reason {
     /// A composition of charts that breaks a rule of its composition, such as two charts of a facet
     /// with one key value.
     Composition(String),
+    /// A call of a widget function that breaks a rule of its widget.
+    Widget(String),
     /// A message that the builders reject.
     Invalid(ChartError),
 }
@@ -136,6 +138,10 @@ impl ArgError {
         Self::new(Reason::Composition(message.into()))
     }
 
+    pub(crate) fn widget(message: impl Into<String>) -> Self {
+        Self::new(Reason::Widget(message.into()))
+    }
+
     pub(crate) fn invalid(error: ChartError) -> Self {
         Self::new(Reason::Invalid(error))
     }
@@ -183,7 +189,10 @@ impl fmt::Display for ArgError {
                 write!(f, "takes one of {}, not `{found}`", names(members, ", "))
             }
             Reason::NullItem => write!(f, "takes an array without NULL items"),
-            Reason::Option(message) | Reason::Mark(message) | Reason::Composition(message) => {
+            Reason::Option(message)
+            | Reason::Mark(message)
+            | Reason::Composition(message)
+            | Reason::Widget(message) => {
                 write!(f, "{message}")
             }
             Reason::Invalid(error) => write!(f, "{error}"),

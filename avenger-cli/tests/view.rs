@@ -308,12 +308,12 @@ async fn a_step_of_a_data_script_builds_its_table_again_when_the_script_changes(
     assert!(ran(&outcomes).await > heavy);
 }
 
-/// The number of rows of `outcome`, a table without charts.
+/// The number of rows of the table of the one chart of `outcome`: a mark whose channels are
+/// columns of the rows draws each row, so the table has the rows of its query. A window follows
+/// its brushes and its widgets through the graph of a chart, and a table without charts follows
+/// none, so the tests that count rows count them in a chart.
 async fn rows(outcome: &Outcome) -> usize {
-    let Outcome::Rows(source) = outcome else {
-        panic!("a table of rows");
-    };
-    source.count().await.unwrap()
+    chart_of(outcome).tables()[0].num_rows()
 }
 
 /// A change of a chart's brush that writes `clauses` to the selection `name`.
@@ -331,9 +331,9 @@ async fn a_brush_runs_the_chart_again_when_its_query_reads_the_selection() {
     use std::sync::Arc;
     let (_directory, root) = project();
     let text = "DECLARE brush SELECTION;\nDECLARE picks SELECTION;\n\
-                FROM vega_datasets.cars |> WHERE brush |> SELECT Name, Origin\n";
+                FROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
     std::fs::write(root.join("charts/linked.av.sql"), text).unwrap();
-    let usa = "FROM vega_datasets.cars |> WHERE Origin = 'USA' |> SELECT Name, Origin\n";
+    let usa = "FROM vega_datasets.cars |> WHERE Origin = 'USA' |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
     std::fs::write(root.join("charts/usa.av.sql"), usa).unwrap();
     let chart = root.join("charts/linked.av.sql");
     let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
@@ -345,12 +345,12 @@ async fn a_brush_runs_the_chart_again_when_its_query_reads_the_selection() {
     let clauses = vec![Clause::new("bars").condition(Condition::values("Origin", None, values))];
     // The query reads no `picks`, so its brush leaves the rows as they are.
     assert!(session
-        .selected(vec![change("picks", clauses.clone())])
+        .gestured(vec![change("picks", clauses.clone())])
         .await
         .is_none());
     // A brush of `brush` runs the query with its clauses.
     let brushed = session
-        .selected(vec![change("brush", clauses)])
+        .gestured(vec![change("brush", clauses)])
         .await
         .unwrap();
     assert_eq!(rows(&brushed).await, rows(&expected).await);
@@ -366,7 +366,7 @@ async fn a_brush_runs_the_chart_again_when_its_query_reads_the_selection() {
     assert_eq!(rows(&outcomes[0]).await, rows(&expected).await);
     // An empty brush selects every row again.
     let cleared = session
-        .selected(vec![change("brush", Vec::new())])
+        .gestured(vec![change("brush", Vec::new())])
         .await
         .unwrap();
     assert_eq!(rows(&cleared).await, all);
@@ -378,7 +378,7 @@ async fn a_brush_runs_the_last_query_and_an_edit_analyzes_the_chart_again() {
     use std::sync::Arc;
     let (_directory, root) = project();
     let text = "DECLARE brush SELECTION;\n\
-                FROM vega_datasets.cars |> WHERE brush |> SELECT Name, Origin\n";
+                FROM vega_datasets.cars |> WHERE brush |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
     std::fs::write(root.join("charts/linked.av.sql"), text).unwrap();
     let chart = root.join("charts/linked.av.sql");
     let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
@@ -386,14 +386,667 @@ async fn a_brush_runs_the_last_query_and_an_edit_analyzes_the_chart_again() {
     // The chart's file changes without a notice of the watcher, so the session's last query is
     // the one that runs for the brush, and it does not read the file again.
     let narrower = "DECLARE brush SELECTION;\n\
-                    FROM vega_datasets.cars |> WHERE brush AND Origin = 'Japan' |> SELECT Name, Origin\n";
+                    FROM vega_datasets.cars |> WHERE brush AND Origin = 'Japan' |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n";
     std::fs::write(&chart, narrower).unwrap();
     let values = Arc::new(arrow::array::StringArray::from(vec!["USA", "Japan"]));
     let clauses = vec![Clause::new("bars").condition(Condition::values("Origin", None, values))];
-    let brushed = (session.selected(vec![change("brush", clauses)]).await).unwrap();
+    let brushed = (session.gestured(vec![change("brush", clauses)]).await).unwrap();
     let two = rows(&brushed).await;
     assert!(two < all);
     // The edit's notice analyzes the chart again, with the brush's clauses.
     let outcomes = edit(&mut session, &root, "charts/linked.av.sql", narrower).await;
     assert!(rows(&outcomes[0]).await < two);
+}
+
+/// The attached form of a filter: one query holds a mark and, in its plot, a widget that writes
+/// the selection that filters the mark's rows. A change of the widget's clause runs the query
+/// again, and the chart of the new run still holds the widget, so the window's update keeps its
+/// clause and the widget keeps its value.
+#[tokio::test]
+async fn a_widget_of_a_layer_filters_the_rows_of_its_plot_and_keeps_its_value() {
+    use avenger_chart::{proto::node::Node, Chart};
+    use avenger_chart_eval::{PreparedChart, Registry, UpdateOptions, WidgetValue};
+    use avenger_style::HostInputs;
+    let (_directory, root) = project();
+    let text = "DECLARE f SELECTION;
+FROM vega_datasets.cars
+|> WHERE f
+|> AGGREGATE layer(
+    mark_symbol(x => Horsepower, y => Miles_per_Gallon),
+    range_slider(f, Horsepower, domain => [0, 250], id => 'power'),
+   ) AS chart
+";
+    std::fs::write(root.join("charts/filtered.av.sql"), text).unwrap();
+    let chart = root.join("charts/filtered.av.sql");
+    let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    let chart_of = |outcome: &Outcome| -> Chart {
+        let Outcome::Ran(result) = outcome else {
+            panic!("the chart runs");
+        };
+        let column = result.chart_columns()[0];
+        result.chart(0, column).expect("a chart").clone()
+    };
+    // The ids of the widgets of the chart's plot, and the number of its points.
+    let widgets = |chart: &Chart| -> Vec<String> {
+        let Some(Node::Plot(plot)) = &chart.root().node else {
+            panic!("the root is a plot");
+        };
+        plot.widgets
+            .iter()
+            .map(|widget| widget.id.clone())
+            .collect()
+    };
+    let points = |chart: &Chart| chart.tables()[0].num_rows();
+    let first = chart_of(&first);
+    assert_eq!(widgets(&first), ["power"]);
+    let all = points(&first);
+
+    // The window's evaluator draws the slider beside the plot, and a gesture writes its clause.
+    let engine = avenger_sql_project::charts::label_engine();
+    let mut evaluator = evaluator_of(&first);
+    let host = HostInputs::sized(640.0, 400.0);
+    let evaluated = evaluator.evaluate(&host).unwrap();
+    let [slider] = &evaluated.widgets[..] else {
+        panic!("one widget: {:#?}", evaluated.widgets);
+    };
+    let value = WidgetValue::Range([100.0, 150.0]);
+    evaluator.write_widget(slider, &value);
+    let clauses = evaluator.selections()["f"].clauses.clone();
+    assert_eq!(clauses.len(), 1);
+    assert_eq!(clauses[0].owner, "power");
+
+    // The change of the widget runs the query again, over the rows that its clause selects.
+    let ran = (session.gestured(vec![change("f", clauses)]).await).unwrap();
+    let second = chart_of(&ran);
+    assert!(0 < points(&second) && points(&second) < all);
+    assert_eq!(widgets(&second), ["power"]);
+
+    // The window installs the chart of the new run, which keeps the widget's clause, so the
+    // slider shows the value of the gesture.
+    let prepared = PreparedChart::new(second, &engine, &Registry::new()).unwrap();
+    evaluator.install(prepared, &UpdateOptions::new()).unwrap();
+    let evaluated = evaluator.evaluate(&host).unwrap();
+    assert_eq!(evaluator.selections()["f"].clauses.len(), 1);
+    assert_eq!(evaluator.widget_value(&evaluated.widgets[0]), value);
+
+    // The widget at its clear state writes no clause, and every row draws again.
+    let slider = &evaluated.widgets[0];
+    evaluator.write_widget(slider, &WidgetValue::Range([0.0, 250.0]));
+    let clauses = evaluator.selections()["f"].clauses.clone();
+    assert!(clauses.is_empty(), "{clauses:?}");
+    let ran = (session.gestured(vec![change("f", clauses)]).await).unwrap();
+    assert_eq!(points(&chart_of(&ran)), all);
+}
+
+/// A read that excludes a widget by its id skips the clause that the widget writes, wherever the
+/// widget stands: alone, in a cell of a concat, or in the guide area of a plot. The owner of the
+/// clause is the one that the evaluator's gesture writes, so the test holds the name that a
+/// query excludes to the name that a window gives.
+#[tokio::test]
+async fn a_read_that_excludes_a_widget_skips_the_clause_of_its_gesture() {
+    use avenger_chart::Chart;
+    use avenger_chart_eval::WidgetValue;
+    use avenger_style::HostInputs;
+    let placements = [
+        ("alone", "range_slider(f, Horsepower, id => 'power')"),
+        (
+            "concat",
+            "vconcat(checkboxes(f, Origin, id => 'origins'), range_slider(f, Horsepower, id => \
+             'power'))",
+        ),
+        (
+            "layer",
+            "layer(mark_symbol(x => Horsepower, y => Miles_per_Gallon), range_slider(f, \
+             Horsepower, id => 'power'))",
+        ),
+    ];
+    let (_directory, root) = project();
+    let chart_of = |outcome: &Outcome| -> Chart {
+        let Outcome::Ran(result) = outcome else {
+            panic!("the chart runs");
+        };
+        let column = result.chart_columns()[0];
+        result.chart(0, column).expect("a chart").clone()
+    };
+    for (name, placement) in placements {
+        for (read, follows) in [("selected(f, exclude => 'power')", false), ("f", true)] {
+            let text = format!(
+                "DECLARE f SELECTION;\nFROM vega_datasets.cars\n|> WHERE {read}\n|> AGGREGATE \
+                 {placement} AS chart\n"
+            );
+            let path = root.join(format!("charts/{name}.av.sql"));
+            std::fs::write(&path, text).unwrap();
+            let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+            let first = chart_of(&first);
+            let mut evaluator = evaluator_of(&first);
+            let evaluated = evaluator
+                .evaluate(&HostInputs::sized(640.0, 400.0))
+                .unwrap();
+            let slider = (evaluated.widgets.iter())
+                .find(|widget| widget.id == "power")
+                .unwrap_or_else(|| panic!("{name}: the slider draws: {:#?}", evaluated.widgets));
+            evaluator.write_widget(slider, &WidgetValue::Range([100.0, 150.0]));
+            let clauses = evaluator.selections()["f"].clauses.clone();
+            assert_eq!(clauses.len(), 1, "{name}: the gesture writes one clause");
+            assert_eq!(clauses[0].owner, slider.id);
+            let ran = (session.gestured(vec![change("f", clauses)]).await).unwrap();
+            let second = chart_of(&ran);
+            // The slider fits its domain to the rows of the read, so a read that follows the
+            // slider's clause builds another chart, and a read that excludes it the same one.
+            assert_eq!(
+                first.to_bytes().unwrap() != second.to_bytes().unwrap(),
+                follows,
+                "{name}: `WHERE {read}` after the slider's gesture"
+            );
+        }
+    }
+}
+
+/// The one chart of `outcome`, a run whose result is charts.
+fn chart_of(outcome: &Outcome) -> avenger_chart::Chart {
+    let Outcome::Ran(result) = outcome else {
+        panic!("the chart runs");
+    };
+    let column = result.chart_columns()[0];
+    result.chart(0, column).expect("a chart").clone()
+}
+
+/// The evaluator of `chart`, as a window holds one.
+fn evaluator_of(chart: &avenger_chart::Chart) -> avenger_chart_eval::ChartEvaluator {
+    let engine = avenger_sql_project::charts::label_engine();
+    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let registry = avenger_chart_eval::Registry::new();
+    avenger_chart_eval::ChartEvaluator::new(chart.clone(), cascade, engine, registry).unwrap()
+}
+
+/// Writes `value` to the widget `key` of the chart of `evaluator`, as a gesture on
+/// it does, and gives the change that the chart's app reports: the variable that the widget set,
+/// with its value.
+fn set_widget(
+    evaluator: &mut avenger_chart_eval::ChartEvaluator,
+    key: &str,
+    value: avenger_chart_eval::WidgetValue,
+) -> avenger_chart_app::ChartChange {
+    let host = avenger_style::HostInputs::sized(640.0, 400.0);
+    let evaluated = evaluator.evaluate(&host).unwrap();
+    let widget = (evaluated.widgets.iter())
+        .find(|widget| widget.id == key)
+        .unwrap_or_else(|| panic!("the widget `{key}` draws: {:#?}", evaluated.widgets));
+    let variable = widget
+        .variable()
+        .expect("a widget of a variable")
+        .to_string();
+    evaluator.write_widget(widget, &value);
+    let value = evaluator.variables()[&variable].clone();
+    avenger_chart_app::ChartChange {
+        variables: vec![(variable, value)],
+        settled: true,
+        ..Default::default()
+    }
+}
+
+/// The first value of the variable `name` that `chart` declares, as text.
+fn initial(chart: &avenger_chart::Chart, name: &str) -> String {
+    let variable = (chart.variables().iter())
+        .find(|variable| variable.name == name)
+        .unwrap_or_else(|| panic!("the chart declares `{name}`: {:?}", chart.variables()));
+    let value = chart.value(variable.initial.as_ref().unwrap());
+    arrow::util::display::array_value_to_string(value, 0).unwrap()
+}
+
+/// A window shows one statement of a script: its last query, or the statement at a line. So a
+/// widget in a query of its own shows in one window and the chart of the script in another, and
+/// the session of the chart takes the change of the widget's variable as a window of several
+/// charts passes it on: the chart runs again with the widget's value.
+#[tokio::test]
+async fn a_widget_in_a_query_of_its_own_sets_the_variable_of_the_chart_of_the_script() {
+    use avenger_chart::proto::node::Node;
+    use avenger_chart_eval::{PreparedChart, Registry, UpdateOptions, WidgetValue};
+    use avenger_style::HostInputs;
+    let (_directory, root) = project();
+    let text = "DECLARE bins INT64 DEFAULT 20;
+FROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls;
+FROM vega_datasets.cars
+|> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart
+";
+    let path = root.join("charts/binned.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let path = path.to_str().unwrap();
+    // The script's value is its last query, the bars, whose chart declares no variable.
+    let (mut session, first) = Session::open(path).await.unwrap();
+    let first = chart_of(&first);
+    assert!(matches!(first.root().node, Some(Node::Plot(_))));
+    assert!(first.variables().is_empty());
+    let bars = |chart: &avenger_chart::Chart| chart.tables()[0].num_rows();
+    let twenty = bars(&first);
+    // The statement at line 2 is the slider alone, a chart of one leaf.
+    let (mut controls, slider) = Session::open(&format!("{path}:2")).await.unwrap();
+    assert_eq!(controls.title(), "charts/binned.av.sql:2 · query 1");
+    let slider = chart_of(&slider);
+    assert!(matches!(slider.root().node, Some(Node::Widget(_))));
+    assert_eq!(initial(&slider, "bins"), "20");
+
+    // A gesture on the slider sets `bins`, and the bars run again with fewer bins.
+    let mut evaluator = evaluator_of(&slider);
+    let change = set_widget(&mut evaluator, "slider_1", WidgetValue::Number(5.0));
+    let ran = session.gestured(vec![change.clone()]).await.unwrap();
+    let five = bars(&chart_of(&ran));
+    assert!(0 < five && five < twenty, "{five} of {twenty} bars");
+    // The same value again changes nothing.
+    assert!(session.gestured(vec![change.clone()]).await.is_none());
+    // The query of the slider reads no value of `bins`, so its window does not run it again.
+    assert!(controls.gestured(vec![change]).await.is_none());
+    // An edit of the script runs it with the value that the slider left.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/binned.av.sql",
+        &format!("{text}\n"),
+    )
+    .await;
+    assert_eq!(bars(&chart_of(&outcomes[0])), five);
+    // And the slider's window. The query of the slider reads no value of `bins`, so its chart
+    // declares the first value of the variable, the `DEFAULT`. The window installs the new chart
+    // over the old one, which carries the value of the variable, so the slider still shows the
+    // reader's value.
+    let outcomes = edit(&mut controls, &root, "charts/binned.av.sql", text).await;
+    let edited = chart_of(&outcomes[0]);
+    assert_eq!(initial(&edited, "bins"), "20");
+    let engine = avenger_sql_project::charts::label_engine();
+    let prepared = PreparedChart::new(edited, &engine, &Registry::new()).unwrap();
+    evaluator.install(prepared, &UpdateOptions::new()).unwrap();
+    let evaluated = evaluator
+        .evaluate(&HostInputs::sized(640.0, 400.0))
+        .unwrap();
+    let slider = (evaluated.widgets.iter())
+        .find(|widget| widget.id == "slider_1")
+        .expect("the slider draws");
+    assert_eq!(evaluator.widget_value(slider), WidgetValue::Number(5.0));
+}
+
+/// A widget beside the chart that reads its variable, in one query: a gesture on the widget runs
+/// the query again, the chart of the new run declares the widget's value as the first value of
+/// the variable, and the window's update keeps the value, so the widget shows it.
+#[tokio::test]
+async fn a_widget_beside_its_chart_runs_the_chart_again_and_keeps_its_value() {
+    use avenger_chart::proto::node::Node;
+    use avenger_chart_eval::{PreparedChart, Registry, UpdateOptions, WidgetValue};
+    use avenger_style::HostInputs;
+    let (_directory, root) = project();
+    let text = "DECLARE bins INT64 DEFAULT 20;
+FROM vega_datasets.cars
+|> AGGREGATE hconcat(
+    slider(bins, domain => [5, 50], step => 5, id => 'bins'),
+    mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)),
+   ) AS chart
+";
+    std::fs::write(root.join("charts/panel.av.sql"), text).unwrap();
+    let chart = root.join("charts/panel.av.sql");
+    let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    let first = chart_of(&first);
+    let Some(Node::Concat(concat)) = &first.root().node else {
+        panic!("the root is a concat: {:?}", first.root().node);
+    };
+    assert!(matches!(concat.children[0].node, Some(Node::Widget(_))));
+    assert_eq!(initial(&first, "bins"), "20");
+    let bars = |chart: &avenger_chart::Chart| chart.tables()[0].num_rows();
+    let twenty = bars(&first);
+
+    let mut evaluator = evaluator_of(&first);
+    let value = WidgetValue::Number(5.0);
+    let change = set_widget(&mut evaluator, "bins", value.clone());
+    let ran = session.gestured(vec![change]).await.unwrap();
+    let second = chart_of(&ran);
+    assert!(0 < bars(&second) && bars(&second) < twenty);
+    // The chart of the new run declares the reader's value.
+    assert_eq!(initial(&second, "bins"), "5");
+
+    // The window installs the chart of the new run, and the slider still shows the value.
+    let engine = avenger_sql_project::charts::label_engine();
+    let prepared = PreparedChart::new(second, &engine, &Registry::new()).unwrap();
+    evaluator.install(prepared, &UpdateOptions::new()).unwrap();
+    let evaluated = evaluator
+        .evaluate(&HostInputs::sized(640.0, 400.0))
+        .unwrap();
+    let slider = (evaluated.widgets.iter())
+        .find(|widget| widget.id == "bins")
+        .expect("the slider draws");
+    assert_eq!(evaluator.widget_value(slider), value);
+}
+
+/// A `SET` of another variable that reads the variable of a widget is computed again when the
+/// widget moves, and so is the query that reads only the other variable.
+#[tokio::test]
+async fn a_set_that_reads_the_variable_of_a_widget_follows_the_widget() {
+    use avenger_chart_eval::WidgetValue;
+    let (_directory, root) = project();
+    let text = "DECLARE top INT64 DEFAULT 20;
+DECLARE shown INT64;
+SET shown = top * 2;
+FROM vega_datasets.cars |> AGGREGATE slider(top, domain => [5, 50], step => 5) AS controls;
+FROM vega_datasets.cars |> ORDER BY Name |> LIMIT shown |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
+";
+    let path = root.join("charts/top.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let path = path.to_str().unwrap();
+    let (mut session, first) = Session::open(path).await.unwrap();
+    assert_eq!(rows(&first).await, 40);
+    let (_, slider) = Session::open(&format!("{path}:4")).await.unwrap();
+    let mut evaluator = evaluator_of(&chart_of(&slider));
+    let change = set_widget(&mut evaluator, "slider_1", WidgetValue::Number(5.0));
+    let ran = session.gestured(vec![change]).await.unwrap();
+    assert_eq!(rows(&ran).await, 10);
+    // A value of a variable that no widget sets is no value of a run: `shown` keeps its `SET`.
+    let shown: arrow::array::ArrayRef =
+        std::sync::Arc::new(arrow::array::Int64Array::from(vec![3]));
+    let bogus = avenger_chart_app::ChartChange {
+        variables: vec![("shown".to_string(), shown)],
+        settled: true,
+        ..Default::default()
+    };
+    assert!(session.gestured(vec![bogus]).await.is_none());
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/top.av.sql",
+        &format!("{text}\n"),
+    )
+    .await;
+    assert_eq!(rows(&outcomes[0]).await, 10);
+}
+
+/// A brush after a widget keeps the widget's value, and a widget after a brush keeps the brush's
+/// clauses, through an edit of the chart too.
+#[tokio::test]
+async fn a_brush_and_a_widget_keep_the_state_of_each_other() {
+    use avenger_chart_eval::WidgetValue;
+    use avenger_selection::{Clause, Condition};
+    use std::sync::Arc;
+    let (_directory, root) = project();
+    let text = "DECLARE brush SELECTION;
+DECLARE min_hp INT64 DEFAULT 0;
+FROM vega_datasets.cars |> AGGREGATE slider(min_hp, Horsepower) AS controls;
+FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart
+";
+    let path = root.join("charts/both.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let path = path.to_str().unwrap().to_string();
+    // The rows of each state, from scripts that write the filters as constants.
+    let mut expected = Vec::new();
+    for filter in [
+        "Horsepower >= 100",
+        "Origin = 'Japan'",
+        "Origin = 'Japan' AND Horsepower >= 100",
+    ] {
+        let reference = root.join("charts/reference.av.sql");
+        let text = format!("FROM vega_datasets.cars |> WHERE {filter} |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n");
+        std::fs::write(&reference, text).unwrap();
+        let (_, outcome) = Session::open(reference.to_str().unwrap()).await.unwrap();
+        expected.push(rows(&outcome).await);
+    }
+    let [strong, japanese, both] = expected[..] else {
+        unreachable!("three states");
+    };
+    assert!(0 < both && both < strong && both < japanese);
+    let values = Arc::new(arrow::array::StringArray::from(vec!["Japan"]));
+    let clauses = vec![Clause::new("bars").condition(Condition::values("Origin", None, values))];
+    let (_, slider) = Session::open(&format!("{path}:3")).await.unwrap();
+    let slider = chart_of(&slider);
+    let moved = || {
+        let mut evaluator = evaluator_of(&slider);
+        set_widget(&mut evaluator, "slider_1", WidgetValue::Number(100.0))
+    };
+
+    // The slider, then the brush.
+    let (mut session, _) = Session::open(&path).await.unwrap();
+    let ran = session.gestured(vec![moved()]).await.unwrap();
+    assert_eq!(rows(&ran).await, strong);
+    let ran = (session
+        .gestured(vec![change("brush", clauses.clone())])
+        .await)
+        .unwrap();
+    assert_eq!(rows(&ran).await, both);
+    // The brush, then the slider.
+    let (mut session, _) = Session::open(&path).await.unwrap();
+    let ran = (session
+        .gestured(vec![change("brush", clauses.clone())])
+        .await)
+        .unwrap();
+    assert_eq!(rows(&ran).await, japanese);
+    let ran = session.gestured(vec![moved()]).await.unwrap();
+    assert_eq!(rows(&ran).await, both);
+    // An edit of the chart keeps both, and so does a brush after it, which clears.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/both.av.sql",
+        &format!("{text}\n"),
+    )
+    .await;
+    assert_eq!(rows(&outcomes[0]).await, both);
+    let ran = (session.gestured(vec![change("brush", Vec::new())]).await).unwrap();
+    assert_eq!(rows(&ran).await, strong);
+}
+
+/// The value of each kind of widget, as a window's chart reports it, runs the chart with it: the
+/// struct of a range slider, the list of a check box list, the item of a radio group and the
+/// `NULL` of its clearing item, and the Boolean of a check box.
+#[tokio::test]
+async fn the_value_of_each_kind_of_widget_runs_the_chart() {
+    use avenger_chart_eval::WidgetValue;
+    let (_directory, root) = project();
+    let rows_of = "FROM vega_datasets.cars";
+    let text = format!(
+        "DECLARE power STRUCT<low INT64, high INT64> DEFAULT (0, 300);
+DECLARE origins ARRAY<STRING> DEFAULT ['Europe', 'Japan', 'USA'];
+DECLARE cyl INT64;
+DECLARE heavy BOOL DEFAULT FALSE;
+{rows_of}
+|> AGGREGATE vconcat(
+    range_slider(power, Horsepower, id => 'power'),
+    checkboxes(origins, Origin, id => 'origins'),
+    radio(cyl, Cylinders, clear_label => 'All', id => 'cyl'),
+    checkbox(heavy, id => 'heavy'),
+   ) AS controls;
+{rows_of}
+|> WHERE Horsepower BETWEEN power.low AND power.high
+|> WHERE Origin IN UNNEST(origins)
+|> WHERE cyl IS NULL OR Cylinders = cyl
+|> WHERE NOT heavy OR Weight_in_lbs > 2500
+|> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
+"
+    );
+    let path = root.join("charts/kinds.av.sql");
+    std::fs::write(&path, &text).unwrap();
+    let path = path.to_str().unwrap().to_string();
+    // The rows of each state, from a script that writes the filters as constants.
+    let reference = root.join("charts/reference.av.sql");
+    let count = |filters: Vec<&'static str>| {
+        let reference = reference.clone();
+        async move {
+            let filters: String = (filters.iter())
+                .map(|filter| format!(" |> WHERE {filter}"))
+                .collect();
+            std::fs::write(
+                &reference,
+                format!(
+                    "{rows_of}{filters} |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart\n"
+                ),
+            )
+            .unwrap();
+            let (_, outcome) = Session::open(reference.to_str().unwrap()).await.unwrap();
+            rows(&outcome).await
+        }
+    };
+    let power = "Horsepower BETWEEN 100 AND 150";
+    let origin = "Origin IN ('Japan', 'USA')";
+    let four = "Cylinders = 4";
+    let weight = "Weight_in_lbs > 2500";
+    let (mut session, first) = Session::open(&path).await.unwrap();
+    // A row without a horsepower is not between the ends, and every other row shows.
+    assert_eq!(
+        rows(&first).await,
+        count(vec!["Horsepower IS NOT NULL"]).await
+    );
+    let (_, controls) = Session::open(&format!("{path}:5")).await.unwrap();
+    let mut evaluator = evaluator_of(&chart_of(&controls));
+    // The items of a domain are in ascending order: Europe, Japan, USA, and 3, 4, 5, 6, 8.
+    let steps = [
+        ("power", WidgetValue::Range([100.0, 150.0]), vec![power]),
+        (
+            "origins",
+            WidgetValue::Items(vec![1, 2]),
+            vec![power, origin],
+        ),
+        (
+            "heavy",
+            WidgetValue::Checked(true),
+            vec![power, origin, weight],
+        ),
+        (
+            "cyl",
+            WidgetValue::Item(Some(1)),
+            vec![power, origin, weight, four],
+        ),
+        ("cyl", WidgetValue::Item(None), vec![power, origin, weight]),
+    ];
+    let mut counts = Vec::new();
+    for (key, value, filters) in steps {
+        let change = set_widget(&mut evaluator, key, value);
+        let ran = (session.gestured(vec![change]).await)
+            .unwrap_or_else(|| panic!("the widget `{key}` runs the chart"));
+        let found = rows(&ran).await;
+        assert_eq!(found, count(filters).await, "after the widget `{key}`");
+        counts.push(found);
+    }
+    // Each widget changed the rows.
+    assert!(
+        counts[0] > counts[1] && counts[1] > counts[2] && counts[2] > counts[3] && counts[3] > 0,
+        "{counts:?}"
+    );
+    assert_eq!(counts[4], counts[2]);
+}
+
+/// An edit of the `DECLARE` of a variable that a widget set leaves the widget's value in another
+/// type than the variable. No run casts it, and none fails by it: the run after the edit drops
+/// the value and starts from the `DEFAULT` of the variable, as the widget of the new chart does.
+#[tokio::test]
+async fn a_value_of_another_type_than_its_variable_leaves_the_session() {
+    use avenger_chart_eval::WidgetValue;
+    let (_directory, root) = project();
+    let text = "DECLARE least INT64 DEFAULT 3;
+FROM vega_datasets.cars |> AGGREGATE slider(least, domain => [3, 8], step => 1) AS controls;
+FROM vega_datasets.cars |> WHERE Cylinders >= least |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
+";
+    let path = root.join("charts/least.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let path = path.to_str().unwrap().to_string();
+    let (mut session, first) = Session::open(&path).await.unwrap();
+    let all = rows(&first).await;
+    let (_, controls) = Session::open(&format!("{path}:2")).await.unwrap();
+    let mut evaluator = evaluator_of(&chart_of(&controls));
+    let change = set_widget(&mut evaluator, "slider_1", WidgetValue::Number(6.0));
+    let ran = session.gestured(vec![change]).await.unwrap();
+    let six = rows(&ran).await;
+    assert!(0 < six && six < all);
+    // The variable becomes a `FLOAT64`, and the session holds the `INT64` of the widget.
+    let float = text.replace("least INT64", "least FLOAT64");
+    let outcomes = edit(&mut session, &root, "charts/least.av.sql", &float).await;
+    assert_eq!(rows(&outcomes[0]).await, all, "{:?}", kinds(&outcomes));
+    // The value is gone, so the first type of the variable does not bring it back.
+    let outcomes = edit(&mut session, &root, "charts/least.av.sql", text).await;
+    assert_eq!(rows(&outcomes[0]).await, all, "{:?}", kinds(&outcomes));
+}
+
+/// A table without charts holds no brush and no widget, and reads its rows as the window
+/// scrolls. Its session builds no graph and follows no change, though its query reads a
+/// selection.
+#[tokio::test]
+async fn a_table_without_charts_follows_no_change() {
+    use avenger_selection::{Clause, Condition};
+    use std::sync::Arc;
+    let (_directory, root) = project();
+    let text = "DECLARE brush SELECTION;\n\
+                FROM vega_datasets.cars |> WHERE brush |> SELECT Name, Origin\n";
+    std::fs::write(root.join("charts/table.av.sql"), text).unwrap();
+    let chart = root.join("charts/table.av.sql");
+    let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    assert!(matches!(first, Outcome::Rows(_)), "{:?}", kinds(&[first]));
+    let values = Arc::new(arrow::array::StringArray::from(vec!["USA"]));
+    let clauses = vec![Clause::new("bars").condition(Condition::values("Origin", None, values))];
+    assert!(session
+        .gestured(vec![change("brush", clauses)])
+        .await
+        .is_none());
+}
+
+/// A window keeps the graph of its chart between two gestures, and each run of the graph lists
+/// the files of its tables. So a data file that changes without a notice of the watcher gives
+/// its new rows at the next gesture.
+#[tokio::test]
+async fn a_gesture_after_a_change_of_a_data_file_reads_the_new_rows() {
+    use avenger_chart_eval::WidgetValue;
+    let (_directory, root) = project();
+    let pairs = root.join("data/files/pairs.csv");
+    std::fs::write(&pairs, "k,v\na,1\nb,2\nc,3\n").unwrap();
+    let text = "DECLARE least INT64 DEFAULT 0;
+CREATE TEMP EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['data/files/pairs.csv']);
+FROM pairs
+|> WHERE v >= least
+|> AGGREGATE hconcat(
+    slider(least, domain => [0, 5], id => 'least'),
+    mark_symbol(x => k, y => v),
+   ) AS chart
+";
+    std::fs::write(root.join("charts/pairs.av.sql"), text).unwrap();
+    let chart = root.join("charts/pairs.av.sql");
+    let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    assert_eq!(rows(&first).await, 3);
+    let mut evaluator = evaluator_of(&chart_of(&first));
+    let change = set_widget(&mut evaluator, "least", WidgetValue::Number(2.0));
+    let ran = session.gestured(vec![change]).await.unwrap();
+    assert_eq!(rows(&ran).await, 2);
+    // The file gets two rows more, and the session hears of no change.
+    std::fs::write(&pairs, "k,v\na,1\nb,2\nc,3\nd,4\ne,5\n").unwrap();
+    let change = set_widget(&mut evaluator, "least", WidgetValue::Number(3.0));
+    let ran = session.gestured(vec![change]).await.unwrap();
+    assert_eq!(rows(&ran).await, 3);
+}
+
+/// A `DEFAULT` whose query gives `NULL` is a first value outside the domain of its widget, and
+/// no error: the slider draws at the low end of its domain, the query reads the `NULL`, and the
+/// variable stays `NULL` until a gesture sets it.
+#[tokio::test]
+async fn a_widget_draws_a_null_first_value_and_sets_the_variable_at_its_first_gesture() {
+    use arrow::array::Array;
+    use avenger_chart_eval::WidgetValue;
+    let (_directory, root) = project();
+    let text = "DECLARE least INT64 DEFAULT (
+    FROM vega_datasets.cars |> WHERE FALSE |> AGGREGATE MAX(Cylinders)
+);
+FROM vega_datasets.cars
+|> AGGREGATE hconcat(
+    slider(least, domain => [3, 8], step => 1, id => 'least'),
+    mark_bar(x => Origin, y => COUNTIF(least IS NULL OR Cylinders >= least)),
+   ) AS chart
+";
+    std::fs::write(root.join("charts/null.av.sql"), text).unwrap();
+    let chart = root.join("charts/null.av.sql");
+    let (mut session, first) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    let first = chart_of(&first);
+    assert_eq!(initial(&first, "least"), "");
+    let mut evaluator = evaluator_of(&first);
+    let host = avenger_style::HostInputs::sized(640.0, 400.0);
+    let evaluated = evaluator.evaluate(&host).unwrap();
+    let slider = (evaluated.widgets.iter())
+        .find(|widget| widget.id == "least")
+        .expect("the slider draws");
+    assert_eq!(evaluator.widget_value(slider), WidgetValue::Number(3.0));
+    assert_eq!(evaluator.variables()["least"].null_count(), 1);
+    // The first gesture sets the variable, and the chart runs again with its value.
+    let change = set_widget(&mut evaluator, "least", WidgetValue::Number(8.0));
+    let ran = session.gestured(vec![change]).await.unwrap();
+    let second = chart_of(&ran);
+    assert_eq!(initial(&second, "least"), "8");
+    assert_ne!(first.tables()[0], second.tables()[0]);
 }

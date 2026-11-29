@@ -1,17 +1,28 @@
 //! avenger-sql for a plan that bakes, which runs away from the session that planned it, such as in
-//! a page: the host that encodes the library's functions, the transforms, and the extension nodes
-//! of avenger-sql's plans for avenger-chart-datafusion's codec, and the session in which baked
-//! plans run.
+//! a page: the host that encodes the library's functions, the transforms, the declarations of the
+//! chart functions, and the extension nodes of avenger-sql's plans for avenger-chart-datafusion's
+//! codec, the preparation of a plan with the values of its script's variables, and the session
+//! in which baked plans run.
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use avenger_chart_datafusion::{codec::HostCodec, functions::Combine};
 use avenger_datafusion_shared::SharedNode;
 use avenger_datafusion_transforms::codec as transforms;
 use datafusion::{
-    common::{exec_datafusion_err, Result},
+    common::{
+        exec_datafusion_err,
+        tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion},
+        Result, ScalarValue,
+    },
     execution::SessionState,
-    logical_expr::{AggregateUDF, LogicalPlan, ScalarUDF, UserDefinedLogicalNode, WindowUDF},
+    logical_expr::{
+        expr::Placeholder, expr_rewriter::NamePreserver, AggregateUDF, Expr, LogicalPlan,
+        ScalarUDF, UserDefinedLogicalNode, WindowUDF,
+    },
     optimizer::{simplify_expressions::SimplifyExpressions, Analyzer, Optimizer},
     prelude::{SessionConfig, SessionContext},
 };
@@ -34,20 +45,24 @@ impl HostCodec for Host {
     }
 
     fn encode_udf(&self, udf: &ScalarUDF) -> Option<Result<Vec<u8>>> {
-        crate::library::codec::encode_udf(udf).or_else(|| transforms::encode_udf(udf))
+        (crate::library::codec::encode_udf(udf))
+            .or_else(|| transforms::encode_udf(udf))
+            .or_else(|| crate::functions::codec::encode_udf(udf))
     }
 
     fn decode_udf(&self, name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUDF>>> {
         (crate::library::codec::decode_udf(name, bytes))
             .or_else(|| transforms::decode_udf(name, bytes))
+            .or_else(|| crate::functions::codec::decode_udf(name, bytes))
     }
 
     fn encode_udaf(&self, udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
-        transforms::encode_udaf(udaf)
+        transforms::encode_udaf(udaf).or_else(|| crate::functions::codec::encode_udaf(udaf))
     }
 
     fn decode_udaf(&self, name: &str, bytes: &[u8]) -> Option<Result<Arc<AggregateUDF>>> {
-        transforms::decode_udaf(name, bytes)
+        (transforms::decode_udaf(name, bytes))
+            .or_else(|| crate::functions::codec::decode_udaf(name, bytes))
     }
 
     fn encode_udwf(&self, udwf: &WindowUDF) -> Option<Result<Vec<u8>>> {
@@ -95,16 +110,89 @@ impl HostCodec for Host {
     }
 }
 
-/// `plan`, an unoptimized plan of `state`, as a host sends it: analyzed, and with its expressions
-/// simplified. The simplification binds each call of a mark and of a composition to its aggregate,
-/// which holds the call's options as its state, and folds the constants of the calls' arguments, so
-/// the plan holds no declaration or constructor of avenger-sql's chart functions, which the session
-/// of a baked plan does not know.
+/// What a plan that bakes holds in place of the placeholder of a variable.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Bound {
+    /// The value of the variable, as a constant of the plan: of a variable that no widget sets,
+    /// whose value no run changes.
+    Value(ScalarValue),
+    /// The placeholder of the name, without its `$`, whose value each run of the plan binds: of
+    /// a variable that a widget sets, or of one whose value is computed from such a variable.
+    Placeholder(String),
+}
+
+/// `plan` with what `variables` gives in place of each placeholder that it names, by the id of
+/// the placeholder with its `$`. A placeholder that it does not name stays, as that of the state
+/// of a selection.
+fn bind(plan: LogicalPlan, variables: &HashMap<String, Bound>) -> Result<LogicalPlan> {
+    if variables.is_empty() {
+        return Ok(plan);
+    }
+    plan.transform_up_with_subqueries(|plan| {
+        let names = NamePreserver::new(&plan);
+        plan.map_expressions(|expr| {
+            let name = names.save(&expr);
+            let bound = expr.transform_up(|expr| {
+                let Expr::Placeholder(Placeholder { id, field }) = &expr else {
+                    return Ok(Transformed::no(expr));
+                };
+                Ok(match variables.get(id) {
+                    Some(Bound::Value(value)) => {
+                        Transformed::yes(Expr::Literal(value.clone(), None))
+                    }
+                    Some(Bound::Placeholder(name)) => {
+                        Transformed::yes(Expr::Placeholder(Placeholder {
+                            id: format!("${name}"),
+                            field: field.clone(),
+                        }))
+                    }
+                    None => Transformed::no(expr),
+                })
+            })?;
+            Ok(bound.update_data(|expr| name.restore(expr)))
+        })
+    })
+    .data()
+}
+
+/// The names of the placeholders of variables that `plan` holds, in its subqueries too, without
+/// their `$`: after [`bake_plan`], those of the variables and the values that a run binds.
+pub fn variable_placeholders(plan: &LogicalPlan) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    plan.apply_with_subqueries(|plan| {
+        plan.apply_expressions(|expr| {
+            expr.apply(|expr| {
+                if let Expr::Placeholder(Placeholder { id, .. }) = expr {
+                    if crate::analysis::is_variable_placeholder(id) {
+                        names.insert(id.trim_start_matches('$').to_string());
+                    }
+                }
+                Ok(TreeNodeRecursion::Continue)
+            })
+        })
+    })
+    .expect("the walk does not fail");
+    names
+}
+
+/// `plan`, an unoptimized plan of `state`, as a host sends it: with what `variables` gives in
+/// place of the placeholders of the script's variables, by the ids of the placeholders, then
+/// analyzed, and with its expressions simplified. The simplification binds each call of a mark,
+/// a widget, and a composition to its aggregate, which holds the call's options as its state,
+/// and folds the constants of the calls' arguments. So the plan holds no declaration or
+/// constructor of avenger-sql's chart functions, apart from the calls that hold a placeholder
+/// that `variables` keeps: such a call stays a declaration, which the plan's codec writes with
+/// [`host`], and which the session that runs the plan binds once a run binds the variable.
 ///
 /// The rest of the optimizer does not run. It would move a filter by a selection, whose
 /// `selected` call names no column until a state binds it, and drop the columns that the
 /// selection tests.
-pub fn bake_plan(plan: LogicalPlan, state: &SessionState) -> Result<LogicalPlan> {
+pub fn bake_plan(
+    plan: LogicalPlan,
+    variables: &HashMap<String, Bound>,
+    state: &SessionState,
+) -> Result<LogicalPlan> {
+    let plan = bind(plan, variables)?;
     // The analyzer's rules without its function rewrites, one of which fails a plan that still
     // holds a `selected` call. The session of a baked plan applies the rewrites after it binds.
     let analyzer = Analyzer::with_rules(state.analyzer().rules.clone());

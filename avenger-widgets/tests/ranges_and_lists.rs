@@ -1,5 +1,6 @@
 //! The range slider and the check box list, driven through the `Widget` interface: a drag moves
-//! the nearer thumb without passing the other, and a click checks or unchecks an item.
+//! the nearer thumb without passing the other, and a click checks or unchecks an item. The
+//! readouts of the sliders show the labels of `readout_values`.
 
 use avenger_eventstream::scene::{
     ModifiersState, SceneCursorMovedEvent, SceneGraphEvent, SceneMouseDownEvent, SceneMouseUpEvent,
@@ -160,6 +161,99 @@ fn a_range_slider_draws_two_thumbs_and_its_readout() {
         _ => None,
     });
     assert!(readout.is_some_and(|text| text.contains('2') && text.contains('8')));
+}
+
+/// The readout of the marks of a slider.
+fn readout(marks: &[SceneMark]) -> Option<String> {
+    marks.iter().find_map(|mark| match mark {
+        SceneMark::Text(text) if text.name == "readout" => {
+            Some(text.text.as_vec(1, None)[0].clone())
+        }
+        _ => None,
+    })
+}
+
+/// `readout_values` labels the values of a readout in place of the number provider, with the
+/// readout's pattern, and the readout reserves the width of the longest label among the steps.
+#[test]
+fn readout_values_label_the_values_of_a_readout() {
+    use avenger_layout::Direction;
+    use avenger_typst_label::{LabelError, LabelValue};
+    use avenger_widgets::Slider;
+
+    // The months by their numbers, short through the pattern `short`, where the months at the
+    // ends of the range are the shortest.
+    fn months(
+        _: &LabelEngine,
+        values: &[f64],
+        pattern: &str,
+    ) -> Result<Vec<LabelValue>, LabelError> {
+        let names = ["May", "February", "September", "June"];
+        Ok((values.iter())
+            .map(|value| {
+                let name = names[*value as usize];
+                let name = match pattern {
+                    "short" => &name[..3],
+                    _ => name,
+                };
+                LabelValue::Str(name.to_string())
+            })
+            .collect())
+    }
+    let engine = engine();
+    let style = WidgetStyle::default();
+    let cx = WidgetContext {
+        engine: &engine,
+        style: &style,
+    };
+    let rect = Rect::new(0.0, 0.0, 260.0, 30.0);
+
+    let slider = || {
+        Slider::new("month", 0.0..=3.0)
+            .step(1.0)
+            .value(|state: &State| state.range[0])
+    };
+    let state = State {
+        range: [2.0, 3.0],
+        ..State::default()
+    };
+    let long = slider().readout_values(months);
+    let view = long.view(&state, &Default::default());
+    let marks = long.draw(&view, &placed(rect), &cx).unwrap();
+    assert_eq!(readout(&marks).as_deref(), Some("September"));
+    // The pattern of the readout reaches the labels, before or after them.
+    for short in [
+        slider().readout("short").readout_values(months),
+        slider().readout_values(months).readout("short"),
+    ] {
+        let view = short.view(&state, &Default::default());
+        let marks = short.draw(&view, &placed(rect), &cx).unwrap();
+        assert_eq!(readout(&marks).as_deref(), Some("Sep"));
+        // The readout holds its longest label, which is at neither end of the range.
+        let [long, short] = [&long, &short]
+            .map(|slider| Widget::<State>::max_content(slider, Direction::Horizontal, &cx));
+        assert!(long > short + 20.0, "{long} {short}");
+    }
+
+    // A range slider labels both of its ends.
+    let range = RangeSlider::new("months", 0.0..=3.0)
+        .step(1.0)
+        .value(|state: &State| state.range)
+        .readout_values(months);
+    let view = range.view(&state, &Default::default());
+    let marks = range.draw(&view, &placed(rect), &cx).unwrap();
+    let text = readout(&marks).expect("a readout");
+    assert!(
+        text.contains("September") && text.contains("June"),
+        "{text}"
+    );
+    let plain = RangeSlider::new("months", 0.0..=3.0)
+        .step(1.0)
+        .value(|state: &State| state.range)
+        .readout("d");
+    let [labeled, plain] = [&range, &plain]
+        .map(|slider| Widget::<State>::max_content(slider, Direction::Horizontal, &cx));
+    assert!(labeled > plain + 40.0, "{labeled} {plain}");
 }
 
 #[test]

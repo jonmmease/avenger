@@ -2,7 +2,9 @@
 //! tracks, so the plots of a facet grid line up. A concat inside a concat of its direction adds its
 //! children to the tracks of its parent, a concat of the other direction spans as many tracks as
 //! its widest or tallest child, and every other child spans the tracks of its parent across the
-//! parent's direction. Each child of a wrap starts a table of its own.
+//! parent's direction. Each child of a wrap starts a table of its own. A concat of widget leaves
+//! alone, a panel, takes one cell of the table around it, as a plot does, and is a table of its
+//! own for its children, so a plot beside a column of widgets stands in one row.
 //!
 //! The concats that declare a track and the plots that fix their sizes give each track its size: a
 //! fixed length, the largest that they give it, which wins over a share, or a share, which must be
@@ -38,20 +40,49 @@ fn tracks_name(direction: usize) -> &'static str {
     }
 }
 
-/// The count of column tracks and of row tracks that `node` spans in its table.
+/// Whether `nodes` hold a widget leaf and no plot, below concats and wraps too: widget leaves
+/// alone, with or without empty cells. A concat of such children is a panel, which takes one cell
+/// of the table around it and is a table of its own for its children.
+pub fn widgets_alone<'a>(nodes: impl IntoIterator<Item = &'a proto::Node>) -> bool {
+    // The count of the widget leaves, and whether a plot stands among them.
+    fn count(node: &proto::Node, leaves: &mut usize, plot: &mut bool) {
+        match &node.node {
+            Some(Node::Widget(_)) => *leaves += 1,
+            Some(Node::Plot(_)) => *plot = true,
+            Some(Node::Concat(concat)) => {
+                (concat.children.iter()).for_each(|child| count(child, leaves, plot));
+            }
+            Some(Node::Wrap(wrap)) => {
+                (wrap.children.iter()).for_each(|child| count(child, leaves, plot));
+            }
+            Some(Node::Empty(_)) | None => {}
+        }
+    }
+    let (mut leaves, mut plot) = (0, false);
+    for node in nodes {
+        count(node, &mut leaves, &mut plot);
+    }
+    leaves > 0 && !plot
+}
+
+/// The count of column tracks and of row tracks that the children of `concat` stand in.
+fn tracks_of(concat: &proto::Concat) -> [usize; 2] {
+    let along = direction(concat);
+    let mut extent = [0, 0];
+    for child in &concat.children {
+        let child = self::extent(child);
+        extent[along] += child[along];
+        extent[1 - along] = extent[1 - along].max(child[1 - along]);
+    }
+    // A concat without children holds one track in each direction, as an empty cell does.
+    extent.map(|count| count.max(1))
+}
+
+/// The count of column tracks and of row tracks that `node` spans in its table. A panel spans
+/// one of each, whatever the tracks of its own table.
 pub(crate) fn extent(node: &proto::Node) -> [usize; 2] {
     match &node.node {
-        Some(Node::Concat(concat)) => {
-            let along = direction(concat);
-            let mut extent = [0, 0];
-            for child in &concat.children {
-                let child = self::extent(child);
-                extent[along] += child[along];
-                extent[1 - along] = extent[1 - along].max(child[1 - along]);
-            }
-            // A concat without children holds one track in each direction, as an empty cell does.
-            extent.map(|count| count.max(1))
-        }
+        Some(Node::Concat(concat)) if !widgets_alone(&concat.children) => tracks_of(concat),
         _ => [1, 1],
     }
 }
@@ -177,6 +208,7 @@ fn place(
     tables: &mut Tables,
 ) -> Result<()> {
     let tracks = [start[0]..start[0] + span[0], start[1]..start[1] + span[1]];
+    // A widget leaf and a panel take their places as a plot does, and give their tracks no size.
     if !matches!(node.node, Some(Node::Empty(_))) {
         tables.places.insert(
             path.to_string(),
@@ -212,6 +244,14 @@ fn place(
             }
         }
         Some(Node::Concat(concat)) => {
+            // A panel starts a table of its own, which holds its children.
+            let (table, start, span) = match widgets_alone(&concat.children) {
+                true => {
+                    *count += 1;
+                    (*count, [0, 0], tracks_of(concat))
+                }
+                false => (table, start, span),
+            };
             let along = direction(concat);
             let mut offset = start[along];
             for (index, child) in concat.children.iter().enumerate() {

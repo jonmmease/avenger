@@ -63,6 +63,35 @@ async fn project() -> (tempfile::TempDir, LoadedProject, Arc<AtomicUsize>) {
     project_in(SessionContext::new()).await
 }
 
+/// The lines of a file of JSON objects, of 60 trips: a table as a project reads one from a
+/// file, with a schema that the reader infers, strings of the reader's own type, a date as a
+/// string, nine columns of which the first is a name, and combinations of `kind` and `zone`
+/// that no row holds.
+fn trips() -> String {
+    let zones = ["north", "south", "east", "west"];
+    let mut lines = String::new();
+    for row in 0..60_usize {
+        let kind = ["bus", "tram", "ferry"][row % 3];
+        // A ferry stops only in two zones, so a count of each kind and zone lacks rows.
+        let zone = match kind {
+            "ferry" => zones[row % 2],
+            _ => zones[(row * 7 + row / 5) % 4],
+        };
+        let km = ((row * 37) % 101) as f64 / 4.0 + 1.0;
+        let day = format!("2024-{:02}-{:02}", 1 + (row * 5) % 6, 1 + (row * 11) % 27);
+        lines.push_str(&format!(
+            "{{\"name\": \"trip {row:02}\", \"km\": {km}, \"stops\": {}, \"wait\": {}, \
+             \"day\": \"{day}\", \"fare\": {}, \"kind\": \"{kind}\", \"zone\": \"{zone}\", \
+             \"rating\": {}}}\n",
+            1 + (row * 3) % 9,
+            (row % 13) as f64 / 2.0,
+            2 + (row * 5) % 17,
+            1 + row % 5,
+        ));
+    }
+    lines
+}
+
 /// The [`project`] in the session `ctx`.
 async fn project_in(ctx: SessionContext) -> (tempfile::TempDir, LoadedProject, Arc<AtomicUsize>) {
     let root = tempfile::tempdir().unwrap();
@@ -78,6 +107,11 @@ async fn project_in(ctx: SessionContext) -> (tempfile::TempDir, LoadedProject, A
             "data/events.av.sql",
             "CREATE EXTERNAL TABLE events (k STRING, v INT64, d DATE) \
              OPTIONS (format = 'CSV', skip_leading_rows = 1, uris = ['data/files/events.csv']);\n",
+        ),
+        ("data/files/trips.json", &trips()),
+        (
+            "data/trips.av.sql",
+            "CREATE EXTERNAL TABLE trips OPTIONS (format = 'JSON', uris = ['data/files/trips.json']);\n",
         ),
         (
             "data/regions.av.sql",
@@ -177,6 +211,21 @@ async fn a_collect_of_a_shared_input_gives_the_rows_of_its_frame() {
     );
 }
 
+/// A column of a shared input whose type the analyzer coerces: the results of the `IF` are a
+/// string column of a table and a string literal, of two types of strings, and the mark's
+/// statistic reads the column from the shared input.
+#[tokio::test]
+async fn a_mark_reads_a_coerced_column_of_its_shared_input() {
+    let config = datafusion::prelude::SessionConfig::new().with_target_partitions(1);
+    let (_root, project, _) = project_in(SessionContext::new_with_config(config)).await;
+    let text = "FROM host |> EXTEND IF(v > 1, k, 'low') AS color \
+                |> AGGREGATE mark_bar(x => k, y => COUNT(*), fill => color) AS chart";
+    assert_eq!(
+        collected(&project, text, &Overrides::new()).await,
+        direct(&project, text).await
+    );
+}
+
 #[tokio::test]
 async fn a_chart_column_keeps_its_extension_type() {
     let (_root, project, _) = project().await;
@@ -228,6 +277,63 @@ async fn a_new_value_of_a_variable_reruns_what_reads_it() {
     assert_eq!(some, direct_with(&project, text, &least(3)).await);
 }
 
+/// A widget sets its variable in place of the variable's `DEFAULT`, so a `SET` of another
+/// variable that reads it is computed from the widget's value, and so are the rows of a chart
+/// that reads that other variable: in a run of the script with the value, and in a run of the
+/// live graph, which a window keeps. The graph takes the values of widgets only for the
+/// variables that the widgets of the script set, and only in the types of those variables.
+#[tokio::test]
+async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_set_of_it() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE least INT64 DEFAULT 0;\n\
+                DECLARE twice INT64;\n\
+                DECLARE other INT64 DEFAULT 0;\n\
+                SET twice = least * 2;\n\
+                FROM host |> AGGREGATE slider(least, domain => [0, 5]) AS controls;\n\
+                FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
+                |> WHERE total >= twice + other |> ORDER BY k";
+    let rows = |values: Overrides| {
+        let project = &project;
+        async move {
+            let query = project.run_chart_with(CHART, text, &values).await;
+            let query = query.unwrap();
+            // The rows of the chart depend on the widget's variable through the `SET`.
+            let reads: Vec<&str> = query.variable_reads().iter().map(String::as_str).collect();
+            assert_eq!(reads, ["least", "other", "twice"]);
+            pretty_format_batches(&query.collect().await.unwrap())
+                .unwrap()
+                .to_string()
+        }
+    };
+    let value = |name: &str, value: i64| (name.to_string(), ScalarValue::Int64(Some(value)));
+    let all = rows(Overrides::new()).await;
+    assert_eq!(all, collected(&project, text, &Overrides::new()).await);
+    // The widget at 2 keeps the groups whose total is 4 or more: `a` and `c`.
+    let some = rows(Overrides::from([value("least", 2)])).await;
+    assert_ne!(some, all);
+    let filtered = "FROM host |> AGGREGATE SUM(v) AS total GROUP BY k |> WHERE total >= 4 \
+                    |> ORDER BY k";
+    assert_eq!(some, direct(&project, filtered).await);
+    // The live graph of the query gives the same rows for the same value.
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let ran = |values: Overrides| {
+        let graph = &graph;
+        async move {
+            let ran = graph.run(&Default::default(), &graph_values(&values)).await;
+            pretty_format_batches(&ran.unwrap()[0]).unwrap().to_string()
+        }
+    };
+    assert_eq!(ran(Overrides::new()).await, all);
+    assert_eq!(ran(Overrides::from([value("least", 2)])).await, some);
+    // No widget sets `other`, so a value of it is no value of the run.
+    let same = ran(Overrides::from([value("least", 2), value("other", 100)])).await;
+    assert_eq!(same, some);
+    // A value of another type than the variable is no value of the run, and not a cast of it.
+    let wrong = Overrides::from([("least".to_string(), ScalarValue::Float64(Some(2.5)))]);
+    assert_eq!(ran(wrong).await, all);
+}
+
 /// The rows of the chart script `text` with `overrides`, collected from its frame, as a table.
 async fn direct_with(project: &LoadedProject, text: &str, overrides: &Overrides) -> String {
     let query = project
@@ -276,6 +382,30 @@ async fn a_changed_file_gives_its_new_rows() {
             "{text}"
         );
     }
+}
+
+/// A live graph lists the files of its tables at each run, as the collect of a chart query does,
+/// so a host that keeps the graph shows the rows of a file that changed without a reload.
+#[tokio::test]
+async fn a_live_graph_gives_the_new_rows_of_a_changed_file() {
+    let (root, project, _) = project().await;
+    let text = "FROM regions |> ORDER BY region";
+    // The query does not collect, so only the builder of the graph sets the check of the files.
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let rows = || async {
+        let ran = graph.run(&Default::default(), &Default::default()).await;
+        pretty_format_batches(&ran.unwrap()[0]).unwrap().to_string()
+    };
+    let before = rows().await;
+    write(
+        root.path(),
+        "data/files/regions.csv",
+        "region,name\neast,Eastern\nwest,West\nnorth,North\n",
+    );
+    let after = rows().await;
+    assert_ne!(before, after);
+    assert_eq!(after, direct(&project, text).await);
 }
 
 /// The collected rows of each of `texts`, in order.
@@ -381,11 +511,11 @@ async fn a_chart_graph_builds_the_charts_of_the_native_run() {
             .collect()
             .await
             .unwrap();
-        let ran = graph.run(&selections).await.unwrap();
+        let ran = graph.run(&selections, &Default::default()).await.unwrap();
         assert_eq!(chart_bytes(&ran[0]), chart_bytes(&native));
         charts.push(chart_bytes(&ran[0]));
         for other in [&live, &baked] {
-            let ran = other.run(&selections).await.unwrap();
+            let ran = other.run(&selections, &Default::default()).await.unwrap();
             assert_eq!(chart_bytes(&ran[0]), chart_bytes(&native));
         }
     }
@@ -421,7 +551,10 @@ async fn the_charts_of_a_document_share_the_tables_of_their_graph() {
     assert_eq!(plans, [true, true, false]);
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
-    let outputs = graph.run(&Default::default()).await.unwrap();
+    let outputs = graph
+        .run(&Default::default(), &Default::default())
+        .await
+        .unwrap();
     assert_eq!(outputs.len(), 3);
 }
 
@@ -440,7 +573,10 @@ async fn the_first_rows_of_a_baked_graph_have_the_order_of_its_runs() {
     let encoded = encode(std::slice::from_ref(&query)).await;
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
-    let first = graph.run(&Default::default()).await.unwrap();
+    let first = graph
+        .run(&Default::default(), &Default::default())
+        .await
+        .unwrap();
     let every = vec![Clause::new("scatter").condition(Condition::Range {
         column: "v".into(),
         channel: None,
@@ -449,7 +585,7 @@ async fn the_first_rows_of_a_baked_graph_have_the_order_of_its_runs() {
         cells: None,
     })];
     let selections = std::collections::BTreeMap::from([("brush".to_string(), every)]);
-    let ran = graph.run(&selections).await.unwrap();
+    let ran = graph.run(&selections, &Default::default()).await.unwrap();
     assert_eq!(chart_bytes(&ran[0]), chart_bytes(&first[0]));
 }
 
@@ -488,7 +624,7 @@ async fn file_charts(
             .collect()
             .await
             .unwrap();
-        let ran = graph.run(&selections).await.unwrap();
+        let ran = graph.run(&selections, &Default::default()).await.unwrap();
         assert_eq!(chart_bytes(&ran[1]), chart_bytes(&native));
         charts.push(chart_bytes(&ran[1]));
     }
@@ -566,6 +702,144 @@ const SURVEY: &[(&str, &str)] = &[
     ),
 ];
 
+/// The cases of the survey whose charts are widgets, by the widget's name: a widget that writes
+/// `brush` over rows that the other clauses of the brush filter, with `exclude` of the widget
+/// itself, so the widget's query runs again as the brush moves, the attached form, a widget in
+/// the plot of the rows that the brush filters, and the widgets that set variables, over the
+/// rows that the brush filters. Each case says whether its chart follows the brush, as a widget
+/// that fits its domain to its rows does.
+const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
+    (
+        "range_slider",
+        "FROM events |> WHERE selected(brush, exclude => 'values') \
+         |> AGGREGATE range_slider(brush, v, nice => TRUE, id => 'values') AS chart",
+        true,
+    ),
+    (
+        "slider",
+        "FROM events |> WHERE selected(brush, exclude => 'value') \
+         |> AGGREGATE slider(brush, v, step => 1, readout => '%d', id => 'value') AS chart",
+        true,
+    ),
+    (
+        "checkboxes",
+        "FROM events |> WHERE selected(brush, exclude => 'kinds') \
+         |> AGGREGATE checkboxes(brush, k, sort => 'descending', id => 'kinds') AS chart",
+        true,
+    ),
+    (
+        "radio",
+        "FROM events |> WHERE selected(brush, exclude => 'kind') \
+         |> AGGREGATE radio(brush, k, clear_label => 'All', id => 'kind') AS chart",
+        true,
+    ),
+    (
+        "checkbox",
+        "FROM events |> WHERE selected(brush, exclude => 'a') \
+         |> AGGREGATE checkbox(brush, k, value => 'a', title => 'Only a', id => 'a') AS chart",
+        false,
+    ),
+    (
+        "a widget of a layer",
+        "FROM events |> WHERE brush |> AGGREGATE layer(mark_bar(x => k, y => SUM(v)), \
+         range_slider(brush, v, domain => [0, 10], id => 'values')) AS chart",
+        false,
+    ),
+    (
+        "a panel of widgets",
+        "FROM events |> WHERE selected(brush, exclude => ['values', 'kinds']) \
+         |> AGGREGATE vconcat(range_slider(brush, v, id => 'values'), \
+         checkboxes(brush, k, id => 'kinds')) AS chart",
+        true,
+    ),
+    // The widgets of variables, whose calls travel as their declarations, since a run binds
+    // the variable before the call is bound.
+    (
+        "slider of a variable",
+        "DECLARE least INT64 DEFAULT 2;\n\
+         FROM events |> WHERE brush |> AGGREGATE slider(least, v) AS chart",
+        true,
+    ),
+    (
+        "range_slider of a variable",
+        "DECLARE span STRUCT<low INT64, high INT64> DEFAULT STRUCT(2 AS low, 5 AS high);\n\
+         FROM events |> WHERE brush |> AGGREGATE range_slider(span, v, nice => TRUE) AS chart",
+        true,
+    ),
+    (
+        "radio of a variable",
+        "DECLARE pick STRING DEFAULT 'a';\n\
+         FROM events |> WHERE brush |> AGGREGATE radio(pick, k, clear_label => 'All') AS chart",
+        true,
+    ),
+    (
+        "checkboxes of a variable",
+        "DECLARE kinds ARRAY<STRING> DEFAULT ['a', 'b'];\n\
+         FROM events |> WHERE brush |> AGGREGATE checkboxes(kinds, k) AS chart",
+        true,
+    ),
+    (
+        "checkbox of a variable",
+        "DECLARE every BOOL DEFAULT TRUE;\n\
+         FROM events |> WHERE brush \
+         |> AGGREGATE hconcat(checkbox(every, title => 'Every row'), \
+         mark_bar(x => k, y => SUM(v))) AS chart",
+        true,
+    ),
+    (
+        "a widget of a variable in a layer",
+        "DECLARE bins INT64 DEFAULT 4;\n\
+         FROM events |> WHERE brush \
+         |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
+         slider(bins, domain => [2, 10], step => 2)) AS chart",
+        true,
+    ),
+];
+
+/// A document whose only writer of a selection is a widget: the graph's tables hold the widget's
+/// column, so the charts that read the selection follow the widget from the graph's file, and the
+/// widget's own query, which excludes the widget, skips its clause, so its chart stays as it is.
+#[tokio::test]
+async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    use avenger_selection::{Clause, Condition};
+    let (_root, project) = one_partition().await;
+    let widget = "DECLARE brush SELECTION;\n\
+                  FROM events |> WHERE selected(brush, exclude => 'values') \
+                  |> AGGREGATE range_slider(brush, v, id => 'values') AS chart";
+    let bars = "DECLARE brush SELECTION;\n\
+                FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let widget = project.run_chart(CHART, widget).await.unwrap();
+    let bars = project.run_chart(CHART, bars).await.unwrap();
+    let encoded = encode(&[widget.clone(), bars.clone()]).await;
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+    // The clause that the widget writes, whose owner is its key.
+    let own = vec![Clause::new("values").condition(Condition::Range {
+        column: "v".into(),
+        channel: None,
+        ends: Arc::new(Int64Array::from(vec![2, 3])),
+        exclude_end: false,
+        cells: None,
+    })];
+    let mut charts = Vec::new();
+    for clauses in [Vec::new(), own] {
+        let selections = std::collections::BTreeMap::from([("brush".to_string(), clauses)]);
+        let ran = graph.run(&selections, &Default::default()).await.unwrap();
+        for (index, query) in [&widget, &bars].into_iter().enumerate() {
+            let native = (query.clone().with_clauses(&selections).await.unwrap())
+                .collect()
+                .await
+                .unwrap();
+            assert_eq!(chart_bytes(&ran[index]), chart_bytes(&native));
+        }
+        charts.push([chart_bytes(&ran[0]), chart_bytes(&ran[1])]);
+    }
+    assert_eq!(charts[0][0], charts[1][0], "the widget keeps its domain");
+    assert_ne!(charts[0][1], charts[1][1], "the bars follow the widget");
+}
+
 /// Each case of the survey builds, from the file of a baked graph, the charts of the project's runs
 /// for a brush that moves.
 #[tokio::test]
@@ -583,5 +857,1303 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
             wrong.push(format!("{name}: {warnings:?}"));
         }
     }
+    // Each function again above a filter by the variable of a widget, in place of the brush.
+    for (name, pipes) in SURVEY {
+        let cells = |default: &str| {
+            let declare = format!("DECLARE least INT64 DEFAULT {default};");
+            vec![
+                format!("{declare}\nFROM events |> AGGREGATE slider(least, v) AS controls"),
+                format!("{declare}\nFROM events |> WHERE v >= least {pipes}"),
+            ]
+        };
+        wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", cells).await);
+    }
+    for (name, text, fits) in WIDGET_SURVEY {
+        let text = format!("DECLARE brush SELECTION;\n{text}");
+        let query = project.run_chart(CHART, &text).await.unwrap();
+        match file_charts(&brusher, &query).await {
+            // A widget that fits its domain to the brushed rows builds another chart for them.
+            Ok(charts) if *fits && charts[0] == charts[2] => {
+                wrong.push(format!("{name}: the widget does not follow the brush"))
+            }
+            Ok(_) => {}
+            Err(warnings) => wrong.push(format!("{name}: {warnings:?}")),
+        }
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The filters of the charts of the test of subqueries: a subquery in one term of the filter
+/// with the brush, in each form that DataFusion's message of a plan does not hold, and a scalar
+/// subquery, alone and with a reference to the query outside it.
+const SUBQUERIES: &[(&str, &str)] = &[
+    ("IN", "brush OR k IN (FROM host |> WHERE v > 2 |> SELECT k)"),
+    (
+        "NOT IN",
+        "brush OR k NOT IN (FROM host |> WHERE v > 2 |> SELECT k)",
+    ),
+    (
+        "EXISTS",
+        "brush OR EXISTS (FROM host |> WHERE host.k = events.k AND host.v > 2)",
+    ),
+    (
+        "NOT EXISTS",
+        "brush OR NOT EXISTS (FROM host |> WHERE host.k = events.k AND host.v > 2)",
+    ),
+    (
+        "a scalar subquery",
+        "brush OR v > (FROM host |> AGGREGATE AVG(v)) + 2",
+    ),
+    (
+        "a scalar subquery of the row",
+        "brush OR v > (FROM host AS h |> WHERE h.k = events.k |> AGGREGATE SUM(h.v))",
+    ),
+    (
+        "IN, in a term of its own",
+        "brush AND k IN (FROM host |> WHERE v > 2 |> SELECT k)",
+    ),
+];
+
+/// A chart whose filter holds a subquery beside its brush builds, from the file of a baked
+/// graph, the charts of the project's runs for a brush that moves: the graph holds the subquery
+/// as a join, so the plan passes through the file.
+#[tokio::test]
+async fn a_graph_s_file_follows_a_brush_beside_a_subquery() {
+    let (_root, project) = one_partition().await;
+    let brusher = "DECLARE brush SELECTION;\n\
+                   FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
+                   tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+    let brusher = project.run_chart(CHART, brusher).await.unwrap();
+    let mut wrong = Vec::new();
+    for (name, filter) in SUBQUERIES {
+        let text = format!(
+            "DECLARE brush SELECTION;\nFROM events |> WHERE {filter} \
+             |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
+        );
+        let query = project.run_chart(CHART, &text).await.unwrap();
+        match file_charts(&brusher, &query).await {
+            Ok(charts) if charts[0] == charts[1] && charts[0] == charts[2] => {
+                wrong.push(format!("{name}: the chart does not follow the brush"))
+            }
+            Ok(_) => {}
+            Err(warnings) => wrong.push(format!("{name}: {warnings:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The chart of each of `queries` as the project's run builds it.
+async fn native_charts(queries: &[ChartQuery]) -> Vec<Vec<u8>> {
+    let mut charts = Vec::new();
+    for query in queries {
+        charts.push(chart_bytes(&query.collect().await.unwrap()));
+    }
+    charts
+}
+
+/// Two cells of one document run on two scripts, each with the declarations that its cell reads,
+/// so a variable can be the second declaration of one script and the first of the other. The
+/// cells' queries get one graph, which names each variable by its name, and builds the charts of
+/// the project's runs.
+#[tokio::test]
+async fn the_cells_of_a_document_that_read_different_declarations_get_one_graph() {
+    let (_root, project) = one_partition().await;
+    let first = "DECLARE least INT64 DEFAULT 2;\n\
+                 DECLARE most INT64 DEFAULT 3;\n\
+                 FROM host |> WHERE v >= least AND v <= most \
+                 |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let second = "DECLARE most INT64 DEFAULT 3;\n\
+                  FROM host |> WHERE v <= most |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let mut queries = Vec::new();
+    for text in [first, second] {
+        queries.push(project.run_chart(CHART, text).await.unwrap());
+    }
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let ran = graph
+        .run(&Default::default(), &Default::default())
+        .await
+        .unwrap();
+    let native = native_charts(&queries).await;
+    assert_ne!(native[0], native[1]);
+    for (index, native) in native.iter().enumerate() {
+        assert_eq!(&chart_bytes(&ran[index]), native, "chart {index}");
+    }
+}
+
+/// A named constant of a mark that reads a variable, such as its title, builds a graph, whose
+/// chart is the chart of the project's run.
+#[tokio::test]
+async fn a_named_constant_of_a_mark_that_reads_a_variable_builds_a_graph() {
+    let (_root, project) = one_partition().await;
+    let text = "DECLARE label STRING DEFAULT 'Totals';\n\
+                FROM host |> AGGREGATE mark_bar(x => k, y => SUM(v), title => label) AS chart";
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let ran = graph
+        .run(&Default::default(), &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(chart_bytes(&ran[0]), native_charts(&[query]).await[0]);
+}
+
+/// The query of a widget of a variable builds a graph, whose chart declares the variable with
+/// the value of the run.
+#[tokio::test]
+async fn the_widget_of_a_variable_builds_a_graph() {
+    let (_root, project) = one_partition().await;
+    let text = "DECLARE bins INT64 DEFAULT 10;\n\
+                FROM host |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls";
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let ran = graph
+        .run(&Default::default(), &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(chart_bytes(&ran[0]), native_charts(&[query]).await[0]);
+}
+
+/// Each query of a graph evaluated its variables in its own run, so two queries can hold two
+/// values of one variable, as when its `DEFAULT` reads the time. Two texts that differ stand for
+/// two such runs here. The graph fails for a variable that starts from two values, and for a
+/// value that two queries compute in two ways.
+#[tokio::test]
+async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
+    let (_root, project) = one_partition().await;
+    let slider = "DECLARE bins INT64 DEFAULT 10;\n\
+                  FROM host |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls";
+    let bars = "FROM host |> WHERE v <= bins |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let twice = |factor: i64| {
+        format!(
+            "DECLARE bins INT64 DEFAULT 10;\nDECLARE twice INT64;\nSET twice = bins * \
+             {factor};\nFROM host |> WHERE v <= twice |> AGGREGATE mark_bar(x => k, y => \
+             SUM(v)) AS chart"
+        )
+    };
+    let cases = [
+        (
+            vec![
+                slider.to_string(),
+                format!("DECLARE bins INT64 DEFAULT 20;\n{bars}"),
+            ],
+            "the variable `bins` starts from another value in another chart of the document",
+        ),
+        (
+            vec![slider.to_string(), twice(2), twice(3)],
+            "the variable `twice` takes another value in another chart of the document",
+        ),
+    ];
+    for (texts, expected) in cases {
+        let mut queries = Vec::new();
+        for text in &texts {
+            queries.push(project.run_chart(CHART, text).await.unwrap());
+        }
+        let error = match ChartQuery::chart_graph_of(&queries) {
+            Ok(_) => panic!("{texts:?} build a graph"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains(expected), "{error}");
+    }
+    // The queries that agree build a graph.
+    let mut queries = Vec::new();
+    for text in [
+        slider.to_string(),
+        format!("DECLARE bins INT64 DEFAULT 10;\n{bars}"),
+        twice(2),
+        twice(2),
+    ] {
+        queries.push(project.run_chart(CHART, &text).await.unwrap());
+    }
+    ChartQuery::chart_graph_of(&queries).unwrap();
+}
+
+/// The live graph of `queries`, the graph baked, and the graph that the baked graph's file gives,
+/// whose file has no warning.
+async fn three_graphs(queries: &[ChartQuery]) -> Vec<avenger_query_graph::chart_graph::ChartGraph> {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let live = ChartQuery::chart_graph_of(queries).unwrap();
+    let baked = live.bake(&session.state()).await.unwrap();
+    let encoded = baked.encode().await.unwrap();
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    let decoded = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+    vec![live, baked, decoded]
+}
+
+/// The values of variables by their names, as a run of a graph takes them.
+fn graph_values(values: &Overrides) -> std::collections::BTreeMap<String, ScalarValue> {
+    (values.iter())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+/// The first value of the variable `name` that the chart of `bytes` declares, as text.
+fn initial(bytes: &[u8], name: &str) -> String {
+    let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
+    let variable = (chart.variables().iter())
+        .find(|variable| variable.name == name)
+        .unwrap_or_else(|| panic!("the chart declares `{name}`"));
+    let value = chart.value(variable.initial.as_ref().unwrap());
+    datafusion::arrow::util::display::array_value_to_string(value, 0).unwrap()
+}
+
+/// The scripts of the cells of a document whose widget sets `bins`: the widget, in a query of
+/// its own, and four charts that read the variable, in a filter and in the option of a
+/// transform, in a filter through a `SET`, in a named constant of a mark through a `SET`, and
+/// beside a copy of the widget in one query.
+const FOLLOWING: [&str; 5] = [
+    "DECLARE bins INT64 DEFAULT 4;\n\
+     FROM events |> AGGREGATE slider(bins, domain => [2, 10], step => 2, id => 'bins') AS controls",
+    "DECLARE bins INT64 DEFAULT 4;\n\
+     FROM events |> WHERE v <= bins \
+     |> AGGREGATE mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)) AS chart",
+    "DECLARE bins INT64 DEFAULT 4;\n\
+     DECLARE twice INT64;\n\
+     SET twice = bins * 2;\n\
+     FROM events |> WHERE v <= twice - 5 |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart",
+    "DECLARE bins INT64 DEFAULT 4;\n\
+     DECLARE label STRING;\n\
+     SET label = CONCAT('Up to ', CAST(bins AS STRING));\n\
+     FROM events |> AGGREGATE mark_bar(x => k, y => SUM(v), title => label) AS chart",
+    "DECLARE bins INT64 DEFAULT 4;\n\
+     FROM events |> AGGREGATE hconcat(\
+     slider(bins, domain => [2, 10], step => 2, id => 'bins'), \
+     mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart",
+];
+
+/// A document of a widget cell and of cells whose charts read the widget's variable gets one
+/// graph. A run of the graph with a new value of the variable builds the charts of the
+/// project's runs with the value in place of the variable's own: the live graph, the graph
+/// baked, and the graph that the baked graph's file gives, with the cell of the widget before
+/// the cells of the charts and after them. The chart of the widget alone keeps its first chart,
+/// since the target of a widget is no read of its variable, and the chart that holds a copy of
+/// the widget beside a mark that reads the variable declares the variable with the new value.
+#[tokio::test]
+async fn a_document_follows_the_variable_of_its_widget() {
+    let (_root, project) = one_partition().await;
+    let bins =
+        |value: i64| Overrides::from([("bins".to_string(), ScalarValue::Int64(Some(value)))]);
+    for widget_first in [true, false] {
+        let mut texts = FOLLOWING.to_vec();
+        if !widget_first {
+            texts.rotate_left(1);
+        }
+        let widget = match widget_first {
+            true => 0,
+            false => texts.len() - 1,
+        };
+        let mut queries = Vec::new();
+        for text in &texts {
+            queries.push(project.run_chart(CHART, text).await.unwrap());
+        }
+        let first = native_charts(&queries).await;
+        for graph in three_graphs(&queries).await {
+            let read: Vec<String> = graph.variable_reads().into_iter().collect();
+            assert_eq!(read, ["bins"]);
+            let mut seen = Vec::new();
+            for value in [4, 8, 2, 4] {
+                let ran = (graph
+                    .run(&Default::default(), &graph_values(&bins(value)))
+                    .await)
+                    .unwrap();
+                for (index, text) in texts.iter().enumerate() {
+                    let label = format!("cell {index} at {value}, widget first: {widget_first}");
+                    if index == widget {
+                        assert_eq!(chart_bytes(&ran[index]), first[index], "{label}");
+                        continue;
+                    }
+                    let native = project.run_chart_with(CHART, text, &bins(value)).await;
+                    let native = chart_bytes(&native.unwrap().collect().await.unwrap());
+                    assert_eq!(chart_bytes(&ran[index]), native, "{label}");
+                    // The copy of the widget beside the mark declares the value of the run.
+                    if text.contains("hconcat") {
+                        let declared = initial(&chart_bytes(&ran[index]), "bins");
+                        assert_eq!(declared, value.to_string(), "{label}");
+                    }
+                }
+                seen.push(ran.iter().map(|rows| chart_bytes(rows)).collect::<Vec<_>>());
+            }
+            for index in (0..texts.len()).filter(|index| *index != widget) {
+                assert_ne!(seen[0][index], seen[1][index], "cell {index} follows");
+                assert_ne!(seen[1][index], seen[2][index], "cell {index} follows");
+                assert_eq!(seen[0][index], seen[3][index], "cell {index} returns");
+            }
+        }
+    }
+}
+
+/// The file of the graph of [`FOLLOWING`] holds the plans of the charts that read the variable,
+/// and not the plan of the widget's own chart, the variable with its first value, and the plan
+/// of each value that a `SET` computes from it.
+#[tokio::test]
+async fn the_file_of_a_graph_holds_its_variables_and_the_values_of_their_sets() {
+    use avenger_query_graph::proto::ChartGraphFile;
+    let (_root, project) = one_partition().await;
+    let mut queries = Vec::new();
+    for text in FOLLOWING {
+        queries.push(project.run_chart(CHART, text).await.unwrap());
+    }
+    let encoded = encode(&queries).await;
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    let file = ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
+    let plans: Vec<bool> = (file.charts.iter().map(|chart| chart.plan.is_some())).collect();
+    assert_eq!(plans, [false, true, true, true, true]);
+    assert_eq!(encoded.plans, 4);
+    let variables: Vec<(&str, &str)> = (file.variables.iter())
+        .map(|variable| (variable.name.as_str(), variable.placeholder.as_str()))
+        .collect();
+    assert_eq!(variables, [("bins", "__var_bins")]);
+    let values: Vec<(&str, &str, bool)> = (file.values.iter())
+        .map(|value| {
+            (
+                value.name.as_str(),
+                value.placeholder.as_str(),
+                value.plan.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("twice", "__set_1_twice", true),
+            ("label", "__set_1_label", true)
+        ]
+    );
+    // The graph's file and the chart of its second cell for `bins` at 8, which the tests of
+    // avenger-query-graph and the browser's test of avenger-query-web run, written beside their
+    // baselines. Accept them by copying the output over the baselines.
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph =
+        (avenger_query_graph::chart_graph::ChartGraph::decode(&encoded.bytes, &session.state()))
+            .unwrap();
+    let moved = std::collections::BTreeMap::from([("bins".to_string(), ScalarValue::from(8_i64))]);
+    let ran = graph.run(&Default::default(), &moved).await.unwrap();
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("bins.graph"), &encoded.bytes).unwrap();
+    std::fs::write(output.join("bins-8.chart"), chart_bytes(&ran[1])).unwrap();
+}
+
+/// A widget of a variable whose position differs between the scripts of two cells, the second
+/// declaration of one and the first of the other, is one variable of their graph, with the cell
+/// of the widget before the cell of the chart and after it.
+#[tokio::test]
+async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
+    let (_root, project) = one_partition().await;
+    let widget = "DECLARE other INT64 DEFAULT 1;\n\
+                  DECLARE most INT64 DEFAULT 4;\n\
+                  FROM events |> WHERE v >= other \
+                  |> AGGREGATE slider(most, domain => [1, 6], step => 1) AS controls";
+    let chart = "DECLARE most INT64 DEFAULT 4;\n\
+                 FROM events |> WHERE v <= most |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let most =
+        |value: i64| Overrides::from([("most".to_string(), ScalarValue::Int64(Some(value)))]);
+    for texts in [[widget, chart], [chart, widget]] {
+        let at = texts.iter().position(|text| *text == chart).unwrap();
+        let mut queries = Vec::new();
+        for text in texts {
+            queries.push(project.run_chart(CHART, text).await.unwrap());
+        }
+        for graph in three_graphs(&queries).await {
+            let names: Vec<&str> = (graph.variables().iter())
+                .map(|variable| variable.name.as_str())
+                .collect();
+            assert_eq!(names, ["most"]);
+            for value in [4, 2] {
+                let ran = (graph
+                    .run(&Default::default(), &graph_values(&most(value)))
+                    .await)
+                    .unwrap();
+                let native = project.run_chart_with(CHART, chart, &most(value)).await;
+                let native = chart_bytes(&native.unwrap().collect().await.unwrap());
+                assert_eq!(chart_bytes(&ran[at]), native, "most {value}");
+            }
+        }
+    }
+}
+
+/// The cases of the kinds of widgets of variables: the `DECLARE` of the variable with `{}` in
+/// the place of its `DEFAULT`, the first `DEFAULT` and another, the call of the widget, and the
+/// pipes of a chart over `events` that reads the variable.
+const KINDS: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "DECLARE least INT64{};",
+        " DEFAULT 2",
+        " DEFAULT 5",
+        "slider(least, v)",
+        "|> WHERE v >= least",
+    ),
+    (
+        "DECLARE share FLOAT64{};",
+        " DEFAULT 0.25",
+        " DEFAULT 0.75",
+        "slider(share, domain => [0, 1])",
+        "|> WHERE v >= share * 6",
+    ),
+    (
+        "DECLARE since DATE{};",
+        " DEFAULT DATE '2024-02-01'",
+        " DEFAULT DATE '2024-04-01'",
+        "slider(since, d)",
+        "|> WHERE d >= since",
+    ),
+    (
+        "DECLARE moment TIMESTAMP{};",
+        " DEFAULT TIMESTAMP '2024-02-01 00:00:00+00'",
+        " DEFAULT TIMESTAMP '2024-04-01 00:00:00+00'",
+        "slider(moment, domain => [TIMESTAMP '2024-01-01 00:00:00+00', \
+         TIMESTAMP '2024-05-01 00:00:00+00'])",
+        "|> WHERE TIMESTAMP(d) >= moment",
+    ),
+    (
+        "DECLARE span STRUCT<low INT64, high INT64>{};",
+        " DEFAULT STRUCT(2 AS low, 5 AS high)",
+        " DEFAULT STRUCT(4 AS low, 6 AS high)",
+        "range_slider(span, v)",
+        "|> WHERE v BETWEEN span.low AND span.high",
+    ),
+    (
+        "DECLARE pick STRING{};",
+        " DEFAULT 'a'",
+        " DEFAULT 'b'",
+        "radio(pick, k)",
+        "|> WHERE pick IS NULL OR k = pick",
+    ),
+    (
+        "DECLARE pick STRING{};",
+        " DEFAULT 'a'",
+        "",
+        "radio(pick, k, clear_label => 'All')",
+        "|> WHERE pick IS NULL OR k = pick",
+    ),
+    (
+        "DECLARE kinds ARRAY<STRING>{};",
+        " DEFAULT ['a', 'b']",
+        " DEFAULT ['c']",
+        "checkboxes(kinds, k)",
+        "|> WHERE k IN UNNEST(kinds)",
+    ),
+    (
+        "DECLARE every BOOL{};",
+        " DEFAULT TRUE",
+        " DEFAULT FALSE",
+        "checkbox(every)",
+        "|> WHERE every OR v > 3",
+    ),
+];
+
+/// The value of each kind of widget binds in a run of a graph: the scalar of a slider over
+/// numbers, dates, and timestamps, the struct of a range slider, the item of a radio group and
+/// its `NULL`, the list of a check box list, and the Boolean of a check box. The chart of the
+/// run with the value is the chart of the project's run of the script whose `DEFAULT` is the
+/// value: from the live graph, the graph baked, and the graph that the baked graph's file gives.
+#[tokio::test]
+async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
+    let (_root, project) = one_partition().await;
+    let mut wrong = Vec::new();
+    for (declare, first, other, widget, pipes) in KINDS {
+        let cells = |default: &str| {
+            let declare = declare.replace("{}", default);
+            [
+                format!("{declare}\nFROM events |> AGGREGATE {widget} AS controls"),
+                format!(
+                    "{declare}\nFROM events {pipes} \
+                     |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
+                ),
+            ]
+        };
+        let mut queries = Vec::new();
+        for text in cells(first) {
+            queries.push(project.run_chart(CHART, &text).await.unwrap());
+        }
+        // The other value, as the run of the widget's script with it as the `DEFAULT` binds it,
+        // and the chart of the run of the chart's script with it.
+        let [moved, expected] = cells(other);
+        let moved = project.run_chart(CHART, &moved).await.unwrap();
+        let moved = moved.chart_graph().unwrap().variables()[0].clone();
+        let expected = project.run_chart(CHART, &expected).await.unwrap();
+        let expected = native_charts(&[expected]).await.remove(0);
+        let first = native_charts(&queries).await.remove(1);
+        if first == expected {
+            wrong.push(format!("{widget}: the two values give one chart"));
+        }
+        let values = std::collections::BTreeMap::from([(moved.name.clone(), moved.value.clone())]);
+        for (graph, kind) in (three_graphs(&queries).await.iter()).zip(["live", "baked", "file"]) {
+            let ran = graph.run(&Default::default(), &values).await.unwrap();
+            if chart_bytes(&ran[1]) != expected {
+                wrong.push(format!("{widget}: the {kind} graph for {:?}", moved.value));
+            }
+            let ran = (graph.run(&Default::default(), &Default::default()).await).unwrap();
+            if chart_bytes(&ran[1]) != first {
+                wrong.push(format!("{widget}: the {kind} graph for the first value"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A value that its variable rejects, of another type than the variable, is no value of a run
+/// of a graph: the charts are those of the variable's first value, and the run does not fail.
+#[tokio::test]
+async fn a_graph_runs_from_the_first_value_for_a_value_of_another_type() {
+    let (_root, project) = one_partition().await;
+    let mut queries = Vec::new();
+    for text in &FOLLOWING[..2] {
+        queries.push(project.run_chart(CHART, text).await.unwrap());
+    }
+    let first = native_charts(&queries).await;
+    for graph in three_graphs(&queries).await {
+        for wrong in [ScalarValue::Float64(Some(8.0)), ScalarValue::from("8")] {
+            let values = std::collections::BTreeMap::from([("bins".to_string(), wrong)]);
+            let ran = graph.run(&Default::default(), &values).await.unwrap();
+            assert_eq!(chart_bytes(&ran[1]), first[1]);
+        }
+    }
+}
+
+/// The cells of a document share the values that its `SET`s compute from the variable of a
+/// widget: two cells that read one `SET` read one value of the graph, a `SET` whose query reads
+/// a table is a value too, and a variable that a second `SET` assigns between two cells is two
+/// values, of which each cell reads its own. Each cell runs on a script of the statements that
+/// it reads, as the cells of a Quarto document do. The charts are those of the project's runs
+/// with the widget's value: from the live graph, the graph baked, and the graph that the baked
+/// graph's file gives.
+#[tokio::test]
+async fn the_cells_of_a_document_share_the_values_of_its_sets() {
+    use avenger_query_graph::proto::ChartGraphFile;
+    let (_root, project) = one_partition().await;
+    let bins = "DECLARE bins INT64 DEFAULT 4;\n";
+    let twice = "DECLARE twice INT64;\nSET twice = bins * 2;\n";
+    let most = "DECLARE most INT64;\n\
+                SET most = (FROM events |> WHERE v <= bins |> AGGREGATE MAX(v));\n";
+    let again = "SET twice = twice + 1;\n";
+    let bars = "|> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let texts = [
+        format!("{bins}FROM events |> AGGREGATE slider(bins, domain => [2, 10]) AS controls"),
+        format!("{bins}{twice}{most}FROM events |> WHERE v <= twice - 5 AND v <= most {bars}"),
+        format!("{bins}{twice}FROM events |> WHERE v < twice - 4 {bars}"),
+        format!("{bins}{most}FROM events |> WHERE v >= most - 2 {bars}"),
+        format!("{bins}{twice}{again}FROM events |> WHERE v <= twice - 5 {bars}"),
+    ];
+    let mut queries = Vec::new();
+    for text in &texts {
+        queries.push(project.run_chart(CHART, text).await.unwrap());
+    }
+    let encoded = encode(&queries).await;
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    let file = ChartGraphFile::from_bytes(&encoded.bytes).unwrap();
+    let values: Vec<(&str, bool)> = (file.values.iter())
+        .map(|value| (value.placeholder.as_str(), value.plan.is_some()))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            ("__set_1_twice", true),
+            ("__set_1_most", true),
+            ("__set_2_twice", true)
+        ]
+    );
+    let value = |value: i64| Overrides::from([("bins".to_string(), ScalarValue::from(value))]);
+    for graph in three_graphs(&queries).await {
+        let mut seen = Vec::new();
+        for bins in [4, 8, 3] {
+            let ran = (graph
+                .run(&Default::default(), &graph_values(&value(bins)))
+                .await)
+                .unwrap();
+            for (index, text) in texts.iter().enumerate().skip(1) {
+                let native = project.run_chart_with(CHART, text, &value(bins)).await;
+                let native = chart_bytes(&native.unwrap().collect().await.unwrap());
+                assert_eq!(chart_bytes(&ran[index]), native, "cell {index} at {bins}");
+            }
+            seen.push(ran.iter().map(|rows| chart_bytes(rows)).collect::<Vec<_>>());
+        }
+        let pairs = seen[0].iter().zip(&seen[1]).enumerate().skip(1);
+        for (index, (first, moved)) in pairs {
+            assert_ne!(first, moved, "cell {index} follows");
+        }
+        // The second `SET` gives the last cell another value than the cell of the first.
+        assert_ne!(seen[0][1], seen[0][4]);
+    }
+}
+
+/// A query that holds only the widget of a variable runs again in the project with a new value
+/// of the widget, as each native run does, and its chart declares the value of the run, equal
+/// to the chart of its frame.
+#[tokio::test]
+async fn the_chart_of_a_widget_alone_declares_the_value_of_each_native_run() {
+    let (_root, project) = one_partition().await;
+    let text = FOLLOWING[0];
+    for value in [4_i64, 8, 4, 6] {
+        let values = Overrides::from([("bins".to_string(), ScalarValue::from(value))]);
+        let query = (project.run_chart_with(CHART, text, &values).await).unwrap();
+        let collected = chart_bytes(&query.collect().await.unwrap());
+        assert_eq!(initial(&collected, "bins"), value.to_string());
+        let frame = chart_bytes(&query.into_frame().collect().await.unwrap());
+        assert_eq!(collected, frame);
+    }
+}
+
+/// A second bake of a document's graph on the project's store, which then keeps the results of
+/// the first, gives a file that runs as the first does. The store cuts a new graph at each
+/// subplan whose result it keeps, so the two bakes cut their plans at other places, and the
+/// widget of the chart reads only the rows of the rows that the brush filters: the tables of
+/// both files hold the column that a run of the file reads for those rows.
+#[tokio::test]
+async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    let (_root, project) = one_partition().await;
+    let brusher = "DECLARE brush SELECTION;\n\
+                   FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
+                   tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+    let brusher = project.run_chart(CHART, brusher).await.unwrap();
+    let text = "DECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 4;\n\
+                FROM events |> WHERE brush \
+                |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
+                slider(bins, domain => [2, 10], step => 2)) AS chart";
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    for bake in 0..2 {
+        let encoded = encode(&[brusher.clone(), query.clone()]).await;
+        assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+        let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+        for clauses in [Vec::new(), brushed(2, 3), brushed(1, 1), Vec::new()] {
+            let selections = std::collections::BTreeMap::from([("brush".to_string(), clauses)]);
+            let native = (query.clone().with_clauses(&selections).await.unwrap())
+                .collect()
+                .await
+                .unwrap();
+            let ran = graph.run(&selections, &Default::default()).await;
+            let ran = ran.unwrap_or_else(|error| panic!("bake {bake}: {error}"));
+            assert_eq!(chart_bytes(&ran[1]), chart_bytes(&native), "bake {bake}");
+        }
+    }
+}
+
+/// A slider with a `domain` reads no column of its rows, so beside a chart in one query its
+/// aggregate reads the table only for its rows. The graph of the query bakes, and its file
+/// builds the chart of the project's run for each value of the slider's variable.
+#[tokio::test]
+async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
+    let (_root, project) = one_partition().await;
+    let cell = |default: i64| {
+        format!(
+            "DECLARE bins INT64 DEFAULT {default};\n\
+             FROM events |> AGGREGATE hconcat(\
+             slider(bins, domain => [1, 6], step => 1), \
+             mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart"
+        )
+    };
+    let query = project.run_chart(CHART, &cell(2)).await.unwrap();
+    let moved = project.run_chart(CHART, &cell(5)).await.unwrap();
+    let [first, expected] = [&query, &moved].map(|query| query.clone());
+    let first = native_charts(&[first]).await.remove(0);
+    let expected = native_charts(&[expected]).await.remove(0);
+    assert_ne!(first, expected);
+    let values = std::collections::BTreeMap::from([("bins".to_string(), ScalarValue::from(5_i64))]);
+    for (graph, kind) in (three_graphs(&[query]).await.iter()).zip(["live", "baked", "file"]) {
+        let ran = graph.run(&Default::default(), &values).await.unwrap();
+        assert_eq!(chart_bytes(&ran[0]), expected, "the {kind} graph");
+        let ran = (graph.run(&Default::default(), &Default::default()).await).unwrap();
+        assert_eq!(
+            chart_bytes(&ran[0]),
+            first,
+            "the {kind} graph for the first value"
+        );
+    }
+}
+
+/// A place of a script that takes a variable: its name, the `DECLARE` of the variable without
+/// its `DEFAULT`, two values of the variable as text, the call of the widget that sets it, and
+/// the query of a chart that reads the variable at the place, after the `DECLARE`.
+type Place = (
+    &'static str,
+    &'static str,
+    [&'static str; 2],
+    &'static str,
+    &'static str,
+);
+
+/// The places of a variable that a page holds to the behavior of a window, over `trips`: an
+/// expression of a `WHERE` and of a channel, the options of `bin`, `timeunit`, `lump`, `stack`,
+/// and `impute`, a `LIMIT` and an `OFFSET`, a named constant of a mark, an option of a
+/// constructor, a `SET` that reads the variable, and a subquery. Each mark orders its rows, since
+/// the order of the rows of a mark without an `ORDER BY` is unspecified, in a window too.
+const PLACES: &[Place] = &[
+    (
+        "WHERE",
+        "DECLARE least FLOAT64",
+        ["5", "18"],
+        "slider(least, km)",
+        "FROM trips |> WHERE km >= least |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a channel",
+        "DECLARE least FLOAT64",
+        ["5", "18"],
+        "slider(least, km)",
+        "FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNTIF(km >= least) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "bin, maxbins",
+        "DECLARE bins INT64",
+        ["4", "9"],
+        "slider(bins, domain => [2, 12], step => 1)",
+        "FROM trips |> AGGREGATE mark_bar(x => bin(km, maxbins => bins), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "bin, step",
+        "DECLARE width FLOAT64",
+        ["10", "4"],
+        "slider(width, domain => [1, 20])",
+        "FROM trips |> AGGREGATE mark_bar(x => bin(km, step => width), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "timeunit, unit",
+        "DECLARE unit STRING",
+        ["'month'", "'week'"],
+        "radio(unit, domain => ['month', 'week'])",
+        "FROM trips |> AGGREGATE mark_bar(\
+         x => timeunit(CAST(day AS DATE), unit => unit), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "lump, n",
+        "DECLARE top INT64",
+        ["1", "3"],
+        "slider(top, domain => [1, 4], step => 1)",
+        "FROM trips |> AGGREGATE mark_bar(x => lump(zone, n => top), y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "stack, offset",
+        "DECLARE offset STRING",
+        ["'zero'", "'normalize'"],
+        "radio(offset, domain => ['zero', 'normalize'])",
+        "FROM trips |> AGGREGATE mark_bar(\
+         x => kind, y => stack(COUNT(*), offset => offset), fill => zone ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "impute, value",
+        "DECLARE gap INT64",
+        ["0", "5"],
+        "slider(gap, domain => [0, 9], step => 1)",
+        "FROM trips |> AGGREGATE COUNT(*) AS n GROUP BY kind, zone \
+         |> CALL impute(zone, [kind], n, value => gap) \
+         |> AGGREGATE mark_bar(x => zone, y => SUM(n), fill => kind ORDER BY zone, kind) AS chart",
+    ),
+    (
+        "LIMIT",
+        "DECLARE top INT64",
+        ["5", "12"],
+        "slider(top, domain => [1, 20], step => 1)",
+        "FROM trips |> ORDER BY km DESC, name |> LIMIT top \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "OFFSET",
+        "DECLARE skip INT64",
+        ["0", "20"],
+        "slider(skip, domain => [0, 40], step => 10)",
+        "FROM trips |> ORDER BY km DESC, name |> LIMIT 15 OFFSET skip \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a named constant of a mark",
+        "DECLARE label STRING",
+        ["'First'", "'Second'"],
+        "radio(label, domain => ['First', 'Second'])",
+        "FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNT(*), title => label ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "an option of a constructor",
+        "DECLARE size INT64",
+        ["12", "20"],
+        "slider(size, domain => [8, 24], step => 1)",
+        "FROM trips |> AGGREGATE mark_bar(\
+         x => zone, y => COUNT(*), title => title('Trips', font_size => size) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a SET that reads the variable",
+        "DECLARE twice FLOAT64;\nDECLARE least FLOAT64",
+        ["3", "9"],
+        "slider(least, km)",
+        "SET twice = least * 2;\n\
+         FROM trips |> WHERE km >= twice |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a subquery",
+        "DECLARE least FLOAT64",
+        ["5", "24"],
+        "slider(least, km)",
+        "FROM trips |> WHERE zone IN (FROM trips |> WHERE km >= least |> SELECT zone) \
+         OR kind = 'ferry' |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "the values of a range slider",
+        "DECLARE span STRUCT<low FLOAT64, high FLOAT64>",
+        ["(2, 20)", "(10, 14)"],
+        "range_slider(span, km)",
+        "FROM trips |> WHERE km BETWEEN span.low AND span.high \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "the items of a check box list",
+        "DECLARE kinds ARRAY<STRING>",
+        ["['bus', 'tram', 'ferry']", "['ferry']"],
+        "checkboxes(kinds, kind)",
+        "FROM trips |> WHERE kind IN UNNEST(kinds) \
+         |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
+    ),
+    (
+        "a check box, in a column that a mark reads",
+        "DECLARE split BOOL",
+        ["TRUE", "FALSE"],
+        "checkbox(split)",
+        "FROM trips |> EXTEND IF(split, zone, 'every zone') AS color \
+         |> AGGREGATE mark_bar(x => kind, y => stack(COUNT(*)), fill => color ORDER BY MIN(name)) AS chart",
+    ),
+];
+
+/// The graphs of `queries`: the live graph, the graph baked, and the graph that the baked
+/// graph's file gives, or the warnings of the file, or the error of a step.
+async fn graphs_or_error(
+    queries: &[ChartQuery],
+) -> std::result::Result<Vec<avenger_query_graph::chart_graph::ChartGraph>, String> {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let live =
+        ChartQuery::chart_graph_of(queries).map_err(|error| format!("the graph: {error}"))?;
+    let baked =
+        (live.bake(&session.state()).await).map_err(|error| format!("the bake: {error}"))?;
+    let encoded = (baked.encode().await).map_err(|error| format!("the file: {error}"))?;
+    if !encoded.warnings.is_empty() {
+        return Err(format!("the file: {:?}", encoded.warnings));
+    }
+    let decoded = ChartGraph::decode(&encoded.bytes, &session.state())
+        .map_err(|error| format!("the read of the file: {error}"))?;
+    Ok(vec![live, baked, decoded])
+}
+
+/// What is wrong with the place `name` in a document of `cells`, which gives the cells of the
+/// document for a `DEFAULT` of the variable, the cell of the widget first and the chart last,
+/// for the two values `first` and `other` of the variable: nothing, or a line for each
+/// difference between the chart of a graph, for each value, and the chart of the project's run
+/// with that value.
+async fn place_differences(
+    project: &LoadedProject,
+    name: &str,
+    [first, other]: [&str; 2],
+    form: &str,
+    cells: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    let label = format!("{name}, {form}");
+    let mut queries = Vec::new();
+    for text in cells(first) {
+        match project.run_chart(CHART, &text).await {
+            Ok(query) => queries.push(query),
+            Err(error) => return vec![format!("{label}: the project's run: {error}")],
+        }
+    }
+    let position = queries.len() - 1;
+    // The other value, as the run of the chart's script with it as the `DEFAULT` binds it.
+    let moved = match project.run_chart(CHART, cells(other).last().unwrap()).await {
+        Ok(moved) => moved,
+        Err(error) => return vec![format!("{label}: the project's run of {other}: {error}")],
+    };
+    let expected = native_charts(std::slice::from_ref(&moved)).await.remove(0);
+    let started = native_charts(&queries).await.remove(position);
+    if started == expected {
+        return vec![format!("{label}: the two values give one chart")];
+    }
+    // The value of the variable, as the run of the widget's script with it as the `DEFAULT`
+    // binds it.
+    let widget = match project.run_chart(CHART, &cells(other)[0]).await {
+        Ok(widget) => widget,
+        Err(error) => return vec![format!("{label}: the project's run of the widget: {error}")],
+    };
+    let variable = (widget.chart_graph().ok()).and_then(|graph| graph.variables().first().cloned());
+    let Some(variable) = variable else {
+        return vec![format!("{label}: the graph of the widget has no variable")];
+    };
+    let values = std::collections::BTreeMap::from([(variable.name, variable.value)]);
+    let graphs = match graphs_or_error(&queries).await {
+        Ok(graphs) => graphs,
+        Err(error) => return vec![format!("{label}: {error}")],
+    };
+    let mut wrong = Vec::new();
+    for (graph, kind) in graphs.iter().zip(["live", "baked", "file"]) {
+        for (values, chart, value) in [
+            (&values, &expected, other),
+            (&Default::default(), &started, first),
+        ] {
+            match graph.run(&Default::default(), values).await {
+                Ok(ran) => match chart_difference(&chart_bytes(&ran[position]), chart) {
+                    None => {}
+                    Some(what) => {
+                        wrong.push(format!("{label}: the {kind} graph for {value}: {what}"))
+                    }
+                },
+                Err(error) => wrong.push(format!("{label}: the {kind} graph for {value}: {error}")),
+            }
+        }
+    }
+    wrong
+}
+
+/// What the tables of a chart say of nulls, when that is all that two charts differ in.
+const NULLS: &str = "what a column says of nulls";
+
+/// The text of the chart of `bytes` without the lines that tell whether a column can hold a
+/// null, and without the bytes of the streams of its tables, which hold the same schemas: the
+/// text has the columns and the rows of each table.
+fn chart_text(bytes: &[u8]) -> String {
+    let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
+    (format!("{chart:#?}").lines())
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with("nullable:") && !line.starts_with("b\""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// How the charts of the bytes `found` and `expected` differ: not at all, only in [`NULLS`],
+/// with equal rows, or in more.
+fn chart_difference(found: &[u8], expected: &[u8]) -> Option<&'static str> {
+    if found == expected {
+        return None;
+    }
+    match chart_text(found) == chart_text(expected) {
+        true => Some(NULLS),
+        false => Some("another chart"),
+    }
+}
+
+/// A page holds each place of a variable to the behavior of a window: for each place, the graph
+/// of a document, live, baked, and from its file, builds the chart of the project's run for the
+/// first value of the variable and for another. The document has the widget in a cell of its
+/// own, before the cell of the chart and after it, or beside the chart in one query.
+#[tokio::test]
+async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
+    let (_root, project) = one_partition().await;
+    let mut wrong = Vec::new();
+    for place in PLACES {
+        let (_, declare, _, widget, chart) = place;
+        let controls = format!("FROM trips |> AGGREGATE {widget} AS controls");
+        let before = |default: &str| {
+            let declare = format!("{declare} DEFAULT {default};");
+            vec![
+                format!("{declare}\n{controls}"),
+                format!("{declare}\n{chart}"),
+            ]
+        };
+        let (name, values) = (place.0, place.2);
+        let differences =
+            place_differences(&project, name, values, "the widget's cell first", before).await;
+        wrong.extend(differences);
+        // The widget beside the chart in one query, where the query's last statement is one
+        // aggregate of a mark.
+        if let Some(mark) = chart.strip_suffix(" AS chart").and_then(|chart| {
+            let (head, mark) = chart.rsplit_once("|> AGGREGATE mark_bar(")?;
+            Some((head.to_string(), format!("mark_bar({mark}")))
+        }) {
+            let beside = |default: &str| {
+                let (head, mark) = &mark;
+                vec![format!(
+                    "{declare} DEFAULT {default};\n{head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
+                )]
+            };
+            let differences =
+                place_differences(&project, name, values, "beside the chart", beside).await;
+            wrong.extend(differences);
+        }
+    }
+    // One difference stays, which no reader of a chart sees. A graph plans a mark before a run
+    // binds the variables, where a window binds them first. So the column of
+    // `IF(split, zone, 'every zone')` can hold a null in the plan of a graph, as `zone` can,
+    // and holds none in the plan of a window for `split = FALSE`, where the `IF` is a constant.
+    // The chart of the graph says so of the column, with the rows of the window's chart.
+    let (nulls, wrong): (Vec<_>, Vec<_>) =
+        wrong.into_iter().partition(|line| line.ends_with(NULLS));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(
+        (nulls.iter()).all(|line| line.starts_with("a check box, in a column that a mark reads")),
+        "{nulls:#?}"
+    );
+    assert_eq!(nulls.len(), 6, "{nulls:#?}");
+}
+
+/// The part of `text` whose query starts with `starts`.
+fn part(text: &str, starts: &str) -> avenger_sql_project::Part {
+    use avenger_sql_syntax::ast::{self, AstNode};
+    let root = ast::Script::cast(avenger_sql_syntax::parse(text).syntax()).unwrap();
+    let statement = (root.stmts())
+        .map(|stmt| stmt.syntax().text_range())
+        .find(|range| text[*range].trim_start().starts_with(starts))
+        .unwrap_or_else(|| panic!("{text} has no statement {starts}"));
+    avenger_sql_project::Part {
+        statement: Some(statement),
+        cell: None,
+    }
+}
+
+/// The run of the part of `text` whose query starts with `starts`.
+async fn run_part(
+    project: &LoadedProject,
+    text: &str,
+    starts: &str,
+) -> Result<ChartQuery, avenger_sql_project::ChartError> {
+    (project.run_part(CHART, text, part(text, starts), &Overrides::new())).await
+}
+
+/// The rows of the part of `text` whose query starts with `starts`, as a table.
+async fn part_rows(project: &LoadedProject, text: &str, starts: &str) -> String {
+    let query = run_part(project, text, starts).await.unwrap();
+    pretty_format_batches(&query.collect().await.unwrap())
+        .unwrap()
+        .to_string()
+}
+
+/// The errors of the script of the run `run`, which failed.
+fn part_errors(
+    run: Result<ChartQuery, avenger_sql_project::ChartError>,
+) -> Vec<avenger_sql::analysis::Diagnostic> {
+    let Err(avenger_sql_project::ChartError::Run(error)) = run else {
+        panic!("an error of the run");
+    };
+    let datafusion::common::DataFusionError::External(error) = error else {
+        panic!("a script error: {error}");
+    };
+    let error = error.downcast_ref::<avenger_sql::ScriptError>().unwrap();
+    error.diagnostics.clone()
+}
+
+/// A project runs any query of a text as a part: the query with what it reads, as the
+/// statements before it leave its variables. A part fails only for the errors that belong to
+/// it, so an earlier query runs beside a later statement with an error, and a later query runs
+/// beside an earlier one that it does not read.
+#[tokio::test]
+async fn a_part_runs_a_query_of_a_text_with_what_it_reads() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE most INT64 DEFAULT 2;\n\
+                FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS n;\n\
+                SET most = 3;\n\
+                CREATE TEMP TABLE broken AS (FROM no_such_table);\n\
+                FROM broken;\n\
+                FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS m";
+    // The first query reads the `DEFAULT`, and the last one the `SET`.
+    let first = part_rows(
+        &project,
+        text,
+        "FROM host |> WHERE v <= most |> AGGREGATE COUNT(*) AS n",
+    )
+    .await;
+    assert!(first.contains("| 2 |"), "{first}");
+    let last = project.run_chart(CHART, text).await.unwrap();
+    let last = pretty_format_batches(&last.collect().await.unwrap())
+        .unwrap()
+        .to_string();
+    assert!(last.contains("| 3 |"), "{last}");
+    // The query of the failed table has its own error and the error of the table.
+    let errors = part_errors(run_part(&project, text, "FROM broken").await);
+    let messages: Vec<&str> = (errors.iter())
+        .map(|error| error.message.as_str())
+        .collect();
+    assert_eq!(errors.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("no_such_table"), "{messages:?}");
+}
+
+/// Two parts of one text that read one table of files build the table once: the second part
+/// reads the rows that the first part loaded, and not the file as it is now.
+#[tokio::test]
+async fn two_parts_of_a_text_build_a_table_of_files_once() {
+    let (root, project, _) = project().await;
+    let text = "LOAD DATA OVERWRITE TEMP TABLE sales \
+                FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+                FROM sales |> AGGREGATE SUM(amount) AS total;\n\
+                FROM sales |> AGGREGATE COUNT(*) AS n, SUM(amount) AS total";
+    let first = part_rows(&project, text, "FROM sales |> AGGREGATE SUM").await;
+    assert!(first.contains("| 30    |"), "{first}");
+    write(root.path(), "data/files/sales.csv", "k,amount\na,1\n");
+    let second = part_rows(&project, text, "FROM sales |> AGGREGATE COUNT").await;
+    assert!(second.contains("| 2 | 30    |"), "{second}");
+}
+
+/// A part builds the tables of files that its plans read and no other, so a part runs beside
+/// a statement whose table of files does not build, and a part that reads that table fails
+/// with the error at the statement.
+#[tokio::test]
+async fn a_part_builds_only_the_tables_of_files_that_it_reads() {
+    let (_root, project, _) = project().await;
+    // The files have two columns, and the column list one, so their rows fail to load.
+    let text = "LOAD DATA OVERWRITE TEMP TABLE bad (k STRING) FROM FILES \
+                (format = 'CSV', uris = ['data/files/sales.csv'], skip_leading_rows = 1);\n\
+                LOAD DATA OVERWRITE TEMP TABLE sales \
+                FROM FILES (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+                FROM bad |> AGGREGATE COUNT(*) AS n;\n\
+                DECLARE most INT64 DEFAULT (FROM sales |> AGGREGATE MAX(amount));\n\
+                FROM sales |> WHERE amount < most |> AGGREGATE COUNT(*) AS n";
+    let errors = part_errors(run_part(&project, text, "FROM bad").await);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(text[errors[0].range].starts_with("LOAD DATA OVERWRITE TEMP TABLE bad"));
+    // The last query reads the other table, in its plan and in the plan of its variable.
+    let rows = part_rows(&project, text, "FROM sales").await;
+    assert!(rows.contains("| 1 |"), "{rows}");
+}
+
+/// The id of the widget of the chart of `query`, a widget alone.
+async fn widget_id(query: &ChartQuery) -> String {
+    let bytes = chart_bytes(&query.collect().await.unwrap());
+    let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+    let Some(avenger_chart::proto::node::Node::Widget(node)) = &chart.root().node else {
+        panic!("a widget alone")
+    };
+    node.widget.as_ref().unwrap().id.clone()
+}
+
+/// The parts of one text share its analysis, so a call without an `id` has the id that the
+/// whole text gives it, in every part: a part alone would count its calls again from one.
+#[tokio::test]
+async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE f SELECTION;\n\
+                FROM events |> AGGREGATE range_slider(f, v) AS first;\n\
+                FROM events |> AGGREGATE range_slider(f, v) AS second";
+    let first = run_part(
+        &project,
+        text,
+        "FROM events |> AGGREGATE range_slider(f, v) AS first",
+    );
+    assert_eq!(widget_id(&first.await.unwrap()).await, "range_slider_1");
+    let second = project.run_chart(CHART, text).await.unwrap();
+    assert_eq!(widget_id(&second).await, "range_slider_2");
+    // A text of its own that a host cuts from a script after a statement, as a debugger's
+    // stage is, holds every earlier call, so its ids are those of the script.
+    let cut = "DECLARE f SELECTION;\n\
+               FROM events |> AGGREGATE range_slider(f, v) AS first;\n\
+               CREATE TEMP TABLE second AS (FROM events |> AGGREGATE range_slider(f, v) AS c);\n\
+               FROM second";
+    let table = project.run_chart("<part>", cut).await.unwrap();
+    assert_eq!(widget_id(&table).await, "range_slider_2");
+}
+
+#[path = "../../avenger-sql/tests/common/examples.rs"]
+mod examples;
+#[path = "../../avenger-sql/tests/common/mod.rs"]
+mod sql_tables;
+
+/// The rows of `batches`, each as the text of its values, in an order that does not depend on
+/// the order of the rows. The text of a chart is its [`chart_text`], and `exact` holds the
+/// bytes of the charts beside the other values, so two results of equal rows that differ in
+/// `exact` differ only in what the tables of their charts say of nulls.
+fn row_texts(batches: &[RecordBatch], exact: bool) -> Vec<String> {
+    use datafusion::arrow::{array::AsArray, util::display::array_value_to_string};
+    let mut rows = Vec::new();
+    for batch in batches {
+        for row in 0..batch.num_rows() {
+            let mut values = Vec::new();
+            for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+                let chart = avenger_chart::results::is_chart_field(field) && !column.is_null(row);
+                let value = match (chart, column.data_type()) {
+                    (true, DataType::BinaryView) => {
+                        let bytes = column.as_binary_view().value(row);
+                        match exact {
+                            true => format!("{bytes:?}"),
+                            false => chart_text(bytes),
+                        }
+                    }
+                    (true, _) => {
+                        let bytes = column.as_binary::<i32>().value(row);
+                        match exact {
+                            true => format!("{bytes:?}"),
+                            false => chart_text(bytes),
+                        }
+                    }
+                    (false, _) => array_value_to_string(column, row).unwrap(),
+                };
+                values.push(value);
+            }
+            rows.push(values.join(" | "));
+        }
+    }
+    rows.sort();
+    rows
+}
+
+/// A window of `avenger view` runs the live graph of its chart, so every chart that runs has
+/// to build one, and the graph has to give the rows of the chart's own run. The charts are the
+/// examples of the guide and of the README that run in a session, and the chart scripts of the
+/// fixture project. A graph plans a mark before a run binds its variables, so the tables of a
+/// chart can say other things of nulls, and nothing else differs.
+#[tokio::test]
+async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
+    let config = || datafusion::prelude::SessionConfig::new().with_target_partitions(1);
+    // The examples, in a project of no files, over the tables of avenger-sql's tests.
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "avenger.toml",
+        "[project]\nname = \"examples\"\nformat = 1\n",
+    );
+    let files = ProjectFiles::open(FileSource::directory(root.path()).unwrap())
+        .await
+        .unwrap();
+    let ctx = examples::session(sql_tables::session_with(config()));
+    let project = LoadedProject::load(files, ctx).await.unwrap();
+    let readme = include_str!("../../avenger-sql/README.md");
+    let mut charts: Vec<(String, &LoadedProject, String)> = Vec::new();
+    for (name, text) in [("SPEC", avenger_sql::SPEC), ("README", readme)] {
+        for (index, example) in examples::chart_scripts(text).into_iter().enumerate() {
+            charts.push((
+                format!("{name} {}", index + 1),
+                &project,
+                example.to_string(),
+            ));
+        }
+    }
+    // The chart scripts of the fixture project.
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/projects/vega");
+    let files = ProjectFiles::open(FileSource::directory(&fixture).unwrap())
+        .await
+        .unwrap();
+    let paths = files.chart_scripts().to_vec();
+    let mut texts = Vec::new();
+    for path in &paths {
+        texts.push(files.source().read_text(path).await.unwrap());
+    }
+    let vega = LoadedProject::load(files, SessionContext::new_with_config(config()))
+        .await
+        .unwrap();
+    for (path, text) in paths.iter().zip(texts) {
+        charts.push((path.clone(), &vega, text));
+    }
+    assert!(charts.len() > 15, "{} charts", charts.len());
+
+    let mut wrong = Vec::new();
+    let mut nulls = Vec::new();
+    for (name, project, text) in &charts {
+        let query = match project.run_chart(CHART, text).await {
+            Ok(query) => query,
+            Err(error) => panic!("{name}: the run of the script: {error}\n{text}"),
+        };
+        let native = query.collect().await.unwrap();
+        let graph = match query.chart_graph() {
+            Ok(graph) => graph,
+            Err(error) => {
+                wrong.push(format!("{name}: the graph does not build: {error}"));
+                continue;
+            }
+        };
+        let ran = match graph.run(&Default::default(), &Default::default()).await {
+            Ok(mut ran) => ran.remove(0),
+            Err(error) => {
+                wrong.push(format!("{name}: the graph does not run: {error}"));
+                continue;
+            }
+        };
+        if row_texts(&ran, false) != row_texts(&native, false) {
+            wrong.push(format!("{name}: the graph gives other rows"));
+        } else if row_texts(&ran, true) != row_texts(&native, true) {
+            nulls.push(name.as_str());
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The charts whose graphs differ from their runs in what a column says of nulls.
+    assert_eq!(nulls, Vec::<&str>::new());
 }

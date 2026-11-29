@@ -9,11 +9,11 @@ use avenger_eventstream::window::{Key, MouseButton, NamedKey};
 use avenger_format::{FormatValues, PrecisionSharing, TickStep};
 use avenger_layout::{Direction, Rect};
 use avenger_scenegraph::marks::mark::SceneMark;
-use avenger_typst_label::{bind, LabelError, LabelValue, LabelValues};
+use avenger_typst_label::{bind, LabelEngine, LabelError, LabelValue, LabelValues};
 
 use crate::binding::{self, Get, Set};
 use crate::draw::{focus_ring, rect, Text};
-use crate::slider::{moves, readout_gap, round_to};
+use crate::slider::{longest_label, moves, readout_gap, readout_samples, round_to, ReadoutValues};
 use crate::widget::{Look, Placed, Widget, WidgetContext, WidgetError, WidgetEvent};
 
 /// A slider with two thumbs over a range, which set the low and the high end of a range of values,
@@ -33,6 +33,7 @@ pub struct RangeSlider<State> {
     on_change: Option<Set<State, [f64; 2]>>,
     on_settle: Option<Set<State, [f64; 2]>>,
     readout: Option<String>,
+    readout_values: Option<ReadoutValues>,
     enabled: Option<Get<State, bool>>,
 }
 
@@ -48,6 +49,7 @@ impl<State> RangeSlider<State> {
             on_change: None,
             on_settle: None,
             readout: None,
+            readout_values: None,
             enabled: None,
         }
     }
@@ -92,6 +94,22 @@ impl<State> RangeSlider<State> {
     /// readout does.
     pub fn readout(mut self, pattern: &str) -> Self {
         self.readout = Some(pattern.to_string());
+        self
+    }
+
+    /// Show both ends as `values` labels them, in place of the label engine's number provider, as
+    /// a slider's [`readout_values`](crate::Slider::readout_values) does. The pattern that
+    /// `values` takes is the pattern of [`readout`](RangeSlider::readout), which is empty without
+    /// one.
+    pub fn readout_values(
+        mut self,
+        values: impl Fn(&LabelEngine, &[f64], &str) -> Result<Vec<LabelValue>, LabelError>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Self {
+        self.readout.get_or_insert_with(String::new);
+        self.readout_values = Some(Arc::new(values));
         self
     }
 
@@ -159,7 +177,7 @@ impl<State> RangeSlider<State> {
     }
 
     /// The readout of `range`, if the slider shows one: both ends, with the precision of the
-    /// step.
+    /// step, or as [`readout_values`](RangeSlider::readout_values) label them.
     fn readout_text(
         &self,
         range: [f64; 2],
@@ -168,35 +186,47 @@ impl<State> RangeSlider<State> {
         let Some(pattern) = &self.readout else {
             return Ok(None);
         };
-        let start = *self.range.start();
-        let step = self.unit();
-        let grid = TickStep::infer(&[start, start + step]);
-        let shown = range.map(|value| match grid {
-            Some(grid) => round_to(value, grid.resolution),
-            None => value,
-        });
-        let formatted = cx.engine.format(
-            FormatValues::Numbers(&[shown[0], shown[1], shown[0] + step]),
-            pattern,
-            PrecisionSharing::Shared,
-        )?;
+        let formatted = match &self.readout_values {
+            Some(values) => values(cx.engine, &range, pattern)?,
+            None => {
+                let start = *self.range.start();
+                let step = self.unit();
+                let grid = TickStep::infer(&[start, start + step]);
+                let shown = range.map(|value| match grid {
+                    Some(grid) => round_to(value, grid.resolution),
+                    None => value,
+                });
+                cx.engine.format(
+                    FormatValues::Numbers(&[shown[0], shown[1], shown[0] + step]),
+                    pattern,
+                    PrecisionSharing::Shared,
+                )?
+            }
+        };
         let mut values = formatted.into_iter();
         let low = values.next().unwrap_or(LabelValue::None);
         let high = values.next().unwrap_or(LabelValue::None);
-        let markup = bind(
-            "#low – #high",
-            &LabelValues::from([("low".to_string(), low), ("high".to_string(), high)]),
-        )?;
-        Ok(Some(Text::markup(markup)))
+        Ok(Some(ends_text(low, high)?))
     }
 
-    /// The maximum readout width and height at the range's endpoints.
+    /// The maximum readout width and height at the range's endpoints, and for a readout of
+    /// [`readout_values`](RangeSlider::readout_values), whose labels differ in length, with the
+    /// longest label of the slider's values at both ends too.
     fn readout_size(&self, cx: &WidgetContext<'_>) -> [f32; 2] {
-        let whole = [*self.range.start(), *self.range.end()];
-        match self.readout_text(whole, cx) {
+        let size = |text: Result<Option<Text>, LabelError>| match text {
             Ok(Some(text)) => text.size(cx, &cx.style.readout),
             _ => [0.0; 2],
-        }
+        };
+        let (start, end) = (*self.range.start(), *self.range.end());
+        let whole = size(self.readout_text([start, end], cx));
+        let longest = (self.readout_values.as_ref().zip(self.readout.as_ref()))
+            .and_then(|(values, pattern)| {
+                let samples = readout_samples(start, end, self.step);
+                let longest = longest_label(values(cx.engine, &samples, pattern).ok()?)?;
+                Some(size(ends_text(longest.clone(), longest).map(Some)))
+            })
+            .unwrap_or([0.0; 2]);
+        [whole[0].max(longest[0]), whole[1].max(longest[1])]
     }
 
     fn label_size(&self, cx: &WidgetContext<'_>) -> [f32; 2] {
@@ -542,4 +572,13 @@ impl<State> RangeSlider<State> {
         }
         rebuild
     }
+}
+
+/// The text of a readout of the formatted low and high ends of a range.
+fn ends_text(low: LabelValue, high: LabelValue) -> Result<Text, LabelError> {
+    let markup = bind(
+        "#low – #high",
+        &LabelValues::from([("low".to_string(), low), ("high".to_string(), high)]),
+    )?;
+    Ok(Text::markup(markup))
 }

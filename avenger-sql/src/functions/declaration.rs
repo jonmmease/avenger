@@ -154,9 +154,13 @@ impl AggregateUDFImpl for MarkDeclaration {
     }
 }
 
-/// The call `call` of the mark `spec`, bound to an instance that takes only its columns.
+/// The call `call` of the mark `spec`, bound to an instance that takes only its columns, or the
+/// call as it is while it holds a variable that no run bound.
 fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext) -> Result<Expr> {
     let name = spec.name;
+    if super::unbound(&call.params) {
+        return Ok(Expr::AggregateFunction(call));
+    }
     let params = call.params;
     if params.distinct {
         return plan_err!("{name}() takes no DISTINCT");
@@ -273,9 +277,10 @@ fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext)
     )))
 }
 
-/// The argument of a mark call that declares the script's selections `selections` in its chart,
-/// which the pass appends after the mark's parameters: a list of each selection's name and its
-/// resolution, by the name of its value of the format's `SelectionResolution`.
+/// The argument of a mark call or a widget call that declares the script's selections
+/// `selections` in its chart, which the pass appends after the function's parameters: a list of
+/// each selection's name and its resolution, by the name of its value of the format's
+/// `SelectionResolution`.
 pub(crate) fn selections_argument(selections: &[crate::analysis::Selection]) -> Expr {
     use avenger_chart::proto::SelectionResolution;
     use avenger_selection::Resolution;
@@ -300,7 +305,7 @@ pub(crate) fn selections_argument(selections: &[crate::analysis::Selection]) -> 
 }
 
 /// The selections of the argument that [`selections_argument`] builds.
-fn declared_selections(
+pub(super) fn declared_selections(
     expr: &Expr,
 ) -> Result<Vec<(String, avenger_chart::proto::SelectionResolution)>> {
     use avenger_chart::proto::SelectionResolution;
@@ -373,8 +378,8 @@ fn channel_arg(
 }
 
 /// The arguments of `exprs`, which are literals after folding, as the options of `what` of the
-/// mark `name`: `None` for a `NULL`, which leaves its parameter unset.
-fn constants(name: &str, what: &str, exprs: Vec<Expr>) -> Result<Vec<Option<Arg>>> {
+/// mark or the widget `name`: `None` for a `NULL`, which leaves its parameter unset.
+pub(super) fn constants(name: &str, what: &str, exprs: Vec<Expr>) -> Result<Vec<Option<Arg>>> {
     (exprs.into_iter())
         .map(|expr| match expr {
             Expr::Literal(value, _) => super::arg(&value),

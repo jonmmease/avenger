@@ -55,8 +55,8 @@ impl fmt::Display for ScriptError {
 impl std::error::Error for ScriptError {}
 
 /// The rows of the last query of the script `text`, as a DataFrame of `ctx`: the tables that the
-/// script names come from `ctx`, and each variable before the query evaluates first and binds
-/// its value. A script with an error returns a [`ScriptError`] of every diagnostic, as
+/// script names come from `ctx`, and each variable that the query reads evaluates first and
+/// binds its value. A script with an error returns a [`ScriptError`] of every diagnostic, as
 /// [`DataFusionError::External`].
 pub async fn sql(ctx: &SessionContext, text: &str) -> Result<DataFrame> {
     sql_with_modules(ctx, text, &|_| None).await
@@ -83,8 +83,10 @@ pub async fn sql_with_modules(
 }
 
 /// The tree of the script `text`, or a [`ScriptError`] of the errors of its parse, as
-/// [`DataFusionError::External`].
-pub fn script_tree(text: &str) -> Result<SyntaxNode> {
+/// [`DataFusionError::External`]. [`sql`] and [`lift`] fail for an error of any statement. A host
+/// that runs the statements of a script that have no error, such as a project's loader, takes a
+/// [`crate::AnalyzedScript`].
+fn script_tree(text: &str) -> Result<SyntaxNode> {
     let parse = avenger_sql_syntax::parse(text);
     // The order of `DECLARE`s is a rule of a script's text, which `check` reports: the script of
     // a Quarto document's cells, whose cells can start with `DECLARE`s, runs as a script.
@@ -102,18 +104,6 @@ pub fn script_tree(text: &str) -> Result<SyntaxNode> {
         return Err(script_error(text, diagnostics));
     }
     Ok(parse.syntax())
-}
-
-/// The analysis of the script `text`, whose tree is `root`, with the tables and the modules of
-/// `catalog`, or a [`ScriptError`] of the errors of the analysis. A host with its own catalog,
-/// such as a project's, plans a script with [`script_tree`] and this, as [`sql_with_modules`]
-/// does with the tables of a session.
-pub fn script_analysis(text: &str, root: &SyntaxNode, catalog: &dyn Catalog) -> Result<Analysis> {
-    let analysis = analyze(root, catalog, Library::shared(), &Options::default());
-    match analysis.diagnostics.is_empty() {
-        true => Ok(analysis),
-        false => Err(script_error(text, analysis.diagnostics)),
-    }
 }
 
 /// The script `text` as the script that its lifted calls plan, as [`Analysis::lift`] prints it,
@@ -145,7 +135,7 @@ fn script_error(text: &str, diagnostics: Vec<Diagnostic>) -> DataFusionError {
 }
 
 /// The analysis of the script `text`, whose tree is `root`, with the tables of a session that
-/// `catalog` holds, as [`script_analysis`] gives it, with an error at each of the script's own
+/// `catalog` holds, or a [`ScriptError`] of its errors, with an error at each of the script's own
 /// tables of files, since their URIs are relative to the root of a project, and no URI resolves
 /// against the working directory of the process. The error takes the place of the analysis's
 /// error that the catalog reads no files, and the other errors of the analysis stay.

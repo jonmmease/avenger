@@ -367,6 +367,8 @@ pub enum FunctionRole {
     Transform,
     /// A composition of avenger-chart, which composes charts: a layer, a concat, or a facet.
     Composition,
+    /// A widget of avenger-chart, which builds the chart of a widget, such as `slider`.
+    Widget,
 }
 
 impl From<ast::FunctionKind> for FunctionRole {

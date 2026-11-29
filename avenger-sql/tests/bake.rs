@@ -74,14 +74,17 @@ async fn a_chart_with_a_shared_input_runs_in_a_baked_session() {
 FROM penguins |> WHERE brush |> AGGREGATE mark_bar(x => species, y => AVG(body_mass_g), color => species) AS chart";
     let session = pass::session();
     let analysis = pass::analysis(text);
-    let mut query = (analysis.planned_query(&session, &Overrides::new()).await).unwrap();
+    let mut query = (analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await)
+        .unwrap();
     assert!(
         shared_nodes(&query.plan) > 1,
         "{}",
         query.plan.display_indent()
     );
 
-    let sent = bake_plan(query.plan.clone(), &session.state()).unwrap();
+    let sent = bake_plan(query.plan.clone(), &Default::default(), &session.state()).unwrap();
     let tables = tables(&sent);
     let hosts = Hosts::of(session.state().config());
     let bytes = PlanCodec::new(hosts, tables.clone()).encode(&sent).unwrap();
@@ -108,4 +111,122 @@ FROM penguins |> WHERE brush |> AGGREGATE mark_bar(x => species, y => AVG(body_m
         let ran = bars(DataFrame::new(runner.state(), bound)).await;
         assert_eq!(ran, expected);
     }
+}
+
+/// The rows of the tables of `chart`, sorted.
+fn rows(chart: &Chart) -> Vec<String> {
+    let text = pretty_format_batches(chart.tables()).unwrap().to_string();
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    lines.sort();
+    lines
+}
+
+/// The chart of the one row of `frame`.
+async fn chart(frame: DataFrame) -> Chart {
+    let batches = frame.collect().await.unwrap();
+    let column = batches[0].column(batches[0].num_columns() - 1);
+    Chart::from_bytes(column.as_binary_view().value(0).to_vec()).unwrap()
+}
+
+/// The calls of a mark and of a widget that hold the placeholder of a variable stay the
+/// declarations of their functions in a plan that bakes: the title of the mark and the first
+/// value of the widget's variable read the variable, so the session that runs the plan binds the
+/// calls once a run binds the variable. The plan travels with its declarations and the
+/// constructor of an option, and builds the chart of the session that planned it for each value
+/// of the variable. A variable that the plan holds as a constant binds its
+/// calls when the plan bakes.
+#[tokio::test]
+async fn the_calls_that_read_a_variable_travel_as_their_declarations() {
+    use avenger_sql::{
+        analysis::variable_placeholder,
+        bake::{variable_placeholders, Bound},
+    };
+    use datafusion::common::{ParamValues, ScalarValue};
+    use std::collections::HashMap;
+    let text = "DECLARE bins INT64 DEFAULT 10;
+DECLARE label STRING DEFAULT 'Masses';
+FROM penguins |> AGGREGATE hconcat(
+  slider(bins, domain => [5, 50], step => 5),
+  mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*), title => title(label, font_size => bins)),
+) AS chart";
+    let session = pass::session();
+    let analysis = pass::analysis(text);
+    let query = (analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await)
+        .unwrap();
+    let ids: Vec<&str> = query.variables.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(ids, ["$__var_bins", "$__var_label"]);
+    assert_eq!(variable_placeholder("bins"), "__var_bins");
+
+    // The label is a constant of the plan, and `bins` is a variable of its runs.
+    let variables = HashMap::from([
+        (
+            "$__var_bins".to_string(),
+            Bound::Placeholder(variable_placeholder("bins")),
+        ),
+        (
+            "$__var_label".to_string(),
+            Bound::Value(ScalarValue::from("Masses")),
+        ),
+    ]);
+    let sent = bake_plan(query.plan.clone(), &variables, &session.state()).unwrap();
+    let read: Vec<String> = variable_placeholders(&sent).into_iter().collect();
+    assert_eq!(read, ["__var_bins"]);
+    // The aggregates of the bound calls, which take only the columns of their calls.
+    let bound = [
+        "aggr=[[slider(Int64(NULL)) AS ",
+        "aggr=[[mark_bar(body_mass_g, COUNT(*)) AS ",
+    ];
+    let display = sent.display_indent().to_string();
+    assert!(display.contains("aggr=[[slider(named_struct("), "{display}");
+    assert!(
+        bound.iter().all(|call| !display.contains(call)),
+        "{display}"
+    );
+
+    let tables = tables(&sent);
+    let hosts = Hosts::of(session.state().config());
+    let bytes = PlanCodec::new(hosts, tables.clone()).encode(&sent).unwrap();
+    let runner = baked_session().unwrap();
+    let hosts = Hosts::of(runner.state().config());
+    let decoded = PlanCodec::new(hosts, tables)
+        .decode(&bytes, &runner.task_ctx())
+        .unwrap();
+
+    for bins in [10_i64, 25] {
+        let overrides = Overrides::from([("bins".to_string(), ScalarValue::from(bins))]);
+        let expected = (analysis
+            .planned_query(&Default::default(), &session, &overrides)
+            .await)
+            .unwrap();
+        let expected = chart(expected.dataframe(&session).await.unwrap()).await;
+        let params = ParamValues::from(vec![("__var_bins", ScalarValue::from(bins))]);
+        let bound = decoded.clone().with_param_values(params).unwrap();
+        let ran = chart(DataFrame::new(runner.state(), bound)).await;
+        // The session of baked plans has one partition, so its rows can have another order.
+        assert_eq!(rows(&ran), rows(&expected), "bins {bins}");
+        // The chart declares the variable with the value of the run, and its title reads it.
+        assert_eq!(ran.variables()[0].name, "bins");
+        assert_eq!(
+            format!("{:?}", ran.variables()),
+            format!("{:?}", expected.variables())
+        );
+        assert_eq!(
+            format!("{:?}", ran.values()),
+            format!("{:?}", expected.values())
+        );
+        let root = format!("{:?}", ran.root());
+        assert_eq!(root, format!("{:?}", expected.root()));
+        assert!(root.contains("title"), "{root}");
+    }
+
+    // With every variable a constant, the plan holds the aggregates of its calls.
+    let constants: HashMap<String, Bound> = (query.variables.iter())
+        .map(|variable| (variable.id.clone(), Bound::Value(variable.value.clone())))
+        .collect();
+    let baked = bake_plan(query.plan.clone(), &constants, &session.state()).unwrap();
+    assert!(variable_placeholders(&baked).is_empty());
+    let display = baked.display_indent().to_string();
+    assert!(bound.iter().all(|call| display.contains(call)), "{display}");
 }
