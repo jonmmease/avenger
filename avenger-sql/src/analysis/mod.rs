@@ -166,6 +166,22 @@ impl std::error::Error for WidgetValueError {}
 /// Values of a script's variables, by name, that take the place of their own values.
 pub type Overrides = std::collections::HashMap<String, datafusion::scalar::ScalarValue>;
 
+/// The value that a widget set for the variable `name`, as a run takes it for the variable. The
+/// change of a chart reports the value as an array of one value, which can be null, and an array
+/// of another length is an error. A window and a page read the changes of their charts through
+/// this function, so a value means the same in both.
+pub fn widget_value(
+    name: &str,
+    value: &datafusion::arrow::array::ArrayRef,
+) -> Result<datafusion::scalar::ScalarValue, String> {
+    let scalar = match value.len() {
+        1 => datafusion::scalar::ScalarValue::try_from_array(value, 0)
+            .map_err(|error| error.to_string()),
+        count => Err(format!("a widget sets one value, not {count}")),
+    };
+    scalar.map_err(|error| format!("the value of the variable `{name}`: {error}"))
+}
+
 /// A statement of a script and its plan.
 #[derive(Clone, Debug)]
 pub struct Statement {

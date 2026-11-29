@@ -405,7 +405,7 @@ async fn a_brush_runs_the_last_query_and_an_edit_analyzes_the_chart_again() {
 #[tokio::test]
 async fn a_widget_of_a_layer_filters_the_rows_of_its_plot_and_keeps_its_value() {
     use avenger_chart::{proto::node::Node, Chart};
-    use avenger_chart_eval::{ChartEvaluator, PreparedChart, Registry, UpdateOptions, WidgetValue};
+    use avenger_chart_eval::{PreparedChart, Registry, UpdateOptions, WidgetValue};
     use avenger_style::HostInputs;
     let (_directory, root) = project();
     let text = "DECLARE f SELECTION;
@@ -443,9 +443,7 @@ FROM vega_datasets.cars
 
     // The window's evaluator draws the slider beside the plot, and a gesture writes its clause.
     let engine = avenger_sql_project::charts::label_engine();
-    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
-    let mut evaluator =
-        ChartEvaluator::new(first.clone(), cascade, engine.clone(), Registry::new()).unwrap();
+    let mut evaluator = evaluator_of(&first);
     let host = HostInputs::sized(640.0, 400.0);
     let evaluated = evaluator.evaluate(&host).unwrap();
     let [slider] = &evaluated.widgets[..] else {
@@ -487,7 +485,7 @@ FROM vega_datasets.cars
 #[tokio::test]
 async fn a_read_that_excludes_a_widget_skips_the_clause_of_its_gesture() {
     use avenger_chart::Chart;
-    use avenger_chart_eval::{ChartEvaluator, Registry, WidgetValue};
+    use avenger_chart_eval::WidgetValue;
     use avenger_style::HostInputs;
     let placements = [
         ("alone", "range_slider(f, Horsepower, id => 'power')"),
@@ -520,10 +518,7 @@ async fn a_read_that_excludes_a_widget_skips_the_clause_of_its_gesture() {
             std::fs::write(&path, text).unwrap();
             let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
             let first = chart_of(&first);
-            let engine = avenger_sql_project::charts::label_engine();
-            let cascade = avenger_style::chart_cascade("#ffffff", false, []);
-            let mut evaluator =
-                ChartEvaluator::new(first.clone(), cascade, engine, Registry::new()).unwrap();
+            let mut evaluator = evaluator_of(&first);
             let evaluated = evaluator
                 .evaluate(&HostInputs::sized(640.0, 400.0))
                 .unwrap();

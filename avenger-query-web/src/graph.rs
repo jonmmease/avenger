@@ -78,8 +78,10 @@ impl ChartGraph {
     /// `onChange` gives it, writes, and the values of the variables that it sets. Returns
     /// whether a selection or a variable that the graph reads changed.
     ///
-    /// The graph checks each value against the type of its variable when it runs: a value of
-    /// another type is no value of the run, which then takes the first value of the variable.
+    /// A change holds one value for each variable that it sets, as a window reads it, and the call
+    /// fails for a change that holds another count. The graph checks each value against the type
+    /// of its variable when it runs: a value of another type is no value of the run, which then
+    /// takes the first value of the variable.
     pub fn change(&self, bytes: Vec<u8>) -> Result<bool, JsError> {
         let message =
             ChangeMessage::from_bytes(bytes).map_err(|error| JsError::new(&error.to_string()))?;
@@ -93,11 +95,8 @@ impl ChartGraph {
         }
         let mut variables = self.inner.variables.borrow_mut();
         for (name, value) in change.variables {
-            // A change holds one value for each variable. One that holds none sets nothing, so
-            // the page keeps the value that the variable had.
-            let Ok(value) = ScalarValue::try_from_array(&value, 0) else {
-                continue;
-            };
+            let value = avenger_sql::analysis::widget_value(&name, &value)
+                .map_err(|error| JsError::new(&error))?;
             read |= self.inner.variable_reads.contains(&name);
             variables.insert(name, value);
         }

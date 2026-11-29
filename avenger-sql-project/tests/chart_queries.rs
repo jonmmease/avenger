@@ -982,6 +982,68 @@ async fn the_widget_of_a_variable_builds_a_graph() {
     assert_eq!(chart_bytes(&ran[0]), native_charts(&[query]).await[0]);
 }
 
+/// A cell runs on a copy of its document's script with only the statements that it reads, so the
+/// run of one cell does not see the widget of another. The graph of the document's queries is
+/// then the one place that holds them all: it fails for a `SET` of a variable that the widget of
+/// another query sets, for a variable that starts from two values, and for a value that two
+/// queries compute in two ways.
+#[tokio::test]
+async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
+    let (_root, project) = one_partition().await;
+    let slider = "DECLARE bins INT64 DEFAULT 10;\n\
+                  FROM host |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls";
+    let bars = "FROM host |> WHERE v <= bins |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let twice = |factor: i64| {
+        format!(
+            "DECLARE bins INT64 DEFAULT 10;\nDECLARE twice INT64;\nSET twice = bins * \
+             {factor};\nFROM host |> WHERE v <= twice |> AGGREGATE mark_bar(x => k, y => \
+             SUM(v)) AS chart"
+        )
+    };
+    let cases = [
+        (
+            vec![
+                slider.to_string(),
+                format!("DECLARE bins INT64 DEFAULT 10;\nSET bins = 30;\n{bars}"),
+            ],
+            "a `SET` assigns `bins`, which a widget of another chart of the document sets",
+        ),
+        (
+            vec![
+                slider.to_string(),
+                format!("DECLARE bins INT64 DEFAULT 20;\n{bars}"),
+            ],
+            "the variable `bins` starts from another value in another chart of the document",
+        ),
+        (
+            vec![slider.to_string(), twice(2), twice(3)],
+            "the variable `twice` takes another value in another chart of the document",
+        ),
+    ];
+    for (texts, expected) in cases {
+        let mut queries = Vec::new();
+        for text in &texts {
+            queries.push(project.run_chart(CHART, text).await.unwrap());
+        }
+        let error = match ChartQuery::chart_graph_of(&queries) {
+            Ok(_) => panic!("{texts:?} build a graph"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains(expected), "{error}");
+    }
+    // The queries that agree build a graph.
+    let mut queries = Vec::new();
+    for text in [
+        slider.to_string(),
+        format!("DECLARE bins INT64 DEFAULT 10;\n{bars}"),
+        twice(2),
+        twice(2),
+    ] {
+        queries.push(project.run_chart(CHART, &text).await.unwrap());
+    }
+    ChartQuery::chart_graph_of(&queries).unwrap();
+}
+
 /// The live graph of `queries`, the graph baked, and the graph that the baked graph's file gives,
 /// whose file has no warning.
 async fn three_graphs(queries: &[ChartQuery]) -> Vec<avenger_query_graph::chart_graph::ChartGraph> {

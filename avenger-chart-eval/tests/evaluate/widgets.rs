@@ -12,15 +12,9 @@ use avenger_widgets::{Text, WidgetStyle};
 
 use crate::support::*;
 
-/// A domain that the renderer fits to a summary of the values of `column` of `table`.
-fn summary_of(table: &arrow::array::RecordBatch, column: &str) -> WidgetDomainBuilder {
-    let values = table.column_by_name(column).unwrap().clone();
-    WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(values)))
-}
-
 /// A domain that the renderer fits to a summary of the values of `column` of the cars.
 fn fit(column: &str) -> WidgetDomainBuilder {
-    summary_of(&cars_dataset(), column)
+    WidgetDomain::summary(summary_of(&cars_dataset(), column))
 }
 
 /// A plot of the cars that declares `widgets`, in a chart with the selection `filter` and its
@@ -342,7 +336,7 @@ fn a_wrap_draws_a_shared_widget_once_or_beside_each_plot() {
             "origin",
             PartitionOrder::Ascending,
             |rows| {
-                let weights = summary_of(&rows, "weight");
+                let weights = WidgetDomain::summary(summary_of(&rows, "weight"));
                 let slider = Widget::slider(
                     SliderWidget::new(SelectionTarget::new("filter", "weight"), weights)
                         .comparison(SliderComparison::AtLeast),

@@ -252,6 +252,9 @@ impl ChartQuery {
                 let statement = *count;
                 *count += 1;
                 if let Some(declared) = set.get(name.as_str()) {
+                    // The analysis reports this over a whole script. A cell of a document runs
+                    // on a copy of the script without the widgets of the other cells, so only
+                    // the queries together show it.
                     if statement > 0 {
                         return plan_err!(
                             "a `SET` assigns `{name}`, which a widget of another chart of the \

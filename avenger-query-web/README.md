@@ -22,7 +22,7 @@ const view = await ChartView.create(canvas, charts[0], {
 
 - `new ChartGraph(bytes)` reads a document's file, as avenger-cli's Quarto engine writes it. It throws for bytes of no file, or of a file whose plans name a function or a node that the library lacks.
 - `reads` gives the names of the selections that the graph's queries read, and `variableReads` the names of the variables that they read, directly or through a value that the document computes from them, as a `SET` does.
-- `change(bytes)` takes the selections and the variables of a view's change message and returns whether the graph reads one of them. A change that sets only a variable that no query reads returns false, so the page does not run the graph for it.
+- `change(bytes)` takes the selections and the variables of a view's change message and returns whether the graph reads one of them. A change that sets only a variable that no query reads returns false, so the page does not run the graph for it. A change holds one value for each variable that it sets, and the call fails for another count, as a window of `avenger view` does.
 - `run()` resolves to each chart's bytes, or `null`, for the clauses and the values that it took. The first run computes nothing, since the file holds each chart's rows for empty selections and the first values of the variables. A value of another type than its variable is no value of a run, which takes the first value of the variable in its place and does not fail.
 - `ChartView`, `addFonts`, and the element are avenger-chart-web's.
 

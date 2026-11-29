@@ -1738,3 +1738,30 @@ FROM penguins
         assert_eq!(pass::errors(&text), [], "{text}");
     }
 }
+
+/// The change of a chart reports the value that a widget set as an array of one value, which can
+/// be null, and a window and a page read it through one function.
+#[test]
+fn the_value_of_a_widget_is_one_value() {
+    use arrow::array::Int64Array;
+    use avenger_sql::analysis::widget_value;
+    use datafusion::scalar::ScalarValue;
+    let values =
+        |values: Vec<Option<i64>>| std::sync::Arc::new(Int64Array::from(values)) as ArrayRef;
+    assert_eq!(
+        widget_value("bins", &values(vec![Some(30)])),
+        Ok(ScalarValue::Int64(Some(30)))
+    );
+    assert_eq!(
+        widget_value("bins", &values(vec![None])),
+        Ok(ScalarValue::Int64(None))
+    );
+    assert_eq!(
+        widget_value("bins", &values(vec![])),
+        Err("the value of the variable `bins`: a widget sets one value, not 0".to_string())
+    );
+    assert_eq!(
+        widget_value("bins", &values(vec![Some(1), Some(2)])),
+        Err("the value of the variable `bins`: a widget sets one value, not 2".to_string())
+    );
+}

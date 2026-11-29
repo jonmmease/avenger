@@ -28,7 +28,7 @@ use avenger_chart_app::ChartChange;
 use avenger_results_egui::{RowSource, RowStream};
 use avenger_selection::Clause;
 use avenger_sql::analysis::Overrides;
-use datafusion::{arrow::datatypes::SchemaRef, common::ScalarValue, dataframe::DataFrame};
+use datafusion::{arrow::datatypes::SchemaRef, dataframe::DataFrame};
 use futures::{future::LocalBoxFuture, StreamExt};
 
 use crate::render::{
@@ -121,17 +121,9 @@ impl Session {
                 self.selections.insert(name, clauses);
             }
             for (name, value) in change.variables {
-                // A chart reports the value of a variable as one value, which can be null.
-                let scalar = match value.len() {
-                    1 => ScalarValue::try_from_array(&value, 0).map_err(|error| error.to_string()),
-                    count => Err(format!("a widget sets one value, not {count}")),
-                };
-                let value = match scalar {
+                let value = match avenger_sql::analysis::widget_value(&name, &value) {
                     Ok(value) => value,
-                    Err(error) => {
-                        let error = format!("the value of the variable `{name}`: {error}");
-                        return Some(Outcome::Failed(vec![error]));
-                    }
+                    Err(error) => return Some(Outcome::Failed(vec![error])),
                 };
                 if self.variables.get(&name) != Some(&value) {
                     variables.insert(name.clone());

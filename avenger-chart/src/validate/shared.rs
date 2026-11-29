@@ -178,7 +178,7 @@ impl Checker<'_> {
     /// The key of a widget owns the clause of the widget, and the id of a plot or of a layer owns
     /// the clauses of its tools, so a key that is such an id would give the two one owner in a
     /// selection. A concat, a wrap, a facet, and a widget leaf write no clause, so the id of one
-    /// can be a key, as the id of a widget leaf often is the key of its widget.
+    /// can be a key, as a producer can give a widget leaf the key of its widget as its id.
     fn widget_keys(&self, tree: &Tree, widgets: &[resolve::WidgetGroup]) -> Result<()> {
         for group in widgets {
             let plots = (tree.plots.iter()).map(|plot| (&plot.identity, plot.path.as_str()));

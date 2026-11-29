@@ -588,6 +588,14 @@ fn block<T>(future: impl std::future::Future<Output = datafusion::common::Result
     runtime.block_on(future).unwrap()
 }
 
+/// The evaluator of `chart`, as a page's view holds one.
+fn evaluator_of(chart: avenger_chart::Chart) -> avenger_chart_eval::ChartEvaluator {
+    let engine = avenger_sql_project::charts::label_engine();
+    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let registry = avenger_chart_eval::Registry::new();
+    avenger_chart_eval::ChartEvaluator::new(chart, cascade, engine, registry).unwrap()
+}
+
 /// A page follows the variables of its widgets. A cell whose chart reads the variable of a
 /// widget is of the page's graph, with the cell of the widget before it or after it, and so is
 /// a cell whose chart reads the variable through a `SET` and declares no tool and no selection.
@@ -696,11 +704,7 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
         use arrow::array::AsArray;
         let bytes = ran[cell][0].column(0).as_binary_view().value(0).to_vec();
         let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
-        let engine = avenger_sql_project::charts::label_engine();
-        let cascade = avenger_style::chart_cascade("#ffffff", false, []);
-        let registry = avenger_chart_eval::Registry::new();
-        let mut evaluator =
-            avenger_chart_eval::ChartEvaluator::new(chart, cascade, engine, registry).unwrap();
+        let mut evaluator = evaluator_of(chart);
         let host = avenger_style::HostInputs::sized(640.0, 400.0);
         let evaluated = evaluator.evaluate(&host).unwrap();
         let [widget] = evaluated.widgets.as_slice() else {
@@ -890,13 +894,8 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
     let started = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
-    // The evaluator of the chart of the widgets, as a page's view holds one.
     let controls = avenger_chart::Chart::from_bytes(chart(&started[0])).unwrap();
-    let engine = avenger_sql_project::charts::label_engine();
-    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
-    let registry = avenger_chart_eval::Registry::new();
-    let mut evaluator =
-        avenger_chart_eval::ChartEvaluator::new(controls, cascade, engine, registry).unwrap();
+    let mut evaluator = evaluator_of(controls);
     let host = avenger_style::HostInputs::sized(640.0, 400.0);
     // Each gesture, with the `DEFAULT` that gives its value: the place of the default among
     // the document's, and its text.

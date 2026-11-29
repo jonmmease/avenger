@@ -21,11 +21,6 @@ use avenger_selection::Condition as StateCondition;
 
 use crate::support::*;
 
-/// A summary of the values of `column` of `table`, which the renderer fits by its fit fields.
-fn summary_of(table: &RecordBatch, column: &str) -> WidgetSummaryDomainBuilder {
-    WidgetSummaryDomain::new(Value::list(table.column_by_name(column).unwrap().clone()))
-}
-
 /// A summary of the weights of the cars.
 fn weights() -> WidgetSummaryDomainBuilder {
     summary_of(&cars(), "weight")
