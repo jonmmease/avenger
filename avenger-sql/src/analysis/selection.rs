@@ -6,7 +6,6 @@
 //! `bind_selections` before it binds the values of the variables. A read needs rows, so a
 //! selection can't stand where a constant does, and it can't be compared or assigned.
 
-use avenger_chart::resolve::Identity;
 use avenger_selection::Resolution;
 use avenger_sql_syntax::{
     ast::{self, AstNode},
@@ -588,14 +587,8 @@ fn selected(selection: &Selection, empty: Option<&str>, without: &[String]) -> E
         });
     }
     if !without.is_empty() {
-        // An id names a mark or a widget, whose clauses have different owners: the id of the
-        // mark, and the owner name of the widget's key, which a script never splits, so its
-        // widget anchors at the root of its chart.
-        let ids: Vec<ScalarValue> = without
-            .iter()
-            .flat_map(|id| [id.clone(), Identity::owner_name(id, "")])
-            .map(ScalarValue::from)
-            .collect();
+        // An id names one mark or one widget, and it owns the clauses of what it names.
+        let ids: Vec<ScalarValue> = without.iter().cloned().map(ScalarValue::from).collect();
         let list = ScalarValue::List(ScalarValue::new_list_nullable(&ids, &DataType::Utf8));
         args.push(Expr::Literal(list, None));
     }

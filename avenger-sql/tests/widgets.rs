@@ -1518,3 +1518,223 @@ FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
         query.variable_reads
     );
 }
+
+/// The widgets of every plot of `chart`, in the order of its tree: the keys of the widgets of
+/// each plot.
+fn widgets_of_plots(chart: &Chart) -> Vec<Vec<String>> {
+    fn walk(node: &proto::Node, plots: &mut Vec<Vec<String>>) {
+        match &node.node {
+            Some(Node::Plot(plot)) => plots.push(
+                plot.widgets
+                    .iter()
+                    .map(|widget| widget.key.clone())
+                    .collect(),
+            ),
+            Some(Node::Concat(concat)) => {
+                concat.children.iter().for_each(|child| walk(child, plots))
+            }
+            Some(Node::Wrap(wrap)) => wrap.children.iter().for_each(|child| walk(child, plots)),
+            Some(Node::Widget(_) | Node::Empty(_)) | None => {}
+        }
+    }
+    let mut plots = Vec::new();
+    walk(chart.root(), &mut plots);
+    plots
+}
+
+/// The widgets that an evaluation of `chart` draws, at 640 by 400.
+fn drawn(chart: &Chart) -> Vec<avenger_chart_eval::EvaluatedWidget> {
+    use avenger_format_datetime_googlesql::GoogleSqlDateTimeFormatProvider;
+    use avenger_format_number_googlesql::GoogleSqlNumberFormatProvider;
+    use avenger_typst_label::{EngineOptions, LabelEngine};
+    let engine = LabelEngine::new(EngineOptions {
+        fonts: avenger_render_fixtures::scene::fonts(),
+    })
+    .with_number_formatting(std::sync::Arc::new(GoogleSqlNumberFormatProvider::new()))
+    .with_datetime_formatting(std::sync::Arc::new(GoogleSqlDateTimeFormatProvider::new()));
+    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let registry = avenger_chart_eval::Registry::new();
+    let mut evaluator =
+        avenger_chart_eval::ChartEvaluator::new(chart.clone(), cascade, engine, registry).unwrap();
+    let host = avenger_style::HostInputs::sized(640.0, 400.0);
+    evaluator.evaluate(&host).unwrap().widgets.clone()
+}
+
+/// A facet of `layer(mark, widget)` holds the widget of one key in each of its plots, and draws
+/// one widget for the facet, whose clause has one owner: the plots of a facet are the cells of
+/// one chart, and the calls of one key are copies of one widget. The widget fits its domain to
+/// the rows of every cell. A widget of a variable composes so too.
+#[tokio::test]
+async fn a_facet_of_a_layered_widget_draws_one_widget() {
+    let mark = "mark_symbol(x => bill_length_mm, y => bill_depth_mm)";
+    let cases = [
+        (
+            "DECLARE f SELECTION;",
+            "range_slider(f, body_mass_g)",
+            "range_slider_1",
+        ),
+        (
+            "DECLARE least FLOAT64 DEFAULT 3000;",
+            "slider(least, body_mass_g)",
+            "slider_1",
+        ),
+    ];
+    for (declare, widget, key) in cases {
+        let chart = chart(&format!(
+            "{declare}
+FROM penguins
+|> AGGREGATE layer({mark}, {widget}) AS chart GROUP BY island
+|> AGGREGATE facet_wrap(chart, island) AS chart"
+        ))
+        .await;
+        let plots = widgets_of_plots(&chart);
+        assert_eq!(plots, vec![vec![key.to_string()]; 3], "{widget}");
+        let widgets = drawn(&chart);
+        assert_eq!(widgets.len(), 1, "{widget}: {widgets:#?}");
+        assert_eq!(widgets[0].key, key);
+        assert_eq!(
+            widgets[0].rects.len(),
+            1,
+            "{widget}: {:?}",
+            widgets[0].rects
+        );
+        // The extent of the masses of every island.
+        let (avenger_chart_eval::WidgetSpec::Slider { domain, .. }
+        | avenger_chart_eval::WidgetSpec::RangeSlider { domain, .. }) = &widgets[0].spec
+        else {
+            panic!("a slider: {:?}", widgets[0].spec)
+        };
+        assert_eq!(*domain, [2700.0, 6300.0], "{widget}");
+    }
+}
+
+/// Two widgets of two keys in the two plots of an `hconcat` are two widgets, each in the guide
+/// area of its own plot, with a clause owner of its own. No rule draws one of them for the
+/// concat, since the two plots do not hold one key.
+#[tokio::test]
+async fn the_widgets_of_two_keys_in_two_plots_are_two_widgets() {
+    let chart = chart(
+        "DECLARE fa SELECTION;
+DECLARE fb SELECTION;
+FROM penguins
+|> AGGREGATE hconcat(
+    layer(mark_symbol(x => bill_length_mm, y => bill_depth_mm),
+          range_slider(fa, bill_length_mm, id => 'left')),
+    layer(mark_symbol(x => flipper_length_mm, y => bill_depth_mm),
+          range_slider(fb, flipper_length_mm, id => 'right')),
+   ) AS chart",
+    )
+    .await;
+    assert_eq!(widgets_of_plots(&chart), [["left"], ["right"]]);
+    let widgets = drawn(&chart);
+    let keys: Vec<&str> = widgets.iter().map(|widget| widget.key.as_str()).collect();
+    assert_eq!(keys, ["left", "right"]);
+    for widget in &widgets {
+        assert_eq!(widget.rects.len(), 1, "{}: {:?}", widget.key, widget.rects);
+        assert_eq!(widget.leaf, None, "{}", widget.key);
+    }
+    assert_ne!(widgets[0].owner(), widgets[1].owner());
+    // The left widget stands over the left plot, and the right one over the right plot.
+    let [left, right] = [&widgets[0].rects[0], &widgets[1].rects[0]];
+    assert!(
+        left[0] + left[2] <= 320.0 && right[0] >= 320.0,
+        "{left:?} {right:?}"
+    );
+}
+
+/// An id names one thing: a widget whose `id` is the `id` of a mark or of the plot of a layer
+/// is an error at the later call, over the whole script, because the id of each owns its clauses
+/// of a selection.
+#[test]
+fn an_id_names_a_mark_or_a_widget() {
+    let mark = |id: &str| {
+        format!(
+            "FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, \
+             tools => [select(f)], id => {id}) AS chart"
+        )
+    };
+    let boxes = "FROM penguins |> AGGREGATE checkboxes(f, species, id => 'kinds') AS chart";
+    let cases = [
+        // A mark, then a widget of its id in another statement.
+        (
+            format!("DECLARE f SELECTION;\n{};\n{boxes}", mark("'kinds'")),
+            "the id `kinds` names a mark and this widget, and an id names one thing, which \
+             owns its clauses of a selection: give this widget another `id`",
+            "'kinds'",
+            1,
+        ),
+        // A widget, then a mark of its id.
+        (
+            format!("DECLARE f SELECTION;\n{boxes};\n{}", mark("'kinds'")),
+            "the id `kinds` names a widget and this mark, and an id names one thing",
+            "'kinds'",
+            1,
+        ),
+        // A mark that selects nothing has its id too.
+        (
+            format!(
+                "DECLARE f SELECTION;\nFROM penguins |> AGGREGATE mark_bar(x => species, y => \
+                 COUNT(*), id => 'kinds') AS chart;\n{boxes}"
+            ),
+            "the id `kinds` names a mark and this widget",
+            "'kinds'",
+            1,
+        ),
+        // The plot of a layer has the id of the layer, whose call starts before its widget's.
+        (
+            "DECLARE f SELECTION;
+FROM penguins
+|> AGGREGATE layer(
+    mark_bar(x => species, y => COUNT(*)),
+    checkboxes(f, island, id => 'kinds'),
+    id => 'kinds'
+   ) AS chart"
+                .to_string(),
+            "the id `kinds` names a layer and this widget",
+            "'kinds'",
+            0,
+        ),
+        // An id that a call writes can be the id that the pass generates for another call.
+        (
+            format!(
+                "DECLARE f SELECTION;\nFROM penguins |> AGGREGATE radio(f, island) AS \
+                 chart;\n{}",
+                mark("'radio_1'")
+            ),
+            "the id `radio_1` names a widget and this mark",
+            "'radio_1'",
+            0,
+        ),
+    ];
+    for (text, message, at, occurrence) in cases {
+        let analysis = pass::analysis(&text);
+        let found: Vec<(&str, std::ops::Range<usize>)> = (analysis.diagnostics.iter())
+            .map(|diagnostic| (diagnostic.message.as_str(), diagnostic.range.into()))
+            .collect();
+        // The range of the error is the occurrence of its id in the text, counted from 0.
+        let start = (text.match_indices(at).nth(occurrence))
+            .map(|(start, _)| start)
+            .unwrap_or_else(|| panic!("{text}: `{at}` occurs {occurrence} times"));
+        let expected = start..start + at.len();
+        assert!(
+            (found.iter()).any(|(found, range)| found.contains(message) && *range == expected),
+            "{text}: {found:?}"
+        );
+        assert_eq!(found.len(), 1, "{text}: {found:?}");
+    }
+    // The ids of two marks, of a mark and a concat, and of the leaf of a widget are free of the
+    // rule: a concat and a leaf own no clause.
+    for text in [
+        format!("DECLARE f SELECTION;\n{};\n{boxes}", mark("'points'")),
+        "DECLARE f SELECTION;
+FROM penguins
+|> AGGREGATE hconcat(
+    checkboxes(f, island, id => 'kinds'),
+    mark_bar(x => species, y => COUNT(*)),
+    id => 'kinds'
+   ) AS chart"
+            .to_string(),
+    ] {
+        assert_eq!(pass::errors(&text), [], "{text}");
+    }
+}

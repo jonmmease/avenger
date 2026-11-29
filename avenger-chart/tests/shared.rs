@@ -213,7 +213,6 @@ fn selections_with_one_name_join_with_equal_resolutions() {
 #[test]
 fn an_initial_clause_names_a_plot_that_selects_its_selection() {
     let clause = |owner: &str, high: u32| proto::Clause {
-        widget: String::new(),
         owner: owner.to_string(),
         conditions: vec![proto::Condition {
             kind: Some(proto::condition::Kind::Range(proto::ValueRange {
@@ -561,7 +560,6 @@ fn plot_layer_mut(node: &mut Node, index: usize) -> &mut CartesianLayer {
 #[test]
 fn the_clauses_of_joined_selections_agree() {
     let clause = |high: u32| proto::Clause {
-        widget: String::new(),
         owner: "scatter".to_string(),
         conditions: vec![proto::Condition {
             kind: Some(proto::condition::Kind::Range(proto::ValueRange {
@@ -1055,23 +1053,6 @@ fn the_guides_of_the_facets_of_independent_scales_differ_by_partition() {
         parts(plain, vec![]),
         "root.concat.children[1].plot.cartesian.layers[0].symbol.y.axis",
         "have one id and one partition, `measure`",
-    );
-}
-
-#[test]
-fn an_id_holds_no_nul_character() {
-    invalid(
-        parts(plot_with("a\0b", vec![], vec![symbols(0)]), vec![]),
-        "root.plot",
-        "no NUL character",
-    );
-    assert_eq!(
-        avenger_chart::resolve::Identity::owner_name("", "scatter"),
-        "scatter"
-    );
-    assert_eq!(
-        avenger_chart::resolve::Identity::owner_name("magnitude", "scatter"),
-        "\0magnitude\0scatter"
     );
 }
 

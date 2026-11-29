@@ -706,7 +706,7 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
         let [widget] = evaluated.widgets.as_slice() else {
             panic!("one widget: {:#?}", evaluated.widgets);
         };
-        (widget.key.clone(), widget.owner())
+        (widget.key.clone(), widget.owner().to_string())
     };
     let (first, second) = (widget(0), widget(1));
     assert_eq!(

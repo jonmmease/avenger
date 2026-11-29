@@ -1,6 +1,6 @@
 //! Where the domains of scales come from: explicit values, the producer's summaries, the data of
 //! the layers, or the values of a selection, and how a summary or a data domain fits by the fit
-//! fields of its scale. The domain of a widget fits by the same fit fields.
+//! fields of its scale. The summary domain of a widget fits by the same fit fields.
 
 use std::collections::BTreeMap;
 
@@ -210,8 +210,8 @@ pub(crate) fn raw_summary(chart: &Chart, value: &proto::ValueRef) -> DomainSumma
         .expect("a valid chart's summary has the layout of its scale")
 }
 
-/// How a summary or a data domain of a scale or of a widget fits: the options of avenger-scales,
-/// and the order of the spec's `sort`.
+/// How a summary or a data domain of a scale, or a summary domain of a widget, fits: the options
+/// of avenger-scales, and the order of the spec's `sort`.
 #[derive(Clone, Debug)]
 pub(crate) struct Fit {
     pub(crate) options: DomainOptions,
@@ -278,8 +278,8 @@ impl Fit {
     }
 }
 
-/// The fit fields of a scale or of the domain of a widget, which say how a summary or a data domain
-/// fits: `zero`, `nice`, `pin`, and `domain_empty` fit an interval, and `sort` fits categories.
+/// The fit fields of a scale or of the domain of a widget, which say how the domain fits its
+/// values: `zero`, `nice`, `pin`, and `domain_empty` fit an interval, and `sort` fits categories.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct FitFields {
     pub(crate) zero: Option<bool>,
@@ -339,27 +339,6 @@ impl From<&proto::WidgetSummaryDomain> for FitFields {
             pin: summary.pin,
             domain_empty: summary.domain_empty,
             sort: summary.sort.map(|sort| match sort {
-                domain::Sort::Direction(sort) => {
-                    Sort::Direction(CategorySort::try_from(sort).unwrap_or_default())
-                }
-                domain::Sort::Preferred(preferred) => Sort::Preferred(preferred),
-            }),
-        }
-    }
-}
-
-impl From<&proto::WidgetDataDomain> for FitFields {
-    fn from(data: &proto::WidgetDataDomain) -> Self {
-        use proto::widget_data_domain as domain;
-        Self {
-            zero: data.zero,
-            nice: data.nice.map(|nice| match nice {
-                domain::Nice::Enabled(enabled) => Nice::Enabled(enabled),
-                domain::Nice::NiceCount(count) => Nice::Count(count),
-            }),
-            pin: data.pin,
-            domain_empty: data.domain_empty,
-            sort: data.sort.map(|sort| match sort {
                 domain::Sort::Direction(sort) => {
                     Sort::Direction(CategorySort::try_from(sort).unwrap_or_default())
                 }

@@ -771,7 +771,6 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
 /// widget's own query, which excludes the widget, skips its clause, so its chart stays as it is.
 #[tokio::test]
 async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
-    use avenger_chart::resolve::Identity;
     use avenger_query_graph::chart_graph::ChartGraph;
     use avenger_selection::{Clause, Condition};
     let (_root, project) = one_partition().await;
@@ -786,16 +785,14 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
     assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
-    // The clause that the widget writes, as the renderer names its owner.
-    let own = vec![
-        Clause::new(Identity::owner_name("values", "")).condition(Condition::Range {
-            column: "v".into(),
-            channel: None,
-            ends: Arc::new(Int64Array::from(vec![2, 3])),
-            exclude_end: false,
-            cells: None,
-        }),
-    ];
+    // The clause that the widget writes, whose owner is its key.
+    let own = vec![Clause::new("values").condition(Condition::Range {
+        column: "v".into(),
+        channel: None,
+        ends: Arc::new(Int64Array::from(vec![2, 3])),
+        exclude_end: false,
+        cells: None,
+    })];
     let mut charts = Vec::new();
     for clauses in [Vec::new(), own] {
         let selections = std::collections::BTreeMap::from([("brush".to_string(), clauses)]);

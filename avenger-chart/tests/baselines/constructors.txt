@@ -60,7 +60,7 @@ track(value, length, share, max)
   length: number
   share: number
   max: number
-resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, projection, independent_widgets)
+resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, projection)
   x: one of shared, independent
   y: one of shared, independent
   theta: one of shared, independent
@@ -78,7 +78,6 @@ resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_
   angle: one of shared, independent
   pattern: one of shared, independent
   projection: one of shared, independent
-  independent_widgets: array of string
 tool(value, navigate, tooltip, select)
   value (positional): one of navigate, tooltip
   navigate: navigate(...)

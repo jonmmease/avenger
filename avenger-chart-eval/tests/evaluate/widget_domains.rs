@@ -1,5 +1,5 @@
-//! The domains of widgets: a summary or a data domain fits by its fit fields as the domain of a
-//! scale does, and a slider or a range slider runs over dates and timestamps.
+//! The domains of widgets: a summary domain fits by its fit fields as the domain of a scale does,
+//! and a slider or a range slider runs over dates and timestamps.
 
 use std::sync::Arc;
 
@@ -21,13 +21,28 @@ use avenger_selection::Condition as StateCondition;
 
 use crate::support::*;
 
-/// A domain that the renderer fits to the widget's column.
-fn data() -> WidgetDataDomainBuilder {
-    WidgetDataDomain::builder()
+/// A summary of the values of `column` of `table`, which the renderer fits by its fit fields.
+fn summary_of(table: &RecordBatch, column: &str) -> WidgetSummaryDomainBuilder {
+    WidgetSummaryDomain::new(Value::list(table.column_by_name(column).unwrap().clone()))
 }
 
-/// The symbols of `table` by `x` and `y` with `widgets`, colored by `color`, in a chart with the
-/// selection `filter`.
+/// A summary of the weights of the cars.
+fn weights() -> WidgetSummaryDomainBuilder {
+    summary_of(&cars(), "weight")
+}
+
+/// A summary of the origins of the cars.
+fn car_origins() -> WidgetSummaryDomainBuilder {
+    summary_of(&cars(), "origin")
+}
+
+/// A summary of the dates of the series.
+fn series_dates() -> WidgetSummaryDomainBuilder {
+    summary_of(&series(), "date")
+}
+
+/// A plot of the symbols of `table` by `x` and `y`, colored by `color`, which declares `widgets`,
+/// in a chart with the selection `filter`.
 fn chart_of(
     table: RecordBatch,
     [x, y]: [&str; 2],
@@ -39,8 +54,8 @@ fn chart_of(
         Some(color) => mark.color(color),
         None => mark,
     };
-    let symbols = CartesianLayer::symbol(table, mark).widgets(widgets);
-    Chart::builder(Plot::cartesian([symbols]))
+    let symbols = CartesianLayer::symbol(table, mark);
+    Chart::builder(Plot::cartesian([symbols]).widgets(widgets))
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect)])
@@ -105,14 +120,14 @@ fn labels(widget: &EvaluatedWidget) -> Vec<String> {
     }
 }
 
-/// The extent of a slider of the weights of the cars whose data domain is `domain`, and the
+/// The extent of a slider of the weights of the cars whose summary domain is `domain`, and the
 /// domain of a linear color scale of the weights with the fit fields of `scale`.
 #[track_caller]
-fn weight_extents(domain: WidgetDataDomainBuilder, scale: ScaleBuilder) -> ([f64; 2], Vec<f64>) {
+fn weight_extents(domain: WidgetSummaryDomainBuilder, scale: ScaleBuilder) -> ([f64; 2], Vec<f64>) {
     let slider = Widget::slider(
         SliderWidget::new(
             SelectionTarget::new("filter", "weight"),
-            WidgetDomain::data(domain),
+            WidgetDomain::summary(domain),
         )
         .comparison(SliderComparison::AtLeast),
     );
@@ -127,27 +142,28 @@ fn weight_extents(domain: WidgetDataDomainBuilder, scale: ScaleBuilder) -> ([f64
 /// the extent of the values, and `zero` holds zero, as a linear scale fits them.
 #[test]
 fn a_slider_without_fit_fields_runs_over_the_extent_of_its_values() {
-    let (slider, scale) = weight_extents(data(), Scale::builder());
+    let (slider, scale) = weight_extents(weights(), Scale::builder());
     assert_eq!(slider, [1800.0, 4790.0]);
     assert_eq!(slider.to_vec(), scale);
-    let (slider, scale) = weight_extents(data().zero(true), Scale::builder().zero(true));
+    let (slider, scale) = weight_extents(weights().zero(true), Scale::builder().zero(true));
     assert_eq!(slider, [0.0, 4790.0]);
     assert_eq!(slider.to_vec(), scale);
 }
 
 #[test]
 fn nice_rounds_the_ends_of_a_slider_as_a_scale_rounds_its_domain() {
-    let (slider, scale) = weight_extents(data().enabled(true), Scale::builder().enabled(true));
+    let (slider, scale) = weight_extents(weights().enabled(true), Scale::builder().enabled(true));
     assert_eq!(slider, [1800.0, 4800.0]);
     assert_eq!(slider.to_vec(), scale);
     // `false` leaves the extent of the values.
-    let (slider, _) = weight_extents(data().enabled(false), Scale::builder().enabled(false));
+    let (slider, _) = weight_extents(weights().enabled(false), Scale::builder().enabled(false));
     assert_eq!(slider, [1800.0, 4790.0]);
 }
 
 #[test]
 fn nice_count_rounds_the_ends_of_a_slider_to_the_values_of_its_count() {
-    let (slider, scale) = weight_extents(data().nice_count(2.0), Scale::builder().nice_count(2.0));
+    let (slider, scale) =
+        weight_extents(weights().nice_count(2.0), Scale::builder().nice_count(2.0));
     assert_eq!(slider, [0.0, 6000.0]);
     assert_eq!(slider.to_vec(), scale);
     // A nice end at zero has no sign, so a readout shows none.
@@ -165,7 +181,7 @@ fn pin_holds_a_value_of_the_extent_of_a_slider() {
     ];
     for (position, value, expected) in pins {
         let (slider, scale) = weight_extents(
-            data().pin(pin(value, position)),
+            weights().pin(pin(value, position)),
             Scale::builder().pin(pin(value, position)),
         );
         let close =
@@ -175,7 +191,7 @@ fn pin_holds_a_value_of_the_extent_of_a_slider() {
     }
     // The free end of a pinned fit is nice.
     let (slider, scale) = weight_extents(
-        data().pin(pin(1000.0, PinPosition::Low)).enabled(true),
+        weights().pin(pin(1000.0, PinPosition::Low)).enabled(true),
         Scale::builder()
             .pin(pin(1000.0, PinPosition::Low))
             .enabled(true),
@@ -184,15 +200,15 @@ fn pin_holds_a_value_of_the_extent_of_a_slider() {
     assert_eq!(slider.to_vec(), scale);
 }
 
-/// A slider whose column has no rows runs over its `domain_empty`, as a scale without values
+/// A slider whose summary holds no values runs over its `domain_empty`, as a scale without values
 /// takes it, and does not draw without one.
 #[test]
 fn domain_empty_is_the_extent_of_a_slider_without_values() {
-    let chart = |domain: WidgetDataDomainBuilder, scale: ScaleBuilder| {
+    let chart = |domain: WidgetSummaryDomainBuilder, scale: ScaleBuilder| {
         let slider = Widget::slider(
             SliderWidget::new(
                 SelectionTarget::new("filter", "weight"),
-                WidgetDomain::data(domain),
+                WidgetDomain::summary(domain),
             )
             .comparison(SliderComparison::AtLeast),
         );
@@ -205,15 +221,16 @@ fn domain_empty_is_the_extent_of_a_slider_without_values() {
         )
     };
     let empty = || vec![10.0, 90.0];
+    let no_weights = || summary_of(&cars().slice(0, 0), "weight");
     let (evaluator, widgets, warnings) = widgets_of(&chart(
-        data().domain_empty(empty()),
+        no_weights().domain_empty(empty()),
         Scale::builder().domain_empty(empty()),
     ));
     assert!(warnings.is_empty(), "{warnings:#?}");
     assert_eq!(extent(&widgets[0]), [10.0, 90.0]);
     assert_eq!(numbers_of(&color_domain(&evaluator)), [10.0, 90.0]);
 
-    let (_, widgets, warnings) = widgets_of(&chart(data(), Scale::builder()));
+    let (_, widgets, warnings) = widgets_of(&chart(no_weights(), Scale::builder()));
     assert!(widgets.is_empty(), "{widgets:#?}");
     assert!(
         matches!(&warnings[..], [EvalWarning::NotDrawn { reason, .. }]
@@ -222,17 +239,17 @@ fn domain_empty_is_the_extent_of_a_slider_without_values() {
     );
 }
 
-/// The items of a radio group or a check box list of the origins of the cars whose data domain is
-/// `domain`, and the domain of an ordinal color scale of the origins with the fit fields of
+/// The items of a radio group or a check box list of the origins of the cars whose summary domain
+/// is `domain`, and the domain of an ordinal color scale of the origins with the fit fields of
 /// `scale`.
 #[track_caller]
 fn origin_items(
-    domain: WidgetDataDomainBuilder,
+    domain: WidgetSummaryDomainBuilder,
     scale: ScaleBuilder,
 ) -> (Vec<String>, Vec<String>) {
     let radio = Widget::radio(RadioWidget::new(
         SelectionTarget::new("filter", "origin"),
-        WidgetDomain::data(domain),
+        WidgetDomain::summary(domain),
     ));
     let color = Encoding::scaled_field("origin").scale(scale.ordinal(OrdinalScale::builder()));
     let chart = chart_of(cars(), ["weight", "mpg"], Some(color), vec![radio]);
@@ -248,17 +265,17 @@ fn origin_items(
 
 #[test]
 fn sort_orders_the_items_as_a_scale_orders_its_categories() {
-    let (items, scale) = origin_items(data(), Scale::builder());
+    let (items, scale) = origin_items(car_origins(), Scale::builder());
     assert_eq!(items, ["Europe", "Japan", "USA"]);
     assert_eq!(items, scale);
     let (items, scale) = origin_items(
-        data().direction(CategorySort::Ascending),
+        car_origins().direction(CategorySort::Ascending),
         Scale::builder().direction(CategorySort::Ascending),
     );
     assert_eq!(items, ["Europe", "Japan", "USA"]);
     assert_eq!(items, scale);
     let (items, scale) = origin_items(
-        data().direction(CategorySort::Descending),
+        car_origins().direction(CategorySort::Descending),
         Scale::builder().direction(CategorySort::Descending),
     );
     assert_eq!(items, ["USA", "Japan", "Europe"]);
@@ -271,15 +288,15 @@ fn sort_orders_the_items_as_a_scale_orders_its_categories() {
 fn preferred_items_come_first_in_their_order() {
     let preferred = || vec!["USA", "Mars", "Europe"];
     let (items, scale) = origin_items(
-        data().preferred(preferred()),
+        car_origins().preferred(preferred()),
         Scale::builder().preferred(preferred()),
     );
     assert_eq!(items, ["USA", "Europe", "Japan"]);
     assert_eq!(items, scale);
 }
 
-/// A summary domain fits its values by its fit fields, as a data domain fits its column, and an
-/// explicit domain takes no fit. A null is no item, in any order.
+/// A summary domain fits its values by its fit fields, and an explicit domain takes no fit. A null
+/// is no item, in any order.
 #[test]
 fn a_summary_domain_fits_its_values_by_its_fit_fields() {
     let slider = |key: &str, domain: WidgetDomainBuilder| {
@@ -380,10 +397,10 @@ fn step_of(milliseconds: i64) -> Value {
 }
 
 /// A slider of the dates of the series, which selects the rows at or after its date.
-fn date_slider(domain: WidgetDataDomainBuilder) -> SliderWidgetBuilder {
+fn date_slider(domain: WidgetSummaryDomainBuilder) -> SliderWidgetBuilder {
     SliderWidget::new(
         SelectionTarget::new("filter", "date"),
-        WidgetDomain::data(domain),
+        WidgetDomain::summary(domain),
     )
     .comparison(SliderComparison::AtLeast)
 }
@@ -393,10 +410,14 @@ fn series_with(color: Option<EncodingBuilder>, widgets: Vec<WidgetBuilder>) -> C
     chart_of(series(), ["date", "value"], color, widgets)
 }
 
-/// The extent of a slider of the dates of the series whose data domain is `domain`, and the domain
+/// The extent of a slider of the dates of the series whose summary domain is `domain`, and the
+/// domain
 /// that a time scale of avenger-scales fits from the dates with `options`, in days.
 #[track_caller]
-fn date_extents(domain: WidgetDataDomainBuilder, options: IntervalOptions) -> ([f64; 2], Vec<f64>) {
+fn date_extents(
+    domain: WidgetSummaryDomainBuilder,
+    options: IntervalOptions,
+) -> ([f64; 2], Vec<f64>) {
     let chart = series_with(None, vec![Widget::slider(date_slider(domain))]);
     let (_, widgets, warnings) = widgets_of(&chart);
     assert!(warnings.is_empty(), "{warnings:#?}");
@@ -416,7 +437,7 @@ fn date_extents(domain: WidgetDataDomainBuilder, options: IntervalOptions) -> ([
 #[test]
 fn a_slider_over_dates_fits_its_extent_as_a_time_scale_fits_its_domain() {
     let (first, last) = (f64::from(FIRST_DAY), f64::from(LAST_DAY));
-    let (slider, scale) = date_extents(data(), IntervalOptions::default());
+    let (slider, scale) = date_extents(series_dates(), IntervalOptions::default());
     assert_eq!(slider, [first, last]);
     assert_eq!(slider.to_vec(), scale);
 
@@ -426,12 +447,12 @@ fn a_slider_over_dates_fits_its_extent_as_a_time_scale_fits_its_domain() {
         pin: Some(ScalePin::Low(pinned)),
         ..Default::default()
     };
-    let (slider, scale) = date_extents(data().pin(pin), options);
+    let (slider, scale) = date_extents(series_dates().pin(pin), options);
     assert_eq!(slider, [first - 62.0, last]);
     assert_eq!(slider.to_vec(), scale);
 
-    // The type of the slider's values is the type of its column.
-    let chart = series_with(None, vec![Widget::slider(date_slider(data()))]);
+    // The type of the slider's values is the type of the values of its domain.
+    let chart = series_with(None, vec![Widget::slider(date_slider(series_dates()))]);
     let (_, widgets, _) = widgets_of(&chart);
     let WidgetSpec::Slider { data_type, .. } = &widgets[0].spec else {
         panic!("a slider");
@@ -439,11 +460,12 @@ fn a_slider_over_dates_fits_its_extent_as_a_time_scale_fits_its_domain() {
     assert_eq!(data_type, &DataType::Date32);
 }
 
-/// A slider over dates whose column has no rows runs over the dates of its `domain_empty`.
+/// A slider over dates whose summary holds no values runs over the dates of its `domain_empty`.
 #[test]
 fn domain_empty_is_the_extent_of_a_slider_over_dates_without_values() {
     let empty = Value::list(days(&[FIRST_DAY, FIRST_DAY + 31]));
-    let slider = Widget::slider(date_slider(data().domain_empty(empty)));
+    let no_dates = summary_of(&series().slice(0, 0), "date");
+    let slider = Widget::slider(date_slider(no_dates.domain_empty(empty)));
     let chart = chart_of(series().slice(0, 0), ["date", "value"], None, vec![slider]);
     let (_, widgets, warnings) = widgets_of(&chart);
     assert!(warnings.is_empty(), "{warnings:#?}");
@@ -465,7 +487,10 @@ fn a_slider_over_dates_with_nice_or_zero_does_not_draw() {
         zero: true,
         ..Default::default()
     };
-    let fits = [(data().enabled(true), nice), (data().zero(true), zero)];
+    let fits = [
+        (series_dates().enabled(true), nice),
+        (series_dates().zero(true), zero),
+    ];
     for (domain, options) in fits {
         // The error of a time scale of avenger-scales that fits the dates with the same options.
         let dates = series().column_by_name("date").unwrap().clone();
@@ -494,7 +519,7 @@ fn a_slider_over_dates_with_nice_or_zero_does_not_draw() {
 #[test]
 fn the_step_of_a_slider_over_dates_is_a_duration_in_days() {
     let step = |step: Value| {
-        let slider = Widget::slider(date_slider(data()).step(step));
+        let slider = Widget::slider(date_slider(series_dates()).step(step));
         let (_, widgets, warnings) = widgets_of(&series_with(None, vec![slider]));
         assert!(warnings.is_empty(), "{warnings:#?}");
         let WidgetSpec::Slider { step, .. } = &widgets[0].spec else {
@@ -512,11 +537,12 @@ fn the_step_of_a_slider_over_dates_is_a_duration_in_days() {
 /// its clause.
 #[test]
 fn a_slider_over_dates_writes_a_clause_of_dates() {
-    let at_least = Widget::slider(date_slider(data()).step(step_of(7 * DAY_MS))).key("from");
+    let at_least =
+        Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).key("from");
     let week = Widget::slider(
         SliderWidget::new(
             SelectionTarget::new("filter", "date"),
-            WidgetDomain::data(data()),
+            WidgetDomain::summary(series_dates()),
         )
         .comparison(SliderComparison::Equal)
         .step(step_of(7 * DAY_MS)),
@@ -582,7 +608,7 @@ fn a_slider_over_dates_writes_a_clause_of_dates() {
 
     // A thumb without a step stands at the nearest date: less than half a day from the start of
     // the dates is the start, the clear state, and more is the next day.
-    let free = Widget::slider(date_slider(data()));
+    let free = Widget::slider(date_slider(series_dates()));
     let (_, widgets, _) = widgets_of(&series_with(None, vec![free]));
     let free = &widgets[0];
     assert!(free.clause_for(&WidgetValue::Number(first + 0.3)).is_none());
@@ -601,10 +627,10 @@ fn a_slider_over_dates_writes_a_clause_of_dates() {
     let clause = Clause::new([Condition::range(
         ValueRange::new("date").low(Value::scalar(days(&[FIRST_DAY + 70]))),
     )])
-    .widget("from");
-    let symbols = CartesianLayer::symbol(series(), SymbolMark::builder().x("date").y("value"))
-        .widgets([Widget::slider(date_slider(data()).step(step_of(7 * DAY_MS))).key("from")]);
-    let chart = Chart::builder(Plot::cartesian([symbols]))
+    .owner("from");
+    let symbols = CartesianLayer::symbol(series(), SymbolMark::builder().x("date").y("value"));
+    let from = Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).key("from");
+    let chart = Chart::builder(Plot::cartesian([symbols]).widgets([from]))
         .datetime_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect).initial([clause])])
         .build()
@@ -625,18 +651,18 @@ fn the_readout_of_a_slider_over_dates_shows_its_date() {
         Clause::new([Condition::range(
             ValueRange::new("date").low(Value::scalar(days(&[FIRST_DAY + 70]))),
         )])
-        .widget(key)
+        .owner(key)
     };
     let patterned = Widget::slider(
-        date_slider(data())
+        date_slider(series_dates())
             .step(step_of(7 * DAY_MS))
             .readout(Labels::builder().format("%Y-%m-%d")),
     )
     .key("patterned");
-    let default = Widget::slider(date_slider(data()).step(step_of(7 * DAY_MS))).key("default");
-    let symbols = CartesianLayer::symbol(series(), SymbolMark::builder().x("date").y("value"))
-        .widgets([patterned, default]);
-    let chart = Chart::builder(Plot::cartesian([symbols]))
+    let default =
+        Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).key("default");
+    let symbols = CartesianLayer::symbol(series(), SymbolMark::builder().x("date").y("value"));
+    let chart = Chart::builder(Plot::cartesian([symbols]).widgets([patterned, default]))
         .datetime_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect)
             .initial([clause("patterned"), clause("default")])])
@@ -749,14 +775,14 @@ fn readings() -> RecordBatch {
     .unwrap()
 }
 
-/// A range slider of a selection over timestamps runs over the units of its column, steps by a
+/// A range slider of a selection over timestamps runs over the units of its values, steps by a
 /// duration, and writes the ends of its range as timestamps.
 #[test]
 fn a_range_slider_over_timestamps_writes_a_range_of_timestamps() {
     let slider = Widget::range_slider(
         RangeSliderWidget::new(
             SelectionTarget::new("filter", "at"),
-            WidgetDomain::data(data()),
+            WidgetDomain::summary(summary_of(&readings(), "at")),
         )
         .step(step_of(HOUR_MS))
         .readout(Labels::builder().format("%m-%d %H:%M")),
@@ -871,7 +897,7 @@ fn a_range_slider_of_a_variable_over_timestamps_sets_timestamps() {
 #[test]
 fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {
     let from = Widget::slider(
-        date_slider(data())
+        date_slider(series_dates())
             .step(step_of(7 * DAY_MS))
             .readout(Labels::builder().format("%b %d, %Y")),
     )
@@ -880,7 +906,7 @@ fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {
     let between = Widget::range_slider(
         RangeSliderWidget::new(
             SelectionTarget::new("filter", "date"),
-            WidgetDomain::data(data()),
+            WidgetDomain::summary(series_dates()),
         )
         .step(step_of(DAY_MS)),
     )
@@ -888,18 +914,17 @@ fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {
     .title("Between");
     let low = |day: i32| ValueRange::new("date").low(Value::scalar(days(&[day])));
     let clauses = [
-        Clause::new([Condition::range(low(FIRST_DAY + 105))]).widget("from"),
+        Clause::new([Condition::range(low(FIRST_DAY + 105))]).owner("from"),
         Clause::new([Condition::range(
             low(FIRST_DAY + 45).high(Value::scalar(days(&[FIRST_DAY + 200]))),
         )])
-        .widget("between"),
+        .owner("between"),
     ];
     let lines = CartesianLayer::line(
         series(),
         LineMark::builder().x("date").y("value").color("symbol"),
-    )
-    .widgets([from, between]);
-    let chart = Chart::builder(Plot::cartesian([lines]))
+    );
+    let chart = Chart::builder(Plot::cartesian([lines]).widgets([from, between]))
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect).initial(clauses)])
@@ -930,20 +955,21 @@ fn a_radio_group_lists_its_items_in_descending_order() {
     let radio = Widget::radio(
         RadioWidget::new(
             SelectionTarget::new("filter", "origin"),
-            WidgetDomain::data(data().direction(CategorySort::Descending)),
+            WidgetDomain::summary(
+                summary_of(&cars_dataset(), "origin").direction(CategorySort::Descending),
+            ),
         )
         .clear_label("All"),
     )
     .key("origin")
     .orient(Side::Right);
     let clause =
-        Clause::new([Condition::set([SetColumn::new("origin", ["Japan"])])]).widget("origin");
+        Clause::new([Condition::set([SetColumn::new("origin", ["Japan"])])]).owner("origin");
     let symbols = CartesianLayer::symbol(
         cars_dataset(),
         SymbolMark::builder().x("weight").y("mpg").color("origin"),
-    )
-    .widgets([radio]);
-    let chart = Chart::builder(Plot::cartesian([symbols]))
+    );
+    let chart = Chart::builder(Plot::cartesian([symbols]).widgets([radio]))
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect).initial([clause])])

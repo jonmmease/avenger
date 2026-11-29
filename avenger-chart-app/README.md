@@ -19,7 +19,7 @@ above all.
 - A `Tooltip` of a plot or a layer describes the instances of its marks. A tooltip without fields
   titles each column with the title of the first encoding of its layer that reads it and sets one,
   as its axis or its legend shows it, and the others by their names.
-- A widget of a layer, of a plot, or of a widget leaf draws at the rectangle that the evaluation
+- A widget of a plot or of a widget leaf draws at the rectangle that the evaluation
   gave it, and each change of its value writes its clause to its selection, sets its variable, or
   with a mode widget, turns the chart's modes on and off. A
   slider's drag reports as it moves and settles at its end, and each click of a radio group or a

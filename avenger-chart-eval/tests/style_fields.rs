@@ -308,7 +308,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "path",
             "shape",
             "classes",
-            "widgets",
         ],
     ),
     (
@@ -495,7 +494,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "rule",
             "text",
             "classes",
-            "widgets",
         ],
     ),
     ("Polar", &["start_angle", "end_angle", "inner_radius"]),
@@ -650,7 +648,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "image",
             "path",
             "classes",
-            "widgets",
         ],
     ),
     (
@@ -673,7 +670,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "angle",
             "pattern",
             "projection",
-            "independent_widgets",
         ],
     ),
     (
@@ -753,7 +749,7 @@ const CONTENT: &[(&str, &[&str])] = &[
     ),
     ("DomainPin", &["value", "position"]),
     ("Selection", &["name", "resolution", "initial"]),
-    ("Clause", &["owner", "conditions", "partition", "widget"]),
+    ("Clause", &["owner", "conditions", "partition"]),
     (
         "ChartChange",
         &["domains", "selections", "modes", "settled", "variables"],
@@ -838,7 +834,6 @@ const DEFERRED: &[(&str, &[&str])] = &[(
         "SelectionTarget",
         "WidgetDomain",
         "WidgetSummaryDomain",
-        "WidgetDataDomain",
     ],
 )];
 

@@ -455,10 +455,7 @@ FROM vega_datasets.cars
     evaluator.write_widget(slider, &value);
     let clauses = evaluator.selections()["f"].clauses.clone();
     assert_eq!(clauses.len(), 1);
-    assert_eq!(
-        clauses[0].owner,
-        avenger_chart::resolve::Identity::owner_name("power", "")
-    );
+    assert_eq!(clauses[0].owner, "power");
 
     // The change of the widget runs the query again, over the rows that its clause selects.
     let ran = (session.gestured(vec![change("f", clauses)]).await).unwrap();

@@ -6,16 +6,16 @@ mod support;
 use avenger_chart::{prelude::*, ChartError};
 use support::points;
 
-/// A plot `plot` of points, which pans in the mode `pan` and draws a box in the mode `box`, and
-/// its symbols, which declare `widgets`.
+/// A plot `plot` of points, which pans in the mode `pan`, draws a box in the mode `box`, and
+/// declares `widgets`.
 fn modal(widgets: Vec<WidgetBuilder>) -> ChartBuilder {
-    let symbols =
-        CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b")).widgets(widgets);
+    let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
     let tools = [
         ToolBuilder::from(Navigate::builder().modes(["pan"])),
         ToolBuilder::from(Select::interval("brush", IntervalSelect::builder()).modes(["box"])),
     ];
-    Chart::builder(Plot::cartesian([symbols]).id("plot").tools(tools))
+    let plot = Plot::cartesian([symbols]).id("plot").tools(tools);
+    Chart::builder(plot.widgets(widgets))
         .selections([Selection::new("brush", SelectionResolution::Global)])
 }
 
@@ -148,7 +148,7 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
 
     // The group or the toggle is one of the chart's.
     let one = |widget: ModeWidgetBuilder| modal(vec![Widget::mode(widget).key("drag")]);
-    let path = "root.plot.cartesian.layers[0].widgets[0].mode";
+    let path = "root.plot.widgets[0].mode";
     invalid(
         one(ModeWidget::group("zoom")).modes(drag_modes()).build(),
         &format!("{path}.group"),
@@ -162,7 +162,7 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
     );
 
     // A mode widget writes no clause.
-    let clause = Clause::new([Condition::range(ValueRange::new("a").low(1.0))]).widget("drag");
+    let clause = Clause::new([Condition::range(ValueRange::new("a").low(1.0))]).owner("drag");
     let built = one(ModeWidget::group("drag"))
         .modes(drag_modes())
         .selections([
@@ -178,13 +178,11 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
     }
 }
 
-/// A plot and a widget leaf declare mode widgets as a layer does, and the three are copies of one
-/// widget.
+/// A plot and a widget leaf declare mode widgets, and the two are copies of one widget.
 #[test]
 fn a_plot_and_a_leaf_declare_mode_widgets() {
     let drag = || Widget::mode(ModeWidget::group("drag"));
-    let symbols =
-        CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b")).widgets([drag()]);
+    let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
     let plot = Plot::cartesian([symbols]).widgets([drag()]);
     let row = Concat::new(Direction::Row)
         .children([NodeBuilder::from(WidgetNode::new(drag())), plot.into()]);
@@ -194,7 +192,7 @@ fn a_plot_and_a_leaf_declare_mode_widgets() {
         panic!("one widget of {} groups", resolved.widgets.len());
     };
     assert_eq!(group.key, "drag");
-    assert_eq!(group.members.len(), 3);
+    assert_eq!(group.members.len(), 2);
     assert!(group.widget.target().is_none());
 
     let leaf = |widget: ModeWidgetBuilder| {

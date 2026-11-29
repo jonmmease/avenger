@@ -35,6 +35,7 @@ use super::{
     lifting,
     model::{self, CallForm, Definition, EnumValue, FieldBase, PlaceKind},
     rows::{Col, RangeVar, Rows},
+    selection_checks::Owner,
     Pass,
 };
 use crate::{
@@ -2028,7 +2029,9 @@ impl Pass<'_> {
         // when it writes none.
         if function.family == library::Family::Mark {
             self.mark_selections(list.as_ref(), &written, range);
-            if let Some(id) = self.generated_id(list.as_ref(), fname, range) {
+            let generated = self.generated_id(list.as_ref(), fname, range);
+            self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);
+            if let Some(id) = generated {
                 args.push((
                     Some("id".to_string()),
                     Arg::Value(Expr::Literal(ScalarValue::from(id), None)),
@@ -2046,6 +2049,7 @@ impl Pass<'_> {
                 widget_column.as_ref(),
                 range,
             );
+            self.owner_id(list.as_ref(), generated.as_deref(), Owner::Widget, range);
             if let Some(id) = generated {
                 args.push((
                     Some("id".to_string()),
@@ -2057,6 +2061,7 @@ impl Pass<'_> {
         // A layer moves the widgets of its charts into the plot of its marks, so widgets alone
         // have no plot.
         if function.name == "layer" && function.family == library::Family::Composition {
+            self.owner_id(list.as_ref(), None, Owner::Layer, range);
             let library = self.library;
             let charts: Vec<ast::Expr> = (list.iter().flat_map(|list| list.arguments()))
                 .filter_map(|argument| match argument {

@@ -917,9 +917,12 @@ fn a_geo_plot_draws_its_sphere_and_its_box_from_their_nodes() {
 fn the_parts_of_widgets_take_the_styles_of_their_nodes() {
     use avenger_common::types::{FontStyle, FontWeight};
     use avenger_widgets::WidgetStyle;
-    let data = || WidgetDomain::data(WidgetDataDomain::builder());
+    let fit = |column: &str| {
+        let values = penguins().column_by_name(column).unwrap().clone();
+        WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(values)))
+    };
     let slider = Widget::slider(
-        SliderWidget::new(SelectionTarget::new("filter", "mass"), data())
+        SliderWidget::new(SelectionTarget::new("filter", "mass"), fit("mass"))
             .step(50.0)
             .readout(
                 Labels::builder()
@@ -931,13 +934,12 @@ fn the_parts_of_widgets_take_the_styles_of_their_nodes() {
     .key("mass")
     .title(Title::builder().text("Mass").font_weight(700.0));
     let radio = Widget::radio(
-        RadioWidget::new(SelectionTarget::new("filter", "species"), data())
+        RadioWidget::new(SelectionTarget::new("filter", "species"), fit("species"))
             .labels(Labels::builder().font_size(14.0)),
     )
     .key("species");
-    let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
-        .widgets([slider, radio]);
-    let chart = Chart::builder(Plot::cartesian([symbols]))
+    let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"));
+    let chart = Chart::builder(Plot::cartesian([symbols]).widgets([slider, radio]))
         .number_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect)])
         .build()
@@ -1016,15 +1018,18 @@ fn the_parts_of_widgets_take_the_styles_of_their_nodes() {
 /// check box list's labels take their inline fonts.
 #[test]
 fn every_kind_of_widget_has_the_nodes_of_its_parts() {
-    let data = || WidgetDomain::data(WidgetDataDomain::builder());
+    let fit = |column: &str| {
+        let values = penguins().column_by_name(column).unwrap().clone();
+        WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(values)))
+    };
     let widgets = [
         Widget::range_slider(
-            RangeSliderWidget::new(SelectionTarget::new("filter", "mass"), data())
+            RangeSliderWidget::new(SelectionTarget::new("filter", "mass"), fit("mass"))
                 .readout(Labels::builder().format(",.0f").font_size(15.0)),
         )
         .key("mass"),
         Widget::checkboxes(
-            CheckboxesWidget::new(SelectionTarget::new("filter", "species"), data())
+            CheckboxesWidget::new(SelectionTarget::new("filter", "species"), fit("species"))
                 .labels(Labels::builder().font_size(14.0)),
         )
         .key("species"),
@@ -1038,13 +1043,13 @@ fn every_kind_of_widget_has_the_nodes_of_its_parts() {
     let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
         .tools([LayerToolBuilder::from(
             Tooltip::builder().modes(["tooltips"]),
-        )])
-        .widgets(widgets);
+        )]);
     let tools = [
         ToolBuilder::from(Navigate::builder().modes(["pan"])),
         ToolBuilder::from(Select::interval("filter", IntervalSelect::builder()).modes(["box"])),
     ];
-    let chart = Chart::builder(Plot::cartesian([symbols]).id("penguins").tools(tools))
+    let plot = Plot::cartesian([symbols]).id("penguins").tools(tools);
+    let chart = Chart::builder(plot.widgets(widgets))
         .number_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect)])
         .modes([

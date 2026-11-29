@@ -105,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clause_of_a_widget_with_each_kind_of_condition_round_trips_through_the_format() {
+    fn a_clause_with_each_kind_of_condition_round_trips_through_the_format() {
         let set = Condition::set(
             vec!["origin".to_string()],
             vec![Some("color".to_string())],
@@ -114,7 +114,7 @@ mod tests {
         .unwrap()
         .complement()
         .unwrap();
-        let clause = Clause::new(Identity::owner_name("origins", "plot"))
+        let clause = Clause::new("plot")
             .partition("cylinders", Scalar::new(strings(&["4"])))
             .conditions([
                 set,
@@ -148,10 +148,7 @@ mod tests {
                 .selections([proto::SelectionClauses::new("brush").clauses([format])]),
         );
         let read = &message.message().selections[0].clauses[0];
-        assert_eq!(
-            (read.widget.as_str(), read.owner.as_str()),
-            ("origins", "plot")
-        );
+        assert_eq!(read.owner, "plot");
         let back = clause_from_format(&message, read).unwrap();
         assert_eq!(format!("{back:?}"), format!("{clause:?}"));
     }

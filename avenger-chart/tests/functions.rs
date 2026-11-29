@@ -473,16 +473,12 @@ fn a_track_takes_a_length_or_a_share() {
 }
 
 #[test]
-fn a_resolve_names_its_channels_and_its_independent_widgets() {
+fn a_resolve_names_its_channels() {
     let resolve = call(
         "resolve",
         vec![
             ("y", Arg::Str("independent".into())),
             ("projection", Arg::Str("shared".into())),
-            (
-                "independent_widgets",
-                Arg::List(vec![Some(Arg::Str("w".into()))]),
-            ),
         ],
     )
     .unwrap();
@@ -490,7 +486,6 @@ fn a_resolve_names_its_channels_and_its_independent_widgets() {
     assert_eq!(resolve.y, proto::Sharing::Independent as i32);
     assert_eq!(resolve.x, proto::Sharing::Unspecified as i32);
     assert_eq!(resolve.projection, proto::Sharing::Shared as i32);
-    assert_eq!(resolve.independent_widgets, ["w"]);
     let params = &constructor("resolve").unwrap().params;
     assert!(params.iter().all(|param| param.name != "x2"));
 }

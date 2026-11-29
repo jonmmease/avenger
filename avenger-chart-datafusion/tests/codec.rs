@@ -245,7 +245,6 @@ async fn variable_widgets_travel() {
                 (summary.values.as_ref().unwrap(), [1.0, 7.0])
             }
             proto::widget_domain::Domain::Explicit(values) => (values, [0.0, 9.0]),
-            other => panic!("a summary or an explicit domain, not {other:?}"),
         };
         let expected: ArrayRef = Arc::new(Float32Array::from(expected.to_vec()));
         assert_eq!(&chart.list_elements(values), &expected, "{column:?}");

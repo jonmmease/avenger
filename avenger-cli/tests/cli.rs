@@ -359,3 +359,28 @@ fn a_widget_of_one_cell_checks_the_variables_of_the_other_cells() {
         "{stdout}"
     );
 }
+
+/// An id names one thing in a document: the widget of one cell whose `id` a mark of an earlier
+/// cell has is an error at the widget's `id`, since `check` reads the cells as one script.
+#[test]
+fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
+    let (_directory, root) = project();
+    std::fs::create_dir_all(root.join("reports")).unwrap();
+    let cells = "```{avenger-sql}\nDECLARE f SELECTION;\nFROM vega_datasets.cars |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon, tools => [select(f)], id => 'cars') AS chart\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE checkboxes(f, Origin, id => 'cars') AS controls\n```\n";
+    std::fs::write(root.join("reports/ids.qmd"), cells).unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "reports/ids.qmd"]);
+    assert_eq!(status, 1);
+    let errors: Vec<&str> = (stdout.lines())
+        .filter(|line| line.contains(": error: "))
+        .collect();
+    let [id] = errors.as_slice() else {
+        panic!("one error: {stdout}");
+    };
+    assert!(
+        id.starts_with(
+            "reports/ids.qmd:7:66: error: the id `cars` names a mark and this widget, and an \
+             id names one thing"
+        ),
+        "{stdout}"
+    );
+}

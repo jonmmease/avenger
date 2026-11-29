@@ -221,8 +221,8 @@ message Table {
 // scales the same fields. An id is needed only where something names the part: a stylesheet's
 // `#id`, a clause of a selection, which names its owner by id, so a plot or a layer that declares
 // a selection has one, as a plot whose navigation moves a scale whose domain reads a selection
-// does, and the anchor of a widget. An id holds no NUL character, which the name of the owner of a widget's clause begins with in a
-// selection state, so that name equals no id.
+// does. The id of a plot or of a layer is the key of no widget, which owns the clause of its
+// widget, as `Widget` describes.
 message Node {
   oneof node {
     option (avenger.chart.v1.required_oneof) = true;
@@ -247,14 +247,13 @@ message Empty {
 // does. A concat of widget leaves alone, with or without empty cells, is a panel: it takes one
 // cell of the table of the concat around it, as a plot does, and is a table of its own for its
 // children, as `Concat.tracks` describes. A leaf has no coordinate system, no scales, no guides,
-// and no partition of its own. Its
-// widget reads no table, as `Widget` describes, and is a copy of its key like the widgets of
-// plots and layers, so a leaf beside a plot shares the widget of its key with that plot. A leaf
-// is not a child of a facet, whose children each hold a value of the facet's column.
+// and no partition of its own. Its widget is a copy of its key like the widgets of plots, so a
+// leaf beside a plot holds the widget of its key with that plot, as `Widget` describes. A leaf is
+// not a child of a facet, whose children each hold a value of the facet's column.
 message WidgetNode {
   // An id, or empty. With the partition of its ancestors, it identifies the leaf, as `Node`
-  // describes. A leaf that anchors the group of its widget has an id, as `Widget` describes. A
-  // stylesheet selects it with `#id`, with CSS escapes for an id that is not a CSS identifier.
+  // describes. A stylesheet selects it with `#id`, with CSS escapes for an id that is not a CSS
+  // identifier.
   string id = 1;
   // The widget of the leaf.
   Widget widget = 2 [(avenger.chart.v1.required) = true];
@@ -322,9 +321,8 @@ message Plot {
   // The class names of the plot, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 13;
-  // The widgets that the plot declares, at most one for each key, which draw in its guide area
-  // and read no table, as `Widget` describes. They are copies of their keys as the widgets of the
-  // plot's layers are, so they share, anchor, and draw by the same rules.
+  // The widgets that the plot declares, at most one for each key, which draw in its guide area,
+  // as `Widget` describes.
   repeated Widget widgets = 14;
 }
 

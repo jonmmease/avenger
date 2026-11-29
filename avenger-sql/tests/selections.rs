@@ -171,9 +171,8 @@ async fn a_read_of_a_selection_tests_each_row_by_its_state() {
 
 #[tokio::test]
 async fn exclude_skips_the_clause_of_a_widget_by_its_id() {
-    use avenger_chart::resolve::Identity;
-    // The clause of a widget has the owner name of its key, as the renderer writes it.
-    let adelie = species(&Identity::owner_name("kinds", ""), "Adelie");
+    // The owner of the clause of a widget is its key, as the renderer writes it.
+    let adelie = species("kinds", "Adelie");
     let script = |filter: &str| {
         format!(
             "DECLARE f SELECTION;

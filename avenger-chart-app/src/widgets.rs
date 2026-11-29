@@ -53,9 +53,8 @@ impl WidgetControls {
         let described = (widgets.iter())
             .map(|widget| {
                 format!(
-                    "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                    "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
                     widget.key,
-                    widget.anchor,
                     widget.target,
                     widget.title,
                     widget.spec,

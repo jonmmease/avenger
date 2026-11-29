@@ -402,11 +402,11 @@ impl ChartEvaluator {
                 chart,
                 resolved: &resolved,
                 nodes: &self.nodes,
+                drawn: &self.drawn,
                 styles,
                 registry: &self.registry,
                 engine: &self.engine,
                 state: &self.state,
-                drawn: &self.drawn,
                 kinds: &self.kinds,
             })?;
             #[cfg(feature = "geo")]
@@ -1500,12 +1500,9 @@ pub enum Written {
 }
 
 /// The names of the owners of the clauses that the chart of `resolved` can hold of its own: the
-/// ids of its plots, its layers, and its nodes, and the owner names of its widgets.
+/// ids of its plots, its layers, and its nodes, and the keys of its widgets.
 fn clause_owners(resolved: &Resolved) -> BTreeSet<String> {
-    let widgets = resolved.widgets.iter().map(|group| {
-        let anchor = (group.anchor.as_ref()).map_or("", |anchor| anchor.given_id().unwrap_or(""));
-        Identity::owner_name(&group.key, anchor)
-    });
+    let widgets = resolved.widgets.iter().map(|group| group.key.clone());
     (resolved.tree.identities())
         .filter_map(|(identity, _)| identity.given_id().map(String::from))
         .chain(widgets)
@@ -1804,7 +1801,6 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         &WidgetInputs {
             chart,
             resolved,
-            drawn,
             styles,
             nodes: &nodes.widgets,
             leaves: &nodes.leaves,

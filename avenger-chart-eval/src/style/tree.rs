@@ -75,10 +75,9 @@ pub(crate) struct StyleNodes {
     /// The `facet` of each concat or wrap with a facet that shows, by the path of the concat or
     /// the wrap.
     pub(crate) facets: HashMap<String, FacetNodes>,
-    /// The nodes of each widget group that a plot or a layer declares: its `widget`, under the
-    /// `plot` of the node that holds the plots and the layers of the group, and the parts that its
-    /// kind draws, in the order of `Resolved::widgets`. `None` for a group of leaves alone, which
-    /// draws in no guide area.
+    /// The nodes of each widget group that a plot declares: its `widget`, under the `plot` of the
+    /// node that holds the plots of the group, and the parts that its kind draws, in the order of
+    /// `Resolved::widgets`. `None` for a group of leaves alone, which draws in no guide area.
     pub(crate) widgets: Vec<Option<WidgetNodes>>,
     /// The nodes of each widget leaf: its `widget`, under the `plot` of the concat or the wrap that
     /// holds the leaf, or under the root `chart` for a chart whose root is the leaf, and the parts

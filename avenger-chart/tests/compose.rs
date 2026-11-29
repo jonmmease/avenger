@@ -508,36 +508,36 @@ fn an_overlay_joins_the_classes_of_its_plots() {
     assert_eq!(root_plot(&chart).classes, ["report", "a", "b"]);
 }
 
-/// Charts built apart that each declare one filter combine into a chart with one widget.
+/// Charts built apart that each declare one filter combine in a concat into a chart with one
+/// widget. A plot declares a key once, so an overlay of the two is an error.
 #[test]
 fn combined_charts_share_the_widgets_that_they_declare() {
-    // A scatter plot whose layer declares a magnitude filter over `a`, which writes `filters`.
+    // A scatter plot that declares a magnitude filter over `a`, which writes `filters`.
     let filtered = || {
         let magnitude = Widget::range_slider(RangeSliderWidget::new(
             SelectionTarget::new("filters", "a"),
-            WidgetDataDomain::builder(),
+            WidgetDomain::explicit(vec![0.0, 5.0]),
         ))
         .key("magnitude");
-        let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"))
-            .widgets([magnitude]);
-        Chart::builder(Plot::cartesian([symbols]))
+        let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
+        Chart::builder(Plot::cartesian([symbols]).widgets([magnitude]))
             .selections([Selection::new("filters", SelectionResolution::Intersect)])
             .build()
             .unwrap()
     };
-    let overlaid = Chart::builder(Plot::overlay([filtered(), filtered()]))
-        .build()
-        .unwrap();
     let side_by_side =
         Chart::builder(Concat::new(Direction::Row).children([filtered(), filtered()]))
             .build()
             .unwrap();
-    for combined in [overlaid, side_by_side] {
-        let resolved = combined.resolve();
-        assert_eq!(resolved.widgets.len(), 1);
-        assert_eq!(resolved.widgets[0].members.len(), 2);
-        assert!(resolved.widgets[0].anchor.is_none());
-    }
+    let resolved = side_by_side.resolve();
+    assert_eq!(resolved.widgets.len(), 1);
+    assert_eq!(resolved.widgets[0].members.len(), 2);
+    let overlaid = Chart::builder(Plot::overlay([filtered(), filtered()])).build();
+    let error = overlaid.unwrap_err().to_string();
+    assert!(
+        error.contains("a plot declares the key `magnitude` at most once"),
+        "{error}"
+    );
 }
 
 /// An overlay takes widget leaves among its nodes, at any place, and declares their widgets on its

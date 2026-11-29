@@ -43,19 +43,7 @@ pub(crate) fn widget_keys(chart: &mut Chart) {
     fn visit(node: &mut proto::Node) {
         match node.node.as_mut() {
             Some(Node::Plot(plot)) => {
-                let layers: Vec<&mut proto::Widget> = match plot.coord.as_mut() {
-                    Some(Coord::Cartesian(coord)) => (coord.layers.iter_mut())
-                        .flat_map(|layer| &mut layer.widgets)
-                        .collect(),
-                    Some(Coord::Polar(coord)) => (coord.layers.iter_mut())
-                        .flat_map(|layer| &mut layer.widgets)
-                        .collect(),
-                    Some(Coord::Geo(coord)) => (coord.layers.iter_mut())
-                        .flat_map(|layer| &mut layer.widgets)
-                        .collect(),
-                    None => Vec::new(),
-                };
-                for widget in plot.widgets.iter_mut().chain(layers) {
+                for widget in plot.widgets.iter_mut() {
                     if widget.key.is_empty() {
                         widget.key = widget.default_key().to_string();
                     }
@@ -112,25 +100,24 @@ pub(crate) fn tree(chart: &mut Chart) {
     chart.values = canonical_values(&mut chart.message, &chart.values);
 }
 
-/// The position of each owner of clauses in tree order, by the key of its widget and its identity:
-/// each identified plot, then its identified layers, then the widgets that the plot and its layers
-/// declare, and the widget of each leaf at its place among the plots.
+/// The position of each owner of clauses in tree order, by the key of its identity: each
+/// identified plot, then its identified layers, then the widgets that the plot declares, and the
+/// widget of each leaf at its place among the plots. A widget owns its clause by its key, without
+/// a partition, at the place of the first declaration of the key.
 fn owner_order(tree: &Tree) -> HashMap<Vec<u8>, usize> {
     let mut order = HashMap::new();
     let widget = |order: &mut HashMap<Vec<u8>, usize>, declaration: &WidgetRef| {
-        let key = &declaration.widget.key;
-        if let Some(owner) = crate::resolve::widget_owner(tree, declaration.site, key) {
-            let position = order.len();
-            order.entry(owner_key(key, &owner)).or_insert(position);
-        }
+        let position = order.len();
+        let owner = Identity::given(declaration.widget.key.as_str(), BTreeMap::new());
+        order.entry(owner.key()).or_insert(position);
     };
     // The declarations of widgets are in tree order: those of the leaves before a plot, then those
-    // of the plot and its layers.
+    // of the plot.
     let mut widgets = tree.widgets.iter().peekable();
     for (index, plot) in tree.plots.iter().enumerate() {
         while let Some(declaration) = widgets.next_if(|declaration| match declaration.site {
             WidgetSite::Leaf(leaf) => tree.leaves[leaf].plots_before <= index,
-            WidgetSite::Plot(_) | WidgetSite::Layer(_) => false,
+            WidgetSite::Plot(_) => false,
         }) {
             widget(&mut order, declaration);
         }
@@ -139,13 +126,11 @@ fn owner_order(tree: &Tree) -> HashMap<Vec<u8>, usize> {
             .chain(layers.filter_map(|layer| layer.identity.named()));
         for identity in identities {
             let position = order.len();
-            order.entry(owner_key("", identity)).or_insert(position);
+            order.entry(identity.key()).or_insert(position);
         }
-        // The widgets that the plot and its layers declare, by their keys and anchors, after the
-        // plot's tools and layers.
+        // The widgets that the plot declares, by their keys, after the plot's tools and layers.
         while let Some(declaration) = widgets.next_if(|declaration| match declaration.site {
             WidgetSite::Plot(plot) => plot == index,
-            WidgetSite::Layer(layer) => tree.layers[layer].plot == index,
             WidgetSite::Leaf(_) => false,
         }) {
             widget(&mut order, declaration);
@@ -155,15 +140,6 @@ fn owner_order(tree: &Tree) -> HashMap<Vec<u8>, usize> {
         widget(&mut order, declaration);
     }
     order
-}
-
-/// The key of the owner of a clause: the key of the widget that wrote it, or empty for a tool's
-/// clause, with the identity of its owner.
-fn owner_key(widget: &str, owner: &Identity) -> Vec<u8> {
-    let mut key = widget.as_bytes().to_vec();
-    key.push(0);
-    key.extend(owner.key());
-    key
 }
 
 /// Where a node stands, which decides the fields of it that a reader ignores.
@@ -180,7 +156,7 @@ enum Place {
 fn local_node(node: &mut proto::Node, place: Place) {
     match node.node.as_mut().expect("a valid node has a kind") {
         Node::Plot(plot) => {
-            resolve(&mut plot.resolve);
+            default_to_none(&mut plot.resolve);
             distinct(&mut plot.classes);
             widgets(&mut plot.widgets);
             if place == Place::Cell {
@@ -193,7 +169,6 @@ fn local_node(node: &mut proto::Node, place: Place) {
                     for layer in &mut cartesian.layers {
                         distinct(&mut layer.classes);
                         encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
-                        widgets(&mut layer.widgets);
                     }
                 }
                 Coord::Polar(polar) => {
@@ -201,7 +176,6 @@ fn local_node(node: &mut proto::Node, place: Place) {
                     for layer in &mut polar.layers {
                         distinct(&mut layer.classes);
                         encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
-                        widgets(&mut layer.widgets);
                     }
                 }
                 Coord::Geo(geo) => {
@@ -209,7 +183,6 @@ fn local_node(node: &mut proto::Node, place: Place) {
                     for layer in &mut geo.layers {
                         distinct(&mut layer.classes);
                         encodings(layer.mark.as_mut().expect("a valid layer has a mark"));
-                        widgets(&mut layer.widgets);
                     }
                 }
             }
@@ -217,7 +190,7 @@ fn local_node(node: &mut proto::Node, place: Place) {
         Node::Empty(_) => {}
         Node::Widget(leaf) => widgets(leaf.widget.as_mut_slice()),
         Node::Concat(concat) => {
-            resolve(&mut concat.resolve);
+            default_to_none(&mut concat.resolve);
             distinct(&mut concat.classes);
             default_to_none(&mut concat.parts);
             // Only the outermost concat of a table distributes its free length.
@@ -233,7 +206,7 @@ fn local_node(node: &mut proto::Node, place: Place) {
             }
         }
         Node::Wrap(wrap) => {
-            resolve(&mut wrap.resolve);
+            default_to_none(&mut wrap.resolve);
             distinct(&mut wrap.classes);
             default_to_none(&mut wrap.parts);
             if let Some(facet) = &mut wrap.facet {
@@ -344,15 +317,6 @@ impl Hoist<'_> {
     }
 }
 
-/// Orders the independent widgets of a resolve by key, and leaves out a resolve that sets
-/// nothing.
-fn resolve(resolve: &mut Option<proto::Resolve>) {
-    if let Some(resolve) = resolve {
-        resolve.independent_widgets.sort_unstable();
-    }
-    default_to_none(resolve);
-}
-
 /// Orders the entries of a keyed list by their keys and keeps one entry for each key. The chart
 /// is valid, so entries with one key are equal.
 fn by_key<T, K: Ord>(items: &mut Vec<T>, key: impl Fn(&T) -> K) {
@@ -403,7 +367,7 @@ fn encoding(encoding: &mut proto::Encoding) {
     }
 }
 
-/// Rewrites the widgets of a layer, a plot, or a leaf: distinct classes.
+/// Rewrites the widgets of a plot or of a leaf: distinct classes.
 fn widgets(widgets: &mut [proto::Widget]) {
     for widget in widgets {
         distinct(&mut widget.classes);
@@ -450,7 +414,7 @@ fn selections(
                     })
                     .collect(),
             };
-            let position = owners[&owner_key(&clause.widget, &owner)];
+            let position = owners[&owner.key()];
             // Clauses of one owner are equal in a valid chart.
             if !clauses.iter().any(|(known, _)| *known == position) {
                 clauses.push((position, clause));

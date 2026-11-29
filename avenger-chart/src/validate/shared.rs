@@ -21,6 +21,7 @@ impl Checker<'_> {
         self.joined_modes()?;
         let resolved = resolve::resolve_tree(self.chart, tree)?;
         self.variable_keys(&resolved.tree)?;
+        self.widget_keys(&resolved.tree, &resolved.widgets)?;
         self.clauses(&resolved.tree, &resolved.widgets)?;
         Ok(())
     }
@@ -173,10 +174,38 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Checks that the key of no widget is the id of a plot or of a layer: an id names one thing.
+    /// The key of a widget owns the clause of the widget, and the id of a plot or of a layer owns
+    /// the clauses of its tools, so a key that is such an id would give the two one owner in a
+    /// selection. A concat, a wrap, a facet, and a widget leaf write no clause, so the id of one
+    /// can be a key, as the id of a widget leaf often is the key of its widget.
+    fn widget_keys(&self, tree: &Tree, widgets: &[resolve::WidgetGroup]) -> Result<()> {
+        for group in widgets {
+            let plots = (tree.plots.iter()).map(|plot| (&plot.identity, plot.path.as_str()));
+            let layers = (tree.layers.iter()).map(|layer| (&layer.identity, layer.path.as_str()));
+            let named = (plots.chain(layers))
+                .find(|(identity, _)| identity.given_id() == Some(group.key.as_str()));
+            if let Some((_, path)) = named {
+                let member = &group.members[0];
+                return Err(fail(
+                    format!("{}.key", tree.widget_path(member.site, member.index)),
+                    format!(
+                        "the key `{}` is the id of `{path}`, and an id names one thing: a key \
+                         owns the clause of its widget, as the id of a plot or of a layer owns \
+                         the clauses of its tools{}",
+                        group.key,
+                        group.widget.default_key_hint()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Checks that a plot or a layer declares at most one `Select` of each selection, and that each
-    /// initial clause names, by its owner and its partition, a plot or a layer that declares a
-    /// `Select` of its selection, or by its widget key with the anchor's identity, a widget of its
-    /// selection, with one clause for each owner.
+    /// initial clause names its owner: by its id and its partition, a plot or a layer that declares
+    /// a `Select` of its selection, or by its key, a widget of its selection, with one clause for
+    /// each owner.
     fn clauses(&self, tree: &Tree, widgets: &[resolve::WidgetGroup]) -> Result<()> {
         // The selections that each plot and each layer write, with their identities.
         let mut writers: Vec<(&Identity, Vec<&str>, &str)> = Vec::new();
@@ -210,9 +239,8 @@ impl Checker<'_> {
                 writers.push((identity, selections, &layer.path));
             }
         }
-        // The clauses of the owners of each selection, of every entry with its name, which join,
-        // by the key of the widget that wrote them, or empty for a tool's, and the owner.
-        let mut owners_of: HashMap<&str, Vec<(Owner, &proto::Clause)>> = HashMap::new();
+        // The clauses of the owners of each selection, of every entry with its name, which join.
+        let mut owners_of: HashMap<&str, Vec<(Identity, &proto::Clause)>> = HashMap::new();
         for (index, selection) in self.chart.message.selections.iter().enumerate() {
             let owners = owners_of.entry(selection.name.as_str()).or_default();
             for (position, clause) in selection.initial.iter().enumerate() {
@@ -226,43 +254,39 @@ impl Checker<'_> {
                     })
                     .collect();
                 let owner = Identity::given(clause.owner.clone(), partition);
-                if clause.widget.is_empty() {
-                    let writer = writers.iter().find(|(identity, _, _)| **identity == owner);
-                    match writer {
-                        Some((_, selections, _))
-                            if selections.contains(&selection.name.as_str()) => {}
-                        Some((_, _, path_of)) => {
-                            return Err(fail(
-                                &path,
-                                format!("`{path_of}` declares no `Select` of the selection `{}`, so it writes none of its clauses", selection.name),
-                            ));
-                        }
-                        None => {
-                            return Err(fail(
-                                &path,
-                                format!(
-                                    "the chart has no plot or layer with the identity `{}`",
-                                    owner.name()
-                                ),
-                            ));
-                        }
+                // The key of a widget is the id of no plot and of no layer, so the owner names
+                // one of them.
+                let widget = widgets.iter().find(|group| group.key == clause.owner);
+                let writer = writers.iter().find(|(identity, _, _)| **identity == owner);
+                match (widget, writer) {
+                    (Some(widget), _) => self.widget_clause(clause, widget, selection, &path)?,
+                    (None, Some((_, selections, _)))
+                        if selections.contains(&selection.name.as_str()) => {}
+                    (None, Some((_, _, path_of))) => {
+                        return Err(fail(
+                            &path,
+                            format!("`{path_of}` declares no `Select` of the selection `{}`, so it writes none of its clauses", selection.name),
+                        ));
                     }
-                } else {
-                    self.widget_clause(clause, &owner, selection, widgets, &path)?;
-                }
-                let owner = (clause.widget.as_str(), owner);
-                if let Some((_, first)) = owners.iter().find(|(known, _)| *known == owner) {
-                    if !self.same_clause(first, clause) {
-                        let of = match owner.0 {
-                            "" => String::new(),
-                            widget => format!(" of the widget `{widget}`"),
-                        };
+                    (None, None) => {
                         return Err(fail(
                             &path,
                             format!(
-                                "two initial clauses{of} of the owner `{}` differ, which is a \
+                                "the chart has no plot or layer with the identity `{}`, and no \
+                                 widget of that key",
+                                owner.name()
+                            ),
+                        ));
+                    }
+                }
+                if let Some((_, first)) = owners.iter().find(|(known, _)| *known == owner) {
+                    if !self.same_clause(first, clause) {
+                        return Err(fail(
+                            &path,
+                            format!(
+                                "two initial clauses of the owner `{}` differ, which is a \
                                  conflict",
-                                owner.1.name()
+                                owner.name()
                             ),
                         ));
                     }
@@ -273,62 +297,40 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks that the initial clause of a widget names a widget of its selection, by its key and
-    /// its anchor's identity, which is an empty owner without a partition for a widget that the
-    /// whole chart shares.
+    /// Checks the initial clause of the widget `group`, which its `owner` names by its key: the
+    /// key alone is the identity of the widget, so the clause has no `partition`, and the widget
+    /// writes the selection of the clause.
     fn widget_clause(
         &self,
         clause: &proto::Clause,
-        owner: &Identity,
+        group: &resolve::WidgetGroup,
         selection: &proto::Selection,
-        widgets: &[resolve::WidgetGroup],
         path: &str,
     ) -> Result<()> {
-        let group = widgets.iter().find(|group| {
-            group.key == clause.widget
-                && match &group.anchor {
-                    Some(anchor) => anchor == owner,
-                    None => owner.given_id() == Some("") && owner.partition.is_empty(),
-                }
-        });
-        fn writes(group: &resolve::WidgetGroup) -> &str {
-            group.widget.selection().unwrap_or("")
+        let key = &group.key;
+        if !clause.partition.is_empty() {
+            return Err(fail(
+                path,
+                format!(
+                    "the key of the widget `{key}` owns its clause, so the clause has no \
+                     `partition`"
+                ),
+            ));
         }
-        match group {
-            Some(group) if group.widget.target().is_none() => Err(fail(
-                path,
-                format!(
-                    "the widget `{}` sets the chart's modes and writes no clause",
-                    clause.widget
-                ),
-            )),
-            Some(group) if group.widget.variable().is_some() => Err(fail(
-                path,
-                format!(
-                    "the widget `{}` sets the variable `{}` and writes no clause",
-                    clause.widget,
-                    group.widget.variable().unwrap_or_default()
-                ),
-            )),
-            Some(group) if writes(group) == selection.name => Ok(()),
-            Some(group) => Err(fail(
-                path,
-                format!(
-                    "the widget `{}` writes the selection `{}`, not `{}`",
-                    clause.widget,
-                    writes(group),
-                    selection.name
-                ),
-            )),
-            None => Err(fail(
-                path,
-                format!(
-                    "the chart has no widget `{}` with the owner `{}`",
-                    clause.widget,
-                    owner.name()
-                ),
-            )),
-        }
+        let reason = match (group.widget.selection(), group.widget.variable()) {
+            (Some(writes), _) if writes == selection.name => return Ok(()),
+            (Some(writes), _) => format!(
+                "the widget `{key}` writes the selection `{writes}`, not `{}`",
+                selection.name
+            ),
+            (None, Some(variable)) => {
+                format!("the widget `{key}` sets the variable `{variable}` and writes no clause")
+            }
+            (None, None) => {
+                format!("the widget `{key}` sets the chart's modes and writes no clause")
+            }
+        };
+        Err(fail(path, reason))
     }
 
     /// Whether two clauses of one owner hold equal conditions.
@@ -349,21 +351,13 @@ impl Checker<'_> {
     }
 }
 
-/// The owner of a clause: the key of the widget that wrote it, or empty for a tool's clause, and
-/// the identity of its owner.
-type Owner<'a> = (&'a str, Identity);
-
-/// How a child of a facet shares its channels and widgets: its sharing rules, and the column of its
-/// own facet.
+/// How a child of a facet shares its channels: its sharing rules, and the column of its own facet.
 type Sharing<'a> = (proto::Resolve, Option<&'a str>);
 
-/// The sharing rules of the channels and the widgets of `resolve`, with its independent widgets
-/// sorted, so that two lists of one set of keys are equal.
+/// The sharing rules of the channels of `resolve`.
 fn rules(resolve: Option<&proto::Resolve>) -> proto::Resolve {
     let mut rules = resolve.cloned().unwrap_or_default();
     rules.projection = 0;
-    rules.independent_widgets.sort_unstable();
-    rules.independent_widgets.dedup();
     rules
 }
 

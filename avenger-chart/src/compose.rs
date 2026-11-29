@@ -238,15 +238,16 @@ impl PlotBuilder {
     /// - the id, the title, the attribution, the sizes, and the options of the coordinate system
     ///   are those that one overlaid plot sets, where two different values are an error
     /// - the sharing of a channel that the plot's resolve sets wins over the overlaid plots', which
-    ///   are those that one overlaid plot sets, where two different sharings are an error, and the
-    ///   independent widgets of the plot and of the overlaid plots join
+    ///   are those that one overlaid plot sets, where two different sharings are an error
     /// - the tools are those of the plot, then those of the overlaid plots, where the overlaid
     ///   plots' navigations join when they are equal and are a conflict when they differ, and give
     ///   way to a navigation of the plot itself, and the classes are those of the plot, then the
     ///   overlaid plots' classes that the plot lacks
     /// - the plot's own layers come first, then the layers of each overlaid plot in order, and the
     ///   partition values of each overlaid plot move to its layers
-    /// - the plot's own widgets come first, then the widgets of each overlaid plot in order
+    /// - the plot's own widgets come first, then the widgets of each overlaid plot in order, and a
+    ///   plot declares a key once, so two overlaid plots that declare one key are an error of the
+    ///   chart
     ///
     /// An overlaid node can also be a widget leaf, a finished chart or a builder whose root is one,
     /// at any place among the plots: the plot declares its widget after the widgets of the plots,
@@ -355,7 +356,7 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
         )?;
     }
     // The plot's own sharing of a channel wins, and the overlaid plots' sharings of a channel
-    // that the plot leaves unset must agree. The independent widgets join.
+    // that the plot leaves unset must agree.
     let mut resolve = plot.resolve.take().unwrap_or_default();
     for channel in crate::resolve::RESOLVE_CHANNELS {
         let own = crate::resolve::resolve_sharing(&resolve, channel);
@@ -372,13 +373,6 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
         if let Some(sharing) = pick(sharings, &field)? {
             *crate::resolve::resolve_sharing_mut(&mut resolve, channel)
                 .expect("a channel of `Resolve`") = sharing;
-        }
-    }
-    for (_, child) in &plots {
-        for key in child.resolve.iter().flat_map(|r| &r.independent_widgets) {
-            if !resolve.independent_widgets.contains(key) {
-                resolve.independent_widgets.push(key.clone());
-            }
         }
     }
     plot.resolve = (resolve != proto::Resolve::default()).then_some(resolve);

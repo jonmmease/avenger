@@ -18,7 +18,7 @@ use avenger_scenegraph::{marks::mark::SceneMark, scene_graph::SceneGraph};
 
 use support::*;
 
-/// The cars, gray outside the selection `filter`, with `widgets`.
+/// A plot of the cars, gray outside the selection `filter`, which declares `widgets`.
 fn cars_with(cars: RecordBatch, widgets: Vec<WidgetBuilder>) -> Chart {
     let color = Encoding::scaled_field("origin").conditional([ConditionalValue::direct_value(
         Predicate::negate(Predicate::selected("filter")),
@@ -27,9 +27,8 @@ fn cars_with(cars: RecordBatch, widgets: Vec<WidgetBuilder>) -> Chart {
     let symbols = CartesianLayer::symbol(
         cars,
         SymbolMark::builder().x("weight").y("mpg").color(color),
-    )
-    .widgets(widgets);
-    Chart::builder(Plot::cartesian([symbols]))
+    );
+    Chart::builder(Plot::cartesian([symbols]).widgets(widgets))
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect)])
@@ -37,18 +36,24 @@ fn cars_with(cars: RecordBatch, widgets: Vec<WidgetBuilder>) -> Chart {
         .unwrap()
 }
 
+/// A domain that fits a summary of the values of `column` of `table`.
+fn fit(table: &RecordBatch, column: &str) -> WidgetDomainBuilder {
+    let values = table.column_by_name(column).unwrap().clone();
+    WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(values)))
+}
+
 fn radio() -> WidgetBuilder {
-    let data = WidgetDomain::data(WidgetDataDomain::builder());
+    let origins = fit(&cars(), "origin");
     Widget::radio(
-        RadioWidget::new(SelectionTarget::new("filter", "origin"), data).clear_label("All"),
+        RadioWidget::new(SelectionTarget::new("filter", "origin"), origins).clear_label("All"),
     )
     .key("origin")
 }
 
 fn slider() -> WidgetBuilder {
-    let data = WidgetDomain::data(WidgetDataDomain::builder());
+    let weights = fit(&cars(), "weight");
     Widget::slider(
-        SliderWidget::new(SelectionTarget::new("filter", "weight"), data)
+        SliderWidget::new(SelectionTarget::new("filter", "weight"), weights)
             .comparison(SliderComparison::AtLeast)
             .step(100.0),
     )
@@ -216,13 +221,10 @@ async fn a_drag_of_a_slider_over_dates_writes_a_clause_of_dates() {
     let cars = RecordBatch::try_from_iter(columns).unwrap();
     let day = Value::scalar(Arc::new(DurationMillisecondArray::from(vec![86_400_000])));
     let slider = Widget::slider(
-        SliderWidget::new(
-            SelectionTarget::new("filter", "day"),
-            WidgetDomain::data(WidgetDataDomain::builder()),
-        )
-        .comparison(SliderComparison::AtLeast)
-        .step(day)
-        .readout(Labels::builder().format("%Y-%m-%d")),
+        SliderWidget::new(SelectionTarget::new("filter", "day"), fit(&cars, "day"))
+            .comparison(SliderComparison::AtLeast)
+            .step(day)
+            .readout(Labels::builder().format("%Y-%m-%d")),
     )
     .key("day");
     let (mut app, _, _) = app(cars_with(cars, vec![slider])).await;
@@ -323,16 +325,17 @@ async fn clicks_on_mode_widgets_turn_the_modes_that_decide_the_active_tools() {
         .id("points")
         .tools([LayerToolBuilder::from(
             Tooltip::builder().modes(["tooltips"]),
-        )])
-        .widgets([
-            Widget::mode(ModeWidget::group("drag"))
-                .key("drag")
-                .orient(Side::Right),
-            Widget::mode(ModeWidget::toggle("tooltips"))
-                .key("tooltips")
-                .orient(Side::Right),
-        ]);
-    let chart = Chart::builder(Plot::cartesian([symbols]).id("cars").tools(tools))
+        )]);
+    let widgets = [
+        Widget::mode(ModeWidget::group("drag"))
+            .key("drag")
+            .orient(Side::Right),
+        Widget::mode(ModeWidget::toggle("tooltips"))
+            .key("tooltips")
+            .orient(Side::Right),
+    ];
+    let plot = Plot::cartesian([symbols]).id("cars").tools(tools);
+    let chart = Chart::builder(plot.widgets(widgets))
         .selections([Selection::new("filter", SelectionResolution::Global)])
         .modes([
             Mode::new("pan").label("Pan").group("drag"),
@@ -407,9 +410,8 @@ async fn a_drag_across_an_update(variable: bool) {
         let symbols = CartesianLayer::symbol(
             cars(),
             SymbolMark::builder().x("weight").y("mpg").color(color),
-        )
-        .widgets([slider(domain)]);
-        Chart::builder(Plot::cartesian([symbols]))
+        );
+        Chart::builder(Plot::cartesian([symbols]).widgets([slider(domain)]))
             .selections([Selection::new("filter", SelectionResolution::Intersect)])
             .variables(variable.then(|| Variable::new("weight", 1000.0)))
             .build()

@@ -1,13 +1,13 @@
-//! The widgets of a chart: the controls that layers, plots, and widget leaves declare under keys,
-//! which write clauses of the chart's selections, set the chart's variables, or turn the chart's
-//! modes on and off. The copies of one key that share a widget are its group, whose spec and
-//! domain the evaluator prepares once, and whose value is the clause of its identity in the state
-//! of its selection, the value of its variable, or whether the chart's modes are on. The copies of
-//! the plots and the layers of a group draw once in the guide area of the node that holds them, or
-//! once beside each plot when the node's part rule for widgets keeps it, and each leaf of the
-//! group draws in its own cell.
+//! The widgets of a chart: the controls that plots and widget leaves declare under keys, which
+//! write clauses of the chart's selections, set the chart's variables, or turn the chart's modes
+//! on and off. The copies of one key are one widget, its group, whose spec and domain the
+//! evaluator prepares once, and whose value is the clause of its key in the state of its
+//! selection, the value of its variable, or whether the chart's modes are on. The copies of the
+//! plots of a group draw once in the guide area of the node that holds them, or once beside each
+//! plot when the node's part rule for widgets keeps it, and each leaf of the group draws in its
+//! own cell.
 //!
-//! A summary or a data domain of a widget fits by its fit fields as the domain of a scale does,
+//! A summary domain of a widget fits by its fit fields as the domain of a scale does,
 //! through the fit of avenger-scales. The extent of a slider or a range slider is the domain that
 //! a linear scale fits from the values with the domain's `zero`, `nice`, `pin`, and
 //! `domain_empty`, or that a time scale fits for dates and timestamps. The items of a radio group
@@ -28,7 +28,7 @@ use std::{
 use arrow::{
     array::{
         new_null_array, Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array,
-        ListArray, RecordBatch, StructArray, UInt32Array,
+        ListArray, StructArray, UInt32Array,
     },
     buffer::OffsetBuffer,
     compute::{cast, filter, is_not_null, take},
@@ -36,7 +36,7 @@ use arrow::{
 };
 use avenger_chart::{
     proto::{self, widget, widget_domain},
-    resolve::{Identity, Resolved, Tree, WidgetGroup, WidgetSite},
+    resolve::{Resolved, Tree, WidgetGroup, WidgetSite},
     Chart,
 };
 use avenger_eventstream::{
@@ -46,15 +46,12 @@ use avenger_eventstream::{
 use avenger_format::PrecisionSharing;
 use avenger_guides::GuideSide;
 use avenger_layout::{Direction, Measurement, Rect};
-use avenger_scales::{
-    scalar::Scalar,
-    scales::{
-        domain_summary::{DomainOptions, DomainSummary},
-        linear::LinearScale,
-        ordinal::OrdinalScale,
-        time::TimeScale,
-        ScaleImpl,
-    },
+use avenger_scales::scales::{
+    domain_summary::{DomainOptions, DomainSummary},
+    linear::LinearScale,
+    ordinal::OrdinalScale,
+    time::TimeScale,
+    ScaleImpl,
 };
 use avenger_scenegraph::marks::mark::SceneMark;
 use avenger_selection::{Clause, Condition, SelectionState};
@@ -174,14 +171,12 @@ pub enum WidgetTarget {
 
 /// A widget of an evaluation in one place: its identity, what it writes, its title, its spec, its
 /// style, and the rectangle of each of its drawings in the scene. The copies of a widget that its
-/// plots and its layers declare are one widget of an evaluation, which draws in their guide areas,
-/// and each leaf of the widget is one more, which draws in the leaf's cell. They have one
-/// identity, so they show one value and move together.
+/// plots declare are one widget of an evaluation, which draws in their guide area, and each leaf
+/// of the widget is one more, which draws in the leaf's cell. They have one identity, their key,
+/// so they show one value and move together.
 #[derive(Clone, Debug)]
 pub struct EvaluatedWidget {
     pub key: String,
-    /// The anchor of the widget's group, or `None` for a group that anchors at the root.
-    pub anchor: Option<Identity>,
     pub target: WidgetTarget,
     /// The title, or empty for a widget without one: a widget's `Title`, Typst markup unless its
     /// syntax is plain, a mode's label as Typst markup, or as plain text the name of a column or
@@ -202,12 +197,9 @@ pub struct EvaluatedWidget {
 }
 
 impl EvaluatedWidget {
-    /// The owner of the widget's clause: its key joined with the id of its anchor.
-    pub fn owner(&self) -> String {
-        Identity::owner_name(
-            &self.key,
-            (self.anchor.as_ref()).map_or("", |anchor| anchor.given_id().unwrap_or_default()),
-        )
+    /// The owner of the widget's clause: its key.
+    pub fn owner(&self) -> &str {
+        &self.key
     }
 
     /// The name of the selection that the widget writes, or `None` for a widget of a variable
@@ -277,7 +269,6 @@ impl EvaluatedWidget {
             return None;
         };
         let mut clause = Clause::new(self.owner());
-        clause.partition = self.partition();
         clause.conditions = self.spec.conditions(column, value)?;
         Some(clause)
     }
@@ -290,9 +281,8 @@ impl EvaluatedWidget {
             (Some(position), Some(clause)) => state.clauses[position] = clause,
             (None, Some(clause)) => state.clauses.push(clause),
             (Some(_), None) => {
-                let (owner, partition) = (self.owner(), self.partition());
-                (state.clauses)
-                    .retain(|clause| clause.owner != owner || clause.partition != partition);
+                let owner = self.owner();
+                state.clauses.retain(|clause| clause.owner != owner);
             }
             (None, None) => {}
         }
@@ -301,16 +291,7 @@ impl EvaluatedWidget {
     /// The position of the widget's clause among the clauses of `state`.
     fn position(&self, state: &SelectionState) -> Option<usize> {
         let owner = self.owner();
-        let partition = self.partition();
-        (state.clauses.iter())
-            .position(|clause| clause.owner == owner && clause.partition == partition)
-    }
-
-    /// The partition values of the widget's anchor.
-    fn partition(&self) -> BTreeMap<String, Scalar> {
-        (self.anchor.iter().flat_map(|anchor| &anchor.partition))
-            .map(|(column, value)| (column.clone(), Scalar(value.clone())))
-            .collect()
+        (state.clauses.iter()).position(|clause| clause.owner == owner)
     }
 }
 
@@ -719,8 +700,7 @@ impl<State: Send + Sync + 'static> Control<State> {
         write: impl Fn(&mut State, WidgetValue) -> Rebuild + Send + Sync + 'static,
         settle: impl Fn(&mut State, WidgetValue) -> Rebuild + Send + Sync + 'static,
     ) -> Self {
-        let owner = widget.owner();
-        let (id, title, spec) = (owner.as_str(), &widget.title, &widget.spec);
+        let (id, title, spec) = (widget.owner(), &widget.title, &widget.spec);
         let direction = match (&widget.leaf, widget.side.is_vertical()) {
             (Some(_), _) => RadioDirection::Auto,
             (None, true) => RadioDirection::Column,
@@ -1156,9 +1136,8 @@ pub(crate) struct PreparedWidget {
 pub(crate) struct WidgetInputs<'a> {
     pub(crate) chart: &'a Chart,
     pub(crate) resolved: &'a Resolved<'a>,
-    pub(crate) drawn: &'a [RecordBatch],
     pub(crate) styles: &'a ComputedStyles,
-    /// The nodes of each group that a plot or a layer declares, by its position in
+    /// The nodes of each group that a plot declares, by its position in
     /// `Resolved::widgets`.
     pub(crate) nodes: &'a [Option<WidgetNodes>],
     /// The nodes of each widget leaf, by its position in `Tree::leaves`.
@@ -1168,8 +1147,7 @@ pub(crate) struct WidgetInputs<'a> {
     pub(crate) engine: &'a LabelEngine,
 }
 
-/// The path of the innermost node that holds the plots and the layers that declare a copy of
-/// `group`, whose guide area draws the widget, or `None` for a group of leaves alone.
+/// The path of the innermost node that holds the plots that declare a copy of `group`, whose guide area draws the widget, or `None` for a group of leaves alone.
 pub(crate) fn guide_owner(tree: &Tree, group: &WidgetGroup) -> Option<String> {
     (group.members.iter())
         .filter(|member| !matches!(member.site, WidgetSite::Leaf(_)))
@@ -1187,8 +1165,7 @@ enum DomainValues {
     /// The explicit ends of a slider or items of a radio group or a check box list, which take no
     /// fit.
     Explicit(ArrayRef),
-    /// The values of each copy of the widget, which the domain fits by its fit fields: the
-    /// summaries of the copies, or their targets' columns in the drawn rows of their layers.
+    /// The summary of each copy of the widget, which the domain fits by its fit fields.
     Fitted(Vec<ArrayRef>, FitFields),
 }
 
@@ -1203,11 +1180,7 @@ fn plain(values: &ArrayRef) -> ArrayRef {
 }
 
 /// The values that the domain of `group` covers, or `None` for a widget without a domain.
-fn domain_values(
-    chart: &Chart,
-    group: &WidgetGroup,
-    drawn: &[RecordBatch],
-) -> Option<DomainValues> {
+fn domain_values(chart: &Chart, group: &WidgetGroup) -> Option<DomainValues> {
     Some(match group.widget.domain()? {
         widget_domain::Domain::Explicit(values) => {
             DomainValues::Explicit(chart.list_elements(values))
@@ -1218,13 +1191,6 @@ fn domain_values(
                 .map(|values| plain(&chart.list_elements(values)))
                 .collect();
             DomainValues::Fitted(values, FitFields::from(summary))
-        }
-        widget_domain::Domain::Data(data) => {
-            let columns = (group.members.iter())
-                .filter_map(|member| drawn[member.layer()?].column_by_name(&member.column))
-                .map(plain)
-                .collect();
-            DomainValues::Fitted(columns, FitFields::from(data))
         }
     })
 }
@@ -1349,14 +1315,9 @@ fn side_of(side: i32, style: &ComputedStyle) -> GuideSide {
 /// The spec of `group`, or the reason that the widget does not draw. The extent of a slider or a
 /// range slider of a variable holds `held`, the value of its variable when the chart was
 /// installed or the host last set it, so a first value outside the domain has a place on the rail.
-fn spec(
-    chart: &Chart,
-    group: &WidgetGroup,
-    drawn: &[RecordBatch],
-    held: Option<&ArrayRef>,
-) -> Result<WidgetSpec, String> {
+fn spec(chart: &Chart, group: &WidgetGroup, held: Option<&ArrayRef>) -> Result<WidgetSpec, String> {
     let kind = (group.widget.kind.as_ref()).ok_or("the widget has no kind")?;
-    let domain = domain_values(chart, group, drawn);
+    let domain = domain_values(chart, group);
     let format = |labels: Option<&proto::Labels>| {
         labels.map_or_else(String::new, |labels| labels.format.clone())
     };
@@ -1472,7 +1433,6 @@ pub(crate) fn widgets(
             (guide_owner(tree, group).zip(inputs.nodes[index].as_ref())).map(|(owner, nodes)| {
                 let mut plots: Vec<usize> = (group.members.iter())
                     .filter_map(|member| match member.site {
-                        WidgetSite::Layer(layer) => Some(tree.layers[layer].plot),
                         WidgetSite::Plot(plot) => Some(plot),
                         WidgetSite::Leaf(_) => None,
                     })
@@ -1497,7 +1457,7 @@ pub(crate) fn widgets(
             Some((name, inputs.chart.value(initial).data_type().clone()))
         });
         let held = (variable.as_ref()).and_then(|(name, _)| inputs.held.get(*name));
-        let spec = match spec(inputs.chart, group, inputs.drawn, held) {
+        let spec = match spec(inputs.chart, group, held) {
             Ok(spec) => spec,
             Err(reason) => {
                 let member = &group.members[0];
@@ -1545,7 +1505,6 @@ pub(crate) fn widgets(
             let side = side_of(group.widget.orient, style);
             let evaluated = EvaluatedWidget {
                 key: group.key.clone(),
-                anchor: group.anchor.clone(),
                 target: target.clone(),
                 title,
                 spec: spec.clone(),
@@ -1585,8 +1544,8 @@ pub(crate) fn widgets(
 }
 
 impl PreparedWidget {
-    /// The path of the node that holds the plots and the layers of the widget's group, or `None`
-    /// for a widget of a leaf.
+    /// The path of the node that holds the plots of the widget's group, or `None` for a widget
+    /// of a leaf.
     pub(crate) fn owner(&self) -> Option<&str> {
         match &self.place {
             WidgetPlace::Guide { owner, .. } => Some(owner),

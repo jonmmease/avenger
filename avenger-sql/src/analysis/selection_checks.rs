@@ -1,8 +1,9 @@
 //! The checks of a script's selections against the tools and the widgets that write them: each
 //! selection's fields, the columns that its writers' clauses test, which every read of it needs
 //! among the columns of its rows, the ids of `exclude`, and the warnings of a mark and of a
-//! widget whose rows its own selection filters. The checks run after the pass, so a writer in one
-//! statement or one Quarto cell checks the reads in every other.
+//! widget whose rows its own selection filters, and the check that an id names one thing. The
+//! checks run after the pass, so a writer in one statement or one Quarto cell checks the reads
+//! in every other.
 
 use super::{
     lifting::Written,
@@ -33,6 +34,37 @@ pub(super) struct Write {
     /// The range of the call of the mark or of the widget.
     pub mark: TextRange,
     pub writer: Writer,
+}
+
+/// The id of a call whose chart owns clauses of selections by it: a mark, the plot of a layer, or
+/// a widget.
+#[derive(Clone, Debug)]
+pub(super) struct OwnerId {
+    pub id: String,
+    pub owner: Owner,
+    /// The range of the call.
+    pub call: TextRange,
+    /// The range of the `id` that the call writes, or of the call for an id that the pass
+    /// generated.
+    pub at: TextRange,
+}
+
+/// What an id names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Owner {
+    Mark,
+    Layer,
+    Widget,
+}
+
+impl Owner {
+    fn name(self) -> &'static str {
+        match self {
+            Owner::Mark => "mark",
+            Owner::Layer => "layer",
+            Owner::Widget => "widget",
+        }
+    }
 }
 
 /// What writes a selection.
@@ -229,6 +261,59 @@ impl Pass<'_> {
             });
         }
         generated
+    }
+
+    /// Records the id of the call at `range`, whose arguments are `list`, as the id of `owner`:
+    /// the `id` that the call writes, or `generated`, once for its range, as a lifted call plans
+    /// its arguments again.
+    pub(super) fn owner_id(
+        &mut self,
+        list: Option<&ast::ArgList>,
+        generated: Option<&str>,
+        owner: Owner,
+        range: TextRange,
+    ) {
+        if self.owner_ids.iter().any(|known| known.call == range) {
+            return;
+        }
+        let written =
+            named(list, "id").and_then(|expr| Some((string(&expr)?, expr.syntax().text_range())));
+        let id = written.or_else(|| Some((generated?.to_string(), range)));
+        if let Some((id, at)) = id {
+            self.owner_ids.push(OwnerId {
+                id,
+                owner,
+                call: range,
+                at,
+            });
+        }
+    }
+
+    /// The errors of the ids that name two things. The id of a mark and the id of the plot of a
+    /// layer own the clauses of their select tools, and the id of a widget owns the clause of
+    /// the widget, so a widget whose id a mark or a layer has is an error, at the later call.
+    /// The calls of one id that are widgets are copies of one widget.
+    pub(super) fn check_ids(&mut self) {
+        let mut ids = std::mem::take(&mut self.owner_ids);
+        ids.sort_by_key(|id| (id.call.start(), id.call.end()));
+        for (index, later) in ids.iter().enumerate() {
+            let earlier = ids[..index].iter().find(|earlier| {
+                earlier.id == later.id
+                    && (earlier.owner == Owner::Widget) != (later.owner == Owner::Widget)
+            });
+            if let Some(earlier) = earlier {
+                let (other, this) = (earlier.owner.name(), later.owner.name());
+                self.error(
+                    later.at,
+                    format!(
+                        "the id `{}` names a {other} and this {this}, and an id names one \
+                         thing, which owns its clauses of a selection: give this {this} another \
+                         `id`",
+                        later.id
+                    ),
+                );
+            }
+        }
     }
 
     /// The errors of the reads of selections whose rows lack a field of the selection, and of

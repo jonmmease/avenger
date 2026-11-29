@@ -334,9 +334,9 @@ fn merge_domain(merged: &mut Option<Domain>, other: Option<&Domain>, same: &Same
 
 /// Merges the copy `other` of a widget into `merged`, by the rule of `Widget`: their kinds are of
 /// one kind, they write one selection or set one variable, an option that one sets is the merged
-/// value and those that both set must be equal, and their classes join. Summary and data domains merge, with their fit fields field by field into
-/// the domain of `merged`, and explicit domains must be equal. The columns of the copies can differ
-/// by name, so `merged` keeps its own.
+/// value and those that both set must be equal, and their classes join. Summary domains merge,
+/// with their fit fields field by field into the domain of `merged`, and explicit domains must be
+/// equal. The columns of the copies can differ by name, so `merged` keeps its own.
 pub(crate) fn merge_widget(
     merged: &mut proto::Widget,
     other: &proto::Widget,
@@ -399,62 +399,23 @@ fn merge_widget_domain(
             true => Ok(()),
             false => Err(differ("domain")),
         },
-        (Some(Domain::Explicit(_)), Some(_)) | (Some(_), Some(Domain::Explicit(_))) => Err(
-            "set an explicit domain and a summary or a data domain, which is a conflict"
-                .to_string(),
-        ),
-        (Some(_), Some(other_domain)) => {
-            let other_fit = match other_domain {
-                Domain::Summary(summary) => summary_fit(summary),
-                Domain::Data(data) => *data,
-                Domain::Explicit(_) => unreachable!("explicit domains merge above"),
+        (Some(Domain::Explicit(_)), Some(_)) | (Some(_), Some(Domain::Explicit(_))) => {
+            Err("set an explicit domain and a summary, which is a conflict".to_string())
+        }
+        (Some(Domain::Summary(_)), Some(Domain::Summary(other))) => {
+            let Some(Domain::Summary(summary)) =
+                merged.as_mut().and_then(|domain| domain.domain.as_mut())
+            else {
+                unreachable!("the merged domain is a summary")
             };
-            match merged.as_mut().and_then(|domain| domain.domain.as_mut()) {
-                Some(Domain::Summary(summary)) => {
-                    let mut fit = summary_fit(summary);
-                    fit.merge_fields(&other_fit, same, "domain")?;
-                    set_summary_fit(summary, fit);
-                    Ok(())
-                }
-                Some(Domain::Data(data)) => data.merge_fields(&other_fit, same, "domain"),
-                _ => unreachable!("the merged domain is a summary or a data domain"),
-            }
+            // Each copy keeps its own values, and the fit fields merge one by one.
+            let other = proto::WidgetSummaryDomain {
+                values: summary.values,
+                ..*other
+            };
+            summary.merge_fields(&other, same, "domain")
         }
         // A check box has no domain, and a valid widget of another kind has one.
         _ => Ok(()),
     }
-}
-
-/// The fit fields of a widget's summary domain, as a data domain holds them.
-fn summary_fit(summary: &proto::WidgetSummaryDomain) -> proto::WidgetDataDomain {
-    use proto::{widget_data_domain as data, widget_summary_domain as summary_domain};
-    proto::WidgetDataDomain {
-        zero: summary.zero,
-        nice: summary.nice.map(|nice| match nice {
-            summary_domain::Nice::Enabled(enabled) => data::Nice::Enabled(enabled),
-            summary_domain::Nice::NiceCount(count) => data::Nice::NiceCount(count),
-        }),
-        pin: summary.pin,
-        domain_empty: summary.domain_empty,
-        sort: summary.sort.map(|sort| match sort {
-            summary_domain::Sort::Direction(direction) => data::Sort::Direction(direction),
-            summary_domain::Sort::Preferred(preferred) => data::Sort::Preferred(preferred),
-        }),
-    }
-}
-
-/// Sets the fit fields of a widget's summary domain to those of `fit`.
-fn set_summary_fit(summary: &mut proto::WidgetSummaryDomain, fit: proto::WidgetDataDomain) {
-    use proto::{widget_data_domain as data, widget_summary_domain as summary_domain};
-    summary.zero = fit.zero;
-    summary.nice = fit.nice.map(|nice| match nice {
-        data::Nice::Enabled(enabled) => summary_domain::Nice::Enabled(enabled),
-        data::Nice::NiceCount(count) => summary_domain::Nice::NiceCount(count),
-    });
-    summary.pin = fit.pin;
-    summary.domain_empty = fit.domain_empty;
-    summary.sort = fit.sort.map(|sort| match sort {
-        data::Sort::Direction(direction) => summary_domain::Sort::Direction(direction),
-        data::Sort::Preferred(preferred) => summary_domain::Sort::Preferred(preferred),
-    });
 }

@@ -99,8 +99,9 @@ impl Chart {
     }
 
     /// Whether the chart declares what a reader acts on: a tool of a plot or of a layer, or a
-    /// widget of a layer, of a plot, or of a leaf, such as a mode widget. A chart without one draws the same however a host shows it,
-    /// as its image does, since its modes change only by a widget or by its host.
+    /// widget of a plot or of a leaf, such as a mode widget. A chart without one draws the same
+    /// however a host shows it, as its image does, since its modes change only by a widget or by
+    /// its host.
     pub fn is_interactive(&self) -> bool {
         node_is_interactive(self.root())
     }
@@ -167,16 +168,18 @@ fn node_is_interactive(node: &proto::Node) -> bool {
     use proto::{node::Node, plot::Coord};
     match &node.node {
         Some(Node::Plot(plot)) => {
-            let acts = |tools: usize, widgets: usize| tools + widgets > 0;
             !plot.tools.is_empty()
                 || !plot.widgets.is_empty()
                 || match &plot.coord {
-                    Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter())
-                        .any(|layer| acts(layer.tools.len(), layer.widgets.len())),
-                    Some(Coord::Polar(polar)) => (polar.layers.iter())
-                        .any(|layer| acts(layer.tools.len(), layer.widgets.len())),
-                    Some(Coord::Geo(geo)) => (geo.layers.iter())
-                        .any(|layer| acts(layer.tools.len(), layer.widgets.len())),
+                    Some(Coord::Cartesian(cartesian)) => {
+                        (cartesian.layers.iter()).any(|layer| !layer.tools.is_empty())
+                    }
+                    Some(Coord::Polar(polar)) => {
+                        (polar.layers.iter()).any(|layer| !layer.tools.is_empty())
+                    }
+                    Some(Coord::Geo(geo)) => {
+                        (geo.layers.iter()).any(|layer| !layer.tools.is_empty())
+                    }
                     None => false,
                 }
         }

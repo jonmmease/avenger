@@ -94,29 +94,8 @@ fn partition_values_rise_to_the_highest_node_that_shares_them() {
 }
 
 #[test]
-fn independent_widgets_follow_their_keys() {
-    let chart = |keys: &[&str]| {
-        let mut root = row(vec![plot(vec![symbols(0)]), plot(vec![symbols(0)])]);
-        concat_mut(&mut root).resolve = Some(proto::Resolve {
-            y: proto::Sharing::Shared as i32,
-            independent_widgets: keys.iter().map(|key| key.to_string()).collect(),
-            ..Default::default()
-        });
-        parts(root, vec![])
-    };
-    let chart = same_chart(chart(&["b", "a"]), chart(&["a", "b"]));
-    let Some(node::Node::Concat(root)) = &chart.root().node else {
-        panic!("the root is a concat")
-    };
-    let resolve = root.resolve.as_ref().unwrap();
-    assert_eq!(resolve.independent_widgets, vec!["a", "b"]);
-    assert_eq!(resolve.y, proto::Sharing::Shared as i32);
-}
-
-#[test]
 fn selections_join_and_their_clauses_follow_their_owners() {
     let clause = |owner: &str, high: u32, partition: Vec<proto::PartitionValue>| proto::Clause {
-        widget: String::new(),
         owner: owner.to_string(),
         conditions: vec![proto::Condition {
             kind: Some(proto::condition::Kind::Range(proto::ValueRange {
@@ -362,8 +341,8 @@ fn widgets_of_plots_and_leaves_and_variables_have_one_form() {
 }
 
 /// A leaf holds no partition value of its own, so a value of the plot beside it stays below their
-/// concat in every way of writing it, and the clause of a widget that the leaf anchors names the
-/// leaf's id without a partition.
+/// concat in every way of writing it, and the clause of their widget names its key as its owner,
+/// without a partition.
 #[test]
 fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
     let slider = || proto::Widget {
@@ -380,8 +359,7 @@ fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
         ..Default::default()
     };
     let clause = proto::Clause {
-        owner: "controls".to_string(),
-        widget: "level".to_string(),
+        owner: "level".to_string(),
         conditions: vec![proto::Condition {
             kind: Some(proto::condition::Kind::Range(proto::ValueRange {
                 column: "a".to_string(),
@@ -393,9 +371,8 @@ fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
     };
     // The plot declares the value in `a`, and its layer declares it in `b`.
     let root = |on_layer: bool| {
-        let mut layer = symbols(0);
-        layer.widgets = vec![slider()];
-        let mut scatter = plot_with("scatter", vec![], vec![layer]);
+        let mut scatter = plot_with("scatter", vec![], vec![symbols(0)]);
+        plot_mut(&mut scatter).widgets = vec![slider()];
         match on_layer {
             false => plot_mut(&mut scatter).partition = vec![value("sex", 2)],
             true => {
@@ -407,12 +384,7 @@ fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
                 cartesian.layers[0].partition = vec![value("sex", 2)];
             }
         }
-        let mut node = row(vec![leaf("controls", slider()), scatter]);
-        concat_mut(&mut node).resolve = Some(proto::Resolve {
-            independent_widgets: vec!["level".to_string()],
-            ..Default::default()
-        });
-        node
+        row(vec![leaf("controls", slider()), scatter])
     };
     let domain = avenger_chart::list_value(Arc::new(Float64Array::from(vec![0.0, 10.0])));
     let mut values = vec![domain];
@@ -432,9 +404,11 @@ fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
     assert!(resolved.tree.partitions["root.concat"].is_empty());
     assert!(resolved.tree.partitions["root.concat.children[0].widget"].is_empty());
     assert!(resolved.tree.partitions["root.concat.children[1].plot"].contains_key("sex"));
-    let anchors: Vec<String> = (resolved.widgets.iter())
-        .map(|group| group.anchor.as_ref().unwrap().name())
-        .collect();
-    assert_eq!(anchors, ["controls", "scatter[sex=female]"]);
-    assert_eq!(chart.selections()[0].initial[0].owner, "controls");
+    let [group] = &resolved.widgets[..] else {
+        panic!("one widget of {} groups", resolved.widgets.len());
+    };
+    assert_eq!((group.key.as_str(), group.members.len()), ("level", 2));
+    let clause = &chart.selections()[0].initial[0];
+    assert_eq!(clause.owner, "level");
+    assert!(clause.partition.is_empty());
 }

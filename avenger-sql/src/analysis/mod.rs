@@ -537,6 +537,7 @@ pub fn analyze(
         ),
     }
     pass.check_selections(root);
+    pass.check_ids();
     let widget_variables = pass.check_variables();
     Analysis {
         statements,
@@ -585,6 +586,9 @@ pub(crate) struct Pass<'a> {
     /// `SET`s assign, each with its range, which `check_variables` checks after the pass.
     variable_widgets: Vec<script::VariableWidget>,
     variable_sets: Vec<(String, TextRange)>,
+    /// The ids of the script's marks, layers, and widgets, which `check_ids` checks after the
+    /// pass.
+    owner_ids: Vec<selection_checks::OwnerId>,
     /// The index of the statement that the pass plans.
     statement: usize,
     warnings: Vec<Diagnostic>,
@@ -650,6 +654,7 @@ impl<'a> Pass<'a> {
             selection_reads: Vec::new(),
             variable_widgets: Vec::new(),
             variable_sets: Vec::new(),
+            owner_ids: Vec::new(),
             statement: 0,
             warnings: Vec::new(),
             temp_tables: Vec::new(),

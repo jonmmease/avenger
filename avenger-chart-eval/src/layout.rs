@@ -417,15 +417,15 @@ impl Lowering<'_> {
         owner_path(&self.nodes.nodes, &self.resolved.scales[group].owner)
     }
 
-    /// The path of the node that holds the plots and the layers of the group of the widget
-    /// `widget`, or `None` for a widget of a leaf, which draws in no guide area.
+    /// The path of the node that holds the plots of the group of the widget `widget`, or `None`
+    /// for a widget of a leaf, which draws in no guide area.
     fn widget_owner(&self, widget: usize) -> Option<&str> {
         let owner = self.widgets[widget].owner()?;
         Some(owner_path(&self.nodes.nodes, owner))
     }
 
-    /// Whether the node that holds the plots and the layers of the group of a widget draws it
-    /// once, because its rule for widgets merges or collapses them, or because it is a plot.
+    /// Whether the node that holds the plots of the group of a widget draws it once, because its
+    /// rule for widgets merges or collapses them, or because it is a plot.
     fn held_widget(&self, widget: usize) -> bool {
         let rules = (self.widget_owner(widget)).and_then(|owner| node_rules(self.chart, owner));
         match rules {
