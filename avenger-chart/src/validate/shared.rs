@@ -20,8 +20,7 @@ impl Checker<'_> {
         self.joined_selections()?;
         self.joined_modes()?;
         let resolved = resolve::resolve_tree(self.chart, tree)?;
-        self.variable_keys(&resolved.tree)?;
-        self.widget_keys(&resolved.tree, &resolved.widgets)?;
+        self.variable_ids(&resolved.tree)?;
         self.clauses(&resolved.tree, &resolved.widgets)?;
         Ok(())
     }
@@ -109,28 +108,27 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks that the widgets that target one variable have one key, so they are copies of one
-    /// widget.
-    fn variable_keys(&self, tree: &Tree) -> Result<()> {
-        let mut keys: HashMap<&str, (&str, &str)> = HashMap::new();
+    /// Checks that the widgets that target one variable have one id, so they are one widget.
+    fn variable_ids(&self, tree: &Tree) -> Result<()> {
+        let mut ids: HashMap<&str, (&str, &str)> = HashMap::new();
         for declaration in &tree.widgets {
             let Some(variable) = declaration.widget.variable() else {
                 continue;
             };
-            let key = declaration.widget.key.as_str();
-            match keys.get(variable) {
-                Some((known, first)) if *known != key => {
+            let id = declaration.widget.id.as_str();
+            match ids.get(variable) {
+                Some((known, first)) if *known != id => {
                     return Err(fail(
-                        format!("{}.key", declaration.path),
+                        format!("{}.id", declaration.path),
                         format!(
-                            "the widgets `{known}` at `{first}` and `{key}` here set the variable \
-                             `{variable}`, and the widgets of one variable have one key"
+                            "the widgets `{known}` at `{first}` and `{id}` here set the variable \
+                             `{variable}`, and one widget sets a variable"
                         ),
                     ));
                 }
                 Some(_) => {}
                 None => {
-                    keys.insert(variable, (key, &declaration.path));
+                    ids.insert(variable, (id, &declaration.path));
                 }
             }
         }
@@ -174,37 +172,9 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks that the key of no widget is the id of a plot or of a layer: an id names one thing.
-    /// The key of a widget owns the clause of the widget, and the id of a plot or of a layer owns
-    /// the clauses of its tools, so a key that is such an id would give the two one owner in a
-    /// selection. A concat, a wrap, a facet, and a widget leaf write no clause, so the id of one
-    /// can be a key, as a producer can give a widget leaf the key of its widget as its id.
-    fn widget_keys(&self, tree: &Tree, widgets: &[resolve::WidgetGroup]) -> Result<()> {
-        for group in widgets {
-            let plots = (tree.plots.iter()).map(|plot| (&plot.identity, plot.path.as_str()));
-            let layers = (tree.layers.iter()).map(|layer| (&layer.identity, layer.path.as_str()));
-            let named = (plots.chain(layers))
-                .find(|(identity, _)| identity.given_id() == Some(group.key.as_str()));
-            if let Some((_, path)) = named {
-                let member = &group.members[0];
-                return Err(fail(
-                    format!("{}.key", tree.widget_path(member.site, member.index)),
-                    format!(
-                        "the key `{}` is the id of `{path}`, and an id names one thing: a key \
-                         owns the clause of its widget, as the id of a plot or of a layer owns \
-                         the clauses of its tools{}",
-                        group.key,
-                        group.widget.default_key_hint()
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// Checks that a plot or a layer declares at most one `Select` of each selection, and that each
     /// initial clause names its owner: by its id and its partition, a plot or a layer that declares
-    /// a `Select` of its selection, or by its key, a widget of its selection, with one clause for
+    /// a `Select` of its selection, or by its id, a widget of its selection, with one clause for
     /// each owner.
     fn clauses(&self, tree: &Tree, widgets: &[resolve::WidgetGroup]) -> Result<()> {
         // The selections that each plot and each layer write, with their identities.
@@ -254,9 +224,9 @@ impl Checker<'_> {
                     })
                     .collect();
                 let owner = Identity::given(clause.owner.clone(), partition);
-                // The key of a widget is the id of no plot and of no layer, so the owner names
-                // one of them.
-                let widget = widgets.iter().find(|group| group.key == clause.owner);
+                // The id of a widget is the id of no plot and of no layer, so the owner names one
+                // of them.
+                let widget = widgets.iter().find(|group| group.id == clause.owner);
                 let writer = writers.iter().find(|(identity, _, _)| **identity == owner);
                 match (widget, writer) {
                     (Some(widget), _) => self.widget_clause(clause, widget, selection, &path)?,
@@ -273,7 +243,7 @@ impl Checker<'_> {
                             &path,
                             format!(
                                 "the chart has no plot or layer with the identity `{}`, and no \
-                                 widget of that key",
+                                 widget of that id",
                                 owner.name()
                             ),
                         ));
@@ -297,9 +267,9 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Checks the initial clause of the widget `group`, which its `owner` names by its key: the
-    /// key alone is the identity of the widget, so the clause has no `partition`, and the widget
-    /// writes the selection of the clause.
+    /// Checks the initial clause of the widget `group`, which its `owner` names by its id: the id
+    /// alone identifies the widget, so the clause has no `partition`, and the widget writes the
+    /// selection of the clause.
     fn widget_clause(
         &self,
         clause: &proto::Clause,
@@ -307,12 +277,12 @@ impl Checker<'_> {
         selection: &proto::Selection,
         path: &str,
     ) -> Result<()> {
-        let key = &group.key;
+        let id = &group.id;
         if !clause.partition.is_empty() {
             return Err(fail(
                 path,
                 format!(
-                    "the key of the widget `{key}` owns its clause, so the clause has no \
+                    "the id of the widget `{id}` owns its clause, so the clause has no \
                      `partition`"
                 ),
             ));
@@ -320,14 +290,14 @@ impl Checker<'_> {
         let reason = match (group.widget.selection(), group.widget.variable()) {
             (Some(writes), _) if writes == selection.name => return Ok(()),
             (Some(writes), _) => format!(
-                "the widget `{key}` writes the selection `{writes}`, not `{}`",
+                "the widget `{id}` writes the selection `{writes}`, not `{}`",
                 selection.name
             ),
             (None, Some(variable)) => {
-                format!("the widget `{key}` sets the variable `{variable}` and writes no clause")
+                format!("the widget `{id}` sets the variable `{variable}` and writes no clause")
             }
             (None, None) => {
-                format!("the widget `{key}` sets the chart's modes and writes no clause")
+                format!("the widget `{id}` sets the chart's modes and writes no clause")
             }
         };
         Err(fail(path, reason))

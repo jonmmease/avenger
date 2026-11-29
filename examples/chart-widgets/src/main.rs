@@ -112,7 +112,7 @@ fn sliders(movies: &RecordBatch) -> [WidgetBuilder; 2] {
             .step(1.0)
             .readout(Labels::builder().format("d")),
     )
-    .key("years")
+    .id("years")
     .title("Years");
     let rating = Widget::slider(
         SliderWidget::new(SelectionTarget::new(FILTER, IMDB), fitted(movies, IMDB))
@@ -120,7 +120,7 @@ fn sliders(movies: &RecordBatch) -> [WidgetBuilder; 2] {
             .step(0.1)
             .readout(Labels::builder().format(".1f")),
     )
-    .key("rating")
+    .id("rating")
     .title("IMDB rating at least");
     [years, rating]
 }
@@ -131,7 +131,7 @@ fn genres() -> WidgetBuilder {
         SelectionTarget::new(FILTER, GENRE),
         WidgetDomain::explicit(GENRES.to_vec()),
     ))
-    .key("genres")
+    .id("genres")
     .width(GENRES_WIDTH)
     .title("Genres")
 }
@@ -182,10 +182,8 @@ fn chart(movies: &RecordBatch) -> Chart {
         .id("movies")
         .tools([ToolBuilder::from(tooltip())])
         .widgets(sliders(movies));
-    let row = Concat::new(Direction::Row).children([
-        NodeBuilder::from(plot),
-        WidgetNode::new(genres()).id("genres").into(),
-    ]);
+    let row = Concat::new(Direction::Row)
+        .children([NodeBuilder::from(plot), WidgetNode::new(genres()).into()]);
     Chart::builder(row)
         .number_format_syntax("d3")
         .datetime_format_syntax("d3")
@@ -251,7 +249,7 @@ fn describe(condition: &Condition) -> String {
     }
 }
 
-/// The clause of each widget of the settled selection, as text, by the widget's key, the owner of
+/// The clause of each widget of the settled selection, as text, by the widget's id, the owner of
 /// its clause.
 fn clauses(change: &ChartChange) -> Vec<String> {
     (change.selections.iter())

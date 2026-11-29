@@ -70,7 +70,6 @@ enum Part {
     FacetLabels,
     FacetTitle,
     Attribution,
-    Widget,
 }
 
 /// The parts of the format for the axis parts of [`AXIS_PARTS`], in their order.
@@ -109,12 +108,9 @@ pub(crate) enum SlabId {
     /// The labels of the graticule of a geo plot on one side: the plot, and the position of the
     /// side among the labeled sides of its `GeoGuide`.
     Graticule { plot: usize, side: usize },
-    /// A drawing of a widget beside one plot of its group, because the part rule of the node that
-    /// holds the group keeps it: the plot, and the widget's position among the prepared widgets.
-    Widget { plot: usize, widget: usize },
-    /// The one drawing of a widget, on the node that holds its group: a concat, a wrap, or the one
-    /// plot of the group.
-    HeldWidget(usize),
+    /// The drawing of a widget of plots, on the node that holds them: a concat, a wrap, or the one
+    /// plot of the widget, by the widget's position among the prepared widgets.
+    Widget(usize),
     /// A widget leaf, by the position of its widget among the prepared widgets.
     Leaf(usize),
 }
@@ -219,7 +215,6 @@ fn rule(rules: Option<&proto::PartRules>, part: Part, wrap: bool) -> PartRuleKin
         Part::FacetLabels => rules.facet_labels,
         Part::FacetTitle => rules.facet_title,
         Part::Attribution => rules.attribution,
-        Part::Widget => rules.widget,
     });
     let set = PartRuleKind::try_from(set)
         .ok()
@@ -424,16 +419,6 @@ impl Lowering<'_> {
         Some(owner_path(&self.nodes.nodes, owner))
     }
 
-    /// Whether the node that holds the plots of the group of a widget draws it once, because its
-    /// rule for widgets merges or collapses them, or because it is a plot.
-    fn held_widget(&self, widget: usize) -> bool {
-        let rules = (self.widget_owner(widget)).and_then(|owner| node_rules(self.chart, owner));
-        match rules {
-            Some((rules, wrap)) => rule(rules, Part::Widget, wrap) != PartRuleKind::Keep,
-            None => true,
-        }
-    }
-
     /// The widgets `members` on one side, by their sides, in a stack that wraps: each widget at
     /// its length, apart by the largest offset among them along a line, and each line past the
     /// offset that its widgets' thickness holds, with the id of each from `id`.
@@ -581,9 +566,9 @@ impl Lowering<'_> {
             let stack = self.legend_stack(&members, SlabId::HeldLegend, ids);
             slabs.push((layout_side(side), Hosted::Stack(stack)));
         }
-        let held = (0..self.widgets.len())
-            .filter(|&widget| self.widget_owner(widget) == Some(path) && self.held_widget(widget));
-        for (side, stack) in self.widget_stacks(held, SlabId::HeldWidget, ids) {
+        let held =
+            (0..self.widgets.len()).filter(|&widget| self.widget_owner(widget) == Some(path));
+        for (side, stack) in self.widget_stacks(held, SlabId::Widget, ids) {
             slabs.push((side, Hosted::Stack(stack)));
         }
         if let Some(index) = self.guides.title_of.get(path) {
@@ -1164,13 +1149,6 @@ impl Lowering<'_> {
                     .content_key(attribution.attribution.content_key()),
             );
         }
-        // The widgets that the rule of the node holding their groups keeps beside each plot.
-        let kept = (0..self.widgets.len())
-            .filter(|&widget| self.widgets[widget].stands_by(plot) && !self.held_widget(widget));
-        for (side, stack) in self.widget_stacks(kept, |widget| SlabId::Widget { plot, widget }, ids)
-        {
-            leaf = leaf.slab_stack(side, stack);
-        }
         for (side, hosted) in self.host_slabs(&plot_ref.path, ids) {
             leaf = match hosted {
                 Hosted::Slab(slab) => leaf.slab(side, slab),
@@ -1221,8 +1199,7 @@ fn placement(guides: &Guides, id: &SlabId) -> Option<(GuideSide, f32)> {
         SlabId::Plot(_)
         | SlabId::Node(_)
         | SlabId::Graticule { .. }
-        | SlabId::Widget { .. }
-        | SlabId::HeldWidget(_)
+        | SlabId::Widget(_)
         | SlabId::Leaf(_) => return None,
     })
 }
@@ -1244,7 +1221,7 @@ impl Measurer<'_> {
             return Some(self.geo_plots.guide(*plot)?.labels[*side].1.clone());
         }
         // A widget takes its thickness at any length, with its offset.
-        if let SlabId::Widget { widget, .. } | SlabId::HeldWidget(widget) = id {
+        if let SlabId::Widget(widget) = id {
             let widget = &self.widgets[*widget];
             return Some(PartExtent {
                 thickness: widget.extent()[1] + widget.offset,
@@ -1270,8 +1247,7 @@ impl Measurer<'_> {
             SlabId::Plot(_)
             | SlabId::Node(_)
             | SlabId::Graticule { .. }
-            | SlabId::Widget { .. }
-            | SlabId::HeldWidget(_)
+            | SlabId::Widget(_)
             | SlabId::Leaf(_) => return None,
         };
         let (_, offset) = placement(guides, id)?;
@@ -1317,7 +1293,7 @@ impl Measure<SlabId> for Measurer<'_> {
             let [width, _] = self.widgets[*widget].preferred;
             return (direction == Direction::Horizontal).then_some(width);
         }
-        if let SlabId::Widget { widget, .. } | SlabId::HeldWidget(widget) = id {
+        if let SlabId::Widget(widget) = id {
             let widget = &self.widgets[*widget];
             let along = match widget.side.is_vertical() {
                 true => Direction::Vertical,
@@ -1440,8 +1416,7 @@ pub(crate) fn draw(
             SlabId::Plot(_)
             | SlabId::Node(_)
             | SlabId::Graticule { .. }
-            | SlabId::Widget { .. }
-            | SlabId::HeldWidget(_)
+            | SlabId::Widget(_)
             | SlabId::Leaf(_) => None,
         };
         marks.extend(group.map(SceneMark::from));
@@ -1449,8 +1424,8 @@ pub(crate) fn draw(
     marks
 }
 
-/// The widget and the rectangle of each drawing of each widget, in tree order: the slab of a
-/// widget of a guide area, past the widget's offset, and the box of a leaf.
+/// Each widget that draws, with the rectangle of its drawing, in tree order: the slab of a widget
+/// of a guide area, past the widget's offset, and the box of a leaf.
 pub(crate) fn widget_slots(
     widgets: &[PreparedWidget],
     lowered: &Lowered,
@@ -1461,7 +1436,7 @@ pub(crate) fn widget_slots(
             let rect = solution.region(id)?.content;
             let slot = [rect.x, rect.y, rect.width, rect.height];
             match id {
-                SlabId::Widget { widget, .. } | SlabId::HeldWidget(widget) => {
+                SlabId::Widget(widget) => {
                     let side = widgets[*widget].side;
                     Some((*widget, past_offset(slot, side, widgets[*widget].offset)))
                 }

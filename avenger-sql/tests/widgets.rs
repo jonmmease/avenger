@@ -35,12 +35,11 @@ async fn run_error(query: &str) -> String {
     frame.collect().await.unwrap_err().to_string()
 }
 
-/// The widget of the leaf at the root of `chart`, which has no id of its own.
+/// The widget of the leaf at the root of `chart`.
 fn leaf(chart: &Chart) -> &proto::Widget {
     let Some(Node::Widget(leaf)) = &chart.root().node else {
         panic!("the root is a widget leaf, not {:?}", chart.root().node)
     };
-    assert_eq!(leaf.id, "");
     leaf.widget.as_ref().expect("a widget")
 }
 
@@ -107,7 +106,7 @@ FROM penguins
     )
     .await;
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "mass");
+    assert_eq!(widget.id, "mass");
     assert_eq!(target(widget), ("f", "body_mass_g"));
     let Some(widget::Kind::Slider(slider)) = &widget.kind else {
         panic!("a slider")
@@ -266,7 +265,7 @@ FROM penguins
     )
     .await;
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "range_slider_1");
+    assert_eq!(widget.id, "range_slider_1");
     let Some(widget::Kind::RangeSlider(slider)) = &widget.kind else {
         panic!("a range slider")
     };
@@ -355,7 +354,7 @@ FROM penguins
     )
     .await;
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "radio_1");
+    assert_eq!(widget.id, "radio_1");
     assert_eq!(target(widget), ("f", "species"));
     let Some(widget::Kind::Radio(radio)) = &widget.kind else {
         panic!("a radio group")
@@ -382,7 +381,7 @@ FROM penguins
     )
     .await;
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "sexes");
+    assert_eq!(widget.id, "sexes");
     assert!(matches!(widget.kind, Some(widget::Kind::Checkboxes(_))));
     let Some(widget_summary_domain::Sort::Preferred(preferred)) = &summary(widget).sort else {
         panic!("a preferred order")
@@ -400,7 +399,7 @@ FROM penguins
     )
     .await;
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "checkbox_1");
+    assert_eq!(widget.id, "checkbox_1");
     assert_eq!(target(widget), ("f", "island"));
     assert_eq!(widget.title.as_ref().unwrap().text, "Dream only");
     let Some(widget::Kind::Checkbox(checkbox)) = &widget.kind else {
@@ -485,9 +484,9 @@ CREATE TEMP TABLE c AS (
 );
 FROM penguins |> AGGREGATE radio(f, island) AS chart";
     let radio = chart(text).await;
-    assert_eq!(leaf(&radio).key, "radio_3");
+    assert_eq!(leaf(&radio).id, "radio_3");
     let slider = chart(&format!("{text};\nFROM b")).await;
-    assert_eq!(leaf(&slider).key, "range_slider_2");
+    assert_eq!(leaf(&slider).id, "range_slider_2");
     let symbols = chart(&format!("{text};\nFROM a")).await;
     let Some(Node::Plot(plot)) = &symbols.root().node else {
         panic!("a plot")
@@ -530,7 +529,7 @@ FROM penguins
         .await;
         let widgets = plot_widgets(&chart);
         assert_eq!(widgets.len(), 1);
-        assert_eq!(widgets[0].key, "mass");
+        assert_eq!(widgets[0].id, "mass");
         assert_eq!(target(&widgets[0]), ("f", "body_mass_g"));
         assert_eq!(explicit_values(&chart, &widgets[0]), ["2000.0", "7000.0"]);
         assert_eq!(chart.selections().len(), 1);
@@ -539,7 +538,7 @@ FROM penguins
     // summarize the rows of the operator's input.
     let chart = chart(LIFTED).await;
     let widgets = plot_widgets(&chart);
-    let keys: Vec<&str> = widgets.iter().map(|widget| widget.key.as_str()).collect();
+    let keys: Vec<&str> = widgets.iter().map(|widget| widget.id.as_str()).collect();
     assert_eq!(keys, ["range_slider_1", "checkboxes_2"]);
     assert_eq!(summary_values(&chart, &widgets[0]), ["2700.0", "6300.0"]);
     assert_eq!(
@@ -640,14 +639,14 @@ FROM penguins
     assert_eq!(concat.direction, proto::Direction::Column as i32);
     let keys: Vec<&str> = (concat.children.iter())
         .map(|child| match &child.node {
-            Some(Node::Widget(leaf)) => leaf.widget.as_ref().unwrap().key.as_str(),
+            Some(Node::Widget(leaf)) => leaf.widget.as_ref().unwrap().id.as_str(),
             other => panic!("a widget leaf, not {other:?}"),
         })
         .collect();
     assert_eq!(keys, ["mass", "kinds"]);
     assert_eq!(chart.resolve().widgets.len(), 2);
 
-    // A widget stands beside a plot, and the aggregate of a concat places the widgets of a group.
+    // A widget stands beside a plot.
     let chart = self::chart(
         "DECLARE f SELECTION;
 FROM penguins
@@ -662,26 +661,16 @@ FROM penguins
     };
     assert!(matches!(concat.children[0].node, Some(Node::Widget(_))));
     assert!(matches!(concat.children[1].node, Some(Node::Plot(_))));
-    let chart = self::chart(
-        "DECLARE f SELECTION;
-FROM penguins
-|> AGGREGATE checkboxes(f, island, id => 'islands') AS chart GROUP BY species
-|> AGGREGATE vconcat_agg(chart ORDER BY species) AS chart",
-    )
-    .await;
-    let Some(Node::Concat(concat)) = &chart.root().node else {
-        panic!("a concat")
-    };
-    assert_eq!(concat.children.len(), 3);
-    // The leaves of one key are copies of one widget, whose summaries the chart holds.
-    assert_eq!(chart.resolve().widgets.len(), 1);
-    assert_eq!(chart.resolve().widgets[0].members.len(), 3);
 }
 
+/// A widget draws in one place of its chart. The calls of one `id` on the plots of a facet or of
+/// a concat are one widget, and a call in a cell of its own stands alone: one `id` in a cell and
+/// again in a plot, or in the cells of the charts of several groups, is the chart's error.
 #[tokio::test]
-async fn calls_of_one_id_are_copies_of_one_widget() {
+async fn a_widget_draws_in_one_place_of_its_chart() {
+    let twice = "a widget draws in one place of its chart";
     // A widget in a panel and again in the guide area of a plot.
-    let chart = chart(
+    let error = run_error(
         "DECLARE f SELECTION;
 FROM penguins
 |> AGGREGATE hconcat(
@@ -693,20 +682,47 @@ FROM penguins
    ) AS chart",
     )
     .await;
-    let groups = &chart.resolve().widgets;
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0].key, "mass");
-    assert_eq!(groups[0].members.len(), 2);
-    // Copies agree, by the rule of the format.
+    assert!(
+        error.contains("hconcat()") && error.contains("the widget `mass`") && error.contains(twice),
+        "{error}"
+    );
+    // The charts of the groups each hold the widget in a cell.
     let error = run_error(
         "DECLARE f SELECTION;
 FROM penguins
-|> AGGREGATE vconcat(
-    range_slider(f, body_mass_g, domain => [2000, 7000], id => 'mass'),
-    range_slider(f, body_mass_g, domain => [0, 7000], id => 'mass'),
-   ) AS chart",
+|> AGGREGATE checkboxes(f, island, id => 'islands') AS chart GROUP BY species
+|> AGGREGATE vconcat_agg(chart ORDER BY species) AS chart",
     )
     .await;
+    assert!(
+        error.contains("vconcat_agg()")
+            && error.contains("the widget `islands`")
+            && error.contains(twice),
+        "{error}"
+    );
+    // The plots of two layers hold one widget together, and their copies agree.
+    let pair = |second: &str| {
+        format!(
+            "DECLARE f SELECTION;
+FROM penguins
+|> AGGREGATE hconcat(
+    layer(
+        mark_symbol(x => bill_length_mm, y => bill_depth_mm),
+        range_slider(f, body_mass_g, domain => [2000, 7000], id => 'mass'),
+    ),
+    layer(
+        mark_symbol(x => bill_length_mm, y => flipper_length_mm),
+        range_slider(f, body_mass_g, domain => {second}, id => 'mass'),
+    ),
+   ) AS chart"
+        )
+    };
+    let chart = chart(&pair("[2000, 7000]")).await;
+    let groups = &chart.resolve().widgets;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].id, "mass");
+    assert_eq!(groups[0].members.len(), 2);
+    let error = run_error(&pair("[0, 7000]")).await;
     assert!(error.contains("mass"), "{error}");
 }
 
@@ -931,7 +947,7 @@ async fn a_slider_sets_its_variable_over_an_explicit_domain() {
     ))
     .await;
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "slider_1");
+    assert_eq!(widget.id, "slider_1");
     assert_eq!(widget.variable(), Some("bins"));
     assert!(widget.selection_target().is_none());
     assert_eq!(explicit_values(&chart, widget), ["5", "50"]);
@@ -978,7 +994,7 @@ async fn a_check_box_of_a_variable_takes_its_target_alone() {
     ))
     .await;
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "checkbox_1");
+    assert_eq!(widget.id, "checkbox_1");
     assert_eq!(widget.variable(), Some("show_trend"));
     let Some(widget::Kind::Checkbox(checkbox)) = &widget.kind else {
         panic!("a check box")
@@ -1000,7 +1016,7 @@ async fn each_kind_sets_a_variable_of_the_type_of_its_value() {
     ))
     .await;
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "range_slider_1");
+    assert_eq!(widget.id, "range_slider_1");
     assert_eq!(widget.variable(), Some("power"));
     assert_eq!(summary_values(&chart, widget), ["2700", "6300"]);
     assert_eq!(
@@ -1038,7 +1054,7 @@ async fn each_kind_sets_a_variable_of_the_type_of_its_value() {
     ))
     .await;
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "islands");
+    assert_eq!(widget.id, "islands");
     assert_eq!(widget.variable(), Some("shown"));
     assert_eq!(
         explicit_values(&chart, widget),
@@ -1129,13 +1145,13 @@ SET twice = bins * 2;
 
 #[tokio::test]
 async fn a_widget_of_a_variable_composes_as_a_widget_of_a_selection_does() {
-    // Calls of one id are copies of one widget, and a concat holds each in a cell.
+    // A concat holds the widget in a cell, beside a plot, and its chart declares the variable.
     let chart = self::chart(&format!(
         "DECLARE bins INT64 DEFAULT 20;
 {CARS}
 |> AGGREGATE hconcat(
     slider(bins, domain => [5, 50], id => 'bins'),
-    slider(bins, domain => [5, 50], id => 'bins'),
+    mark_symbol(x => horsepower, y => horsepower),
    ) AS chart"
     ))
     .await;
@@ -1143,7 +1159,6 @@ async fn a_widget_of_a_variable_composes_as_a_widget_of_a_selection_does() {
         panic!("a concat")
     };
     assert_eq!(concat.children.len(), 2);
-    // The copies declare one variable.
     assert_eq!(variables(&chart), [("bins".to_string(), "20".to_string())]);
     // A layer moves the widget into the plot of its mark, whose chart declares the variable.
     let chart = self::chart(&format!(
@@ -1519,7 +1534,7 @@ FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
     );
 }
 
-/// The widgets of every plot of `chart`, in the order of its tree: the keys of the widgets of
+/// The widgets of every plot of `chart`, in the order of its tree: the ids of the widgets of
 /// each plot.
 fn widgets_of_plots(chart: &Chart) -> Vec<Vec<String>> {
     fn walk(node: &proto::Node, plots: &mut Vec<Vec<String>>) {
@@ -1527,7 +1542,7 @@ fn widgets_of_plots(chart: &Chart) -> Vec<Vec<String>> {
             Some(Node::Plot(plot)) => plots.push(
                 plot.widgets
                     .iter()
-                    .map(|widget| widget.key.clone())
+                    .map(|widget| widget.id.clone())
                     .collect(),
             ),
             Some(Node::Concat(concat)) => {
@@ -1562,7 +1577,7 @@ fn drawn(chart: &Chart) -> Vec<avenger_chart_eval::EvaluatedWidget> {
 
 /// A facet of `layer(mark, widget)` holds the widget of one key in each of its plots, and draws
 /// one widget for the facet, whose clause has one owner: the plots of a facet are the cells of
-/// one chart, and the calls of one key are copies of one widget. The widget fits its domain to
+/// one chart, and the calls of one id are copies of one widget. The widget fits its domain to
 /// the rows of every cell. A widget of a variable composes so too.
 #[tokio::test]
 async fn a_facet_of_a_layered_widget_draws_one_widget() {
@@ -1591,13 +1606,7 @@ FROM penguins
         assert_eq!(plots, vec![vec![key.to_string()]; 3], "{widget}");
         let widgets = drawn(&chart);
         assert_eq!(widgets.len(), 1, "{widget}: {widgets:#?}");
-        assert_eq!(widgets[0].key, key);
-        assert_eq!(
-            widgets[0].rects.len(),
-            1,
-            "{widget}: {:?}",
-            widgets[0].rects
-        );
+        assert_eq!(widgets[0].id, key);
         // The extent of the masses of every island.
         let (avenger_chart_eval::WidgetSpec::Slider { domain, .. }
         | avenger_chart_eval::WidgetSpec::RangeSlider { domain, .. }) = &widgets[0].spec
@@ -1608,11 +1617,11 @@ FROM penguins
     }
 }
 
-/// Two widgets of two keys in the two plots of an `hconcat` are two widgets, each in the guide
+/// Two widgets of two ids in the two plots of an `hconcat` are two widgets, each in the guide
 /// area of its own plot, with a clause owner of its own. No rule draws one of them for the
-/// concat, since the two plots do not hold one key.
+/// concat, since the two plots do not hold one id.
 #[tokio::test]
-async fn the_widgets_of_two_keys_in_two_plots_are_two_widgets() {
+async fn the_widgets_of_two_ids_in_two_plots_are_two_widgets() {
     let chart = chart(
         "DECLARE fa SELECTION;
 DECLARE fb SELECTION;
@@ -1627,26 +1636,23 @@ FROM penguins
     .await;
     assert_eq!(widgets_of_plots(&chart), [["left"], ["right"]]);
     let widgets = drawn(&chart);
-    let keys: Vec<&str> = widgets.iter().map(|widget| widget.key.as_str()).collect();
+    let keys: Vec<&str> = widgets.iter().map(|widget| widget.id.as_str()).collect();
     assert_eq!(keys, ["left", "right"]);
     for widget in &widgets {
-        assert_eq!(widget.rects.len(), 1, "{}: {:?}", widget.key, widget.rects);
-        assert_eq!(widget.leaf, None, "{}", widget.key);
+        assert_eq!(widget.leaf, None, "{}", widget.id);
     }
-    assert_ne!(widgets[0].owner(), widgets[1].owner());
     // The left widget stands over the left plot, and the right one over the right plot.
-    let [left, right] = [&widgets[0].rects[0], &widgets[1].rects[0]];
+    let [left, right] = [&widgets[0].rect, &widgets[1].rect];
     assert!(
         left[0] + left[2] <= 320.0 && right[0] >= 320.0,
         "{left:?} {right:?}"
     );
 }
 
-/// An id names one thing: a widget whose `id` is the `id` of a mark or of the plot of a layer
-/// is an error at the later call, over the whole script, because the id of each owns its clauses
-/// of a selection.
+/// An id names one part of the charts of a script: a widget whose `id` is the `id` of a mark, of
+/// a layer, or of another composition is an error at the later call, over the whole script.
 #[test]
-fn an_id_names_a_mark_or_a_widget() {
+fn an_id_names_one_part() {
     let mark = |id: &str| {
         format!(
             "FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, \
@@ -1658,15 +1664,15 @@ fn an_id_names_a_mark_or_a_widget() {
         // A mark, then a widget of its id in another statement.
         (
             format!("DECLARE f SELECTION;\n{};\n{boxes}", mark("'kinds'")),
-            "the id `kinds` names a mark and this widget, and an id names one thing, which \
-             owns its clauses of a selection: give this widget another `id`",
+            "the id `kinds` names a mark and this widget, and an id names one part of the \
+             charts of a script: give this widget another `id`",
             "'kinds'",
             1,
         ),
         // A widget, then a mark of its id.
         (
             format!("DECLARE f SELECTION;\n{boxes};\n{}", mark("'kinds'")),
-            "the id `kinds` names a widget and this mark, and an id names one thing",
+            "the id `kinds` names a widget and this mark, and an id names one part",
             "'kinds'",
             1,
         ),
@@ -1691,6 +1697,20 @@ FROM penguins
    ) AS chart"
                 .to_string(),
             "the id `kinds` names a layer and this widget",
+            "'kinds'",
+            0,
+        ),
+        // A concat has an id too, and its call starts before the call of its widget.
+        (
+            "DECLARE f SELECTION;
+FROM penguins
+|> AGGREGATE hconcat(
+    checkboxes(f, island, id => 'kinds'),
+    mark_bar(x => species, y => COUNT(*)),
+    id => 'kinds'
+   ) AS chart"
+                .to_string(),
+            "the id `kinds` names a composition and this widget",
             "'kinds'",
             0,
         ),
@@ -1722,21 +1742,9 @@ FROM penguins
         );
         assert_eq!(found.len(), 1, "{text}: {found:?}");
     }
-    // The ids of two marks, of a mark and a concat, and of the leaf of a widget are free of the
-    // rule: a concat and a leaf own no clause.
-    for text in [
-        format!("DECLARE f SELECTION;\n{};\n{boxes}", mark("'points'")),
-        "DECLARE f SELECTION;
-FROM penguins
-|> AGGREGATE hconcat(
-    checkboxes(f, island, id => 'kinds'),
-    mark_bar(x => species, y => COUNT(*)),
-    id => 'kinds'
-   ) AS chart"
-            .to_string(),
-    ] {
-        assert_eq!(pass::errors(&text), [], "{text}");
-    }
+    // A mark and a widget of two ids.
+    let text = format!("DECLARE f SELECTION;\n{};\n{boxes}", mark("'points'"));
+    assert_eq!(pass::errors(&text), [], "{text}");
 }
 
 /// The change of a chart reports the value that a widget set as an array of one value, which can

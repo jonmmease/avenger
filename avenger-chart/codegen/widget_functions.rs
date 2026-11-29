@@ -14,7 +14,7 @@
 //!   domain
 //! - `selection_field`, the name of the column that the widget's clause tests, which is the column
 //!   of its selection target
-//! - the options of every widget, the parameters of `Widget`, whose `key` a function takes as `id`
+//! - the options of every widget, the parameters of `Widget`
 
 use std::fmt::Write;
 
@@ -30,8 +30,6 @@ enum Source {
     Kind(&'static str, Option<&'static str>),
     /// A parameter of `Widget`, with its documentation as for a parameter of a kind.
     Widget(&'static str, Option<&'static str>),
-    /// The key of `Widget`, as `id`.
-    Id,
     /// The column of the widget's selection target.
     SelectionField,
 }
@@ -139,7 +137,7 @@ const VALUE: Source = Source::Kind(
 /// The options of every widget function, which follow the options of its domain and its kind.
 const COMMON: [Source; 6] = [
     Source::SelectionField,
-    Source::Id,
+    Source::Widget("id", Some(ID_DOC)),
     Source::Widget(
         "title",
         Some(
@@ -251,10 +249,10 @@ const SPECS: [Spec; 5] = [
 ];
 
 /// The documentation of `id`.
-const ID_DOC: &str = "The identity of the widget, which is its key in the chart: the clauses \
-     that the widget writes belong to it, and the widgets of one id are copies of one widget, \
-     which show one value and move together. One widget sets a variable, so the calls that set \
-     one variable have one id.";
+const ID_DOC: &str = "The id of the widget, in its chart and in a stylesheet: the clause that \
+     the widget writes belongs to it. A widget draws in one place of its chart, and the calls of \
+     one id on the plots that a facet or a concat holds are one widget. One widget sets a \
+     variable, so the calls that set one variable have one id.";
 
 /// The documentation of `selection_field`.
 const SELECTION_FIELD_DOC: &str = "The name of the column that the widget's clause tests, in \
@@ -281,7 +279,6 @@ pub(super) fn widget_functions(model: &Model) -> Result<String, String> {
                 Source::Scale(name, doc) => (scale, "scale", *name, *name, Some(*doc)),
                 Source::Kind(name, doc) => (kind, "kind", *name, *name, *doc),
                 Source::Widget(name, doc) => (widget, "widget", *name, *name, *doc),
-                Source::Id => (widget, "widget", "key", "id", Some(ID_DOC)),
                 Source::SelectionField => {
                     let doc = SELECTION_FIELD_DOC
                         .split_whitespace()

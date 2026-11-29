@@ -931,13 +931,13 @@ fn the_parts_of_widgets_take_the_styles_of_their_nodes() {
                     .color("red"),
             ),
     )
-    .key("mass")
+    .id("mass")
     .title(Title::builder().text("Mass").font_weight(700.0));
     let radio = Widget::radio(
         RadioWidget::new(SelectionTarget::new("filter", "species"), fit("species"))
             .labels(Labels::builder().font_size(14.0)),
     )
-    .key("species");
+    .id("species");
     let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"));
     let chart = Chart::builder(Plot::cartesian([symbols]).widgets([slider, radio]))
         .number_format_syntax("d3")
@@ -1027,18 +1027,18 @@ fn every_kind_of_widget_has_the_nodes_of_its_parts() {
             RangeSliderWidget::new(SelectionTarget::new("filter", "mass"), fit("mass"))
                 .readout(Labels::builder().format(",.0f").font_size(15.0)),
         )
-        .key("mass"),
+        .id("mass"),
         Widget::checkboxes(
             CheckboxesWidget::new(SelectionTarget::new("filter", "species"), fit("species"))
                 .labels(Labels::builder().font_size(14.0)),
         )
-        .key("species"),
+        .id("species"),
         Widget::checkbox(
             CheckboxWidget::new(SelectionTarget::new("filter", "species")).value("Adelie"),
         )
-        .key("adelie"),
-        Widget::mode(ModeWidget::group("drag")).key("drag"),
-        Widget::mode(ModeWidget::toggle("tooltips")).key("tooltips"),
+        .id("adelie"),
+        Widget::mode(ModeWidget::group("drag")).id("drag"),
+        Widget::mode(ModeWidget::toggle("tooltips")).id("tooltips"),
     ];
     let symbols = CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
         .tools([LayerToolBuilder::from(

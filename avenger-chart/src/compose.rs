@@ -246,14 +246,13 @@ impl PlotBuilder {
     /// - the plot's own layers come first, then the layers of each overlaid plot in order, and the
     ///   partition values of each overlaid plot move to its layers
     /// - the plot's own widgets come first, then the widgets of each overlaid plot in order, and a
-    ///   plot declares a key once, so two overlaid plots that declare one key are an error of the
-    ///   chart
+    ///   plot declares the id of a widget once, so two overlaid plots that declare one widget
+    ///   are an error of the chart
     ///
     /// An overlaid node can also be a widget leaf, a finished chart or a builder whose root is one,
     /// at any place among the plots: the plot declares its widget after the widgets of the plots,
-    /// in the order of the leaves, and the id of the leaf does not carry over. An overlay of
-    /// widget leaves alone, on a plot without layers of its own, is an error, because no plot holds
-    /// the widgets.
+    /// in the order of the leaves. An overlay of widget leaves alone, on a plot without layers of
+    /// its own, is an error, because no plot holds the widgets.
     pub fn overlay(mut self, plots: impl IntoIterator<Item = impl Into<NodeBuilder>>) -> Self {
         self.parts
             .overlays

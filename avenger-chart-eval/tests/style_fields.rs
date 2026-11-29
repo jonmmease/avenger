@@ -32,7 +32,7 @@ const CONTENT: &[(&str, &[&str])] = &[
     ("Fragment", &["version", "type", "message", "values"]),
     ("Table", &["padding", "ipc"]),
     ("Node", &["plot", "concat", "wrap", "empty", "widget"]),
-    ("WidgetNode", &["id", "widget"]),
+    ("WidgetNode", &["widget"]),
     ("Variable", &["name", "initial"]),
     (
         "Plot",
@@ -127,7 +127,6 @@ const CONTENT: &[(&str, &[&str])] = &[
             "facet_labels",
             "facet_title",
             "attribution",
-            "widget",
         ],
     ),
     ("Labels", &["format", "markup", "frame", "sides"]),

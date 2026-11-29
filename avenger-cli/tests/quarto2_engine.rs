@@ -710,14 +710,9 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
         let [widget] = evaluated.widgets.as_slice() else {
             panic!("one widget: {:#?}", evaluated.widgets);
         };
-        (widget.key.clone(), widget.owner().to_string())
+        widget.id.clone()
     };
-    let (first, second) = (widget(0), widget(1));
-    assert_eq!(
-        [first.0.as_str(), second.0.as_str()],
-        ["range_slider_1", "range_slider_2"]
-    );
-    assert_ne!(first.1, second.1);
+    assert_eq!([widget(0), widget(1)], ["range_slider_1", "range_slider_2"]);
 }
 
 /// A slider beside the chart that reads its variable, in one cell: the slider has a `domain` and
@@ -769,7 +764,7 @@ fn a_chart_of_widgets_alone_fills_its_container() {
     let (_directory, root) = project();
     let document = root.join("sizes.qmd");
     std::fs::write(&document, "").unwrap();
-    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nFROM vega_datasets.cars |> AGGREGATE vconcat(slider(bins, domain => [5, 50], step => 5), slider(bins, domain => [5, 50], step => 5, id => 'slider_1')) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5, id => 'slider_1') AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
+    let text = "```{avenger-sql}\nDECLARE bins INT64 DEFAULT 10;\nDECLARE most INT64 DEFAULT 100;\nFROM vega_datasets.cars |> AGGREGATE vconcat(slider(bins, domain => [5, 50], step => 5), slider(most, domain => [50, 200], step => 10)) AS controls\n```\n\n```{avenger-sql}\n#| fig-width: 3\nFROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5, id => 'slider_1') AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart\n```\n";
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
@@ -914,7 +909,7 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
     for (name, value, place, default) in gestures {
         let evaluated = evaluator.evaluate(&host).unwrap();
         let widget = (evaluated.widgets.iter())
-            .find(|widget| widget.key == name)
+            .find(|widget| widget.id == name)
             .unwrap_or_else(|| panic!("the widget `{name}` draws"));
         evaluator.write_widget(widget, &value);
         let reported = evaluator.variables()[name].clone();

@@ -32,33 +32,27 @@ import "avenger/chart/v1/value.proto";
 // selection. The type of that column is the type of the values of the widget's domain, or for a
 // check box, the type of its `value`. A widget of a variable has no column.
 //
-// The identity of a widget is its key. The declarations of one key, wherever they stand in the
-// chart, are copies of one widget: the plots of a facet, the children of a concat or a wrap, and
-// a leaf beside a plot that each declare the key hold one widget, which draws in each of its
-// places by the rule below. The copies of one widget are its group, and they must agree, by the
-// rule of `Scale`: their kinds, their targets, and the types of their values are equal, an
-// option that one copy sets and another leaves unset takes the set value, two that both set are
-// equal, and their classes join. Their domains are of one kind: summary domains merge, and
-// explicit domains must be equal. The columns of the copies can differ by name, and the widget's
-// clause tests the column of the first copy.
+// A widget has an id, and it draws in one place of its chart. A widget leaf holds its widget
+// alone: no other leaf and no plot declares the id of its widget. The plots of a chart can each
+// declare a widget of one id, as the charts that a producer builds for each group of its data do:
+// the plots of a facet, or the plots below a concat or a wrap, then hold one widget, which draws
+// once, in the guide area of the innermost node that holds them all. The declarations of one
+// widget must agree, by the rule of `Scale`: their kinds, their targets, and the types of their
+// values are equal, an option that one sets and another leaves unset takes the set value, two
+// that both set are equal, and their classes join. Their domains are of one kind: summary
+// domains merge, and explicit domains must be equal. The columns of the declarations can differ
+// by name, and the widget's clause tests the column of the first.
 //
-// The key of a widget is the owner of its clause: `Clause.owner` holds the key, and the clause has
-// no `partition`. So a key is the id of no plot and of no layer, which own the clauses of their
-// tools: an id names one thing.
-//
-// The `widget` rule of a concat's `parts` decides how many times it draws a widget of plots whose
-// group it holds: once for the concat by default, once for each lane of plots that line up, or
-// once for each plot of the group, whose drawings show one value and move together. A widget
-// whose group is one plot draws beside that plot. Each leaf of a group draws the widget in its
-// own cell.
+// The id of a widget is in the one namespace of ids, as `Node` describes: it is the id of no
+// plot, layer, concat, wrap, or facet of the chart, and of no axis or legend. The declarations
+// of one widget on several plots are the one case of several declarations with one id. The id is
+// the owner of the widget's clause: `Clause.owner` holds it, and the clause has no `partition`.
+// A stylesheet selects the widget with `#id`.
 message Widget {
-  // The key, the identity of the widget, which lines the declaration up with the other copies of
-  // the widget. A key is not unique among the widgets, and it is the id of no plot and of no
-  // layer. When empty, the key is the name of the widget's selection or of its variable, or for a
-  // mode widget, the name of its group or its toggle, which a reader writes into the canonical
-  // form. So two widgets of one selection in one plot, or two widgets of different kinds of one
-  // selection, need their own keys.
-  string key = 1;
+  // The id of the widget. When empty, the id is the name of the widget's selection or of its
+  // variable, or for a mode widget, the name of its group or its toggle, which a reader writes
+  // into the canonical form. So two widgets of one selection each need an id of their own.
+  string id = 1;
   // The title, Typst markup unless its syntax is plain, as for every `Title`. When unset, the
   // title is the name of the column of the widget's selection target or the name of its variable,
   // as plain text, the title of a mode widget of a toggle is the toggle's label, as Typst markup,

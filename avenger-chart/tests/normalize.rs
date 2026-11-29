@@ -270,12 +270,12 @@ fn a_repeated_class_counts_once() {
     same_chart(chart(true), chart(false));
 }
 
-/// The widgets of plots and of leaves take their default keys and count each class once, and the
+/// The widgets of plots and of leaves take their default ids and count each class once, and the
 /// variables come in the order of their names, one for each name.
 #[test]
 fn widgets_of_plots_and_leaves_and_variables_have_one_form() {
     let slider = |key: &str, target: Option<proto::WidgetTarget>, classes: &[&str]| proto::Widget {
-        key: key.to_string(),
+        id: key.to_string(),
         classes: classes.iter().map(|class| class.to_string()).collect(),
         kind: Some(proto::widget::Kind::Slider(proto::SliderWidget {
             target,
@@ -292,7 +292,7 @@ fn widgets_of_plots_and_leaves_and_variables_have_one_form() {
     let root = |level: proto::Widget, filter: proto::Widget| {
         let mut scatter = plot(vec![symbols(0)]);
         plot_mut(&mut scatter).widgets = vec![filter];
-        row(vec![leaf("", level), scatter])
+        row(vec![leaf(level), scatter])
     };
     let filters = proto::Selection {
         name: "filters".to_string(),
@@ -334,19 +334,19 @@ fn widgets_of_plots_and_leaves_and_variables_have_one_form() {
     assert_eq!(names, ["bins", "level"]);
     let resolved = chart.resolve();
     let keys: Vec<&str> = (resolved.widgets.iter())
-        .map(|group| group.key.as_str())
+        .map(|group| group.id.as_str())
         .collect();
     assert_eq!(keys, ["level", "filters"]);
     assert_eq!(resolved.widgets[0].widget.classes, ["wide"]);
 }
 
 /// A leaf holds no partition value of its own, so a value of the plot beside it stays below their
-/// concat in every way of writing it, and the clause of their widget names its key as its owner,
-/// without a partition.
+/// concat in every way of writing it, and the clause of the leaf's widget names its id as its
+/// owner, without a partition.
 #[test]
 fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
     let slider = || proto::Widget {
-        key: "level".to_string(),
+        id: "level".to_string(),
         kind: Some(proto::widget::Kind::RangeSlider(proto::RangeSliderWidget {
             target: selection_target("filters", "a"),
             domain: Some(proto::WidgetDomain {
@@ -372,7 +372,6 @@ fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
     // The plot declares the value in `a`, and its layer declares it in `b`.
     let root = |on_layer: bool| {
         let mut scatter = plot_with("scatter", vec![], vec![symbols(0)]);
-        plot_mut(&mut scatter).widgets = vec![slider()];
         match on_layer {
             false => plot_mut(&mut scatter).partition = vec![value("sex", 2)],
             true => {
@@ -384,7 +383,7 @@ fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
                 cartesian.layers[0].partition = vec![value("sex", 2)];
             }
         }
-        row(vec![leaf("controls", slider()), scatter])
+        row(vec![leaf(slider()), scatter])
     };
     let domain = avenger_chart::list_value(Arc::new(Float64Array::from(vec![0.0, 10.0])));
     let mut values = vec![domain];
@@ -407,7 +406,7 @@ fn a_leaf_beside_a_plot_with_a_partition_keeps_its_identity() {
     let [group] = &resolved.widgets[..] else {
         panic!("one widget of {} groups", resolved.widgets.len());
     };
-    assert_eq!((group.key.as_str(), group.members.len()), ("level", 2));
+    assert_eq!((group.id.as_str(), group.members.len()), ("level", 1));
     let clause = &chart.selections()[0].initial[0];
     assert_eq!(clause.owner, "level");
     assert!(clause.partition.is_empty());

@@ -125,8 +125,8 @@ fn modes_with_one_name_join_at_the_first() {
 #[test]
 fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
     let widgets = vec![
-        Widget::mode(ModeWidget::group("drag")).key("drag"),
-        Widget::mode(ModeWidget::toggle("tooltips")).key("tooltips"),
+        Widget::mode(ModeWidget::group("drag")).id("drag"),
+        Widget::mode(ModeWidget::toggle("tooltips")).id("tooltips"),
     ];
     let chart = modal(widgets).modes(drag_modes()).build().unwrap();
     for group in &chart.resolve().widgets {
@@ -134,7 +134,7 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
         assert!(group.widget.domain().is_none());
     }
 
-    // Without a key, a mode widget takes the name of its group or its toggle.
+    // Without an id, a mode widget takes the name of its group or its toggle.
     let keyless = vec![
         WidgetBuilder::from(ModeWidget::group("drag")),
         WidgetBuilder::from(ModeWidget::toggle("tooltips")),
@@ -142,12 +142,12 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
     let chart = modal(keyless).modes(drag_modes()).build().unwrap();
     let resolved = chart.resolve();
     let keys: Vec<&str> = (resolved.widgets.iter())
-        .map(|group| group.key.as_str())
+        .map(|group| group.id.as_str())
         .collect();
     assert_eq!(keys, ["drag", "tooltips"]);
 
     // The group or the toggle is one of the chart's.
-    let one = |widget: ModeWidgetBuilder| modal(vec![Widget::mode(widget).key("drag")]);
+    let one = |widget: ModeWidgetBuilder| modal(vec![Widget::mode(widget).id("drag")]);
     let path = "root.plot.widgets[0].mode";
     invalid(
         one(ModeWidget::group("zoom")).modes(drag_modes()).build(),
@@ -178,20 +178,22 @@ fn a_mode_widget_turns_a_group_or_a_toggle_of_its_chart() {
     }
 }
 
-/// A plot and a widget leaf declare mode widgets, and the two are copies of one widget.
+/// A plot and a widget leaf declare mode widgets, and the mode widgets of two plots are copies
+/// of one widget.
 #[test]
 fn a_plot_and_a_leaf_declare_mode_widgets() {
     let drag = || Widget::mode(ModeWidget::group("drag"));
-    let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
-    let plot = Plot::cartesian([symbols]).widgets([drag()]);
-    let row = Concat::new(Direction::Row)
-        .children([NodeBuilder::from(WidgetNode::new(drag())), plot.into()]);
+    let plot = || {
+        let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
+        Plot::cartesian([symbols]).widgets([drag()])
+    };
+    let row = Concat::new(Direction::Row).children([plot(), plot()]);
     let chart = Chart::builder(row).modes(drag_modes()).build().unwrap();
     let resolved = chart.resolve();
     let [group] = &resolved.widgets[..] else {
         panic!("one widget of {} groups", resolved.widgets.len());
     };
-    assert_eq!(group.key, "drag");
+    assert_eq!(group.id, "drag");
     assert_eq!(group.members.len(), 2);
     assert!(group.widget.target().is_none());
 

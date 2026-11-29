@@ -425,12 +425,6 @@ impl<'a> Walk<'a> {
                         widget,
                     });
                 }
-                if !leaf.id.is_empty() {
-                    self.tree.nodes.push(NodeRef {
-                        path: path.clone(),
-                        identity: Identity::given(leaf.id.clone(), partition.clone()),
-                    });
-                }
                 self.tree.leaves.push(LeafRef {
                     path,
                     leaf,
@@ -977,14 +971,14 @@ pub struct Resolved<'a> {
     pub tables: Tables,
     /// The tracks whose lengths the plots of shared position scales and projections match.
     pub matches: Matches,
-    /// The widgets: the copies of each key that share one widget, with the declaration that
+    /// The widgets: the declarations of each id, which are one widget, with the declaration that
     /// merges theirs.
     pub widgets: Vec<WidgetGroup>,
 }
 
 /// The models of `chart`, whose messages are each valid, from its tree. It fails for a chart whose
-/// shared scales, projections, or tracks conflict, and for an axis or a legend whose identity is
-/// another part's.
+/// shared scales, projections, or tracks conflict, for an axis or a legend whose identity is
+/// another part's, and for a widget whose id is the id of another part.
 pub(crate) fn resolve_tree<'a>(chart: &'a Chart, tree: Tree<'a>) -> Result<Resolved<'a>> {
     let scales = groups(chart, &tree)?;
     check_groups(&tree, &scales)?;
@@ -1004,6 +998,28 @@ pub(crate) fn resolve_tree<'a>(chart: &'a Chart, tree: Tree<'a>) -> Result<Resol
     )?;
     let projections = projections(&tree)?;
     let widgets = widgets(chart, &tree)?;
+    // The id of a widget is the id of no other part, whatever the partition of the part. The
+    // declarations of one widget on several plots are one widget, so they are no conflict.
+    for group in &widgets {
+        let mut parts = tree.identities().chain(
+            guides
+                .iter()
+                .map(|(identity, path)| (identity, path.as_str())),
+        );
+        let named = parts.find(|(identity, _)| identity.given_id() == Some(group.id.as_str()));
+        if let Some((_, path)) = named {
+            let member = &group.members[0];
+            return Err(ChartError::invalid(
+                format!("{}.id", tree.widget_path(member.site, member.index)),
+                format!(
+                    "the id `{}` of the widget is the id of `{path}`, and an id names one part \
+                     of a chart{}",
+                    group.id,
+                    group.widget.default_id_hint()
+                ),
+            ));
+        }
+    }
     let tables = table::tables(chart)?;
     let matches = table::matches(&tree, &scales, &projections, &tables)?;
     Ok(Resolved {
@@ -1106,11 +1122,11 @@ pub(crate) fn check_groups(tree: &Tree, groups: &[ScaleGroup]) -> Result<()> {
     Ok(())
 }
 
-/// One widget: the declarations of one key, as `Widget` describes, and the declaration that
+/// One widget: the declarations of one id, as `Widget` describes, and the declaration that
 /// merges theirs.
 pub struct WidgetGroup {
-    /// The key of the copies, the identity of the widget, which owns its clause.
-    pub key: String,
+    /// The id of the widget, which owns its clause.
+    pub id: String,
     /// The declaration that merges the copies'. Its column is the first copy's, and its domain is
     /// the first copy's, which for a summary holds the merged fit, and each member holds its own
     /// summary.
@@ -1157,7 +1173,7 @@ fn widget_value_type(chart: &Chart, widget: &proto::Widget) -> Option<arrow::dat
     Some(crate::validate::dictionary_values(&data_type).clone())
 }
 
-/// The widgets of `tree`. The declarations of one key are one group, wherever they stand. The
+/// The widgets of `tree`. The declarations of one id are one group, wherever they stand. The
 /// copies of each group must agree, and their values have one type.
 pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
     let same = |a: proto::ValueRef, b: proto::ValueRef| {
@@ -1177,11 +1193,29 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
             index: declaration.index,
             summary,
         };
-        match group_of.get(declared.key.as_str()) {
+        match group_of.get(declared.id.as_str()) {
             Some(&group) => {
                 let merged = &mut groups[group];
                 let first = &merged.members[0];
                 let first_path = tree.widget_path(first.site, first.index);
+                // The plots of a widget hold it together, and a leaf holds it alone. Two widgets
+                // of one selection can take keys of their own.
+                if matches!(first.site, WidgetSite::Leaf(_)) || matches!(site, WidgetSite::Leaf(_))
+                {
+                    let hint = match declared.selection() {
+                        Some(_) => declared.default_id_hint(),
+                        None => String::new(),
+                    };
+                    return Err(ChartError::invalid(
+                        declaration.path.clone(),
+                        format!(
+                            "the widget `{}` at `{first_path}` and here would draw twice, and a \
+                             widget draws in one place of its chart: declare it on the plots \
+                             that hold it together, or in one widget leaf{hint}",
+                            declared.id
+                        ),
+                    ));
+                }
                 // The first copy keeps its own column and domain in the merged declaration, so
                 // its type is the type of the group.
                 let types = (
@@ -1194,8 +1228,8 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
                         format!(
                             "the copies of the widget `{}` at `{first_path}` and here are one \
                              widget, and their values have different types{}",
-                            declared.key,
-                            declared.default_key_hint()
+                            declared.id,
+                            declared.default_id_hint()
                         ),
                     ));
                 }
@@ -1205,8 +1239,8 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
                         format!(
                             "the copies of the widget `{}` at `{first_path}` and here are one \
                              widget and {reason}{}",
-                            declared.key,
-                            declared.default_key_hint()
+                            declared.id,
+                            declared.default_id_hint()
                         ),
                     ));
                 }
@@ -1214,9 +1248,9 @@ pub(crate) fn widgets(chart: &Chart, tree: &Tree) -> Result<Vec<WidgetGroup>> {
                 merged.members.push(member);
             }
             None => {
-                group_of.insert(declared.key.as_str(), groups.len());
+                group_of.insert(declared.id.as_str(), groups.len());
                 groups.push(WidgetGroup {
-                    key: declared.key.clone(),
+                    id: declared.id.clone(),
                     widget: declared.clone(),
                     members: vec![member],
                     owner: tree.site_path(site).to_string(),
@@ -1274,10 +1308,10 @@ impl proto::Widget {
         }
     }
 
-    /// The key that a widget without a `key` takes: the name of its selection or of its variable,
+    /// The id that a widget without an `id` takes: the name of its selection or of its variable,
     /// or for a mode widget, the name of its group or its toggle. Empty for a widget without a
     /// kind.
-    pub fn default_key(&self) -> &str {
+    pub fn default_id(&self) -> &str {
         use proto::{mode_widget::Modes, widget::Kind};
         match self.kind.as_ref() {
             Some(Kind::Mode(mode)) => match mode.modes.as_ref() {
@@ -1288,12 +1322,12 @@ impl proto::Widget {
         }
     }
 
-    /// The end of an error about the key of this widget, when its key is its default key: what
-    /// the default stands for, and the advice to give each widget an explicit `key`. Empty for a
-    /// widget whose key is not its default.
-    pub(crate) fn default_key_hint(&self) -> String {
+    /// The end of an error about the id of this widget, when its id is its default id: what the
+    /// default stands for, and the advice to give each widget an explicit `id`. Empty for a
+    /// widget whose id is not its default.
+    pub(crate) fn default_id_hint(&self) -> String {
         use proto::{mode_widget::Modes, widget::Kind};
-        if self.key.is_empty() || self.key != self.default_key() {
+        if self.id.is_empty() || self.id != self.default_id() {
             return String::new();
         }
         let of = match self.kind.as_ref() {
@@ -1304,12 +1338,12 @@ impl proto::Widget {
             },
             _ => match self.variable() {
                 Some(variable) => format!("a widget of the variable `{variable}`"),
-                None => format!("a widget of the selection `{}`", self.default_key()),
+                None => format!("a widget of the selection `{}`", self.default_id()),
             },
         };
         format!(
-            ", and `{}` is the default key of {of}, so give each widget an explicit `key`",
-            self.key
+            ", and `{}` is the default id of {of}, so give each widget an explicit `id`",
+            self.id
         )
     }
 

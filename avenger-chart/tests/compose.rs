@@ -509,7 +509,7 @@ fn an_overlay_joins_the_classes_of_its_plots() {
 }
 
 /// Charts built apart that each declare one filter combine in a concat into a chart with one
-/// widget. A plot declares a key once, so an overlay of the two is an error.
+/// widget. A plot declares an id once, so an overlay of the two is an error.
 #[test]
 fn combined_charts_share_the_widgets_that_they_declare() {
     // A scatter plot that declares a magnitude filter over `a`, which writes `filters`.
@@ -518,7 +518,7 @@ fn combined_charts_share_the_widgets_that_they_declare() {
             SelectionTarget::new("filters", "a"),
             WidgetDomain::explicit(vec![0.0, 5.0]),
         ))
-        .key("magnitude");
+        .id("magnitude");
         let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
         Chart::builder(Plot::cartesian([symbols]).widgets([magnitude]))
             .selections([Selection::new("filters", SelectionResolution::Intersect)])
@@ -535,7 +535,7 @@ fn combined_charts_share_the_widgets_that_they_declare() {
     let overlaid = Chart::builder(Plot::overlay([filtered(), filtered()])).build();
     let error = overlaid.unwrap_err().to_string();
     assert!(
-        error.contains("a plot declares the key `magnitude` at most once"),
+        error.contains("a plot declares the id `magnitude` of a widget at most once"),
         "{error}"
     );
 }
@@ -549,7 +549,7 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
             SelectionTarget::new("filters", "a"),
             WidgetDomain::explicit(vec![0.0, 5.0]),
         ))
-        .key(key)
+        .id(key)
     };
     let scatter = || {
         Plot::cartesian([CartesianLayer::symbol(
@@ -558,7 +558,7 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
         )])
     };
     // A chart of one widget, whose root is a leaf, holds no table.
-    let panel = Chart::builder(WidgetNode::new(slider("leaf")).id("controls"))
+    let panel = Chart::builder(WidgetNode::new(slider("leaf")))
         .selections([Selection::new("filters", SelectionResolution::Intersect)])
         .build()
         .unwrap();
@@ -576,11 +576,10 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
     let keys: Vec<&str> = plot
         .widgets
         .iter()
-        .map(|widget| widget.key.as_str())
+        .map(|widget| widget.id.as_str())
         .collect();
     assert_eq!(keys, ["plot", "leaf", "last"]);
     assert_eq!(layers(plot).len(), 1);
-    // The id of a leaf does not carry over to the plot.
     assert_eq!(plot.id, "");
     assert_eq!(chart.selections().len(), 1);
     assert_eq!(chart.resolve().widgets.len(), 3);
@@ -599,8 +598,8 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
     );
 }
 
-/// A widget leaf has no partition, and a plot that overlays two plots that each declare a key
-/// among their own widgets declares the key twice, which the format rejects.
+/// A widget leaf has no partition, and a plot that overlays two plots that each declare an id
+/// among their own widgets declares the id twice, which the format rejects.
 #[test]
 fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots() {
     let slider = || {
@@ -608,7 +607,7 @@ fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots
             SelectionTarget::new("filters", "a"),
             WidgetDomain::explicit(vec![0.0, 5.0]),
         ))
-        .key("magnitude")
+        .id("magnitude")
     };
     let filters = || [Selection::new("filters", SelectionResolution::Intersect)];
     let leaf = NodeBuilder::from(WidgetNode::new(slider()))
@@ -629,8 +628,8 @@ fn a_leaf_takes_no_partition_value_and_an_overlay_keeps_each_widget_of_its_plots
         Chart::builder(Plot::overlay([scatter(), scatter()]))
             .selections(filters())
             .build(),
-        "root.plot.widgets[1].key",
-        "a plot declares the key `magnitude` at most once",
+        "root.plot.widgets[1].id",
+        "a plot declares the id `magnitude` of a widget at most once",
     );
 }
 
@@ -643,7 +642,8 @@ fn embedded_charts_bring_their_variables() {
             WidgetTarget::variable("bins"),
             WidgetDomain::explicit(vec![5_i64, 50]),
         ));
-        Chart::builder(WidgetNode::new(bins))
+        let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
+        Chart::builder(Plot::cartesian([symbols]).widgets([bins]))
             .variables([Variable::new("bins", initial)])
             .build()
             .unwrap()
@@ -662,9 +662,10 @@ fn embedded_charts_bring_their_variables() {
             .value(0),
         20
     );
-    // The two leaves are copies of one widget, whose key is the name of the variable.
+    // The widgets of the two plots are copies of one widget, whose key is the name of the
+    // variable.
     let resolved = chart.resolve();
-    assert_eq!(resolved.widgets[0].key, "bins");
+    assert_eq!(resolved.widgets[0].id, "bins");
     assert_eq!(resolved.widgets[0].members.len(), 2);
     fails(row(20, 30), "variables", "two variables with the key");
 }

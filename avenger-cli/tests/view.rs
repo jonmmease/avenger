@@ -426,14 +426,14 @@ FROM vega_datasets.cars
         let column = result.chart_columns()[0];
         result.chart(0, column).expect("a chart").clone()
     };
-    // The keys of the widgets of the chart's plot, and the number of its points.
+    // The ids of the widgets of the chart's plot, and the number of its points.
     let widgets = |chart: &Chart| -> Vec<String> {
         let Some(Node::Plot(plot)) = &chart.root().node else {
             panic!("the root is a plot");
         };
         plot.widgets
             .iter()
-            .map(|widget| widget.key.clone())
+            .map(|widget| widget.id.clone())
             .collect()
     };
     let points = |chart: &Chart| chart.tables()[0].num_rows();
@@ -523,12 +523,12 @@ async fn a_read_that_excludes_a_widget_skips_the_clause_of_its_gesture() {
                 .evaluate(&HostInputs::sized(640.0, 400.0))
                 .unwrap();
             let slider = (evaluated.widgets.iter())
-                .find(|widget| widget.key == "power")
+                .find(|widget| widget.id == "power")
                 .unwrap_or_else(|| panic!("{name}: the slider draws: {:#?}", evaluated.widgets));
             evaluator.write_widget(slider, &WidgetValue::Range([100.0, 150.0]));
             let clauses = evaluator.selections()["f"].clauses.clone();
             assert_eq!(clauses.len(), 1, "{name}: the gesture writes one clause");
-            assert_eq!(clauses[0].owner, slider.owner());
+            assert_eq!(clauses[0].owner, slider.id);
             let ran = (session.gestured(vec![change("f", clauses)]).await).unwrap();
             let second = chart_of(&ran);
             // The slider fits its domain to the rows of the read, so a read that follows the
@@ -559,7 +559,7 @@ fn evaluator_of(chart: &avenger_chart::Chart) -> avenger_chart_eval::ChartEvalua
     avenger_chart_eval::ChartEvaluator::new(chart.clone(), cascade, engine, registry).unwrap()
 }
 
-/// Writes `value` to the widget of the key `key` of the chart of `evaluator`, as a gesture on
+/// Writes `value` to the widget `key` of the chart of `evaluator`, as a gesture on
 /// it does, and gives the change that the chart's app reports: the variable that the widget set,
 /// with its value.
 fn set_widget(
@@ -570,7 +570,7 @@ fn set_widget(
     let host = avenger_style::HostInputs::sized(640.0, 400.0);
     let evaluated = evaluator.evaluate(&host).unwrap();
     let widget = (evaluated.widgets.iter())
-        .find(|widget| widget.key == key)
+        .find(|widget| widget.id == key)
         .unwrap_or_else(|| panic!("the widget `{key}` draws: {:#?}", evaluated.widgets));
     let variable = widget
         .variable()
@@ -694,7 +694,7 @@ FROM vega_datasets.cars
         .evaluate(&HostInputs::sized(640.0, 400.0))
         .unwrap();
     let slider = (evaluated.widgets.iter())
-        .find(|widget| widget.key == "bins")
+        .find(|widget| widget.id == "bins")
         .expect("the slider draws");
     assert_eq!(evaluator.widget_value(slider), value);
 }
@@ -956,7 +956,7 @@ FROM vega_datasets.cars
     let host = avenger_style::HostInputs::sized(640.0, 400.0);
     let evaluated = evaluator.evaluate(&host).unwrap();
     let slider = (evaluated.widgets.iter())
-        .find(|widget| widget.key == "least")
+        .find(|widget| widget.id == "least")
         .expect("the slider draws");
     assert_eq!(evaluator.widget_value(slider), WidgetValue::Number(3.0));
     assert_eq!(evaluator.variables()["least"].null_count(), 1);

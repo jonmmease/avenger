@@ -8,7 +8,7 @@ use arrow::datatypes::DataType;
 use avenger_chart::{
     layer::{CoordKind, LayerRef, MarkMessage},
     proto::{self, encoding, layer_tool, node::Node, plot::Coord, select, tool, widget},
-    resolve::{PlotRef, Resolved, ScaleGroup, WidgetGroup, WidgetSite},
+    resolve::{PlotRef, Resolved, ScaleGroup, WidgetSite},
     Chart, FitKind,
 };
 use avenger_style::{Element, NodeId, StyleTree};
@@ -75,14 +75,11 @@ pub(crate) struct StyleNodes {
     /// The `facet` of each concat or wrap with a facet that shows, by the path of the concat or
     /// the wrap.
     pub(crate) facets: HashMap<String, FacetNodes>,
-    /// The nodes of each widget group that a plot declares: its `widget`, under the `plot` of the
-    /// node that holds the plots of the group, and the parts that its kind draws, in the order of
-    /// `Resolved::widgets`. `None` for a group of leaves alone, which draws in no guide area.
-    pub(crate) widgets: Vec<Option<WidgetNodes>>,
-    /// The nodes of each widget leaf: its `widget`, under the `plot` of the concat or the wrap that
-    /// holds the leaf, or under the root `chart` for a chart whose root is the leaf, and the parts
-    /// that its kind draws, in the order of `Tree::leaves`.
-    pub(crate) leaves: Vec<WidgetNodes>,
+    /// The nodes of each widget, in the order of `Resolved::widgets`: its `widget` and the parts
+    /// that its kind draws. The `widget` of plots is under the `plot` of the node that holds the
+    /// plots, and the `widget` of a leaf is under the `plot` of the concat or the wrap that holds
+    /// the leaf, or under the root `chart` for a chart whose root is the leaf.
+    pub(crate) widgets: Vec<WidgetNodes>,
 }
 
 impl StyleNodes {
@@ -214,39 +211,28 @@ pub(crate) fn build(
         store_marks(&mut tree, plot_node, resolved, plot_ref);
     }
 
-    // The `widget` of a group under `parent`, with the id of a leaf, and its parts.
-    let widget = |tree: &mut Styled, parent: NodeId, group: &WidgetGroup, id: &str| {
+    // The `widget` of each widget, with its id and its parts: under the `plot` of the node that
+    // holds its plots, or for a leaf, under the `plot` of the concat or the wrap that holds the
+    // leaf.
+    let mut widgets = Vec::with_capacity(resolved.widgets.len());
+    for group in &resolved.widgets {
+        let parent = match group.members[0].site {
+            WidgetSite::Plot(_) => nodes[owner_path(&nodes, &group.owner)].plot,
+            // The leaf of a chart whose root is a leaf has no node above it but the root
+            // `chart`.
+            WidgetSite::Leaf(leaf) => match resolved.tree.leaves[leaf].path.as_str() {
+                "root.widget" => chart_node,
+                path => nodes[owner_path(&nodes, path)].plot,
+            },
+        };
         let node = tree.add(parent, Element::Widget);
         if let Some(kind) = &group.widget.kind {
             tree.set_attribute(node, "type", crate::widgets::kind_name(kind));
         }
-        tree.set_attribute(node, "key", group.key.clone());
-        identify(tree, node, id, &group.widget.classes);
-        let nodes = widget_nodes(tree, node, group.widget.kind.as_ref());
-        inline::widget(tree, &nodes, &group.widget);
-        nodes
-    };
-    let mut widgets = Vec::with_capacity(resolved.widgets.len());
-    for group in &resolved.widgets {
-        let owner = crate::widgets::guide_owner(&resolved.tree, group);
-        widgets.push(owner.map(|owner| {
-            let owner = nodes[owner_path(&nodes, &owner)].plot;
-            widget(&mut tree, owner, group, "")
-        }));
-    }
-    let mut leaves = Vec::with_capacity(resolved.tree.leaves.len());
-    for (index, leaf) in resolved.tree.leaves.iter().enumerate() {
-        let group = (resolved.widgets.iter())
-            .find(|group| {
-                (group.members.iter()).any(|member| member.site == WidgetSite::Leaf(index))
-            })
-            .expect("a leaf is a member of the group of its widget");
-        // The leaf of a chart whose root is a leaf has no node above it but the root `chart`.
-        let parent = match leaf.path.as_str() {
-            "root.widget" => chart_node,
-            path => nodes[owner_path(&nodes, path)].plot,
-        };
-        leaves.push(widget(&mut tree, parent, group, &leaf.leaf.id));
+        identify(&mut tree, node, &group.id, &group.widget.classes);
+        let widget = widget_nodes(&mut tree, node, group.widget.kind.as_ref());
+        inline::widget(&mut tree, &widget, &group.widget);
+        widgets.push(widget);
     }
 
     let nodes = StyleNodes {
@@ -259,7 +245,6 @@ pub(crate) fn build(
         guides,
         facets,
         widgets,
-        leaves,
     };
     (tree.tree, nodes, tree.warnings)
 }

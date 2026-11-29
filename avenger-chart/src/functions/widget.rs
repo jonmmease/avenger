@@ -580,7 +580,6 @@ fn describe(error: ChartError) -> String {
                 .map(|step| step.split('[').next().unwrap_or(step))
                 .find(|step| !matches!(*step, "root" | "widget") && !KINDS.contains(step));
             match option {
-                Some("key") => format!("`id`: {reason}"),
                 Some(option) if option != "target" => format!("`{option}`: {reason}"),
                 _ => reason,
             }

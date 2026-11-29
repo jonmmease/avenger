@@ -80,7 +80,7 @@ pub(crate) fn states(chart: &Chart) -> Result<BTreeMap<String, SelectionState>> 
 }
 
 /// A clause of the format as avenger-selection holds it, with its owner: the id of a plot or of
-/// a layer, or the key of a widget.
+/// a layer, or the id of a widget.
 pub(crate) fn clause(values: &impl Values, clause: &proto::Clause) -> Result<Clause> {
     let mut converted = Clause::new(clause.owner.as_str());
     for value in &clause.partition {

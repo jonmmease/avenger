@@ -148,12 +148,12 @@ impl Composition {
                     ));
                 }
                 for (index, widget) in widgets.iter().enumerate() {
-                    if widgets[..index].iter().any(|other| other.key == widget.key) {
+                    if widgets[..index].iter().any(|other| other.id == widget.id) {
                         return Err(ArgError::composition(format!(
                             "layer() holds two copies of the widget `{}`, and a plot holds \
                              one: keep one copy of the widget among the charts that the plot \
                              overlays",
-                            widget.key
+                            widget.id
                         )));
                     }
                 }

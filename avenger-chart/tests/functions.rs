@@ -986,7 +986,6 @@ fn leaf(chart: &Chart) -> &proto::Widget {
     let Some(proto::node::Node::Widget(leaf)) = &chart.root().node else {
         panic!("the root is a widget leaf")
     };
-    assert_eq!(leaf.id, "", "a leaf of a widget function has no id");
     leaf.widget.as_ref().expect("a widget")
 }
 
@@ -1064,7 +1063,7 @@ fn a_slider_fits_its_domain_to_the_extent_of_its_column() {
         .chart(Some(numbers(&[1970.0, 1982.0])), NONE)
         .unwrap();
     let widget = leaf(&chart);
-    assert_eq!(widget.key, "years");
+    assert_eq!(widget.id, "years");
     assert_eq!(widget.title.as_ref().unwrap().text, "Year");
     assert_eq!(widget.width, Some(240.0));
     assert_eq!(widget.classes, ["filter"]);
@@ -1114,7 +1113,7 @@ fn an_explicit_domain_holds_constants_of_the_type_of_the_column() {
     let chart = template.chart(None, NONE).unwrap();
     let widget = leaf(&chart);
     // A widget without an id takes the key that the format gives it: the name of its selection.
-    assert_eq!(widget.key, "f");
+    assert_eq!(widget.id, "f");
     let Some(proto::widget::Kind::Slider(slider)) = &widget.kind else {
         panic!("a slider")
     };
@@ -1385,7 +1384,7 @@ fn layer_moves_the_widgets_of_its_charts_into_its_plot() {
         let Some(proto::node::Node::Plot(plot)) = &chart.root().node else {
             panic!("the root is a plot")
         };
-        let keys: Vec<&str> = plot.widgets.iter().map(|w| w.key.as_str()).collect();
+        let keys: Vec<&str> = plot.widgets.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(keys, ["low"]);
         assert_eq!(chart.selections().len(), 1);
     }
@@ -1527,7 +1526,7 @@ fn a_widget_of_a_variable_declares_the_variable_with_its_first_value() {
     let widget = leaf(&chart);
     assert_eq!(widget.variable(), Some("v"));
     // A widget without an id takes the key that the format gives it: the name of its variable.
-    assert_eq!(widget.key, "v");
+    assert_eq!(widget.id, "v");
     let [variable] = chart.variables() else {
         panic!("one variable: {:?}", chart.variables());
     };

@@ -379,7 +379,7 @@ fn a_widget_of_one_cell_takes_no_id_of_a_mark_of_another_cell() {
     assert!(
         id.starts_with(
             "reports/ids.qmd:7:66: error: the id `cars` names a mark and this widget, and an \
-             id names one thing"
+             id names one part"
         ),
         "{stdout}"
     );

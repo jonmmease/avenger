@@ -1471,7 +1471,7 @@ fn with_widget(
 /// A widget of `kind` that writes `filters` over the column `a`.
 fn widget(kind: proto::widget::Kind) -> proto::Widget {
     let mut widget = proto::Widget {
-        key: "a".to_string(),
+        id: "a".to_string(),
         kind: Some(kind),
         ..Default::default()
     };
@@ -1596,30 +1596,29 @@ fn a_widget_names_its_selection_and_its_kind() {
 }
 
 #[test]
-fn a_widget_without_a_key_takes_the_name_of_its_selection() {
+fn a_widget_without_an_id_takes_the_name_of_its_selection() {
     let mut keyless = widget(slider(proto::SliderComparison::AtLeast, None));
-    keyless.key.clear();
+    keyless.id.clear();
     let chart = read(with_widget(keyless, vec![ends()])).unwrap();
     let mut message = chart.message().clone();
-    assert_eq!(plot_mut(&mut message).widgets[0].key, "filters");
+    assert_eq!(plot_mut(&mut message).widgets[0].id, "filters");
 }
 
 #[test]
-fn two_widgets_of_one_selection_without_keys_in_one_plot_fail_at_the_default_key() {
+fn two_widgets_of_one_selection_without_ids_in_one_plot_fail_at_the_default_id() {
     let keyless = || {
         let mut keyless = widget(slider(proto::SliderComparison::AtLeast, None));
-        keyless.key.clear();
+        keyless.id.clear();
         keyless
     };
     let mut parts = with_widget(keyless(), vec![ends()]);
     plot_mut(&mut parts.0).widgets.push(keyless());
     let error = read(parts).unwrap_err().to_string();
     assert!(
-        error.contains("root.plot.widgets[1].key")
-            && error.contains("declares the key `filters` at most once")
-            && error
-                .contains("`filters` is the default key of a widget of the selection `filters`")
-            && error.contains("give each widget an explicit `key`"),
+        error.contains("root.plot.widgets[1].id")
+            && error.contains("declares the id `filters` of a widget at most once")
+            && error.contains("`filters` is the default id of a widget of the selection `filters`")
+            && error.contains("give each widget an explicit `id`"),
         "{error}"
     );
 }
@@ -1751,7 +1750,7 @@ fn table_free(
             let scatter = parts.0.root.take().unwrap();
             parts.0.root = Some(concat(
                 proto::Direction::Row,
-                vec![support::leaf("", widget), scatter],
+                vec![support::leaf(widget), scatter],
             ));
         }
     }
@@ -1848,9 +1847,9 @@ fn a_widget_reads_no_table() {
     }
 }
 
-/// A plot declares a key at most once among its widgets.
+/// A plot declares an id at most once among its widgets.
 #[test]
-fn a_plot_declares_a_key_once_among_its_widgets() {
+fn a_plot_declares_the_id_of_a_widget_once() {
     let checkboxes = || {
         widget(proto::widget::Kind::Checkboxes(proto::CheckboxesWidget {
             domain: explicit_domain(0),
@@ -1861,8 +1860,8 @@ fn a_plot_declares_a_key_once_among_its_widgets() {
     plot_mut(&mut parts.0).widgets.push(checkboxes());
     invalid(
         parts,
-        "root.plot.widgets[1].key",
-        "a plot declares the key `a` at most once",
+        "root.plot.widgets[1].id",
+        "a plot declares the id `a` of a widget at most once",
     );
 }
 
@@ -1888,13 +1887,12 @@ fn a_widget_width_is_positive_and_a_leaf_has_a_widget() {
 /// A chart whose root is a widget leaf holds no table.
 #[test]
 fn a_chart_of_one_widget_leaf_reads() {
-    let mut message = chart(leaf(
-        "",
-        widget(proto::widget::Kind::Radio(proto::RadioWidget {
+    let mut message = chart(leaf(widget(proto::widget::Kind::Radio(
+        proto::RadioWidget {
             domain: explicit_domain(0),
             ..Default::default()
-        })),
-    ));
+        },
+    ))));
     message.selections = vec![Selection {
         name: "filters".to_string(),
         resolution: proto::SelectionResolution::Intersect as i32,

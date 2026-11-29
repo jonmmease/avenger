@@ -54,7 +54,7 @@ impl WidgetControls {
             .map(|widget| {
                 format!(
                     "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
-                    widget.key,
+                    widget.id,
                     widget.target,
                     widget.title,
                     widget.spec,
@@ -66,9 +66,9 @@ impl WidgetControls {
             .collect::<Vec<_>>()
             .join("\n");
         self.drawings = (widgets.iter().enumerate())
-            .flat_map(|(index, widget)| {
-                (widget.rects.iter())
-                    .map(move |[x, y, width, height]| (index, Rect::new(*x, *y, *width, *height)))
+            .map(|(index, widget)| {
+                let [x, y, width, height] = widget.rect;
+                (index, Rect::new(x, y, width, height))
             })
             .take(SLOTS)
             .collect();

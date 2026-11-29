@@ -40,8 +40,8 @@ enum SelectionResolution {
 // conditions that a row matches when it matches all of them.
 message Clause {
   // The owner: the id of the plot or the layer that declares the tool that wrote the clause, which
-  // with `partition` names it, as `Node` describes, or the key of the widget that wrote the
-  // clause, a widget of the selection. An id names one thing, so the key of a widget is the id of
+  // with `partition` names it, as `Node` describes, or the id of the widget that wrote the
+  // clause, a widget of the selection. An id names one thing, so the id of a widget is the id of
   // no plot and of no layer.
   string owner = 1;
   // The conditions, at least one. A row matches the clause when it matches every condition, so

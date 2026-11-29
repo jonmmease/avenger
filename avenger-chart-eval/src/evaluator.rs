@@ -752,13 +752,12 @@ impl ChartEvaluator {
                 .labels(plot, fit, guide.labels[side].0, slot);
             marks.extend(labels.map(SceneMark::from));
         }
-        // Each drawing of each widget, in its slab or in the box of its leaf, at the value of its
+        // Each widget that draws, in its slab or in the box of its leaf, at the value of its
         // clause or of its variable.
-        let mut widgets: Vec<EvaluatedWidget> = (prepared.widgets.iter())
-            .map(|widget| widget.evaluated.clone())
-            .collect();
-        for (widget, slot) in layout::widget_slots(&prepared.widgets, &prepared.lowered, &solution)
-        {
+        let mut slots = layout::widget_slots(&prepared.widgets, &prepared.lowered, &solution);
+        slots.sort_by_key(|(widget, _)| *widget);
+        let mut widgets: Vec<EvaluatedWidget> = Vec::new();
+        for (widget, slot) in slots {
             let prepared_widget = &prepared.widgets[widget];
             let evaluated = &prepared_widget.evaluated;
             let value = self.widget_value(evaluated);
@@ -766,14 +765,17 @@ impl ChartEvaluator {
             if self.draws_widgets {
                 marks.push(
                     SceneGroup {
-                        name: format!("widget {}", evaluated.key),
+                        name: format!("widget {}", evaluated.id),
                         marks: drawn,
                         ..Default::default()
                     }
                     .into(),
                 );
             }
-            widgets[widget].rects.push(rect);
+            widgets.push(EvaluatedWidget {
+                rect,
+                ..evaluated.clone()
+            });
         }
         self.rects = rects;
         Ok(EvaluatedChart {
@@ -1502,7 +1504,7 @@ pub enum Written {
 /// The names of the owners of the clauses that the chart of `resolved` can hold of its own: the
 /// ids of its plots, its layers, and its nodes, and the keys of its widgets.
 fn clause_owners(resolved: &Resolved) -> BTreeSet<String> {
-    let widgets = resolved.widgets.iter().map(|group| group.key.clone());
+    let widgets = resolved.widgets.iter().map(|group| group.id.clone());
     (resolved.tree.identities())
         .filter_map(|(identity, _)| identity.given_id().map(String::from))
         .chain(widgets)
@@ -1803,7 +1805,6 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
             resolved,
             styles,
             nodes: &nodes.widgets,
-            leaves: &nodes.leaves,
             held: &state.held,
             engine,
         },

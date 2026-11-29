@@ -1,4 +1,4 @@
-//! The rules of the widgets that plots and leaves declare, each alone: its key, its target, and
+//! The rules of the widgets that plots and leaves declare, each alone: its id, its target, and
 //! its kind, with the domain, the step, the value, and the labels of the kind, and the rules of
 //! the chart's variables. A widget reads no table, so its values have the type of its domain.
 
@@ -60,20 +60,20 @@ impl Checker<'_> {
         )
     }
 
-    /// Checks the widgets that the plot at `path` declares, at most one for each key.
+    /// Checks the widgets that the plot at `path` declares, at most one for each id.
     pub(super) fn widgets(&self, widgets: &[proto::Widget], path: &str) -> Result<()> {
         for (index, declared) in widgets.iter().enumerate() {
             let path = format!("{path}.widgets[{index}]");
             if widgets[..index]
                 .iter()
-                .any(|earlier| earlier.key == declared.key)
+                .any(|earlier| earlier.id == declared.id)
             {
                 return Err(fail(
-                    format!("{path}.key"),
+                    format!("{path}.id"),
                     format!(
-                        "a plot declares the key `{}` at most once{}",
-                        declared.key,
-                        declared.default_key_hint()
+                        "a plot declares the id `{}` of a widget at most once{}",
+                        declared.id,
+                        declared.default_id_hint()
                     ),
                 ));
             }

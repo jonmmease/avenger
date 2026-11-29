@@ -53,7 +53,7 @@ fn a_slider_stands_above_its_plot_at_the_value_of_its_clause() {
             .step(100.0)
             .readout(Labels::builder().format(",.0f")),
     )
-    .key("weight")
+    .id("weight")
     .title("Weight at least");
     let clause =
         Clause::new([Condition::range(ValueRange::new("weight").low(2500.0))]).owner("weight");
@@ -79,9 +79,7 @@ fn a_slider_stands_above_its_plot_at_the_value_of_its_clause() {
         WidgetValue::Number(2500.0)
     );
     // The widget stands above the plot.
-    let [rect] = &widget.rects[..] else {
-        panic!("one drawing: {:?}", widget.rects);
-    };
+    let rect = widget.rect;
     let plot = plot_rect(&evaluated);
     assert!(rect[1] + rect[3] <= plot[1], "{rect:?} {plot:?}");
 }
@@ -92,12 +90,12 @@ fn a_radio_group_and_a_check_box_list_list_their_items() {
         RadioWidget::new(SelectionTarget::new("filter", "origin"), fit("origin"))
             .clear_label("All"),
     )
-    .key("origin");
+    .id("origin");
     let checkboxes = Widget::checkboxes(CheckboxesWidget::new(
         SelectionTarget::new("filter", "cylinders"),
         fit("cylinders"),
     ))
-    .key("cylinders");
+    .id("cylinders");
     let clause =
         Clause::new([Condition::set([SetColumn::new("origin", ["Japan"])])]).owner("origin");
     let chart = cars_with(vec![radio, checkboxes], vec![clause], Some(Side::Right));
@@ -121,7 +119,7 @@ fn a_radio_group_and_a_check_box_list_list_their_items() {
     );
     // Both stand right of the plot, the check box list below the radio group.
     let plot = plot_rect(&evaluated);
-    let (radio, checkboxes) = (radio.rects[0], checkboxes.rects[0]);
+    let (radio, checkboxes) = (radio.rect, checkboxes.rect);
     assert!(radio[0] >= plot[0] + plot[2], "{radio:?} {plot:?}");
     assert_eq!(checkboxes[0], radio[0]);
     assert!(
@@ -136,12 +134,12 @@ fn widgets_on_a_dark_host_draw_for_a_dark_surface() {
         RadioWidget::new(SelectionTarget::new("filter", "origin"), fit("origin"))
             .clear_label("All"),
     )
-    .key("origin");
+    .id("origin");
     let checkboxes = Widget::checkboxes(CheckboxesWidget::new(
         SelectionTarget::new("filter", "cylinders"),
         fit("cylinders"),
     ))
-    .key("cylinders");
+    .id("cylinders");
     let clause =
         Clause::new([Condition::set([SetColumn::new("origin", ["Japan"])])]).owner("origin");
     let chart = cars_with(vec![radio, checkboxes], vec![clause], Some(Side::Right));
@@ -162,10 +160,10 @@ fn widgets_share_a_row_until_their_side_is_full() {
             .comparison(SliderComparison::AtLeast)
             .step(100.0),
     )
-    .key("weight")
+    .id("weight")
     .title("Weight at least");
     let checkbox = |key: &str, checkbox: CheckboxWidgetBuilder, title: &str| {
-        Widget::checkbox(checkbox).key(key).title(title)
+        Widget::checkbox(checkbox).id(key).title(title)
     };
     let eight = CheckboxWidget::new(SelectionTarget::new("filter", "cylinders")).value(8_i64);
     let japan = CheckboxWidget::new(SelectionTarget::new("filter", "origin")).value("Japan");
@@ -180,7 +178,7 @@ fn widgets_share_a_row_until_their_side_is_full() {
     );
     let rows = |evaluated: &EvaluatedChart| {
         (evaluated.widgets.iter())
-            .map(|widget| widget.rects[0][1])
+            .map(|widget| widget.rect[1])
             .collect::<Vec<_>>()
     };
 
@@ -191,7 +189,7 @@ fn widgets_share_a_row_until_their_side_is_full() {
         panic!("three widgets: {:#?}", wide.widgets);
     };
     assert!(first == second && second == third, "{:?}", rows(&wide));
-    let [slider, eight, _] = [0, 1, 2].map(|index| wide.widgets[index].rects[0]);
+    let [slider, eight, _] = [0, 1, 2].map(|index| wide.widgets[index].rect);
     assert!(eight[0] >= slider[0] + slider[2], "{eight:?} {slider:?}");
 
     // A narrow one moves the widgets that pass its width to a row farther out.
@@ -199,7 +197,7 @@ fn widgets_share_a_row_until_their_side_is_full() {
     assert!(narrow.warnings.is_empty(), "{:#?}", narrow.warnings);
     let rows = rows(&narrow);
     let plot = plot_rect(&narrow);
-    let bottom = narrow.widgets[0].rects[0][1] + narrow.widgets[0].rects[0][3];
+    let bottom = narrow.widgets[0].rect[1] + narrow.widgets[0].rect[3];
     assert!(bottom <= plot[1], "{rows:?} {plot:?}");
     assert!(rows.iter().any(|&row| row < rows[0]), "{rows:?}");
 }
@@ -209,7 +207,7 @@ fn a_widget_without_a_title_takes_its_column_as_plain_text() {
     let checkbox = Widget::checkbox(
         CheckboxWidget::new(SelectionTarget::new("filter", "cylinders")).value(8_i64),
     )
-    .key("eight");
+    .id("eight");
     let chart = cars_with(vec![checkbox], Vec::new(), Some(Side::Bottom));
     let evaluated = evaluate(&chart, [360.0, 320.0]);
     let [widget] = &evaluated.widgets[..] else {
@@ -227,12 +225,12 @@ fn a_range_slider_and_a_check_box_stand_below_their_plot() {
         )
         .step(1.0),
     )
-    .key("mpg")
+    .id("mpg")
     .title("Miles per gallon");
     let checkbox = Widget::checkbox(
         CheckboxWidget::new(SelectionTarget::new("filter", "cylinders")).value(8_i64),
     )
-    .key("eight")
+    .id("eight")
     .title("Eight cylinders");
     let clauses = vec![
         Clause::new([Condition::range(
@@ -255,8 +253,8 @@ fn a_range_slider_and_a_check_box_stand_below_their_plot() {
     );
     assert_eq!(evaluator.widget_value(checkbox), WidgetValue::Checked(true));
     let plot = plot_rect(&evaluated);
-    assert!(range.rects[0][1] >= plot[1] + plot[3], "{range:?}");
-    assert!(checkbox.rects[0][1] >= range.rects[0][1] + range.rects[0][3]);
+    assert!(range.rect[1] >= plot[1] + plot[3], "{range:?}");
+    assert!(checkbox.rect[1] >= range.rect[1] + range.rect[3]);
 }
 
 #[test]
@@ -265,22 +263,22 @@ fn a_widget_writes_the_clause_that_gives_its_value() {
         SliderWidget::new(SelectionTarget::new("filter", "weight"), fit("weight"))
             .comparison(SliderComparison::AtMost),
     )
-    .key("weight");
+    .id("weight");
     let radio = Widget::radio(RadioWidget::new(
         SelectionTarget::new("filter", "origin"),
         fit("origin"),
     ))
-    .key("origin");
+    .id("origin");
     let checkboxes = Widget::checkboxes(CheckboxesWidget::new(
         SelectionTarget::new("filter", "cylinders"),
         fit("cylinders"),
     ))
-    .key("cylinders");
+    .id("cylinders");
     let range = Widget::range_slider(RangeSliderWidget::new(
         SelectionTarget::new("filter", "mpg"),
         WidgetDomain::explicit(vec![10.0, 50.0]),
     ))
-    .key("mpg");
+    .id("mpg");
     let chart = cars_with(vec![slider, radio, checkboxes, range], Vec::new(), None);
     let evaluated = evaluate(&chart, [480.0, 480.0]);
     let mut evaluator = evaluator(&chart);
@@ -298,10 +296,10 @@ fn a_widget_writes_the_clause_that_gives_its_value() {
     for (widget, value) in evaluated.widgets.iter().zip(&values) {
         // The clear state of each writes no clause.
         let clear = evaluator.widget_value(widget);
-        assert!(widget.clause_for(&clear).is_none(), "{}", widget.key);
+        assert!(widget.clause_for(&clear).is_none(), "{}", widget.id);
         let written = evaluator.write_widget(widget, value);
         assert_eq!(written, Some(Written::Selection("filter".to_string())));
-        assert_eq!(&evaluator.widget_value(widget), value, "{}", widget.key);
+        assert_eq!(&evaluator.widget_value(widget), value, "{}", widget.id);
     }
     let clauses = filter(&evaluator);
     assert_eq!(clauses.len(), 4);
@@ -329,8 +327,8 @@ fn a_widget_writes_the_clause_that_gives_its_value() {
 }
 
 #[test]
-fn a_wrap_draws_a_shared_widget_once_or_beside_each_plot() {
-    let wrapped = |rules: PartRulesBuilder| {
+fn a_wrap_draws_the_widget_of_its_plots_once() {
+    let wrapped = || {
         let panels = Node::partitions(
             &cars_dataset(),
             "origin",
@@ -341,56 +339,31 @@ fn a_wrap_draws_a_shared_widget_once_or_beside_each_plot() {
                     SliderWidget::new(SelectionTarget::new("filter", "weight"), weights)
                         .comparison(SliderComparison::AtLeast),
                 )
-                .key("weight");
+                .id("weight");
                 let symbols =
                     CartesianLayer::symbol(rows, SymbolMark::builder().x("weight").y("mpg"));
                 Ok(Plot::cartesian([symbols]).widgets([slider]))
             },
         )
         .unwrap();
-        Chart::builder(
-            Wrap::builder()
-                .facet("origin")
-                .parts(rules)
-                .children(panels),
-        )
-        .number_format_syntax("d3")
-        .datetime_format_syntax("d3")
-        .selections([Selection::new("filter", SelectionResolution::Intersect)])
-        .build()
-        .unwrap()
+        Chart::builder(Wrap::builder().facet("origin").children(panels))
+            .number_format_syntax("d3")
+            .datetime_format_syntax("d3")
+            .selections([Selection::new("filter", SelectionResolution::Intersect)])
+            .build()
+            .unwrap()
     };
 
-    // By default, the wrap merges the copies into one widget that it draws once.
-    let merged = render(
-        &wrapped(PartRules::builder()),
-        [560.0, 460.0],
-        "widget-wrap-merged",
-    );
+    // The wrap holds the copies of its plots as one widget, which it draws once.
+    let merged = render(&wrapped(), [560.0, 460.0], "widget-wrap-merged");
     let [widget] = &merged.widgets[..] else {
         panic!("one widget: {:#?}", merged.widgets);
     };
-    assert_eq!(widget.rects.len(), 1);
     // The domain is the weights of every panel.
     let WidgetSpec::Slider { domain, .. } = &widget.spec else {
         panic!("a slider");
     };
     assert_eq!(*domain, [1613.0, 5140.0]);
-
-    // A rule that keeps widgets draws the one widget beside each plot.
-    let keep = PartRules::builder().widget(PartRuleKind::Keep);
-    let kept = render(&wrapped(keep), [560.0, 460.0], "widget-wrap-kept");
-    let [widget] = &kept.widgets[..] else {
-        panic!("one widget: {:#?}", kept.widgets);
-    };
-    assert_eq!(widget.rects.len(), 3);
-    for (rect, plot) in widget.rects.iter().zip(&kept.plots) {
-        assert!(
-            rect[1] + rect[3] <= plot.rect[1] + 0.5,
-            "{rect:?} {:?}",
-            plot.rect
-        );
-    }
 }
 
 #[test]
@@ -398,7 +371,7 @@ fn a_stylesheet_colors_and_places_widgets() {
     let slider = Widget::slider(
         SliderWidget::new(SelectionTarget::new("filter", "weight"), fit("weight")).step(500.0),
     )
-    .key("weight");
+    .id("weight");
     let clause = Clause::new([Condition::range(
         ValueRange::new("weight")
             .low(3000.0)
@@ -409,7 +382,7 @@ fn a_stylesheet_colors_and_places_widgets() {
     let chart = cars_with(vec![slider], vec![clause], None);
     let mut evaluator = avenger_chart_eval::ChartEvaluator::new(
         chart,
-        cascade_with("widget[key=weight] { accent-color: darkorange; orient: left; }"),
+        cascade_with("#weight { accent-color: darkorange; orient: left; }"),
         engine(),
         avenger_chart_eval::Registry::new(),
     )
@@ -425,9 +398,9 @@ fn a_stylesheet_colors_and_places_widgets() {
     );
     let plot = plot_rect(&evaluated);
     assert!(
-        widget.rects[0][0] + widget.rects[0][2] <= plot[0],
+        widget.rect[0] + widget.rect[2] <= plot[0],
         "{:?}",
-        widget.rects
+        widget.rect
     );
 }
 
@@ -437,7 +410,7 @@ fn a_focus_visible_rule_styles_the_focus_ring_of_widgets() {
         let slider = Widget::slider(
             SliderWidget::new(SelectionTarget::new("filter", "weight"), fit("weight")).step(500.0),
         )
-        .key("weight");
+        .id("weight");
         let clause = Clause::new([Condition::range(
             ValueRange::new("weight")
                 .low(3000.0)
@@ -466,7 +439,7 @@ fn a_focus_visible_rule_styles_the_focus_ring_of_widgets() {
     let styled = style("widget:focus-visible { outline: 3 solid red; outline-offset: 1; }");
     assert_eq!(styled.focus_color, [1.0, 0.0, 0.0, 1.0]);
     assert_eq!((styled.focus_width, styled.focus_offset), (3.0, 1.0));
-    let none = style("widget[key=weight]:focus-visible { outline-style: none; }");
+    let none = style("#weight:focus-visible { outline-style: none; }");
     assert_eq!(none.focus_width, 0.0);
 }
 
@@ -482,10 +455,10 @@ fn mode_widgets_turn_the_modes_that_decide_the_active_tools() {
     .id("points");
     let widgets = [
         Widget::mode(ModeWidget::group("drag"))
-            .key("drag")
+            .id("drag")
             .orient(Side::Right),
         Widget::mode(ModeWidget::toggle("tooltips"))
-            .key("tooltips")
+            .id("tooltips")
             .orient(Side::Right),
     ];
     let tools = [
@@ -573,7 +546,7 @@ fn weight_slider() -> WidgetBuilder {
         .step(100.0)
         .readout(Labels::builder().format(",.0f")),
     )
-    .key("weight")
+    .id("weight")
     .title("Weight at least")
 }
 
@@ -587,7 +560,7 @@ fn year_slider() -> WidgetBuilder {
         .step(1.0)
         .readout(Labels::builder().format("d")),
     )
-    .key("year")
+    .id("year")
     .title("Years")
 }
 
@@ -597,7 +570,7 @@ fn origin_boxes() -> WidgetBuilder {
         SelectionTarget::new("filter", "origin"),
         WidgetDomain::explicit(vec!["Europe", "Japan", "USA"]),
     ))
-    .key("origin")
+    .id("origin")
     .title("Origin")
 }
 
@@ -617,16 +590,13 @@ fn render_natural(chart: &Chart, name: &str) -> EvaluatedChart {
     evaluated
 }
 
-/// The one rectangle of the widget `key` that draws in the cell of a leaf.
+/// The rectangle of the widget `key`, which draws in the cell of a leaf.
 #[track_caller]
 fn leaf_rect(evaluated: &EvaluatedChart, key: &str) -> [f32; 4] {
     let widget = (evaluated.widgets.iter())
-        .find(|widget| widget.key == key && widget.leaf.is_some())
+        .find(|widget| widget.id == key && widget.leaf.is_some())
         .unwrap_or_else(|| panic!("a leaf of `{key}`"));
-    let [rect] = &widget.rects[..] else {
-        panic!("one drawing: {:?}", widget.rects);
-    };
-    *rect
+    widget.rect
 }
 
 #[test]
@@ -683,7 +653,7 @@ fn a_column_of_leaves_gives_them_one_width() {
     assert!(rects[1][1] >= rects[0][1] + rects[0][3], "{rects:?}");
     assert!(rects[2][1] >= rects[1][1] + rects[1][3], "{rects:?}");
     // The summary of the years gives the extent of the range slider.
-    let years = (evaluated.widgets.iter()).find(|widget| widget.key == "year");
+    let years = (evaluated.widgets.iter()).find(|widget| widget.id == "year");
     let WidgetSpec::RangeSlider { domain, .. } = &years.unwrap().spec else {
         panic!("a range slider");
     };
@@ -707,7 +677,7 @@ fn a_column_of_leaves_gives_them_one_width() {
 #[test]
 fn a_leaf_beside_a_plot_takes_the_width_of_its_content() {
     let row = Concat::new(Direction::Row).children([
-        NodeBuilder::from(WidgetNode::new(origin_boxes()).id("origins")),
+        NodeBuilder::from(WidgetNode::new(origin_boxes())),
         cars_plot().into(),
     ]);
     let chart = Chart::builder(row).selections(filter()).build().unwrap();
@@ -720,10 +690,10 @@ fn a_leaf_beside_a_plot_takes_the_width_of_its_content() {
     assert_eq!(leaf[2], leaf_rect(&natural, "origin")[2]);
     assert!(leaf[0] + leaf[2] <= plot[0], "{leaf:?} {plot:?}");
     assert!(plot[2] > 200.0, "{plot:?}");
-    // A stylesheet selects the leaf by its id and sets its width.
+    // A stylesheet selects the widget of the leaf by its id and sets its width.
     let styled = ChartEvaluator::new(
         chart.clone(),
-        cascade_with("#origins { width: 200px }"),
+        cascade_with("#origin { width: 200px }"),
         engine(),
         Registry::new(),
     );
@@ -909,50 +879,25 @@ fn a_widget_of_a_plot_draws_in_its_guide_area_at_its_width() {
     // Both stand above the plot, the slider at its width and the list at the width of its items.
     let plot = plot_rect(&evaluated);
     for widget in [slider, boxes] {
-        let rect = widget.rects[0];
+        let rect = widget.rect;
         assert!(rect[1] + rect[3] <= plot[1], "{rect:?} {plot:?}");
     }
-    assert_eq!(slider.rects[0][2], 240.0);
-    assert!(boxes.rects[0][2] < 240.0, "{:?}", boxes.rects);
-    // The widget writes the clause of its key, which no layer declares.
+    assert_eq!(slider.rect[2], 240.0);
+    assert!(boxes.rect[2] < 240.0, "{:?}", boxes.rect);
+    // The widget writes the clause of its id, which no layer declares.
     let mut evaluator = evaluator(&chart);
     evaluator.write_widget(slider, &WidgetValue::Number(3000.0));
     let clauses = &evaluator.selections()["filter"].clauses;
     assert_eq!(clauses.len(), 1);
-    assert_eq!(clauses[0].owner, slider.owner());
+    assert_eq!(clauses[0].owner, slider.id);
 }
 
-/// A leaf and a widget of a plot with one key are one widget, which draws in the cell of the leaf
-/// and in the guide area of the plot, and shows one value in both places.
+/// The style tree holds one `widget` for each widget, with its id: the widget of a leaf under the
+/// node that holds the leaf, and the widget of plots under the node that holds them.
 #[test]
-fn a_leaf_and_a_widget_of_a_plot_with_one_key_draw_one_widget_in_two_places() {
+fn the_style_tree_holds_a_widget_for_each_widget() {
     let row = Concat::new(Direction::Row).children([
-        NodeBuilder::from(WidgetNode::new(origin_boxes())),
-        cars_plot().widgets([origin_boxes()]).into(),
-    ]);
-    let chart = Chart::builder(row).selections(filter()).build().unwrap();
-    let evaluated = evaluate(&chart, [520.0, 300.0]);
-    let [guide, leaf] = &evaluated.widgets[..] else {
-        panic!("two places: {:#?}", evaluated.widgets);
-    };
-    assert_eq!(guide.leaf, None);
-    assert_eq!(leaf.leaf.as_deref(), Some("root.concat.children[0].widget"));
-    assert_eq!(guide.owner(), leaf.owner());
-    assert_eq!((guide.rects.len(), leaf.rects.len()), (1, 1));
-    // The copy of the plot stands above its plot, and not above the row.
-    let plot = plot_rect(&evaluated);
-    assert!(guide.rects[0][0] >= plot[0], "{:?} {plot:?}", guide.rects);
-    let mut evaluator = evaluator(&chart);
-    evaluator.write_widget(leaf, &WidgetValue::Items(vec![1]));
-    assert_eq!(evaluator.widget_value(guide), WidgetValue::Items(vec![1]));
-}
-
-/// The style tree holds a `widget` for each leaf, under the node that holds the leaf, with the
-/// leaf's id, and a `widget` for the copies of plots and layers, under the node that holds them.
-#[test]
-fn the_style_tree_holds_a_widget_for_each_leaf() {
-    let row = Concat::new(Direction::Row).children([
-        NodeBuilder::from(WidgetNode::new(origin_boxes().classes(["panel"])).id("origins")),
+        NodeBuilder::from(WidgetNode::new(origin_boxes().classes(["panel"]))),
         cars_plot().widgets([weight_slider()]).into(),
     ]);
     let chart = (Chart::builder(row).number_format_syntax("d3"))
@@ -973,27 +918,18 @@ fn the_style_tree_holds_a_widget_for_each_leaf() {
             (
                 node.id.as_deref(),
                 node.attribute_str("type"),
-                node.attribute_str("key"),
                 parent.and_then(|parent| parent.attribute_str("type")),
             )
         })
         .collect();
-    // The widget of the plot stands under its plot, and the leaf under the row.
+    // The leaf stands under the row, and the widget of the plot under its plot, in the order of
+    // the chart's widgets.
     assert_eq!(
         described,
         [
-            (None, Some("slider"), Some("weight"), Some("cartesian")),
-            (
-                Some("origins"),
-                Some("checkboxes"),
-                Some("origin"),
-                Some("hconcat")
-            ),
+            (Some("origin"), Some("checkboxes"), Some("hconcat")),
+            (Some("weight"), Some("slider"), Some("cartesian")),
         ]
-    );
-    assert_eq!(
-        tree.node(tree.nodes().last().unwrap()).element,
-        Element::Label
     );
 
     // The widget of a chart whose root is a leaf stands under the root `chart`.

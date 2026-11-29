@@ -517,7 +517,7 @@ const WIDGET_ID_NOTE: &str = "A widget without an `id` takes one that names its 
      the call's number among the calls of the script that take a generated id, the widgets and \
      the marks with select tools, such as `slider_1`. `selected(f, exclude => 'slider_1')` skips \
      the clauses of the widget, as it skips those of a mark. One widget sets a variable, so the \
-     calls that show the widget of a variable in two places take one `id`.";
+     calls that show the widget of a variable in two cells of a document take one `id`.";
 
 /// The aggregate of a widget, which builds the chart of the widget over the rows of a group: its
 /// target and its column by position, then its options by name. The form reports the errors of

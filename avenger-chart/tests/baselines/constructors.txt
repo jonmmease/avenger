@@ -46,7 +46,7 @@ subtitle(text, font_family, font_size, font_weight, color)
   font_size: number
   font_weight: number
   color: string
-part_rules(axis_ticks, axis_labels, axis_title, legend, facet_labels, facet_title, attribution, widget)
+part_rules(axis_ticks, axis_labels, axis_title, legend, facet_labels, facet_title, attribution)
   axis_ticks: one of keep, collapse, merge
   axis_labels: one of keep, collapse, merge
   axis_title: one of keep, collapse, merge
@@ -54,7 +54,6 @@ part_rules(axis_ticks, axis_labels, axis_title, legend, facet_labels, facet_titl
   facet_labels: one of keep, collapse, merge
   facet_title: one of keep, collapse, merge
   attribution: one of keep, collapse, merge
-  widget: one of keep, collapse, merge
 track(value, length, share, max)
   value (positional): integer -> length; float -> length
   length: number

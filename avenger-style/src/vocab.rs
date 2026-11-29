@@ -116,7 +116,7 @@ impl Element {
             Element::Legend => &["type", "channel", "scale", "kind"],
             Element::Scale => &["type", "channel", "kind", "marks"],
             Element::Facet => &["type"],
-            Element::Widget => &["type", "key"],
+            Element::Widget => &["type"],
             _ => &[],
         }
     }

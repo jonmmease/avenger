@@ -36,8 +36,7 @@ pub(super) struct Write {
     pub writer: Writer,
 }
 
-/// The id of a call whose chart owns clauses of selections by it: a mark, the plot of a layer, or
-/// a widget.
+/// The id of a call of a mark, a composition, or a widget, which names a part of its chart.
 #[derive(Clone, Debug)]
 pub(super) struct OwnerId {
     pub id: String,
@@ -54,6 +53,8 @@ pub(super) struct OwnerId {
 pub(super) enum Owner {
     Mark,
     Layer,
+    /// A concat or a facet.
+    Composition,
     Widget,
 }
 
@@ -62,6 +63,7 @@ impl Owner {
         match self {
             Owner::Mark => "mark",
             Owner::Layer => "layer",
+            Owner::Composition => "composition",
             Owner::Widget => "widget",
         }
     }
@@ -289,10 +291,11 @@ impl Pass<'_> {
         }
     }
 
-    /// The errors of the ids that name two things. The id of a mark and the id of the plot of a
-    /// layer own the clauses of their select tools, and the id of a widget owns the clause of
-    /// the widget, so a widget whose id a mark or a layer has is an error, at the later call.
-    /// The calls of one id that are widgets are copies of one widget.
+    /// The errors of the ids that name two things. An id names one part of the charts of a
+    /// script: the id of a mark and of a layer own the clauses of their select tools, the id of
+    /// a widget owns the clause of the widget, and a stylesheet selects each part by its id. So
+    /// a widget whose id a mark, a layer, or another composition has is an error, at the later
+    /// call. The calls of one id that are widgets are one widget.
     pub(super) fn check_ids(&mut self) {
         let mut ids = std::mem::take(&mut self.owner_ids);
         ids.sort_by_key(|id| (id.call.start(), id.call.end()));
@@ -307,8 +310,7 @@ impl Pass<'_> {
                     later.at,
                     format!(
                         "the id `{}` names a {other} and this {this}, and an id names one \
-                         thing, which owns its clauses of a selection: give this {this} another \
-                         `id`",
+                         part of the charts of a script: give this {this} another `id`",
                         later.id
                     ),
                 );

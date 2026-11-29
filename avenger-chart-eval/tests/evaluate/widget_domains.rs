@@ -299,14 +299,14 @@ fn a_summary_domain_fits_its_values_by_its_fit_fields() {
             SelectionTarget::new("filter", "weight"),
             domain,
         ))
-        .key(key)
+        .id(key)
     };
     let boxes = |key: &str, domain: WidgetDomainBuilder| {
         Widget::checkboxes(CheckboxesWidget::new(
             SelectionTarget::new("filter", "origin"),
             domain,
         ))
-        .key(key)
+        .id(key)
     };
     let summary = |values: Vec<f64>| WidgetSummaryDomain::new(values);
     let origins = || {
@@ -358,7 +358,7 @@ fn a_summary_domain_fits_its_values_by_its_fit_fields() {
     let (_, widgets, warnings) = widgets_of(&chart);
     assert!(warnings.is_empty(), "{warnings:#?}");
     let widget = |key: &str| {
-        (widgets.iter().find(|widget| widget.key == key)).unwrap_or_else(|| panic!("`{key}`"))
+        (widgets.iter().find(|widget| widget.id == key)).unwrap_or_else(|| panic!("`{key}`"))
     };
     assert_eq!(extent(widget("plain")), [12.0, 88.0]);
     assert_eq!(extent(widget("nice")), [10.0, 90.0]);
@@ -532,8 +532,7 @@ fn the_step_of_a_slider_over_dates_is_a_duration_in_days() {
 /// its clause.
 #[test]
 fn a_slider_over_dates_writes_a_clause_of_dates() {
-    let at_least =
-        Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).key("from");
+    let at_least = Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).id("from");
     let week = Widget::slider(
         SliderWidget::new(
             SelectionTarget::new("filter", "date"),
@@ -542,7 +541,7 @@ fn a_slider_over_dates_writes_a_clause_of_dates() {
         .comparison(SliderComparison::Equal)
         .step(step_of(7 * DAY_MS)),
     )
-    .key("week");
+    .id("week");
     let chart = series_with(None, vec![at_least, week]);
     let (mut evaluator, widgets, warnings) = widgets_of(&chart);
     assert!(warnings.is_empty(), "{warnings:#?}");
@@ -561,7 +560,7 @@ fn a_slider_over_dates_writes_a_clause_of_dates() {
     evaluator.write_widget(week, &WidgetValue::Number(first + 28.0));
     let clauses = evaluator.selections()["filter"].clauses.clone();
     let ends_of = |widget: &EvaluatedWidget| {
-        let clause = (clauses.iter().find(|clause| clause.owner == widget.owner())).unwrap();
+        let clause = (clauses.iter().find(|clause| clause.owner == widget.id)).unwrap();
         let [StateCondition::Range {
             ends, exclude_end, ..
         }] = &clause.conditions[..]
@@ -592,7 +591,7 @@ fn a_slider_over_dates_writes_a_clause_of_dates() {
     );
     let dates = series().column_by_name("date").unwrap().clone();
     let matched = |widget: &EvaluatedWidget| {
-        let clause = (clauses.iter().find(|clause| clause.owner == widget.owner())).unwrap();
+        let clause = (clauses.iter().find(|clause| clause.owner == widget.id)).unwrap();
         let mask = (clause.conditions[0].matches(std::slice::from_ref(&dates))).unwrap();
         mask.true_count()
     };
@@ -624,7 +623,7 @@ fn a_slider_over_dates_writes_a_clause_of_dates() {
     )])
     .owner("from");
     let symbols = CartesianLayer::symbol(series(), SymbolMark::builder().x("date").y("value"));
-    let from = Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).key("from");
+    let from = Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).id("from");
     let chart = Chart::builder(Plot::cartesian([symbols]).widgets([from]))
         .datetime_format_syntax("d3")
         .selections([Selection::new("filter", SelectionResolution::Intersect).initial([clause])])
@@ -653,9 +652,9 @@ fn the_readout_of_a_slider_over_dates_shows_its_date() {
             .step(step_of(7 * DAY_MS))
             .readout(Labels::builder().format("%Y-%m-%d")),
     )
-    .key("patterned");
+    .id("patterned");
     let default =
-        Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).key("default");
+        Widget::slider(date_slider(series_dates()).step(step_of(7 * DAY_MS))).id("default");
     let symbols = CartesianLayer::symbol(series(), SymbolMark::builder().x("date").y("value"));
     let chart = Chart::builder(Plot::cartesian([symbols]).widgets([patterned, default]))
         .datetime_format_syntax("d3")
@@ -896,7 +895,7 @@ fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {
             .step(step_of(7 * DAY_MS))
             .readout(Labels::builder().format("%b %d, %Y")),
     )
-    .key("from")
+    .id("from")
     .title("From");
     let between = Widget::range_slider(
         RangeSliderWidget::new(
@@ -905,7 +904,7 @@ fn a_slider_and_a_range_slider_over_dates_draw_their_dates() {
         )
         .step(step_of(DAY_MS)),
     )
-    .key("between")
+    .id("between")
     .title("Between");
     let low = |day: i32| ValueRange::new("date").low(Value::scalar(days(&[day])));
     let clauses = [
@@ -956,7 +955,7 @@ fn a_radio_group_lists_its_items_in_descending_order() {
         )
         .clear_label("All"),
     )
-    .key("origin")
+    .id("origin")
     .orient(Side::Right);
     let clause =
         Clause::new([Condition::set([SetColumn::new("origin", ["Japan"])])]).owner("origin");

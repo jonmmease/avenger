@@ -118,9 +118,7 @@ async fn the_widgets_of_the_modes_stand_in_a_row_above_the_maps() {
     assert!(matches!(&tooltips.spec, WidgetSpec::ModeToggle { mode } if mode == "tooltips"));
     // The maps share each widget, which draws once, above both, and the check box stands beside
     // the radio group.
-    let ([drag], [tooltips]) = (&drag.rects[..], &tooltips.rects[..]) else {
-        panic!("one drawing of each: {drag:?} {tooltips:?}");
-    };
+    let (drag, tooltips) = (drag.rect, tooltips.rect);
     assert!(tooltips[0] >= drag[0] + drag[2], "{drag:?} {tooltips:?}");
     for plot in plots {
         assert!(

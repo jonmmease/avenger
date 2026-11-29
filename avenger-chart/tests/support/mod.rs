@@ -275,11 +275,10 @@ pub fn variable(name: &str, index: u32) -> proto::Variable {
     }
 }
 
-/// A widget leaf of `widget` with `id`.
-pub fn leaf(id: &str, widget: proto::Widget) -> Node {
+/// A widget leaf of `widget`.
+pub fn leaf(widget: proto::Widget) -> Node {
     Node {
         node: Some(node::Node::Widget(proto::WidgetNode {
-            id: id.to_string(),
             widget: Some(widget),
         })),
     }

@@ -501,7 +501,7 @@ fn an_intersection_of_ranges_with_open_ends_stays_open_only_where_every_range_is
 }
 
 /// A widget's initial clause and a brush of the plot that declares the widget have different
-/// owners, the key of the widget and the id of the plot, so a conditional value that skips the
+/// owners, the id of the widget and the id of the plot, so a conditional value that skips the
 /// plot's own clause still reads the widget's.
 #[test]
 fn a_widget_clause_and_a_brush_of_one_plot_keep_apart() {
@@ -514,7 +514,7 @@ fn a_widget_clause_and_a_brush_of_one_plot_keep_apart() {
         SelectionTarget::new("brush", "a"),
         WidgetDomain::explicit(vec![1.0, 4.0]),
     ))
-    .key("magnitude");
+    .id("magnitude");
     let symbols = CartesianLayer::symbol(table, SymbolMark::builder().x("a").y("b"));
     let plot = Plot::cartesian([symbols])
         .id("scatter")

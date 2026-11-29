@@ -9,9 +9,8 @@
 //!   clauses of each by the tree order of their owners
 //! - joins the modes with one name at the place of the first, keeping the order of the modes
 //! - orders the variables by name, with one variable for each name
-//! - gives each widget without a key its default key
-//! - orders each other keyed list by its key, with one entry for each key, and the independent
-//!   widgets of each resolve by key
+//! - gives each widget without an id its default id
+//! - orders each other keyed list by its key, with one entry for each key
 //! - leaves out the fields that a reader ignores, and the messages whose comments say that leaving
 //!   them out means the default of each of their fields, when every field is at its default
 //! - holds one copy of each table, in the order of the first layer that refers to it, and the
@@ -36,22 +35,22 @@ use crate::{
     Chart,
 };
 
-/// Writes the default key into each widget without a `key`, as `Widget.key` describes, before the
-/// rules that line copies up by their keys. A widget without a kind keeps its empty key for the
-/// rule that requires its kind.
-pub(crate) fn widget_keys(chart: &mut Chart) {
+/// Writes the default id into each widget without an `id`, as `Widget.id` describes, before the
+/// rules that line the declarations of a widget up by their ids. A widget without a kind keeps its
+/// empty id for the rule that requires its kind.
+pub(crate) fn widget_ids(chart: &mut Chart) {
     fn visit(node: &mut proto::Node) {
         match node.node.as_mut() {
             Some(Node::Plot(plot)) => {
                 for widget in plot.widgets.iter_mut() {
-                    if widget.key.is_empty() {
-                        widget.key = widget.default_key().to_string();
+                    if widget.id.is_empty() {
+                        widget.id = widget.default_id().to_string();
                     }
                 }
             }
             Some(Node::Widget(leaf)) => {
-                if let Some(widget) = leaf.widget.as_mut().filter(|widget| widget.key.is_empty()) {
-                    widget.key = widget.default_key().to_string();
+                if let Some(widget) = leaf.widget.as_mut().filter(|widget| widget.id.is_empty()) {
+                    widget.id = widget.default_id().to_string();
                 }
             }
             Some(Node::Concat(concat)) => concat.children.iter_mut().for_each(visit),
@@ -102,13 +101,13 @@ pub(crate) fn tree(chart: &mut Chart) {
 
 /// The position of each owner of clauses in tree order, by the key of its identity: each
 /// identified plot, then its identified layers, then the widgets that the plot declares, and the
-/// widget of each leaf at its place among the plots. A widget owns its clause by its key, without
-/// a partition, at the place of the first declaration of the key.
+/// widget of each leaf at its place among the plots. A widget owns its clause by its id, without
+/// a partition, at the place of the first declaration of the id.
 fn owner_order(tree: &Tree) -> HashMap<Vec<u8>, usize> {
     let mut order = HashMap::new();
     let widget = |order: &mut HashMap<Vec<u8>, usize>, declaration: &WidgetRef| {
         let position = order.len();
-        let owner = Identity::given(declaration.widget.key.as_str(), BTreeMap::new());
+        let owner = Identity::given(declaration.widget.id.as_str(), BTreeMap::new());
         order.entry(owner.key()).or_insert(position);
     };
     // The declarations of widgets are in tree order: those of the leaves before a plot, then those
@@ -128,7 +127,7 @@ fn owner_order(tree: &Tree) -> HashMap<Vec<u8>, usize> {
             let position = order.len();
             order.entry(identity.key()).or_insert(position);
         }
-        // The widgets that the plot declares, by their keys, after the plot's tools and layers.
+        // The widgets that the plot declares, by their ids, after the plot's tools and layers.
         while let Some(declaration) = widgets.next_if(|declaration| match declaration.site {
             WidgetSite::Plot(plot) => plot == index,
             WidgetSite::Leaf(_) => false,

@@ -47,7 +47,7 @@ fn radio() -> WidgetBuilder {
     Widget::radio(
         RadioWidget::new(SelectionTarget::new("filter", "origin"), origins).clear_label("All"),
     )
-    .key("origin")
+    .id("origin")
 }
 
 fn slider() -> WidgetBuilder {
@@ -57,7 +57,7 @@ fn slider() -> WidgetBuilder {
             .comparison(SliderComparison::AtLeast)
             .step(100.0),
     )
-    .key("weight")
+    .id("weight")
 }
 
 /// The scene of the widgets, the highest of the app's scenes, or with `chart`, the scene of the
@@ -137,10 +137,9 @@ fn click(at: [f32; 2]) -> [avenger_eventstream::window::WindowEvent; 3] {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_widgets_draw_in_their_own_scene() {
     let (app, _, _) = app(cars_with(cars(), vec![slider()])).await;
-    let [widget] = app.state().widgets() else {
+    let [_] = app.state().widgets() else {
         panic!("one widget");
     };
-    assert_eq!(widget.rects.len(), 1);
     assert!(rect_center(&scene(&app, false), "thumb").is_some());
     assert!(rect_center(&scene(&app, true), "thumb").is_none());
 }
@@ -157,7 +156,7 @@ async fn a_click_on_an_item_of_a_radio_group_writes_its_clause() {
     let filter = evaluator.selections().get("filter");
     let clauses = &filter.unwrap().clauses;
     assert_eq!(clauses.len(), 1);
-    assert_eq!(clauses[0].owner, widget.owner());
+    assert_eq!(clauses[0].owner, widget.id);
     // The click is a gesture of its own, which settles.
     let last = changes.lock().unwrap().last().cloned();
     let Some(ChartChange {
@@ -181,7 +180,7 @@ async fn a_click_on_an_item_of_a_radio_group_writes_its_clause() {
 async fn a_drag_of_a_slider_writes_its_clause_and_settles_at_its_end() {
     let (mut app, _, changes) = app(cars_with(cars(), vec![slider()])).await;
     let from = rect_center(&scene(&app, false), "thumb").expect("the thumb");
-    let rect = app.state().widgets()[0].rects[0];
+    let rect = app.state().widgets()[0].rect;
     let to = [rect[0] + rect[2] * 0.4, from[1]];
     send(&mut app, drag(from, to)).await;
 
@@ -226,13 +225,13 @@ async fn a_drag_of_a_slider_over_dates_writes_a_clause_of_dates() {
             .step(day)
             .readout(Labels::builder().format("%Y-%m-%d")),
     )
-    .key("day");
+    .id("day");
     let (mut app, _, _) = app(cars_with(cars, vec![slider])).await;
     let widgets = scene(&app, false);
     // The thumb starts at the first day, which the readout shows.
     assert!(text_at(&widgets, "2020-01-01").is_some());
     let from = rect_center(&widgets, "thumb").expect("the thumb");
-    let rect = app.state().widgets()[0].rects[0];
+    let rect = app.state().widgets()[0].rect;
     let to = [rect[0] + rect[2] * 0.4, from[1]];
     send(&mut app, drag(from, to)).await;
 
@@ -276,7 +275,7 @@ async fn a_new_chart_with_other_widgets_draws_them() {
     let (mut app, updates, _) = app(cars_with(cars(), vec![slider()])).await;
     updates.send(ChartUpdate::new(cars_with(cars(), vec![radio()])));
     refresh_until(&mut app, |app| {
-        (app.state().widgets().first()).is_some_and(|widget| widget.key == "origin")
+        (app.state().widgets().first()).is_some_and(|widget| widget.id == "origin")
     })
     .await;
     let widgets = scene(&app, false);
@@ -301,13 +300,13 @@ async fn a_new_chart_keeps_the_clause_of_a_widget_that_it_still_declares() {
     updates.send(ChartUpdate::new(cars_with(cars(), vec![radio(), slider()])));
     refresh_until(&mut app, |app| app.state().widgets().len() == 2).await;
     let widgets = app.state().widgets();
-    let radio = (widgets.iter()).find(|widget| widget.key == "origin");
+    let radio = (widgets.iter()).find(|widget| widget.id == "origin");
     let radio = radio.expect("the radio group");
     let evaluator = app.state().evaluator();
     assert_eq!(evaluator.widget_value(radio), WidgetValue::Item(Some(1)));
     let clauses = &evaluator.selections()["filter"].clauses;
     assert_eq!(clauses.len(), 1);
-    assert_eq!(clauses[0].owner, radio.owner());
+    assert_eq!(clauses[0].owner, radio.id);
 
     updates.send(ChartUpdate::new(cars_with(cars(), vec![slider()])));
     refresh_until(&mut app, |app| app.state().widgets().len() == 1).await;
@@ -328,10 +327,10 @@ async fn clicks_on_mode_widgets_turn_the_modes_that_decide_the_active_tools() {
         )]);
     let widgets = [
         Widget::mode(ModeWidget::group("drag"))
-            .key("drag")
+            .id("drag")
             .orient(Side::Right),
         Widget::mode(ModeWidget::toggle("tooltips"))
-            .key("tooltips")
+            .id("tooltips")
             .orient(Side::Right),
     ];
     let plot = Plot::cartesian([symbols]).id("cars").tools(tools);
@@ -400,7 +399,7 @@ async fn a_drag_across_an_update(variable: bool) {
             false => SliderWidget::new(SelectionTarget::new("filter", "weight"), domain)
                 .comparison(SliderComparison::AtLeast),
         };
-        Widget::slider(slider).key("weight")
+        Widget::slider(slider).id("weight")
     };
     let chart = |domain: [f64; 2]| {
         let color = Encoding::scaled_field("origin").conditional([ConditionalValue::direct_value(
@@ -419,7 +418,7 @@ async fn a_drag_across_an_update(variable: bool) {
     };
     let (mut app, updates, changes) = app(chart([1000.0, 5000.0])).await;
     let from = rect_center(&scene(&app, false), "thumb").expect("the thumb");
-    let rect = app.state().widgets()[0].rects[0];
+    let rect = app.state().widgets()[0].rect;
     let at = |fraction: f32| [rect[0] + rect[2] * fraction, from[1]];
     send(
         &mut app,
@@ -571,7 +570,7 @@ async fn widgets_of_each_kind_set_their_variables_and_report_them() {
     assert_eq!(shown(&app, "trend"), WidgetValue::Checked(false));
 
     // A drag of the slider reports the variable as it moves, and settles at its release.
-    let rect = app.state().widgets()[widget_of(&app, "level")].rects[0];
+    let rect = app.state().widgets()[widget_of(&app, "level")].rect;
     let thumbs = |app: &AvengerApp<ChartAppState>| -> Vec<[f32; 2]> {
         (marks(&scene(app, false)).into_iter())
             .filter_map(|(mark, origin)| match mark {
@@ -826,7 +825,7 @@ async fn a_leaf_beside_a_plot_writes_the_clause_that_restyles_the_plot() {
         )
         .clear_label("All"),
     )
-    .key("origin");
+    .id("origin");
     let row = Concat::new(Direction::Row).children([
         NodeBuilder::from(WidgetNode::new(origins)),
         Plot::cartesian([symbols]).into(),
@@ -845,56 +844,11 @@ async fn a_leaf_beside_a_plot_writes_the_clause_that_restyles_the_plot() {
     );
     // The leaf stands left of the plot.
     let plot = app.state().plots()[0].rect;
-    assert!(widget.rects[0][0] + widget.rects[0][2] <= plot[0]);
+    assert!(widget.rect[0] + widget.rect[2] <= plot[0]);
     let at = text_at(&scene(&app, false), "Japan").expect("the item's label");
     send(&mut app, click(at)).await;
     let clauses = &app.state().evaluator().selections()["filter"].clauses;
     assert_eq!(clauses.len(), 1);
-    assert_eq!(clauses[0].owner, app.state().widgets()[0].owner());
+    assert_eq!(clauses[0].owner, app.state().widgets()[0].id);
     assert_eq!(last(&changes).selections[0].0, "filter");
-}
-
-/// Two leaves of one key are one widget: a drag of the slider in one cell moves the thumb of the
-/// slider in the other, and the app reports the variable once.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_copies_of_a_widget_of_a_variable_move_together() {
-    let slider = || {
-        Widget::slider(SliderWidget::new(
-            WidgetTarget::variable("level"),
-            WidgetDomain::explicit(vec![0.0, 100.0]),
-        ))
-    };
-    let chart = leaves(vec![slider(), slider()], vec![Variable::new("level", 20.0)]);
-    let (mut app, _, changes) = app(chart).await;
-    let thumbs = |app: &AvengerApp<ChartAppState>| -> Vec<[f32; 2]> {
-        (marks(&scene(app, false)).into_iter())
-            .filter_map(|(mark, origin)| match mark {
-                SceneMark::Rect(mark) if mark.name == "thumb" => {
-                    let size = mark.width.as_ref().map_or(0.0, |w| w.as_vec(1, None)[0]);
-                    let [x, y] = [mark.x.as_vec(1, None)[0], mark.y.as_vec(1, None)[0]];
-                    Some([origin[0] + x + size / 2.0, origin[1] + y + size / 2.0])
-                }
-                _ => None,
-            })
-            .collect()
-    };
-    let [first, second] = thumbs(&app)[..] else {
-        panic!("two thumbs");
-    };
-    assert_eq!(first[0], second[0]);
-    let rect = app.state().widgets()[0].rects[0];
-    let to = [rect[0] + rect[2] * 0.8, first[1]];
-    send(&mut app, drag(first, to)).await;
-    let [first, second] = thumbs(&app)[..] else {
-        panic!("two thumbs");
-    };
-    assert!((first[0] - to[0]).abs() < 12.0, "{first:?} {to:?}");
-    assert_eq!(first[0], second[0]);
-    let widgets = app.state().widgets();
-    let evaluator = app.state().evaluator();
-    assert_eq!(
-        evaluator.widget_value(&widgets[0]),
-        evaluator.widget_value(&widgets[1])
-    );
-    assert_eq!(last(&changes).variables.len(), 1);
 }

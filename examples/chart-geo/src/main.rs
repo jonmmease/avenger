@@ -218,7 +218,7 @@ fn graticule() -> GraticuleBuilder {
 
 /// A map `id` titled `title` in `projection`, with `graticule`, which pans in `pan_mode` and zooms
 /// out to `min_zoom` of its fitted scale, over OpenStreetMap's tiles. It declares the widgets of
-/// the chart's modes, which the maps share by their keys.
+/// the chart's modes, which the maps share by their ids.
 fn map(
     id: &str,
     title: &str,
@@ -243,8 +243,8 @@ fn map(
         .title(title)
         .tools(tools())
         .widgets([
-            Widget::mode(ModeWidget::group("drag")).key("drag"),
-            Widget::mode(ModeWidget::toggle("tooltips")).key("tooltips"),
+            Widget::mode(ModeWidget::group("drag")).id("drag"),
+            Widget::mode(ModeWidget::toggle("tooltips")).id("tooltips"),
         ])
         .attribution(Attribution::builder().credits(["© OpenStreetMap contributors"]))
 }

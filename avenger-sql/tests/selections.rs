@@ -171,7 +171,7 @@ async fn a_read_of_a_selection_tests_each_row_by_its_state() {
 
 #[tokio::test]
 async fn exclude_skips_the_clause_of_a_widget_by_its_id() {
-    // The owner of the clause of a widget is its key, as the renderer writes it.
+    // The owner of the clause of a widget is its id, as the renderer writes it.
     let adelie = species("kinds", "Adelie");
     let script = |filter: &str| {
         format!(
@@ -185,9 +185,6 @@ FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
     assert_eq!(value(&script("f"), &[("f", adelie.clone())]).await, "152");
     let skipped = script("selected(f, exclude => 'kinds')");
     assert_eq!(value(&skipped, &[("f", adelie)]).await, "344");
-    // The id of a mark with the name of the widget's key owns other clauses.
-    let mark = species("kinds", "Adelie");
-    assert_eq!(value(&skipped, &[("f", mark)]).await, "344");
 }
 
 #[tokio::test]

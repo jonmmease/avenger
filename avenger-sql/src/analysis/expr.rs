@@ -2058,10 +2058,17 @@ impl Pass<'_> {
                 strings.push(None);
             }
         }
+        // The id of a composition is the id of its plot, its concat, or its wrap.
+        if function.family == library::Family::Composition {
+            let owner = match function.name == "layer" {
+                true => Owner::Layer,
+                false => Owner::Composition,
+            };
+            self.owner_id(list.as_ref(), None, owner, range);
+        }
         // A layer moves the widgets of its charts into the plot of its marks, so widgets alone
         // have no plot.
         if function.name == "layer" && function.family == library::Family::Composition {
-            self.owner_id(list.as_ref(), None, Owner::Layer, range);
             let library = self.library;
             let charts: Vec<ast::Expr> = (list.iter().flat_map(|list| list.arguments()))
                 .filter_map(|argument| match argument {

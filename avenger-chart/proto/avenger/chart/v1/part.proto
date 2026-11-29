@@ -1,5 +1,5 @@
 // The parts that stand beside plots, which the rules of a concat keep, collapse, or merge: the
-// parts of axes, legends, facets, attributions, and widgets. Axes are in `axis.proto`,
+// parts of axes, legends, facets, and attributions. Axes are in `axis.proto`,
 // legends in `legend.proto`, facets in `facet.proto`, and the elements that they share in
 // `element.proto`.
 //
@@ -30,8 +30,6 @@ message PartRules {
   PartRuleKind facet_title = 6;
   // The attribution of a plot.
   PartRuleKind attribution = 7;
-  // A widget, as `Widget` describes.
-  PartRuleKind widget = 8;
 }
 
 enum PartRuleKind {

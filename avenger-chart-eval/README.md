@@ -55,10 +55,10 @@ coordinates of a geo plot are its projection, without scales.
 
 ## Widgets
 
-A widget of a plot draws where a legend would: on the side that its declaration or the computed
-`orient` of its `widget` node gives, `offset` apart from the plot, on the node that holds the
-plots that declare the copies of its key. The node draws it once, or once
-beside each plot of the group when its part rule for `PART_WIDGET` keeps it. The widgets on one
+A widget draws in one place. A widget of a plot draws where a legend would: on the side that its
+declaration or the computed `orient` of its `widget` node gives, `offset` apart from the plot. The
+plots of a facet or of a concat that each declare a widget of one id hold one widget, which the
+innermost node that holds them all draws once. The widgets on one
 side share a line along it, in their order, apart by their largest offset, and a widget that would
 pass the side's length starts a new line farther out. Such a widget takes its preferred width: its
 computed `width`, which `Widget.width` or a stylesheet sets, or the width of its content.
@@ -81,13 +81,11 @@ and the guides of the plot beside it. A chart of widget leaves alone has a natur
 preferred width of its widgets and the height that they need at it, and
 `ChartEvaluator::content_size` gives the size that it lays out at for the width of a host. The
 `widget` of a leaf stands in the style tree under the `plot` of the concat or the wrap that holds
-the leaf, or under the root `chart`, with the leaf's id.
-
-The copies of one key are one widget, wherever they stand in the chart. The copies of its plots
-draw in their guide area, each leaf draws in its own cell, and all of them show one value.
+the leaf, or under the root `chart`, and the `widget` of plots under the `plot` of the node that
+holds them. Each has the id of its widget, so `#id` in a stylesheet selects it.
 
 The evaluator fits the domain once, when it prepares the chart: the explicit values, or the
-summaries of the copies together. A widget reads no table, so its domain is explicit or a summary.
+summaries of the declarations of its plots together. A widget reads no table, so its domain is explicit or a summary.
 An explicit domain takes no fit: its two values are the ends of a slider, and its values are the
 items of a radio group or a check box list, in their order. A summary domain fits by its fit
 fields as the domain of a scale fits by the fields of the same names, through the same fit of
@@ -121,7 +119,7 @@ A mode widget of a group lists the group's modes with their labels, and a mode w
 toggle is a check box. The `widget` node gives the
 font, the color of the text, and with `accent-color`, the color of the checked and filled parts.
 
-A widget's value is the clause of its key in the state of its selection, and its clear state
+A widget's value is the clause of its id in the state of its selection, and its clear state
 writes no clause. A mode widget's value is the mode that is on in its group, or whether its toggle
 is on. A widget of a variable shows the value of its variable and has no clear state: a slider sets
 the value at its thumb in the type of the variable, a range slider a struct of `low` and `high`, a
@@ -131,8 +129,8 @@ slider at the start of its domain, a range slider at its ends, a check box list 
 item, and a check box unchecked. The extent of a slider holds a first value outside its domain, a
 radio group draws no chosen item for a value that is no item, and a check box list checks the
 items of its domain that the list holds. `EvaluatedChart::widgets` holds each
-widget in each place that it draws in, the guide area of its plots and the cell of each of its
-leaves, with its target, its spec, its style, and the rectangle of each drawing.
+widget that draws, with its id, its target, its spec, its style, and the rectangle of its
+drawing.
 `ChartEvaluator::widget_value` reads a widget's value, and `ChartEvaluator::write_widget` writes the
 clause of a value to its selection, sets its variable, or turns the chart's modes on and off, and
 returns the selection or the variable that it wrote. A `Control` is the avenger-widgets
