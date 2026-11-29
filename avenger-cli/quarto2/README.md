@@ -26,7 +26,7 @@ format: dashboard
 ```{avenger-sql}
 DECLARE bins INT64 DEFAULT 10;
 
-FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+FROM UNNEST([1])
 |> AGGREGATE slider(bins, domain => [2, 40], step => 2, title => 'Bins') AS controls
 ```
 
