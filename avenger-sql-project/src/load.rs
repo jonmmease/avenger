@@ -65,8 +65,9 @@ pub struct LoadedProject {
     store: avenger_query_graph::ResultStore,
 }
 
-/// The own tables of files of a chart script, as its last run read and built them: a run of the
-/// chart reuses them while its statements of files stay the same.
+/// What the project keeps of a chart script by its path: its own tables of files, as its last
+/// run read and built them, which a run of the chart reuses while its statements of files stay
+/// the same, and the ids of the calls of its script, which the runs of its parts take.
 #[derive(Clone, Debug, Default)]
 struct ChartTables {
     /// The table of each set of files that the chart's statements read, in the order of its
@@ -75,6 +76,9 @@ struct ChartTables {
     /// The texts of the chart's statements of files, and the tables that they built, which the
     /// chart's plans read.
     built: Option<(Vec<String>, avenger_sql::data::ScriptTables)>,
+    /// The ids of the calls of the chart's script, by their ranges, when a run of the chart is
+    /// of a part of the script: [`LoadedProject::number_chart`].
+    ids: Vec<(avenger_sql_syntax::TextRange, String)>,
 }
 
 /// An error at a range of the text of a file of a project.
@@ -558,15 +562,29 @@ impl LoadedProject {
         let (catalog, files) = self.script_catalog(&root, &kept).await?;
         {
             let mut charts = self.charts.lock().expect("the tables of the charts");
-            match files.is_empty() {
-                true => {
-                    charts.remove(path);
-                }
-                false => charts.entry(path.to_string()).or_default().files = files,
+            let chart = charts.entry(path.to_string()).or_default();
+            chart.files = files;
+            if chart.files.is_empty() {
+                chart.built = None;
             }
         }
-        let analysis = avenger_sql::script_analysis(text, &root, &catalog)?;
+        let options = avenger_sql::analysis::Options {
+            ids: self.chart(path).ids,
+            ..Default::default()
+        };
+        let analysis = avenger_sql::script_analysis(text, &root, &catalog, &options)?;
         Ok((analysis, catalog))
+    }
+
+    /// Gives the calls of the chart at `path` the ids `ids`, by the ranges of the calls, as
+    /// [`avenger_sql::analysis::Analysis::generated_ids`] of the chart's whole script gives
+    /// them. A later run of a part of the script, a copy without some of its statements, as one
+    /// cell of a Quarto document runs, then takes these ids for its marks and its widgets, so a
+    /// call has one id in every cell: a part alone would count its own calls again from one,
+    /// and the widgets of two cells would write their clauses as one widget.
+    pub fn number_chart(&self, path: &str, ids: Vec<(avenger_sql_syntax::TextRange, String)>) {
+        let mut charts = self.charts.lock().expect("the tables of the charts");
+        charts.entry(path.to_string()).or_default().ids = ids;
     }
 
     /// The catalog of the script `root`, a data script or a chart script, and the table of each

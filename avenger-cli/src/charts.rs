@@ -43,6 +43,7 @@ pub async fn run(project: Option<&Path>, output: &Output) -> Result<Status, Stri
     }
     for (document, qmd) in opened.analysis.documents() {
         let file = output.display(&opened.root.join(document));
+        crate::cells::number(&opened.analysis, loader, document, document).await;
         let statements = crate::cells::statements(qmd);
         for (index, cell) in qmd.cells.iter().enumerate() {
             // A cell without a value, which only defines what later cells read, lists nothing.

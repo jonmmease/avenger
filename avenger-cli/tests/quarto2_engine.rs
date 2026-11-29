@@ -664,3 +664,54 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     assert_eq!(status, 0, "{response}");
     assert!(response.get("warnings").is_none(), "{response}");
 }
+
+/// The widgets of two cells that take generated ids are two widgets: each takes the id that the
+/// document's script gives it, as `check` and an editor show it, so the clauses that the two
+/// write to one selection have two owners, and the selection holds both. A cell runs on a copy
+/// of the script without the statements that it does not read, whose own count of ids starts
+/// again in each cell.
+#[test]
+fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    use std::collections::BTreeMap;
+    let (_directory, root) = project();
+    let document = root.join("ids.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = "```{avenger-sql}\nDECLARE f SELECTION;\nFROM vega_datasets.cars |> AGGREGATE range_slider(f, Horsepower) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> AGGREGATE range_slider(f, Miles_per_Gallon) AS controls\n```\n\n```{avenger-sql}\nFROM vega_datasets.cars |> WHERE f |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n```\n";
+    let mut interactive = request(&document, text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    let html = response["cells"][0]["outputs"][1]["data"]["text/html"]
+        .as_str()
+        .unwrap();
+    let graph = html.split("graph=\"").nth(1).unwrap();
+    let graph = graph.split('"').next().unwrap();
+    let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
+    let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let widget = |cell: usize| {
+        use arrow::array::AsArray;
+        let bytes = ran[cell][0].column(0).as_binary_view().value(0).to_vec();
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let engine = avenger_sql_project::charts::label_engine();
+        let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+        let registry = avenger_chart_eval::Registry::new();
+        let mut evaluator =
+            avenger_chart_eval::ChartEvaluator::new(chart, cascade, engine, registry).unwrap();
+        let host = avenger_style::HostInputs::sized(640.0, 400.0);
+        let evaluated = evaluator.evaluate(&host).unwrap();
+        let [widget] = evaluated.widgets.as_slice() else {
+            panic!("one widget: {:#?}", evaluated.widgets);
+        };
+        (widget.key.clone(), widget.owner())
+    };
+    let (first, second) = (widget(0), widget(1));
+    assert_eq!(
+        [first.0.as_str(), second.0.as_str()],
+        ["range_slider_1", "range_slider_2"]
+    );
+    assert_ne!(first.1, second.1);
+}

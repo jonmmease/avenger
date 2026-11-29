@@ -105,6 +105,25 @@ fn reads(statements: &[CellStatement], at: usize) -> Vec<usize> {
     latest.into_values().chain(variables).collect()
 }
 
+/// Gives the runs of the parts of the script at `script` in `analysis`, which run at `path` in
+/// `loader`, the ids of the script's calls. A part of a script, such as the copy of a document's
+/// script that one cell runs on, holds only some of the script's statements, so its own count
+/// of the marks and the widgets that take generated ids would start again: two cells would each
+/// hold a `slider_1`, and their clauses of one selection would be those of one widget. With the
+/// ids of the whole script, a call has the id that `check` and an editor show, in every part.
+pub(crate) async fn number(
+    analysis: &avenger_sql_project::Analysis,
+    loader: &avenger_sql_project::Loader,
+    script: &str,
+    path: &str,
+) {
+    let ids = (analysis.project().document(script))
+        .and_then(|document| document.analysis())
+        .map(|analysis| analysis.generated_ids.clone())
+        .unwrap_or_default();
+    loader.number_chart(path, ids).await;
+}
+
 /// The script of `document` with only the statements of `keep`, cut after the statement at `at`:
 /// every other statement, with its `;`, becomes spaces, and the text keeps its lines and its
 /// offsets.

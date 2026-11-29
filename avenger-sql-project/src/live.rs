@@ -229,6 +229,16 @@ impl Loader {
             .await
     }
 
+    /// Gives the calls of the chart at `path` the ids of its whole script, as
+    /// [`LoadedProject::number_chart`] takes them, for the runs of the parts of the script.
+    pub async fn number_chart(
+        &self,
+        path: &str,
+        ids: Vec<(avenger_sql_syntax::TextRange, String)>,
+    ) {
+        self.project.read().await.number_chart(path, ids);
+    }
+
     /// The table of the data script at `path` after its statement at the offset `at` of its
     /// text, as [`LoadedProject::step`] builds it.
     pub async fn step(&self, path: &str, at: usize) -> Result<DataFrame, Vec<ProjectDiagnostic>> {

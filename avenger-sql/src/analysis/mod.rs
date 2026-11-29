@@ -62,6 +62,12 @@ pub struct Options {
     /// The default locale of the format and parse functions, the full name of a bundled locale,
     /// such as `fr-FR`. Without one, the functions use GoogleSQL's names.
     pub locale: Option<String>,
+    /// The ids of calls of the text, each by the range of its call, in place of the ids that
+    /// the analysis would generate for them. A host that analyzes a part of a script on a copy
+    /// of the script without its other statements, as one cell of a document runs, passes
+    /// [`Analysis::generated_ids`] of the whole script, so a mark or a widget has one id in the
+    /// script and in each of its parts: a count of the part alone would start again.
+    pub ids: Vec<(TextRange, String)>,
 }
 
 impl Default for Options {
@@ -69,6 +75,7 @@ impl Default for Options {
         Self {
             time_zone: crate::types::UTC.to_string(),
             locale: None,
+            ids: Vec::new(),
         }
     }
 }
@@ -115,6 +122,10 @@ pub struct Analysis {
     pub file_tables: Vec<crate::data::Definition>,
     /// The script's selections, by their `DECLARE`s, in the order of the text.
     pub selections: Vec<Selection>,
+    /// The ids that the analysis generated, each with the range of its call: of the marks with
+    /// select tools and of the widgets that give no `id`, in the order of the script, with the
+    /// ids of [`Options::ids`] before them.
+    pub generated_ids: Vec<(TextRange, String)>,
     /// The variables that the script's widgets set, in the order of the text of the widgets. A
     /// host that follows a widget runs the script again with the widget's value, as
     /// [`Analysis::widget_overrides`] gives it.
@@ -536,6 +547,7 @@ pub fn analyze(
         lifted: pass.lifted,
         file_tables: data.definitions,
         selections: pass.selections,
+        generated_ids: pass.generated_ids,
         widget_variables,
         warnings: pass.warnings,
     }
@@ -633,7 +645,7 @@ impl<'a> Pass<'a> {
             with_names: Vec::new(),
             variables: Vec::new(),
             selections: Vec::new(),
-            generated_ids: Vec::new(),
+            generated_ids: options.ids.clone(),
             selection_writes: Vec::new(),
             selection_reads: Vec::new(),
             variable_widgets: Vec::new(),

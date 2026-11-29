@@ -107,9 +107,15 @@ pub fn script_tree(text: &str) -> Result<SyntaxNode> {
 /// The analysis of the script `text`, whose tree is `root`, with the tables and the modules of
 /// `catalog`, or a [`ScriptError`] of the errors of the analysis. A host with its own catalog,
 /// such as a project's, plans a script with [`script_tree`] and this, as [`sql_with_modules`]
-/// does with the tables of a session.
-pub fn script_analysis(text: &str, root: &SyntaxNode, catalog: &dyn Catalog) -> Result<Analysis> {
-    let analysis = analyze(root, catalog, Library::shared(), &Options::default());
+/// does with the tables of a session. `options` are those of the analysis, such as the ids of a
+/// script that `text` is a part of.
+pub fn script_analysis(
+    text: &str,
+    root: &SyntaxNode,
+    catalog: &dyn Catalog,
+    options: &Options,
+) -> Result<Analysis> {
+    let analysis = analyze(root, catalog, Library::shared(), options);
     match analysis.diagnostics.is_empty() {
         true => Ok(analysis),
         false => Err(script_error(text, analysis.diagnostics)),

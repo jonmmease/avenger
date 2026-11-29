@@ -706,6 +706,8 @@ async fn plan_chart(
     text: &str,
     values: Values<'_>,
 ) -> Result<Planned, Failure> {
+    // A part of the target's script takes the ids of the whole script's calls.
+    crate::cells::number(&target.analysis, &target.loader, &target.script, path).await;
     // The script's errors, as `check` reports them, keep it from running.
     let place = |offset| target.to_file(offset);
     let file = target.on_disk(&place);

@@ -108,6 +108,7 @@ async fn check_project(project: &ProjectSelection, run: bool) -> Result<Vec<Repo
                     reports.extend(option_reports(cell, &file, &document.text));
                 }
                 if run && !errors {
+                    crate::cells::number(&analysis, &loader, path, path).await;
                     reports.extend(run_cells(&loader, path, document, &file).await);
                 }
             }
