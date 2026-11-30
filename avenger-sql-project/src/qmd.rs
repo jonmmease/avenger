@@ -29,6 +29,12 @@
 //! `fig-width` and the `fig-height` of its cells, and the block `avenger`, which sets the
 //! `out-width` of its cells and whether its charts are `static`. An option of a cell takes the
 //! place of the document's.
+//!
+//! The scanner also finds the document's headings, [`Heading`]: the ATX headings, lines of one
+//! to six `#` and a space, outside the front matter, the fenced blocks, and the HTML comments. A
+//! Setext heading, a line of text over a line of `=` or `-`, is none. [`Qmd::outline`] gives the
+//! headings that lead to a set of cells, for a host that shows those cells without the
+//! document's prose.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -52,6 +58,8 @@ const OPTION_PREFIX: &str = "#|";
 pub struct Qmd {
     pub text: String,
     pub cells: Vec<Cell>,
+    /// The headings of the document, in order.
+    pub headings: Vec<Heading>,
     pub script: DocumentScript,
     /// The options of the document's front matter that avenger reads.
     pub options: DocumentOptions,
@@ -220,6 +228,25 @@ fn needs_semicolon(text: &str) -> bool {
         .is_some_and(|token| token.kind != avenger_sql_syntax::SyntaxKind::SEMICOLON)
 }
 
+/// A heading of a document: its level, from 1 to 6, its text, and the bytes of its line in the
+/// document, without the line's break.
+///
+/// The text is the line's without its `#` marks, its closing `#` marks, and a trailing block of
+/// attributes in braces, as `{#sec-sales .unnumbered}`. It keeps its inline markup as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heading {
+    pub level: u8,
+    pub text: String,
+    pub range: Range<usize>,
+}
+
+/// An item of the outline of a set of cells: a heading or a cell of the document, by its index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutlineItem {
+    Heading(usize),
+    Cell(usize),
+}
+
 /// A cell of a document: its text, and where its lines are in the document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
@@ -260,6 +287,9 @@ pub struct CellOptions {
     pub out_width: Option<OutWidth>,
     /// `error`: `true` shows the cell's error as its output, and `false` stops the render.
     pub error: Option<bool>,
+    /// `fig-cap`, the caption of the cell's chart, when it is one string. Quarto reads the
+    /// option and its other forms, so another value is no error here.
+    pub fig_cap: Option<String>,
 }
 
 /// The format of a cell's image, as its `fig-format` names it.
@@ -302,12 +332,13 @@ impl Qmd {
     /// The document with `text`, and its cells.
     pub fn parse(text: impl Into<String>) -> Qmd {
         let text = text.into();
-        let cells = cells(&text);
+        let (cells, headings) = blocks(&text);
         let script = DocumentScript::new(&text, &cells);
         let (options, option_errors) = document_options(&text);
         Qmd {
             text,
             cells,
+            headings,
             script,
             options,
             option_errors,
@@ -318,6 +349,44 @@ impl Qmd {
     /// [`Source::Options`].
     pub fn option_diagnostics(&self) -> Vec<Diagnostic> {
         option_diagnostics(&self.option_errors)
+    }
+
+    /// The outline of the cells at the indices `cells`: the cells and the headings that lead to
+    /// them, in the order of the document. A heading is in the outline when one of the cells is
+    /// in its section, directly or in a subsection, so a section without such a cell is left
+    /// out with its subsections. The cells of one section follow one copy of its heading, and a
+    /// cell before the first heading follows none.
+    pub fn outline(&self, cells: &[usize]) -> Vec<OutlineItem> {
+        let mut cells: Vec<usize> = (cells.iter().copied())
+            .filter(|index| *index < self.cells.len())
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        let mut outline = Vec::new();
+        // The headings whose sections hold the place that the walk has come to, the outermost
+        // first, each with whether it is in the outline.
+        let mut open: Vec<(usize, bool)> = Vec::new();
+        let mut headings = self.headings.iter().enumerate().peekable();
+        for cell in cells {
+            let start = self.cells[cell].range.start;
+            while let Some((index, heading)) =
+                headings.next_if(|(_, heading)| heading.range.start < start)
+            {
+                while (open.last())
+                    .is_some_and(|(last, _)| self.headings[*last].level >= heading.level)
+                {
+                    open.pop();
+                }
+                open.push((index, false));
+            }
+            for (heading, shown) in &mut open {
+                if !std::mem::replace(shown, true) {
+                    outline.push(OutlineItem::Heading(*heading));
+                }
+            }
+            outline.push(OutlineItem::Cell(cell));
+        }
+        outline
     }
 
     /// The text of the document with the text of each cell formatted by `format`, and the rest
@@ -413,8 +482,59 @@ fn option_diagnostics(errors: &[OptionError]) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// The cells of the document `text`.
-fn cells(text: &str) -> Vec<Cell> {
+/// The offset of the end of the front matter of the document `text`: of the line after the
+/// line of `---` or `...` that closes it, or 0 for a document without one.
+fn front_matter_end(text: &str) -> usize {
+    let mut at = 0;
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let content = line.trim_end();
+        at += line.len();
+        match index {
+            0 if content != "---" => return 0,
+            0 => {}
+            _ if content == "---" || content == "..." => return at,
+            _ => {}
+        }
+    }
+    0
+}
+
+/// The heading of the line `content`, which starts at `start` in its document, without its
+/// break: an ATX heading, of one to six `#` and then a space or the line's end, after at most
+/// three spaces. A heading without text is none.
+fn heading(content: &str, start: usize) -> Option<Heading> {
+    let rest = content.trim_start_matches(' ');
+    if content.len() - rest.len() > 3 {
+        return None;
+    }
+    let marks = rest.len() - rest.trim_start_matches('#').len();
+    let after = &rest[marks..];
+    if !(1..=6).contains(&marks) || !(after.is_empty() || after.starts_with([' ', '\t'])) {
+        return None;
+    }
+    let mut text = after.trim();
+    // A closing sequence: `#` marks after a space, or alone.
+    let unclosed = text.trim_end_matches('#');
+    if unclosed.is_empty() || unclosed.ends_with([' ', '\t']) {
+        text = unclosed.trim_end();
+    }
+    // A trailing block of attributes, as `{#sec-sales .unnumbered}`.
+    if text.ends_with('}') {
+        if let Some(open) = text.rfind('{') {
+            if open == 0 || text[..open].ends_with([' ', '\t']) {
+                text = text[..open].trim_end();
+            }
+        }
+    }
+    (!text.is_empty()).then(|| Heading {
+        level: marks as u8,
+        text: text.to_string(),
+        range: start..start + content.len(),
+    })
+}
+
+/// The cells and the headings of the document `text`.
+fn blocks(text: &str) -> (Vec<Cell>, Vec<Heading>) {
     /// What the line before ended in.
     enum State<'a> {
         Text,
@@ -431,6 +551,8 @@ fn cells(text: &str) -> Vec<Cell> {
         },
     }
     let mut cells = Vec::new();
+    let mut headings = Vec::new();
+    let front = front_matter_end(text);
     let mut state = State::Text;
     let mut start = 0;
     for line in text.split_inclusive('\n') {
@@ -460,7 +582,12 @@ fn cells(text: &str) -> Vec<Cell> {
                         },
                     }
                 }
-                _ => State::Text,
+                _ => {
+                    if start >= front {
+                        headings.extend(heading(content, start));
+                    }
+                    State::Text
+                }
             },
             State::Comment => match content.contains("-->") {
                 true => State::Text,
@@ -503,7 +630,7 @@ fn cells(text: &str) -> Vec<Cell> {
     {
         cells.push(cell(text, start..text.len(), indent, false));
     }
-    cells
+    (cells, headings)
 }
 
 /// Whether the attributes `info` of a fence are those of a cell: `{avenger-sql}`, or
@@ -630,6 +757,11 @@ fn options(text: &str) -> (CellOptions, Vec<OptionError>) {
                 Some(width) => options.out_width = Some(width),
                 None => error(NOT_OUT_WIDTH.to_string()),
             },
+            "fig-cap" => {
+                if let YamlData::Value(Scalar::String(caption)) = &value.data {
+                    options.fig_cap = Some(caption.to_string());
+                }
+            }
             "fig-format" => {
                 let format = match &value.data {
                     YamlData::Value(Scalar::String(format)) => match format.as_ref() {

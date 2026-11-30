@@ -1,9 +1,11 @@
 //! The cells of Quarto documents: the fences that are cells and those that are not, fences in
 //! HTML comments, indented fences, with spaces and tabs, the offsets of a cell in its document,
-//! the formatting of cells, the options of a cell's leading `#|` lines, and the script of a
-//! document's cells.
+//! the formatting of cells, the options of a cell's leading `#|` lines, the script of a
+//! document's cells, and the headings of a document with the outline of a set of its cells.
 
-use avenger_sql_project::qmd::{CellOptions, DocumentOptions, FigFormat, OutWidth, Qmd};
+use avenger_sql_project::qmd::{
+    CellOptions, DocumentOptions, FigFormat, OutWidth, OutlineItem, Qmd,
+};
 
 const DOCUMENT: &str = "\
 ---
@@ -272,8 +274,13 @@ fn a_cell_reads_the_options_that_avenger_uses_and_keeps_others_out() {
             fig_dpi: Some(192.0),
             out_width: Some(OutWidth::Percent(60.0)),
             error: Some(true),
+            // A caption of several charts is Quarto's, and no caption of the cell here.
+            fig_cap: None,
         }
     );
+    let (options, errors) = cell_options("#| fig-cap: \"Cars by origin\"\n");
+    assert_eq!(errors, Vec::new());
+    assert_eq!(options.fig_cap.as_deref(), Some("Cars by origin"));
 }
 
 #[test]
@@ -450,4 +457,168 @@ fn the_options_of_an_indented_cell_have_its_offsets() {
     let diagnostics = cell.option_diagnostics();
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].source, avenger_sql_language::Source::Options);
+}
+
+/// The headings of `document`, each as its level and its text.
+fn headings(document: &Qmd) -> Vec<(u8, &str)> {
+    (document.headings.iter())
+        .map(|heading| (heading.level, heading.text.as_str()))
+        .collect()
+}
+
+/// The outline of the cells `cells` of `document`, a line for each item: a heading as its `#`
+/// marks and its text, and a cell as its number in brackets.
+fn outline(document: &Qmd, cells: &[usize]) -> String {
+    (document.outline(cells).into_iter())
+        .map(|item| match item {
+            OutlineItem::Heading(index) => {
+                let heading = &document.headings[index];
+                format!("{} {}\n", "#".repeat(heading.level.into()), heading.text)
+            }
+            OutlineItem::Cell(index) => format!("[{}]\n", index + 1),
+        })
+        .collect()
+}
+
+#[test]
+fn the_headings_are_the_atx_headings_outside_other_blocks() {
+    let text = "---
+title: Sales
+# a comment of the front matter
+---
+
+# Sales {#sec-sales .unnumbered}
+
+Prose with a #tag, and
+#no space is no heading.
+
+## Overview ##
+
+   ### Indented three spaces
+
+    # Indented four is code
+
+```python
+# a comment of a block
+```
+
+<!--
+# hidden
+-->
+
+#### C# and F#
+###### Deep {.x} tail
+####### Seven marks
+#
+Setext
+======
+## **Bold** and `code`
+";
+    let document = Qmd::parse(text);
+    assert_eq!(
+        headings(&document),
+        [
+            (1, "Sales"),
+            (2, "Overview"),
+            (3, "Indented three spaces"),
+            (4, "C# and F#"),
+            (6, "Deep {.x} tail"),
+            (2, "**Bold** and `code`"),
+        ]
+    );
+    let first = &document.headings[0];
+    assert_eq!(
+        &text[first.range.clone()],
+        "# Sales {#sec-sales .unnumbered}"
+    );
+    // A document without front matter reads a heading on its first line.
+    assert_eq!(headings(&Qmd::parse("# First\ntext\n")), [(1, "First")]);
+    // A rule that opens no front matter hides nothing.
+    assert_eq!(
+        headings(&Qmd::parse("---\n\n# After a rule\n")),
+        [(1, "After a rule")]
+    );
+}
+
+/// A document of nine sections, each cell named by the table that it reads.
+const SECTIONS: &str = "```{avenger-sql}
+FROM before
+```
+
+# Sales
+
+## Overview
+
+```{avenger-sql}
+FROM overview
+```
+
+```{avenger-sql}
+FROM overview_too
+```
+
+## By region
+
+### North
+
+```{avenger-sql}
+FROM north
+```
+
+### South
+
+```{avenger-sql}
+FROM south
+```
+
+## Methods
+
+Prose only.
+
+# Appendix
+
+## Data notes
+
+```{avenger-sql}
+FROM notes
+```
+
+# Controls
+
+#### A level that skips
+
+```{avenger-sql}
+FROM controls
+```
+";
+
+#[test]
+fn an_outline_holds_the_headings_that_lead_to_its_cells() {
+    let document = Qmd::parse(SECTIONS);
+    assert_eq!(document.cells.len(), 7);
+    // The branches without a cell of the set are left out.
+    assert_eq!(
+        outline(&document, &[1, 3, 6]),
+        "# Sales\n## Overview\n[2]\n## By region\n### North\n[4]\n# Controls\n#### A level that skips\n[7]\n"
+    );
+    // A cell before the first heading follows none, the cells of one section follow one copy
+    // of its heading, and the order is the document's.
+    assert_eq!(
+        outline(&document, &[2, 0, 1]),
+        "[1]\n# Sales\n## Overview\n[2]\n[3]\n"
+    );
+    // A later section of a level closes the sections of that level and below.
+    assert_eq!(
+        outline(&document, &[4, 5]),
+        "# Sales\n## By region\n### South\n[5]\n# Appendix\n## Data notes\n[6]\n"
+    );
+    // Every cell gives the whole outline, less the sections without a cell.
+    let all: Vec<usize> = (0..document.cells.len()).collect();
+    assert_eq!(
+        outline(&document, &all),
+        "[1]\n# Sales\n## Overview\n[2]\n[3]\n## By region\n### North\n[4]\n### South\n[5]\n\
+         # Appendix\n## Data notes\n[6]\n# Controls\n#### A level that skips\n[7]\n"
+    );
+    assert_eq!(outline(&document, &[]), "");
+    assert_eq!(outline(&document, &[9]), "");
 }
