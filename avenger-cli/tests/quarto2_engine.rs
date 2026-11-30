@@ -325,10 +325,9 @@ fn a_chart_with_tools_draws_interactively_from_the_project_s_runtime() {
         "{html}"
     );
     assert!(response.get("warnings").is_none(), "{response}");
-    // The chart without tools has its element too. A chart of image marks, which the browser's
-    // library does not fetch, stays an image.
-    assert_eq!(live(&response), [true, true, false], "{response}");
-    assert!(svg_of(&response, 2, 0).starts_with("<svg"), "{response}");
+    // The chart without tools has its element too, and so does a chart of image marks, whose
+    // images the page fetches.
+    assert_eq!(live(&response), [true, true, true], "{response}");
     // The runtime is in the project's `_avenger/runtime/`, with its hash and the fonts as gzip.
     let folders: Vec<_> = std::fs::read_dir(root.join("_avenger"))
         .unwrap()

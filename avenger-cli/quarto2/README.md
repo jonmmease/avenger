@@ -54,7 +54,8 @@ A document's `fig-width` and `fig-height` size the charts of its cells without t
 A chart of a page is a canvas or an image, and not both:
 
 - A chart that the page's library draws is a canvas, and has no image. Its element keeps the room of the chart, and draws it when the chart is within one screen of the screen, so the chart has drawn when the reader arrives. The element frees its canvas when the chart is farther than a screen and a half, and keeps its room. Until the chart first draws, the room has the height of the chart at its natural size, so the page moves once when a chart draws at another height.
-- A chart that the page's library does not draw, such as a chart of a geo plot or of image marks, and a chart whose message is above 4 MB, are images at their natural sizes.
+- A chart whose message is above 100 MB is an image at its natural size, which the engine warns of.
+- The page fetches the raster tiles of a map and the images of image marks itself, as the reader pans and zooms, so their servers must allow requests from the page's origin.
 - Every chart of a document with `static: true` is an image at its natural size: the size of its own widths and heights, where a plot without one counts at 200 pixels each way. q2 gives the image of a cell with its own `out-width` that width, as a picture that it scales, and the `out-width` of the block has no effect on an image. A cell's `fig-format` and `fig-dpi` apply to images alone.
 
 A chart of a canvas shows as empty room where the page cannot draw it: without scripts, in a browser without WebGPU, in a page opened from disk, and in a print of a part of the page that the reader has not scrolled near. `static: true` gives a document images for those readers.

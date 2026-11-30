@@ -749,6 +749,7 @@ dependencies = [
  "avenger-fonts",
  "avenger-format-datetime-googlesql",
  "avenger-format-number-googlesql",
+ "avenger-image",
  "avenger-selection",
  "avenger-style",
  "avenger-typst-label",
