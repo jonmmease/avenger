@@ -52,3 +52,8 @@ app with `ChartApp::free_height(true)`. The chart then lays out at the width of 
 height that it needs at that width, and `ChartAppState::content_size` gives the size after each
 build. Without it, the chart lays out at the size of the app, and `content_size` gives the size
 that a chart of widget leaves alone needs at the width of the app.
+
+A chart can need more width than the app has, as a plot of a fixed width does. It then lays out
+past the right edge of the app. `ChartAppState::min_width` gives the smallest width at which the
+chart fits, while the app is narrower than it or within a few pixels of it, so a host that scrolls
+gives the app at least that width.

@@ -29,6 +29,10 @@
 // Without `out-width`, a chart of widgets alone still takes the height that its widgets need at
 // the width of the element, whatever its `height`.
 //
+// A chart can need more width than the element has, as a plot of a fixed width does on a narrow
+// page. The canvas then takes the width that the chart needs, which its view reports, and the
+// element scrolls sideways.
+//
 // An element creates its view as it nears the screen and frees it as it leaves, and keeps the
 // state of its selections, its variables, and its modes for its next view. Inside a Quarto figure or cell, it hides
 // the chart's images once its canvas draws, and shows them again when the view goes away, so a
@@ -509,9 +513,12 @@ class AvengerChart extends HTMLElement {
         // The canvas takes the height that the chart needs at its width, which changes as the
         // width does: a wrap stands its panels in more rows, and the items of a check box list
         // stand in a row where they fit, and in a column where they do not. The view reports it
-        // for every chart under a free height, and otherwise for a chart of widgets alone.
-        onLayout: ({ height }) => {
-          if (fills) return;
+        // for every chart under a free height, and otherwise for a chart of widgets alone. A
+        // chart that needs more width than the element has takes that width, and the element
+        // scrolls.
+        onLayout: ({ height, minWidth }) => {
+          canvas.style.width = minWidth === undefined ? "100%" : `max(100%, ${Math.ceil(minWidth)}px)`;
+          if (fills || height === undefined) return;
           this.laidOut = height;
           canvas.style.height = `${height}px`;
         },
@@ -553,7 +560,9 @@ class AvengerChart extends HTMLElement {
     this.appeared = true;
     this.pending = [];
     this.style.height = "";
-    this.style.overflow = "";
+    // The element scrolls sideways when its chart needs a canvas wider than it.
+    this.style.overflowX = "auto";
+    this.style.overflowY = "hidden";
     this.hideImages();
     if (fills) this.fill(canvas);
   }

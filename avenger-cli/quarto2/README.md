@@ -35,7 +35,7 @@ The chart then draws in a canvas, which lays it out at the size that it gets. A 
 The sizes of a script and of a stylesheet mean in a page what they mean in a window:
 
 - A plot without a `width` or a `height` takes the width that it gets, and keeps the height that the styles give it.
-- `width => 400` on a mark fixes the width of its plot at every width of the chart.
+- `width => 400` on a mark fixes the width of its plot at every width of the chart. On a page narrower than the chart then needs, the chart scrolls sideways.
 - `coord => cartesian(aspect_ratio => 1.5)` keeps the shape of the plot, so its height follows its width. The rule `plot { aspect-ratio: 3 / 2 }` of a project's stylesheet does that for every chart.
 - A `facet_wrap` takes the columns that fit its width, so its panels stand in more rows on a narrower page.
 

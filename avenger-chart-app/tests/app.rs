@@ -1353,6 +1353,49 @@ async fn a_free_height_gives_the_height_that_the_chart_needs_as_its_content_size
     assert_eq!(free.state().content_size(), Some([500.0, height]));
 }
 
+/// A chart whose plot has a fixed width gives the width that it needs while the app is narrower
+/// than it or near it, so a host that scrolls holds the app at that width. The width stays the
+/// same once the app has it, and goes away in an app with room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chart_wider_than_the_app_gives_the_width_that_it_needs() {
+    let symbols = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+    let chart = Chart::builder(Plot::cartesian([symbols]).width(400.0))
+        .build()
+        .unwrap();
+    let mut app = ChartApp::new(chart, cascade(), engine())
+        .size([320.0, 300.0])
+        .free_height(true)
+        .build()
+        .await
+        .unwrap()
+        .with_runtime(tokio::runtime::Handle::current())
+        .unwrap();
+    let needed = app.state().min_width().unwrap();
+    assert!(needed > 400.0 && needed < 480.0, "{needed}");
+    // The chart lays out at the width of the app, past its right edge.
+    assert_eq!(app.state().content_size().unwrap()[0], 320.0);
+
+    let resize = |width: f32| {
+        WindowEvent::WindowResize(WindowResizeEvent {
+            size: [width, 300.0],
+        })
+    };
+    // At the width that it needs, rounded up, the chart fits, and still needs that width.
+    send(&mut app, [resize(needed.ceil())]).await;
+    assert_eq!(app.state().min_width(), Some(needed));
+    assert_eq!(app.state().content_size().unwrap()[0], needed.ceil());
+    send(&mut app, [resize(needed.ceil())]).await;
+    assert_eq!(app.state().min_width(), Some(needed));
+    // In a narrower app it needs the same width, and in an app with room it needs none.
+    send(&mut app, [resize(380.0)]).await;
+    assert_eq!(app.state().min_width(), Some(needed));
+    send(&mut app, [resize(needed + 60.0)]).await;
+    assert_eq!(app.state().min_width(), None);
+    // A plot without a size fits every app of the tests.
+    let (free, ..) = support::app(scatter(cars(), Vec::new())).await;
+    assert_eq!(free.state().min_width(), None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_box_of_cells_reports_its_focus_under_the_pointer() {
     let select = Select::interval("brush", IntervalSelect::builder().cell(10.0));

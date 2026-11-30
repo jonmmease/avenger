@@ -286,6 +286,73 @@ fn a_free_height_is_the_height_that_the_chart_needs_at_its_width() {
     assert!(narrow.scene.height > wide.scene.height + 100.0);
 }
 
+/// A chart whose plot has a fixed width needs that width with its guides. In a narrower host its
+/// layout reaches past its canvas, and its smallest size gives the width at which it fits, where
+/// an evaluation no longer overflows.
+#[test]
+fn a_chart_wider_than_its_host_overflows_and_gives_the_width_that_it_needs() {
+    let plot = |width: Option<f32>| {
+        let color = Encoding::scaled_field("origin");
+        let symbols = CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("weight").y("mpg").color(color),
+        );
+        match width {
+            Some(width) => Plot::cartesian([symbols]).width(width),
+            None => Plot::cartesian([symbols]),
+        }
+    };
+    let fixed = Chart::builder(plot(Some(400.0))).build().unwrap();
+    let mixed =
+        Chart::builder(Concat::new(Direction::Row).children([plot(Some(400.0)), plot(None)]))
+            .build()
+            .unwrap();
+    let free = Chart::builder(plot(None)).build().unwrap();
+    let at = |evaluator: &mut ChartEvaluator, width: f32| {
+        let host = HostInputs {
+            width: Some(width),
+            ..Default::default()
+        };
+        evaluator.evaluate(&host).unwrap()
+    };
+
+    let mut first = evaluator(&fixed);
+    assert!(!first.overflows_width());
+    assert_eq!(first.min_size().unwrap(), None);
+    // The natural width of the chart is the width of its plot with its axis and its legend.
+    let natural = first.evaluate(&HostInputs::default()).unwrap().scene.width;
+    assert!(natural > 450.0, "{natural}");
+    assert!(!first.overflows_width());
+    // A host that holds the plot and cuts the legend overflows too.
+    for width in [320.0, 450.0] {
+        let evaluated = at(&mut first, width);
+        assert_eq!(evaluated.scene.width, width);
+        assert!(first.overflows_width(), "{width}");
+        let [needed, _] = first.min_size().unwrap().unwrap();
+        assert!((needed - natural).abs() < 0.5, "{needed} {natural}");
+    }
+    at(&mut first, 700.0);
+    assert!(!first.overflows_width());
+
+    // At the width that it needs, rounded up, a chart fits, and needs no more than that width.
+    for chart in [&fixed, &mixed] {
+        let mut second = evaluator(chart);
+        at(&mut second, 320.0);
+        assert!(second.overflows_width());
+        let floor = second.min_size().unwrap().unwrap()[0].ceil();
+        at(&mut second, floor);
+        assert!(!second.overflows_width(), "{floor}");
+        let [needed, _] = second.min_size().unwrap().unwrap();
+        assert!(needed <= floor, "{needed} {floor}");
+    }
+
+    // A plot without a size gives its width up, so its chart fits a narrow host.
+    let mut second = evaluator(&free);
+    at(&mut second, 200.0);
+    assert!(!second.overflows_width());
+    assert!(second.min_size().unwrap().unwrap()[0] < 200.0);
+}
+
 /// A row height that is a share with a maximum gives each row of a wrap its share of the height,
 /// up to the maximum, as a track of avenger-layout with a maximum does.
 #[test]

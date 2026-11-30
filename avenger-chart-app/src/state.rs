@@ -305,6 +305,9 @@ pub struct ChartAppState {
     /// The size that the chart needs at the width of the app, as of the last evaluation: of every
     /// chart under a free height, and otherwise of a chart of widget leaves alone.
     pub(crate) content_size: Option<[f32; 2]>,
+    /// The width that the chart needs, as of the last evaluation, while the app is narrower than
+    /// it or near it.
+    pub(crate) min_width: Option<f32>,
     /// The scales that navigations move in place of the scales whose domains read a selection,
     /// by plot and channel, until the next build writes them to their selections.
     pub(crate) moved: Vec<(Identity, Channel, ConfiguredScale)>,
@@ -350,6 +353,7 @@ impl ChartAppState {
             warnings: Vec::new(),
             free_height: false,
             content_size: None,
+            min_width: None,
             moved: Vec::new(),
             updates,
             on_change,
@@ -401,6 +405,16 @@ impl ChartAppState {
     /// [`ChartApp::free_height`]: crate::ChartApp::free_height
     pub fn content_size(&self) -> Option<[f32; 2]> {
         self.content_size
+    }
+
+    /// The smallest width at which the chart lays out inside the app, while the app is narrower
+    /// than it or within a few pixels of it: the width that holds the plots of a fixed width, the
+    /// columns of a wrap at their minimum, and the guides. In a narrower app the chart reaches
+    /// past the right edge, so a host that scrolls gives the app at least this width, and reads
+    /// it after each build. `None` while the chart fits with room, and before the first
+    /// evaluation.
+    pub fn min_width(&self) -> Option<f32> {
+        self.min_width
     }
 
     /// The names of the chart's modes that are on, which decide the tools that are active.

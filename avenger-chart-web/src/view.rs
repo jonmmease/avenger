@@ -64,11 +64,10 @@ export interface ViewOptions {
    * size, so that the page can give the canvas that height. By default, the chart lays out at
    * the width and the height of the canvas. */
   freeHeight?: boolean;
-  /** Hears the size that the chart needs at the width of its canvas, after the view first lays
-   * the chart out and whenever the size changes, so that an element can take its height from
-   * it: of every chart with `freeHeight`, and otherwise of a chart of widgets alone. Without
-   * `freeHeight`, a chart with a plot takes the size of its canvas, and the view never calls
-   * it. */
+  /** Hears what the layout of the chart asks of its canvas, after the view first lays the chart
+   * out and whenever it changes: the height that the chart needs at the width of its canvas,
+   * and the width that a chart wider than its canvas needs, so that an element can size the
+   * canvas by them. */
   onLayout?: (layout: ChartLayout) => void;
 }
 
@@ -84,11 +83,19 @@ export interface ChartChange {
   settled: boolean;
 }
 
-/** The size that a chart needs at the width of its canvas, in CSS pixels: that width, and the
- * height that the chart needs at it, whatever the height of the canvas. */
+/** What the layout of a chart asks of its canvas, in CSS pixels. */
 export interface ChartLayout {
-  width: number;
-  height: number;
+  /** The width of the canvas, with `height`. */
+  width?: number;
+  /** The height that the chart needs at the width of its canvas, whatever the height of the
+   * canvas: of every chart with `freeHeight`, and otherwise of a chart of widgets alone. Absent
+   * for a chart that takes the height of its canvas. */
+  height?: number;
+  /** The smallest width at which the chart lays out inside its canvas, while the canvas is
+   * narrower than it or within a few pixels of it, as for a plot of a fixed width on a narrow
+   * page. A page gives the canvas at least this width, in a container that scrolls sideways.
+   * Absent while the chart fits with room. */
+  minWidth?: number;
 }
 
 /** The parts of a chart's state that `state` writes. Each is `true` by default. */
@@ -376,10 +383,10 @@ struct View {
     /// that made them. The app's callback must be `Send`, so it queues them here.
     changes: Arc<Mutex<Vec<ChartChange>>>,
     on_change: Option<Function>,
-    /// The callback that hears the size that the chart needs at the width of its canvas, and the
-    /// size that it last heard.
+    /// The callback that hears the content size and the smallest width of the app, and what it
+    /// last heard.
     on_layout: Option<Function>,
-    layout: Cell<Option<[f32; 2]>>,
+    layout: Cell<Layout>,
     /// The state of the app after its last step, which `state()` reads while the driver holds the
     /// app.
     state: RefCell<State>,
@@ -403,14 +410,22 @@ struct View {
 /// What `state()` reads of an app: the clauses of each selection, the value of each variable,
 /// the modes that are on, or none for a chart that declares no modes, whose state then turns off
 /// no toggle of another chart, and the domain of each scale that a pan or a zoom moved, with the
-/// content size of the app.
+/// layout of the app.
 #[derive(Default)]
 struct State {
     selections: BTreeMap<String, Vec<Clause>>,
     variables: BTreeMap<String, ArrayRef>,
     modes: Option<Vec<String>>,
     views: Vec<(ScaleIdentity, ArrayRef)>,
-    layout: Option<[f32; 2]>,
+    layout: Layout,
+}
+
+/// What the layout of an app asks of its canvas: the content size of the app, and the smallest
+/// width at which its chart fits, while the canvas is narrower than it or near it.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Layout {
+    size: Option<[f32; 2]>,
+    min_width: Option<f32>,
 }
 
 impl State {
@@ -420,7 +435,10 @@ impl State {
                 .map(|(name, state)| (name.clone(), state.clauses.clone()))
                 .collect(),
             variables: app.evaluator().variables().clone(),
-            layout: app.content_size(),
+            layout: Layout {
+                size: app.content_size(),
+                min_width: app.min_width(),
+            },
             modes: (!app.chart().message().modes.is_empty())
                 .then(|| app.modes().into_iter().map(str::to_string).collect()),
             views: app.evaluator().scale_views(),
@@ -512,7 +530,7 @@ impl ChartView {
             changes,
             on_change: options.on_change.dyn_into::<Function>().ok(),
             on_layout: options.on_layout.dyn_into::<Function>().ok(),
-            layout: Cell::new(None),
+            layout: Cell::new(Layout::default()),
             state: RefCell::new(State::of(app.state())),
             sheet: RefCell::new(sheet),
             scheme: Cell::new(scheme),
@@ -896,19 +914,31 @@ async fn drive(view: Rc<View>) {
     view.driving.set(false);
 }
 
-/// Passes the content size of the app to the page's `onLayout`, when it differs from the size that
-/// the callback last heard.
+/// Passes the layout of the app to the page's `onLayout`, when it differs from the layout that the
+/// callback last heard: its content size, and the smallest width of a chart that the canvas does
+/// not hold with room.
 fn report_layout(view: &Rc<View>) {
     let Some(on_layout) = (view.on_layout.as_ref()).filter(|_| !view.destroyed.get()) else {
         return;
     };
     let layout = view.state.borrow().layout;
-    let Some([width, height]) = layout.filter(|layout| view.layout.get() != Some(*layout)) else {
+    if view.layout.get() == layout {
         return;
-    };
+    }
     view.layout.set(layout);
+    let [width, height] = match layout.size {
+        Some([width, height]) => [Some(width), Some(height)],
+        None => [None, None],
+    };
     let object = Object::new();
-    for (key, value) in [("width", width), ("height", height)] {
+    for (key, value) in [
+        ("width", width),
+        ("height", height),
+        ("minWidth", layout.min_width),
+    ] {
+        let Some(value) = value else {
+            continue;
+        };
         let _ = Reflect::set(&object, &JsValue::from_str(key), &JsValue::from(value));
     }
     if let Err(error) = on_layout.call1(&JsValue::NULL, &object) {
