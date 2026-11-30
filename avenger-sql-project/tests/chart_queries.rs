@@ -2157,3 +2157,127 @@ async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
     // The charts whose graphs differ from their runs in what a column says of nulls.
     assert_eq!(nulls, Vec::<&str>::new());
 }
+
+/// The indices of the queries of `text` that show with its query that starts with `starts`,
+/// where the queries of the text start with `queries`, in order.
+async fn connected(
+    project: &LoadedProject,
+    text: &str,
+    queries: &[&str],
+    starts: &str,
+) -> Vec<usize> {
+    let mut names = Vec::new();
+    for query in queries {
+        let query = run_part(project, text, query).await.unwrap();
+        names.push(Some(query.shared_names()));
+    }
+    let at = (queries.iter()).position(|query| *query == starts).unwrap();
+    avenger_sql_project::connected_queries(&names, at)
+}
+
+/// The queries of one file that show with one of them are the queries that change it and the
+/// queries that it changes, through chains of selections and of variables that widgets set. A
+/// selection that a file declares links only the queries that write it and that read it, a
+/// variable that no widget sets links none, and two queries that only follow one control do not
+/// show with each other.
+#[tokio::test]
+async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
+    let (_root, project) = one_partition().await;
+    // A selection that the script declares and that no chart uses links no query.
+    let text = "DECLARE brush SELECTION;\n\
+                FROM events |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS a;\n\
+                FROM events |> AGGREGATE mark_symbol(x => v, y => k) AS b";
+    let queries = [
+        "FROM events |> AGGREGATE mark_bar",
+        "FROM events |> AGGREGATE mark_symbol",
+    ];
+    assert_eq!(connected(&project, text, &queries, queries[0]).await, [0]);
+    assert_eq!(connected(&project, text, &queries, queries[1]).await, [1]);
+
+    // A slider sets `top`, a chart reads `top` and writes `brush`, a chart and a table read
+    // `brush`, a table reads a variable that no widget sets, and a chart shares nothing.
+    let text = "DECLARE brush SELECTION;\n\
+                DECLARE top INT64 DEFAULT 3;\n\
+                DECLARE floor INT64 DEFAULT 1;\n\
+                FROM events |> AGGREGATE slider(top, domain => [1, 5]) AS controls;\n\
+                FROM events |> WHERE v <= top |> AGGREGATE mark_symbol(x => v, y => k, \
+                tools => [select(brush, type => interval(channels => ['x']))]) AS points;\n\
+                FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS bars;\n\
+                FROM events |> WHERE brush |> ORDER BY v;\n\
+                FROM events |> WHERE v >= floor |> ORDER BY v;\n\
+                FROM events |> AGGREGATE mark_bar(x => k, y => COUNT(*)) AS counts";
+    let queries = [
+        "FROM events |> AGGREGATE slider",
+        "FROM events |> WHERE v <= top",
+        "FROM events |> WHERE brush |> AGGREGATE",
+        "FROM events |> WHERE brush |> ORDER",
+        "FROM events |> WHERE v >= floor",
+        "FROM events |> AGGREGATE mark_bar(x => k, y => COUNT",
+    ];
+    // The slider and the chart of the brush change every query of the chain.
+    assert_eq!(
+        connected(&project, text, &queries, queries[0]).await,
+        [0, 1, 2, 3]
+    );
+    assert_eq!(
+        connected(&project, text, &queries, queries[1]).await,
+        [0, 1, 2, 3]
+    );
+    // A query that only reads the brush shows with the chart of the brush and with its slider,
+    // and not with the other query that reads the brush.
+    assert_eq!(
+        connected(&project, text, &queries, queries[2]).await,
+        [0, 1, 2]
+    );
+    assert_eq!(
+        connected(&project, text, &queries, queries[3]).await,
+        [0, 1, 3]
+    );
+    assert_eq!(connected(&project, text, &queries, queries[4]).await, [4]);
+    assert_eq!(connected(&project, text, &queries, queries[5]).await, [5]);
+
+    // Two copies of one widget change each other, and each changes the readers of its variable.
+    let text = "DECLARE top INT64 DEFAULT 3;\n\
+                FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS first;\n\
+                FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS second;\n\
+                FROM events |> WHERE v <= top |> ORDER BY v;\n\
+                FROM events |> WHERE v > top |> ORDER BY v";
+    let queries = [
+        "FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS first",
+        "FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS second",
+        "FROM events |> WHERE v <= top",
+        "FROM events |> WHERE v > top",
+    ];
+    assert_eq!(
+        connected(&project, text, &queries, queries[0]).await,
+        [0, 1, 2, 3]
+    );
+    assert_eq!(
+        connected(&project, text, &queries, queries[3]).await,
+        [0, 1, 3]
+    );
+
+    // A query that did not plan shares nothing, and a selection and a variable of one name
+    // are two names.
+    use avenger_sql_project::{SharedName, SharedNames};
+    let names = |writes: &[SharedName], reads: &[SharedName]| {
+        Some(SharedNames {
+            writes: writes.iter().cloned().collect(),
+            reads: reads.iter().cloned().collect(),
+        })
+    };
+    let (selection, variable) = (
+        SharedName::Selection("a".into()),
+        SharedName::Variable("a".into()),
+    );
+    let all = [
+        names(std::slice::from_ref(&selection), &[]),
+        None,
+        names(&[], std::slice::from_ref(&selection)),
+        names(&[], std::slice::from_ref(&variable)),
+    ];
+    assert_eq!(avenger_sql_project::connected_queries(&all, 0), [0, 2]);
+    assert_eq!(avenger_sql_project::connected_queries(&all, 1), [1]);
+    assert_eq!(avenger_sql_project::connected_queries(&all, 2), [0, 2]);
+    assert_eq!(avenger_sql_project::connected_queries(&all, 3), [3]);
+}
