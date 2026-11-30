@@ -751,6 +751,21 @@ impl Document {
         for name in scope.iter().flat_map(|scope| &scope.queries) {
             items.simple(quote(name), CompletionKind::Query, None, rank::COLUMN);
         }
+        // The built-in table of one row, unless a table of its name takes its place.
+        let named = |name: &str| name.eq_ignore_ascii_case(crate::data::ONE_ROW);
+        let taken = (self.catalog.tables().iter())
+            .any(|table| matches!(table.names.as_slice(), [single] if named(single)))
+            || (self.definitions().iter())
+                .any(|definition| matches!(definition.names.as_slice(), [single] if named(single)))
+            || (scope.iter().flat_map(|scope| &scope.queries)).any(|name| named(name));
+        if !taken {
+            items.simple(
+                crate::data::ONE_ROW.to_string(),
+                CompletionKind::Table,
+                Some("one row, no columns".to_string()),
+                rank::COLUMN,
+            );
+        }
         // In the body of a table function, its table parameters.
         let body = (root.token_at_offset(start).left_biased()).and_then(|token| {
             token

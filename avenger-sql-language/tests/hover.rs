@@ -21,6 +21,23 @@ fn hover(document: &Document, needle: &str, n: usize) -> Option<(String, String)
 }
 
 #[test]
+fn hover_describes_the_built_in_table_of_one_row() {
+    let document = document("FROM one_row |> AGGREGATE COUNT(*) AS n");
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (range, markdown) = hover(&document, "one_row", 0).unwrap();
+    assert_eq!(range, "one_row");
+    assert_eq!(
+        markdown,
+        "```googlesql\nTABLE one_row\n```\n\nThe built-in table of one row and no columns, for a \
+         query that needs a row and no data. A table of the same name takes its place."
+    );
+}
+
+#[test]
 fn hover_shows_names_with_their_types_and_definitions() {
     let document = document(TEXT);
     assert!(

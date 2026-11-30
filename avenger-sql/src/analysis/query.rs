@@ -467,8 +467,9 @@ impl Pass<'_> {
     }
 
     /// The rows of the stored table at `names`, with the range variable `name`: a table that an
-    /// earlier statement of a data script defines, or a table of the catalog. A table that a
-    /// later statement of a data script defines, or that the catalog doesn't hold, is an error.
+    /// earlier statement of a data script defines, a table of the catalog, or the built-in table
+    /// [`super::ONE_ROW`], which none of them names. A table that a later statement of a data
+    /// script defines, or another table that the catalog doesn't hold, is an error.
     pub(super) fn stored_table(
         &mut self,
         names: &[String],
@@ -517,6 +518,18 @@ impl Pass<'_> {
         });
         match self.catalog.table(names) {
             Some(table) => self.scan_table(table, path_range, name, definition),
+            // The built-in table of one row and no columns, which every other table of its
+            // name comes before.
+            None if matches!(names, [single] if single.eq_ignore_ascii_case(super::ONE_ROW)) => {
+                self.use_name(
+                    path_range,
+                    Definition::Table {
+                        names: vec![super::ONE_ROW.to_string()],
+                    },
+                );
+                let one = self.one_row();
+                self.close(one, Some((name, definition)), false, path_range)
+            }
             None => {
                 self.error(path_range, format!("Table not found: {}", names.join(".")));
                 Rows::failed(Vec::new(), Vec::new())

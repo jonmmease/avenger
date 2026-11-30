@@ -83,7 +83,7 @@ FROM heavy
 
 ## Queries
 
-A query starts with `FROM` and continues with pipe operators. `SELECT ... FROM` and a standard `WITH` are errors that suggest the pipe form.
+A query starts with `FROM` and continues with pipe operators. `SELECT ... FROM` and a standard `WITH` are errors that suggest the pipe form. The built-in table `one_row` has one row and no columns, for a query that needs a row and no data, as in `FROM one_row |> AGGREGATE slider(bins, domain => [2, 40]) AS controls`. A table of the same name takes its place.
 
 ```sql
 FROM orders AS o JOIN customers AS c USING (customer_id)

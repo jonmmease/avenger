@@ -53,6 +53,37 @@ fn values(table: &str) -> Vec<String> {
         .collect()
 }
 
+/// The built-in table `one_row` has one row and no columns, for a query that needs a row and no
+/// data, such as a control of a fixed domain. Every other table of its name comes before it.
+#[tokio::test]
+async fn one_row_is_a_table_of_one_row_that_a_table_of_its_name_replaces() {
+    let text = table("FROM one_row |> AGGREGATE COUNT(*) AS n").await;
+    assert_eq!(values(&text), ["1"]);
+    // The name is the table in any case, and takes an alias.
+    let text = table("FROM ONE_ROW AS r |> SELECT 1 + 1 AS two").await;
+    assert_eq!(values(&text), ["2"]);
+    // A widget with a domain reads no row of it, and builds its chart.
+    let control = "DECLARE bins INT64 DEFAULT 10;\n\
+                   FROM one_row |> AGGREGATE slider(bins, domain => [2, 40]) AS controls";
+    let batches = pass::run_in(&pass::session(), &catalog(), control)
+        .await
+        .unwrap_or_else(|errors| panic!("{control}: {errors:?}"));
+    assert_eq!(
+        batches.iter().map(|batch| batch.num_rows()).sum::<usize>(),
+        1
+    );
+    // A temporary table of the name takes its place.
+    let text =
+        table("CREATE TEMP TABLE one_row AS (FROM t); FROM one_row |> AGGREGATE COUNT(*) AS n")
+            .await;
+    assert_eq!(values(&text), ["3"]);
+    // A path of two names is no built-in table.
+    assert_eq!(
+        error("FROM public.one_row"),
+        "Table not found: public.one_row"
+    );
+}
+
 #[tokio::test]
 async fn temporary_tables_are_views_of_their_queries() {
     let text =
