@@ -15,7 +15,7 @@ use eframe::egui;
 use crate::live::{LiveChart, OnChange};
 
 /// A change that a live chart reported, with the id of the chart.
-type Reported = (egui::Id, ChartChange);
+pub(crate) type Reported = (egui::Id, ChartChange);
 
 pub(crate) struct Links {
     /// The clauses of each selection, as the last change that wrote it left them.
@@ -63,21 +63,62 @@ impl Links {
     /// reported it.
     pub(crate) fn take<'c>(&mut self, charts: impl Fn() -> Vec<&'c LiveChart>) -> Vec<ChartChange> {
         let mut taken = Vec::new();
-        while let Ok((source, change)) = self.changes.1.try_recv() {
-            for (name, clauses) in &change.selections {
-                self.clauses.insert(name.clone(), clauses.clone());
-                for chart in charts().into_iter().filter(|chart| chart.id() != source) {
-                    chart.set_clauses(name, clauses.clone());
-                }
-            }
-            for (name, value) in &change.variables {
-                self.variables.insert(name.clone(), value.clone());
-                for chart in charts().into_iter().filter(|chart| chart.id() != source) {
-                    chart.set_variable(name, value.clone());
-                }
-            }
+        for (source, change) in self.receive() {
+            give(
+                &change,
+                charts().into_iter().filter(|chart| chart.id() != source),
+            );
             taken.push(change);
         }
         taken
+    }
+
+    /// The changes that the live charts reported since the last call, each with the id of its
+    /// chart, after the links took its clauses and the values of its variables. The caller
+    /// gives them to the other charts, with [`give`].
+    pub(crate) fn receive(&mut self) -> Vec<Reported> {
+        let mut reported = Vec::new();
+        while let Ok((source, change)) = self.changes.1.try_recv() {
+            self.record(&change);
+            reported.push((source, change));
+        }
+        reported
+    }
+
+    /// Takes the clauses of the selections of `change` and the values of its variables, which
+    /// the charts that build later join.
+    pub(crate) fn record(&mut self, change: &ChartChange) {
+        for (name, clauses) in &change.selections {
+            self.clauses.insert(name.clone(), clauses.clone());
+        }
+        for (name, value) in &change.variables {
+            self.variables.insert(name.clone(), value.clone());
+        }
+    }
+
+    /// The clauses of every selection and the value of every variable, as one change, which a
+    /// view that joins the links later takes.
+    pub(crate) fn all(&self) -> ChartChange {
+        ChartChange {
+            selections: (self.clauses.iter())
+                .map(|(name, clauses)| (name.clone(), clauses.clone()))
+                .collect(),
+            variables: (self.variables.iter())
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+            ..ChartChange::default()
+        }
+    }
+}
+
+/// Gives `charts` the clauses of the selections of `change` and the values of its variables.
+pub(crate) fn give<'c>(change: &ChartChange, charts: impl Iterator<Item = &'c LiveChart>) {
+    for chart in charts {
+        for (name, clauses) in &change.selections {
+            chart.set_clauses(name, clauses.clone());
+        }
+        for (name, value) in &change.variables {
+            chart.set_variable(name, value.clone());
+        }
     }
 }

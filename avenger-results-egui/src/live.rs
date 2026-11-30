@@ -1,9 +1,17 @@
-//! The live chart: a chart app that egui hosts in a rectangle, in the result pane or in a table
-//! cell. egui's input over the rectangle reaches the app as avenger window events, and the app's
-//! scenes draw into a texture that egui shows in the rectangle.
+//! The live chart: a chart app that egui hosts in a rectangle, in the result pane, in a table
+//! cell, or in a column of charts. egui's input over the rectangle reaches the app as avenger
+//! window events, and the app's scenes draw into a texture that egui shows in the rectangle.
+//!
+//! A chart of a column, [`Place::Column`], lays out at the width of its rectangle and at the
+//! height that it needs there, which its host reads and gives it, and it takes the wheel only
+//! while a navigation of its chart is active, so that the wheel scrolls the column over another
+//! chart.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use arrow::array::ArrayRef;
+use avenger_chart_app::ScaleIdentity;
 
 use crate::exec::Exec;
 use avenger_app::app::{AvengerApp, Changes};
@@ -25,10 +33,49 @@ use crate::state::{chart_state, ChartState};
 /// A host's callback that hears the changes of a chart's gestures.
 pub(crate) type OnChange = Arc<dyn Fn(&ChartChange) + Send + Sync>;
 
+/// Where a live chart stands, which decides its height and its wheel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The chart fills its rectangle and takes every wheel event over it.
+    Fill,
+    /// The chart is one of a column that scrolls: it lays out at the width of its rectangle and
+    /// at the height that it needs, [`LiveChart::content_height`], and it takes the wheel only
+    /// while a navigation of its chart is active.
+    Column,
+}
+
+/// What a live chart keeps for the next live chart of its place, as when a column frees a
+/// chart that is far from view and builds it again: the views of the scales that a pan or a
+/// zoom moved, and the modes that are on. The selections and the variables come back from the
+/// charts' links, and the view of a map's projection starts again.
+#[derive(Clone, Debug, Default)]
+pub struct Kept {
+    domains: Vec<(ScaleIdentity, ArrayRef)>,
+    modes: Option<Vec<String>>,
+}
+
+impl Kept {
+    /// Takes the views and the modes of `change`.
+    fn record(&mut self, change: &ChartChange) {
+        for (identity, domain) in &change.domains {
+            match (self.domains.iter_mut()).find(|(known, _)| known == identity) {
+                Some((_, known)) => *known = domain.clone(),
+                None => self.domains.push((identity.clone(), domain.clone())),
+            }
+        }
+        if let Some(modes) = &change.modes {
+            self.modes = Some(modes.clone());
+        }
+    }
+}
+
 /// A chart app in a rectangle of egui.
 pub struct LiveChart {
     app: AvengerApp<ChartAppState>,
     updates: ChartUpdates,
+    place: Place,
+    /// The views and the modes that the chart's changes reported.
+    kept: Arc<Mutex<Kept>>,
     texture: Texture,
     painter: Painter,
     /// Whether the app's scenes changed since the texture drew them.
@@ -51,7 +98,8 @@ pub struct LiveChart {
 impl LiveChart {
     /// The app of `chart` at `size`, in logical pixels, whose scenes `state` draws. The app
     /// builds at `size` rounded to whole physical pixels, the size that [`LiveChart::show`] gives
-    /// it, so that its first scenes draw at their final size.
+    /// it, so that its first scenes draw at their final size. A chart of a column builds at the
+    /// width of `size`, and tells the height that it needs there once it builds.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         chart: Chart,
@@ -60,6 +108,7 @@ impl LiveChart {
         engine: LabelEngine,
         images: &Images,
         size: [f32; 2],
+        place: Place,
         id: egui::Id,
         runtime: &Exec,
         ctx: &egui::Context,
@@ -70,13 +119,23 @@ impl LiveChart {
         let updates = ChartUpdates::new();
         // The first build draws at the reader's preferences.
         updates.set_preferences(preferences);
-        let mut app = ChartApp::new(chart, cascade, engine)
+        let kept = Arc::new(Mutex::new(Kept::default()));
+        let app = ChartApp::new(chart, cascade, engine)
             .images(images.live())
             .size(dimensions.size)
+            .free_height(place == Place::Column)
             .updates(&updates);
-        if let Some(on_change) = on_change {
-            app = app.on_change(move |change| on_change(change));
-        }
+        let app = {
+            let kept = kept.clone();
+            app.on_change(move |change| {
+                if let Ok(mut kept) = kept.lock() {
+                    kept.record(change);
+                }
+                if let Some(on_change) = &on_change {
+                    on_change(change);
+                }
+            })
+        };
         let app = app.build();
         let app = runtime.block_on(app).map_err(|error| error.to_string())?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -97,6 +156,8 @@ impl LiveChart {
             cursor: app.cursor(),
             app,
             updates,
+            place,
+            kept,
             dirty: true,
             loading: false,
             refresh,
@@ -149,14 +210,69 @@ impl LiveChart {
         chart_state(self.app.state())
     }
 
+    /// The height that the chart of a column needs at its width, in logical pixels, which its
+    /// host gives its rectangle. `None` for a chart that fills its rectangle.
+    pub fn content_height(&self) -> Option<f32> {
+        match self.place {
+            Place::Column => self.app.state().content_size().map(|[_, height]| height),
+            Place::Fill => None,
+        }
+    }
+
+    /// Lays the chart of a column out at the width `width`, and gives its texture the height
+    /// that the chart needs there, so that the frame that follows draws the chart at its new
+    /// size. A host calls it before it places the chart, when its width can have changed.
+    pub fn fit(&mut self, ui: &egui::Ui, width: f32, state: &RenderState, runtime: &Exec) {
+        let size = |chart: &Self| {
+            let height = (chart.content_height()).unwrap_or(chart.app.size()[1]);
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
+        };
+        // The app lays out at the width, and then tells the height of its texture.
+        self.resize(ui, size(self), state, runtime);
+        self.resize(ui, size(self), state, runtime);
+    }
+
+    /// The smallest width at which the chart lays out inside its rectangle, when the rectangle
+    /// is narrower than it or near it, as [`ChartAppState::min_width`] tells.
+    pub fn min_width(&self) -> Option<f32> {
+        self.app.state().min_width()
+    }
+
+    /// The views and the modes of the chart, for the next live chart of its place.
+    pub fn kept(&self) -> Kept {
+        self.kept
+            .lock()
+            .map(|kept| kept.clone())
+            .unwrap_or_default()
+    }
+
+    /// Gives the chart the views and the modes of `kept`, as the live chart before it left them.
+    pub fn restore(&self, kept: &Kept) {
+        if let Ok(mut own) = self.kept.lock() {
+            *own = kept.clone();
+        }
+        if !kept.domains.is_empty() {
+            self.updates.set_views(kept.domains.clone());
+        }
+        if let Some(modes) = &kept.modes {
+            self.updates.set_modes_on(modes.clone());
+        }
+    }
+
+    /// Whether a wheel over the chart is the chart's: always for a chart that fills its
+    /// rectangle, and while a navigation is active for a chart of a column.
+    fn takes_wheel(&self) -> bool {
+        self.place == Place::Fill || self.app.state().navigates()
+    }
+
     /// Releases the chart's texture.
     pub fn free(self, state: &RenderState) {
         self.texture.free(state);
     }
 
     /// Shows the chart in `rect`, sends it the input of this frame, and draws its scenes when
-    /// they change. Wheel input over the chart goes to the chart only. Returns whether the chart
-    /// has the focus.
+    /// they change. Wheel input that the chart takes goes to the chart only. Returns whether the
+    /// chart has the focus.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -254,7 +370,6 @@ impl LiveChart {
             self.modifiers = modifiers;
         }
         let local = |position: egui::Pos2| position - rect.min;
-        let mut wheel = false;
         for event in raw {
             match event {
                 egui::Event::PointerMoved(position) => {
@@ -298,8 +413,9 @@ impl LiveChart {
                         }
                     }
                 }
-                egui::Event::MouseWheel { unit, delta, .. } if self.hovered && on_top => {
-                    wheel = true;
+                egui::Event::MouseWheel { unit, delta, .. }
+                    if self.hovered && on_top && self.takes_wheel() =>
+                {
                     events.push(input::wheel(unit, delta));
                 }
                 egui::Event::Key { key, pressed, .. } if keyboard => {
@@ -326,8 +442,10 @@ impl LiveChart {
                 _ => {}
             }
         }
-        if wheel {
-            // The table under a live cell does not scroll with the chart's wheel.
+        if self.hovered && on_top && self.takes_wheel() {
+            // The scroll of egui under the pointer is the chart's: the table under a live cell
+            // and the column around a chart do not scroll with the chart's wheel. egui spreads
+            // a turn of the wheel over the frames after it, so each frame clears its part.
             ui.input_mut(|input| {
                 input.smooth_scroll_delta = egui::Vec2::ZERO;
                 input.raw_scroll_delta = egui::Vec2::ZERO;

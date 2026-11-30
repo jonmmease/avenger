@@ -13,7 +13,7 @@ use eframe::{egui, egui_wgpu::RenderState};
 use crate::charts::Images;
 use crate::exec::Exec;
 use crate::links::Links;
-use crate::live::{LiveChart, OnChange};
+use crate::live::{LiveChart, OnChange, Place};
 use crate::paged::{PagedTable, RowSource};
 use crate::state::ChartState;
 use crate::table::{CellKey, CellScene, Cells, Env, Grid, LiveCells};
@@ -80,6 +80,30 @@ impl Default for ResultView {
 impl ResultView {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A view whose results take their ids from `first`, so that the charts of several views of
+    /// one window, as the tables of a column, have ids of their own in egui.
+    pub(crate) fn numbered(first: u64) -> Self {
+        Self {
+            next: first,
+            ..Self::default()
+        }
+    }
+
+    /// Gives the live charts of the view the clauses of the selections of `change` and the
+    /// values of its variables, as a chart outside the view reported them. The charts report
+    /// no change, and those that build later take them too.
+    pub(crate) fn share(&mut self, change: &ChartChange) {
+        self.links.record(change);
+        let charts = (self.live_cells.charts())
+            .chain(self.pane.chart.iter())
+            .chain(
+                self.opened
+                    .iter()
+                    .flat_map(|(_, opened)| opened.chart.iter()),
+            );
+        crate::links::give(change, charts);
     }
 
     /// Has `on_change` hear the changes of the gestures of the view's live charts: the chart that
@@ -311,6 +335,7 @@ impl Pane {
                 env.engine.clone(),
                 env.images,
                 [size.x, size.y],
+                Place::Fill,
                 id,
                 env.runtime,
                 ui.ctx(),
