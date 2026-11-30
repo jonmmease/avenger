@@ -16,12 +16,14 @@
 // pixels, such as `out-width="480"`, and its height is the height that its chart needs at that
 // width, which its view reports after each layout. A plot without a size keeps the height of its
 // styles, a plot that keeps its aspect grows with its width, and a wrap stands its panels in more
-// rows in a narrower element. Until the first layout, the element keeps the room of its `height`.
-// A panel of widgets with `out-width="100%"` fills the sidebar of a dashboard.
+// rows in a narrower element. A panel of widgets with `out-width="100%"` fills the sidebar of a
+// dashboard.
 //
 // In a card of a Quarto dashboard that fills, the element fills the card, with or without
-// `out-width`: its chart lays out at the width and the height of the card. In a row that flows and
-// in a card that does not fill, it has the sizes of the paragraphs above.
+// `out-width`: its chart lays out at the width and the height of the card. Where the card has no
+// height of its own, as in a narrow window that stands the cards in a column, the element has the
+// height of its `height`. In a row that flows and in a card that does not fill, it has the sizes
+// of the paragraphs above.
 //
 // The attribute `fixed` names the dimensions that the element keeps at its `width` and its
 // `height` in every container: `fixed="width"`, `fixed="height"`, or `fixed="width height"`.
@@ -33,12 +35,13 @@
 // page. The canvas then takes the width that the chart needs, which its view reports, and the
 // element scrolls sideways.
 //
-// An element creates its view as it nears the screen and frees it as it leaves, and keeps the
-// state of its selections, its variables, and its modes for its next view. Inside a Quarto figure or cell, it hides
-// the chart's images once its canvas draws, and shows them again when the view goes away, so a
-// page without WebGPU keeps its images. An element with `out-width`, or whose view laid its chart
-// out at a height of its own, keeps its room when the view goes away, and its images stay hidden,
-// since the page scales them to another size.
+// An element creates its view when it is within one screen of the screen, and frees it when it is
+// farther than a screen and a half, and keeps the state of its selections, its variables, and its
+// modes for its next view. Without a view, the element keeps the room of its chart, empty: the
+// height of its `height`, or the height that its last view laid its chart out at. So does an
+// element whose view cannot draw, as in a browser without WebGPU, with a warning in the console.
+// Before `start` defines the element, it takes the room that the page's styles give it, so a page
+// that loads the library late writes `style="display: block; height: …px"` on it.
 //
 // Once the element is defined, a page listens to the reader's changes as `avenger-change` events,
 // whose `detail` is the view's change, `{ bytes, selections, variables, modes, settled }`, and
@@ -60,7 +63,7 @@
 // values of its widgets. Such an element reports every change, at most once in its tool's
 // throttle during a gesture, unless its `reports` attribute says otherwise.
 // Graphs run in avenger-query-web's library, whose module holds this library's exports too. With
-// avenger-chart-web's own library, an element of a graph keeps its images, and the page warns once.
+// avenger-chart-web's own library, an element of a graph draws nothing, and the page warns once.
 //
 // Elements with their own bytes share their selections and their variables without a graph when
 // they name one `group`: a change of one element's selections restyles the others of its group,
@@ -137,20 +140,23 @@ function pageScheme() {
   return document.body.classList.contains("quarto-dark") ? "dark" : "light";
 }
 
-/** The observers that mark an element near the screen as it nears it, and far as it leaves. */
+/**
+ * The observers that mark an element near the screen when it is within one screen of it, so its
+ * chart has drawn when it arrives, and far when it is farther than a screen and a half.
+ */
 const near = new IntersectionObserver(
   (entries) =>
     entries.forEach((entry) => {
       if (entry.isIntersecting) entry.target.setNear(true);
     }),
-  { rootMargin: "200px" },
+  { rootMargin: "100%" },
 );
 const far = new IntersectionObserver(
   (entries) =>
     entries.forEach((entry) => {
       if (!entry.isIntersecting) entry.target.setNear(false);
     }),
-  { rootMargin: "600px" },
+  { rootMargin: "150%" },
 );
 
 /** The connected elements, which a change of revealjs's slide or of the page's scheme updates. */
@@ -308,7 +314,6 @@ class AvengerChart extends HTMLElement {
     this.near = false;
     /** Whether the element wants a view: near the screen, and on the present slide of a deck. */
     this.wanted = false;
-    this.hiddenOutputs = [];
     /** The bytes of the state of the last view, which the next view applies. */
     this.saved = undefined;
     /**
@@ -316,32 +321,26 @@ class AvengerChart extends HTMLElement {
      * until a view has drawn and holds them in its state.
      */
     this.pending = [];
-    /** Whether `setChart` replaced the chart, whose images then show another chart. */
-    this.replaced = false;
     /** Whether the view drew its first frame, after it applied the saved state and the calls. */
     this.drawn = false;
-    /** Whether the element is an item that fills a card, while its view shows. */
-    this.filling = false;
     /** The graph that the element takes its chart from, once it joins it. */
     this.group = undefined;
     /** The height that the last view reported for its chart's layout, or none. */
     this.laidOut = undefined;
-    /** Whether a canvas of the element has shown in place of its images. */
-    this.appeared = false;
   }
 
   connectedCallback() {
-    // Until its canvas draws, the element takes no room, and the chart's images show.
     this.style.display = "block";
-    this.style.height = "0";
-    this.style.overflow = "hidden";
+    // The element scrolls sideways when its chart needs a canvas wider than it.
+    this.style.overflowX = "auto";
+    this.style.overflowY = "hidden";
     this.fit();
     connected.add(this);
     near.observe(this);
     far.observe(this);
   }
 
-  static observedAttributes = ["width", "out-width", "fixed"];
+  static observedAttributes = ["width", "height", "out-width", "fixed"];
 
   attributeChangedCallback() {
     if (this.isConnected) this.fit();
@@ -390,14 +389,14 @@ class AvengerChart extends HTMLElement {
   }
 
   /**
-   * Gives the element its width. In a card that fills, it is the width of the card. With
-   * `out-width`, it is that share of the width of its container, or that length. Otherwise it is
-   * the width of its `width`. A length is less in a narrower container, where the chart lays out
-   * again at the width it gets, as its image would shrink. Where its container takes the width of
-   * its content, as the toolbar of a dashboard does, a share gives the element the width of its
-   * `width`.
+   * Gives the element its width and its room. In a card that fills, the width is the width of the
+   * card. With `out-width`, it is that share of the width of its container, or that length.
+   * Otherwise it is the width of its `width`. A length is less in a narrower container, where the
+   * chart lays out again at the width it gets. Where its container takes the width of its content,
+   * as the toolbar of a dashboard does, a share gives the element the width of its `width`.
    */
   fit() {
+    this.reserve();
     const out = this.outWidth();
     if (!this.fixed("width") && this.inFillCard()) {
       this.style.width = "100%";
@@ -472,7 +471,7 @@ class AvengerChart extends HTMLElement {
     if (!library.ChartGraph) {
       if (!graphless) {
         graphless = true;
-        console.warn("avenger-chart: the library runs no graphs, so its graphs' charts stay images; load avenger-query-web");
+        console.warn("avenger-chart: the library runs no graphs, so its graphs' charts do not draw; load avenger-query-web");
       }
       return undefined;
     }
@@ -486,7 +485,7 @@ class AvengerChart extends HTMLElement {
     try {
       bytes = await this.chartBytes();
     } catch (error) {
-      console.warn("avenger-chart: the chart stays an image", error);
+      console.warn("avenger-chart: the chart did not load", error);
       return;
     }
     if (!bytes) return;
@@ -495,12 +494,20 @@ class AvengerChart extends HTMLElement {
     const canvas = document.createElement("canvas");
     const [, height] = this.size();
     // The canvas takes the width of the element. In a card that fills, it takes the height of the
-    // element once the element shows, and the height of the chart until then.
+    // element too. Elsewhere it has the height of the chart, and the element the height of its
+    // canvas.
     const fills = this.fillsHeight();
     const free = this.freeHeight();
     canvas.style.width = "100%";
-    canvas.style.height = `${height}px`;
     canvas.style.display = "block";
+    if (fills) {
+      canvas.style.position = "absolute";
+      canvas.style.inset = "0";
+      canvas.style.height = "100%";
+    } else {
+      canvas.style.height = `${height}px`;
+      this.style.height = "";
+    }
     this.append(canvas);
     let view;
     try {
@@ -529,18 +536,19 @@ class AvengerChart extends HTMLElement {
       });
     } catch (error) {
       canvas.remove();
-      console.warn("avenger-chart: the chart stays an image", error);
+      this.reserve();
+      console.warn("avenger-chart: the chart did not draw", error);
       return;
     }
     // The element left the screen, or the page, while its view was created.
     if (!this.wanted || !this.isConnected) {
       view.free();
       canvas.remove();
+      this.reserve();
       return;
     }
     this.view = view;
     this.canvas = canvas;
-    this.filling = fills;
     // The state of the last view, and the calls since, apply before the first frame shows. A first
     // view starts from the selections and the variables of its group, which changed before the
     // element joined it.
@@ -551,32 +559,13 @@ class AvengerChart extends HTMLElement {
     } catch (error) {
       console.warn("avenger-chart: the saved state did not apply", error);
     }
-    // The view's first frame draws before the images give way to the canvas.
+    // The view draws its first frame.
     await frame();
     await frame();
     if (this.view !== view) return;
     // The view has applied the saved state and the calls, which its state now holds.
     this.drawn = true;
-    this.appeared = true;
     this.pending = [];
-    this.style.height = "";
-    // The element scrolls sideways when its chart needs a canvas wider than it.
-    this.style.overflowX = "auto";
-    this.style.overflowY = "hidden";
-    this.hideImages();
-    if (fills) this.fill(canvas);
-  }
-
-  /**
-   * Makes the element an item that fills the display of its output, a column of flexible items of
-   * a card, and gives `canvas` the size of the element.
-   */
-  fill(canvas) {
-    this.classList.add("html-fill-item");
-    this.style.position = "relative";
-    canvas.style.position = "absolute";
-    canvas.style.inset = "0";
-    canvas.style.height = "100%";
   }
 
   /** Draws the element's chart in the page's scheme. */
@@ -602,38 +591,25 @@ class AvengerChart extends HTMLElement {
     this.view = undefined;
     this.canvas?.remove();
     this.canvas = undefined;
-    if (this.filling) {
-      this.classList.remove("html-fill-item");
-      this.style.position = "";
-      this.filling = false;
-    }
-    // The images of a chart with `out-width`, and of a chart that its view laid out at a height
-    // of its own, have another size than its canvas, as pictures that the page scales. So once
-    // its canvas has shown, the element keeps its room in their place.
-    const resized = this.laidOut !== undefined || this.outWidth() !== undefined;
-    if (this.replaced || (this.appeared && resized)) {
-      this.reserve();
-    } else {
-      this.style.height = "0";
-      this.style.overflow = "hidden";
-      this.showImages();
-    }
+    this.reserve();
   }
 
   /**
-   * Keeps the room of the element's chart while it has no view, in place of its images, which
-   * show another chart or have another size.
+   * Gives the element the room of its chart: the height of `size`, unless a canvas of a chart
+   * outside a card that fills gives the element its height. In a card that fills, the element is
+   * an item that fills the display of its output, a column of flexible items, from that height:
+   * it takes the height of a card that has one, and keeps its own in a card without one.
    */
   reserve() {
-    const [, height] = this.size();
-    this.style.height = `${height}px`;
-    this.style.overflow = "hidden";
+    const fills = this.fillsHeight();
+    this.classList.toggle("html-fill-item", fills);
+    this.style.position = fills ? "relative" : "";
+    if (fills || !this.querySelector("canvas")) this.style.height = `${this.size()[1]}px`;
   }
 
   /**
    * Replaces the element's chart with the chart message `bytes`, which its view draws now, with
-   * `options` of `ChartView.setChart`, or its next view draws. The images of the first chart stay
-   * hidden after it.
+   * `options` of `ChartView.setChart`, or its next view draws.
    */
   setChart(bytes, options) {
     // The view checks the bytes and the options first, so an error leaves the element as it was.
@@ -645,14 +621,9 @@ class AvengerChart extends HTMLElement {
       this.append(script);
     }
     script.textContent = encodeBase64(bytes);
-    this.replaced = true;
     if (options?.selections === "reset") {
       this.saved = undefined;
       this.pending = this.pending.filter((call) => !call.state && call.clear === undefined);
-    }
-    if (!this.view) {
-      this.hideImages();
-      this.reserve();
     }
   }
 
@@ -692,52 +663,5 @@ class AvengerChart extends HTMLElement {
   call(call) {
     if (this.view) apply(this.view, call);
     if (!this.drawn) this.pending.push(call);
-  }
-
-  /**
-   * Hides the chart's images: each image of the element's figure, or of its Quarto cell, with the
-   * wrapper that holds it, the image's ancestor just below the one that holds the element too, so
-   * it hides the image's output whether q2 writes each output in its own `.cell-output-display`,
-   * as an HTML page does, or a figure's outputs in one, as a dashboard does. Where neither a
-   * figure nor a cell holds the element, the images are those of `imagesBefore`.
-   */
-  hideImages() {
-    const scope = this.closest("figure") ?? this.closest(".cell");
-    const images = scope ? scope.querySelectorAll("img") : this.imagesBefore();
-    for (const image of images) {
-      if (this.contains(image)) continue;
-      let output = image;
-      while (output.parentElement && !output.parentElement.contains(this)) output = output.parentElement;
-      // An output that holds another element holds the images of that element's chart, as the
-      // header of a dashboard's card holds the outputs of the cell of its toolbar, in one cell
-      // with the card's own.
-      if (output.querySelector("avenger-chart")) continue;
-      if (output.style.display === "none") continue;
-      output.style.display = "none";
-      this.hiddenOutputs.push(output);
-    }
-  }
-
-  /**
-   * The images of the element's chart where no figure and no cell holds them with the element, as
-   * in the sidebar or a toolbar of a dashboard, where q2 writes the outputs of every cell of the
-   * section side by side: the images of the outputs just before the element's own output, back to
-   * the output of another element, or to what is no output of an image.
-   */
-  imagesBefore() {
-    const output = this.closest(".cell-output-display");
-    const images = [];
-    for (let before = output?.previousElementSibling; before; before = before.previousElementSibling) {
-      const found = before.querySelectorAll("img");
-      const stop = !before.classList.contains("cell-output-display") || before.querySelector("avenger-chart");
-      if (stop || !found.length) break;
-      images.push(...found);
-    }
-    return images;
-  }
-
-  showImages() {
-    for (const output of this.hiddenOutputs) output.style.display = "";
-    this.hiddenOutputs = [];
   }
 }
