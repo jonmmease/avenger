@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { autoStretchFor, colorSchemesFor, dashboardFor, execute, imageFor, interactiveFor, record } from "../_extensions/avenger/src/avenger-engine.ts";
+import { colorSchemesFor, dashboardFor, execute, imageFor, interactiveFor, record } from "../_extensions/avenger/src/avenger-engine.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 process.env.AVENGER = join(here, "fake-avenger.mjs");
@@ -64,8 +64,8 @@ test("the record holds each cell's outputs by its unit's id", async () => {
   );
   assert.deepEqual(request.colorSchemes, ["light"]);
   assert.deepEqual(
-    [request.interactive, request.projectDir, request.autoStretch, request.dashboard],
-    [true, "/project", false, false],
+    [request.interactive, request.projectDir, request.dashboard],
+    [true, "/project", false],
   );
   // A response without a header adds nothing to the page's header, and the record asks for no
   // page dependencies of Jupyter's.
@@ -191,9 +191,6 @@ test("a theme and an output format pick the color schemes of the charts", () => 
 test("an output format that runs scripts draws charts with tools interactively", () => {
   for (const to of ["html", "html5", "dashboard", "revealjs"]) assert.ok(interactiveFor(to), to);
   for (const to of ["epub", "typst", "docx", "gfm"]) assert.ok(!interactiveFor(to), to);
-  // Only revealjs stretches a figure alone on a slide.
-  assert.ok(autoStretchFor("revealjs"));
-  for (const to of ["html", "dashboard"]) assert.ok(!autoStretchFor(to), to);
   // Only a dashboard gives every chart a canvas, for the size of its card.
   assert.ok(dashboardFor("dashboard"));
   for (const to of ["html", "revealjs"]) assert.ok(!dashboardFor(to), to);

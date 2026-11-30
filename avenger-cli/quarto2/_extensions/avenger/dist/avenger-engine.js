@@ -63,7 +63,6 @@ const PROTOCOL = 2;
                  
                        
                       
-                       
                      
  
 
@@ -106,14 +105,6 @@ const INTERACTIVE_FORMATS = new Set(["html", "html4", "html5", "dashboard", "rev
 /** Whether the output format `to` draws charts with tools interactively. */
 function interactiveFor(to        )          {
   return INTERACTIVE_FORMATS.has(to.split(/[+-]/)[0]);
-}
-
-/**
- * Whether the output format `to` stretches a figure that is alone on a slide, as revealjs does,
- * which lifts its image out and drops its other outputs unless the image has a set size.
- */
-function autoStretchFor(to        )          {
-  return to.split(/[+-]/)[0] === "revealjs";
 }
 
 /**
@@ -302,7 +293,6 @@ async function execute(options                )                         {
     interactive: interactiveFor(to),
     // A file that q2 renders alone, outside a project, has its outputs beside it.
     projectDir: options.projectDir || dirname(options.target.input),
-    autoStretch: autoStretchFor(to),
     dashboard: dashboardFor(to),
   };
   const env = (options                                                            ).executeEnv;
@@ -379,4 +369,4 @@ const engine                           = {
   },
 };
 
-export { PROTOCOL, autoStretchFor, colorSchemesFor, dashboardFor, engine as default, execute, imageFor, interactiveFor, record, runAvenger };
+export { PROTOCOL, colorSchemesFor, dashboardFor, engine as default, execute, imageFor, interactiveFor, record, runAvenger };

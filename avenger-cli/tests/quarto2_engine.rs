@@ -287,25 +287,31 @@ fn a_chart_with_tools_draws_interactively_from_the_project_s_runtime() {
     let mut interactive = request(&document, text);
     interactive["interactive"] = json!(true);
     interactive["projectDir"] = json!(root);
-    interactive["autoStretch"] = json!(true);
     let (status, response) = engine(&interactive);
     assert_eq!(status, 0, "{response}");
-    // The chart with tools has its image, then its element at the image's size, and the chart
-    // without tools has its image alone.
+    // The chart with tools has its element alone, at the size of the image that a format without
+    // scripts shows, with the room of its height, and the chart without tools has its image.
     let outputs = response["cells"][0]["outputs"].as_array().unwrap();
-    assert_eq!(outputs.len(), 2);
-    let html = outputs[1]["data"]["text/html"].as_str().unwrap();
-    let svg = svg_of(&response, 0, 0);
-    let width = svg
-        .split("width=\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
-    let width = width.parse::<f32>().unwrap().round();
+    assert_eq!(outputs.len(), 1);
+    let html = outputs[0]["data"]["text/html"].as_str().unwrap();
+    let (_, image) = engine(&request(&document, text));
+    let svg = svg_of(&image, 0, 0);
+    let side = |name: &str| {
+        let value = svg.split(&format!("{name}=\"")).nth(1).unwrap();
+        value
+            .split('"')
+            .next()
+            .unwrap()
+            .parse::<f32>()
+            .unwrap()
+            .round()
+    };
+    let [width, height] = [side("width"), side("height")];
     assert!(
-        html.starts_with(&format!("<avenger-chart width=\"{width}\"")),
+        html.starts_with(&format!(
+            "<avenger-chart width=\"{width}\" height=\"{height}\" \
+             style=\"display: block; height: {height}px\">"
+        )),
         "{html}"
     );
     // The element holds its own chart: the document declares no selection, so its page runs no
@@ -318,20 +324,12 @@ fn a_chart_with_tools_draws_interactively_from_the_project_s_runtime() {
         !html.contains("graph=") && !html.contains("group="),
         "{html}"
     );
-    // The chart's image has its size, so revealjs's auto-stretch leaves it in its figure with
-    // the element.
-    assert_eq!(
-        outputs[0]["metadata"]["image/svg+xml"]["width"],
-        json!(width)
-    );
     assert!(response.get("warnings").is_none(), "{response}");
-    assert_eq!(response["cells"][1]["outputs"].as_array().unwrap().len(), 1);
     // A chart of image marks, which the browser's library does not fetch, stays an image.
-    assert_eq!(
-        response["cells"][2]["outputs"].as_array().unwrap().len(),
-        1,
-        "{response}"
-    );
+    assert_eq!(live(&response), [true, false, false], "{response}");
+    for cell in 1..3 {
+        assert!(svg_of(&response, cell, 0).starts_with("<svg"), "{response}");
+    }
     // The runtime is in the project's `_avenger/runtime/`, with its hash and the fonts as gzip.
     let folders: Vec<_> = std::fs::read_dir(root.join("_avenger"))
         .unwrap()
@@ -386,14 +384,6 @@ fn a_chart_with_tools_draws_interactively_from_the_project_s_runtime() {
         .modified()
         .unwrap();
     assert_eq!(modified, again);
-    // A format that does not stretch figures leaves the images without a set size, so they shrink
-    // to a narrow page.
-    let mut page = interactive.clone();
-    page["autoStretch"] = json!(false);
-    let (_, response) = engine(&page);
-    let outputs = response["cells"][0]["outputs"].as_array().unwrap();
-    assert_eq!(outputs.len(), 2);
-    assert_eq!(outputs[0]["metadata"], json!({}));
     // The runtime of another build, and a folder of an earlier layout, give way to this build's.
     std::fs::write(folder.join("HASH"), "0000").unwrap();
     std::fs::create_dir_all(root.join("_avenger/0123456789abcdef")).unwrap();
@@ -414,6 +404,8 @@ fn a_chart_with_tools_draws_interactively_from_the_project_s_runtime() {
             .contains("the charts stay images"),
         "{response}"
     );
+    assert_eq!(elements_of(&response), [None, None, None], "{response}");
+    assert!(svg_of(&response, 0, 0).starts_with("<svg"), "{response}");
     std::fs::remove_file(root.join("_avenger")).unwrap();
     // A request of a format that runs no scripts has no element, no header, and no runtime.
     let (status, response) = engine(&request(&document, text));
@@ -503,8 +495,8 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
     let mut graphs = Vec::new();
     for cell in 0..3 {
         let outputs = response["cells"][cell]["outputs"].as_array().unwrap();
-        assert_eq!(outputs.len(), 2, "{response}");
-        let html = outputs[1]["data"]["text/html"].as_str().unwrap();
+        assert_eq!(outputs.len(), 1, "{response}");
+        let html = outputs[0]["data"]["text/html"].as_str().unwrap();
         assert!(html.contains(&format!("output=\"{cell}\"")), "{html}");
         graphs.push(
             html.split("graph=\"")
@@ -560,8 +552,8 @@ fn the_charts_of_a_document_that_only_restyle_share_a_group_without_a_graph() {
     assert!(response.get("warnings").is_none(), "{response}");
     let element = |cell: usize| {
         let outputs = response["cells"][cell]["outputs"].as_array().unwrap();
-        assert_eq!(outputs.len(), 2, "{response}");
-        outputs[1]["data"]["text/html"].as_str().unwrap()
+        assert_eq!(outputs.len(), 1, "{response}");
+        outputs[0]["data"]["text/html"].as_str().unwrap()
     };
     // The brushed scatter and the restyled one are of the document's group, with their charts.
     for cell in 0..2 {
@@ -594,9 +586,8 @@ fn a_chart_that_names_no_selection_stays_an_image_after_a_selection_s_declare() 
     interactive["projectDir"] = json!(root);
     let (status, response) = engine(&interactive);
     assert_eq!(status, 0, "{response}");
-    let outputs = |cell: usize| response["cells"][cell]["outputs"].as_array().unwrap().len();
-    // The scatter has its image and its element, and the bars their image alone.
-    assert_eq!((outputs(0), outputs(1)), (2, 1), "{response}");
+    // The scatter has its element, and the bars their image.
+    assert_eq!(live(&response), [true, false], "{response}");
 }
 
 /// The rows of a run of a page's graph, run to its end on a runtime of the test's own.
@@ -643,8 +634,8 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
     let mut graphs = Vec::new();
     for cell in 0..5 {
         let outputs = response["cells"][cell]["outputs"].as_array().unwrap();
-        assert_eq!(outputs.len(), 2, "{response}");
-        let html = outputs[1]["data"]["text/html"].as_str().unwrap();
+        assert_eq!(outputs.len(), 1, "{response}");
+        let html = outputs[0]["data"]["text/html"].as_str().unwrap();
         assert!(html.contains(&format!("output=\"{cell}\"")), "{html}");
         let graph = html.split("graph=\"").nth(1).unwrap();
         graphs.push(graph.split('"').next().unwrap().to_string());
@@ -709,7 +700,7 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
     interactive["projectDir"] = json!(root);
     let (status, response) = engine(&interactive);
     assert_eq!(status, 0, "{response}");
-    let html = response["cells"][0]["outputs"][1]["data"]["text/html"]
+    let html = response["cells"][0]["outputs"][0]["data"]["text/html"]
         .as_str()
         .unwrap();
     let graph = html.split("graph=\"").nth(1).unwrap();
@@ -752,7 +743,7 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
     let (status, response) = engine(&interactive);
     assert_eq!(status, 0, "{response}");
     assert!(response.get("warnings").is_none(), "{response}");
-    let html = response["cells"][0]["outputs"][1]["data"]["text/html"]
+    let html = response["cells"][0]["outputs"][0]["data"]["text/html"]
         .as_str()
         .unwrap();
     let graph = html
@@ -791,7 +782,7 @@ fn a_chart_of_widgets_alone_fills_its_container() {
     assert!(response.get("warnings").is_none(), "{response}");
     let sized = |cell: usize| {
         let outputs = response["cells"][cell]["outputs"].as_array().unwrap();
-        let html = outputs[1]["data"]["text/html"].as_str().unwrap();
+        let html = outputs[0]["data"]["text/html"].as_str().unwrap();
         let attributes = html.strip_prefix("<avenger-chart ").unwrap();
         attributes.split(" graph=").next().unwrap().to_string()
     };
@@ -841,19 +832,31 @@ fn filled(front: &str, cells: &[&str], more: Value) -> (Value, tempfile::TempDir
     (response, directory, root)
 }
 
-/// The size attributes of the element of each cell of `response`, or none for a cell whose chart
-/// is an image alone.
+/// The size attributes of the element of each cell of `response`, after its width, its height,
+/// and its style, or none for a cell whose chart is an image. A cell has its element alone, or
+/// its images alone.
 fn elements_of(response: &Value) -> Vec<Option<String>> {
     (response["cells"].as_array().unwrap().iter())
         .map(|cell| {
             let outputs = cell["outputs"].as_array().unwrap();
-            let html = outputs.get(1)?["data"]["text/html"].as_str()?;
+            let html = outputs.first()?["data"]["text/html"].as_str()?;
+            assert_eq!(outputs.len(), 1, "{cell}");
             let attributes = html.strip_prefix("<avenger-chart ")?;
             let end = attributes.find(['>', '\n']).unwrap();
             let attributes = attributes[..end].split(" graph=").next().unwrap();
-            // Without the width and the height of the image.
-            Some(attributes.splitn(3, ' ').nth(2).unwrap_or("").to_string())
+            // The style gives the element the room of its height.
+            let (size, rest) = attributes.split_once(" style=\"display: block; height: ")?;
+            let (room, rest) = rest.split_once("px\"")?;
+            assert!(size.ends_with(&format!("height=\"{room}\"")), "{html}");
+            Some(rest.trim_start().to_string())
         })
+        .collect()
+}
+
+/// Whether each cell of `response` has an element, and so no image.
+fn live(response: &Value) -> Vec<bool> {
+    (elements_of(response).iter())
+        .map(Option::is_some)
         .collect()
 }
 
@@ -1004,7 +1007,7 @@ fn graph_of(root: &Path, text: &str) -> avenger_query_graph::chart_graph::ChartG
     let (status, response) = engine(&interactive);
     assert_eq!(status, 0, "{response}");
     assert!(response.get("warnings").is_none(), "{response}");
-    let html = response["cells"][0]["outputs"][1]["data"]["text/html"]
+    let html = response["cells"][0]["outputs"][0]["data"]["text/html"]
         .as_str()
         .unwrap();
     let graph = html

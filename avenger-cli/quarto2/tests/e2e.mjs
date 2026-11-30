@@ -3,8 +3,8 @@
 // tests/fixtures/, with `avenger` from AVENGER or PATH, writes the pages of their cells:
 // report.qmd's figure, cross-reference, errors, and code, themed.qmd's chart in the light and the
 // dark scheme of its themes, and interactive.qmd's charts with tools, which load the runtime of
-// interactive charts once, deck.qmd's chart alone on a slide, which revealjs's auto-stretch
-// leaves with its element, widgets.qmd's slider and the chart that reads its variable, which
+// interactive charts once, deck.qmd's chart alone on a slide, in its figure, widgets.qmd's slider
+// and the chart that reads its variable, which
 // are elements of one graph of the page's larger library, dashboard.qmd's widgets in a sidebar
 // and in the toolbar of a card, with a plain chart that fills a card, filled.qmd's charts that
 // fill the width of the page, and static.qmd's charts, which stay images. Run with
@@ -64,14 +64,17 @@ assert.match(figure, /<div class="dark-content[^"]*">\s*<p><img src="themed_file
 assert.equal(figure.match(/<figcaption/g)?.length, 1);
 assert.match(themed, /Figure(\s|&nbsp;|\u00a0)1/);
 assert.doesNotMatch(themed, /quarto-unresolved-ref/);
-// Charts with tools: each keeps its image and has an element after it, the figure keeps its one
-// caption, and the page's header loads the runtime of the project's `_avenger/` once. A page
-// without charts with tools loads nothing.
+// Charts with tools: each has its element and no image, the figure keeps its one caption and the
+// reference to it resolves, and the page's header loads the runtime of the project's `_avenger/`
+// once. An element has the room of its height before the runtime loads. A page without charts
+// with tools loads nothing.
 const interactive = readFileSync(join(project, "interactive.html"), "utf8");
 assert.equal(interactive.match(/id="avenger-runtime"/g)?.length, 1);
 assert.equal(interactive.match(/<avenger-chart /g)?.length, 2);
 const interactiveFigure = interactive.match(/<div id="fig-cars"[\s\S]*?<\/figure>/)?.[0] ?? "";
-assert.match(interactiveFigure, /<img src="interactive_files\/figure-html\/[^"]+\.svg"[\s\S]*<avenger-chart width="\d+" height="\d+">/);
+assert.match(interactiveFigure, /<avenger-chart width="\d+" height="(\d+)" style="display: block; height: \1px">/);
+assert.doesNotMatch(interactive, /<img /);
+assert.match(interactive, /href="#fig-cars"/);
 assert.equal(interactiveFigure.match(/<figcaption/g)?.length, 1);
 assert.doesNotMatch(interactive, /quarto-unresolved-ref|requirejs|jquery/i);
 assert.deepEqual(readdirSync(join(project, "_avenger")), ["runtime"]);
@@ -83,32 +86,31 @@ const runtime = readdirSync(join(project, "_avenger", "runtime"));
 assert.ok(runtime.includes("avenger_chart_web_bg.wasm.gz"));
 assert.ok(runtime.includes("avenger_query_web_bg.wasm.gz"));
 assert.equal(config.library, "avenger_chart_web");
-// A page's image keeps no set size, so it shrinks to a narrow page as other images do.
-assert.match(interactiveFigure, /<img src="interactive_files\/figure-html\/[^"]+\.svg"[^>]*class="img-fluid"/);
 assert.doesNotMatch(page, /avenger-runtime/);
-// A slide of one interactive chart keeps its element, since its image has a set size, which
-// revealjs's auto-stretch leaves in its figure.
+// A slide of one interactive chart has its element in its figure, with its caption.
 const deck = readFileSync(join(project, "deck.html"), "utf8");
-assert.match(deck, /<avenger-chart width="\d+" height="\d+">/);
-assert.doesNotMatch(deck, /r-stretch/);
+const deckFigure = deck.match(/<div id="fig-deck"[\s\S]*?<\/figure>/)?.[0] ?? "";
+assert.match(deckFigure, /<avenger-chart width="\d+" height="\d+" style="[^"]+">/);
+assert.equal(deckFigure.match(/<figcaption/g)?.length, 1);
+assert.doesNotMatch(deck, /r-stretch|<img /);
 // A slider that sets a variable, and a chart that reads the variable in a filter and in the option
 // of a transform: both cells are elements of one graph, in the order of the cells, whose file is
 // in the project's `_avenger/graphs/`, and the page loads the library that runs graphs, so the
-// chart runs again in the page when the slider moves. Each cell keeps its image.
+// chart runs again in the page when the slider moves. Neither cell has an image.
 cpSync(join(here, "fixtures", "widgets.qmd"), join(project, "widgets.qmd"));
 run("q2", ["render", "widgets.qmd"]);
 const widgets = readFileSync(join(project, "widgets.html"), "utf8");
-const elements = [...widgets.matchAll(/<avenger-chart width="\d+" height="\d+"( out-width="100%")? graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g)];
+const elements = [...widgets.matchAll(/<avenger-chart width="\d+" height="\d+" style="[^"]+"( out-width="100%")? graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g)];
 assert.equal(widgets.match(/<avenger-chart /g)?.length, 2);
 assert.deepEqual(elements.map((element) => element[3]), ["0", "1"]);
 assert.equal(elements[0][2], elements[1][2]);
-// The slider alone fills the width of its container, and the chart has the width of its image.
+// The slider alone fills the width of its container, and the chart has its natural width.
 assert.deepEqual(elements.map((element) => element[1]), [' out-width="100%"', undefined]);
 assert.deepEqual(readdirSync(join(project, "_avenger")).sort(), ["graphs", "runtime"]);
 assert.deepEqual(readdirSync(join(project, "_avenger", "graphs")), [elements[0][2]]);
 const widgetsConfig = JSON.parse(widgets.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1].replaceAll("<\\/", "</"));
 assert.equal(widgetsConfig.library, "avenger_query_web");
-assert.equal(widgets.match(/<img src="widgets_files\/figure-html\/[^"]+\.svg"/g)?.length, 2);
+assert.doesNotMatch(widgets, /<img /);
 const widgetsFigure = widgets.match(/<div id="fig-values"[\s\S]*?<\/figure>/)?.[0] ?? "";
 assert.match(widgetsFigure, /<avenger-chart [^>]*output="1">/);
 // A dashboard: two cells of widgets in its sidebar, a slider in the toolbar of a card, the
@@ -120,7 +122,7 @@ assert.match(widgetsFigure, /<avenger-chart [^>]*output="1">/);
 cpSync(join(here, "fixtures", "dashboard.qmd"), join(project, "dashboard.qmd"));
 run("q2", ["render", "dashboard.qmd"]);
 const dashboard = readFileSync(join(project, "dashboard.html"), "utf8");
-const element = /<avenger-chart width="\d+" height="\d+"( out-width="100%")? graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g;
+const element = /<avenger-chart width="\d+" height="\d+" style="[^"]+"( out-width="100%")? graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g;
 const placed = (html) => [...html.matchAll(element)].map((found) => `${found[3]}${found[1] ? " fill" : ""}`);
 assert.equal(dashboard.match(/<avenger-chart /g)?.length, 5);
 assert.equal(new Set([...dashboard.matchAll(element)].map((found) => found[2])).size, 1);
@@ -132,18 +134,20 @@ assert.deepEqual(placed(header), ["2 fill"]);
 const body = dashboard.slice(dashboard.indexOf('<div class="card-body'), dashboard.indexOf("<aside"));
 assert.deepEqual(placed(body), ["3", "4"]);
 // The charts of a document whose block `avenger` sets an `out-width` fill that width: each has an
-// element with the width of its cell or of the block, and a chart whose `fig-width` fixes its
-// width has its image alone. q2 gives the image of a cell with its own `out-width` that width.
+// element with the width of its cell or of the block, and no image, and a chart whose `fig-width`
+// fixes its width has its image.
 cpSync(join(here, "fixtures", "filled.qmd"), join(project, "filled.qmd"));
 run("q2", ["render", "filled.qmd"]);
 const filled = readFileSync(join(project, "filled.html"), "utf8");
 assert.deepEqual(
-  [...filled.matchAll(/<avenger-chart width="\d+" height="\d+" out-width="([^"]+)">/g)].map((found) => found[1]),
+  [...filled.matchAll(/<avenger-chart width="\d+" height="\d+" style="[^"]+" out-width="([^"]+)">/g)].map((found) => found[1]),
   ["100%", "60%"],
 );
 assert.equal(filled.match(/<avenger-chart /g)?.length, 2);
-assert.equal(filled.match(/<img src="filled_files\/figure-html\/[^"]+\.svg"/g)?.length, 3);
-assert.match(filled, /<img src="filled_files\/figure-html\/[^"]+\.svg"[^>]*style="width:60%"/);
+assert.equal(filled.match(/<img src="filled_files\/figure-html\/[^"]+\.svg"/g)?.length, 1);
+const filledFigure = filled.match(/<div id="fig-values"[\s\S]*?<\/figure>/)?.[0] ?? "";
+assert.match(filledFigure, /<avenger-chart [^>]*out-width="100%">/);
+assert.equal(filledFigure.match(/<figcaption/g)?.length, 1);
 const filledConfig = JSON.parse(filled.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1].replaceAll("<\\/", "</"));
 assert.equal(filledConfig.library, "avenger_chart_web");
 // A static document keeps a chart with tools and an `out-width` an image, and loads no runtime.

@@ -62,7 +62,6 @@ export interface Request {
   error: boolean;
   interactive: boolean;
   projectDir?: string;
-  autoStretch: boolean;
   dashboard: boolean;
 }
 
@@ -105,14 +104,6 @@ const INTERACTIVE_FORMATS = new Set(["html", "html4", "html5", "dashboard", "rev
 /** Whether the output format `to` draws charts with tools interactively. */
 export function interactiveFor(to: string): boolean {
   return INTERACTIVE_FORMATS.has(to.split(/[+-]/)[0]);
-}
-
-/**
- * Whether the output format `to` stretches a figure that is alone on a slide, as revealjs does,
- * which lifts its image out and drops its other outputs unless the image has a set size.
- */
-export function autoStretchFor(to: string): boolean {
-  return to.split(/[+-]/)[0] === "revealjs";
 }
 
 /**
@@ -301,7 +292,6 @@ export async function execute(options: ExecuteOptions): Promise<ExecuteResult> {
     interactive: interactiveFor(to),
     // A file that q2 renders alone, outside a project, has its outputs beside it.
     projectDir: options.projectDir || dirname(options.target.input),
-    autoStretch: autoStretchFor(to),
     dashboard: dashboardFor(to),
   };
   const env = (options as ExecuteOptions & { executeEnv?: Record<string, string> }).executeEnv;

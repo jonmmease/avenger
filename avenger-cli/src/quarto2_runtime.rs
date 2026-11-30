@@ -181,10 +181,9 @@ pub(crate) fn write_graph(project: &Path, bytes: &[u8]) -> Result<String, String
 }
 
 /// The header of the page of the document at `document`, whose runtime is at `folder`: the page's
-/// configuration, with the runtime's hash as its version, and the loader, with a rule that keeps an
-/// element that has not loaded from taking room. `library` is the library that the page loads,
-/// `schemes` are the color schemes of the document's themes, and `styles` the project's
-/// stylesheets, `{ entry, files }`, or none.
+/// configuration, with the runtime's hash as its version, and the loader. `library` is the library
+/// that the page loads, `schemes` are the color schemes of the document's themes, and `styles` the
+/// project's stylesheets, `{ entry, files }`, or none.
 pub(crate) fn header(
     document: &Path,
     folder: &Path,
@@ -209,8 +208,7 @@ pub(crate) fn header(
     // A stylesheet's text could end the script, so `</` is escaped, which JSON reads the same.
     let config = config.to_string().replace("</", "<\\/");
     format!(
-        "<style>avenger-chart:not(:defined) {{ display: block; height: 0; overflow: hidden; }}</style>\n\
-         <script type=\"application/json\" id=\"avenger-runtime\">{config}</script>\n\
+        "<script type=\"application/json\" id=\"avenger-runtime\">{config}</script>\n\
          <script type=\"module\">\n{LOADER}</script>\n"
     )
 }
