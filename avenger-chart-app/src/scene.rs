@@ -1,6 +1,6 @@
 //! The build of a chart app, which applies the updates and the commands of its handle in the order
 //! of their calls, writes the moves of the scales whose domains read a selection, and evaluates
-//! the chart at the size of the app.
+//! the chart at the size of the app, or at its width alone when its host leaves its height free.
 
 use async_trait::async_trait;
 use avenger_app::{
@@ -19,6 +19,36 @@ use crate::{
 };
 
 pub(crate) struct ChartBuild;
+
+/// How far below the width of the app the width that the chart needs still holds the app at it,
+/// in pixels. A host that scrolls gives the app that width rounded up, so the app then stands a
+/// little above it.
+const NEAR: f32 = 8.0;
+
+/// How far the width that the chart needs falls between two layouts of one chart, in pixels: the
+/// measurements of a layout differ a little with its width.
+const DRIFT: f32 = 4.0;
+
+/// The width that the chart of `state` needs after an evaluation in an app of the width `width`,
+/// while the app is narrower than it or near it, for [`ChartAppState::min_width`].
+fn min_width(state: &ChartAppState, width: f32) -> Result<Option<f32>, EvalError> {
+    let near = |needed: &f32| *needed > width - NEAR;
+    // The smallest size takes a solve of the layout, so a chart that fits with room skips it:
+    // its layout stays inside the app, and the last width that it needed is not near.
+    let fits = !state.evaluator.overflows_width();
+    if fits && !state.min_width.as_ref().is_some_and(near) {
+        return Ok(None);
+    }
+    let needed = (state.evaluator.min_size()?)
+        .map(|[needed, _]| needed)
+        .filter(near);
+    // A width that fell by less than the drift is the last one, so a host that holds the app at
+    // it does not move the app again.
+    Ok(match (needed, state.min_width) {
+        (Some(now), Some(before)) if now <= before && before - now < DRIFT => Some(before),
+        (needed, _) => needed,
+    })
+}
 
 pub(crate) fn app_error(error: EvalError) -> AvengerAppError {
     AvengerAppError::InternalError(error.to_string())
@@ -61,12 +91,19 @@ impl AppBuild<ChartAppState> for ChartBuild {
             return Ok(());
         }
         let [width, height] = scenes.size();
+        // Under a free height, the chart lays out at the height that it needs at the width.
         let host = HostInputs {
+            width: Some(width),
+            height: (!state.free_height).then_some(height),
             preferences: state.preferences.clone(),
-            ..HostInputs::sized(width, height)
+            theme: None,
         };
         let evaluated = (state.evaluator).evaluate(&host).map_err(app_error)?;
-        state.content_size = (state.evaluator).content_size(&host).map_err(app_error)?;
+        state.content_size = match state.free_height {
+            true => Some([evaluated.scene.width, evaluated.scene.height]),
+            false => (state.evaluator).content_size(&host).map_err(app_error)?,
+        };
+        state.min_width = min_width(state, width).map_err(app_error)?;
         state.plots = evaluated.plots;
         state.warnings = evaluated.warnings;
         state.controls.set(evaluated.widgets);

@@ -18,7 +18,7 @@ use avenger_chart::{
 use avenger_color::ColorOrGradient;
 use avenger_coords::PlotCoords;
 use avenger_geometry::data::SceneData;
-use avenger_layout::{Measured, Size};
+use avenger_layout::{Measured, PathStep, RegionKind, Size};
 use avenger_scales::scales::{fitting::Direction, ConfiguredScale};
 use avenger_scenegraph::{
     marks::{
@@ -56,6 +56,10 @@ use crate::{
 };
 
 type Result<T> = std::result::Result<T, EvalError>;
+
+/// How far past the right edge of its canvas a part of a layout reaches before it overflows, in
+/// pixels, which the snapping of the layout stays below.
+const OVERFLOW_TOLERANCE: f32 = 0.5;
 
 /// A chart evaluated at one size: its scene, the rows behind its marks, its plots, and the
 /// warnings of preparing and evaluating it.
@@ -1007,6 +1011,40 @@ impl ChartEvaluator {
         };
         let measured = prepared.lowered.layout.measure(&options, &mut measurer)?;
         let size = measured.solution().size();
+        Ok(Some([size.width, size.height]))
+    }
+
+    /// Whether the layout of the last evaluation reaches past the right edge of its canvas: a
+    /// plot, a guide, or a widget ends beyond the width that the host or the chart gave. `false`
+    /// before the first evaluation. A host that scrolls then gives the chart the width of
+    /// [`ChartEvaluator::min_size`].
+    pub fn overflows_width(&self) -> bool {
+        let Some(measured) = &self.measured else {
+            return false;
+        };
+        let solution = measured.solution();
+        let width = solution.size().width;
+        solution.regions().any(|region| {
+            let rect = match region.kind {
+                RegionKind::Leaf => region.content,
+                RegionKind::Slab { .. } => region.slot,
+                _ => return false,
+            };
+            let overlay = (region.path.iter()).any(|step| matches!(step, PathStep::Overlay(_)));
+            !overlay && rect.right() > width + OVERFLOW_TOLERANCE
+        })
+    }
+
+    /// The smallest size at which the layout of the last evaluation keeps each of its parts at
+    /// its minimum, with the measurements of that evaluation: the narrowest width that holds the
+    /// plots of a fixed width, the columns of a wrap at their minimum, and the guides, and the
+    /// height at that width. A narrower host makes the chart reach past its canvas. `None` before
+    /// the first evaluation. It solves the layout once more, without measuring.
+    pub fn min_size(&self) -> Result<Option<[f32; 2]>> {
+        let Some(measured) = &self.measured else {
+            return Ok(None);
+        };
+        let size = measured.min_size()?;
         Ok(Some([size.width, size.height]))
     }
 
