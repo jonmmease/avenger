@@ -17,6 +17,7 @@ use avenger_chart_app::{
 };
 use avenger_common::{canvas::CanvasDimensions, time::Instant};
 use avenger_eventstream::window::{ElementState, WindowEvent, WindowResizeEvent};
+use avenger_image::ImageCache;
 use avenger_selection::Clause;
 use avenger_style::{ColorScheme, Sheet};
 use avenger_typst_label::{LabelEngine, RegisteredFont};
@@ -533,9 +534,13 @@ impl ChartView {
             Some(ReportsOption::Settled) => Reports::Settled,
             Some(ReportsOption::Every) | None => Reports::Every,
         };
+        // The images of marks and the raster tiles of geo plots load through a cache of the
+        // view, with the browser's `fetch`, so the browser's own cache keeps them for the page's
+        // other views.
         let app = ChartApp::new(chart, styles, engine)
             .size(size)
             .free_height(options.free_height.unwrap_or_default())
+            .images(ImageCache::new())
             .updates(&updates)
             .reports(reports)
             .on_change(move |change| {
@@ -546,9 +551,12 @@ impl ChartView {
             .build()
             .await
             .map_err(|error| JsError::new(&error.to_string()))?;
-        let html_canvas =
-            HtmlCanvasCanvas::new(&gpu, canvas.clone(), dimensions, CanvasConfig::default())
-                .map_err(|error| JsError::new(&error.to_string()))?;
+        let config = CanvasConfig {
+            images: app.images(),
+            ..Default::default()
+        };
+        let html_canvas = HtmlCanvasCanvas::new(&gpu, canvas.clone(), dimensions, config)
+            .map_err(|error| JsError::new(&error.to_string()))?;
 
         let id = PAGE.with(|page| {
             let id = page.next_id.get();

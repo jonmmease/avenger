@@ -29,11 +29,10 @@
 //! Otherwise each element holds its own chart and restyles by the other charts' selections,
 //! with the smaller library.
 //!
-//! A chart with a geo plot or an image mark, which the runtime does not draw, is an image at its
-//! natural size. So is a chart whose message is too large to hold in a page, and every chart
-//! when the runtime does not write, and the response's `warnings` say so. A document whose
-//! block `avenger` sets `static: true` keeps every chart an image, and its page loads no
-//! runtime.
+//! A chart whose message is too large to hold in a page is an image at its natural size, and so
+//! is every chart when the runtime does not write, and the response's `warnings` say so. A
+//! document whose block `avenger` sets `static: true` keeps every chart an image, and its page
+//! loads no runtime.
 //!
 //! A request in another protocol, or one whose document or project doesn't load, writes an error
 //! and exits with status 1, as does a failing cell whose errors are no output.
@@ -97,7 +96,7 @@ struct Answer {
 
 /// The largest message of a chart that a page holds inline for its canvas. A larger chart, whose
 /// data would weigh the page down, stays an image.
-const MAX_INTERACTIVE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_INTERACTIVE_BYTES: usize = 100 * 1024 * 1024;
 
 /// The image of a cell without its own `fig-format`.
 #[derive(Debug, Deserialize)]
@@ -282,8 +281,7 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                     })
                     .collect();
                 // The browser's library draws the chart of an interactive request.
-                let chart =
-                    value.filter(|chart| project_dir.is_some() && browser_draws(chart.root()));
+                let chart = value.filter(|_| project_dir.is_some());
                 if let (Some(chart), Some(size)) = (chart, size) {
                     let fixed = options.size.map(|side| side.is_some());
                     let sized = size_attributes(size, fixed, out_width);
@@ -419,7 +417,8 @@ fn size_attributes(size: [f32; 2], fixed: [bool; 2], out_width: Option<OutWidth>
 fn elements(drawable: Vec<Drawable>, warnings: &mut Vec<String>) -> Result<Vec<Element>, String> {
     let mut drawn = Vec::with_capacity(drawable.len());
     for cell in drawable {
-        let Some(output) = element(&cell.chart, &cell.sized, cell.selects())? else {
+        let limit = MAX_INTERACTIVE_BYTES;
+        let Some(output) = element(&cell.chart, &cell.sized, cell.selects(), limit)? else {
             warnings.push(too_large(cell.number));
             continue;
         };
@@ -562,32 +561,19 @@ async fn images(
 /// A cell's images, its chart when its result is one chart, and its query.
 type Drawn = (Vec<Image>, Option<Chart>, Option<ChartQuery>);
 
-/// Whether the browser's library draws the node `node` as its image draws it: it leaves out geo
-/// plots, whose projections and tiles it does not build, and fetches no images, so a chart with
-/// either stays an image.
-fn browser_draws(node: &avenger_chart::proto::Node) -> bool {
-    use avenger_chart::proto::{cartesian_layer, node::Node, plot::Coord};
-    match &node.node {
-        Some(Node::Plot(plot)) => match &plot.coord {
-            Some(Coord::Geo(_)) => false,
-            Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter())
-                .all(|layer| !matches!(layer.mark, Some(cartesian_layer::Mark::Image(_)))),
-            Some(Coord::Polar(_)) | None => true,
-        },
-        Some(Node::Concat(concat)) => concat.children.iter().all(browser_draws),
-        Some(Node::Wrap(wrap)) => wrap.children.iter().all(browser_draws),
-        Some(Node::Widget(_) | Node::Empty(_)) | None => true,
-    }
-}
-
 /// The `display_data` output of the `<avenger-chart>` element of `chart`, with the size
 /// attributes `sized`, which holds the chart's bytes as base64, or none for a chart whose message
-/// is above [`MAX_INTERACTIVE_BYTES`]. A chart that `selects`, as [`Drawable::selects`] tells, or
-/// with the variables of widgets is of the document's group, whose elements restyle by each
-/// other's selections and show the values of each other's widgets.
-fn element(chart: &Chart, sized: &str, selects: bool) -> Result<Option<Value>, String> {
+/// is above `limit` bytes. A chart that `selects`, as [`Drawable::selects`] tells, or with the
+/// variables of widgets is of the document's group, whose elements restyle by each other's
+/// selections and show the values of each other's widgets.
+fn element(
+    chart: &Chart,
+    sized: &str,
+    selects: bool,
+    limit: usize,
+) -> Result<Option<Value>, String> {
     let bytes = chart.to_bytes().map_err(|error| error.to_string())?;
-    if bytes.len() > MAX_INTERACTIVE_BYTES {
+    if bytes.len() > limit {
         return Ok(None);
     }
     let group = match !selects && chart.variables().is_empty() {
@@ -670,9 +656,13 @@ mod tests {
     #[test]
     fn a_chart_whose_message_is_too_large_for_a_page_has_no_element() {
         let sized = "width=\"300\" height=\"200\"";
-        assert!(element(&points(10), sized, false).unwrap().is_some());
-        let large = points(MAX_INTERACTIVE_BYTES / 8);
-        assert!(large.to_bytes().unwrap().len() > MAX_INTERACTIVE_BYTES);
-        assert!(element(&large, sized, false).unwrap().is_none());
+        let limit = 64 * 1024;
+        assert!(element(&points(10), sized, false, limit).unwrap().is_some());
+        let large = points(limit / 8);
+        assert!(large.to_bytes().unwrap().len() > limit);
+        assert!(element(&large, sized, false, limit).unwrap().is_none());
+        // A page holds a chart of up to 100 MB.
+        assert_eq!(MAX_INTERACTIVE_BYTES, 100 * 1024 * 1024);
+        assert!(too_large(3).contains("above 100 MB"));
     }
 }
