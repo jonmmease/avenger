@@ -19,7 +19,7 @@ use avenger_chart_eval::EvalError;
 use crate::charts::{Images, StaticChart};
 use crate::exec::Exec;
 use crate::gpu::{self, Painter, Texture};
-use crate::live::LiveChart;
+use crate::live::{LiveChart, Place};
 use avenger_chart::results::QueryResult;
 
 /// The size of a chart cell when a result arrives, in points.
@@ -507,6 +507,7 @@ impl LiveCells {
                 env.engine.clone(),
                 env.images,
                 [size.x, size.y],
+                Place::Fill,
                 egui::Id::new(("live cell", self.result, key)),
                 env.runtime,
                 ui.ctx(),

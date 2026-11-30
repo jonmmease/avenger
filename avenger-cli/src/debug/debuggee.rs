@@ -70,7 +70,7 @@ impl Debuggee {
     /// Loads the project of `target`, as `view` takes it: a chart script, a cell `doc.qmd#NAME`,
     /// or the statement at a line of either, `FILE:LINE`, of a chart script or a data script.
     pub(crate) async fn open(target: &str) -> Result<Debuggee, String> {
-        let (session, _) = Session::open(target).await?;
+        let (session, _) = Session::open_single(target).await?;
         let (text, part, stops) = stops_of(session.target(), target).await?;
         Ok(Debuggee {
             name: target.to_string(),

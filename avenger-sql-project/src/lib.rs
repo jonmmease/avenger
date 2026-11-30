@@ -27,6 +27,6 @@ pub use manifest::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use project::find_root;
 pub use project::{ModuleConflict, ModuleFile, ProjectError, ProjectFiles};
-pub use query::ChartQuery;
+pub use query::{connected_queries, ChartQuery, SharedName, SharedNames};
 pub use source::{FileSource, Listing, Skipped, SourceError};
 pub use style::ProjectStylesheet;

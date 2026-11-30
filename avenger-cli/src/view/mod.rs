@@ -4,6 +4,16 @@
 //! their charts. Two buttons switch the color scheme, which starts from the
 //! system's, or from `--color-scheme`.
 //!
+//! A query shows with the queries of its file that change it and that it changes, as a column:
+//! the cells of a document that have values, under the headings of the document that lead to
+//! them, or the queries of a chart script. A query changes another when its brush or its widget
+//! writes a selection that the other reads, or its widget sets a variable that the other
+//! reads. So a chart shows with the widgets and the brushes that filter it, and a chart with a
+//! brush shows with the charts that its brush filters, as in the document's page. The column opens at the query of the target, which carries a mark. A
+//! file alone, a chart script or a document without a cell and without a line, shows every one
+//! of its queries. A query that no other changes and that changes no other shows alone, and so does a statement that is not
+//! the value of its cell, or that makes a table.
+//!
 //! A thread of its own keeps the [`Session`]: it opens the project, runs the chart, watches the
 //! project's files, and sends what each burst of changes does to the window, with the window's
 //! title, which follows a statement's line. A run that fails keeps the result before, and its
@@ -20,7 +30,8 @@ use std::time::Duration;
 
 use avenger_chart_app::ChartChange;
 use avenger_results_egui::{
-    describe_change, ChartState, Exec, Images, ResultView, Shared, Surface,
+    describe_change, ChartState, ColumnView, Exec, Images, ResultView, SectionContent, Shared,
+    Surface,
 };
 use avenger_sql_project::charts::label_engine;
 use avenger_sql_project::watch::{Burst, Watch};
@@ -29,7 +40,7 @@ use avenger_typst_label::LabelEngine;
 use eframe::egui;
 
 pub(crate) use session::{lines, outcome};
-pub use session::{Outcome, Session};
+pub use session::{Column, Outcome, Section, Session};
 
 /// What the session's thread sends the window.
 pub(crate) enum Message {
@@ -127,6 +138,11 @@ pub(crate) fn window(
 struct Window {
     runtime: Exec,
     view: ResultView,
+    /// The column of the queries of a file, which shows in place of the one result while the
+    /// session runs a column.
+    column: ColumnView,
+    /// Whether the window shows the column.
+    columns: bool,
     /// What the window reports to the session's thread.
     events: crossbeam_channel::Sender<WindowEvent>,
     /// The changes of the gestures on the chart that settled, from the chart's app.
@@ -171,9 +187,10 @@ impl Window {
         let (settle, settled) = channel();
         let (written, changes) = crossbeam_channel::unbounded();
         let mut view = ResultView::new();
+        let mut column = ColumnView::new();
         {
             let ctx = cc.egui_ctx.clone();
-            view.set_on_change(move |change| {
+            let on_change = move |change: &ChartChange| {
                 if !change.selections.is_empty() || !change.variables.is_empty() {
                     let _ = written.send(change.clone());
                 }
@@ -181,7 +198,9 @@ impl Window {
                     let _ = settle.send(change.clone());
                     ctx.request_repaint();
                 }
-            });
+            };
+            view.set_on_change(on_change.clone());
+            column.set_on_change(on_change);
         }
         {
             let sink = Sink {
@@ -200,6 +219,8 @@ impl Window {
         Ok(Self {
             runtime,
             view,
+            column,
+            columns: false,
             events,
             settled,
             reported: false,
@@ -236,6 +257,41 @@ impl Window {
         let mut view = std::mem::take(&mut self.view);
         view.restyle(&self.shared(state));
         self.view = view;
+        let mut column = std::mem::take(&mut self.column);
+        column.restyle(&self.shared(state));
+        self.column = column;
+    }
+
+    /// Shows the one result in place of the column, whose charts it drops.
+    fn show_result(&mut self, state: &eframe::egui_wgpu::RenderState) {
+        if std::mem::take(&mut self.columns) {
+            self.column.clear(state);
+        }
+        self.errors.clear();
+    }
+
+    /// Shows `section` in the section `key` of the column: its result, its rows, or its errors
+    /// over what it showed before.
+    fn show_section(
+        &mut self,
+        key: &str,
+        section: Section,
+        state: &eframe::egui_wgpu::RenderState,
+    ) {
+        match section {
+            Section::Ran(result) => {
+                (self.column).set_content(key, SectionContent::Result(result), state);
+            }
+            Section::Rows(source) => {
+                (self.column).set_content(key, SectionContent::Rows(source), state);
+            }
+            Section::Failed(errors) => {
+                for error in &errors {
+                    eprintln!("{error}");
+                }
+                self.column.set_errors(key, errors);
+            }
+        }
     }
 
     /// Takes the messages of the session's thread.
@@ -255,13 +311,34 @@ impl Window {
                     self.report(vec![error]);
                 }
                 Message::Outcome(Outcome::Ran(result)) => {
-                    self.errors.clear();
+                    self.show_result(state);
                     self.view.set_result(result, state);
                     self.reported = false;
                 }
                 Message::Outcome(Outcome::Rows(source)) => {
-                    self.errors.clear();
+                    self.show_result(state);
                     self.view.set_rows(source, state);
+                }
+                Message::Outcome(Outcome::Column(column)) => {
+                    if !std::mem::replace(&mut self.columns, true) {
+                        self.view.clear(state);
+                    }
+                    self.errors.clear();
+                    let Column {
+                        outline,
+                        opened,
+                        sections,
+                    } = column;
+                    (self.column).set_outline(outline, opened.as_deref(), state);
+                    for (key, section) in sections {
+                        self.show_section(&key, section, state);
+                    }
+                }
+                Message::Outcome(Outcome::Sections(sections)) => {
+                    self.errors.clear();
+                    for (key, section) in sections {
+                        self.show_section(&key, section, state);
+                    }
                 }
                 Message::Outcome(Outcome::Failed(errors)) => self.report(errors),
                 Message::Outcome(Outcome::Restyled(stylesheet)) => {
@@ -308,8 +385,15 @@ impl eframe::App for Window {
         }
         egui::TopBottomPanel::top("bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if self.view.shows_chart_cells() {
-                    ui.checkbox(&mut self.view.interactive, "Interactive cells")
+                let (cells, interactive) = match self.columns {
+                    true => (
+                        self.column.shows_chart_cells(),
+                        &mut self.column.interactive,
+                    ),
+                    false => (self.view.shows_chart_cells(), &mut self.view.interactive),
+                };
+                if cells {
+                    ui.checkbox(interactive, "Interactive cells")
                         .on_hover_text("The chart cells of a table pan, zoom, and show tooltips");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -354,9 +438,20 @@ impl eframe::App for Window {
                 });
                 return;
             }
-            let mut view = std::mem::take(&mut self.view);
-            let error = view.show(ui, &self.shared(state));
-            self.view = view;
+            let error = match self.columns {
+                true => {
+                    let mut column = std::mem::take(&mut self.column);
+                    let error = column.show(ui, &self.shared(state));
+                    self.column = column;
+                    error
+                }
+                false => {
+                    let mut view = std::mem::take(&mut self.view);
+                    let error = view.show(ui, &self.shared(state));
+                    self.view = view;
+                    error
+                }
+            };
             if let Some(error) = error {
                 self.report(vec![error]);
             }
@@ -381,7 +476,7 @@ impl eframe::App for Window {
                 }
             }
         }
-        if self.view.busy() {
+        if self.view.busy() || self.column.busy() {
             ctx.request_repaint();
         }
     }

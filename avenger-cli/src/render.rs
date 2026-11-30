@@ -397,7 +397,7 @@ impl Target {
     /// script: the query with what it reads, at the script's path. A statement that makes a
     /// table runs a text of its own at [`STATEMENT_PATH`]: the script cut after the statement,
     /// with a query of the table.
-    fn show(&mut self, statement: Statement) {
+    pub(crate) fn show(&mut self, statement: Statement) {
         let cell = (self.document.as_ref().zip(self.cell))
             .and_then(|(document, cell)| cells::cell_range(document, cell));
         match &statement.shows {
@@ -435,6 +435,90 @@ impl Target {
         }
         self.line = Some(statement.line);
         self.statement = Some(statement);
+    }
+
+    /// The units of the target's file, in order: the cells of its document that have values,
+    /// or the queries of its chart script. A data script has none.
+    pub(crate) fn units(&self) -> Vec<Unit> {
+        if self.data {
+            return Vec::new();
+        }
+        let Some(document) = &self.document else {
+            let queries = crate::statement::queries(self.source());
+            return (queries.into_iter().enumerate())
+                .map(|(index, statement)| Unit {
+                    key: format!("query {}", index + 1),
+                    caption: None,
+                    cell: None,
+                    cut: None,
+                    statement,
+                })
+                .collect();
+        };
+        let name = self.display_name();
+        let mut units: Vec<Unit> = Vec::new();
+        for (index, cell) in document.cells.iter().enumerate() {
+            let number = (index + 1).to_string();
+            let Ok(aim) = cell_aim(document, &name, &Pick::Name(number.clone())) else {
+                continue;
+            };
+            // A label that another cell has names no one cell.
+            let label = (cell.options.label.clone())
+                .filter(|label| units.iter().all(|unit| unit.key != *label));
+            units.push(Unit {
+                key: label.unwrap_or(format!("cell {number}")),
+                caption: cell.options.fig_cap.clone(),
+                cell: Some(aim.cell),
+                cut: Some(aim.cut),
+                statement: aim.statement,
+            });
+        }
+        units
+    }
+
+    /// The index among `units`, the units of the target's file, of the unit that the target
+    /// runs, or `None` for a target whose statement is no unit: a statement that makes a table,
+    /// or a query of a cell that is not the value of the cell. A chart script without a
+    /// statement runs its value, its last query.
+    pub(crate) fn unit(&self, units: &[Unit]) -> Option<usize> {
+        match &self.statement {
+            None => units.len().checked_sub(1),
+            Some(statement) => units
+                .iter()
+                .position(|unit| unit.cell == self.cell && unit.statement.range == statement.range),
+        }
+    }
+
+    /// Points the target at `unit`, a unit of its file, which the target then runs.
+    pub(crate) fn point(&mut self, unit: &Unit) {
+        self.cell = unit.cell;
+        self.cut = unit.cut.clone();
+        self.show(unit.statement.clone());
+    }
+
+    /// What the target runs, which [`Target::aim_again`] gives it again after it ran other
+    /// units of its file.
+    pub(crate) fn aimed(&self) -> Aimed {
+        Aimed {
+            path: self.path.clone(),
+            text: self.text.clone(),
+            part: self.part,
+            cut: self.cut.clone(),
+            cell: self.cell,
+            line: self.line,
+            statement: self.statement.clone(),
+        }
+    }
+
+    /// Points the target at `place` again.
+    pub(crate) fn aim_again(&mut self, place: Aimed) {
+        self.path = place.path;
+        self.text = place.text;
+        self.part = place.part;
+        self.cut = place.cut;
+        self.cell = place.cell;
+        self.line = place.line;
+        self.statement = place.statement;
     }
 
     /// The kind of the target's script.
@@ -567,6 +651,32 @@ pub(crate) async fn run_target(target: &Target) -> Result<QueryResult, Failure> 
     collect_target(target, plan_target(target).await?).await
 }
 
+/// A unit of a target's file, which a window shows as a section of a column: the value of a
+/// cell of a document, or a query of a chart script.
+#[derive(Clone, Debug)]
+pub(crate) struct Unit {
+    /// What finds the unit again after its file changes: the label of its cell, or the cell's
+    /// number, or the ordinal of its query.
+    pub(crate) key: String,
+    /// The caption of its cell.
+    pub(crate) caption: Option<String>,
+    /// Its cell, for a unit of a document.
+    pub(crate) cell: Option<usize>,
+    cut: Option<String>,
+    statement: Statement,
+}
+
+/// What a target runs: see [`Target::aimed`].
+pub(crate) struct Aimed {
+    path: String,
+    text: String,
+    part: Part,
+    cut: Option<String>,
+    cell: Option<usize>,
+    line: Option<usize>,
+    statement: Option<Statement>,
+}
+
 /// The rows of a target, planned and unrun: the query of a chart script, which collects through
 /// the project's store of results, or the frame of a step of a data script, which builds its
 /// tables again on each run, so it collects directly.
@@ -617,6 +727,15 @@ pub(crate) async fn collect_target(
 /// Checks the target as `check` does, and gives the rows of its chart script, unrun, or the
 /// reports of its errors. [`Target::failure`] gives the reports of an error of their run.
 pub(crate) async fn plan_target(target: &Target) -> Result<Planned, Failure> {
+    plan_target_with(target, &Overrides::new()).await
+}
+
+/// The rows of the target, as [`plan_target`] gives them, where the variables that `overrides`
+/// names take its values in place of their own, as the values that a window's widgets set.
+pub(crate) async fn plan_target_with(
+    target: &Target,
+    overrides: &Overrides,
+) -> Result<Planned, Failure> {
     let (analysis, loader) = (&target.analysis, &target.loader);
     // A data script's errors, such as of its load, keep its tables from showing.
     if target.data {
@@ -639,8 +758,7 @@ pub(crate) async fn plan_target(target: &Target) -> Result<Planned, Failure> {
                 .map_err(|errors| step_failure(target, file.text, errors));
         }
     }
-    let overrides = Overrides::new();
-    plan_chart(target, &target.path, &target.text, target.part, &overrides).await
+    plan_chart(target, &target.path, &target.text, target.part, overrides).await
 }
 
 /// The reports of the errors of a step of a data script, at their places in the script's file,
@@ -823,6 +941,21 @@ pub(crate) async fn load(chart: &str) -> Result<Target, Failure> {
     Ok(project.aim(chart)?.target(project))
 }
 
+/// Loads the project of the chart `chart` for a window, as [`load`] does, and tells whether
+/// `chart` names a file alone, without a cell and without a line. A window shows every query of
+/// such a file, so a document alone is a target, whose statement is the value of its first cell
+/// that has one.
+pub(crate) async fn load_for_window(chart: &str) -> Result<(Target, bool), Failure> {
+    let (path, line) = split_line(chart)?;
+    let (path, name) = split_name(path);
+    let alone = line.is_none() && name.is_none();
+    let file = std::fs::canonicalize(path).map_err(|error| format!("{path}: {error}"))?;
+    let project = Project::open(&file, line.is_some(), None).await?;
+    let target = project.aim_with(chart, Pick::First)?.target(project);
+    let alone = alone && !target.data;
+    Ok((target, alone))
+}
+
 /// The file and the name of a cell, `#NAME`, of a target's path.
 fn split_name(chart: &str) -> (&str, Option<&str>) {
     match chart.rsplit_once('#') {
@@ -947,6 +1080,12 @@ impl Project {
     /// script, its cell, and the statement of its line, or the reason that `chart` is no target
     /// of the project.
     pub(crate) fn aim(&self, chart: &str) -> Result<Aim, Failure> {
+        self.aim_with(chart, Pick::Only)
+    }
+
+    /// What the target of `chart` runs, as [`Project::aim`], where a document that `chart`
+    /// names alone, without a cell and without a line, runs the cell that `alone` picks.
+    pub(crate) fn aim_with(&self, chart: &str, alone: Pick) -> Result<Aim, Failure> {
         let (chart, line) = split_line(chart)?;
         let (path, name) = split_name(chart);
         if let (Some(name), Some(_)) = (name, line) {
@@ -965,7 +1104,7 @@ impl Project {
             let pick = match (name, line) {
                 (_, Some(line)) => Pick::Line(line),
                 (Some(name), None) => Pick::Name(name.to_string()),
-                (None, None) => Pick::Only,
+                (None, None) => alone,
             };
             let aim =
                 cell_aim(document, &file.display().to_string(), &pick).map_err(
@@ -1038,6 +1177,9 @@ pub(crate) enum Pick {
     Name(String),
     Line(usize),
     Only,
+    /// The value of the first cell that has one, of a target that names a document alone for
+    /// a window, which shows every cell of the document.
+    First,
 }
 
 /// What a target of a cell runs: the cell's index, the statement in the document's script, and
@@ -1090,6 +1232,10 @@ pub(crate) fn cell_aim(document: &Qmd, file: &str, pick: &Pick) -> Result<CellAi
                 .position(|at| at.start == statement.start)
                 .ok_or_else(|| format!("no statement of a cell at line {line}"))?
         }
+        Pick::First => match values.first() {
+            Some(index) => cells::value(&statements, *index).expect("a cell with a value"),
+            None => return Err(format!("{file}: no cell of the document has a value")),
+        },
         Pick::Only => match values[..] {
             [index] => cells::value(&statements, index).expect("a cell with a value"),
             _ => {

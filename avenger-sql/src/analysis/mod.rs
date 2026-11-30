@@ -121,6 +121,31 @@ pub struct Analysis {
     /// The warnings of the analysis: texts that run but likely do not do what they mean, such as
     /// a mark that filters by a selection that it writes.
     pub warnings: Vec<Diagnostic>,
+    /// What the script's charts write and what its statements read of the names that its parts
+    /// share, in the order of their kinds: each tool and each widget that writes a selection,
+    /// each read of a selection, and each widget that sets a variable. They tell the parts of
+    /// a script that change each other: see [`PlannedQuery::written_selections`].
+    pub shared: Vec<SharedUse>,
+}
+
+/// A use of a name that the parts of a script share: the name, what the use does with it, and
+/// the range of the use, the call of a mark or of a widget, or a read of a selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedUse {
+    pub name: String,
+    pub kind: SharedUseKind,
+    pub range: TextRange,
+}
+
+/// What a [`SharedUse`] does with its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedUseKind {
+    /// A select tool of a mark, or a widget, writes the selection.
+    WritesSelection,
+    /// A query reads the selection, or a mark restyles by it.
+    ReadsSelection,
+    /// A widget sets the variable.
+    SetsVariable,
 }
 
 /// The name of the built-in table of one row and no columns, which a query reads where it needs
@@ -292,10 +317,24 @@ impl Analysis {
                 _ => None,
             })
             .collect();
+        // What the statements of the part write and read of the names that the parts share.
+        let uses = |kind: SharedUseKind| -> std::collections::BTreeSet<String> {
+            (self.shared.iter())
+                .filter(|shared| shared.kind == kind)
+                .filter(|shared| {
+                    (part.statements.iter())
+                        .any(|index| self.statements[*index].range.contains_range(shared.range))
+                })
+                .map(|shared| shared.name.clone())
+                .collect()
+        };
         Ok(PlannedQuery {
             params: param_values(&last_values(&variables)),
             selections,
             named_selections,
+            written_selections: uses(SharedUseKind::WritesSelection),
+            read_selections: uses(SharedUseKind::ReadsSelection),
+            set_variables: uses(SharedUseKind::SetsVariable),
             fields,
             variable_reads: variable_reads(&self.statements[..at], &plan),
             plan,
@@ -533,6 +572,18 @@ pub struct PlannedQuery {
     /// tells by these names the charts that act on a selection from the charts that only
     /// declare one.
     pub named_selections: std::collections::BTreeSet<String>,
+    /// The names of the selections that a select tool or a widget of the statements of the
+    /// query's part writes. With [`PlannedQuery::read_selections`] and
+    /// [`PlannedQuery::set_variables`], they tell a host that shows the charts of several parts
+    /// the parts that change each other: a part that writes a selection changes each part that
+    /// reads it, and a part whose widget sets a variable changes each part whose rows depend
+    /// on the variable, as [`PlannedQuery::variable_reads`] tells.
+    pub written_selections: std::collections::BTreeSet<String>,
+    /// The names of the selections that the statements of the query's part read: in a query,
+    /// which filters by them, or in a channel of a mark, which restyles by them.
+    pub read_selections: std::collections::BTreeSet<String>,
+    /// The names of the variables that the widgets of the statements of the query's part set.
+    pub set_variables: std::collections::BTreeSet<String>,
     /// The columns that each selection's clauses test, by the selection's name, as the script's
     /// tools that write it name them: none when no tool of the script writes it, and `None`
     /// when a tool's columns are unknown. A host that sends the query's plan to a page ships
@@ -724,6 +775,23 @@ pub fn analyze(
             "avenger-sql analyzes scripts, not modules: a module is read by an IMPORT MODULE",
         ),
     }
+    // The uses of the names that the parts share, before the checks take them.
+    let writes = (pass.selection_writes.iter()).map(|write| SharedUse {
+        name: write.selection.clone(),
+        kind: SharedUseKind::WritesSelection,
+        range: write.mark,
+    });
+    let reads = (pass.selection_reads.iter()).map(|read| SharedUse {
+        name: read.selection.clone(),
+        kind: SharedUseKind::ReadsSelection,
+        range: read.range,
+    });
+    let sets = (pass.variable_widgets.iter()).map(|widget| SharedUse {
+        name: widget.variable.clone(),
+        kind: SharedUseKind::SetsVariable,
+        range: widget.call,
+    });
+    let shared = writes.chain(reads).chain(sets).collect();
     pass.check_selections(root);
     pass.check_ids();
     let widget_variables = pass.check_variables();
@@ -738,6 +806,7 @@ pub fn analyze(
         selections: pass.selections,
         widget_variables,
         warnings: pass.warnings,
+        shared,
     }
 }
 

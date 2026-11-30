@@ -29,6 +29,72 @@ pub(crate) fn store() -> ResultStore {
     })
 }
 
+/// A name that the queries of one file share: a selection, or a variable. A selection and a
+/// variable of one name are two names.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SharedName {
+    Selection(String),
+    Variable(String),
+}
+
+/// What a query does with the names that the queries of its file share: the names that it
+/// writes, the selections that its tools and its widgets write and the variables that its
+/// widgets set, and the names that it reads, the selections that its query filters by or its
+/// marks restyle by and the variables that its rows depend on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SharedNames {
+    pub writes: std::collections::BTreeSet<SharedName>,
+    pub reads: std::collections::BTreeSet<SharedName>,
+}
+
+impl SharedNames {
+    /// Whether a query of these names changes a query of the names `other`: it writes a name
+    /// that the other reads, or a widget of each sets one variable, so that each of the two
+    /// copies of the widget shows the value that the other sets.
+    fn changes(&self, other: &SharedNames) -> bool {
+        !self.writes.is_disjoint(&other.reads)
+            || (self.writes.intersection(&other.writes))
+                .any(|name| matches!(name, SharedName::Variable(_)))
+    }
+}
+
+/// The queries of one file that a host shows with its query at `at`, as indices of `names`, in
+/// order: the query, the queries that change it, and the queries that it changes. `names` holds
+/// the [`ChartQuery::shared_names`] of each query of the file, as the cells of a document or the
+/// queries of a chart script, or `None` for one that did not plan, which shares nothing.
+///
+/// A query changes another when it writes a name that the other reads: its brush or its widget
+/// writes a selection that the other filters or restyles by, or its widget sets a variable that
+/// the rows of the other depend on. The queries that change the query are those that a chain of
+/// such steps leads from, and the queries that it changes are those that a chain leads to. So
+/// a chart shows with its controls and with what it controls, and not with a chart that only
+/// follows the same controls.
+pub fn connected_queries(names: &[Option<SharedNames>], at: usize) -> Vec<usize> {
+    // The queries that a chain of steps reaches from `at`, forward or backward.
+    let reach = |forward: bool| {
+        let mut reached = std::collections::BTreeSet::from([at]);
+        let mut queue = vec![at];
+        while let Some(index) = queue.pop() {
+            let Some(Some(from)) = names.get(index) else {
+                continue;
+            };
+            for (other, to) in names.iter().enumerate() {
+                let steps = to.as_ref().is_some_and(|to| match forward {
+                    true => from.changes(to),
+                    false => to.changes(from),
+                });
+                if steps && reached.insert(other) {
+                    queue.push(other);
+                }
+            }
+        }
+        reached
+    };
+    let mut connected = reach(true);
+    connected.extend(reach(false));
+    connected.into_iter().collect()
+}
+
 /// The last query of a chart script, ready to run, as [`crate::LoadedProject::run_chart`] plans
 /// it: its frame, unrun, and a collect of its rows through the project's store.
 ///
@@ -105,6 +171,23 @@ impl ChartQuery {
     /// follow from the widgets of all of them.
     pub fn widget_variables(&self) -> impl Iterator<Item = &str> {
         (self.query.widget_variables.iter()).map(|variable| variable.name.as_str())
+    }
+
+    /// What the query does with the names that the queries of its file share, which tells a host
+    /// that shows several queries of one file, as the cells of a document or the queries of a
+    /// chart script, the queries that change each other: see [`connected_queries`].
+    pub fn shared_names(&self) -> SharedNames {
+        let selection = |name: &String| SharedName::Selection(name.to_lowercase());
+        let variable = |name: &String| SharedName::Variable(name.clone());
+        let query = &self.query;
+        SharedNames {
+            writes: (query.written_selections.iter().map(selection))
+                .chain(query.set_variables.iter().map(variable))
+                .collect(),
+            reads: (query.read_selections.iter().map(selection))
+                .chain(query.variable_reads.iter().map(variable))
+                .collect(),
+        }
     }
 
     /// The query with the clauses of `clauses`, by the names of their selections, as the states of

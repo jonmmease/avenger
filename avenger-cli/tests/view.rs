@@ -1,11 +1,12 @@
 //! The session of `avenger view`, without its window, on copies of avenger-sql-project's fixture
 //! project: which changes of the project's files run the chart again, which restyle it, and which
-//! do nothing, and the errors of a run that fails.
+//! do nothing, and the errors of a run that fails. A query runs with the queries of its file that
+//! change it and that it changes, as a column, and a file alone runs every one of its queries.
 
 use std::path::{Path, PathBuf};
 
 use avenger_chart::results::Shape;
-use avenger_cli::view::{Outcome, Session};
+use avenger_cli::view::{Column, Outcome, Section, Session};
 
 /// A copy of the fixture project in a temporary directory, by its canonical root, with a
 /// document of one labeled cell.
@@ -39,6 +40,8 @@ fn kinds(outcomes: &[Outcome]) -> Vec<&'static str> {
         .map(|outcome| match outcome {
             Outcome::Ran(_) => "ran",
             Outcome::Rows(_) => "rows",
+            Outcome::Column(_) => "column",
+            Outcome::Sections(_) => "sections",
             Outcome::Failed(_) => "failed",
             Outcome::Restyled(_) => "restyled",
         })
@@ -594,10 +597,12 @@ fn initial(chart: &avenger_chart::Chart, name: &str) -> String {
     arrow::util::display::array_value_to_string(value, 0).unwrap()
 }
 
-/// A window shows one statement of a script: its last query, or the statement at a line. So a
-/// widget in a query of its own shows in one window and the chart of the script in another, and
-/// the session of the chart takes the change of the widget's variable as a window of several
-/// charts passes it on: the chart runs again with the widget's value.
+/// A session of one target runs one statement of a script, as a debugger's does: its last query,
+/// or the statement at a line. So a widget in a query of its own runs in one session and the
+/// chart of the script in another, and the session of the chart takes the change of the widget's
+/// variable: the chart runs again with the widget's value. A window runs both in one column, as
+/// `a_query_of_a_script_runs_with_the_queries_that_change_it_and_that_it_changes` shows, and the tests of the
+/// values of widgets below run one target too.
 #[tokio::test]
 async fn a_widget_in_a_query_of_its_own_sets_the_variable_of_the_chart_of_the_script() {
     use avenger_chart::proto::node::Node;
@@ -613,14 +618,14 @@ FROM vega_datasets.cars
     std::fs::write(&path, text).unwrap();
     let path = path.to_str().unwrap();
     // The script's value is its last query, the bars, whose chart declares no variable.
-    let (mut session, first) = Session::open(path).await.unwrap();
+    let (mut session, first) = Session::open_single(path).await.unwrap();
     let first = chart_of(&first);
     assert!(matches!(first.root().node, Some(Node::Plot(_))));
     assert!(first.variables().is_empty());
     let bars = |chart: &avenger_chart::Chart| chart.tables()[0].num_rows();
     let twenty = bars(&first);
     // The statement at line 2 is the slider alone, a chart of one leaf.
-    let (mut controls, slider) = Session::open(&format!("{path}:2")).await.unwrap();
+    let (mut controls, slider) = Session::open_single(&format!("{path}:2")).await.unwrap();
     assert_eq!(controls.title(), "charts/binned.av.sql:2 · query 1");
     let slider = chart_of(&slider);
     assert!(matches!(slider.root().node, Some(Node::Widget(_))));
@@ -729,9 +734,9 @@ FROM vega_datasets.cars |> ORDER BY Name |> LIMIT shown |> AGGREGATE mark_symbol
     let path = root.join("charts/top.av.sql");
     std::fs::write(&path, text).unwrap();
     let path = path.to_str().unwrap();
-    let (mut session, first) = Session::open(path).await.unwrap();
+    let (mut session, first) = Session::open_single(path).await.unwrap();
     assert_eq!(rows(&first).await, 40);
-    let (_, slider) = Session::open(&format!("{path}:4")).await.unwrap();
+    let (_, slider) = Session::open_single(&format!("{path}:4")).await.unwrap();
     let mut evaluator = evaluator_of(&chart_of(&slider));
     let change = set_widget(&mut evaluator, "slider_1", WidgetValue::Number(5.0));
     let ran = session.gestured(vec![change]).await.unwrap();
@@ -781,7 +786,9 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
         let reference = root.join("charts/reference.av.sql");
         let text = format!("FROM vega_datasets.cars |> WHERE {filter} |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart\n");
         std::fs::write(&reference, text).unwrap();
-        let (_, outcome) = Session::open(reference.to_str().unwrap()).await.unwrap();
+        let (_, outcome) = Session::open_single(reference.to_str().unwrap())
+            .await
+            .unwrap();
         expected.push(rows(&outcome).await);
     }
     let [strong, japanese, both] = expected[..] else {
@@ -790,7 +797,7 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
     assert!(0 < both && both < strong && both < japanese);
     let values = Arc::new(arrow::array::StringArray::from(vec!["Japan"]));
     let clauses = vec![Clause::new("bars").condition(Condition::values("Origin", None, values))];
-    let (_, slider) = Session::open(&format!("{path}:3")).await.unwrap();
+    let (_, slider) = Session::open_single(&format!("{path}:3")).await.unwrap();
     let slider = chart_of(&slider);
     let moved = || {
         let mut evaluator = evaluator_of(&slider);
@@ -798,7 +805,7 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
     };
 
     // The slider, then the brush.
-    let (mut session, _) = Session::open(&path).await.unwrap();
+    let (mut session, _) = Session::open_single(&path).await.unwrap();
     let ran = session.gestured(vec![moved()]).await.unwrap();
     assert_eq!(rows(&ran).await, strong);
     let ran = (session
@@ -807,7 +814,7 @@ FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mar
         .unwrap();
     assert_eq!(rows(&ran).await, both);
     // The brush, then the slider.
-    let (mut session, _) = Session::open(&path).await.unwrap();
+    let (mut session, _) = Session::open_single(&path).await.unwrap();
     let ran = (session
         .gestured(vec![change("brush", clauses.clone())])
         .await)
@@ -874,7 +881,9 @@ DECLARE heavy BOOL DEFAULT FALSE;
                 ),
             )
             .unwrap();
-            let (_, outcome) = Session::open(reference.to_str().unwrap()).await.unwrap();
+            let (_, outcome) = Session::open_single(reference.to_str().unwrap())
+                .await
+                .unwrap();
             rows(&outcome).await
         }
     };
@@ -882,13 +891,13 @@ DECLARE heavy BOOL DEFAULT FALSE;
     let origin = "Origin IN ('Japan', 'USA')";
     let four = "Cylinders = 4";
     let weight = "Weight_in_lbs > 2500";
-    let (mut session, first) = Session::open(&path).await.unwrap();
+    let (mut session, first) = Session::open_single(&path).await.unwrap();
     // A row without a horsepower is not between the ends, and every other row shows.
     assert_eq!(
         rows(&first).await,
         count(vec!["Horsepower IS NOT NULL"]).await
     );
-    let (_, controls) = Session::open(&format!("{path}:5")).await.unwrap();
+    let (_, controls) = Session::open_single(&format!("{path}:5")).await.unwrap();
     let mut evaluator = evaluator_of(&chart_of(&controls));
     // The items of a domain are in ascending order: Europe, Japan, USA, and 3, 4, 5, 6, 8.
     let steps = [
@@ -941,9 +950,9 @@ FROM vega_datasets.cars |> WHERE Cylinders >= least |> AGGREGATE mark_symbol(x =
     let path = root.join("charts/least.av.sql");
     std::fs::write(&path, text).unwrap();
     let path = path.to_str().unwrap().to_string();
-    let (mut session, first) = Session::open(&path).await.unwrap();
+    let (mut session, first) = Session::open_single(&path).await.unwrap();
     let all = rows(&first).await;
-    let (_, controls) = Session::open(&format!("{path}:2")).await.unwrap();
+    let (_, controls) = Session::open_single(&format!("{path}:2")).await.unwrap();
     let mut evaluator = evaluator_of(&chart_of(&controls));
     let change = set_widget(&mut evaluator, "slider_1", WidgetValue::Number(6.0));
     let ran = session.gestured(vec![change]).await.unwrap();
@@ -1049,4 +1058,398 @@ FROM vega_datasets.cars
     let second = chart_of(&ran);
     assert_eq!(initial(&second, "least"), "8");
     assert_ne!(first.tables()[0], second.tables()[0]);
+}
+
+/// A document of a slider, a chart that reads its variable and writes a selection, a chart and a
+/// table that read the selection, and a chart that shares nothing, under headings.
+const LINKED: &str = "\
+---
+title: Cars
+---
+
+# Cars
+
+## Controls
+
+```{avenger-sql}
+#| label: power
+#| fig-cap: The least power of a car
+DECLARE least INT64 DEFAULT 100;
+DECLARE picked SELECTION;
+FROM vega_datasets.cars |> AGGREGATE slider(least, domain => [0, 200]) AS controls
+```
+
+## Charts
+
+### Scatter
+
+```{avenger-sql}
+#| label: scatter
+FROM vega_datasets.cars
+|> WHERE Horsepower >= least
+|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon,
+     tools => [select(picked, type => interval(channels => ['x']))]) AS chart
+```
+
+### Counts
+
+```{avenger-sql}
+#| label: counts
+FROM vega_datasets.cars |> WHERE picked |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart
+```
+
+## Rows
+
+```{avenger-sql}
+#| label: rows
+FROM vega_datasets.cars |> WHERE picked |> SELECT Name, Horsepower
+```
+
+# Other
+
+## Cylinders
+
+```{avenger-sql}
+#| label: other
+FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Cylinders, y => COUNT(*)) AS chart
+```
+";
+
+/// The column of `outcome`, a run of a column.
+fn column_of(outcome: Outcome) -> Column {
+    match outcome {
+        Outcome::Column(column) => column,
+        other => panic!("a column: {:?}", kinds(&[other])),
+    }
+}
+
+/// The outline of `column`, a line for each item: a heading as its `#` marks and its text, and
+/// a section as its key in brackets, with its caption.
+fn outline_of(column: &Column) -> String {
+    use avenger_results_egui::ColumnItem;
+    (column.outline.iter())
+        .map(|item| match item {
+            ColumnItem::Heading { level, text } => {
+                format!("{} {text}\n", "#".repeat((*level).into()))
+            }
+            ColumnItem::Section(section) => match &section.caption {
+                Some(caption) => format!("[{}] {caption}\n", section.key),
+                None => format!("[{}]\n", section.key),
+            },
+        })
+        .collect()
+}
+
+/// The sections of `sections`, each as its key and what it shows.
+fn shown(sections: &[(String, Section)]) -> Vec<(&str, &'static str)> {
+    (sections.iter())
+        .map(|(key, section)| {
+            let shows = match section {
+                Section::Ran(_) => "ran",
+                Section::Rows(_) => "rows",
+                Section::Failed(_) => "failed",
+            };
+            (key.as_str(), shows)
+        })
+        .collect()
+}
+
+/// The count of the rows that the section `key` of `sections` shows: of the first table of its
+/// chart, or of its table.
+async fn section_rows(sections: &[(String, Section)], key: &str) -> usize {
+    let (_, section) = (sections.iter().find(|(name, _)| name == key)).expect("the section");
+    match section {
+        Section::Ran(result) => {
+            let column = result.chart_columns()[0];
+            result.chart(0, column).expect("a chart").tables()[0].num_rows()
+        }
+        Section::Rows(source) => source.count().await.unwrap(),
+        Section::Failed(errors) => panic!("{key} failed: {errors:?}"),
+    }
+}
+
+/// The clauses of a brush of the cars of 100 to 150 horsepower.
+fn powered() -> Vec<avenger_selection::Clause> {
+    use avenger_selection::{Clause, Condition};
+    vec![Clause::new("scatter").condition(Condition::Range {
+        column: "Horsepower".into(),
+        channel: None,
+        ends: std::sync::Arc::new(arrow::array::Int64Array::from(vec![100, 150])),
+        exclude_end: false,
+        cells: None,
+    })]
+}
+
+/// A change of a widget that sets the variable `name` to `value`.
+fn set(name: &str, value: i64) -> avenger_chart_app::ChartChange {
+    let value: arrow::array::ArrayRef =
+        std::sync::Arc::new(arrow::array::Int64Array::from(vec![value]));
+    avenger_chart_app::ChartChange {
+        variables: vec![(name.to_string(), value)],
+        settled: true,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_cell_runs_with_the_cells_that_change_it_and_that_it_changes_under_their_headings() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
+    let document = root.join("reports/linked.qmd").display().to_string();
+    let linked = "# Cars\n## Controls\n[power] The least power of a car\n## Charts\n### Scatter\n\
+                  [scatter]\n### Counts\n[counts]\n## Rows\n[rows]\n";
+    // The slider, and the chart whose brush the others read, change every cell of the chain,
+    // so each opens the whole chain, at its own section.
+    for cell in ["power", "scatter"] {
+        let (_, first) = Session::open(&format!("{document}#{cell}")).await.unwrap();
+        let column = column_of(first);
+        assert_eq!(outline_of(&column), linked, "{cell}");
+        assert_eq!(column.opened.as_deref(), Some(cell));
+        assert_eq!(
+            shown(&column.sections),
+            [
+                ("power", "ran"),
+                ("scatter", "ran"),
+                ("counts", "ran"),
+                ("rows", "rows")
+            ]
+        );
+    }
+    // A cell that only reads the brush opens with the cells that change it, the chart of the
+    // brush and the slider of that chart, and not with the other cell that reads the brush.
+    let (_, first) = Session::open(&format!("{document}#counts")).await.unwrap();
+    let column = column_of(first);
+    assert_eq!(
+        outline_of(&column),
+        "# Cars\n## Controls\n[power] The least power of a car\n## Charts\n### Scatter\n\
+         [scatter]\n### Counts\n[counts]\n"
+    );
+    let (_, first) = Session::open(&format!("{document}#rows")).await.unwrap();
+    let column = column_of(first);
+    assert_eq!(
+        outline_of(&column),
+        "# Cars\n## Controls\n[power] The least power of a car\n## Charts\n### Scatter\n\
+         [scatter]\n## Rows\n[rows]\n"
+    );
+    assert_eq!(
+        shown(&column.sections),
+        [("power", "ran"), ("scatter", "ran"), ("rows", "rows")]
+    );
+    // A cell that shares nothing runs alone, and so does a statement at a line.
+    let (session, first) = Session::open(&format!("{document}#other")).await.unwrap();
+    assert_eq!(kinds(&[first]), ["ran"]);
+    assert!(
+        session.title().contains("cell other"),
+        "{}",
+        session.title()
+    );
+    // The document alone runs every cell, under its whole outline, and opens at its top.
+    let (session, first) = Session::open(&document).await.unwrap();
+    let column = column_of(first);
+    assert_eq!(
+        outline_of(&column),
+        format!("{linked}# Other\n## Cylinders\n[other]\n")
+    );
+    assert_eq!(column.opened, None);
+    assert_eq!(column.sections.len(), 5);
+    assert_eq!(session.title(), "reports/linked.qmd");
+}
+
+#[tokio::test]
+async fn a_gesture_runs_the_sections_that_read_what_it_changed() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
+    let document = root.join("reports/linked.qmd").display().to_string();
+    let (mut session, first) = Session::open(&format!("{document}#scatter")).await.unwrap();
+    let first = column_of(first);
+    let all = section_rows(&first.sections, "rows").await;
+    let scattered = section_rows(&first.sections, "scatter").await;
+    // A brush of `picked` runs the chart and the table that read it, and no other section.
+    let brushed = session.gestured(vec![change("picked", powered())]).await;
+    let Some(Outcome::Sections(sections)) = brushed else {
+        panic!("the brush changes sections");
+    };
+    assert_eq!(shown(&sections), [("counts", "ran"), ("rows", "rows")]);
+    let picked = section_rows(&sections, "rows").await;
+    assert!(0 < picked && picked < all, "{picked} of {all}");
+    // A slider of `least` runs the chart that reads it.
+    let slid = session.gestured(vec![set("least", 150)]).await;
+    let Some(Outcome::Sections(sections)) = slid else {
+        panic!("the slider changes sections");
+    };
+    assert_eq!(shown(&sections), [("scatter", "ran")]);
+    assert!(section_rows(&sections, "scatter").await < scattered);
+    // A selection that no query of the column reads changes nothing, and neither does the
+    // value that the variable already has.
+    assert!(session
+        .gestured(vec![change("elsewhere", powered())])
+        .await
+        .is_none());
+    assert!(session.gestured(vec![set("least", 150)]).await.is_none());
+    // An edit runs the column with the clauses and the values that the gestures left.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "reports/linked.qmd",
+        &format!("{LINKED}\n"),
+    )
+    .await;
+    let [Outcome::Column(column)] = outcomes.as_slice() else {
+        panic!("a column: {:?}", kinds(&outcomes));
+    };
+    assert_eq!(section_rows(&column.sections, "rows").await, picked);
+    assert!(section_rows(&column.sections, "scatter").await < scattered);
+}
+
+#[tokio::test]
+async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
+    let document = root.join("reports/linked.qmd").display().to_string();
+    let (mut session, first) = Session::open(&format!("{document}#counts")).await.unwrap();
+    assert_eq!(kinds(&[first]), ["column"]);
+    // The cell reads its selection no longer, so it shares nothing and runs alone.
+    let alone = LINKED.replace(
+        "|> WHERE picked |> AGGREGATE mark_bar(x => Origin",
+        "|> AGGREGATE mark_bar(x => Origin",
+    );
+    assert_ne!(alone, LINKED);
+    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &alone).await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    // The edit back brings its column back.
+    let outcomes = edit(&mut session, &root, "reports/linked.qmd", LINKED).await;
+    assert_eq!(kinds(&outcomes), ["column"]);
+    // An error in another cell of the column gives its errors as its section, in its place,
+    // and the other sections run.
+    let broken = LINKED.replace(
+        "|> WHERE Horsepower >= least",
+        "|> WHERE Horsepowr >= least",
+    );
+    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &broken).await;
+    let [Outcome::Column(column)] = outcomes.as_slice() else {
+        panic!("a column: {:?}", kinds(&outcomes));
+    };
+    assert_eq!(
+        shown(&column.sections),
+        [("power", "ran"), ("scatter", "failed"), ("counts", "ran")]
+    );
+    let (_, Section::Failed(errors)) = &column.sections[1] else {
+        panic!("the errors of the cell");
+    };
+    assert!(errors[0].contains("Horsepowr"), "{errors:?}");
+    // An error in the cell of the target keeps its column too.
+    let broken = LINKED.replace(
+        "|> WHERE picked |> AGGREGATE mark_bar",
+        "|> WHERE pickd |> AGGREGATE mark_bar",
+    );
+    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &broken).await;
+    let [Outcome::Column(column)] = outcomes.as_slice() else {
+        panic!("a column: {:?}", kinds(&outcomes));
+    };
+    assert_eq!(
+        shown(&column.sections),
+        [("power", "ran"), ("scatter", "ran"), ("counts", "failed")]
+    );
+}
+
+/// A chart script of a slider, a chart that reads its variable, and a chart that shares nothing.
+const QUERIES: &str = "\
+DECLARE least INT64 DEFAULT 100;
+FROM vega_datasets.cars |> AGGREGATE slider(least, domain => [0, 200]) AS controls;
+
+FROM vega_datasets.cars
+|> WHERE Horsepower >= least
+|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart;
+
+FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Cylinders, y => COUNT(*)) AS chart
+";
+
+#[tokio::test]
+async fn a_query_of_a_script_runs_with_the_queries_that_change_it_and_that_it_changes() {
+    let (_directory, root) = project();
+    std::fs::write(root.join("charts/queries.av.sql"), QUERIES).unwrap();
+    let script = root.join("charts/queries.av.sql").display().to_string();
+    // The slider and the chart that reads it open one column, without headings.
+    for (line, opened) in [(2, "query 1"), (4, "query 2")] {
+        let (_, first) = Session::open(&format!("{script}:{line}")).await.unwrap();
+        let column = column_of(first);
+        assert_eq!(outline_of(&column), "[query 1]\n[query 2]\n", "line {line}");
+        assert_eq!(column.opened.as_deref(), Some(opened));
+        assert_eq!(
+            shown(&column.sections),
+            [("query 1", "ran"), ("query 2", "ran")]
+        );
+    }
+    // The last query shares nothing, so its line runs it alone.
+    let (_, first) = Session::open(&format!("{script}:8")).await.unwrap();
+    assert_eq!(kinds(&[first]), ["ran"]);
+    // The script alone runs every query.
+    let (mut session, first) = Session::open(&script).await.unwrap();
+    let column = column_of(first);
+    assert_eq!(outline_of(&column), "[query 1]\n[query 2]\n[query 3]\n");
+    assert_eq!(column.opened, None);
+    assert_eq!(session.title(), "charts/queries.av.sql");
+    let scattered = section_rows(&column.sections, "query 2").await;
+    let Some(Outcome::Sections(sections)) = session.gestured(vec![set("least", 150)]).await else {
+        panic!("the slider changes a section");
+    };
+    assert_eq!(shown(&sections), [("query 2", "ran")]);
+    assert!(section_rows(&sections, "query 2").await < scattered);
+    // A script of one query runs as one result.
+    let one =
+        "FROM vega_datasets.cars |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart\n";
+    let outcomes = edit(&mut session, &root, "charts/queries.av.sql", one).await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+}
+
+/// The line, from 1, of the first line of `text` that starts with `starts`.
+fn line_of(text: &str, starts: &str) -> usize {
+    let line = text.lines().position(|line| line.starts_with(starts));
+    line.unwrap_or_else(|| panic!("no line starts with {starts}")) + 1
+}
+
+/// A run arrow of an editor names a statement by its line. The line of the value of a cell
+/// opens the cell's column, and the line of another query of the cell opens that query alone.
+#[tokio::test]
+async fn a_line_of_a_cell_s_value_runs_its_column_and_another_line_runs_alone() {
+    let (_directory, root) = project();
+    // The cell of the counts holds a query before its value.
+    let text = LINKED.replace(
+        "#| label: counts\n",
+        "#| label: counts\nFROM vega_datasets.cars |> WHERE picked |> LIMIT 5;\n",
+    );
+    assert_ne!(text, LINKED);
+    std::fs::write(root.join("reports/linked.qmd"), &text).unwrap();
+    let document = root.join("reports/linked.qmd").display().to_string();
+    let value = "FROM vega_datasets.cars |> WHERE picked |> AGGREGATE mark_bar";
+    let (mut session, first) = Session::open(&format!("{document}:{}", line_of(&text, value)))
+        .await
+        .unwrap();
+    let column = column_of(first);
+    assert_eq!(column.opened.as_deref(), Some("counts"));
+    assert_eq!(
+        shown(&column.sections),
+        [("power", "ran"), ("scatter", "ran"), ("counts", "ran")]
+    );
+    // Lines before the cell move its line, and the target follows its statement.
+    let moved = text.replace("# Cars\n", "# Cars\n\nA paragraph.\n\nAnother.\n");
+    let outcomes = edit(&mut session, &root, "reports/linked.qmd", &moved).await;
+    let [Outcome::Column(column)] = outcomes.as_slice() else {
+        panic!("a column: {:?}", kinds(&outcomes));
+    };
+    assert_eq!(column.opened.as_deref(), Some("counts"));
+    assert_eq!(column.sections.len(), 3);
+    assert!(
+        session
+            .title()
+            .contains(&format!(":{}", line_of(&moved, value))),
+        "{}",
+        session.title()
+    );
+    // The query before the value is no unit of the document, so it runs alone.
+    let earlier = "FROM vega_datasets.cars |> WHERE picked |> LIMIT 5";
+    let (_, first) = Session::open(&format!("{document}:{}", line_of(&moved, earlier)))
+        .await
+        .unwrap();
+    assert_eq!(kinds(&[first]), ["rows"]);
 }

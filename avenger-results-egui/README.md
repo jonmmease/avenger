@@ -1,6 +1,6 @@
 # avenger-results-egui
 
-The result of an avenger-sql chart script in egui, as the window of `avenger view` shows it. A result of one row whose one column holds a chart shows that chart alone, live, so it pans, zooms, selects, and shows its tooltips. Any other result shows its table: a column for each column of the result, and in each column of charts, the chart of each visible row at the cell's size. `avenger_chart::results::QueryResult` holds the result and decides its shape, so this crate and `avenger render` show a result alike.
+The results of avenger-sql chart scripts in egui, as the window of `avenger view` shows them: the view of one result, and the view of a column of results. A result of one row whose one column holds a chart shows that chart alone, live, so it pans, zooms, selects, and shows its tooltips. Any other result shows its table: a column for each column of the result, and in each column of charts, the chart of each visible row at the cell's size. `avenger_chart::results::QueryResult` holds the result and decides its shape, so this crate and `avenger render` show a result alike.
 
 ```bash
 cargo run --release -p avenger-results-egui --example results
@@ -13,6 +13,14 @@ cargo run --release -p avenger-results-egui --example results
 `set_rows` shows a table without charts from a `RowSource`, which reads its rows a page at a time as the table scrolls, so a table of millions of rows shows at once and never collects. A source gives its schema, the count of its rows, which runs beside the reading so the scroll bar knows the table's length, and one stream of its rows in order. The table reads the rows that it shows and a page ahead, `PAGE_ROWS`, and keeps the rows that it has read, so scrolling back shows them without reading. The rows come from one run of the query, read forward, since a query need not give its rows in the same order each time it runs: pages of separate runs, with `OFFSET`, could repeat rows and miss others, as a view with `GROUP BY` does. A line over the table gives the count of the rows, or the rows read while the count runs.
 
 In a table, the columns and the rows resize by dragging: a column by its header's edge, and the rows by the strip along the bottom of a cell. With `ResultView::interactive`, the chart cell under the pointer runs its chart's app. The expand button in the top right corner of a chart cell, or a double click, opens the cell's chart over the table, live, with a bar of the cell's row and a Back button, which Escape also presses.
+
+## The column
+
+`ColumnView` is the view of a column of results: the sections of a file, such as the cells of a Quarto document or the queries of a chart script, one under the other, under the headings that lead to them, in a view that scrolls. `set_outline` gives the column its headings and its sections, each a `ColumnSection` with a key and a caption, and `set_content` shows a `SectionContent` in a section: a result, or the rows of a table without charts. A section that keeps its key across outlines keeps what it shows, with the views and the selections of its chart. `set_errors` shows the errors of a section's last run over what the section showed before, which stays.
+
+A section of one chart is a live chart at the width of the view and at the height that the chart needs there, as a chart of a page. A chart that is wider than the view, as a plot of a fixed width, keeps its width, and the column then scrolls sideways. A section of a table shows the table of a `ResultView` at one height, with its own scroll. The live charts of the column share the clauses of their selections and the values of their variables, the charts of the tables' cells too, and `set_on_change` has the host hear each change.
+
+The wheel zooms a chart under the pointer while a navigation of the chart is active, and scrolls the column elsewhere. The column keeps the place at the top of its visible part where it is on the screen while the sections above it draw at their heights. A column that had no outline opens at the section that `set_outline` names, under the headings directly above it, and marks that section with a rule. A section builds its chart's app when it comes within a view's height of the visible part, one app in a frame, and frees the app and its texture when it is farther than a view's height and a half. A chart that builds again takes the views of its scales and its modes as they were, and the view of a map's projection starts again.
 
 ## The chart's state
 
