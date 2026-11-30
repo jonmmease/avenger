@@ -23,6 +23,12 @@
 //! table doesn't name, as `avenger-sql`, takes `#`, which avenger-sql reads as a comment. Avenger reads the options that change what a cell runs or
 //! how its chart draws, [`CellOptions`], and leaves the others to Quarto. A value of the wrong
 //! type is an error of the cell's options, at the value.
+//!
+//! A document's front matter, the YAML block between a first line of `---` and the next line of
+//! `---` or `...`, holds the options of the document that avenger reads, [`DocumentOptions`]: the
+//! `fig-width` and the `fig-height` of its cells, and the block `avenger`, which sets the
+//! `out-width` of its cells and whether its charts are `static`. An option of a cell takes the
+//! place of the document's.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -40,12 +46,40 @@ const CELL_CLASS: &str = "{avenger-sql";
 /// The prefix of the lines of a cell's options.
 const OPTION_PREFIX: &str = "#|";
 
-/// A Quarto document: its text, its cells, and the script of its cells.
+/// A Quarto document: its text, its cells, the script of its cells, and the options of its front
+/// matter.
 #[derive(Clone, Debug, Default)]
 pub struct Qmd {
     pub text: String,
     pub cells: Vec<Cell>,
     pub script: DocumentScript,
+    /// The options of the document's front matter that avenger reads.
+    pub options: DocumentOptions,
+    /// The errors of the document's options, at their ranges in the document's text.
+    pub option_errors: Vec<OptionError>,
+}
+
+/// The options of a document that avenger reads, from its front matter. An option that a document
+/// doesn't set, or sets to a value of the wrong type, is `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DocumentOptions {
+    /// `fig-width`, the width in inches of the chart of each cell without its own.
+    pub fig_width: Option<f64>,
+    /// `fig-height`, the height in inches of the chart of each cell without its own.
+    pub fig_height: Option<f64>,
+    /// `out-width` of the block `avenger`, the width of the output of each cell without its own.
+    pub out_width: Option<OutWidth>,
+    /// `static` of the block `avenger`: `true` keeps every chart of the document an image.
+    pub static_charts: Option<bool>,
+}
+
+/// The width of a cell's output in its page, as an `out-width` names it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OutWidth {
+    /// A percentage of the width of the output's container, as `out-width: 100%`.
+    Percent(f64),
+    /// A length in CSS pixels, as `out-width: 400px`.
+    Pixels(f64),
 }
 
 /// The script of a document: its cells, in order, as one chart script, with a line for each line
@@ -222,6 +256,8 @@ pub struct CellOptions {
     pub fig_format: Option<FigFormat>,
     /// `fig-dpi`, the dots per inch of a PNG image.
     pub fig_dpi: Option<f64>,
+    /// `out-width`, the width of the cell's output in its page, which its chart fills.
+    pub out_width: Option<OutWidth>,
     /// `error`: `true` shows the cell's error as its output, and `false` stops the render.
     pub error: Option<bool>,
 }
@@ -235,7 +271,8 @@ pub enum FigFormat {
     Retina,
 }
 
-/// An error of a cell's options: its range in the cell's text, and its message.
+/// An error of the options of a cell or of a document: its range in the text of the cell or of
+/// the document, and its message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OptionError {
     pub range: Range<usize>,
@@ -267,11 +304,20 @@ impl Qmd {
         let text = text.into();
         let cells = cells(&text);
         let script = DocumentScript::new(&text, &cells);
+        let (options, option_errors) = document_options(&text);
         Qmd {
             text,
             cells,
             script,
+            options,
+            option_errors,
         }
+    }
+
+    /// The errors of the document's options, as diagnostics of its text, with the source
+    /// [`Source::Options`].
+    pub fn option_diagnostics(&self) -> Vec<Diagnostic> {
+        option_diagnostics(&self.option_errors)
     }
 
     /// The text of the document with the text of each cell formatted by `format`, and the rest
@@ -297,20 +343,7 @@ impl Cell {
     /// The errors of the cell's options, as diagnostics of its text, with the source
     /// [`Source::Options`].
     pub fn option_diagnostics(&self) -> Vec<Diagnostic> {
-        (self.option_errors.iter())
-            .map(|error| Diagnostic {
-                range: TextRange::new(
-                    Offset::from(error.range.start as u32),
-                    Offset::from(error.range.end as u32),
-                ),
-                message: error.message.clone(),
-                help: None,
-                severity: Severity::Error,
-                source: Source::Options,
-                code: None,
-                fixes: Vec::new(),
-            })
-            .collect()
+        option_diagnostics(&self.option_errors)
     }
 
     /// The offset in the document of the offset `offset` of the cell's text.
@@ -360,6 +393,24 @@ impl Cell {
         }
         indented
     }
+}
+
+/// The diagnostics of the option errors `errors`, at their ranges.
+fn option_diagnostics(errors: &[OptionError]) -> Vec<Diagnostic> {
+    (errors.iter())
+        .map(|error| Diagnostic {
+            range: TextRange::new(
+                Offset::from(error.range.start as u32),
+                Offset::from(error.range.end as u32),
+            ),
+            message: error.message.clone(),
+            help: None,
+            severity: Severity::Error,
+            source: Source::Options,
+            code: None,
+            fixes: Vec::new(),
+        })
+        .collect()
 }
 
 /// The cells of the document `text`.
@@ -567,26 +618,18 @@ fn options(text: &str) -> (CellOptions, Vec<OptionError>) {
                 },
                 _ => error(format!("`{name}` is `true` or `false`")),
             },
-            "fig-width" | "fig-height" | "fig-dpi" => {
-                let unit = match name {
-                    "fig-dpi" => "dots per inch, as `fig-dpi: 192`",
-                    "fig-width" => "inches, as `fig-width: 6`",
-                    _ => "inches, as `fig-height: 4`",
-                };
-                let number = match &value.data {
-                    YamlData::Value(Scalar::Integer(number)) => Some(*number as f64),
-                    YamlData::Value(Scalar::FloatingPoint(number)) => Some(number.into_inner()),
-                    _ => None,
-                };
-                match number {
-                    Some(number) if number > 0.0 && number.is_finite() => match name {
-                        "fig-width" => options.fig_width = Some(number),
-                        "fig-height" => options.fig_height = Some(number),
-                        _ => options.fig_dpi = Some(number),
-                    },
-                    _ => error(format!("`{name}` is a number of {unit}, more than 0")),
-                }
-            }
+            "fig-width" | "fig-height" | "fig-dpi" => match positive(value) {
+                Some(number) => match name {
+                    "fig-width" => options.fig_width = Some(number),
+                    "fig-height" => options.fig_height = Some(number),
+                    _ => options.fig_dpi = Some(number),
+                },
+                None => error(not_positive(name)),
+            },
+            "out-width" => match out_width(value) {
+                Some(width) => options.out_width = Some(width),
+                None => error(NOT_OUT_WIDTH.to_string()),
+            },
             "fig-format" => {
                 let format = match &value.data {
                     YamlData::Value(Scalar::String(format)) => match format.as_ref() {
@@ -608,11 +651,116 @@ fn options(text: &str) -> (CellOptions, Vec<OptionError>) {
     (options, errors)
 }
 
+/// The number of the YAML value `value`, when it is a finite number above 0.
+fn positive(value: &MarkedYaml) -> Option<f64> {
+    let number = match &value.data {
+        YamlData::Value(Scalar::Integer(number)) => *number as f64,
+        YamlData::Value(Scalar::FloatingPoint(number)) => number.into_inner(),
+        _ => return None,
+    };
+    (number > 0.0 && number.is_finite()).then_some(number)
+}
+
+/// The error of a `fig-width`, a `fig-height`, or a `fig-dpi` that is no number above 0.
+fn not_positive(name: &str) -> String {
+    let unit = match name {
+        "fig-dpi" => "dots per inch, as `fig-dpi: 192`",
+        "fig-width" => "inches, as `fig-width: 6`",
+        _ => "inches, as `fig-height: 4`",
+    };
+    format!("`{name}` is a number of {unit}, more than 0")
+}
+
+/// The error of an `out-width` that is no percentage and no length in pixels.
+const NOT_OUT_WIDTH: &str =
+    "`out-width` is a percentage of the width of the page, as `out-width: 100%`, or a length in \
+     pixels, as `out-width: 400px`, more than 0";
+
+/// The `out-width` of the YAML value `value`: a percentage, as `60%`, or a length in pixels, as
+/// `400px` or the number `400`, each above 0.
+fn out_width(value: &MarkedYaml) -> Option<OutWidth> {
+    let text = match &value.data {
+        YamlData::Value(Scalar::String(text)) => text.trim(),
+        _ => return positive(value).map(OutWidth::Pixels),
+    };
+    let (number, width): (&str, fn(f64) -> OutWidth) = match text.strip_suffix('%') {
+        Some(number) => (number, OutWidth::Percent),
+        None => (text.strip_suffix("px").unwrap_or(text), OutWidth::Pixels),
+    };
+    let number: f64 = number.trim_end().parse().ok()?;
+    (number > 0.0 && number.is_finite()).then(|| width(number))
+}
+
+/// The options of the front matter of the document `text`, and their errors, at their ranges in
+/// the document.
+fn document_options(text: &str) -> (DocumentOptions, Vec<OptionError>) {
+    let mut options = DocumentOptions::default();
+    let mut errors = Vec::new();
+    let Some(block) = OptionBlock::front_matter(text) else {
+        return (options, errors);
+    };
+    // Quarto reports a front matter that is not YAML, or no mapping.
+    let Ok(documents) = MarkedYaml::load_from_str(&block.yaml) else {
+        return (options, errors);
+    };
+    let Some(YamlData::Mapping(entries)) = documents.first().map(|document| &document.data) else {
+        return (options, errors);
+    };
+    for (key, value) in entries {
+        let mut error = |node: &MarkedYaml, message: String| {
+            errors.push(OptionError {
+                range: block.range(node),
+                message,
+            })
+        };
+        match key.data.as_str() {
+            Some(name @ ("fig-width" | "fig-height")) => match positive(value) {
+                Some(number) if name == "fig-width" => options.fig_width = Some(number),
+                Some(number) => options.fig_height = Some(number),
+                None => error(value, not_positive(name)),
+            },
+            Some("avenger") => {
+                let YamlData::Mapping(entries) = &value.data else {
+                    error(
+                        value,
+                        "`avenger` is a YAML mapping of the engine's options, as \
+                         `avenger: {out-width: 100%}`"
+                            .to_string(),
+                    );
+                    continue;
+                };
+                for (key, value) in entries {
+                    match key.data.as_str() {
+                        Some("out-width") => match out_width(value) {
+                            Some(width) => options.out_width = Some(width),
+                            None => error(value, NOT_OUT_WIDTH.to_string()),
+                        },
+                        Some("static") => match &value.data {
+                            YamlData::Value(Scalar::Boolean(value)) => {
+                                options.static_charts = Some(*value)
+                            }
+                            _ => error(value, "`static` is `true` or `false`".to_string()),
+                        },
+                        Some(name) => error(
+                            key,
+                            format!("the avenger engine has no option `{name}`: `out-width` or `static`"),
+                        ),
+                        None => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (options, errors)
+}
+
 /// The leading `#|` lines of a cell's text as a YAML block: each line without its indent, its
 /// `#|`, and the one space after it, and where each line of the block starts in the cell's text.
+/// Or the lines of a document's front matter, and where each starts in the document's text.
 struct OptionBlock {
     yaml: String,
-    /// The start of each line of the block in the block, and in the cell's text.
+    /// The start of each line of the block in the block, and in the text that holds it.
     lines: Vec<(usize, usize)>,
 }
 
@@ -635,6 +783,30 @@ impl OptionBlock {
             at += line.len();
         }
         OptionBlock { yaml, lines }
+    }
+
+    /// The front matter of the document `text`: the lines between a first line of `---` and the
+    /// next line of `---` or `...`, or none.
+    fn front_matter(text: &str) -> Option<OptionBlock> {
+        let mut yaml = String::new();
+        let mut lines = Vec::new();
+        let mut at = 0;
+        for (index, line) in text.split_inclusive('\n').enumerate() {
+            let content = line.trim_end();
+            match index {
+                0 if content != "---" => return None,
+                0 => {}
+                _ if content == "---" || content == "..." => {
+                    return (!lines.is_empty()).then_some(OptionBlock { yaml, lines })
+                }
+                _ => {
+                    lines.push((yaml.len(), at));
+                    yaml.push_str(line);
+                }
+            }
+            at += line.len();
+        }
+        None
     }
 
     /// The offset in the cell's text of `marker`, a line from 1 and a column in characters of

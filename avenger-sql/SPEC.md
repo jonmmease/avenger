@@ -78,7 +78,7 @@ FROM heavy
 ````
 
 - A cell's value is its last query, and a cell without a query, such as the first above, has none. A cell's value runs as a part of the document's script: its query with what the query reads, in its own cell and in the cells before it. An error of a statement that it reads stops it, and so does an error of another statement of its cell, and text before it that is no statement. An error of a statement of another cell that it does not read does not stop it.
-- A cell's leading `#|` lines are its options, a YAML block: avenger reads `label`, `eval`, `fig-width`, `fig-height`, `fig-format`, and `fig-dpi`. A cell with `eval: false` is not part of the script.
+- A cell's leading `#|` lines are its options, a YAML block: avenger reads `label`, `eval`, `fig-width`, `fig-height`, `fig-format`, `fig-dpi`, and `out-width`. A cell with `eval: false` is not part of the script. A chart keeps its natural size in a page, and a cell or a document opts in to fill a width of the page with `out-width`.
 - A target names a cell's value as `report.qmd#NUMBER` or `report.qmd#LABEL`, and a statement as `report.qmd:LINE`.
 
 ## Queries

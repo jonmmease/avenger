@@ -45,6 +45,10 @@ and the modes that a gesture changed, to the callback of `ChartApp::on_change`: 
 with `Reports::Settled`, the changes when a gesture settles. A change holds each variable that a
 widget set, by name, with its value. The reports of a variable that a drag sets are apart by the
 throttle of selections, and the end of the drag always reports. A new chart keeps the value of
-each variable that it declares with the same type. `ChartAppState::content_size` gives the size
-that a chart of widget leaves alone lays out at for the width of the app, for a host that gives
-the chart the height of its content.
+each variable that it declares with the same type.
+
+A host that gives the chart the height of its content, as an element of a page does, builds the
+app with `ChartApp::free_height(true)`. The chart then lays out at the width of the app and at the
+height that it needs at that width, and `ChartAppState::content_size` gives the size after each
+build. Without it, the chart lays out at the size of the app, and `content_size` gives the size
+that a chart of widget leaves alone needs at the width of the app.

@@ -59,9 +59,16 @@ export interface ViewOptions {
    * changes when a gesture settles, with the selections that the gesture wrote and the
    * variables that it set before it. */
   reports?: "every" | "settled";
-  /** Hears the size that a chart of widgets alone lays out at, after the view first lays the
-   * chart out and whenever the size changes, so that an element can take its height from it. A
-   * chart with a plot takes the size of its canvas, and the view never calls it. */
+  /** Whether the page leaves the height of the canvas free. The chart then lays out at the
+   * width of the canvas and at the height that it needs at that width, and `onLayout` hears the
+   * size, so that the page can give the canvas that height. By default, the chart lays out at
+   * the width and the height of the canvas. */
+  freeHeight?: boolean;
+  /** Hears the size that the chart needs at the width of its canvas, after the view first lays
+   * the chart out and whenever the size changes, so that an element can take its height from
+   * it: of every chart with `freeHeight`, and otherwise of a chart of widgets alone. Without
+   * `freeHeight`, a chart with a plot takes the size of its canvas, and the view never calls
+   * it. */
   onLayout?: (layout: ChartLayout) => void;
 }
 
@@ -77,8 +84,8 @@ export interface ChartChange {
   settled: boolean;
 }
 
-/** The size that a chart of widgets alone lays out at, in CSS pixels: the width of its canvas,
- * and the height that its widgets need at that width, whatever the height of the canvas. */
+/** The size that a chart needs at the width of its canvas, in CSS pixels: that width, and the
+ * height that the chart needs at it, whatever the height of the canvas. */
 export interface ChartLayout {
   width: number;
   height: number;
@@ -145,6 +152,7 @@ struct ViewOptions {
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_change: JsValue,
     reports: Option<ReportsOption>,
+    free_height: Option<bool>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_layout: JsValue,
 }
@@ -368,8 +376,8 @@ struct View {
     /// that made them. The app's callback must be `Send`, so it queues them here.
     changes: Arc<Mutex<Vec<ChartChange>>>,
     on_change: Option<Function>,
-    /// The callback that hears the size that a chart of widgets alone lays out at, and the size
-    /// that it last heard.
+    /// The callback that hears the size that the chart needs at the width of its canvas, and the
+    /// size that it last heard.
     on_layout: Option<Function>,
     layout: Cell<Option<[f32; 2]>>,
     /// The state of the app after its last step, which `state()` reads while the driver holds the
@@ -395,7 +403,7 @@ struct View {
 /// What `state()` reads of an app: the clauses of each selection, the value of each variable,
 /// the modes that are on, or none for a chart that declares no modes, whose state then turns off
 /// no toggle of another chart, and the domain of each scale that a pan or a zoom moved, with the
-/// size that a chart of widgets alone lays out at.
+/// content size of the app.
 #[derive(Default)]
 struct State {
     selections: BTreeMap<String, Vec<Clause>>,
@@ -476,6 +484,7 @@ impl ChartView {
         };
         let app = ChartApp::new(chart, styles, engine)
             .size(size)
+            .free_height(options.free_height.unwrap_or_default())
             .updates(&updates)
             .reports(reports)
             .on_change(move |change| {
@@ -887,8 +896,8 @@ async fn drive(view: Rc<View>) {
     view.driving.set(false);
 }
 
-/// Passes the size that a chart of widgets alone lays out at to the page's `onLayout`, when it
-/// differs from the size that the callback last heard.
+/// Passes the content size of the app to the page's `onLayout`, when it differs from the size that
+/// the callback last heard.
 fn report_layout(view: &Rc<View>) {
     let Some(on_layout) = (view.on_layout.as_ref()).filter(|_| !view.destroyed.get()) else {
         return;

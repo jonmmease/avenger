@@ -27,7 +27,7 @@ import type {
 } from "@quarto/types";
 
 /** The protocol of the requests to `avenger quarto2-engine` and of its responses. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 /** A unit of a document that q2 gives its engines: a cell, by its id and its fence's line. */
 export interface Unit {
@@ -63,6 +63,7 @@ export interface Request {
   interactive: boolean;
   projectDir?: string;
   autoStretch: boolean;
+  dashboard: boolean;
 }
 
 /**
@@ -114,6 +115,14 @@ export function autoStretchFor(to: string): boolean {
   return to.split(/[+-]/)[0] === "revealjs";
 }
 
+/**
+ * Whether the output format `to` is a dashboard, whose cards give their charts their sizes, so
+ * every chart draws in a canvas, which lays it out at the size of its card.
+ */
+export function dashboardFor(to: string): boolean {
+  return to.split(/[+-]/)[0] === "dashboard";
+}
+
 /** The output formats whose pages switch between a light and a dark theme with q2's toggle. */
 const TOGGLE_FORMATS = new Set(["html", "html4", "html5", "dashboard"]);
 
@@ -129,7 +138,10 @@ export function colorSchemesFor(theme: unknown, to: string): ColorScheme[] {
   return dark ? ["light", "dark"] : ["light"];
 }
 
-/** The options that only change how q2's core writes a cell, never what avenger computes. */
+/**
+ * The options that only change how q2's core writes a cell, never what avenger computes.
+ * `out-width` is not one of them: a chart with one draws in a canvas, which fills that width.
+ */
 const PRESENTATION_OPTIONS = [
   "echo",
   "output",
@@ -158,7 +170,6 @@ const PRESENTATION_OPTIONS = [
   "column",
   "fig-env",
   "fig-pos",
-  "out-width",
   "out-height",
   "classes",
   "fig-column",
@@ -210,7 +221,9 @@ export function record(
         granularity: "document",
         presentationCellOptions: PRESENTATION_OPTIONS,
         presentationExecuteKeys: PRESENTATION_OPTIONS,
-        documentKeys: ["fig-width", "fig-height", "fig-format", "fig-dpi"],
+        // The block `avenger` holds the `out-width` of the cells and whether the charts are
+        // static.
+        documentKeys: ["fig-width", "fig-height", "fig-format", "fig-dpi", "avenger"],
       },
     },
   };
@@ -289,6 +302,7 @@ export async function execute(options: ExecuteOptions): Promise<ExecuteResult> {
     // A file that q2 renders alone, outside a project, has its outputs beside it.
     projectDir: options.projectDir || dirname(options.target.input),
     autoStretch: autoStretchFor(to),
+    dashboard: dashboardFor(to),
   };
   const env = (options as ExecuteOptions & { executeEnv?: Record<string, string> }).executeEnv;
   const { cells, header, warnings } = await runAvenger(request, env ?? {});

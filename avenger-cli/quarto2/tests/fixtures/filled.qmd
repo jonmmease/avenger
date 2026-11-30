@@ -1,0 +1,34 @@
+---
+title: Charts that fill
+avenger:
+  out-width: 100%
+---
+
+The block `avenger` of the front matter gives each chart the width of the page, so each draws
+in a canvas, at the height that it needs at that width.
+
+```{avenger-sql}
+#| label: fig-values
+#| fig-cap: Values
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND MOD(n * 37, 101) AS value
+|> AGGREGATE mark_symbol(x => n, y => value) AS chart
+```
+
+A cell's own `out-width` takes the place of the document's.
+
+```{avenger-sql}
+#| out-width: 60%
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND MOD(n * 37, 101) AS value
+|> AGGREGATE mark_bar(x => bin(value), y => COUNT(*)) AS chart
+```
+
+A `fig-width` fixes the width of its chart, which then fills nothing and stays an image.
+
+```{avenger-sql}
+#| fig-width: 3
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND MOD(n * 37, 101) AS value
+|> AGGREGATE mark_bar(x => bin(value), y => COUNT(*)) AS chart
+```

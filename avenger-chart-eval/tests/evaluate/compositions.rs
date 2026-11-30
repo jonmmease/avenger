@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, RecordBatch};
 use avenger_chart::prelude::*;
+use avenger_chart_eval::{ChartEvaluator, Registry};
+use avenger_style::HostInputs;
 
 use crate::support::*;
 
@@ -213,6 +215,75 @@ fn a_wrapped_facet_labels_each_panel() {
         rows(&narrow),
         rows(&wide)
     );
+}
+
+/// A host that gives a width and leaves the height free, such as an element of a page that takes
+/// the width of its container, gets the scene of the height that the chart needs at that width: the
+/// height of the styles for a plot without a size, a height that follows the width for a plot that
+/// keeps its aspect, and more rows for a wrap at a narrower width.
+#[test]
+fn a_free_height_is_the_height_that_the_chart_needs_at_its_width() {
+    let at_width = |chart: &Chart, css: &str, width: f32| {
+        let mut evaluator =
+            ChartEvaluator::new(chart.clone(), cascade_with(css), engine(), Registry::new())
+                .unwrap();
+        let host = HostInputs {
+            width: Some(width),
+            ..Default::default()
+        };
+        evaluator.evaluate(&host).unwrap()
+    };
+    let plot = || {
+        let symbols =
+            CartesianLayer::symbol(cars_dataset(), SymbolMark::builder().x("weight").y("mpg"));
+        Plot::cartesian([symbols])
+    };
+    let plain = Chart::builder(plot()).build().unwrap();
+
+    // A plot without a size keeps the height of the styles at every width, and takes the width.
+    let [narrow, wide] = [320.0, 640.0].map(|width| at_width(&plain, "", width));
+    assert_eq!([narrow.scene.width, wide.scene.width], [320.0, 640.0]);
+    assert_eq!(narrow.plots[0].rect[3], 200.0);
+    assert_eq!(wide.plots[0].rect[3], 200.0);
+    assert!(wide.plots[0].rect[2] > narrow.plots[0].rect[2] + 300.0);
+    assert!((narrow.scene.height - wide.scene.height).abs() < 0.5);
+
+    // A plot that keeps its aspect is as tall as its width gives.
+    let css = "plot { aspect-ratio: 2; }";
+    let [narrow, wide] = [320.0, 640.0].map(|width| at_width(&plain, css, width));
+    for evaluated in [&narrow, &wide] {
+        let [_, _, width, height] = evaluated.plots[0].rect;
+        assert!((width / height - 2.0).abs() < 0.01, "{width} {height}");
+    }
+    assert!(wide.scene.height > narrow.scene.height + 100.0);
+
+    // A wrap stands its panels in more rows at a narrower width, so the chart is taller.
+    let panels = Node::partitions(
+        &cars_dataset(),
+        "origin",
+        PartitionOrder::Ascending,
+        |rows| {
+            let symbols = CartesianLayer::symbol(rows, SymbolMark::builder().x("weight").y("mpg"));
+            Ok(Plot::cartesian([symbols]))
+        },
+    )
+    .unwrap();
+    let wrap = Chart::builder(Wrap::builder().facet("origin").children(panels))
+        .build()
+        .unwrap();
+    let rows = |evaluated: &avenger_chart_eval::EvaluatedChart| {
+        let mut tops: Vec<f32> = (evaluated.plots.iter()).map(|plot| plot.rect[1]).collect();
+        tops.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        tops.len()
+    };
+    let [narrow, wide] = [300.0, 900.0].map(|width| at_width(&wrap, "", width));
+    assert!(
+        rows(&narrow) > rows(&wide),
+        "{} {}",
+        rows(&narrow),
+        rows(&wide)
+    );
+    assert!(narrow.scene.height > wide.scene.height + 100.0);
 }
 
 /// A row height that is a share with a maximum gives each row of a wrap its share of the height,

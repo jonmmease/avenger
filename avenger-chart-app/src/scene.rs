@@ -1,6 +1,6 @@
 //! The build of a chart app, which applies the updates and the commands of its handle in the order
 //! of their calls, writes the moves of the scales whose domains read a selection, and evaluates
-//! the chart at the size of the app.
+//! the chart at the size of the app, or at its width alone when its host leaves its height free.
 
 use async_trait::async_trait;
 use avenger_app::{
@@ -61,12 +61,18 @@ impl AppBuild<ChartAppState> for ChartBuild {
             return Ok(());
         }
         let [width, height] = scenes.size();
+        // Under a free height, the chart lays out at the height that it needs at the width.
         let host = HostInputs {
+            width: Some(width),
+            height: (!state.free_height).then_some(height),
             preferences: state.preferences.clone(),
-            ..HostInputs::sized(width, height)
+            theme: None,
         };
         let evaluated = (state.evaluator).evaluate(&host).map_err(app_error)?;
-        state.content_size = (state.evaluator).content_size(&host).map_err(app_error)?;
+        state.content_size = match state.free_height {
+            true => Some([evaluated.scene.width, evaluated.scene.height]),
+            false => (state.evaluator).content_size(&host).map_err(app_error)?,
+        };
         state.plots = evaluated.plots;
         state.warnings = evaluated.warnings;
         state.controls.set(evaluated.widgets);

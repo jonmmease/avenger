@@ -55,7 +55,7 @@ fn engine(request: &Value) -> (i32, Value) {
 /// A request of the document at `document` with the text `text`.
 fn request(document: &Path, text: &str) -> Value {
     json!({
-        "protocol": 1,
+        "protocol": 2,
         "document": document,
         "text": text,
         "image": {"format": "svg", "scale": 1.0},
@@ -429,14 +429,14 @@ fn a_request_of_another_protocol_names_the_side_to_update() {
     let document = directory.path().join("alone.qmd");
     std::fs::write(&document, "").unwrap();
     let mut newer = request(&document, "");
-    newer["protocol"] = json!(2);
+    newer["protocol"] = json!(3);
     let (status, response) = engine(&newer);
     assert_eq!(status, 1);
     assert_eq!(
         response,
         json!({
-            "protocol": 1,
-            "error": "this project's extension speaks protocol 2, newer than this avenger's 1: upgrade avenger",
+            "protocol": 2,
+            "error": "this project's extension speaks protocol 3, newer than this avenger's 2: upgrade avenger",
         })
     );
     let mut older = request(&document, "");
@@ -774,9 +774,9 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
 }
 
 /// The size of an element: a chart with a plot has the width and the height of its image. A
-/// chart of widgets alone also fills its container, with `fill`, and the page gives it the height
-/// that its widgets need at the width that it gets. A `fig-width` of its cell is its width, and
-/// it then fills nothing.
+/// chart of widgets alone also fills the width of its container, with an `out-width` of the whole
+/// width, and the page gives it the height that its widgets need at the width that it gets. A
+/// `fig-width` of its cell is its width, which it keeps, and it then fills nothing.
 #[test]
 fn a_chart_of_widgets_alone_fills_its_container() {
     let (_directory, root) = project();
@@ -800,15 +800,162 @@ fn a_chart_of_widgets_alone_fills_its_container() {
         value.split('"').next().unwrap().parse().unwrap()
     };
     let panel = sized(0);
-    assert!(panel.ends_with(" fill"), "{panel}");
+    assert!(panel.ends_with(" out-width=\"100%\""), "{panel}");
     assert!(number(&panel, "width") > 0.0 && number(&panel, "height") > 0.0);
     // Three inches, at the 96 pixels of an inch of CSS.
     let narrow = sized(1);
-    assert!(!narrow.contains("fill"), "{narrow}");
+    assert!(narrow.ends_with(" fixed=\"width\""), "{narrow}");
+    assert!(!narrow.contains("out-width"), "{narrow}");
     assert_eq!(number(&narrow, "width"), 288.0);
     let chart = sized(2);
-    assert!(!chart.contains("fill"), "{chart}");
+    assert!(
+        !chart.contains("out-width") && !chart.contains("fixed"),
+        "{chart}"
+    );
     assert!(number(&chart, "width") > 0.0 && number(&chart, "height") > 0.0);
+}
+
+/// A plain chart, without a tool, a widget, or a selection.
+const BARS: &str = "FROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars) AS chart";
+
+/// The response to an interactive request of a document with `front` in its front matter and a
+/// cell of [`BARS`] for each of `cells`, the `#|` lines of its options, with `more` added to the
+/// request, and the project's root.
+fn filled(front: &str, cells: &[&str], more: Value) -> (Value, tempfile::TempDir, PathBuf) {
+    let (directory, root) = project();
+    let document = root.join("filled.qmd");
+    std::fs::write(&document, "").unwrap();
+    let mut text = format!("---\ntitle: Filled\n{front}---\n");
+    for options in cells {
+        text.push_str(&format!("\n```{{avenger-sql}}\n{options}{BARS}\n```\n"));
+    }
+    let mut interactive = request(&document, &text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    for (name, value) in more.as_object().unwrap() {
+        interactive[name] = value.clone();
+    }
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert!(response.get("warnings").is_none(), "{response}");
+    (response, directory, root)
+}
+
+/// The size attributes of the element of each cell of `response`, or none for a cell whose chart
+/// is an image alone.
+fn elements_of(response: &Value) -> Vec<Option<String>> {
+    (response["cells"].as_array().unwrap().iter())
+        .map(|cell| {
+            let outputs = cell["outputs"].as_array().unwrap();
+            let html = outputs.get(1)?["data"]["text/html"].as_str()?;
+            let attributes = html.strip_prefix("<avenger-chart ")?;
+            let end = attributes.find(['>', '\n']).unwrap();
+            let attributes = attributes[..end].split(" graph=").next().unwrap();
+            // Without the width and the height of the image.
+            Some(attributes.splitn(3, ' ').nth(2).unwrap_or("").to_string())
+        })
+        .collect()
+}
+
+/// A chart whose cell sets an `out-width` fills that width of its container in the page, so it
+/// draws in a canvas though it declares no tool. A `fig-width` fixes its width, so it then fills
+/// nothing and stays an image, and a `fig-height` fixes its height.
+#[test]
+fn a_chart_with_an_out_width_draws_in_the_page_at_that_width() {
+    let cells = [
+        "",
+        "#| out-width: 100%\n",
+        "#| out-width: 400px\n",
+        "#| out-width: 60%\n#| fig-width: 3\n",
+        "#| out-width: 60%\n#| fig-height: 2\n",
+    ];
+    let (response, _directory, root) = filled("", &cells, json!({}));
+    let some = |attributes: &str| Some(attributes.to_string());
+    assert_eq!(
+        elements_of(&response),
+        [
+            None,
+            some("out-width=\"100%\""),
+            some("out-width=\"400\""),
+            None,
+            some("out-width=\"60%\" fixed=\"height\""),
+        ]
+    );
+    // The page loads the library that only draws charts.
+    let config = runtime_config(response["header"].as_str().unwrap());
+    assert_eq!(config["library"], "avenger_chart_web");
+    assert!(root.join("_avenger").exists());
+}
+
+/// The block `avenger` of a document's front matter sets the `out-width` of each cell without
+/// its own, and the document's `fig-width` and `fig-height` size the charts of the cells without
+/// their own.
+#[test]
+fn a_document_sets_the_out_width_and_the_sizes_of_its_cells() {
+    let front = "avenger:\n  out-width: 100%\n";
+    let cells = ["", "#| out-width: 50%\n", "#| fig-width: 3\n"];
+    let (response, ..) = filled(front, &cells, json!({}));
+    let some = |attributes: &str| Some(attributes.to_string());
+    assert_eq!(
+        elements_of(&response),
+        [some("out-width=\"100%\""), some("out-width=\"50%\""), None]
+    );
+
+    let front = "fig-width: 4\nfig-height: 2\n";
+    let (response, ..) = filled(front, &["", "#| fig-width: 3\n"], json!({}));
+    let size = |cell: usize| {
+        let svg = svg_of(&response, cell, 0);
+        let side = |name: &str| {
+            let value = svg.split(&format!("{name}=\"")).nth(1).unwrap();
+            value.split('"').next().unwrap().to_string()
+        };
+        [side("width"), side("height")]
+    };
+    assert_eq!(size(0), ["384", "192"]);
+    assert_eq!(size(1), ["288", "192"]);
+    // The charts fill nothing and declare no tool, so the page loads no runtime.
+    assert_eq!(elements_of(&response), [None, None]);
+    assert!(response.get("header").is_none(), "{response}");
+}
+
+/// `static: true` in the block `avenger` keeps every chart of the document an image, whatever it
+/// declares, and the page loads no runtime.
+#[test]
+fn a_static_document_keeps_its_charts_images_and_loads_no_runtime() {
+    let front = "avenger:\n  static: true\n  out-width: 100%\n";
+    let (directory, root) = project();
+    let document = root.join("static.qmd");
+    std::fs::write(&document, "").unwrap();
+    let text = format!(
+        "---\n{front}---\n\n```{{avenger-sql}}\nFROM heavy_by_origin |> AGGREGATE mark_bar(x => Origin, y => cars, tools => [navigate()]) AS chart\n```\n\n```{{avenger-sql}}\n{BARS}\n```\n"
+    );
+    let mut interactive = request(&document, &text);
+    interactive["interactive"] = json!(true);
+    interactive["projectDir"] = json!(root);
+    interactive["dashboard"] = json!(true);
+    let (status, response) = engine(&interactive);
+    assert_eq!(status, 0, "{response}");
+    assert_eq!(elements_of(&response), [None, None]);
+    assert!(response.get("header").is_none(), "{response}");
+    assert!(!root.join("_avenger").exists());
+    drop(directory);
+}
+
+/// Every chart of a dashboard draws in a canvas, which fills a card that fills, without an
+/// `out-width`. A `fig-width` or a `fig-height` of a cell stays fixed in a card.
+#[test]
+fn every_chart_of_a_dashboard_draws_in_the_page() {
+    let cells = ["", "#| fig-height: 2\n", "#| out-width: 80%\n"];
+    let (response, ..) = filled("", &cells, json!({"dashboard": true}));
+    let some = |attributes: &str| Some(attributes.to_string());
+    assert_eq!(
+        elements_of(&response),
+        [
+            some(""),
+            some("fixed=\"height\""),
+            some("out-width=\"80%\"")
+        ]
+    );
 }
 
 /// A document of each kind of widget, as a reader writes one: the widgets in one cell, a

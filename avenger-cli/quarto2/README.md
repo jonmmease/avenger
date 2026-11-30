@@ -9,6 +9,53 @@ The engine extension that runs the `{avenger-sql}` cells of a Quarto 2 document 
 - `tests/avenger-engine.test.ts`: its tests with a fake `avenger`, `node --test tests/*.test.ts` with Node 24, which runs TypeScript by stripping its types.
 - `tests/e2e.mjs`: renders of the documents of `tests/fixtures/` in a temporary project that takes the extension by `q2 add` of this folder, with `avenger` from `AVENGER` or `PATH`.
 
+## The size of a chart in a page
+
+A chart keeps its natural size by default: the size of its own widths and heights, where a plot without one counts at the size that the styles give it. A chart at its natural size without a tool or a widget is an image, and a page of such charts loads no runtime.
+
+A cell opts in to fill with `out-width`, a percentage of the width of its container or a length in pixels:
+
+````markdown
+```{avenger-sql}
+#| out-width: 100%
+FROM cars
+|> AGGREGATE mark_symbol(x => weight, y => mpg) AS chart
+```
+````
+
+The chart then draws in a canvas, which lays it out at the size that it gets. A chart that the page's library does not draw, such as a chart of a geo plot or of image marks, stays an image at its natural size. The page gives the chart the dimensions that its container fixes, and the chart decides the rest:
+
+| Container | The page gives | The chart decides |
+|---|---|---|
+| An article, or a row of a dashboard that flows, for a chart with `out-width` | That width of the container | Its height at that width |
+| A card of a dashboard that fills | The width and the height | Nothing: it lays out in the card |
+| A cell with `fig-width` or `fig-height` | That size, fixed, in that dimension | The other dimension, when it is free |
+| Any container, for a chart without `out-width` | Nothing | Its natural size |
+
+The sizes of a script and of a stylesheet mean in a page what they mean in a window:
+
+- A plot without a `width` or a `height` takes the width that it gets, and keeps the height that the styles give it.
+- `width => 400` on a mark fixes the width of its plot at every width of the chart.
+- `coord => cartesian(aspect_ratio => 1.5)` keeps the shape of the plot, so its height follows its width. The rule `plot { aspect-ratio: 3 / 2 }` of a project's stylesheet does that for every chart.
+- A `facet_wrap` takes the columns that fit its width, so its panels stand in more rows on a narrower page.
+
+A document sets the options of its cells in a block `avenger` of its front matter, and a project sets them in its `_quarto.yml`:
+
+```yaml
+avenger:
+  out-width: 100%
+  static: true
+```
+
+- `out-width` is the width of the output of each cell without its own.
+- `static: true` keeps every chart of the document an image, whatever it declares, and its page loads no runtime.
+
+A document's `fig-width` and `fig-height` size the charts of its cells without their own.
+
+In a dashboard, every chart draws in a canvas, and a chart in a card that fills takes the width and the height of the card without `out-width`. In a row that flows, a chart has its natural size, or the width of its `out-width`.
+
+q2 gives the image of a cell with its own `out-width` that width, so the image that shows before the canvas draws, and in a browser without WebGPU, is as wide as the canvas. The image of a cell that takes the `out-width` of the block keeps its natural width.
+
 ## Widgets and dashboards
 
 A cell whose chart holds widgets alone is a panel of controls. Its element fills the width of its container and takes the height that its widgets need there. The widgets of a document write its selections and set its variables, so a widget in one cell reaches the charts of every other cell: the page runs each chart again when a widget sets a variable or writes a selection that its query reads.
