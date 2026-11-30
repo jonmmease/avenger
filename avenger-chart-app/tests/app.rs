@@ -935,6 +935,24 @@ async fn the_mode_decides_whether_a_drag_pans_or_draws_a_box() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_chart_navigates_while_a_navigation_of_a_plot_is_active() {
+    // A navigation of the mode `pan`, which is on first in its group.
+    let tools = vec![ToolBuilder::from(Navigate::builder().modes(["pan"]))];
+    let (mut panned, updates, _) = app(scatter(cars(), tools)).await;
+    assert!(panned.state().navigates());
+    updates.set_mode("box", true);
+    panned.refresh().await;
+    assert!(!panned.state().navigates());
+    updates.set_mode("pan", true);
+    panned.refresh().await;
+    assert!(panned.state().navigates());
+    // A chart whose plot declares a box alone has no navigation.
+    let tools = vec![Select::interval("brush", IntervalSelect::builder()).into()];
+    let (boxed, _, _) = app(scatter(cars(), tools)).await;
+    assert!(!boxed.state().navigates());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_active_box_takes_the_drag_and_the_navigation_the_wheel() {
     // Both tools are active in every mode.
     let tools = vec![

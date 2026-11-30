@@ -422,6 +422,16 @@ impl ChartAppState {
         self.evaluator.modes()
     }
 
+    /// Whether a plot of the chart declares a navigation that is active in the chart's modes,
+    /// so a wheel over the chart can zoom it. A host that scrolls its charts, such as a column
+    /// of them, gives the wheel to a chart that navigates and scrolls over another. `false`
+    /// before the first evaluation.
+    pub fn navigates(&self) -> bool {
+        self.declaring().any(|declared| {
+            declared.plot_tools && crate::tools::navigation_of(self, declared.owner).is_some()
+        })
+    }
+
     /// Installs `update` in place of the current chart, which carries the views of its scales and
     /// the clauses of its selections by the update's options.
     pub(crate) fn install(&mut self, update: PreparedUpdate) -> Result<(), EvalError> {
