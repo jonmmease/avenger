@@ -532,6 +532,54 @@ fn an_aspect_leaf_fits_inside_its_space() {
     );
 }
 
+/// A solve with a width and a free height gives a leaf with an aspect ratio the height that its
+/// width gives, so the layout is as tall as it needs at that width.
+#[test]
+fn an_aspect_leaf_is_as_tall_as_its_width_gives_under_a_free_height() {
+    let titled = |id: Id, title: Id| {
+        leaf(0.0, 0.0)
+            .id(id)
+            .aspect(2.0)
+            .max_content(Size::new(200.0, 100.0))
+            .slab(Side::Top, Slab::new().id(title).min_height(20.0))
+    };
+    let map = || titled("map", "title");
+    let at = |layout: L, options: &SolveOptions| layout.solve(options).unwrap();
+
+    // The map takes the width, and its height follows, below its title.
+    for width in [300.0, 600.0] {
+        let solution = at(map().into(), &width_only(width));
+        assert_eq!(
+            content(&solution, "map"),
+            Rect::new(0.0, 20.0, width, width / 2.0)
+        );
+        assert_eq!(solution.size(), Size::new(width, 20.0 + width / 2.0));
+    }
+    // Without a width, the map has its max-content size.
+    let natural = no_canvas(map());
+    assert_eq!(natural.size(), Size::new(200.0, 120.0));
+    // A maximum height stops the map, which then fits its width to its aspect.
+    let capped = at(map().max_height(150.0).into(), &width_only(600.0));
+    assert_eq!(capped.size(), Size::new(600.0, 170.0));
+    assert_eq!(length(content(&capped, "map")), [300.0, 150.0]);
+
+    // In a column, each map is as tall as the width of the column gives.
+    let column = Column::new([map(), titled("second", "second title")]);
+    let solution = at(column.into(), &width_only(400.0));
+    assert_eq!(solution.size(), Size::new(400.0, 440.0));
+    // In a row beside a taller leaf, the map fits inside the height of the row, below the band
+    // of its title.
+    let row = Row::new([map(), leaf(0.0, 300.0).id("tall")]);
+    let solution = at(row.into(), &width_only(400.0));
+    assert_eq!(solution.size(), Size::new(400.0, 320.0));
+    assert_eq!(length(content(&solution, "map")), [200.0, 100.0]);
+}
+
+/// The width and the height of a rectangle.
+fn length(rect: Rect) -> [f32; 2] {
+    [rect.width, rect.height]
+}
+
 // --- tables ---
 
 fn cell(solution: &Solution<Id>, id: Id) -> Option<Cell> {
