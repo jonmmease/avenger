@@ -141,6 +141,9 @@ larger. Add `clearance` to reserve space beyond the guides themselves:
 
 A `Leaf::aspect(ratio)` fits its content to a width-to-height ratio inside its
 allocated space. This differs from `Track::aspect`, which sizes a whole row.
+With a canvas width and no canvas height, such a leaf is as tall as its width
+gives, within its maximum height, so the layout takes the height that it needs
+at that width.
 
 Leaving a canvas dimension as `None` uses max-content sizing in that direction.
 For responsive wrapping, supply a width. A canvas smaller than the required

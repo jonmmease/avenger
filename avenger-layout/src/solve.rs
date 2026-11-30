@@ -579,6 +579,9 @@ struct Solver<'a, 's, Id> {
     recount: bool,
     /// Whether a slab's overhang grew in this solve, after the pass that counts it.
     overhang_grew: bool,
+    /// Whether the root has a width and a free height, so a leaf with an aspect ratio is as tall
+    /// as its width gives.
+    height_follows_width: bool,
     /// The lines that this solve's height pass broke each left or right stack that wraps into.
     broken_lines: Vec<Option<Vec<usize>>>,
 }
@@ -625,6 +628,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
             arrangements,
             recount,
             overhang_grew: false,
+            height_follows_width: false,
             broken_lines: vec![None; count],
         }
     }
@@ -690,6 +694,7 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         available: [Option<f64>; 2],
     ) -> Result<(), LayoutError> {
         let mut solves = 0;
+        self.height_follows_width = available[0].is_some() && available[1].is_none();
         self.measure_max_content(root)?;
         loop {
             solves += 1;
@@ -815,7 +820,10 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
                 let content = self
                     .measured_min(node, direction)
                     .max(self.slab_length_min(direction, node));
-                let fit = self.fit_content(node, direction, content);
+                let fit = match self.height_of_width(node, direction) {
+                    Some(height) => height.max(content),
+                    None => self.fit_content(node, direction, content),
+                };
                 self.set_box(direction, node, content, fit);
             }
         }
@@ -838,6 +846,23 @@ impl<'a, 's, Id: Clone + Eq + Hash> Solver<'a, 's, Id> {
         let max = f64::from(self.tree.nodes[node].max.along(direction));
         self.max_content_of(node, direction)
             .map_or(min, |size| size.min(max).max(min))
+    }
+
+    /// The height that a leaf with an aspect ratio has at its width, within its maximum, in the
+    /// height pass of a root with a width and a free height.
+    fn height_of_width(&self, node: usize, direction: Direction) -> Option<f64> {
+        let NodeKind::Leaf {
+            aspect: Some(ratio),
+        } = self.tree.nodes[node].kind
+        else {
+            return None;
+        };
+        if direction != V || !self.height_follows_width {
+            return None;
+        }
+        let width = length(self.states[0].content[node]);
+        let max = f64::from(self.tree.nodes[node].max.along(direction));
+        Some((width / f64::from(ratio)).min(max))
     }
 
     /// A leaf's or slab's minimum size in `direction`, raised by its measurement.
