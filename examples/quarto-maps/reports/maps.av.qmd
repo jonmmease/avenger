@@ -1,0 +1,88 @@
+---
+title: Maps
+---
+
+The earthquakes of magnitude 6 and larger from 2000 through 2024, from the USGS earthquake
+catalog. Drag a map to pan it, and hold Ctrl or Cmd and scroll over it to zoom.
+
+## Earthquakes on an equal-area projection
+
+```{avenger-sql}
+FROM geo.earthquakes
+|> EXTEND geometry[offset(0)] AS longitude, geometry[offset(1)] AS latitude
+|> AGGREGATE mark_geo_symbol(
+    longitude => longitude,
+    latitude => latitude,
+    size => size(magnitude, scale => scale(domain => [6, 9.5], range => [2, 120])),
+    color => depth_km,
+    tools => [navigate(), tooltip()],
+    coord => geo(
+        projection => projection(type => 'equal_earth', fit => 'whole_sphere'),
+        graticule => graticule(step => [30, 30]),
+    ),
+   ) AS chart
+```
+
+## Countries
+
+```{avenger-sql}
+FROM geo.countries
+|> AGGREGATE mark_geo_shape(
+    geometry => geometry,
+    fill => continent,
+    stroke => stroke(name, scale => scale(range => ['white']), legend => FALSE),
+    tools => [
+        navigate(),
+        tooltip(fields => [field(column => 'name', title => 'Country')]),
+    ],
+    coord => geo(projection => projection(type => 'natural_earth1')),
+   ) AS chart
+```
+
+## Earthquakes over raster tiles
+
+The tiles are OpenStreetMap's, which the page fetches as the map moves.
+
+```{avenger-sql}
+FROM geo.earthquakes
+|> EXTEND geometry[offset(0)] AS longitude, geometry[offset(1)] AS latitude
+|> AGGREGATE mark_geo_symbol(
+    longitude => longitude,
+    latitude => latitude,
+    size => size(magnitude, scale => scale(domain => [6, 9.5], range => [4, 160])),
+    fill => value('crimson'),
+    opacity => value(0.5),
+    tools => [navigate(), tooltip()],
+    attribution => attribution(credits => ['© OpenStreetMap contributors']),
+    coord => geo(
+        projection => projection(type => 'mercator'),
+        tiles => tiles('https://tile.openstreetmap.org/{z}/{x}/{y}.png'),
+    ),
+   ) AS chart
+```
+
+## A slider filters the map
+
+```{avenger-sql}
+DECLARE least FLOAT64 DEFAULT 7.5;
+
+FROM one_row
+|> AGGREGATE slider(least, domain => [6, 9], step => 0.1, title => 'Least magnitude') AS controls
+```
+
+```{avenger-sql}
+FROM geo.earthquakes
+|> WHERE magnitude >= least
+|> EXTEND geometry[offset(0)] AS longitude, geometry[offset(1)] AS latitude
+|> AGGREGATE mark_geo_symbol(
+    longitude => longitude,
+    latitude => latitude,
+    size => size(magnitude, scale => scale(domain => [6, 9.5], range => [4, 200])),
+    color => depth_km,
+    tools => [navigate(), tooltip()],
+    coord => geo(
+        projection => projection(type => 'equal_earth', fit => 'whole_sphere'),
+        graticule => graticule(step => [30, 30]),
+    ),
+   ) AS chart
+```
