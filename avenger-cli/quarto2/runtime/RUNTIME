@@ -1,4 +1,4 @@
-avenger-chart-web 5aec275feaa5a7e8b2d4239dfad4543909323787
+avenger-chart-web 01f2bbf4e7722fd4db84a9be7a756032c47e538a
 avenger-query-web ebff1c7ff269f6891f975c2dbe298a71432d000e
 avenger-query-graph 00cdf351a91774b20d23e9716b96f6af994074e4
 avenger-chart-datafusion 0202edafa02789784bb7ac79dc69469dec92bf8f
@@ -7,8 +7,8 @@ avenger-datafusion-shared b110cff868db8308e33ce312d1106a963184fb6a
 avenger-datafusion-transforms c7e05f65ba81f0664103ea24725994a11dc3c3a2
 avenger-sql e6c6480179ebda53319090678ebe864079f9e8e9
 avenger-chart f778596613bed7832312270b70686a2b8ef69734
-avenger-chart-eval c8092e22c8e6188f2ab62c8c9f52bc74ad01ed7a
-avenger-chart-app dfdb1bdca6c9381c484b440e442eb065acb14de5
+avenger-chart-eval fbbf6bc89b75e9918ff7dba18c668af984d10ff3
+avenger-chart-app 28108352962d223f8e457ef0ee98bae41d099d3b
 avenger-style 9104b85dfa5aa28c5df2f9f3ffefb1ca113f7f16
 avenger-widgets fddbe2e42e25d216c2780359b96acb078d42c60f
 datafusion 55.2.0
