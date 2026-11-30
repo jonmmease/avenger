@@ -7,7 +7,8 @@
 // and the chart that reads its variable, which
 // are elements of one graph of the page's larger library, dashboard.qmd's widgets in a sidebar
 // and in the toolbar of a card, with a plain chart that fills a card, filled.qmd's charts at the
-// widths of their cells and of their document, and static.qmd's charts, which are images. Run with
+// widths of their cells and of their document, maps.qmd's map, and static.qmd's charts, which are
+// images. Run with
 // `node tests/e2e.mjs`.
 
 import { execFileSync } from "node:child_process";
@@ -147,6 +148,15 @@ assert.match(filledFigure, /<avenger-chart [^>]*out-width="80%">/);
 assert.equal(filledFigure.match(/<figcaption/g)?.length, 1);
 const filledConfig = JSON.parse(filled.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1].replaceAll("<\\/", "</"));
 assert.equal(filledConfig.library, "avenger_chart_web");
+// A map draws in the page too: its chart has its element in its figure, and no image.
+cpSync(join(here, "fixtures", "maps.qmd"), join(project, "maps.qmd"));
+run("q2", ["render", "maps.qmd"]);
+const maps = readFileSync(join(project, "maps.html"), "utf8");
+const mapFigure = maps.match(/<div id="fig-cities"[\s\S]*?<\/figure>/)?.[0] ?? "";
+assert.match(mapFigure, /<avenger-chart [^>]*out-width="100%">/);
+assert.equal(mapFigure.match(/<figcaption/g)?.length, 1);
+assert.doesNotMatch(maps, /<img /);
+assert.match(maps, /id="avenger-runtime"/);
 // A static document shows a chart with tools and an `out-width` as an image, and loads no runtime.
 cpSync(join(here, "fixtures", "static.qmd"), join(project, "static.qmd"));
 run("q2", ["render", "static.qmd"]);

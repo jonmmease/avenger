@@ -1,0 +1,29 @@
+---
+title: Maps
+---
+
+A map draws in the page, as other charts do: its cities are symbols on a projection, with a
+graticule, and a drag pans it.
+
+```{avenger-sql}
+#| label: fig-cities
+#| fig-cap: Cities
+FROM UNNEST(
+    [
+        STRUCT('Paris' AS city, 2.35 AS longitude, 48.86 AS latitude),
+        STRUCT('Tokyo', 139.69, 35.69),
+        STRUCT('Lima', -77.04, -12.05),
+    ],
+)
+|> AGGREGATE mark_geo_symbol(
+    longitude => longitude,
+    latitude => latitude,
+    tools => [navigate(), tooltip()],
+    coord => geo(
+        projection => projection(type => 'equal_earth', fit => 'whole_sphere'),
+        graticule => graticule(step => [30, 30]),
+    ),
+   ) AS chart
+```
+
+The cities are in @fig-cities.
