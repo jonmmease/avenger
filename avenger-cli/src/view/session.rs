@@ -14,7 +14,21 @@
 //! `SET`, run the graph again with the clauses of the selections and the values of the variables:
 //! the run builds no plan of the script and no graph, and it computes each `SET` and `DEFAULT` that
 //! reads the variable again. A result without a chart is a table, which holds no brush and no
-//! widget: it builds no graph and follows no change.
+//! widget: it builds no graph, and alone in its window it follows no change.
+//!
+//! A window shows a query with the queries of its file that change it and that it changes, as
+//! avenger-sql-project's `connected_queries` tells them. The units of a file are the cells of a
+//! document that have values, or the queries of a chart script. A run plans every unit, takes
+//! the target's unit with the units that write a selection or set a variable that it reads,
+//! through any chain, and the units that read what it writes, and runs them as a column: one
+//! graph of their charts, and the frame of each table without charts. A target that names a file alone runs
+//! every unit of the file. A column of one unit is the one result of the lines above. A brush
+//! or a widget of any chart of the column runs the graph again, which gives the rows of every
+//! chart, so the session sends the sections whose rows changed, and it plans a table again,
+//! with the clauses and the values, when a name that the table reads changed. A unit that does
+//! not plan gives its errors as its section, and while a unit of the column of the run before
+//! does not plan, the column keeps its units. A statement that is no unit, such as one that
+//! makes a table, runs alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -23,21 +37,28 @@ use std::sync::Arc;
 use avenger_chart::results::QueryResult;
 use avenger_query_graph::chart_graph::ChartGraph;
 use avenger_sql_project::{
-    charts_to_run,
-    qmd::Qmd,
+    charts_to_run, connected_queries,
+    qmd::{OutlineItem, Qmd},
     watch::{watched, Watched},
-    ProjectStylesheet, Role, MANIFEST,
+    ChartQuery, ProjectStylesheet, Role, MANIFEST,
 };
 
 use avenger_chart::results::is_chart_field;
 use avenger_chart_app::ChartChange;
-use avenger_results_egui::{RowSource, RowStream};
+use avenger_results_egui::{ColumnItem, ColumnSection, RowSource, RowStream};
 use avenger_selection::Clause;
-use avenger_sql::analysis::variable_value;
-use datafusion::{arrow::datatypes::SchemaRef, common::ScalarValue, dataframe::DataFrame};
+use avenger_sql::analysis::{variable_value, Overrides};
+use datafusion::{
+    arrow::{array::RecordBatch, datatypes::SchemaRef},
+    common::ScalarValue,
+    dataframe::DataFrame,
+};
 use futures::{future::LocalBoxFuture, StreamExt};
 
-use crate::render::{cell_aim, collect_target, load, plan_target, Failure, Planned, Target};
+use crate::render::{
+    cell_aim, collect_target, load, load_for_window, plan_target, plan_target_with, Failure,
+    Planned, Target, Unit,
+};
 use crate::report::{Report, Severity};
 use crate::statement::split_line;
 
@@ -47,11 +68,34 @@ pub enum Outcome {
     Ran(Arc<QueryResult>),
     /// The chart planned a table without charts, whose rows read as the window shows them.
     Rows(Arc<dyn RowSource>),
+    /// The chart ran with the units of its file that change it and that it changes, or as every unit of a
+    /// file alone, as a column.
+    Column(Column),
+    /// A gesture changed sections of the column, each by its key.
+    Sections(Vec<(String, Section)>),
     /// The chart did not run, with its errors, each a line as `check` prints it, so the window
     /// keeps the result before.
     Failed(Vec<String>),
     /// The project's stylesheets changed, with their new load.
     Restyled(ProjectStylesheet),
+}
+
+/// The units of a file as a column: its outline, the headings of a document that lead to its
+/// sections and the sections, in order, the key of the section of the target, where a window
+/// opens, or `None` for a target that names a file alone, and what each section shows.
+pub struct Column {
+    pub outline: Vec<ColumnItem>,
+    pub opened: Option<String>,
+    pub sections: Vec<(String, Section)>,
+}
+
+/// What a section of a column shows: its result, which has charts, the rows of a table without
+/// charts, or the errors of a unit that did not run, each a line as `check` prints it.
+#[derive(Clone)]
+pub enum Section {
+    Ran(Arc<QueryResult>),
+    Rows(Arc<dyn RowSource>),
+    Failed(Vec<String>),
 }
 
 /// The chart of a window: the chart's name, as the command took it, its loaded project, the
@@ -68,19 +112,68 @@ pub struct Session {
     /// run binds in place of the variable's `DEFAULT`, through the edits of the chart's files. A
     /// run takes the values of the variables that the widgets of its script set, and no others.
     variables: BTreeMap<String, ScalarValue>,
-    /// The live graph of the chart of the last run, or `None` for a table without charts, for a
-    /// data script's step, and after a run that failed.
-    live: Option<Live>,
+    /// The live graph of the chart of the last run, with the schema of the chart's query, of a
+    /// result without rows, or `None` for a table without charts, for a data script's step, for
+    /// a column, and after a run that failed.
+    live: Option<(Live, SchemaRef)>,
+    /// Whether the target names a file alone, whose every unit the window shows.
+    alone: bool,
+    /// Whether the session runs its target alone, as a debugger's does.
+    single: bool,
+    /// The column of the last run, or `None` after a run of one result.
+    column: Option<Shown>,
 }
 
-/// The live graph of a chart, as a window keeps it between the changes of the chart's files.
+/// A live graph, as a window keeps it between the changes of the chart's files.
 struct Live {
     graph: ChartGraph,
-    /// The schema of the chart's query, of a result without rows.
-    schema: SchemaRef,
     /// The selections that the graph reads.
     reads: BTreeSet<String>,
     /// The variables that the rows of the graph depend on.
+    variable_reads: BTreeSet<String>,
+}
+
+impl Live {
+    fn new(graph: ChartGraph) -> Live {
+        Live {
+            reads: graph.reads(),
+            variable_reads: graph.variable_reads(),
+            graph,
+        }
+    }
+
+    /// Whether a change of the selections `selections` or of the variables `variables` changes
+    /// rows of the graph.
+    fn follows(&self, selections: &BTreeSet<String>, variables: &BTreeSet<String>) -> bool {
+        !selections.is_disjoint(&self.reads) || !variables.is_disjoint(&self.variable_reads)
+    }
+}
+
+/// The column of a run, as a window keeps it between the changes of the chart's files.
+struct Shown {
+    /// The keys of the sections.
+    keys: BTreeSet<String>,
+    /// The sections with charts, in the order of the outputs of the graph.
+    charts: Vec<Charted>,
+    /// The live graph of the charts, or `None` for a column without one.
+    live: Option<Live>,
+    /// The sections of tables without charts that planned.
+    tables: Vec<Tabled>,
+}
+
+/// A section with charts: its key, the schema of its query, and the rows of its last run.
+struct Charted {
+    key: String,
+    schema: SchemaRef,
+    rows: Vec<RecordBatch>,
+}
+
+/// A section of a table without charts: its key, its unit, and the selections and the
+/// variables that its rows depend on.
+struct Tabled {
+    key: String,
+    unit: Unit,
+    reads: BTreeSet<String>,
     variable_reads: BTreeSet<String>,
 }
 
@@ -88,18 +181,35 @@ impl Session {
     /// Opens the project of `chart`, a chart script, `doc.qmd#NAME`, or the statement at a line
     /// of either as `FILE:LINE`, and runs the chart. A chart whose project does not open fails,
     /// and a chart with errors opens with them.
+    ///
+    /// The chart runs with the units of its file that change it and that it changes, as a column, and a file
+    /// alone, a chart script or a document without a cell and without a line, runs every unit
+    /// of the file.
     pub async fn open(chart: &str) -> Result<(Session, Outcome), String> {
-        Self::open_with(chart, BTreeMap::new(), BTreeMap::new()).await
+        Self::open_with(chart, false, BTreeMap::new(), BTreeMap::new()).await
     }
 
-    /// Opens the project of `chart`, as [`Session::open`] does, with the clauses `selections` of
-    /// its selections and the values `variables` of its variables.
+    /// Opens the project of `chart`, as [`Session::open`] does, for a session that runs its
+    /// target alone, as a debugger's does. A document alone is a target when it has one cell
+    /// with a value.
+    pub async fn open_single(chart: &str) -> Result<(Session, Outcome), String> {
+        Self::open_with(chart, true, BTreeMap::new(), BTreeMap::new()).await
+    }
+
+    /// Opens the project of `chart`, as [`Session::open`] does, or as [`Session::open_single`]
+    /// for `single`, with the clauses `selections` of its selections and the values `variables`
+    /// of its variables.
     async fn open_with(
         chart: &str,
+        single: bool,
         selections: BTreeMap<String, Vec<Clause>>,
         variables: BTreeMap<String, ScalarValue>,
     ) -> Result<(Session, Outcome), String> {
-        let target = load(chart).await.map_err(|failure| match failure {
+        let loaded = match single {
+            true => load(chart).await.map(|target| (target, false)),
+            false => load_for_window(chart).await,
+        };
+        let (target, alone) = loaded.map_err(|failure| match failure {
             Failure::Usage(error) => error,
             Failure::Reports(reports) => lines(&reports).join("\n"),
         })?;
@@ -109,6 +219,9 @@ impl Session {
             selections,
             variables,
             live: None,
+            alone,
+            single,
+            column: None,
         };
         let outcome = session.run().await;
         Ok((session, outcome))
@@ -139,36 +252,118 @@ impl Session {
                 }
             }
         }
-        let live = self.live.as_ref()?;
-        let reads =
-            !selections.is_disjoint(&live.reads) || !variables.is_disjoint(&live.variable_reads);
-        match reads {
-            true => Some(self.run_graph(live).await),
+        if self.column.is_some() {
+            return self.column_gestured(&selections, &variables).await;
+        }
+        let (live, schema) = self.live.as_ref()?;
+        match live.follows(&selections, &variables) {
+            true => Some(self.run_graph(live, schema).await),
             false => None,
         }
     }
 
-    /// Runs the graph `live` of the chart with the clauses of the selections and the values of
-    /// the variables. It builds no plan of the script and cuts no graph: the graph binds the
-    /// clauses and the values in the plans that it holds, and plans the nodes that run again.
-    async fn run_graph(&self, live: &Live) -> Outcome {
-        let failed = |failure| match failure {
-            Failure::Reports(reports) => Outcome::Failed(lines(&reports)),
-            Failure::Usage(error) => Outcome::Failed(vec![error]),
-        };
+    /// What new clauses of the selections `selections` and new values of the variables
+    /// `variables` do to the column: the sections with charts whose rows a run of the graph
+    /// changed, and the sections of tables that read one of the names, planned again.
+    async fn column_gestured(
+        &mut self,
+        selections: &BTreeSet<String>,
+        variables: &BTreeSet<String>,
+    ) -> Option<Outcome> {
+        let mut shown = self.column.take()?;
+        let mut sections = Vec::new();
+        if let Some(live) = (shown.live.as_ref()).filter(|live| live.follows(selections, variables))
+        {
+            let ran = match live.graph.run(&self.selections, &self.variables).await {
+                Ok(ran) => ran,
+                Err(error) => {
+                    self.column = Some(shown);
+                    return Some(Outcome::Failed(failed(self.target.failure(error))));
+                }
+            };
+            for (charted, rows) in shown.charts.iter_mut().zip(ran) {
+                if rows != charted.rows {
+                    let section = self.charted(&charted.schema, rows.clone());
+                    sections.push((charted.key.clone(), section));
+                    charted.rows = rows;
+                }
+            }
+        }
+        for tabled in &shown.tables {
+            let reads = !selections.is_disjoint(&tabled.reads)
+                || !variables.is_disjoint(&tabled.variable_reads);
+            if reads {
+                let section = self.tabled(&tabled.unit, None).await;
+                sections.push((tabled.key.clone(), section));
+            }
+        }
+        self.column = Some(shown);
+        (!sections.is_empty()).then_some(Outcome::Sections(sections))
+    }
+
+    /// Runs the graph `live` of the chart, whose query has the schema `schema`, with the clauses
+    /// of the selections and the values of the variables. It builds no plan of the script and
+    /// cuts no graph: the graph binds the clauses and the values in the plans that it holds, and
+    /// plans the nodes that run again.
+    async fn run_graph(&self, live: &Live, schema: &SchemaRef) -> Outcome {
         let ran = live.graph.run(&self.selections, &self.variables).await;
         let batches = match ran {
             Ok(mut charts) => charts.remove(0),
-            Err(error) => return failed(self.target.failure(error)),
+            Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
         };
+        match self.charted(schema, batches) {
+            Section::Ran(result) => Outcome::Ran(result),
+            Section::Failed(errors) => Outcome::Failed(errors),
+            Section::Rows(rows) => Outcome::Rows(rows),
+        }
+    }
+
+    /// The result of the rows `batches` that a graph gave of a query of the schema `schema`.
+    fn charted(&self, schema: &SchemaRef, batches: Vec<RecordBatch>) -> Section {
         // The graph plans before a run binds its variables, so its batches say of nulls what
         // the query's frame may not: the schema of the result is that of its rows.
-        let schema = (batches.first()).map_or_else(|| live.schema.clone(), |batch| batch.schema());
+        let schema = (batches.first()).map_or_else(|| schema.clone(), |batch| batch.schema());
         match QueryResult::new(schema, batches) {
-            Ok(result) => Outcome::Ran(Arc::new(result)),
-            Err(error) => failed(Failure::Reports(vec![self
-                .target
-                .report(error.to_string())])),
+            Ok(result) => Section::Ran(Arc::new(result)),
+            Err(error) => Section::Failed(lines(&[self.target.report(error.to_string())])),
+        }
+    }
+
+    /// The rows of the table without charts of `unit`, a unit of the target's file, with the
+    /// clauses of the selections and the values of the variables: of `query`, its plan when
+    /// its rows depend on no variable that has a value, or else of a plan with the values.
+    async fn tabled(&mut self, unit: &Unit, query: Option<ChartQuery>) -> Section {
+        let query = match query {
+            Some(query)
+                if self
+                    .variables
+                    .keys()
+                    .all(|name| !query.variable_reads().contains(name)) =>
+            {
+                query
+            }
+            _ => {
+                let overrides: Overrides = (self.variables.iter())
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
+                let aimed = self.target.aimed();
+                self.target.point(unit);
+                let planned = plan_target_with(&self.target, &overrides).await;
+                self.target.aim_again(aimed);
+                match planned {
+                    Ok(Planned::Query(query)) => *query,
+                    Ok(Planned::Step(frame)) => {
+                        return Section::Rows(Arc::new(FrameRows { frame }))
+                    }
+                    Err(failure) => return Section::Failed(failed(failure)),
+                }
+            }
+        };
+        match query.with_clauses(&self.selections).await {
+            Ok(query) => Section::Rows(Arc::new(FrameRows {
+                frame: query.into_frame(),
+            })),
+            Err(error) => Section::Failed(failed(self.target.failure(error))),
         }
     }
 
@@ -198,9 +393,12 @@ impl Session {
     }
 
     /// The window's title of the chart: its file, with the line of its statement, its cell, and
-    /// what its statement shows.
+    /// what its statement shows, or the file's name for a file alone.
     pub fn title(&self) -> String {
-        self.target.title()
+        match self.alone {
+            true => self.target.display_name(),
+            false => self.target.title(),
+        }
     }
 
     /// The chart's file on disk.
@@ -208,33 +406,91 @@ impl Session {
         &self.target.file
     }
 
-    /// Runs the chart: a result with charts runs from the live graph of its query, which this
-    /// builds, and a table without charts reads its rows as the window scrolls, so a large table
-    /// never collects. A graph that does not build fails the run.
+    /// Runs the chart, with the units of its file that change it and that it changes, as the module
+    /// describes. A graph that does not build fails the run.
     pub async fn run(&mut self) -> Outcome {
-        let failed = |failure| match failure {
-            Failure::Reports(reports) => Outcome::Failed(lines(&reports)),
-            Failure::Usage(error) => Outcome::Failed(vec![error]),
-        };
         self.live = None;
-        let query = match plan_target(&self.target).await {
+        let units = match self.single {
+            true => Vec::new(),
+            false => self.target.units(),
+        };
+        let Some(own) = self.target.unit(&units).filter(|_| !self.single) else {
+            let planned = plan_target(&self.target).await;
+            return self.run_one(planned).await;
+        };
+        // The plan of each unit, which tells the names that it writes and that it reads.
+        let aimed = self.target.aimed();
+        let mut planned = Vec::with_capacity(units.len());
+        for unit in &units {
+            self.target.point(unit);
+            planned.push(plan_target(&self.target).await);
+        }
+        self.target.aim_again(aimed);
+        let names: Vec<_> = (planned.iter())
+            .map(|planned| match planned {
+                Ok(Planned::Query(query)) => Some(query.shared_names()),
+                _ => None,
+            })
+            .collect();
+        // While a unit of the column of the run before does not plan, the column keeps its
+        // units, since the names that linked them are unknown.
+        let before = |index: &usize| {
+            (self.column.as_ref()).is_some_and(|shown| shown.keys.contains(&units[*index].key))
+        };
+        let members: Vec<usize> = match self.alone {
+            true => (0..units.len()).collect(),
+            false => {
+                let mut members: BTreeSet<usize> =
+                    connected_queries(&names, own).into_iter().collect();
+                if (0..units.len()).any(|index| before(&index) && names[index].is_none()) {
+                    members.extend((0..units.len()).filter(before));
+                }
+                members.into_iter().collect()
+            }
+        };
+        if members.len() < 2 {
+            return self.run_one(planned.swap_remove(own)).await;
+        }
+        self.run_column(&units, own, members, planned).await
+    }
+
+    /// Runs the target alone, from `planned`, its plan: a result with charts runs from the live
+    /// graph of its query, which this builds, and a table without charts reads its rows as the
+    /// window scrolls, so a large table never collects.
+    async fn run_one(&mut self, planned: Result<Planned, Failure>) -> Outcome {
+        let query = match planned {
             Ok(Planned::Query(query)) => query,
-            Ok(planned) => return outcome(&self.target, planned).await,
-            Err(failure) => return failed(failure),
+            Ok(planned) => {
+                self.column = None;
+                return outcome(&self.target, planned).await;
+            }
+            Err(failure) => return Outcome::Failed(failed(failure)),
         };
         let schema = query.schema();
         if !(schema.fields().iter()).any(|field| is_chart_field(field)) {
+            self.column = None;
             return outcome(&self.target, Planned::Query(query)).await;
         }
         let graph = match query.chart_graph() {
             Ok(graph) => graph,
-            Err(error) => return failed(self.target.failure(error)),
+            Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
         };
-        // A value of another type than its variable is the value of a widget of an earlier
-        // text, whose `DECLARE` an edit changed. The run would take the first value of the
-        // variable in its place, and the widget of the new chart shows that value, so the
-        // session keeps the value no longer: an edit that brings the type back starts from the
-        // `DEFAULT` too.
+        self.fit_variables(&graph);
+        let live = Live::new(graph);
+        let outcome = self.run_graph(&live, &schema).await;
+        self.live = Some((live, schema));
+        if !matches!(outcome, Outcome::Failed(_)) {
+            self.column = None;
+        }
+        outcome
+    }
+
+    /// Drops the values of the variables that do not fit the variables of `graph`. A value of
+    /// another type than its variable is the value of a widget of an earlier text, whose
+    /// `DECLARE` an edit changed. The run would take the first value of the variable in its
+    /// place, and the widget of the new chart shows that value, so the session keeps the value
+    /// no longer: an edit that brings the type back starts from the `DEFAULT` too.
+    fn fit_variables(&mut self, graph: &ChartGraph) {
         for variable in graph.variables() {
             let declared = variable.value.data_type();
             let fits = (self.variables.get(&variable.name))
@@ -243,15 +499,119 @@ impl Session {
                 self.variables.remove(&variable.name);
             }
         }
-        let live = Live {
-            reads: graph.reads(),
-            variable_reads: graph.variable_reads(),
-            graph,
-            schema,
+    }
+
+    /// Runs the units at `members` of `units`, the units of the target's file, from `planned`,
+    /// the plan of each unit, as a column: the charts from one live graph, and each table
+    /// without charts from its frame. `own` is the unit of the target.
+    async fn run_column(
+        &mut self,
+        units: &[Unit],
+        own: usize,
+        members: Vec<usize>,
+        mut planned: Vec<Result<Planned, Failure>>,
+    ) -> Outcome {
+        let mut sections: Vec<Option<Section>> = vec![None; members.len()];
+        let (mut charts, mut tables) = (Vec::new(), Vec::new());
+        for (place, index) in members.iter().enumerate() {
+            let failure = Failure::Usage("the unit has no plan".to_string());
+            match std::mem::replace(&mut planned[*index], Err(failure)) {
+                Ok(Planned::Query(query)) => {
+                    let schema = query.schema();
+                    match (schema.fields().iter()).any(|field| is_chart_field(field)) {
+                        true => charts.push((place, *query)),
+                        false => tables.push((place, *query)),
+                    }
+                }
+                Ok(Planned::Step(frame)) => {
+                    sections[place] = Some(Section::Rows(Arc::new(FrameRows { frame })));
+                }
+                Err(failure) => sections[place] = Some(Section::Failed(failed(failure))),
+            }
+        }
+        // One graph of the charts, whose run gives the rows of each.
+        let (queries, places): (Vec<ChartQuery>, Vec<usize>) = charts
+            .into_iter()
+            .map(|(place, query)| (query, place))
+            .unzip();
+        let mut live = None;
+        let mut charted = Vec::with_capacity(queries.len());
+        if !queries.is_empty() {
+            let graph = match ChartQuery::chart_graph_of(&queries) {
+                Ok(graph) => graph,
+                Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
+            };
+            self.fit_variables(&graph);
+            let ran = match graph.run(&self.selections, &self.variables).await {
+                Ok(ran) => ran,
+                Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
+            };
+            for ((query, place), rows) in queries.iter().zip(&places).zip(ran) {
+                let schema = query.schema();
+                sections[*place] = Some(self.charted(&schema, rows.clone()));
+                charted.push(Charted {
+                    key: units[members[*place]].key.clone(),
+                    schema,
+                    rows,
+                });
+            }
+            live = Some(Live::new(graph));
+        }
+        let mut tabled = Vec::with_capacity(tables.len());
+        for (place, query) in tables {
+            let unit = &units[members[place]];
+            tabled.push(Tabled {
+                key: unit.key.clone(),
+                unit: unit.clone(),
+                reads: query.reads(),
+                variable_reads: query.variable_reads().clone(),
+            });
+            sections[place] = Some(self.tabled(unit, Some(query)).await);
+        }
+        let section = |index: usize| {
+            let unit = &units[index];
+            ColumnItem::Section(ColumnSection {
+                key: unit.key.clone(),
+                caption: unit.caption.clone(),
+            })
         };
-        let outcome = self.run_graph(&live).await;
-        self.live = Some(live);
-        outcome
+        let outline = match &self.target.document {
+            // The headings of the document that lead to the cells of the column.
+            Some(document) => {
+                let cells: Vec<usize> = (members.iter())
+                    .filter_map(|index| units[*index].cell)
+                    .collect();
+                (document.outline(&cells).into_iter())
+                    .filter_map(|item| match item {
+                        OutlineItem::Heading(index) => {
+                            let heading = &document.headings[index];
+                            Some(ColumnItem::Heading {
+                                level: heading.level,
+                                text: heading.text.clone(),
+                            })
+                        }
+                        OutlineItem::Cell(cell) => (members.iter())
+                            .find(|index| units[**index].cell == Some(cell))
+                            .map(|index| section(*index)),
+                    })
+                    .collect()
+            }
+            None => members.iter().map(|index| section(*index)).collect(),
+        };
+        let keys = |index: &usize| units[*index].key.clone();
+        self.column = Some(Shown {
+            keys: members.iter().map(keys).collect(),
+            charts: charted,
+            live,
+            tables: tabled,
+        });
+        Outcome::Column(Column {
+            outline,
+            opened: (!self.alone).then(|| units[own].key.clone()),
+            sections: (members.iter().map(keys))
+                .zip(sections.into_iter().flatten())
+                .collect(),
+        })
     }
 
     /// Opens the project again and runs the chart, as after its manifest changes.
@@ -261,7 +621,7 @@ impl Session {
             self.chart = format!("{file}:{line}");
         }
         let (selections, variables) = (self.selections.clone(), self.variables.clone());
-        match Session::open_with(&self.chart, selections, variables).await {
+        match Session::open_with(&self.chart, self.single, selections, variables).await {
             Ok((session, outcome)) => {
                 let restyled = Outcome::Restyled(session.target.stylesheet.clone());
                 *self = session;
@@ -426,6 +786,14 @@ pub(crate) async fn outcome(target: &Target, planned: Planned) -> Outcome {
         Ok(result) => Outcome::Ran(Arc::new(result)),
         Err(Failure::Reports(reports)) => Outcome::Failed(lines(&reports)),
         Err(Failure::Usage(error)) => Outcome::Failed(vec![error]),
+    }
+}
+
+/// The lines of the errors of `failure`, as [`lines`] gives the lines of reports.
+fn failed(failure: Failure) -> Vec<String> {
+    match failure {
+        Failure::Reports(reports) => lines(&reports),
+        Failure::Usage(error) => vec![error],
     }
 }
 

@@ -230,6 +230,16 @@ pub(crate) fn at_line(
     describe(&statements, index, before, script)
 }
 
+/// The queries of the chart script `text`, in order, each as the statement that a target shows:
+/// the last as the script's value, and another by its ordinal.
+pub(crate) fn queries(text: &str) -> Vec<Statement> {
+    let statements = statements(text, Script::Chart);
+    (0..statements.len())
+        .filter(|index| matches!(statements[*index].stmt, ast::Stmt::Query(_)))
+        .filter_map(|index| describe(&statements, index, 0, Script::Chart).ok())
+        .collect()
+}
+
 /// The statement of the script `text`, of the kind `script`, that `key` finds after edits around
 /// it, with the key. The errors name the file `file`, as "`sales.av.sql` has no table `sales` any
 /// more" for a key that finds none.
