@@ -34,6 +34,7 @@ pub struct ChartApp {
     reports: Reports,
     on_focus: Option<OnFocus>,
     size: [f32; 2],
+    free_height: bool,
 }
 
 impl ChartApp {
@@ -50,6 +51,7 @@ impl ChartApp {
             reports: Reports::default(),
             on_focus: None,
             size: [800.0, 600.0],
+            free_height: false,
         }
     }
 
@@ -108,6 +110,18 @@ impl ChartApp {
         self
     }
 
+    /// Whether the host leaves the height of the app free. The chart then lays out at the width
+    /// of the app and at the height that it needs at that width: the height of its styles for a
+    /// plot without a size, a height that follows the width for a plot that keeps its aspect, and
+    /// more rows for a wrap in a narrower app. The host reads the size from
+    /// [`ChartAppState::content_size`] after each build, and gives the app that height, as an
+    /// element of a page does. By default, the chart lays out at the width and the height of the
+    /// app.
+    pub fn free_height(mut self, free: bool) -> Self {
+        self.free_height = free;
+        self
+    }
+
     /// Builds the app, which shows the chart, pans and zooms the scales of the plots that declare
     /// a `Navigate`, writes the selections of the plots and the layers that declare a `Select`, and
     /// shows the tooltips of the plots and the layers that declare a `Tooltip`. On native targets,
@@ -126,6 +140,7 @@ impl ChartApp {
             self.on_focus,
         )
         .map_err(app_error)?;
+        state.free_height = self.free_height;
         // The widgets draw in the scene of their tool, which handles their input.
         state.evaluator.set_draws_widgets(false);
         // The geo plots of every chart that the app installs load their tiles through the cache.

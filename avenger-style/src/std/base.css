@@ -50,6 +50,18 @@ grid {
 /* A plot without a size counts at 200 by 200 in a chart that takes its natural size, except
    along a discrete position scale, whose length is 20 pixels for each step. */
 plot:is([type=cartesian], [type=polar], [type=geo]) { contain-intrinsic-size: 200; }
+/* A Cartesian plot that is alone in its chart is taller in a wider host, about two thirds of its
+   width and at most 450, where the host leaves its height free. A host that gives no width
+   leaves it at 200, and a host that gives a height stretches it to that height. */
+@container (width >= 450px) {
+  chart:root > plot[type=cartesian] { contain-intrinsic-height: 300; }
+}
+@container (width >= 600px) {
+  chart:root > plot[type=cartesian] { contain-intrinsic-height: 375; }
+}
+@container (width >= 720px) {
+  chart:root > plot[type=cartesian] { contain-intrinsic-height: 450; }
+}
 scale:is([channel=x], [channel=y]):is([type=band], [type=point], [type=nested_band]) {
   step: 20;
 }

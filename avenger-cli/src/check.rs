@@ -104,9 +104,7 @@ async fn check_project(project: &ProjectSelection, run: bool) -> Result<Vec<Repo
                 let checked = check_text(&analysis, &loader, path, text, false, &script).await;
                 let errors = (checked.iter()).any(|report| report.severity == Severity::Error);
                 reports.extend(checked);
-                for cell in &document.cells {
-                    reports.extend(option_reports(cell, &file, &document.text));
-                }
+                reports.extend(option_reports(document, &file));
                 if run && !errors {
                     reports.extend(run_cells(&loader, path, document, &file).await);
                 }
@@ -243,19 +241,27 @@ fn style_reports(
         .collect()
 }
 
-/// The reports of the errors of the options of `cell`, at their places in its document's file
-/// `file`, whose text is `text`.
-fn option_reports(cell: &Cell, file: &Path, text: &str) -> Vec<Report> {
-    let place = |offset| cell.to_document(offset);
-    let file = File {
-        path: file,
-        text,
-        place: &place,
-        first_line: None,
+/// The reports of the errors of the options of `document` and of its cells, at their places in
+/// its file `file`.
+fn option_reports(document: &Qmd, file: &Path) -> Vec<Report> {
+    let reports = |diagnostics: Vec<Diagnostic>, place: Place| -> Vec<Report> {
+        let file = File {
+            path: file,
+            text: &document.text,
+            place,
+            first_line: None,
+        };
+        (diagnostics.iter())
+            .map(|diagnostic| language_report(&file, diagnostic))
+            .collect()
     };
-    (cell.option_diagnostics().iter())
-        .map(|diagnostic| language_report(&file, diagnostic))
-        .collect()
+    let mut all = reports(document.option_diagnostics(), &|offset| offset);
+    for cell in &document.cells {
+        all.extend(reports(cell.option_diagnostics(), &|offset| {
+            cell.to_document(offset)
+        }));
+    }
+    all
 }
 
 /// The report of the diagnostic `diagnostic`, at its place in `file`.
@@ -353,9 +359,7 @@ fn check_loose(path: &Path) -> Result<Vec<Report>, String> {
             Options::default(),
         );
         let mut reports = loose_reports(&script, &file);
-        for cell in &document.cells {
-            reports.extend(option_reports(cell, path, &text));
-        }
+        reports.extend(option_reports(&document, path));
         return Ok(reports);
     }
     let role = match name.ends_with(MODULE_SUFFIX) {

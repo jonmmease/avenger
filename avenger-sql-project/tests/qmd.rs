@@ -3,7 +3,7 @@
 //! the formatting of cells, the options of a cell's leading `#|` lines, and the script of a
 //! document's cells.
 
-use avenger_sql_project::qmd::{CellOptions, FigFormat, Qmd};
+use avenger_sql_project::qmd::{CellOptions, DocumentOptions, FigFormat, OutWidth, Qmd};
 
 const DOCUMENT: &str = "\
 ---
@@ -258,7 +258,7 @@ fn a_cell_without_options_has_none() {
 #[test]
 fn a_cell_reads_the_options_that_avenger_uses_and_keeps_others_out() {
     let (options, errors) = cell_options(
-        "#| label: fig-cars\n#| eval: false\n#| error: true\n#| fig-width: 6\n#| fig-height: 3.5\n#| fig-format: retina\n#| fig-dpi: 192\n#| echo: false\n#| fig-cap:\n#|   - One\n#|   - Two\n",
+        "#| label: fig-cars\n#| eval: false\n#| error: true\n#| fig-width: 6\n#| fig-height: 3.5\n#| fig-format: retina\n#| fig-dpi: 192\n#| out-width: 60%\n#| echo: false\n#| fig-cap:\n#|   - One\n#|   - Two\n",
     );
     assert_eq!(errors, Vec::new());
     assert_eq!(
@@ -270,9 +270,123 @@ fn a_cell_reads_the_options_that_avenger_uses_and_keeps_others_out() {
             fig_height: Some(3.5),
             fig_format: Some(FigFormat::Retina),
             fig_dpi: Some(192.0),
+            out_width: Some(OutWidth::Percent(60.0)),
             error: Some(true),
         }
     );
+}
+
+#[test]
+fn an_out_width_is_a_percentage_or_a_length_in_pixels() {
+    let width = |value: &str| cell_options(&format!("#| out-width: {value}\n"));
+    for (value, expected) in [
+        ("100%", OutWidth::Percent(100.0)),
+        ("'62.5%'", OutWidth::Percent(62.5)),
+        ("400px", OutWidth::Pixels(400.0)),
+        ("400", OutWidth::Pixels(400.0)),
+        ("'400'", OutWidth::Pixels(400.0)),
+    ] {
+        let (options, errors) = width(value);
+        assert_eq!(errors, Vec::new(), "{value}");
+        assert_eq!(options.out_width, Some(expected), "{value}");
+    }
+    for value in ["wide", "0%", "-5px", "4in", "true"] {
+        let (options, errors) = width(value);
+        assert_eq!(options.out_width, None, "{value}");
+        let [(text, message)] = &errors[..] else {
+            panic!("one error of `{value}`: {errors:?}");
+        };
+        assert_eq!(text, value);
+        assert!(
+            message.starts_with("`out-width` is a percentage"),
+            "{message}"
+        );
+    }
+}
+
+/// The options and the option errors of a document whose front matter is `front`.
+fn document_options(front: &str) -> (DocumentOptions, Vec<(String, String)>) {
+    let document = Qmd::parse(format!("---\n{front}---\n\nText.\n"));
+    let errors = (document.option_errors.iter())
+        .map(|error| {
+            (
+                document.text[error.range.clone()].to_string(),
+                error.message.clone(),
+            )
+        })
+        .collect();
+    (document.options.clone(), errors)
+}
+
+#[test]
+fn a_document_reads_the_sizes_and_the_avenger_block_of_its_front_matter() {
+    let (options, errors) = document_options(
+        "title: Report\nfig-width: 8\nfig-height: 4.5\navenger:\n  out-width: 100%\n  static: true\nformat: html\n",
+    );
+    assert_eq!(errors, Vec::new());
+    assert_eq!(
+        options,
+        DocumentOptions {
+            fig_width: Some(8.0),
+            fig_height: Some(4.5),
+            out_width: Some(OutWidth::Percent(100.0)),
+            static_charts: Some(true),
+        }
+    );
+    // A size under a format is Quarto's to bring to the top level.
+    let (options, errors) = document_options("format:\n  html:\n    fig-width: 8\n");
+    assert_eq!((options, errors), (DocumentOptions::default(), Vec::new()));
+}
+
+#[test]
+fn a_document_without_front_matter_has_no_options() {
+    for text in [
+        "",
+        "Text.\n",
+        "\n---\nfig-width: 8\n---\n",
+        "---\nfig-width: 8\n",
+        "---\n---\n",
+        "---\n: not yaml: [\n---\n",
+    ] {
+        let document = Qmd::parse(text);
+        assert_eq!(document.options, DocumentOptions::default(), "{text:?}");
+        assert_eq!(document.option_errors, Vec::new(), "{text:?}");
+    }
+    // The front matter ends at a line of three dots too.
+    let document = Qmd::parse("---\nfig-width: 8\n...\nfig-height: 2\n");
+    assert_eq!(document.options.fig_width, Some(8.0));
+    assert_eq!(document.options.fig_height, None);
+}
+
+#[test]
+fn a_wrong_option_of_a_document_is_an_error_at_its_place() {
+    let (options, errors) = document_options(
+        "fig-width: wide\navenger:\n  out-width: half\n  static: sometimes\n  fill: true\n",
+    );
+    assert_eq!(options, DocumentOptions::default());
+    let errors: Vec<(&str, &str)> = (errors.iter())
+        .map(|(text, message)| (text.as_str(), message.as_str()))
+        .collect();
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    assert_eq!(errors[0].0, "wide");
+    assert!(errors[0].1.starts_with("`fig-width` is a number of inches"));
+    assert_eq!(errors[1].0, "half");
+    assert!(errors[1].1.starts_with("`out-width` is a percentage"));
+    assert_eq!(errors[2], ("sometimes", "`static` is `true` or `false`"));
+    assert_eq!(
+        errors[3],
+        (
+            "fill",
+            "the avenger engine has no option `fill`: `out-width` or `static`"
+        )
+    );
+    let (_, errors) = document_options("avenger: live\n");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].0, "live");
+    let document = Qmd::parse("---\navenger:\n  static: 1\n---\n");
+    let diagnostics = document.option_diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].source, avenger_sql_language::Source::Options);
 }
 
 #[test]

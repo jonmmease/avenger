@@ -11,15 +11,37 @@
 //     <script type="application/vnd.avenger.chart+base64">…</script>
 //   </avenger-chart>
 //
-// A chart of widgets alone takes the height that its widgets need at the width of the element,
-// whatever its `height`, which is the room that the element keeps before its view lays the chart
-// out. With the attribute `fill`, the element takes at least the width of its container, so a
-// panel of widgets fills the sidebar of a dashboard.
+// With the attribute `out-width`, the element takes the size that its container gives it: its
+// width is a share of the width of its container, such as `out-width="100%"`, or a length in CSS
+// pixels, such as `out-width="480"`, and its height is the height that its chart needs at that
+// width, which its view reports after each layout. A plot without a size keeps the height of its
+// styles, a plot that keeps its aspect grows with its width, and a wrap stands its panels in more
+// rows in a narrower element. A panel of widgets with `out-width="100%"` fills the sidebar of a
+// dashboard.
 //
-// An element creates its view as it nears the screen and frees it as it leaves, and keeps the
-// state of its selections, its variables, and its modes for its next view. Inside a Quarto figure or cell, it hides
-// the chart's images once its canvas draws, and shows them again when the view goes away, so a
-// page without WebGPU keeps its images.
+// In a card of a Quarto dashboard that fills, the element fills the card, with or without
+// `out-width`: its chart lays out at the width and the height of the card. Where the card has no
+// height of its own, as in a narrow window that stands the cards in a column, the element has the
+// height of its `height`. In a row that flows and in a card that does not fill, it has the sizes
+// of the paragraphs above.
+//
+// The attribute `fixed` names the dimensions that the element keeps at its `width` and its
+// `height` in every container: `fixed="width"`, `fixed="height"`, or `fixed="width height"`.
+//
+// Without `out-width`, a chart of widgets alone still takes the height that its widgets need at
+// the width of the element, whatever its `height`.
+//
+// A chart can need more width than the element has, as a plot of a fixed width does on a narrow
+// page. The canvas then takes the width that the chart needs, which its view reports, and the
+// element scrolls sideways.
+//
+// An element creates its view when it is within one screen of the screen, and frees it when it is
+// farther than a screen and a half, and keeps the state of its selections, its variables, and its
+// modes for its next view. Without a view, the element keeps the room of its chart, empty: the
+// height of its `height`, or the height that its last view laid its chart out at. So does an
+// element whose view cannot draw, as in a browser without WebGPU, with a warning in the console.
+// Before `start` defines the element, it takes the room that the page's styles give it, so a page
+// that loads the library late writes `style="display: block; height: …px"` on it.
 //
 // Once the element is defined, a page listens to the reader's changes as `avenger-change` events,
 // whose `detail` is the view's change, `{ bytes, selections, variables, modes, settled }`, and
@@ -41,7 +63,7 @@
 // values of its widgets. Such an element reports every change, at most once in its tool's
 // throttle during a gesture, unless its `reports` attribute says otherwise.
 // Graphs run in avenger-query-web's library, whose module holds this library's exports too. With
-// avenger-chart-web's own library, an element of a graph keeps its images, and the page warns once.
+// avenger-chart-web's own library, an element of a graph draws nothing, and the page warns once.
 //
 // Elements with their own bytes share their selections and their variables without a graph when
 // they name one `group`: a change of one element's selections restyles the others of its group,
@@ -118,20 +140,23 @@ function pageScheme() {
   return document.body.classList.contains("quarto-dark") ? "dark" : "light";
 }
 
-/** The observers that mark an element near the screen as it nears it, and far as it leaves. */
+/**
+ * The observers that mark an element near the screen when it is within one screen of it, so its
+ * chart has drawn when it arrives, and far when it is farther than a screen and a half.
+ */
 const near = new IntersectionObserver(
   (entries) =>
     entries.forEach((entry) => {
       if (entry.isIntersecting) entry.target.setNear(true);
     }),
-  { rootMargin: "200px" },
+  { rootMargin: "100%" },
 );
 const far = new IntersectionObserver(
   (entries) =>
     entries.forEach((entry) => {
       if (!entry.isIntersecting) entry.target.setNear(false);
     }),
-  { rootMargin: "600px" },
+  { rootMargin: "150%" },
 );
 
 /** The connected elements, which a change of revealjs's slide or of the page's scheme updates. */
@@ -289,7 +314,6 @@ class AvengerChart extends HTMLElement {
     this.near = false;
     /** Whether the element wants a view: near the screen, and on the present slide of a deck. */
     this.wanted = false;
-    this.hiddenOutputs = [];
     /** The bytes of the state of the last view, which the next view applies. */
     this.saved = undefined;
     /**
@@ -297,44 +321,96 @@ class AvengerChart extends HTMLElement {
      * until a view has drawn and holds them in its state.
      */
     this.pending = [];
-    /** Whether `setChart` replaced the chart, whose images then show another chart. */
-    this.replaced = false;
     /** Whether the view drew its first frame, after it applied the saved state and the calls. */
     this.drawn = false;
     /** The graph that the element takes its chart from, once it joins it. */
     this.group = undefined;
-    /** The height that the last view laid a chart of widgets alone out at, or none. */
+    /** The height that the last view reported for its chart's layout, or none. */
     this.laidOut = undefined;
   }
 
   connectedCallback() {
-    // Until its canvas draws, the element takes no room, and the chart's images show.
     this.style.display = "block";
-    this.style.height = "0";
-    this.style.overflow = "hidden";
+    // The element scrolls sideways when its chart needs a canvas wider than it.
+    this.style.overflowX = "auto";
+    this.style.overflowY = "hidden";
     this.fit();
     connected.add(this);
     near.observe(this);
     far.observe(this);
   }
 
-  static observedAttributes = ["width", "fill"];
+  static observedAttributes = ["width", "height", "out-width", "fixed"];
 
   attributeChangedCallback() {
     if (this.isConnected) this.fit();
   }
 
+  /** Whether the element keeps `dimension`, `width` or `height`, at its attribute's size. */
+  fixed(dimension) {
+    return (this.getAttribute("fixed") ?? "").split(/\s+/).includes(dimension);
+  }
+
   /**
-   * Gives the element its width: the width of its `width`, or less in a narrower container, where
-   * the chart lays out again at the width it gets, as its image would shrink. With `fill`, it
-   * takes at least the width of its container, as a chart of widgets alone does in the sidebar of
-   * a dashboard. Where its container takes the width of its content, as the toolbar of a
-   * dashboard does, the element has the width of its `width` in both cases.
+   * The width of the element's output, from `out-width`: `{ share }`, a percentage of the width of
+   * its container, or `{ pixels }`, a length in CSS pixels. None without the attribute, and for an
+   * element whose width is fixed.
+   */
+  outWidth() {
+    const text = this.getAttribute("out-width")?.trim();
+    const number = Number.parseFloat(text);
+    if (!(number > 0) || this.fixed("width")) return undefined;
+    return text.endsWith("%") ? { share: number } : { pixels: number };
+  }
+
+  /**
+   * Whether the element stands in a card of a Quarto dashboard that fills: the display of its
+   * output is a container of items that fill, in the body of a card, and neither the body nor
+   * the row or the column that holds the card flows, as q2 marks them.
+   */
+  inFillCard() {
+    if (!this.parentElement?.classList.contains("html-fill-container")) return false;
+    const body = this.closest(".card-body");
+    if (!body || body.classList.contains("flow")) return false;
+    return this.closest("[data-layout]")?.getAttribute("data-layout") !== "flow";
+  }
+
+  /** Whether the element takes the height of a card that fills, and not a height of its own. */
+  fillsHeight() {
+    return !this.fixed("height") && this.inFillCard();
+  }
+
+  /**
+   * Whether the element takes the height that its chart needs at its width, which its view
+   * reports: with `out-width`, unless its height is fixed or a card gives it one.
+   */
+  freeHeight() {
+    return Boolean(this.outWidth()) && !this.fixed("height") && !this.fillsHeight();
+  }
+
+  /**
+   * Gives the element its width and its room. In a card that fills, the width is the width of the
+   * card. With `out-width`, it is that share of the width of its container, or that length.
+   * Otherwise it is the width of its `width`. A length is less in a narrower container, where the
+   * chart lays out again at the width it gets. Where its container takes the width of its content,
+   * as the toolbar of a dashboard does, a share gives the element the width of its `width`.
    */
   fit() {
-    this.style.width = `${this.size()[0]}px`;
-    this.style.maxWidth = "100%";
-    this.style.minWidth = this.hasAttribute("fill") ? "100%" : "";
+    this.reserve();
+    const out = this.outWidth();
+    if (!this.fixed("width") && this.inFillCard()) {
+      this.style.width = "100%";
+      this.style.minWidth = "";
+      this.style.maxWidth = "";
+    } else if (out?.share) {
+      this.style.width = `${this.size()[0]}px`;
+      this.style.minWidth = `${out.share}%`;
+      this.style.maxWidth = `${out.share}%`;
+    } else {
+      this.style.width = `${out?.pixels ?? this.size()[0]}px`;
+      this.style.minWidth = "";
+      this.style.maxWidth = "100%";
+    }
   }
 
   disconnectedCallback() {
@@ -347,8 +423,8 @@ class AvengerChart extends HTMLElement {
   }
 
   /**
-   * The width of the element's `width`, and its height: the height that its view laid a chart of
-   * widgets alone out at, or its `height`.
+   * The width of the element's `width`, and its height: the height that its last view reported
+   * for its chart's layout, or its `height`.
    */
   size() {
     const width = Number(this.getAttribute("width")) || 300;
@@ -395,7 +471,7 @@ class AvengerChart extends HTMLElement {
     if (!library.ChartGraph) {
       if (!graphless) {
         graphless = true;
-        console.warn("avenger-chart: the library runs no graphs, so its graphs' charts stay images; load avenger-query-web");
+        console.warn("avenger-chart: the library runs no graphs, so its graphs' charts do not draw; load avenger-query-web");
       }
       return undefined;
     }
@@ -409,7 +485,7 @@ class AvengerChart extends HTMLElement {
     try {
       bytes = await this.chartBytes();
     } catch (error) {
-      console.warn("avenger-chart: the chart stays an image", error);
+      console.warn("avenger-chart: the chart did not load", error);
       return;
     }
     if (!bytes) return;
@@ -417,10 +493,21 @@ class AvengerChart extends HTMLElement {
     const transparent = schemes.length > 1;
     const canvas = document.createElement("canvas");
     const [, height] = this.size();
-    // The canvas takes the width of the element.
+    // The canvas takes the width of the element. In a card that fills, it takes the height of the
+    // element too. Elsewhere it has the height of the chart, and the element the height of its
+    // canvas.
+    const fills = this.fillsHeight();
+    const free = this.freeHeight();
     canvas.style.width = "100%";
-    canvas.style.height = `${height}px`;
     canvas.style.display = "block";
+    if (fills) {
+      canvas.style.position = "absolute";
+      canvas.style.inset = "0";
+      canvas.style.height = "100%";
+    } else {
+      canvas.style.height = `${height}px`;
+      this.style.height = "";
+    }
     this.append(canvas);
     let view;
     try {
@@ -429,10 +516,16 @@ class AvengerChart extends HTMLElement {
         colorScheme: transparent ? pageScheme() : schemes[0],
         transparent,
         reports: this.getAttribute("reports") ?? (this.group ? "every" : "settled"),
-        // A chart of widgets alone takes the height that its widgets need at the canvas's width,
-        // which changes as the width does: the items of a check box list stand in a row where
-        // they fit, and in a column where they do not.
-        onLayout: ({ height }) => {
+        freeHeight: free,
+        // The canvas takes the height that the chart needs at its width, which changes as the
+        // width does: a wrap stands its panels in more rows, and the items of a check box list
+        // stand in a row where they fit, and in a column where they do not. The view reports it
+        // for every chart under a free height, and otherwise for a chart of widgets alone. A
+        // chart that needs more width than the element has takes that width, and the element
+        // scrolls.
+        onLayout: ({ height, minWidth }) => {
+          canvas.style.width = minWidth === undefined ? "100%" : `max(100%, ${Math.ceil(minWidth)}px)`;
+          if (fills || height === undefined) return;
           this.laidOut = height;
           canvas.style.height = `${height}px`;
         },
@@ -443,13 +536,15 @@ class AvengerChart extends HTMLElement {
       });
     } catch (error) {
       canvas.remove();
-      console.warn("avenger-chart: the chart stays an image", error);
+      this.reserve();
+      console.warn("avenger-chart: the chart did not draw", error);
       return;
     }
     // The element left the screen, or the page, while its view was created.
     if (!this.wanted || !this.isConnected) {
       view.free();
       canvas.remove();
+      this.reserve();
       return;
     }
     this.view = view;
@@ -464,16 +559,13 @@ class AvengerChart extends HTMLElement {
     } catch (error) {
       console.warn("avenger-chart: the saved state did not apply", error);
     }
-    // The view's first frame draws before the images give way to the canvas.
+    // The view draws its first frame.
     await frame();
     await frame();
     if (this.view !== view) return;
     // The view has applied the saved state and the calls, which its state now holds.
     this.drawn = true;
     this.pending = [];
-    this.style.height = "";
-    this.style.overflow = "";
-    this.hideImages();
   }
 
   /** Draws the element's chart in the page's scheme. */
@@ -499,26 +591,25 @@ class AvengerChart extends HTMLElement {
     this.view = undefined;
     this.canvas?.remove();
     this.canvas = undefined;
-    if (this.replaced) {
-      this.reserve();
-    } else {
-      this.style.height = "0";
-      this.style.overflow = "hidden";
-      this.showImages();
-    }
+    this.reserve();
   }
 
-  /** Keeps the room of the element's chart while it has no view, in place of images of another chart. */
+  /**
+   * Gives the element the room of its chart: the height of `size`, unless a canvas of a chart
+   * outside a card that fills gives the element its height. In a card that fills, the element is
+   * an item that fills the display of its output, a column of flexible items, from that height:
+   * it takes the height of a card that has one, and keeps its own in a card without one.
+   */
   reserve() {
-    const [, height] = this.size();
-    this.style.height = `${height}px`;
-    this.style.overflow = "hidden";
+    const fills = this.fillsHeight();
+    this.classList.toggle("html-fill-item", fills);
+    this.style.position = fills ? "relative" : "";
+    if (fills || !this.querySelector("canvas")) this.style.height = `${this.size()[1]}px`;
   }
 
   /**
    * Replaces the element's chart with the chart message `bytes`, which its view draws now, with
-   * `options` of `ChartView.setChart`, or its next view draws. The images of the first chart stay
-   * hidden after it.
+   * `options` of `ChartView.setChart`, or its next view draws.
    */
   setChart(bytes, options) {
     // The view checks the bytes and the options first, so an error leaves the element as it was.
@@ -530,14 +621,9 @@ class AvengerChart extends HTMLElement {
       this.append(script);
     }
     script.textContent = encodeBase64(bytes);
-    this.replaced = true;
     if (options?.selections === "reset") {
       this.saved = undefined;
       this.pending = this.pending.filter((call) => !call.state && call.clear === undefined);
-    }
-    if (!this.view) {
-      this.hideImages();
-      this.reserve();
     }
   }
 
@@ -577,52 +663,5 @@ class AvengerChart extends HTMLElement {
   call(call) {
     if (this.view) apply(this.view, call);
     if (!this.drawn) this.pending.push(call);
-  }
-
-  /**
-   * Hides the chart's images: each image of the element's figure, or of its Quarto cell, with the
-   * wrapper that holds it, the image's ancestor just below the one that holds the element too, so
-   * it hides the image's output whether q2 writes each output in its own `.cell-output-display`,
-   * as an HTML page does, or a figure's outputs in one, as a dashboard does. Where neither a
-   * figure nor a cell holds the element, the images are those of `imagesBefore`.
-   */
-  hideImages() {
-    const scope = this.closest("figure") ?? this.closest(".cell");
-    const images = scope ? scope.querySelectorAll("img") : this.imagesBefore();
-    for (const image of images) {
-      if (this.contains(image)) continue;
-      let output = image;
-      while (output.parentElement && !output.parentElement.contains(this)) output = output.parentElement;
-      // An output that holds another element holds the images of that element's chart, as the
-      // header of a dashboard's card holds the outputs of the cell of its toolbar, in one cell
-      // with the card's own.
-      if (output.querySelector("avenger-chart")) continue;
-      if (output.style.display === "none") continue;
-      output.style.display = "none";
-      this.hiddenOutputs.push(output);
-    }
-  }
-
-  /**
-   * The images of the element's chart where no figure and no cell holds them with the element, as
-   * in the sidebar or a toolbar of a dashboard, where q2 writes the outputs of every cell of the
-   * section side by side: the images of the outputs just before the element's own output, back to
-   * the output of another element, or to what is no output of an image.
-   */
-  imagesBefore() {
-    const output = this.closest(".cell-output-display");
-    const images = [];
-    for (let before = output?.previousElementSibling; before; before = before.previousElementSibling) {
-      const found = before.querySelectorAll("img");
-      const stop = !before.classList.contains("cell-output-display") || before.querySelector("avenger-chart");
-      if (stop || !found.length) break;
-      images.push(...found);
-    }
-    return images;
-  }
-
-  showImages() {
-    for (const output of this.hiddenOutputs) output.style.display = "";
-    this.hiddenOutputs = [];
   }
 }

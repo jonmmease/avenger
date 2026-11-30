@@ -5,6 +5,8 @@ format:
     theme:
       light: cosmo
       dark: darkly
+avenger:
+  static: true
 ---
 
 ```{avenger-sql}

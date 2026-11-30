@@ -824,23 +824,29 @@ fn client_files(state: &ProjectState) -> BTreeSet<String> {
 
 /// The diagnostic of the protocol of `diagnostic`, at its place `place`, with its help after its
 /// message.
-/// The diagnostics of the errors of the options of the cells of `document`, whose place in the
-/// client's file is `place`.
+/// The diagnostics of the errors of the options of `document` and of its cells, whose place in
+/// the client's file is `place`.
 fn option_diagnostics(place: &Place, document: &Qmd) -> Vec<lsp_types::Diagnostic> {
     let mut diagnostics = Vec::new();
+    let mut push = |diagnostic: Diagnostic, to_document: &dyn Fn(usize) -> usize| {
+        let range = diagnostic.range;
+        let at = |offset: avenger_sql_language::Offset| {
+            place.document_position(to_document(usize::from(offset)))
+        };
+        diagnostics.push(lsp_types::Diagnostic {
+            range: lsp_types::Range::new(at(range.start()), at(range.end())),
+            severity: Some(convert::severity(diagnostic.severity)),
+            source: Some(convert::source(diagnostic.source).to_string()),
+            message: diagnostic.message,
+            ..Default::default()
+        });
+    };
+    for diagnostic in document.option_diagnostics() {
+        push(diagnostic, &|offset| offset);
+    }
     for cell in &document.cells {
         for diagnostic in cell.option_diagnostics() {
-            let range = diagnostic.range;
-            let at = |offset: avenger_sql_language::Offset| {
-                place.document_position(cell.to_document(usize::from(offset)))
-            };
-            diagnostics.push(lsp_types::Diagnostic {
-                range: lsp_types::Range::new(at(range.start()), at(range.end())),
-                severity: Some(convert::severity(diagnostic.severity)),
-                source: Some(convert::source(diagnostic.source).to_string()),
-                message: diagnostic.message,
-                ..Default::default()
-            });
+            push(diagnostic, &|offset| cell.to_document(offset));
         }
     }
     diagnostics

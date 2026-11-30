@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, RecordBatch};
 use avenger_chart::prelude::*;
+use avenger_chart_eval::{ChartEvaluator, Registry};
+use avenger_style::HostInputs;
 
 use crate::support::*;
 
@@ -213,6 +215,162 @@ fn a_wrapped_facet_labels_each_panel() {
         rows(&narrow),
         rows(&wide)
     );
+}
+
+/// A host that gives a width and leaves the height free, such as an element of a page that takes
+/// the width of its container, gets the scene of the height that the chart needs at that width: the
+/// height of the styles for a plot without a size, which is taller in a wider host for a plot alone
+/// in its chart, a height that follows the width for a plot that keeps its aspect, and more rows
+/// for a wrap at a narrower width.
+#[test]
+fn a_free_height_is_the_height_that_the_chart_needs_at_its_width() {
+    let at_width = |chart: &Chart, css: &str, width: f32| {
+        let mut evaluator =
+            ChartEvaluator::new(chart.clone(), cascade_with(css), engine(), Registry::new())
+                .unwrap();
+        let host = HostInputs {
+            width: Some(width),
+            ..Default::default()
+        };
+        evaluator.evaluate(&host).unwrap()
+    };
+    let plot = || {
+        let symbols =
+            CartesianLayer::symbol(cars_dataset(), SymbolMark::builder().x("weight").y("mpg"));
+        Plot::cartesian([symbols])
+    };
+    let plain = Chart::builder(plot()).build().unwrap();
+
+    // A plot without a size takes the width, and the height of the styles: 200 pixels, and more
+    // for a plot alone in its chart in a host of 450 pixels or wider, up to 450.
+    let [narrow, wide] = [320.0, 640.0].map(|width| at_width(&plain, "", width));
+    assert_eq!([narrow.scene.width, wide.scene.width], [320.0, 640.0]);
+    assert!(wide.plots[0].rect[2] > narrow.plots[0].rect[2] + 300.0);
+    let heights = [320.0, 449.0, 450.0, 600.0, 720.0, 1200.0]
+        .map(|width| at_width(&plain, "", width).plots[0].rect[3]);
+    assert_eq!(heights, [200.0, 200.0, 300.0, 375.0, 450.0, 450.0]);
+    // A rule of the chart's stylesheet takes the place of those heights.
+    let css = "plot { contain-intrinsic-height: 120; }";
+    assert_eq!(at_width(&plain, css, 800.0).plots[0].rect[3], 120.0);
+    // A host that gives no width leaves the plot at its natural size, and a host that gives a
+    // height stretches the plot to it.
+    let mut evaluator =
+        ChartEvaluator::new(plain.clone(), cascade_with(""), engine(), Registry::new()).unwrap();
+    let natural = evaluator.evaluate(&HostInputs::default()).unwrap();
+    assert_eq!(natural.plots[0].rect[2..], [200.0, 200.0]);
+    let short = evaluator
+        .evaluate(&HostInputs::sized(800.0, 300.0))
+        .unwrap();
+    assert_eq!(short.scene.height, 300.0);
+    assert!(short.plots[0].rect[3] < 300.0);
+
+    // A plot that keeps its aspect is as tall as its width gives.
+    let css = "plot { aspect-ratio: 2; }";
+    let [narrow, wide] = [320.0, 640.0].map(|width| at_width(&plain, css, width));
+    for evaluated in [&narrow, &wide] {
+        let [_, _, width, height] = evaluated.plots[0].rect;
+        assert!((width / height - 2.0).abs() < 0.01, "{width} {height}");
+    }
+    assert!(wide.scene.height > narrow.scene.height + 100.0);
+
+    // A wrap stands its panels in more rows at a narrower width, so the chart is taller.
+    let panels = Node::partitions(
+        &cars_dataset(),
+        "origin",
+        PartitionOrder::Ascending,
+        |rows| {
+            let symbols = CartesianLayer::symbol(rows, SymbolMark::builder().x("weight").y("mpg"));
+            Ok(Plot::cartesian([symbols]))
+        },
+    )
+    .unwrap();
+    let wrap = Chart::builder(Wrap::builder().facet("origin").children(panels))
+        .build()
+        .unwrap();
+    let rows = |evaluated: &avenger_chart_eval::EvaluatedChart| {
+        let mut tops: Vec<f32> = (evaluated.plots.iter()).map(|plot| plot.rect[1]).collect();
+        tops.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        tops.len()
+    };
+    let [narrow, wide] = [300.0, 900.0].map(|width| at_width(&wrap, "", width));
+    assert!(
+        rows(&narrow) > rows(&wide),
+        "{} {}",
+        rows(&narrow),
+        rows(&wide)
+    );
+    assert!(narrow.scene.height > wide.scene.height + 100.0);
+    // The panels of a wrap keep the height of the styles in a wide host.
+    for panel in &wide.plots {
+        assert_eq!(panel.rect[3], 200.0);
+    }
+}
+
+/// A chart whose plot has a fixed width needs that width with its guides. In a narrower host its
+/// layout reaches past its canvas, and its smallest size gives the width at which it fits, where
+/// an evaluation no longer overflows.
+#[test]
+fn a_chart_wider_than_its_host_overflows_and_gives_the_width_that_it_needs() {
+    let plot = |width: Option<f32>| {
+        let color = Encoding::scaled_field("origin");
+        let symbols = CartesianLayer::symbol(
+            cars_dataset(),
+            SymbolMark::builder().x("weight").y("mpg").color(color),
+        );
+        match width {
+            Some(width) => Plot::cartesian([symbols]).width(width),
+            None => Plot::cartesian([symbols]),
+        }
+    };
+    let fixed = Chart::builder(plot(Some(400.0))).build().unwrap();
+    let mixed =
+        Chart::builder(Concat::new(Direction::Row).children([plot(Some(400.0)), plot(None)]))
+            .build()
+            .unwrap();
+    let free = Chart::builder(plot(None)).build().unwrap();
+    let at = |evaluator: &mut ChartEvaluator, width: f32| {
+        let host = HostInputs {
+            width: Some(width),
+            ..Default::default()
+        };
+        evaluator.evaluate(&host).unwrap()
+    };
+
+    let mut first = evaluator(&fixed);
+    assert!(!first.overflows_width());
+    assert_eq!(first.min_size().unwrap(), None);
+    // The natural width of the chart is the width of its plot with its axis and its legend.
+    let natural = first.evaluate(&HostInputs::default()).unwrap().scene.width;
+    assert!(natural > 450.0, "{natural}");
+    assert!(!first.overflows_width());
+    // A host that holds the plot and cuts the legend overflows too.
+    for width in [320.0, 450.0] {
+        let evaluated = at(&mut first, width);
+        assert_eq!(evaluated.scene.width, width);
+        assert!(first.overflows_width(), "{width}");
+        let [needed, _] = first.min_size().unwrap().unwrap();
+        assert!((needed - natural).abs() < 0.5, "{needed} {natural}");
+    }
+    at(&mut first, 700.0);
+    assert!(!first.overflows_width());
+
+    // At the width that it needs, rounded up, a chart fits, and needs no more than that width.
+    for chart in [&fixed, &mixed] {
+        let mut second = evaluator(chart);
+        at(&mut second, 320.0);
+        assert!(second.overflows_width());
+        let floor = second.min_size().unwrap().unwrap()[0].ceil();
+        at(&mut second, floor);
+        assert!(!second.overflows_width(), "{floor}");
+        let [needed, _] = second.min_size().unwrap().unwrap();
+        assert!(needed <= floor, "{needed} {floor}");
+    }
+
+    // A plot without a size gives its width up, so its chart fits a narrow host.
+    let mut second = evaluator(&free);
+    at(&mut second, 200.0);
+    assert!(!second.overflows_width());
+    assert!(second.min_size().unwrap().unwrap()[0] < 200.0);
 }
 
 /// A row height that is a share with a maximum gives each row of a wrap its share of the height,

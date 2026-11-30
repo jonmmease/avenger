@@ -59,9 +59,15 @@ export interface ViewOptions {
    * changes when a gesture settles, with the selections that the gesture wrote and the
    * variables that it set before it. */
   reports?: "every" | "settled";
-  /** Hears the size that a chart of widgets alone lays out at, after the view first lays the
-   * chart out and whenever the size changes, so that an element can take its height from it. A
-   * chart with a plot takes the size of its canvas, and the view never calls it. */
+  /** Whether the page leaves the height of the canvas free. The chart then lays out at the
+   * width of the canvas and at the height that it needs at that width, and `onLayout` hears the
+   * size, so that the page can give the canvas that height. By default, the chart lays out at
+   * the width and the height of the canvas. */
+  freeHeight?: boolean;
+  /** Hears what the layout of the chart asks of its canvas, just before the first frame of the
+   * layout draws: the height that the chart needs at the width of its canvas, and the width
+   * that a chart wider than its canvas needs, so that an element can size the canvas by them.
+   * The frame draws at the size that the canvas has after the call. */
   onLayout?: (layout: ChartLayout) => void;
 }
 
@@ -77,11 +83,19 @@ export interface ChartChange {
   settled: boolean;
 }
 
-/** The size that a chart of widgets alone lays out at, in CSS pixels: the width of its canvas,
- * and the height that its widgets need at that width, whatever the height of the canvas. */
+/** What the layout of a chart asks of its canvas, in CSS pixels. */
 export interface ChartLayout {
-  width: number;
-  height: number;
+  /** The width of the canvas, with `height`. */
+  width?: number;
+  /** The height that the chart needs at the width of its canvas, whatever the height of the
+   * canvas: of every chart with `freeHeight`, and otherwise of a chart of widgets alone. Absent
+   * for a chart that takes the height of its canvas. */
+  height?: number;
+  /** The smallest width at which the chart lays out inside its canvas, while the canvas is
+   * narrower than it or within a few pixels of it, as for a plot of a fixed width on a narrow
+   * page. A page gives the canvas at least this width, in a container that scrolls sideways.
+   * Absent while the chart fits with room. */
+  minWidth?: number;
 }
 
 /** The parts of a chart's state that `state` writes. Each is `true` by default. */
@@ -145,6 +159,7 @@ struct ViewOptions {
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_change: JsValue,
     reports: Option<ReportsOption>,
+    free_height: Option<bool>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_layout: JsValue,
 }
@@ -342,10 +357,32 @@ enum Input {
     Event(WindowEvent),
     /// The app's waker asks for a refresh.
     Refresh,
-    /// The canvas has a new size in CSS pixels, at the display's pixel ratio.
-    Resize([f32; 2], f32),
+    /// The canvas has a new size.
+    Resize(Observed),
     /// A frame of the browser to draw in.
     Draw,
+}
+
+/// The size of a canvas as the page gives it: in CSS pixels, at the display's pixel ratio, and
+/// the device pixels of its content box, where the browser tells them.
+#[derive(Clone, Copy)]
+struct Observed {
+    size: [f32; 2],
+    scale: f32,
+    pixels: Option<[f32; 2]>,
+}
+
+impl Observed {
+    /// The size of the drawing buffer of the canvas, in CSS pixels at the pixel ratio: the
+    /// device pixels of its content box. A size in CSS pixels can round to a device pixel more
+    /// or less than that box, where the box stands at a fraction of a pixel, and the browser
+    /// then stretches each frame by that pixel, another way at each width.
+    fn buffer(&self) -> [f32; 2] {
+        match self.pixels {
+            Some(pixels) => pixels.map(|length| length / self.scale),
+            None => self.size,
+        }
+    }
 }
 
 /// The app of a chart, and the canvas that it draws in.
@@ -353,10 +390,11 @@ struct Core {
     app: AvengerApp<ChartAppState>,
     canvas: HtmlCanvasCanvas,
     max_texture: u32,
-    /// The dimensions of a resize that the drawing buffer takes at the next frame. A new size
-    /// clears the buffer, so the frame that draws into it takes the size, and until then the
-    /// browser stretches the last frame instead of showing a cleared canvas.
-    resized: Option<CanvasDimensions>,
+    /// The size of the canvas, as the page last gave it.
+    observed: Observed,
+    /// The size in CSS pixels and the pixel ratio of the drawing buffer. A new size clears the
+    /// buffer, so the frame that draws into it takes the size.
+    buffer: ([f32; 2], f32),
 }
 
 struct View {
@@ -368,10 +406,10 @@ struct View {
     /// that made them. The app's callback must be `Send`, so it queues them here.
     changes: Arc<Mutex<Vec<ChartChange>>>,
     on_change: Option<Function>,
-    /// The callback that hears the size that a chart of widgets alone lays out at, and the size
-    /// that it last heard.
+    /// The callback that hears the content size and the smallest width of the app, and what it
+    /// last heard.
     on_layout: Option<Function>,
-    layout: Cell<Option<[f32; 2]>>,
+    layout: Cell<Layout>,
     /// The state of the app after its last step, which `state()` reads while the driver holds the
     /// app.
     state: RefCell<State>,
@@ -395,14 +433,32 @@ struct View {
 /// What `state()` reads of an app: the clauses of each selection, the value of each variable,
 /// the modes that are on, or none for a chart that declares no modes, whose state then turns off
 /// no toggle of another chart, and the domain of each scale that a pan or a zoom moved, with the
-/// size that a chart of widgets alone lays out at.
+/// layout of the app.
 #[derive(Default)]
 struct State {
     selections: BTreeMap<String, Vec<Clause>>,
     variables: BTreeMap<String, ArrayRef>,
     modes: Option<Vec<String>>,
     views: Vec<(ScaleIdentity, ArrayRef)>,
-    layout: Option<[f32; 2]>,
+    layout: Layout,
+}
+
+/// What the layout of an app asks of its canvas: the content size of the app, and the smallest
+/// width at which its chart fits, while the canvas is narrower than it or near it.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Layout {
+    size: Option<[f32; 2]>,
+    min_width: Option<f32>,
+}
+
+impl Layout {
+    /// Whether the layout asks its canvas for the size that `other` asks for: the same height
+    /// and the same smallest width. The width of a layout is the width of its canvas, which the
+    /// page gave, so a change of it asks nothing of the page.
+    fn asks_as(&self, other: &Layout) -> bool {
+        let height = |layout: &Layout| layout.size.map(|[_, height]| height);
+        height(self) == height(other) && self.min_width == other.min_width
+    }
 }
 
 impl State {
@@ -412,7 +468,10 @@ impl State {
                 .map(|(name, state)| (name.clone(), state.clauses.clone()))
                 .collect(),
             variables: app.evaluator().variables().clone(),
-            layout: app.content_size(),
+            layout: Layout {
+                size: app.content_size(),
+                min_width: app.min_width(),
+            },
             modes: (!app.chart().message().modes.is_empty())
                 .then(|| app.modes().into_iter().map(str::to_string).collect()),
             views: app.evaluator().scale_views(),
@@ -476,6 +535,7 @@ impl ChartView {
         };
         let app = ChartApp::new(chart, styles, engine)
             .size(size)
+            .free_height(options.free_height.unwrap_or_default())
             .updates(&updates)
             .reports(reports)
             .on_change(move |change| {
@@ -503,7 +563,7 @@ impl ChartView {
             changes,
             on_change: options.on_change.dyn_into::<Function>().ok(),
             on_layout: options.on_layout.dyn_into::<Function>().ok(),
-            layout: Cell::new(None),
+            layout: Cell::new(Layout::default()),
             state: RefCell::new(State::of(app.state())),
             sheet: RefCell::new(sheet),
             scheme: Cell::new(scheme),
@@ -512,7 +572,12 @@ impl ChartView {
                 app,
                 canvas: html_canvas,
                 max_texture: gpu.max_texture_dimension(),
-                resized: None,
+                observed: Observed {
+                    size,
+                    scale: dimensions.scale,
+                    pixels: None,
+                },
+                buffer: (dimensions.size, dimensions.scale),
             })),
             queue: RefCell::default(),
             driving: Cell::new(false),
@@ -529,7 +594,9 @@ impl ChartView {
                 scenes: (0..core.app.scenes().len()).collect(),
                 ..Default::default()
             };
-            apply(&view, core, changes);
+            if install(&view, core, changes) {
+                request_frame(&view);
+            }
         }
         prepare_canvas(&canvas)?;
         listen(&view)?;
@@ -771,12 +838,14 @@ fn canvas_background(scheme: ColorScheme, transparent: bool) -> [f32; 4] {
 /// The canvas's size in its own CSS pixels, which a CSS transform of the page does not change, or
 /// the default size of a canvas before the page lays it out.
 fn css_size(canvas: &HtmlCanvasElement) -> [f32; 2] {
-    let (width, height) = (canvas.client_width() as f32, canvas.client_height() as f32);
-    if width >= 1.0 && height >= 1.0 {
-        [width, height]
-    } else {
-        [300.0, 150.0]
-    }
+    shown_size(canvas).unwrap_or([300.0, 150.0])
+}
+
+/// The canvas's size in its own CSS pixels as the page lays it out now, or none for a canvas
+/// that the page does not lay out.
+fn shown_size(canvas: &HtmlCanvasElement) -> Option<[f32; 2]> {
+    let size = [canvas.client_width() as f32, canvas.client_height() as f32];
+    size.iter().all(|&length| length >= 1.0).then_some(size)
 }
 
 fn pixel_ratio() -> f32 {
@@ -849,57 +918,72 @@ async fn drive(view: Rc<View>) {
         let Some(mut core) = view.core.take() else {
             break;
         };
-        let changes = match input {
-            Input::Event(event) => Some(core.app.update(&event, Instant::now()).await),
-            Input::Refresh => Some(core.app.refresh().await),
-            Input::Resize(size, scale) => {
-                core.resized = Some(fit(size, scale, core.max_texture));
+        // A resize draws its frame in its own step, which the browser runs before it paints
+        // the canvas at its new size, so the canvas does not show its last frame stretched to
+        // that size. The other inputs draw in a frame of the browser.
+        let (changes, mut draws) = match input {
+            Input::Event(event) => (Some(core.app.update(&event, Instant::now()).await), false),
+            Input::Refresh => (Some(core.app.refresh().await), false),
+            Input::Resize(observed) => {
+                core.observed = observed;
+                let size = observed.size;
                 let resize = WindowEvent::WindowResize(WindowResizeEvent { size });
-                let mut changes = core.app.update(&resize, Instant::now()).await;
-                changes.redraw = true;
-                Some(changes)
+                (Some(core.app.update(&resize, Instant::now()).await), true)
             }
-            Input::Draw => {
-                if let Some(dimensions) = core.resized.take() {
-                    core.canvas.resize(dimensions);
-                }
-                (core.canvas)
-                    .set_background(canvas_background(view.scheme.get(), view.transparent));
-                if let Err(error) = core.canvas.render() {
-                    log(&format!(
-                        "avenger-chart-web: a frame failed to draw: {error}"
-                    ));
-                }
-                None
-            }
+            Input::Draw => (None, true),
         };
         if let Some(changes) = changes {
-            apply(&view, &mut core, changes);
+            let changed = install(&view, &mut core, changes);
             *view.state.borrow_mut() = State::of(core.app.state());
+            // A resize that changes what the layout asks of the canvas draws in a frame of the
+            // browser too: the page gives the canvas another size when it hears the layout,
+            // which it cannot do in the step of a resize.
+            draws = draws && view.state.borrow().layout.asks_as(&view.layout.get());
+            if !draws && changed {
+                request_frame(&view);
+            }
         }
         if view.destroyed.get() {
             break;
         }
+        if draws {
+            let Some(drawn) = draw(&view, core) else {
+                break;
+            };
+            core = drawn;
+        }
         *view.core.borrow_mut() = Some(core);
         report(&view);
-        report_layout(&view);
     }
     view.driving.set(false);
 }
 
-/// Passes the size that a chart of widgets alone lays out at to the page's `onLayout`, when it
-/// differs from the size that the callback last heard.
-fn report_layout(view: &Rc<View>) {
+/// Passes the layout of the app to the page's `onLayout`, when it differs from the layout that the
+/// callback last heard: its content size, and the smallest width of a chart that the canvas does
+/// not hold with room, and tells whether it called it. The driver calls it just before the frame
+/// that draws the layout.
+fn report_layout(view: &Rc<View>) -> bool {
     let Some(on_layout) = (view.on_layout.as_ref()).filter(|_| !view.destroyed.get()) else {
-        return;
+        return false;
     };
     let layout = view.state.borrow().layout;
-    let Some([width, height]) = layout.filter(|layout| view.layout.get() != Some(*layout)) else {
-        return;
-    };
+    if view.layout.get() == layout {
+        return false;
+    }
     view.layout.set(layout);
+    let [width, height] = match layout.size {
+        Some([width, height]) => [Some(width), Some(height)],
+        None => [None, None],
+    };
     let object = Object::new();
-    for (key, value) in [("width", width), ("height", height)] {
+    for (key, value) in [
+        ("width", width),
+        ("height", height),
+        ("minWidth", layout.min_width),
+    ] {
+        let Some(value) = value else {
+            continue;
+        };
         let _ = Reflect::set(&object, &JsValue::from_str(key), &JsValue::from(value));
     }
     if let Err(error) = on_layout.call1(&JsValue::NULL, &object) {
@@ -908,6 +992,7 @@ fn report_layout(view: &Rc<View>) {
             &error,
         );
     }
+    true
 }
 
 /// Passes the changes that the app reported to the page's `onChange`, after the step that made
@@ -967,8 +1052,9 @@ fn report(view: &Rc<View>) {
     }
 }
 
-/// Installs the changed scenes, shows the cursor, and requests a frame when the canvas changed.
-fn apply(view: &Rc<View>, core: &mut Core, changes: Changes) {
+/// Installs the changed scenes and shows the cursor, and tells whether the canvas changed, so
+/// that it needs a frame.
+fn install(view: &Rc<View>, core: &mut Core, changes: Changes) -> bool {
     for &index in &changes.scenes {
         let scene = &core.app.scenes()[index];
         if let Err(error) = core.canvas.set_layer(index, scene, core.app.text_engine()) {
@@ -980,9 +1066,44 @@ fn apply(view: &Rc<View>, core: &mut Core, changes: Changes) {
     if let Some(cursor) = changes.cursor {
         let _ = view.canvas.style().set_property("cursor", cursor.name());
     }
-    if !changes.scenes.is_empty() || changes.redraw {
-        request_frame(view);
+    !changes.scenes.is_empty() || changes.redraw
+}
+
+/// Draws a frame of `core`, the app of `view`, and gives the app back, or none for a view that
+/// the page destroyed meanwhile.
+///
+/// The page hears the layout of the frame just before the frame draws, and the frame draws at
+/// the size that the canvas then has. So a canvas that takes the height of its chart's layout,
+/// or the width that a wide chart needs, shows each layout once, at its own size, and never a
+/// frame of one layout at the size of another.
+fn draw(view: &Rc<View>, core: Core) -> Option<Core> {
+    *view.core.borrow_mut() = Some(core);
+    let reported = report_layout(view);
+    let mut core = view.core.take()?;
+    let mut size = core.observed.buffer();
+    // A page that heard a layout may have given the canvas another size, which the observer has
+    // not seen yet. The frame takes that size in the dimensions that changed, to the whole CSS
+    // pixel, and the observer's next size corrects it to the device pixel.
+    if let Some(shown) = shown_size(&view.canvas).filter(|_| reported) {
+        for dimension in 0..2 {
+            if (shown[dimension] - core.observed.size[dimension]).abs() >= 1.0 {
+                size[dimension] = shown[dimension];
+            }
+        }
     }
+    let dimensions = fit(size, core.observed.scale, core.max_texture);
+    if (dimensions.size, dimensions.scale) != core.buffer {
+        core.buffer = (dimensions.size, dimensions.scale);
+        core.canvas.resize(dimensions);
+    }
+    core.canvas
+        .set_background(canvas_background(view.scheme.get(), view.transparent));
+    if let Err(error) = core.canvas.render() {
+        log(&format!(
+            "avenger-chart-web: a frame failed to draw: {error}"
+        ));
+    }
+    Some(core)
 }
 
 /// Draws in the browser's next frame, once however many changes ask for it.
@@ -1198,6 +1319,22 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
     }
 }
 
+/// The device pixels of the content box of an observer's entry, where the browser gives them.
+fn device_pixels(entry: &ResizeObserverEntry) -> Option<[f32; 2]> {
+    let number = |object: &JsValue, key: &str| {
+        Reflect::get(object, &JsValue::from_str(key))
+            .ok()
+            .and_then(|value| value.as_f64())
+    };
+    let sizes = Reflect::get(entry, &JsValue::from_str("devicePixelContentBoxSize")).ok()?;
+    let first = Reflect::get_u32(&sizes, 0).ok()?;
+    let pixels = [
+        number(&first, "inlineSize")? as f32,
+        number(&first, "blockSize")? as f32,
+    ];
+    pixels.iter().all(|&length| length >= 1.0).then_some(pixels)
+}
+
 /// Follows the size of the canvas.
 fn observe(view: &Rc<View>) -> Result<(), JsValue> {
     let weak = Rc::downgrade(view);
@@ -1211,11 +1348,27 @@ fn observe(view: &Rc<View>) -> Result<(), JsValue> {
         let rect = entry.content_rect();
         let size = [rect.width() as f32, rect.height() as f32];
         if size.iter().all(|&length| length >= 1.0) {
-            push(&view, Input::Resize(size, pixel_ratio()));
+            let observed = Observed {
+                size,
+                scale: pixel_ratio(),
+                pixels: device_pixels(&entry),
+            };
+            push(&view, Input::Resize(observed));
         }
     });
     let observer = ResizeObserver::new(callback.as_ref().unchecked_ref())?;
-    observer.observe(&view.canvas);
+    // The observer follows the device pixels of the canvas's content box, which change with the
+    // place of the canvas too, where the browser observes them, and its CSS size elsewhere.
+    let options = Object::new();
+    let device = JsValue::from_str("device-pixel-content-box");
+    let _ = Reflect::set(&options, &JsValue::from_str("box"), &device);
+    let follows = Reflect::get(&observer, &JsValue::from_str("observe"))
+        .ok()
+        .and_then(|observe| observe.dyn_into::<Function>().ok())
+        .is_some_and(|observe| observe.call2(&observer, &view.canvas, &options).is_ok());
+    if !follows {
+        observer.observe(&view.canvas);
+    }
     *view.observer.borrow_mut() = Some((observer, callback));
     Ok(())
 }

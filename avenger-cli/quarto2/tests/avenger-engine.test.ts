@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { autoStretchFor, colorSchemesFor, execute, imageFor, interactiveFor, record } from "../_extensions/avenger/src/avenger-engine.ts";
+import { colorSchemesFor, execute, imageFor, interactiveFor, record } from "../_extensions/avenger/src/avenger-engine.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 process.env.AVENGER = join(here, "fake-avenger.mjs");
@@ -38,7 +38,7 @@ test("the record holds each cell's outputs by its unit's id", async () => {
   process.env.FAKE_REQUEST = requested;
   process.env.FAKE_STATUS = "0";
   process.env.FAKE_RESPONSE = JSON.stringify({
-    protocol: 1,
+    protocol: 2,
     cells: [
       { number: 1, line: 5, outputs: [] },
       { number: 2, line: 9, outputs: [svg] },
@@ -60,10 +60,13 @@ test("the record holds each cell's outputs by its unit's id", async () => {
   const request = JSON.parse(readFileSync(requested, "utf8"));
   assert.deepEqual(
     [request.protocol, request.document, request.text, request.image, request.error],
-    [1, "/project/report.qmd", "# Text", { format: "svg", scale: 1 }, false],
+    [2, "/project/report.qmd", "# Text", { format: "svg", scale: 1 }, false],
   );
   assert.deepEqual(request.colorSchemes, ["light"]);
-  assert.deepEqual([request.interactive, request.projectDir, request.autoStretch], [true, "/project", false]);
+  assert.deepEqual(
+    [request.interactive, request.projectDir],
+    [true, "/project"],
+  );
   // A response without a header adds nothing to the page's header, and the record asks for no
   // page dependencies of Jupyter's.
   assert.deepEqual((result as unknown as { includes: unknown }).includes, {});
@@ -74,7 +77,7 @@ test("the header of a page with interactive charts goes in the page's header onc
   process.env.FAKE_REQUEST = join(mkdtempSync(join(tmpdir(), "avenger-")), "request.json");
   process.env.FAKE_STATUS = "0";
   const header = '<script type="module">/* the loader */</script>\n';
-  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 1, cells: [{ number: 1, line: 5, outputs: [] }], header });
+  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 2, cells: [{ number: 1, line: 5, outputs: [] }], header });
   const result = (await execute(options("# Text", [unit("a", 5)]))) as unknown as {
     includes: Record<string, string[]>;
   };
@@ -87,7 +90,7 @@ test("avenger's warnings print with the document's path", async (t) => {
   process.env.FAKE_REQUEST = join(mkdtempSync(join(tmpdir(), "avenger-")), "request.json");
   process.env.FAKE_STATUS = "0";
   const warnings = ["cell 1 stays an image"];
-  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 1, cells: [{ number: 1, line: 5, outputs: [] }], warnings });
+  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 2, cells: [{ number: 1, line: 5, outputs: [] }], warnings });
   const warn = t.mock.method(console, "warn", () => {});
   await execute(options("# Text", [unit("a", 5)]));
   assert.deepEqual(
@@ -100,7 +103,7 @@ test("a theme of a dark and a light variant asks for light, then dark", async ()
   const requested = join(mkdtempSync(join(tmpdir(), "avenger-")), "request.json");
   process.env.FAKE_REQUEST = requested;
   process.env.FAKE_STATUS = "0";
-  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 1, cells: [{ number: 1, line: 5, outputs: [] }] });
+  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 2, cells: [{ number: 1, line: 5, outputs: [] }] });
   const format = {
     pandoc: { to: "html" },
     execute: { error: false },
@@ -116,7 +119,7 @@ test("a response of many chunks keeps its characters of several bytes", async ()
   for (const prefix of ["x", "xy"]) {
     const svg = `<svg>${prefix}` + "\u00e9".repeat(150_000) + "</svg>";
     const output = { output_type: "display_data", data: { "image/svg+xml": svg }, metadata: {} };
-    const response = { protocol: 1, cells: [{ number: 1, line: 5, outputs: [output] }] };
+    const response = { protocol: 2, cells: [{ number: 1, line: 5, outputs: [output] }] };
     const file = join(mkdtempSync(join(tmpdir(), "avenger-")), "response.json");
     writeFileSync(file, JSON.stringify(response));
     process.env.FAKE_RESPONSE_FILE = file;
@@ -155,7 +158,7 @@ test("a q2 that doesn't write the cells of a record is an error", async () => {
 
 test("a failed request fails the execute with avenger's error", async () => {
   process.env.FAKE_STATUS = "1";
-  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 1, error: "report.qmd:6:1: error: nope" });
+  process.env.FAKE_RESPONSE = JSON.stringify({ protocol: 2, error: "report.qmd:6:1: error: nope" });
   await assert.rejects(execute(options("# Text", [unit("a", 5)])), /report.qmd:6:1: error: nope/);
   process.env.FAKE_RESPONSE = "not JSON";
   await assert.rejects(execute(options("# Text", [unit("a", 5)])), /avenger answered no response/);
@@ -185,12 +188,9 @@ test("a theme and an output format pick the color schemes of the charts", () => 
   assert.deepEqual(colorSchemesFor(both, "typst"), ["light"]);
 });
 
-test("an output format that runs scripts draws charts with tools interactively", () => {
+test("an output format that runs scripts draws charts in canvases", () => {
   for (const to of ["html", "html5", "dashboard", "revealjs"]) assert.ok(interactiveFor(to), to);
   for (const to of ["epub", "typst", "docx", "gfm"]) assert.ok(!interactiveFor(to), to);
-  // Only revealjs stretches a figure alone on a slide.
-  assert.ok(autoStretchFor("revealjs"));
-  for (const to of ["html", "dashboard"]) assert.ok(!autoStretchFor(to), to);
 });
 
 test("an output format picks the image of cells without their own", () => {

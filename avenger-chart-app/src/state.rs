@@ -299,9 +299,15 @@ pub struct ChartAppState {
     declarations: Vec<Declaration>,
     pub(crate) plots: Vec<EvaluatedPlot>,
     pub(crate) warnings: Vec<EvalWarning>,
-    /// The size that a chart of widget leaves alone lays out at for the width of the app, as of
-    /// the last evaluation.
+    /// Whether the host leaves the height of the app free, so the chart lays out at the width of
+    /// the app and at the height that it needs at that width.
+    pub(crate) free_height: bool,
+    /// The size that the chart needs at the width of the app, as of the last evaluation: of every
+    /// chart under a free height, and otherwise of a chart of widget leaves alone.
     pub(crate) content_size: Option<[f32; 2]>,
+    /// The width that the chart needs, as of the last evaluation, while the app is narrower than
+    /// it or near it.
+    pub(crate) min_width: Option<f32>,
     /// The scales that navigations move in place of the scales whose domains read a selection,
     /// by plot and channel, until the next build writes them to their selections.
     pub(crate) moved: Vec<(Identity, Channel, ConfiguredScale)>,
@@ -345,7 +351,9 @@ impl ChartAppState {
             declarations,
             plots: Vec::new(),
             warnings: Vec::new(),
+            free_height: false,
             content_size: None,
+            min_width: None,
             moved: Vec::new(),
             updates,
             on_change,
@@ -387,13 +395,26 @@ impl ChartAppState {
         &self.warnings
     }
 
-    /// The size that a chart of widget leaves alone lays out at for the width of the app: that
-    /// width, and the height that its widgets need at it, whatever the height of the app. `None`
-    /// for a chart with a plot, which takes the size of the app, and before the first
-    /// evaluation. A host that gives the chart the height of its content reads it after each
-    /// build.
+    /// The size that the chart needs at the width of the app, which a host that gives the chart
+    /// the height of its content reads after each build. Under [`ChartApp::free_height`], it is
+    /// the size that the chart laid out at: the width of the app, and the height that the chart
+    /// needs at it. Otherwise it is that size for a chart of widget leaves alone, whatever the
+    /// height of the app, and `None` for a chart with a plot, which takes the size of the app.
+    /// `None` before the first evaluation.
+    ///
+    /// [`ChartApp::free_height`]: crate::ChartApp::free_height
     pub fn content_size(&self) -> Option<[f32; 2]> {
         self.content_size
+    }
+
+    /// The smallest width at which the chart lays out inside the app, while the app is narrower
+    /// than it or within a few pixels of it: the width that holds the plots of a fixed width, the
+    /// columns of a wrap at their minimum, and the guides. In a narrower app the chart reaches
+    /// past the right edge, so a host that scrolls gives the app at least this width, and reads
+    /// it after each build. `None` while the chart fits with room, and before the first
+    /// evaluation.
+    pub fn min_width(&self) -> Option<f32> {
+        self.min_width
     }
 
     /// The names of the chart's modes that are on, which decide the tools that are active.
