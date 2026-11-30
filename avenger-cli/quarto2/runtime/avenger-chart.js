@@ -11,15 +11,30 @@
 //     <script type="application/vnd.avenger.chart+base64">…</script>
 //   </avenger-chart>
 //
-// A chart of widgets alone takes the height that its widgets need at the width of the element,
-// whatever its `height`, which is the room that the element keeps before its view lays the chart
-// out. With the attribute `fill`, the element takes at least the width of its container, so a
-// panel of widgets fills the sidebar of a dashboard.
+// With the attribute `out-width`, the element takes the size that its container gives it: its
+// width is a share of the width of its container, such as `out-width="100%"`, or a length in CSS
+// pixels, such as `out-width="480"`, and its height is the height that its chart needs at that
+// width, which its view reports after each layout. A plot without a size keeps the height of its
+// styles, a plot that keeps its aspect grows with its width, and a wrap stands its panels in more
+// rows in a narrower element. Until the first layout, the element keeps the room of its `height`.
+// A panel of widgets with `out-width="100%"` fills the sidebar of a dashboard.
+//
+// In a card of a Quarto dashboard that fills, the element fills the card, with or without
+// `out-width`: its chart lays out at the width and the height of the card. In a row that flows and
+// in a card that does not fill, it has the sizes of the paragraphs above.
+//
+// The attribute `fixed` names the dimensions that the element keeps at its `width` and its
+// `height` in every container: `fixed="width"`, `fixed="height"`, or `fixed="width height"`.
+//
+// Without `out-width`, a chart of widgets alone still takes the height that its widgets need at
+// the width of the element, whatever its `height`.
 //
 // An element creates its view as it nears the screen and frees it as it leaves, and keeps the
 // state of its selections, its variables, and its modes for its next view. Inside a Quarto figure or cell, it hides
 // the chart's images once its canvas draws, and shows them again when the view goes away, so a
-// page without WebGPU keeps its images.
+// page without WebGPU keeps its images. An element with `out-width`, or whose view laid its chart
+// out at a height of its own, keeps its room when the view goes away, and its images stay hidden,
+// since the page scales them to another size.
 //
 // Once the element is defined, a page listens to the reader's changes as `avenger-change` events,
 // whose `detail` is the view's change, `{ bytes, selections, variables, modes, settled }`, and
@@ -301,10 +316,14 @@ class AvengerChart extends HTMLElement {
     this.replaced = false;
     /** Whether the view drew its first frame, after it applied the saved state and the calls. */
     this.drawn = false;
+    /** Whether the element is an item that fills a card, while its view shows. */
+    this.filling = false;
     /** The graph that the element takes its chart from, once it joins it. */
     this.group = undefined;
-    /** The height that the last view laid a chart of widgets alone out at, or none. */
+    /** The height that the last view reported for its chart's layout, or none. */
     this.laidOut = undefined;
+    /** Whether a canvas of the element has shown in place of its images. */
+    this.appeared = false;
   }
 
   connectedCallback() {
@@ -318,23 +337,77 @@ class AvengerChart extends HTMLElement {
     far.observe(this);
   }
 
-  static observedAttributes = ["width", "fill"];
+  static observedAttributes = ["width", "out-width", "fixed"];
 
   attributeChangedCallback() {
     if (this.isConnected) this.fit();
   }
 
+  /** Whether the element keeps `dimension`, `width` or `height`, at its attribute's size. */
+  fixed(dimension) {
+    return (this.getAttribute("fixed") ?? "").split(/\s+/).includes(dimension);
+  }
+
   /**
-   * Gives the element its width: the width of its `width`, or less in a narrower container, where
-   * the chart lays out again at the width it gets, as its image would shrink. With `fill`, it
-   * takes at least the width of its container, as a chart of widgets alone does in the sidebar of
-   * a dashboard. Where its container takes the width of its content, as the toolbar of a
-   * dashboard does, the element has the width of its `width` in both cases.
+   * The width of the element's output, from `out-width`: `{ share }`, a percentage of the width of
+   * its container, or `{ pixels }`, a length in CSS pixels. None without the attribute, and for an
+   * element whose width is fixed.
+   */
+  outWidth() {
+    const text = this.getAttribute("out-width")?.trim();
+    const number = Number.parseFloat(text);
+    if (!(number > 0) || this.fixed("width")) return undefined;
+    return text.endsWith("%") ? { share: number } : { pixels: number };
+  }
+
+  /**
+   * Whether the element stands in a card of a Quarto dashboard that fills: the display of its
+   * output is a container of items that fill, in the body of a card, and neither the body nor
+   * the row or the column that holds the card flows, as q2 marks them.
+   */
+  inFillCard() {
+    if (!this.parentElement?.classList.contains("html-fill-container")) return false;
+    const body = this.closest(".card-body");
+    if (!body || body.classList.contains("flow")) return false;
+    return this.closest("[data-layout]")?.getAttribute("data-layout") !== "flow";
+  }
+
+  /** Whether the element takes the height of a card that fills, and not a height of its own. */
+  fillsHeight() {
+    return !this.fixed("height") && this.inFillCard();
+  }
+
+  /**
+   * Whether the element takes the height that its chart needs at its width, which its view
+   * reports: with `out-width`, unless its height is fixed or a card gives it one.
+   */
+  freeHeight() {
+    return Boolean(this.outWidth()) && !this.fixed("height") && !this.fillsHeight();
+  }
+
+  /**
+   * Gives the element its width. In a card that fills, it is the width of the card. With
+   * `out-width`, it is that share of the width of its container, or that length. Otherwise it is
+   * the width of its `width`. A length is less in a narrower container, where the chart lays out
+   * again at the width it gets, as its image would shrink. Where its container takes the width of
+   * its content, as the toolbar of a dashboard does, a share gives the element the width of its
+   * `width`.
    */
   fit() {
-    this.style.width = `${this.size()[0]}px`;
-    this.style.maxWidth = "100%";
-    this.style.minWidth = this.hasAttribute("fill") ? "100%" : "";
+    const out = this.outWidth();
+    if (!this.fixed("width") && this.inFillCard()) {
+      this.style.width = "100%";
+      this.style.minWidth = "";
+      this.style.maxWidth = "";
+    } else if (out?.share) {
+      this.style.width = `${this.size()[0]}px`;
+      this.style.minWidth = `${out.share}%`;
+      this.style.maxWidth = `${out.share}%`;
+    } else {
+      this.style.width = `${out?.pixels ?? this.size()[0]}px`;
+      this.style.minWidth = "";
+      this.style.maxWidth = "100%";
+    }
   }
 
   disconnectedCallback() {
@@ -347,8 +420,8 @@ class AvengerChart extends HTMLElement {
   }
 
   /**
-   * The width of the element's `width`, and its height: the height that its view laid a chart of
-   * widgets alone out at, or its `height`.
+   * The width of the element's `width`, and its height: the height that its last view reported
+   * for its chart's layout, or its `height`.
    */
   size() {
     const width = Number(this.getAttribute("width")) || 300;
@@ -417,7 +490,10 @@ class AvengerChart extends HTMLElement {
     const transparent = schemes.length > 1;
     const canvas = document.createElement("canvas");
     const [, height] = this.size();
-    // The canvas takes the width of the element.
+    // The canvas takes the width of the element. In a card that fills, it takes the height of the
+    // element once the element shows, and the height of the chart until then.
+    const fills = this.fillsHeight();
+    const free = this.freeHeight();
     canvas.style.width = "100%";
     canvas.style.height = `${height}px`;
     canvas.style.display = "block";
@@ -429,10 +505,13 @@ class AvengerChart extends HTMLElement {
         colorScheme: transparent ? pageScheme() : schemes[0],
         transparent,
         reports: this.getAttribute("reports") ?? (this.group ? "every" : "settled"),
-        // A chart of widgets alone takes the height that its widgets need at the canvas's width,
-        // which changes as the width does: the items of a check box list stand in a row where
-        // they fit, and in a column where they do not.
+        freeHeight: free,
+        // The canvas takes the height that the chart needs at its width, which changes as the
+        // width does: a wrap stands its panels in more rows, and the items of a check box list
+        // stand in a row where they fit, and in a column where they do not. The view reports it
+        // for every chart under a free height, and otherwise for a chart of widgets alone.
         onLayout: ({ height }) => {
+          if (fills) return;
           this.laidOut = height;
           canvas.style.height = `${height}px`;
         },
@@ -454,6 +533,7 @@ class AvengerChart extends HTMLElement {
     }
     this.view = view;
     this.canvas = canvas;
+    this.filling = fills;
     // The state of the last view, and the calls since, apply before the first frame shows. A first
     // view starts from the selections and the variables of its group, which changed before the
     // element joined it.
@@ -470,10 +550,24 @@ class AvengerChart extends HTMLElement {
     if (this.view !== view) return;
     // The view has applied the saved state and the calls, which its state now holds.
     this.drawn = true;
+    this.appeared = true;
     this.pending = [];
     this.style.height = "";
     this.style.overflow = "";
     this.hideImages();
+    if (fills) this.fill(canvas);
+  }
+
+  /**
+   * Makes the element an item that fills the display of its output, a column of flexible items of
+   * a card, and gives `canvas` the size of the element.
+   */
+  fill(canvas) {
+    this.classList.add("html-fill-item");
+    this.style.position = "relative";
+    canvas.style.position = "absolute";
+    canvas.style.inset = "0";
+    canvas.style.height = "100%";
   }
 
   /** Draws the element's chart in the page's scheme. */
@@ -499,7 +593,16 @@ class AvengerChart extends HTMLElement {
     this.view = undefined;
     this.canvas?.remove();
     this.canvas = undefined;
-    if (this.replaced) {
+    if (this.filling) {
+      this.classList.remove("html-fill-item");
+      this.style.position = "";
+      this.filling = false;
+    }
+    // The images of a chart with `out-width`, and of a chart that its view laid out at a height
+    // of its own, have another size than its canvas, as pictures that the page scales. So once
+    // its canvas has shown, the element keeps its room in their place.
+    const resized = this.laidOut !== undefined || this.outWidth() !== undefined;
+    if (this.replaced || (this.appeared && resized)) {
       this.reserve();
     } else {
       this.style.height = "0";
@@ -508,7 +611,10 @@ class AvengerChart extends HTMLElement {
     }
   }
 
-  /** Keeps the room of the element's chart while it has no view, in place of images of another chart. */
+  /**
+   * Keeps the room of the element's chart while it has no view, in place of its images, which
+   * show another chart or have another size.
+   */
   reserve() {
     const [, height] = this.size();
     this.style.height = `${height}px`;
