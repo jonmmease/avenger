@@ -28,7 +28,7 @@ import { dirname, join } from 'node:path';
                        
 
 /** The protocol of the requests to `avenger quarto2-engine` and of its responses. */
-const PROTOCOL = 1;
+const PROTOCOL = 2;
 
 /** A unit of a document that q2 gives its engines: a cell, by its id and its fence's line. */
                        
@@ -63,7 +63,6 @@ const PROTOCOL = 1;
                  
                        
                       
-                       
  
 
 /**
@@ -97,22 +96,14 @@ function imageFor(to        )                   {
 }
 
 /**
- * The output formats whose pages run scripts, where a chart that declares tools draws in a canvas
- * with them. q2 writes epub as HTML too, but epub readers rarely run scripts.
+ * The output formats whose pages run scripts, where a chart draws in a canvas, with the tools that
+ * it declares. q2 writes epub as HTML too, but epub readers rarely run scripts.
  */
 const INTERACTIVE_FORMATS = new Set(["html", "html4", "html5", "dashboard", "revealjs"]);
 
-/** Whether the output format `to` draws charts with tools interactively. */
+/** Whether the output format `to` draws charts in canvases. */
 function interactiveFor(to        )          {
   return INTERACTIVE_FORMATS.has(to.split(/[+-]/)[0]);
-}
-
-/**
- * Whether the output format `to` stretches a figure that is alone on a slide, as revealjs does,
- * which lifts its image out and drops its other outputs unless the image has a set size.
- */
-function autoStretchFor(to        )          {
-  return to.split(/[+-]/)[0] === "revealjs";
 }
 
 /** The output formats whose pages switch between a light and a dark theme with q2's toggle. */
@@ -130,7 +121,10 @@ function colorSchemesFor(theme         , to        )                {
   return dark ? ["light", "dark"] : ["light"];
 }
 
-/** The options that only change how q2's core writes a cell, never what avenger computes. */
+/**
+ * The options that only change how q2's core writes a cell, never what avenger computes.
+ * `out-width` is not one of them: a chart with one draws in a canvas, which fills that width.
+ */
 const PRESENTATION_OPTIONS = [
   "echo",
   "output",
@@ -159,7 +153,6 @@ const PRESENTATION_OPTIONS = [
   "column",
   "fig-env",
   "fig-pos",
-  "out-width",
   "out-height",
   "classes",
   "fig-column",
@@ -211,7 +204,9 @@ function record(
         granularity: "document",
         presentationCellOptions: PRESENTATION_OPTIONS,
         presentationExecuteKeys: PRESENTATION_OPTIONS,
-        documentKeys: ["fig-width", "fig-height", "fig-format", "fig-dpi"],
+        // The block `avenger` holds the `out-width` of the cells and whether the charts are
+        // static.
+        documentKeys: ["fig-width", "fig-height", "fig-format", "fig-dpi", "avenger"],
       },
     },
   };
@@ -289,7 +284,6 @@ async function execute(options                )                         {
     interactive: interactiveFor(to),
     // A file that q2 renders alone, outside a project, has its outputs beside it.
     projectDir: options.projectDir || dirname(options.target.input),
-    autoStretch: autoStretchFor(to),
   };
   const env = (options                                                            ).executeEnv;
   const { cells, header, warnings } = await runAvenger(request, env ?? {});
@@ -365,4 +359,4 @@ const engine                           = {
   },
 };
 
-export { PROTOCOL, autoStretchFor, colorSchemesFor, engine as default, execute, imageFor, interactiveFor, record, runAvenger };
+export { PROTOCOL, colorSchemesFor, engine as default, execute, imageFor, interactiveFor, record, runAvenger };

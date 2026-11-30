@@ -5,9 +5,59 @@ The engine extension that runs the `{avenger-sql}` cells of a Quarto 2 document 
 - `_extensions/avenger/`: the extension. `src/avenger-engine.ts` is its source, and `dist/avenger-engine.js`, committed, is its bundle, which `q2 call build-ts-extension` builds in this folder, or `npm run build` here.
 - `grammars/avenger-sql/`: the grammar that q2 highlights the cells' code with, from tree-sitter-avenger-sql, which `quarto2-init` writes to a project's `_quarto/grammars/avenger-sql/`. `scripts/sync-grammar.mjs --grammar-root PATH` copies it from a checkout of tree-sitter-avenger-sql whose wasm is built (`node scripts/build_wasm.mjs` there), adds the export `tree_sitter_avenger-sql` that q2 looks for, renames the two captures that q2's palette names otherwise, and records the grammar's commit in `UPSTREAM`. `--check` compares a sync with the committed files.
 - `runtime/`: the runtime of interactive charts, which the binary embeds and the engine writes to a project's `_avenger/runtime/`, with its hash, which the pages' URLs carry: the WebAssembly modules of avenger-chart-web, which draws charts, and of avenger-query-web, which holds avenger-chart-web's library and runs the documents' graphs, each as gzip with its glue, of which a page loads avenger-query-web's when one of its charts runs again in it and the smaller avenger-chart-web's otherwise, avenger-chart-web's `<avenger-chart>` element, and `RUNTIME`, the Git trees of the libraries, of the crates that read the graphs, and of the crates that evaluate and draw a chart, which the build saw, DataFusion's version, and the chart format's version, which a test checks against the checkout. `scripts/build-runtime.sh` builds it as one snapshot, after a committed change of those crates or a change of the chart format.
-- `loader.js`: the loader that the engine puts in a page's header, with the page's configuration, which imports the runtime when the page's first chart nears the screen.
+- `loader.js`: the loader that the engine puts in a page's header, with the page's configuration, which imports the runtime when the page's first chart is within one screen of the screen.
 - `tests/avenger-engine.test.ts`: its tests with a fake `avenger`, `node --test tests/*.test.ts` with Node 24, which runs TypeScript by stripping its types.
 - `tests/e2e.mjs`: renders of the documents of `tests/fixtures/` in a temporary project that takes the extension by `q2 add` of this folder, with `avenger` from `AVENGER` or `PATH`.
+
+## The size of a chart in a page
+
+A chart of a page draws in a canvas and takes the width of its container, as it takes the size of its window in `avenger view`. Its height is the height that it needs at that width. The page gives the chart the dimensions that its container fixes, and the chart decides the rest:
+
+| Container | The page gives | The chart decides |
+|---|---|---|
+| An article, or a row of a dashboard that flows | The width of the container, or the `out-width` of it | Its height at that width |
+| A card of a dashboard that fills | The width and the height | Nothing: it lays out in the card |
+| A cell with `fig-width` or `fig-height` | That size, fixed, in that dimension | The other dimension, when it is free |
+
+The sizes of a script and of a stylesheet mean in a page what they mean in a window:
+
+- A plot without a `width` or a `height` takes the width that it gets. Its height is 200 pixels. A plot that is alone in its chart is taller in a wider chart: 300 pixels from a width of 450, 375 from 600, and 450 from 720. These heights are rules of the base stylesheet, and a rule of a project's stylesheet, such as `plot { contain-intrinsic-height: 300; }`, takes their place.
+- `width => 400` on a mark fixes the width of its plot at every width of the chart. On a page narrower than the chart then needs, the chart scrolls sideways.
+- `coord => cartesian(aspect_ratio => 1.5)` keeps the shape of the plot, so its height follows its width. The rule `plot { aspect-ratio: 3 / 2 }` of a project's stylesheet does that for every chart.
+- A `facet_wrap` takes the columns that fit its width, so its panels stand in more rows on a narrower page.
+
+A cell narrows its chart with `out-width`, a percentage of the width of its container or a length in pixels:
+
+````markdown
+```{avenger-sql}
+#| out-width: 60%
+FROM cars
+|> AGGREGATE mark_symbol(x => weight, y => mpg) AS chart
+```
+````
+
+A document sets the options of its cells in a block `avenger` of its front matter, and a project sets them in its `_quarto.yml`:
+
+```yaml
+avenger:
+  out-width: 80%
+  static: true
+```
+
+- `out-width` is the width of the output of each cell without its own.
+- `static: true` makes every chart of the document an image at its natural size, and its page loads no runtime.
+
+A document's `fig-width` and `fig-height` size the charts of its cells without their own.
+
+### Images and canvases
+
+A chart of a page is a canvas or an image, and not both:
+
+- A chart that the page's library draws is a canvas, and has no image. Its element keeps the room of the chart, and draws it when the chart is within one screen of the screen, so the chart has drawn when the reader arrives. The element frees its canvas when the chart is farther than a screen and a half, and keeps its room. Until the chart first draws, the room has the height of the chart at its natural size, so the page moves once when a chart draws at another height.
+- A chart that the page's library does not draw, such as a chart of a geo plot or of image marks, and a chart whose message is above 4 MB, are images at their natural sizes.
+- Every chart of a document with `static: true` is an image at its natural size: the size of its own widths and heights, where a plot without one counts at 200 pixels each way. q2 gives the image of a cell with its own `out-width` that width, as a picture that it scales, and the `out-width` of the block has no effect on an image. A cell's `fig-format` and `fig-dpi` apply to images alone.
+
+A chart of a canvas shows as empty room where the page cannot draw it: without scripts, in a browser without WebGPU, in a page opened from disk, and in a print of a part of the page that the reader has not scrolled near. `static: true` gives a document images for those readers.
 
 ## Widgets and dashboards
 

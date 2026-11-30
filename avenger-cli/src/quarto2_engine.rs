@@ -13,19 +13,27 @@
 //! asks for both, and each value then has an image of each scheme, on a transparent background,
 //! whose class, `light-content` or `dark-content`, shows it only in its scheme.
 //!
-//! An interactive request, of an HTML format that runs scripts, gives each chart that declares a
-//! tool, a widget, or a mode an `<avenger-chart>` element too, after its images, which draws the
-//! chart in a canvas with its tools. The engine then writes the runtime of interactive charts to
-//! the q2 project's `_avenger/` folder, and the response holds the page's `header`, which loads
-//! the runtime once, when the first chart nears the screen. A chart whose cell names a selection,
-//! which it restyles by or filters by, acts in the page too, and so does a chart whose query
-//! reads a variable that a widget of the document sets, in a cell before the widget's or after it. When the query of one
-//! of them reads the selection or the variable, the page loads the runtime's larger library,
-//! which runs the graph of the document's queries with the clauses of the selections and the
-//! values of the widgets. Otherwise each element holds its own chart and restyles by the other
-//! charts' selections, with the smaller library. A chart whose message is too large to
-//! hold in a page, or a runtime that does not write, leaves the charts as images, and the
-//! response's `warnings` say so.
+//! An interactive request, of an HTML format that runs scripts, gives each chart an
+//! `<avenger-chart>` element in place of its images, which draws the chart in a canvas, with its
+//! tools, as the chart nears the screen. The element takes the width of its container, or the
+//! `out-width` of its cell or of the block `avenger` of its document's front matter, and the
+//! height that the chart needs at that width. In a card of a dashboard that fills, it takes the
+//! card. A cell's `fig-width` and `fig-height`, or its document's, fix the dimensions that they
+//! name. The element keeps the room of the chart's natural height until the chart draws.
+//!
+//! The engine then writes the runtime of the charts to the q2 project's `_avenger/` folder, and
+//! the response holds the page's `header`, which loads the runtime once, when the first chart
+//! nears the screen. When the query of a chart reads a selection or a variable that a widget of
+//! the document sets, the page loads the runtime's larger library, which runs the graph of the
+//! document's queries with the clauses of the selections and the values of the widgets.
+//! Otherwise each element holds its own chart and restyles by the other charts' selections,
+//! with the smaller library.
+//!
+//! A chart with a geo plot or an image mark, which the runtime does not draw, is an image at its
+//! natural size. So is a chart whose message is too large to hold in a page, and every chart
+//! when the runtime does not write, and the response's `warnings` say so. A document whose
+//! block `avenger` sets `static: true` keeps every chart an image, and its page loads no
+//! runtime.
 //!
 //! A request in another protocol, or one whose document or project doesn't load, writes an error
 //! and exits with status 1, as does a failing cell whose errors are no output.
@@ -34,7 +42,7 @@ use std::path::PathBuf;
 
 use avenger_chart::{results::Shape, Chart};
 use avenger_sql_project::{
-    qmd::{FigFormat, Qmd},
+    qmd::{FigFormat, OutWidth, Qmd},
     ChartQuery,
 };
 use avenger_style::ColorScheme;
@@ -53,7 +61,7 @@ use crate::{
 
 /// The protocol of the requests and the responses, which a change of either raises after the
 /// first release of avenger with `quarto2-init`.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// Pixels to the inch of a cell's `fig-width` and `fig-height`, as CSS has it.
 const PIXELS_PER_INCH: f64 = 96.0;
@@ -71,16 +79,12 @@ struct Request {
     /// The document's `execute: error`.
     #[serde(default)]
     error: bool,
-    /// Whether the output format runs scripts, so charts with tools draw in canvases.
+    /// Whether the output format runs scripts, so charts draw in canvases.
     #[serde(default)]
     interactive: bool,
     /// The q2 project's folder, whose `_avenger/` holds the runtime of interactive charts.
     #[serde(default)]
     project_dir: Option<PathBuf>,
-    /// Whether the format stretches a figure that is alone on a slide, as revealjs does, which
-    /// lifts its image out and drops its other outputs unless the image has a set size.
-    #[serde(default)]
-    auto_stretch: bool,
 }
 
 /// The answer to a request: each cell's outputs, the header of a page with interactive charts,
@@ -92,7 +96,7 @@ struct Answer {
 }
 
 /// The largest message of a chart that a page holds inline for its canvas. A larger chart, whose
-/// data would weigh the page down beside its images, stays an image.
+/// data would weigh the page down, stays an image.
 const MAX_INTERACTIVE_BYTES: usize = 4 * 1024 * 1024;
 
 /// The image of a cell without its own `fig-format`.
@@ -205,9 +209,10 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     let renderer = Renderer::new(&options)?;
     let chart = file.to_string_lossy().into_owned();
     let mut warnings = Vec::new();
-    // The q2 project that holds the runtime, for an interactive request. A folder that does not
-    // resolve leaves the charts as images.
-    let project_dir = match (request.interactive, &request.project_dir) {
+    // The q2 project that holds the runtime, for an interactive request of a document that does
+    // not keep its charts static. A folder that does not resolve leaves the charts as images.
+    let live = request.interactive && document.options.static_charts != Some(true);
+    let project_dir = match (live, &request.project_dir) {
         (true, Some(dir)) if !dir.as_os_str().is_empty() => match std::fs::canonicalize(dir) {
             Ok(dir) => Some(dir),
             Err(error) => {
@@ -246,10 +251,12 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
             _ => scale,
         };
         let inches = |side: Option<f64>| side.map(|inches| (inches * PIXELS_PER_INCH) as f32);
+        // An option of the cell takes the place of the document's.
         options.size = [
-            inches(cell.options.fig_width),
-            inches(cell.options.fig_height),
+            inches(cell.options.fig_width.or(document.options.fig_width)),
+            inches(cell.options.fig_height.or(document.options.fig_height)),
         ];
+        let out_width = cell.options.out_width.or(document.options.out_width);
         options.scale = scale;
         let drawn = match project.aim(&format!("{chart}#{number}")) {
             Ok(aim) => {
@@ -278,15 +285,14 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                 let chart =
                     value.filter(|chart| project_dir.is_some() && browser_draws(chart.root()));
                 if let (Some(chart), Some(size)) = (chart, size) {
-                    let sized = size_attributes(&chart, size, options.size[0]);
+                    let fixed = options.size.map(|side| side.is_some());
+                    let sized = size_attributes(size, fixed, out_width);
                     drawable.push(Drawable {
                         number,
                         response: responses.len(),
                         chart,
                         query,
-                        size,
                         sized,
-                        svg: format != Format::Png,
                     });
                 }
                 outputs
@@ -312,19 +318,17 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
         response["outputs"] = Value::Array(outputs);
         responses.push(response);
     }
-    let graphed = elements(
-        drawable,
-        request.auto_stretch,
-        &mut responses,
-        &mut warnings,
-    )?;
-    let interactive = !graphed.is_empty();
-    // A runtime that does not write leaves the page without its loader, so the charts show their
+    let mut acting = elements(drawable, &mut warnings)?;
+    // A runtime that does not write leaves the page without its loader, so the charts keep their
     // images.
-    let header = match (interactive, project_dir) {
+    let header = match (!acting.is_empty(), project_dir) {
         (true, Some(dir)) => match quarto2_runtime::write(&dir) {
             Ok(folder) => {
-                let library = graph(&dir, &graphed, &mut responses, &mut warnings).await;
+                let library = graph(&dir, &mut acting, &mut warnings).await;
+                // A chart that acts in the page has its element in place of its images.
+                for element in acting {
+                    responses[element.response]["outputs"] = json!([element.output]);
+                }
                 let entry = &project.files.manifest().style.stylesheet;
                 let styles = (project.root.as_deref())
                     .and_then(|root| quarto2_runtime::styles(root, entry, &project.stylesheet));
@@ -346,16 +350,14 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
     })
 }
 
-/// A cell whose chart a page can draw: its number, its response, its chart, its query, the size
-/// of its image, the size attributes of its element, and whether its images are SVG.
+/// A cell whose chart a page can draw: its number, its response, its chart, its query, and the
+/// size attributes of its element.
 struct Drawable {
     number: usize,
     response: usize,
     chart: Chart,
     query: Option<ChartQuery>,
-    size: [f32; 2],
     sized: String,
-    svg: bool,
 }
 
 impl Drawable {
@@ -371,114 +373,64 @@ impl Drawable {
     }
 }
 
-/// A cell whose chart acts in the page: its response and the output of its element there, its
-/// query, when it has one, and the size attributes of its element.
+/// A cell whose chart draws in the page: its response, the output of its element, which takes the
+/// place of its images there, its query, when it has one, and the size attributes of its element.
 struct Element {
     response: usize,
-    at: usize,
+    output: Value,
     query: Option<ChartQuery>,
     sized: String,
 }
 
-/// The size attributes of the `<avenger-chart>` element of `chart`, whose image has the natural
-/// size `size`, in a cell whose `fig-width` is `fig_width` pixels, when it sets one.
+/// The size attributes of the `<avenger-chart>` element of a chart whose image has the size
+/// `size`, in a cell whose `fig-width` and `fig-height` set the dimensions of `fixed`, and whose
+/// `out-width` is `out_width`.
 ///
-/// An element has the width and the height of its image, and takes less width on a narrower
-/// page. A chart of widgets alone also fills the width of its container, with `fill`, unless
-/// its cell sets a `fig-width`, which is then its width. It takes the height that its widgets
-/// need at the width that it gets, which the page lays out: the items of a check box list stand
-/// in a row where they fit and in a column where they do not. Its `height` is the room that the
-/// element keeps until the page has laid the chart out.
-fn size_attributes(chart: &Chart, size: [f32; 2], fig_width: Option<f32>) -> String {
+/// An element has the width and the height of its chart's image as its natural size. Its style
+/// gives it the room of that height before the page defines the element, which then keeps the
+/// room until its chart draws. The element takes the width of its container, or its `out-width`
+/// of it, and the height that its chart needs at the width that it gets, which the page lays
+/// out: a plot alone in its chart is taller in a wider element, a wrap stands its panels in more
+/// rows, and the items of a check box list stand in a row where they fit and in a column where
+/// they do not. A width that a `fig-width` fixes takes no `out-width`, and `fixed` names the
+/// dimensions that the element keeps in every container, a card of a dashboard too.
+fn size_attributes(size: [f32; 2], fixed: [bool; 2], out_width: Option<OutWidth>) -> String {
     let [width, height] = size.map(f32::round);
-    let fill = avenger_chart::table::widgets_alone([chart.root()]) && fig_width.is_none();
-    match fill {
-        true => format!("width=\"{width}\" height=\"{height}\" fill"),
-        false => format!("width=\"{width}\" height=\"{height}\""),
+    let mut attributes = format!(
+        "width=\"{width}\" height=\"{height}\" style=\"display: block; height: {height}px\""
+    );
+    if !fixed[0] {
+        match out_width.unwrap_or(OutWidth::Percent(100.0)) {
+            OutWidth::Percent(share) => attributes.push_str(&format!(" out-width=\"{share}%\"")),
+            OutWidth::Pixels(pixels) => attributes.push_str(&format!(" out-width=\"{pixels}\"")),
+        }
     }
+    match fixed {
+        [true, true] => attributes.push_str(" fixed=\"width height\""),
+        [true, false] => attributes.push_str(" fixed=\"width\""),
+        [false, true] => attributes.push_str(" fixed=\"height\""),
+        [false, false] => {}
+    }
+    attributes
 }
 
-/// Gives each cell of `drawable` whose chart acts in the page its `<avenger-chart>` element,
-/// after its images in its response of `responses`, and returns those cells.
-///
-/// A chart that declares a tool or a widget acts in the page, and so does a chart whose part
-/// names a selection, which it restyles by or filters by. A chart whose query
-/// reads a variable that a widget of one of those charts sets acts too, wherever its cell stands,
-/// since the page runs it again when the widget moves. A chart whose message is too large for a
-/// page stays an image, with a warning.
-fn elements(
-    drawable: Vec<Drawable>,
-    auto_stretch: bool,
-    responses: &mut [Value],
-    warnings: &mut Vec<String>,
-) -> Result<Vec<Element>, String> {
-    // The elements of the charts that act by what they declare, and the variables that their
-    // widgets set.
-    let mut built: Vec<Option<Value>> = Vec::with_capacity(drawable.len());
-    let mut set: std::collections::BTreeSet<String> = Default::default();
-    for cell in &drawable {
-        let chart = &cell.chart;
-        let acts = chart.is_interactive() || cell.selects();
-        let element = match acts {
-            true => element(chart, &cell.sized, cell.selects())?,
-            false => None,
-        };
-        if let (true, Some(query)) = (element.is_some(), &cell.query) {
-            set.extend(query.widget_variables().map(str::to_string));
-        }
-        if acts && element.is_none() {
+/// The cells of `drawable`, each with its `<avenger-chart>` element. A chart whose message is too
+/// large for a page stays an image, with a warning.
+fn elements(drawable: Vec<Drawable>, warnings: &mut Vec<String>) -> Result<Vec<Element>, String> {
+    let mut drawn = Vec::with_capacity(drawable.len());
+    for cell in drawable {
+        let Some(output) = element(&cell.chart, &cell.sized, cell.selects())? else {
             warnings.push(too_large(cell.number));
-        }
-        built.push(element);
-    }
-    // The elements of the charts that read one of those variables.
-    let mut acting = Vec::new();
-    for (cell, element_of) in drawable.into_iter().zip(built) {
-        let chart = &cell.chart;
-        let acts = chart.is_interactive() || cell.selects();
-        let follows = (cell.query.as_ref())
-            .is_some_and(|query| query.variable_reads().iter().any(|name| set.contains(name)));
-        let element_of = match (element_of, acts, follows) {
-            (Some(element), _, _) => Some(element),
-            (None, false, true) => {
-                let element = element(chart, &cell.sized, cell.selects())?;
-                if element.is_none() {
-                    warnings.push(too_large(cell.number));
-                }
-                element
-            }
-            _ => None,
-        };
-        let Some(element) = element_of else {
             continue;
         };
-        let Some(outputs) = responses[cell.response]["outputs"].as_array_mut() else {
-            continue;
-        };
-        // An image of a set size is one that revealjs's auto-stretch leaves in its figure, where
-        // it would otherwise lift the image out and drop the element. Elsewhere an image keeps no
-        // set size, which would keep it from shrinking to a narrow page. A PNG has its size
-        // already.
-        if auto_stretch && cell.svg {
-            for output in outputs.iter_mut() {
-                if let Some(metadata) = output["metadata"].as_object_mut() {
-                    let size = json!({
-                        "width": cell.size[0].round(),
-                        "height": cell.size[1].round(),
-                    });
-                    metadata.insert("image/svg+xml".to_string(), size);
-                }
-            }
-        }
-        acting.push(Element {
+        drawn.push(Element {
             response: cell.response,
-            at: outputs.len(),
+            output,
             query: cell.query,
             sized: cell.sized,
         });
-        outputs.push(element);
     }
-    Ok(acting)
+    Ok(drawn)
 }
 
 /// The warning of the cell `number`, whose chart is too large for a page.
@@ -499,18 +451,16 @@ fn too_large(number: usize) -> String {
 /// without one, with a warning.
 async fn graph(
     dir: &std::path::Path,
-    acting: &[Element],
-    responses: &mut [Value],
+    acting: &mut [Element],
     warnings: &mut Vec<String>,
 ) -> quarto2_runtime::Library {
     use quarto2_runtime::Library;
-    let graphed: Vec<(&Element, &ChartQuery)> = (acting.iter())
-        .filter_map(|element| Some((element, element.query.as_ref()?)))
+    let queries: Vec<ChartQuery> = (acting.iter())
+        .filter_map(|element| element.query.clone())
         .collect();
-    if graphed.is_empty() {
+    if queries.is_empty() {
         return Library::Chart;
     }
-    let queries: Vec<ChartQuery> = graphed.iter().map(|(_, query)| (*query).clone()).collect();
     // The graph of the cells' charts, baked in the session of a page, as a file.
     let encoded = async {
         let session = avenger_sql::bake::baked_session()?;
@@ -540,12 +490,13 @@ async fn graph(
             return Library::Chart;
         }
     };
-    for (output, (element, _)) in graphed.iter().enumerate() {
+    let graphed = acting.iter_mut().filter(|element| element.query.is_some());
+    for (output, element) in graphed.enumerate() {
         let html = format!(
             "<avenger-chart {} graph=\"{name}\" output=\"{output}\"></avenger-chart>",
             element.sized,
         );
-        responses[element.response]["outputs"][element.at] = json!({
+        element.output = json!({
             "output_type": "display_data",
             "data": {"text/html": html},
             "metadata": {},

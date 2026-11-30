@@ -1,5 +1,7 @@
 ---
 title: Report
+avenger:
+  static: true
 ---
 
 ```{avenger-sql}

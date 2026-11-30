@@ -36,3 +36,10 @@ FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
 |> WHERE value <= most AND kind IN UNNEST(parity)
 |> AGGREGATE mark_bar(x => bin(value, maxbins => bins), y => COUNT(*)) AS chart
 ```
+
+```{avenger-sql}
+#| title: Values
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND MOD(n * 37, 101) AS value
+|> AGGREGATE mark_symbol(x => n, y => value) AS chart
+```

@@ -5,8 +5,9 @@
 // `avenger_query_web` for a page whose charts run a graph and the smaller `avenger_chart_web` for
 // the others, the names of its fonts, the project's stylesheets, and the color schemes. A module
 // script runs after the page parses, so the page never waits for it. When the first
-// `<avenger-chart>` nears the screen, it imports the runtime's element once, which loads the
-// library and the fonts and draws the charts.
+// `<avenger-chart>` is within one screen of the screen, it imports the runtime's element once, which
+// loads the library and the fonts and draws the charts. Each element keeps the room of its chart
+// until then, by the style that the engine writes on it.
 const config = JSON.parse(document.getElementById("avenger-runtime").textContent);
 const base = new URL(config.runtime, document.baseURI);
 const url = (path) => {
@@ -34,6 +35,6 @@ const observer = new IntersectionObserver(
       )
       .catch((error) => console.warn("avenger-chart: the runtime did not load", error));
   },
-  { rootMargin: "200px" },
+  { rootMargin: "100%" },
 );
 for (const element of document.querySelectorAll("avenger-chart")) observer.observe(element);

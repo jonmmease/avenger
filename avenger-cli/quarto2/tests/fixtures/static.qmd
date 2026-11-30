@@ -1,0 +1,14 @@
+---
+title: Static charts
+avenger:
+  static: true
+---
+
+`static: true` keeps every chart an image, so the page loads no runtime.
+
+```{avenger-sql}
+#| out-width: 60%
+FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
+|> EXTEND MOD(n * 37, 101) AS value
+|> AGGREGATE mark_symbol(x => n, y => value, tools => [navigate(), tooltip()]) AS chart
+```
