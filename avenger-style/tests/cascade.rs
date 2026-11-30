@@ -349,9 +349,14 @@ fn a_resize_keeps_the_styles_within_a_breakpoint() {
     let (tree, _) = chart();
     let table = with("@container (width < 400px) { axis > label { angle: 45; } }");
     let wide = styles(&table, &tree, &HostInputs::sized(800.0, 600.0));
-    // No value reads the size of the host box, so only crossing the breakpoint needs new styles.
-    assert!(!wide.needs_update(&HostInputs::sized(500.0, 300.0)));
+    // No value reads the size of the host box, so only crossing a breakpoint needs new styles:
+    // the stylesheet's, or one of the base stylesheet's, which are at 450, 600, and 720 pixels.
+    assert!(!wide.needs_update(&HostInputs::sized(750.0, 300.0)));
     assert!(wide.needs_update(&HostInputs::sized(300.0, 300.0)));
+    assert!(wide.needs_update(&HostInputs::sized(650.0, 300.0)));
+    let narrow = styles(&table, &tree, &HostInputs::sized(430.0, 300.0));
+    assert!(!narrow.needs_update(&HostInputs::sized(410.0, 300.0)));
+    assert!(narrow.needs_update(&HostInputs::sized(460.0, 300.0)));
 }
 
 #[test]
