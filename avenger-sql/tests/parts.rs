@@ -248,3 +248,71 @@ fn a_failed_statement_without_a_name_fails_every_statement_after_it() {
     let text = "FROM u;\nSET = 3;\nFROM t";
     assert!(errors(text, "FROM u").is_empty());
 }
+
+/// A part tells what its statements write and read of the names that the parts of a script
+/// share, which tells the parts that change each other: the selections that its tools and its
+/// widgets write, the selections that its query reads or its marks restyle by, and the
+/// variables that its widgets set.
+#[tokio::test]
+async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads() {
+    let text = "DECLARE brush SELECTION;\n\
+                DECLARE picks SELECTION;\n\
+                DECLARE top INT64 DEFAULT 3000;\n\
+                FROM penguins |> AGGREGATE slider(top, domain => [2000, 6000]) AS controls;\n\
+                FROM penguins |> WHERE body_mass_g > top\n\
+                |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm,\n\
+                     tools => [select(brush, type => interval(channels => ['x']))]) AS points;\n\
+                FROM penguins |> WHERE brush\n\
+                |> AGGREGATE mark_bar(x => species, y => COUNT(*)) AS bars;\n\
+                FROM penguins\n\
+                |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm,\n\
+                     opacity => IF(brush, value(0.9), value(0.2))) AS restyled;\n\
+                FROM penguins |> WHERE selected(picks, exclude => 'mass')\n\
+                |> AGGREGATE range_slider(picks, body_mass_g, id => 'mass') AS filter;\n\
+                FROM penguins |> AGGREGATE COUNT(*) AS n";
+    let (ctx, script) = (pass::session(), script(text));
+    assert_eq!(script.diagnostics(), Vec::new());
+    let names = |names: &std::collections::BTreeSet<String>| -> Vec<String> {
+        names.iter().cloned().collect()
+    };
+    // What each query writes, reads, and sets: its selections written, its selections read,
+    // and its variables set.
+    type Case = (
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let cases: [Case; 6] = [
+        ("FROM penguins |> AGGREGATE slider", &[], &[], &["top"]),
+        ("FROM penguins |> WHERE body_mass_g", &["brush"], &[], &[]),
+        ("FROM penguins |> WHERE brush", &[], &["brush"], &[]),
+        (
+            "FROM penguins\n|> AGGREGATE mark_symbol",
+            &[],
+            &["brush"],
+            &[],
+        ),
+        (
+            "FROM penguins |> WHERE selected",
+            &["picks"],
+            &["picks"],
+            &[],
+        ),
+        ("FROM penguins |> AGGREGATE COUNT", &[], &[], &[]),
+    ];
+    for (starts, written, read, set) in cases {
+        let query = (script.analysis)
+            .planned_statement(
+                statement(text, starts),
+                &ScriptTables::default(),
+                &ctx,
+                &Overrides::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(names(&query.written_selections), written, "{starts} writes");
+        assert_eq!(names(&query.read_selections), read, "{starts} reads");
+        assert_eq!(names(&query.set_variables), set, "{starts} sets");
+    }
+}
