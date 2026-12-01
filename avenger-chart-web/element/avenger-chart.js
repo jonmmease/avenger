@@ -47,7 +47,7 @@
 // whose `detail` is the view's change, `{ bytes, selections, variables, modes, settled }`, and
 // updates the
 // element with `setChart(bytes, options)`, `setState(bytes, parts)`, `setMode(name, on)`,
-// `clearSelection(name)`, and `resetViews()`, which apply at once or when the element's next view
+// `clearSelection(name)`, `resetViews()`, and `refitLayout()`, which apply at once or when the element's next view
 // appears. `state(parts)` gives the bytes of the element's state: its selections, the values of
 // its variables, its modes, and its views. The `reports` attribute picks the changes that the events carry: `settled`, by default,
 // the changes when a gesture ends, or `every`, such as each move of a brush's drag.
@@ -279,12 +279,16 @@ function same(a, b) {
   return true;
 }
 
-/** Applies a call of `setState`, `setMode`, `clearSelection`, or `resetViews` to `view`. */
+/**
+ * Applies a call of `setState`, `setMode`, `clearSelection`, `resetViews`, or `refitLayout` to
+ * `view`.
+ */
 function apply(view, call) {
   if (call.state) view.setState(call.state, call.parts);
   else if (call.mode !== undefined) view.setMode(call.mode, call.on);
   else if (call.clear !== undefined) view.clearSelection(call.clear);
   else if (call.reset) view.resetViews();
+  else if (call.refit) view.refitLayout();
 }
 
 /** The base64 text of `bytes`. */
@@ -657,6 +661,14 @@ class AvengerChart extends HTMLElement {
   /** Returns every scale of the chart to its fit. */
   resetViews() {
     this.call({ reset: true });
+  }
+
+  /**
+   * Refits the layout of the chart, so each strip around its plots takes the size of its
+   * content. Between refits the chart holds its layout, so its plots stay still.
+   */
+  refitLayout() {
+    this.call({ refit: true });
   }
 
   /** Applies `call` to the view, and keeps it for the next view until a view has drawn. */
