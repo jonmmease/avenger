@@ -4,11 +4,13 @@ mod bind;
 mod functions;
 mod lower;
 mod reads;
+mod unselected;
 
 pub mod preaggregate;
 
 pub use bind::bind_selections;
 pub use reads::{selection_reads, Owners, SelectionRead};
+pub use unselected::unselected;
 
 use std::sync::Arc;
 

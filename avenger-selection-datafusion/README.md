@@ -93,11 +93,13 @@ The rollup checks the keys with `in_keys($s, owner, keys)`, which `bind_selectio
 
 A call is pre-aggregated when all of these hold:
 
-1. Between the filter that holds the `selected` call and the aggregate, there are only projections, filters, and aliases of immutable single-row expressions, and no other expression reads the selection.
-2. Every aggregate has an aggregate-state family (`count`, `sum`, `min`, `max`, `avg`, and the variance and standard deviation functions), without `DISTINCT`, an aggregate `ORDER BY`, or grouping sets. `FILTER` clauses are allowed.
+1. Between the filter that holds the `selected` call and the aggregate, there are only projections, filters, and aliases of immutable single-row expressions, and shared nodes of avenger-datafusion-shared, and no other expression reads the selection. A scalar subquery there is immutable when it reads no column of the query outside it, computes nothing volatile, and does not read the selection, such as the extent of a `bin`.
+2. Every aggregate has an aggregate-state family (`count`, `sum`, `min`, `max`, `avg`, and the variance and standard deviation functions), under any number of aliases, without `DISTINCT`, an aggregate `ORDER BY`, or grouping sets. `FILTER` clauses are allowed.
 3. The call keeps the default `empty => 'all'`, and each focused column reaches the aggregate unchanged.
 
 The operators above the aggregate, such as a mark aggregate, a window, or a limit, stay as they are, because the rollup has the aggregate's schema.
+
+A shared node between the filter and the aggregate is made again in the cells subplan, over the filter that skips the moving owner. The cells of the aggregates that read one shared input therefore read one new node, as the plans of avenger-sql's marks do: a mark reads its filtered rows once for its aggregate and once for the count of its rows.
 
 ### The guard and the contract
 

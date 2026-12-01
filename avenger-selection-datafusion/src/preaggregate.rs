@@ -17,6 +17,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use avenger_datafusion_aggregate_state::{merge, state, Family};
+use avenger_datafusion_shared::{as_shared, transform_down_shared};
 use avenger_selection::{Condition, PixelGrid, Resolution, SelectionState};
 use datafusion::{
     common::{
@@ -63,8 +64,8 @@ pub struct FocusDimension {
 pub enum DirectReason {
     /// No aggregate reads the filter through operators of one row.
     NoAggregate,
-    /// An operator between the filter and the aggregate is not a projection, a filter, or an
-    /// alias, or an expression there is volatile or reads the moving selection again.
+    /// An operator between the filter and the aggregate is not a projection, a filter, an alias,
+    /// or a shared node, or an expression there is volatile or reads the moving selection again.
     UnsupportedOperator,
     /// An aggregate has no aggregate-state family, or has `DISTINCT`, an aggregate `ORDER BY`, a
     /// null treatment, or grouping sets.
@@ -380,15 +381,21 @@ fn reads_focus(expr: &Expr, focus: &Focus) -> bool {
     reads
 }
 
-/// Whether `expr` is the same for every evaluation.
-fn immutable(expr: &Expr) -> bool {
+/// Whether `expr` is the same for every evaluation and every position of the moving clauses. A
+/// scalar subquery is, when it reads no column of the query outside it, computes nothing
+/// volatile, and does not read the focused selection, such as the extent of a `bin`, which reads
+/// its rows without the conditions of selections.
+fn immutable(expr: &Expr, focus: &Focus) -> bool {
     let mut immutable = true;
     expr.apply(|expr| {
         let volatile = match expr {
             Expr::ScalarFunction(ScalarFunction { func, .. }) => {
                 func.signature().volatility != Volatility::Immutable
             }
-            Expr::ScalarSubquery(_) | Expr::Exists(_) | Expr::InSubquery(_) => true,
+            Expr::ScalarSubquery(subquery) => {
+                !subquery.outer_ref_columns.is_empty() || !still(&subquery.subquery, focus)
+            }
+            Expr::Exists(_) | Expr::InSubquery(_) => true,
             Expr::WindowFunction(_) | Expr::AggregateFunction(_) => true,
             _ => false,
         };
@@ -400,6 +407,41 @@ fn immutable(expr: &Expr) -> bool {
     })
     .expect("the walk does not fail");
     immutable
+}
+
+/// Whether the plan of a subquery gives the same rows for every evaluation and every position of
+/// the moving clauses: no expression of its operators is volatile or reads the focused selection.
+fn still(plan: &LogicalPlan, focus: &Focus) -> bool {
+    let mut still = true;
+    plan.apply_with_subqueries(|node| {
+        for expr in node.expressions() {
+            let mut fixed = true;
+            expr.apply(|expr| {
+                let moves = match expr {
+                    Expr::ScalarFunction(ScalarFunction { func, .. }) => {
+                        func.signature().volatility != Volatility::Immutable
+                    }
+                    Expr::AggregateFunction(AggregateFunction { func, .. }) => {
+                        func.signature().volatility != Volatility::Immutable
+                    }
+                    Expr::Placeholder(placeholder) => placeholder.id == focus.parameter,
+                    _ => false,
+                };
+                if moves {
+                    fixed = false;
+                    return Ok(TreeNodeRecursion::Stop);
+                }
+                Ok(TreeNodeRecursion::Continue)
+            })?;
+            if !fixed {
+                still = false;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .expect("the walk does not fail");
+    still
 }
 
 /// The options of the `selected` call of the site `filter`.
@@ -445,7 +487,12 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
                 between.push(input);
                 input = next.as_ref();
             }
-            _ => return Ok(None),
+            // A shared node gives the rows of its input, so the aggregate reads the site through
+            // it.
+            other => match as_shared(other) {
+                Some(node) => input = &node.input,
+                None => return Ok(None),
+            },
         }
     };
     let site = LogicalPlan::Filter(filter.clone());
@@ -481,14 +528,14 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
     {
         return direct(DirectReason::UnsupportedOperator);
     }
-    if others.iter().any(|part| !immutable(part)) {
+    if others.iter().any(|part| !immutable(part, focus)) {
         return direct(DirectReason::UnsupportedOperator);
     }
     for operator in &between {
         if operator
             .expressions()
             .iter()
-            .any(|expr| !immutable(expr) || reads_focus(expr, focus))
+            .any(|expr| !immutable(expr, focus) || reads_focus(expr, focus))
         {
             return direct(DirectReason::UnsupportedOperator);
         }
@@ -505,10 +552,11 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
     let mut families = Vec::new();
     let mut states = Vec::new();
     for (index, expr) in aggregate.aggr_expr.iter().enumerate() {
-        let inner = match expr {
-            Expr::Alias(alias) => alias.expr.as_ref(),
-            other => other,
-        };
+        // An aggregate under each of its aliases, as the count of a mark's rows has two.
+        let mut inner = expr;
+        while let Expr::Alias(alias) = inner {
+            inner = alias.expr.as_ref();
+        }
         let Expr::AggregateFunction(AggregateFunction {
             func,
             params:
@@ -602,22 +650,20 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
         _ => Ok(Transformed::no(expr)),
     })?;
     let fixed = LogicalPlan::Filter(Filter::try_new(predicate.data, filter.input.clone())?);
-    let input = aggregate
-        .input
-        .as_ref()
-        .clone()
-        .transform_down(|node| {
-            if same(&node, &site) {
-                Ok(Transformed::new(
-                    fixed.clone(),
-                    true,
-                    TreeNodeRecursion::Jump,
-                ))
-            } else {
-                Ok(Transformed::no(node))
-            }
-        })?
-        .data;
+    // A shared node between the aggregate and the site is made again over the site that skips
+    // the moving owner, so the cells of each aggregate that reads one shared input read one node.
+    let input = transform_down_shared(aggregate.input.as_ref().clone(), &mut |node| {
+        if same(&node, &site) {
+            Ok(Transformed::new(
+                fixed.clone(),
+                true,
+                TreeNodeRecursion::Jump,
+            ))
+        } else {
+            Ok(Transformed::no(node))
+        }
+    })?
+    .data;
     let groups: Vec<Expr> = (aggregate.group_expr.iter().cloned()).chain(keys).collect();
     let cells = LogicalPlanBuilder::from(input)
         .aggregate(groups, states)?

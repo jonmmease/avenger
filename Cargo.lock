@@ -1212,6 +1212,7 @@ dependencies = [
  "avenger-selection",
  "avenger-selection-datafusion",
  "avenger-sql",
+ "avenger-sql-syntax",
  "datafusion",
  "datafusion-proto-common",
  "futures",
@@ -1359,6 +1360,7 @@ name = "avenger-selection-datafusion"
 version = "0.1.0"
 dependencies = [
  "avenger-datafusion-aggregate-state",
+ "avenger-datafusion-shared",
  "avenger-scales",
  "avenger-selection",
  "datafusion",
@@ -1381,6 +1383,7 @@ dependencies = [
  "avenger-format-locales-d3",
  "avenger-format-number-googlesql",
  "avenger-render-fixtures",
+ "avenger-scales",
  "avenger-scenegraph",
  "avenger-selection",
  "avenger-selection-datafusion",

@@ -10,6 +10,7 @@ readme = "README.md"
 avenger-selection = { path = "../avenger-selection" }
 avenger-scales = { path = "../avenger-scales" }
 avenger-datafusion-aggregate-state = { path = "../avenger-datafusion-aggregate-state" }
+avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 datafusion = { workspace = true }
 
 [dev-dependencies]
