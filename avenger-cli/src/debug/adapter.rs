@@ -32,6 +32,7 @@ use avenger_results_egui::{channel_name, plot_name, ChartState};
 use avenger_sql_project::watch::{Burst, Watch};
 
 use crate::view::{canonical, Message, Outcome, Sink, WindowEvent};
+use avenger_results_egui::Layout;
 
 /// The id of the session's thread, and of its frame.
 const THREAD: i64 = 1;
@@ -474,7 +475,10 @@ impl<W: Write> Adapter<W> {
             match outcome {
                 Outcome::Restyled(stylesheet) => {
                     if let Some(sink) = &self.sink {
-                        sink.send(Message::Outcome(Outcome::Restyled(stylesheet)));
+                        sink.send(Message::Outcome(
+                            Outcome::Restyled(stylesheet),
+                            Layout::Refit,
+                        ));
                     }
                 }
                 _ => runs = true,
@@ -590,7 +594,8 @@ impl<W: Write> Adapter<W> {
             let outcome = self.runtime.block_on(debuggee.outcome(planned.clone()));
             let name = debuggee.display_name();
             sink.send(Message::Title(format!("avenger dap {name}: {expression}")));
-            sink.send(Message::Outcome(outcome));
+            // The window shows another result, whose charts lay out at the sizes of their content.
+            sink.send(Message::Outcome(outcome, Layout::Refit));
         }
         let mut rows = Rows::new(planned.into_frame());
         let columns = rows.schema().fields().len();
@@ -682,7 +687,8 @@ impl<W: Write> Adapter<W> {
         let title = debuggee.title(index);
         if let Some(sink) = &self.sink {
             sink.send(Message::Title(title));
-            sink.send(Message::Outcome(outcome));
+            // The window shows another result, whose charts lay out at the sizes of their content.
+            sink.send(Message::Outcome(outcome, Layout::Refit));
             // The window reports the new result's chart, if it has one.
             self.chart = None;
         }

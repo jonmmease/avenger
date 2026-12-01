@@ -128,6 +128,12 @@ export interface UpdateOptions {
   views?: "keep" | "drop";
   /** The clauses of the selections: kept, or reset to the new chart's initial clauses. */
   selections?: "keep" | "reset";
+  /**
+   * The layout: held, so no strip around the plots is smaller than it was and the plots stay
+   * where they are unless a strip needs more room, or refitted, so each strip takes the size of
+   * its content, as for a new version of the chart.
+   */
+  layout?: "hold" | "refit";
 }
 
 /** A project's stylesheets: the path of the entry stylesheet, and the text of each stylesheet
@@ -240,6 +246,7 @@ struct UpdateOptionsJs {
     fit: Option<FitOption>,
     views: Option<ViewsOption>,
     selections: Option<CarryOption>,
+    layout: Option<LayoutOption>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -262,6 +269,13 @@ enum ViewsOption {
 enum CarryOption {
     Keep,
     Reset,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LayoutOption {
+    Hold,
+    Refit,
 }
 
 /// A color scheme as the page names it, `"light"` or `"dark"`.
@@ -625,9 +639,9 @@ impl ChartView {
     }
 
     /// Replaces the chart with the chart message `bytes`. By default it fits each scale to the
-    /// new rows, and keeps the views of the scales and the selections where the new chart has the
-    /// same structure; `options` says otherwise, with `fit`, `views`, and `selections`. Throws the
-    /// decoder's error for an invalid message.
+    /// new rows, keeps the views of the scales and the selections where the new chart has the
+    /// same structure, and holds the layout; `options` says otherwise, with `fit`, `views`,
+    /// `selections`, and `layout`. Throws the decoder's error for an invalid message.
     #[wasm_bindgen(js_name = setChart)]
     pub fn set_chart(
         &self,
@@ -657,6 +671,12 @@ impl ChartView {
             update = update.selections(match carry {
                 CarryOption::Keep => Carry::Keep,
                 CarryOption::Reset => Carry::Reset,
+            });
+        }
+        if let Some(layout) = options.layout {
+            update = update.layout(match layout {
+                LayoutOption::Hold => avenger_chart_app::Layout::Hold,
+                LayoutOption::Refit => avenger_chart_app::Layout::Refit,
             });
         }
         self.view.updates.send(update);
@@ -755,6 +775,15 @@ impl ChartView {
     #[wasm_bindgen(js_name = resetViews)]
     pub fn reset_views(&self) {
         self.view.updates.reset_views();
+    }
+
+    /// Refits the layout: each strip around the plots takes the size of its content. Between
+    /// refits the view holds its layout, so its plots stay still while the content around them
+    /// changes. The view refits by itself when its canvas changes its size, when its style inputs
+    /// change, and when a double click returns its last plot home.
+    #[wasm_bindgen(js_name = refitLayout)]
+    pub fn refit_layout(&self) {
+        self.view.updates.refit_layout();
     }
 
     /// Turns the chart's mode `name` on or off, as a mode widget does.

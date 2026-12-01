@@ -16,7 +16,7 @@ use avenger_chart_app::ScaleIdentity;
 use crate::exec::Exec;
 use avenger_app::app::{AvengerApp, Changes};
 use avenger_chart::Chart;
-use avenger_chart_app::{ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates};
+use avenger_chart_app::{ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Layout};
 use avenger_common::cursor::CursorIcon;
 use avenger_common::time::Instant;
 use avenger_eventstream::window::{Key, MouseButton, WindowEvent, WindowResizeEvent};
@@ -187,9 +187,12 @@ impl LiveChart {
     }
 
     /// Replaces the chart with `chart`, keeping the views of pans and zooms and the clauses of
-    /// the selections, as a chart update does by default.
-    pub fn set_chart(&self, chart: Chart) {
-        self.updates.send(ChartUpdate::new(chart));
+    /// the selections, as a chart update does by default. With `Layout::Hold`, the new chart
+    /// holds the layout of the chart before it, as after a gesture of the reader ran its queries
+    /// again, and with `Layout::Refit` it lays out at the sizes of its content, as a new version
+    /// of the chart does.
+    pub fn set_chart(&self, chart: Chart, layout: Layout) {
+        self.updates.send(ChartUpdate::new(chart).layout(layout));
     }
 
     /// Restyles the chart for a new theme: the cascade of its background and the reader's

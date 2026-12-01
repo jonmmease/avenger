@@ -14,6 +14,7 @@ use avenger_typst_label::LabelEngine;
 use eframe::{egui, egui_wgpu::RenderState};
 use egui_table::{CellInfo, Column, HeaderCellInfo, HeaderRow, Table, TableDelegate};
 
+use avenger_chart_app::Layout;
 use avenger_chart_eval::EvalError;
 
 use crate::charts::{Images, StaticChart};
@@ -428,6 +429,7 @@ impl LiveCells {
         &mut self,
         before: Option<&QueryResult>,
         result: &QueryResult,
+        layout: Layout,
         state: &RenderState,
     ) {
         let gone: Vec<CellKey> = (self.charts.keys())
@@ -442,7 +444,7 @@ impl LiveCells {
         for (key, chart) in &self.charts {
             let old = before.and_then(|before| before.chart(key.0, key.1));
             match result.chart(key.0, key.1) {
-                Some(new) if old != Some(new) => chart.set_chart(new.clone()),
+                Some(new) if old != Some(new) => chart.set_chart(new.clone(), layout),
                 _ => {}
             }
         }

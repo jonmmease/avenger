@@ -17,7 +17,7 @@ use crate::live::{LiveChart, OnChange, Place};
 use crate::paged::{PagedTable, RowSource};
 use crate::state::ChartState;
 use crate::table::{CellKey, CellScene, Cells, Env, Grid, LiveCells};
-use avenger_chart_app::ChartChange;
+use avenger_chart_app::{ChartChange, Layout};
 
 /// What the charts of a view share with their host: the GPU, the runtime of their evaluations and
 /// their apps, the cascade and the reader's preferences, the label engine, and the images.
@@ -132,8 +132,10 @@ impl ResultView {
 
     /// Shows `result` in place of the result before it, as after the chart script runs again: a
     /// live chart of one chart takes the new chart and keeps its views and selections, and the
-    /// cells of a table draw again.
-    pub fn set_result(&mut self, result: Arc<QueryResult>, state: &RenderState) {
+    /// cells of a table draw again. `layout` says whether the live charts hold their layouts, as
+    /// for a result that a gesture of the reader ran, or refit them, as for a new version of the
+    /// script.
+    pub fn set_result(&mut self, result: Arc<QueryResult>, layout: Layout, state: &RenderState) {
         let id = self.next;
         self.next += 1;
         let chart = match result.shape() {
@@ -147,12 +149,13 @@ impl ResultView {
             (before.as_ref()).and_then(|before| before.chart(key.0, key.1)) == Some(chart)
         };
         self.cells.reset(id, state);
-        self.live_cells.update(before.as_deref(), &result, state);
+        self.live_cells
+            .update(before.as_deref(), &result, layout, state);
         if let Some((key, mut opened)) = self.opened.take() {
             match (result.chart(key.0, key.1), &opened.chart) {
                 (Some(chart), Some(live)) => {
                     if !unchanged(key, chart) {
-                        live.set_chart(chart.clone());
+                        live.set_chart(chart.clone(), layout);
                     }
                     self.opened = Some((key, opened));
                 }
@@ -161,7 +164,7 @@ impl ResultView {
         }
         match (chart, &self.pane.chart) {
             (Some(chart), Some(_)) if unchanged((0, 0), &chart) => {}
-            (Some(chart), Some(pane)) => pane.set_chart(chart),
+            (Some(chart), Some(pane)) => pane.set_chart(chart, layout),
             // A new chart of the pane builds when the view lays out, at the view's size.
             _ => self.pane.clear(state),
         }

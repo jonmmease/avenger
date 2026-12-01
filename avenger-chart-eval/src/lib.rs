@@ -36,7 +36,8 @@ pub use geo::{ProjectionNavigation, ProjectionView};
 pub use lumps::lump_label_values;
 pub use registry::Registry;
 pub use state::{
-    Carry, Fit, Fitted, ProjectionIdentity, ScaleIdentity, ScaleNavigation, UpdateOptions, Views,
+    Carry, Fit, Fitted, Layout, ProjectionIdentity, ScaleIdentity, ScaleNavigation, UpdateOptions,
+    Views,
 };
 pub use widgets::{
     Control, ControlState, ControlView, EvaluatedWidget, SliderComparison, WidgetSpec,

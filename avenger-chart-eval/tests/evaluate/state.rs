@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use arrow::array::{ArrayRef, Float64Array, RecordBatch};
 use avenger_chart::{prelude::*, resolve::Identity};
 use avenger_chart_eval::{
-    Carry, ChartEvaluator, EvaluatedChart, Fit, PreparedChart, Registry, ScaleIdentity,
+    Carry, ChartEvaluator, EvaluatedChart, Fit, Layout, PreparedChart, Registry, ScaleIdentity,
     UpdateOptions, Views,
 };
 use avenger_color::ColorOrGradient;
@@ -224,21 +224,6 @@ fn more_cars(rows: usize) -> RecordBatch {
     arrow::compute::concat_batches(&cars.schema(), [&cars.slice(0, rows), &doubled]).unwrap()
 }
 
-/// The evaluator of `chart`, evaluated at 320 by 240, with `chart` updated to `next` by `options`
-/// and evaluated again.
-fn updated(
-    chart: &Chart,
-    next: &Chart,
-    options: &UpdateOptions,
-) -> (ChartEvaluator, EvaluatedChart) {
-    let mut evaluator = evaluator(chart);
-    evaluator.evaluate(&host([320.0, 240.0])).unwrap();
-    let prepared = PreparedChart::new(next.clone(), &engine(), &Registry::new()).unwrap();
-    evaluator.install(prepared, options).unwrap();
-    let evaluated = evaluator.evaluate(&host([320.0, 240.0])).unwrap();
-    (evaluator, evaluated)
-}
-
 #[test]
 fn an_update_refits_keeps_or_extends_the_fitted_domains() {
     let old = cars_chart(cars());
@@ -294,6 +279,158 @@ fn an_update_keeps_or_drops_the_views() {
         zoomed(&UpdateOptions::new().views(Views::Drop)),
         (2000.0, 3000.0)
     );
+}
+
+/// `table` with its miles per gallon a million times larger, so the labels of their axis are
+/// wider.
+fn large_mpg(table: &RecordBatch) -> RecordBatch {
+    let larger = arrow::compute::kernels::numeric::mul(
+        table.column_by_name("mpg").unwrap(),
+        &Float64Array::new_scalar(1e6),
+    )
+    .unwrap();
+    let mut columns = table.columns().to_vec();
+    columns[table.schema().index_of("mpg").unwrap()] = larger;
+    RecordBatch::try_new(table.schema(), columns).unwrap()
+}
+
+/// The rectangle of each plot of an evaluation.
+fn rects(evaluated: &EvaluatedChart) -> Vec<[f32; 4]> {
+    evaluated.plots.iter().map(|plot| plot.rect).collect()
+}
+
+/// Sets the view of the `y` of the first plot of `evaluator` to the domain from `low` to `high`,
+/// and gives the rectangles of the plots at 320 by 240.
+fn viewed(evaluator: &mut ChartEvaluator, low: f64, high: f64) -> Vec<[f32; 4]> {
+    let view = evaluator.scale_view_mut(0, Channel::Y).unwrap();
+    *view = view.clone().with_domain_interval((low, high));
+    rects(&evaluator.evaluate(&host([320.0, 240.0])).unwrap())
+}
+
+#[test]
+fn a_held_layout_keeps_the_room_of_the_widest_labels() {
+    // The cars alone, and in a row of two plots whose shared `y` collapses into one axis at the
+    // left of the row.
+    let plot = |x: &str| {
+        let symbols = CartesianLayer::symbol(cars(), SymbolMark::builder().x(x).y("mpg"));
+        Plot::cartesian([symbols])
+    };
+    let row = Chart::builder(
+        Concat::new(Direction::Row)
+            .resolve(Resolve::builder().y(Sharing::Shared))
+            .children([plot("weight"), plot("mpg")]),
+    )
+    .build()
+    .unwrap();
+    let size = [320.0, 240.0];
+    for chart in [cars_chart(cars()), row] {
+        let mut evaluator = evaluator(&chart);
+        let first = rects(&evaluator.evaluate(&host(size)).unwrap());
+
+        // A zoom far out shows wider labels, so the plot gives them room once.
+        let wide = viewed(&mut evaluator, 0.0, 4e6);
+        assert!(wide[0][0] > first[0][0] + 10.0, "{wide:?} {first:?}");
+        // The labels of a zoom back in are narrower, and the plot stays where it is, at each
+        // view.
+        let narrow = viewed(&mut evaluator, 10.0, 20.0);
+        assert_eq!(narrow[0][0], wide[0][0]);
+        assert_eq!(viewed(&mut evaluator, 0.0, 4e6), narrow);
+        assert_eq!(viewed(&mut evaluator, 10.0, 20.0), narrow);
+        // A chart that is evaluated for the first time at the narrow view gives its labels less
+        // room.
+        let mut fresh = crate::support::evaluator(&chart);
+        fresh.evaluate(&host(size)).unwrap();
+        assert!(viewed(&mut fresh, 10.0, 20.0)[0][0] < narrow[0][0] - 10.0);
+
+        // The layout holds without the view too, until it refits.
+        evaluator.clear_scale_view(0, Channel::Y);
+        assert_eq!(rects(&evaluator.evaluate(&host(size)).unwrap()), narrow);
+        evaluator.refit_layout();
+        assert_eq!(rects(&evaluator.evaluate(&host(size)).unwrap()), first);
+
+        // New preferences of the reader refit the layout too: a reader who prefers the dark
+        // color scheme gets the layout of a chart that is evaluated for the first time.
+        viewed(&mut evaluator, 0.0, 4e6);
+        evaluator.clear_scale_view(0, Channel::Y);
+        let dark = rects(&evaluator.evaluate(&dark_host(size)).unwrap());
+        let mut fresh = crate::support::evaluator(&chart);
+        assert_eq!(dark, rects(&fresh.evaluate(&dark_host(size)).unwrap()));
+    }
+}
+
+#[test]
+fn an_update_holds_or_refits_the_layout() {
+    let old = cars_chart(large_mpg(&cars()));
+    let new = cars_chart(cars());
+    let old_rects = rects(&evaluate(&old, [320.0, 240.0]));
+    let new_rects = rects(&evaluate(&new, [320.0, 240.0]));
+    assert!(old_rects[0][0] > new_rects[0][0] + 10.0);
+
+    // By default, the labels of the new rows keep the room of the wider labels before them.
+    let (_, held) = updated(&old, &new, &UpdateOptions::new());
+    assert_eq!(rects(&held)[0][0], old_rects[0][0]);
+    let (_, refit) = updated(&old, &new, &UpdateOptions::new().layout(Layout::Refit));
+    assert_eq!(rects(&refit), new_rects);
+}
+
+#[test]
+fn an_update_holds_the_layout_of_the_facets_that_stay() {
+    // A panel for each origin, each with its own `y`. The panel of the USA has the wide labels.
+    let facets = |table: &RecordBatch| {
+        let panels = Node::partitions(table, "origin", PartitionOrder::Ascending, |rows| {
+            let symbols = CartesianLayer::symbol(rows, SymbolMark::builder().x("weight").y("mpg"));
+            Ok(Plot::cartesian([symbols]))
+        })
+        .unwrap();
+        Chart::builder(
+            Concat::new(Direction::Row)
+                .facet("origin")
+                .resolve(Resolve::builder().y(Sharing::Independent))
+                .children(panels),
+        )
+        .build()
+        .unwrap()
+    };
+    let of = |origin: &str| {
+        let origins = cars().column_by_name("origin").unwrap().clone();
+        let mask = arrow::compute::kernels::cmp::eq(
+            &origins,
+            &arrow::array::StringArray::new_scalar(origin),
+        )
+        .unwrap();
+        arrow::compute::filter_record_batch(&cars(), &mask).unwrap()
+    };
+    let schema = cars().schema();
+    let old = facets(
+        &arrow::compute::concat_batches(
+            &schema,
+            [&of("Europe"), &of("Japan"), &large_mpg(&of("USA"))],
+        )
+        .unwrap(),
+    );
+    // The new chart has no panel of Japan, so the panel of the USA is the second child.
+    let new =
+        facets(&arrow::compute::concat_batches(&schema, [&of("Europe"), &of("USA")]).unwrap());
+    let fresh = evaluate(&new, [480.0, 240.0]);
+    let mut evaluator = evaluator(&old);
+    evaluator.evaluate(&host([480.0, 240.0])).unwrap();
+    let prepared = PreparedChart::new(new.clone(), &engine(), &Registry::new()).unwrap();
+    evaluator.install(prepared, &UpdateOptions::new()).unwrap();
+    let held = evaluator.evaluate(&host([480.0, 240.0])).unwrap();
+    assert_eq!(held.plots.len(), 2);
+    // The panel of the USA keeps the room of its wide labels, and the panel of Europe has the
+    // room of its own.
+    let gap = |evaluated: &EvaluatedChart| {
+        let [europe, usa] = [evaluated.plots[0].rect, evaluated.plots[1].rect];
+        usa[0] - (europe[0] + europe[2])
+    };
+    assert!(
+        gap(&held) > gap(&fresh) + 10.0,
+        "{} {}",
+        gap(&held),
+        gap(&fresh)
+    );
+    assert_eq!(held.plots[0].rect[0], fresh.plots[0].rect[0]);
 }
 
 #[test]

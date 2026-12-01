@@ -20,6 +20,7 @@ mod state;
 mod table;
 mod view;
 
+pub use avenger_chart_app::Layout;
 pub use charts::{Images, StaticChart, Surface};
 pub use column::{ColumnItem, ColumnSection, ColumnView, SectionContent};
 pub use exec::{Exec, Task};

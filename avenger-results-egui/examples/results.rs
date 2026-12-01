@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use avenger_chart::results::QueryResult;
 use avenger_image::ImageCacheOptions;
-use avenger_results_egui::{Exec, Images, ResultView, Shared, Surface};
+use avenger_results_egui::{Exec, Images, Layout, ResultView, Shared, Surface};
 use avenger_sql_project::charts::label_engine;
 use avenger_sql_project::{Loader, ProjectFiles};
 use avenger_style::{Cascade, Preferences, Sheet};
@@ -94,7 +94,7 @@ impl Results {
             .as_ref()
             .ok_or("the window has no wgpu renderer")?;
         let mut view = ResultView::new();
-        view.set_result(results[0].clone(), state);
+        view.set_result(results[0].clone(), Layout::Refit, state);
         Ok(Self {
             runtime,
             results: [results[0].clone(), results[1].clone()],
@@ -147,7 +147,7 @@ impl eframe::App for Results {
         if switch {
             self.shown = 1 - self.shown;
             self.view
-                .set_result(self.results[self.shown].clone(), state);
+                .set_result(self.results[self.shown].clone(), Layout::Refit, state);
         }
         egui::TopBottomPanel::top("keys").show(ctx, |ui| {
             ui.horizontal(|ui| {
