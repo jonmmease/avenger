@@ -8,6 +8,7 @@ package avenger.chart.v1;
 import "avenger/chart/v1/annotation.proto";
 import "avenger/chart/v1/channel.proto";
 import "avenger/chart/v1/partition.proto";
+import "avenger/chart/v1/scale.proto";
 import "avenger/chart/v1/selection.proto";
 import "avenger/chart/v1/value.proto";
 
@@ -90,4 +91,59 @@ message VariableValue {
 // The names of the modes that are on.
 message ModesOn {
   repeated string names = 1;
+}
+
+// The selection of a chart that is about to move, which the host that draws the chart tells the
+// host that runs its queries, as it tells a `ChartChange`: the selection of the plot where the
+// pointer rests or presses, when the selection can answer its moves from cells. The host of the
+// queries can then aggregate the rows that they filter by the selection into the cells of its
+// dimensions once, and answer each move from the cells. A `Fragment` carries the message with the
+// values that its `ValueRef` fields refer to, so the domains of its grids and the partition of its
+// owner keep their types.
+message SelectionFocus {
+  // The selection that is about to move, or unset when none is, as when the pointer leaves the
+  // plot.
+  FocusedSelection focused = 1;
+}
+
+// A selection that is about to move: its name, the owner whose clause moves, and each dimension
+// that the clauses of the owner check.
+message FocusedSelection {
+  // The name of the selection.
+  string selection = 1 [(avenger.chart.v1.required) = true];
+  // The owner whose clause moves, as `Clause.owner` names it.
+  string owner = 2 [(avenger.chart.v1.required) = true];
+  // The partition of the owner, as `Clause.partition` holds it.
+  repeated PartitionValue partition = 3;
+  // The dimensions, at least one.
+  repeated FocusDimension dimensions = 4 [(avenger.chart.v1.required) = true];
+}
+
+// A dimension of a focused selection: a column that the conditions of its clauses check.
+message FocusDimension {
+  // The column.
+  string column = 1 [(avenger.chart.v1.required) = true];
+  // The channel of the conditions, for a dimension of a box. Unspecified for the column of a set,
+  // such as a key of a point selection or a column of the selection's scope.
+  Channel channel = 2;
+  // The grid of the cells of a box that selects whole cells. Unset for the column of a set.
+  PixelGrid grid = 3;
+}
+
+// The cells of a dimension of a plot: its scale when the host reported the focus, the range of the
+// scale in logical pixels, and the cells of that range. The cell of a value is
+// `floor((s(v) - origin) / cell)`, where `s(v)` is the position of the value through the scale.
+message PixelGrid {
+  // The scale: its type, with each of its options written out, and an explicit domain of two
+  // values, the ends of the dimension. It is a linear, log, pow, symlog, or time scale, and holds
+  // no other field. A custom scale has no message, so a dimension of one has no focus.
+  Scale scale = 1 [(avenger.chart.v1.required) = true];
+  // The position of the first value of the domain, in logical pixels.
+  double range_start = 2;
+  // The position of the last value of the domain, in logical pixels.
+  double range_end = 3;
+  // The position where the cells start: the lesser end of the range.
+  double origin = 4;
+  // The width of a cell, in logical pixels, which is positive and finite.
+  double cell = 5;
 }

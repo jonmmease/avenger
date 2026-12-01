@@ -156,6 +156,97 @@ pub(crate) fn change(message: &proto::ChartChange, values: &[ArrayRef]) -> Resul
     )
 }
 
+/// Checks a focus, with the values that its references refer to: its required fields and its
+/// enums, one element in each value, the partition of its owner by the rules of a chart's, and
+/// each grid: a linear, log, pow, symlog, or time scale that holds its type and an explicit domain
+/// of two values and nothing else, a range of two finite positions, a finite origin, and a cell
+/// that is positive and finite.
+pub(crate) fn focus(message: &proto::SelectionFocus, values: &[ArrayRef]) -> Result<()> {
+    if let Some(index) = values.iter().position(|value| value.len() != 1) {
+        return Err(fail(
+            "values",
+            format!(
+                "value {index} has {} elements, and each value is one element",
+                values[index].len()
+            ),
+        ));
+    }
+    let mut failure = None;
+    message.visit_required("", &mut |path, reason| {
+        failure.get_or_insert_with(|| fail(path, reason));
+    });
+    message.visit_enums("", &mut |path, name, value| {
+        if failure.is_none() {
+            failure = enum_error(name, value).map(|reason| fail(path, format!("{value} {reason}")));
+        }
+    });
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    let Some(focused) = &message.focused else {
+        return Ok(());
+    };
+    let values = Values(values);
+    values.partition(&focused.partition, "focused")?;
+    for (index, dimension) in focused.dimensions.iter().enumerate() {
+        let Some(grid) = &dimension.grid else {
+            continue;
+        };
+        let path = format!("focused.dimensions[{index}].grid");
+        let scale = grid.scale.as_ref().expect(REQUIRED);
+        use proto::scale::{Domain, Type};
+        if !matches!(
+            scale.r#type,
+            Some(Type::Linear(_) | Type::Log(_) | Type::Pow(_) | Type::Symlog(_) | Type::Time(_))
+        ) {
+            return Err(fail(
+                format!("{path}.scale"),
+                "the scale of a grid is a linear, log, pow, symlog, or time scale",
+            ));
+        }
+        let Some(Domain::Explicit(domain)) = &scale.domain else {
+            return Err(fail(
+                format!("{path}.scale"),
+                "the scale of a grid has an explicit domain",
+            ));
+        };
+        let ends = values.list(domain, &format!("{path}.scale.explicit"))?;
+        if ends.len() != 2 || ends.null_count() > 0 {
+            return Err(fail(
+                format!("{path}.scale.explicit"),
+                "the domain of a grid is its two ends, which are not null",
+            ));
+        }
+        let bare = proto::Scale {
+            r#type: scale.r#type.clone(),
+            domain: scale.domain.clone(),
+            ..Default::default()
+        };
+        if *scale != bare {
+            return Err(fail(
+                format!("{path}.scale"),
+                "the scale of a grid holds its type and its domain, and no other field",
+            ));
+        }
+        for (name, value) in [
+            ("range_start", grid.range_start),
+            ("range_end", grid.range_end),
+            ("origin", grid.origin),
+        ] {
+            if !value.is_finite() {
+                return Err(fail(format!("{path}.{name}"), "the position is finite"));
+            }
+        }
+        if !(grid.cell.is_finite() && grid.cell > 0.0) {
+            return Err(fail(
+                format!("{path}.cell"),
+                "a cell is positive and finite",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Checks the rules that span the messages of `chart`, whose messages are each valid.
 pub(crate) fn check_shared(chart: &Chart) -> Result<()> {
     let checker = Checker {

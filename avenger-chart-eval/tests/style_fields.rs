@@ -759,6 +759,16 @@ const CONTENT: &[(&str, &[&str])] = &[
     ("PlotKey", &["given", "path", "partition"]),
     ("SelectionClauses", &["name", "clauses"]),
     ("ModesOn", &["names"]),
+    ("SelectionFocus", &["focused"]),
+    (
+        "FocusedSelection",
+        &["selection", "owner", "partition", "dimensions"],
+    ),
+    ("FocusDimension", &["column", "channel", "grid"]),
+    (
+        "PixelGrid",
+        &["scale", "range_start", "range_end", "origin", "cell"],
+    ),
     ("Condition", &["set", "range", "polygon", "cyclic_range"]),
     ("ValueSet", &["columns", "complement"]),
     ("SetColumn", &["column", "channel", "values"]),
