@@ -257,12 +257,6 @@ impl ComputedStyles {
         &self.host.preferences
     }
 
-    /// Whether `host` gives the preferences and the host theme that these styles were computed
-    /// at, whatever the size of its box.
-    pub fn same_preferences_and_theme(&self, host: &HostInputs) -> bool {
-        self.host.same_preferences_and_theme(host)
-    }
-
     /// Whether a render at `host` needs new computed styles: when the preferences or the host
     /// theme change, or when the size changes and a condition changes its outcome. No value
     /// reads the size of the host box, so a resize within a breakpoint keeps the styles.

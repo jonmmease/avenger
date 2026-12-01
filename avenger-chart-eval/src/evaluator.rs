@@ -394,10 +394,10 @@ impl ChartEvaluator {
     fn restyle(&mut self, host: &HostInputs) {
         let stale = (self.styles.as_ref()).is_none_or(|styles| styles.needs_update(host));
         if stale {
-            // New preferences or a new theme can change the size of every label, so the layout
+            // New preferences of the reader can change the size of every label, so the layout
             // refits. A size that changes the outcome of a condition is a resize, at which the
             // host refits the layout, and an update that installed another style tree is none.
-            let same = |styles: &ComputedStyles| styles.same_preferences_and_theme(host);
+            let same = |styles: &ComputedStyles| *styles.preferences() == host.preferences;
             if !self.styles.as_ref().is_none_or(same) {
                 self.refit_layout();
             }
@@ -1026,10 +1026,10 @@ impl ChartEvaluator {
     /// Refits the layout: at the next evaluation, each strip around the plots takes the size of
     /// its content, as in a chart that is evaluated for the first time. Between refits the layout
     /// holds: a strip takes at least the largest size that it took, so the plots move only when a
-    /// strip needs more room than it ever had. A new cascade, new preferences of the reader, and
-    /// a new host theme refit the layout, and an update refits it with
-    /// [`Layout::Refit`](crate::Layout::Refit). A host refits it when it gives the chart another
-    /// size.
+    /// strip needs more room than it ever had. A new cascade and new preferences of the reader
+    /// refit the layout, and an update refits it with [`Layout::Refit`](crate::Layout::Refit). A
+    /// host refits it when it gives the chart another size, and when it gives the chart another
+    /// host theme.
     pub fn refit_layout(&mut self) {
         self.state.floors = Floors::default();
         self.asks_again |= self.raised;
