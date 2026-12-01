@@ -1273,3 +1273,40 @@ fn png_canvas_clears_to_its_background() {
     let dark = pollster::block_on(canvas.render()).unwrap();
     assert_eq!(dark.get_pixel(5, 5).0, [30, 30, 30, 255]);
 }
+
+/// A scene whose marks have vertices and no triangle draws nothing and does not fail: a path
+/// without area, as a bar of no height or a box of no width, alone in its scene.
+#[test]
+fn a_scene_of_marks_without_triangles_draws_nothing() {
+    use avenger_color::ColorOrGradient;
+    use avenger_scenegraph::marks::path::ScenePathMark;
+    use avenger_wgpu::canvas::Canvas;
+    // A rectangle of no height.
+    let mut flat = lyon::path::Path::builder();
+    flat.begin(lyon::math::point(5.0, 5.0));
+    flat.line_to(lyon::math::point(30.0, 5.0));
+    flat.line_to(lyon::math::point(30.0, 5.0));
+    flat.line_to(lyon::math::point(5.0, 5.0));
+    flat.close();
+    let scene = |len: u32| avenger_scenegraph::scene_graph::SceneGraph {
+        width: 40.0,
+        height: 10.0,
+        origin: [0.0; 2],
+        marks: vec![ScenePathMark {
+            len,
+            path: flat.clone().build().into(),
+            fill: ColorOrGradient::Color([0.8, 0.2, 0.2, 1.0]).into(),
+            stroke_width: 0.0.into(),
+            ..Default::default()
+        }
+        .into()],
+    };
+    let engine = avenger_typst_label::bundled_label_engine();
+    let mut canvas = canvas(None);
+    for len in [1, 0] {
+        canvas.set_scene(&scene(len), &engine).unwrap();
+        let image = pollster::block_on(canvas.render()).unwrap();
+        let background = image.get_pixel(0, 0).0;
+        assert!(image.pixels().all(|pixel| pixel.0 == background), "{len}");
+    }
+}

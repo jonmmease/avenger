@@ -2044,7 +2044,12 @@ impl MultiMarkRenderer {
         for r in ranges {
             order.extend(r.clone());
         }
-        if order.is_empty() || prepared.vertex_buffer.size() == 0 {
+        // Marks without a triangle, such as a path without area, have vertices and no indices,
+        // and a buffer without bytes has no slice to bind.
+        if order.is_empty()
+            || prepared.vertex_buffer.size() == 0
+            || prepared.index_buffer.size() == 0
+        {
             return;
         }
 
@@ -2119,7 +2124,9 @@ impl MultiMarkRenderer {
                         break;
                     }
                     rp.set_pipeline(Self::batch_pipeline(resources, next, true));
-                    if self.set_batch_bind_groups(&mut rp, prepared, text_bind_groups, next) {
+                    if !next.indices_range.is_empty()
+                        && self.set_batch_bind_groups(&mut rp, prepared, text_bind_groups, next)
+                    {
                         Self::apply_scissor(&mut rp, &next.clip, scale, &target);
                         rp.draw_indexed(next.indices_range.clone(), 0, 0..1);
                     }
@@ -2144,7 +2151,10 @@ impl MultiMarkRenderer {
                         break;
                     }
                     rp.set_pipeline(Self::batch_pipeline(resources, batch, false));
-                    if self.set_batch_bind_groups(&mut rp, prepared, text_bind_groups, batch) {
+                    // A batch without a triangle draws nothing.
+                    if !batch.indices_range.is_empty()
+                        && self.set_batch_bind_groups(&mut rp, prepared, text_bind_groups, batch)
+                    {
                         Self::apply_scissor(&mut rp, &batch.clip, scale, &target);
                         rp.draw_indexed(batch.indices_range.clone(), 0, 0..1);
                     }
