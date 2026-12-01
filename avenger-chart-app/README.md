@@ -57,3 +57,18 @@ A chart can need more width than the app has, as a plot of a fixed width does. I
 past the right edge of the app. `ChartAppState::min_width` gives the smallest width at which the
 chart fits, while the app is narrower than it or within a few pixels of it, so a host that scrolls
 gives the app at least that width.
+
+The app holds its layout, so its plots stay still while the content around them changes. Each
+strip around the plots, such as the labels of an axis, a legend, or a title, keeps at least the
+largest size that it took, during a pan or a zoom and across the charts of updates. A strip grows
+when its content needs more room, which moves the plots once, and does not shrink again until the
+layout refits. The layout refits, so each strip takes the size of its content, in these cases:
+
+- The size of the app changes. A width that the chart asked for through `min_width`, and a height
+  that it asked for through `content_size`, is no change.
+- The stylesheet or the reader's preferences change.
+- A double click returns a plot home, or `ChartUpdates::reset_views` removes the scale views, and
+  the chart then shows no view.
+- The host calls `ChartUpdates::refit_layout`.
+- An update has `ChartUpdate::layout(Layout::Refit)`. A host passes it for a new version of a
+  chart, such as after an edit of its source. By default, an update holds the layout.

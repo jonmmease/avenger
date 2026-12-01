@@ -1127,6 +1127,114 @@ async fn an_update_that_keeps_its_scales_keeps_the_home_of_a_double_click() {
     assert_eq!(domains(&app, 0), fitted);
 }
 
+/// `cars` with their miles per gallon a million times larger, so the labels of their axis are
+/// wider.
+fn large_mpg(cars: &RecordBatch) -> RecordBatch {
+    let larger = arrow::compute::kernels::numeric::mul(
+        cars.column_by_name("mpg").unwrap(),
+        &Float64Array::new_scalar(1e6),
+    )
+    .unwrap();
+    let mut columns = cars.columns().to_vec();
+    columns[cars.schema().index_of("mpg").unwrap()] = larger;
+    RecordBatch::try_new(cars.schema(), columns).unwrap()
+}
+
+/// The left edge of the first plot of `app`.
+fn left(app: &AvengerApp<ChartAppState>) -> f32 {
+    app.state().plots()[0].rect[0]
+}
+
+/// Sends `chart` to `app` and waits until the app shows its rows, whose miles per gallon are
+/// large or not.
+async fn show(
+    app: &mut AvengerApp<ChartAppState>,
+    updates: &ChartUpdates,
+    chart: Chart,
+    large: bool,
+) {
+    updates.send(ChartUpdate::new(chart));
+    refresh_until(app, |app| (domains(app, 0)[1].1 > 1e5) == large).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_holds_its_layout_until_a_refit_a_resize_or_a_double_click_home() {
+    let wide_chart = || scatter(large_mpg(&cars()), navigate());
+    let narrow_chart = || scatter(cars(), navigate());
+    let (mut app, updates, _) = app(wide_chart()).await;
+    let wide = left(&app);
+    let narrow = left(&support::app(narrow_chart()).await.0);
+    assert!(wide > narrow + 10.0, "{wide} {narrow}");
+
+    // The narrower labels of an update keep the room of the wider labels before them.
+    show(&mut app, &updates, narrow_chart(), false).await;
+    assert_eq!(left(&app), wide);
+    // A refit gives the labels the room that they need.
+    updates.refit_layout();
+    refresh_until(&mut app, |app| left(app) == narrow).await;
+
+    // A resize refits the layout too.
+    show(&mut app, &updates, wide_chart(), true).await;
+    show(&mut app, &updates, narrow_chart(), false).await;
+    assert_eq!(left(&app), wide);
+    let resize = |size| WindowEvent::WindowResize(WindowResizeEvent { size });
+    send(&mut app, [resize([SIZE[0] + 40.0, SIZE[1]])]).await;
+    assert_eq!(left(&app), narrow);
+
+    // The layout holds during a zoom, and a double click that returns the plot home refits it.
+    show(&mut app, &updates, wide_chart(), true).await;
+    show(&mut app, &updates, narrow_chart(), false).await;
+    let at = center(&app, 0);
+    send(&mut app, [moved(at), wheel(2.0)]).await;
+    assert_eq!(left(&app), wide);
+    send(&mut app, double_click(at)).await;
+    assert_eq!(left(&app), narrow);
+}
+
+/// A host that scrolls holds the app at the width that the chart needs. That width is no resize,
+/// so the layout holds at it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_width_that_the_chart_asked_for_holds_the_layout() {
+    let chart = |cars: RecordBatch| {
+        let symbols = CartesianLayer::symbol(cars, SymbolMark::builder().x("weight").y("mpg"));
+        Chart::builder(Plot::cartesian([symbols]).width(400.0))
+            .build()
+            .unwrap()
+    };
+    let build = |chart: Chart, updates: ChartUpdates| async move {
+        ChartApp::new(chart, cascade(), engine())
+            .size([320.0, 300.0])
+            .free_height(true)
+            .updates(&updates)
+            .build()
+            .await
+            .unwrap()
+            .with_runtime(tokio::runtime::Handle::current())
+            .unwrap()
+    };
+    let updates = ChartUpdates::new();
+    let mut app = build(chart(large_mpg(&cars())), updates.clone()).await;
+    let wide = app.state().min_width().unwrap();
+    let narrow = (build(chart(cars()), ChartUpdates::new()).await.state())
+        .min_width()
+        .unwrap();
+    assert!(wide > narrow + 10.0, "{wide} {narrow}");
+
+    // The chart of the narrower labels needs the width of the wider ones, which it holds.
+    show(&mut app, &updates, chart(cars()), false).await;
+    assert_eq!(app.state().min_width(), Some(wide));
+    let resize = |width: f32| {
+        WindowEvent::WindowResize(WindowResizeEvent {
+            size: [width, 300.0],
+        })
+    };
+    send(&mut app, [resize(wide.ceil())]).await;
+    assert_eq!(app.state().min_width(), Some(wide));
+    // Another width refits the layout, so the chart needs the width of its own labels.
+    send(&mut app, [resize(380.0)]).await;
+    assert_eq!(app.state().min_width(), Some(narrow));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn new_style_inputs_restyle_the_chart_without_a_new_chart() {
     let (mut app, updates, _) = app(scatter(cars(), navigate())).await;

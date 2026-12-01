@@ -33,8 +33,8 @@ mod widgets;
 
 pub use app::ChartApp;
 pub use avenger_chart_eval::{
-    Carry, EvaluatedWidget, Fit, Fitted, ProjectionIdentity, ProjectionView, ScaleIdentity, Views,
-    WidgetSpec, WidgetTarget, WidgetValue,
+    Carry, EvaluatedWidget, Fit, Fitted, Layout, ProjectionIdentity, ProjectionView, ScaleIdentity,
+    Views, WidgetSpec, WidgetTarget, WidgetValue,
 };
 pub use state::{ChartAppState, ChartChange, FocusDimension, Reports, SelectionFocus};
 pub use updates::{ChartUpdate, ChartUpdates};

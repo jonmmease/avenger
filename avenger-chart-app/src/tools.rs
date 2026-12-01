@@ -65,6 +65,7 @@ pub(crate) fn navigation() -> KeyedPanZoom<ChartAppState, Identity> {
                     None => state.evaluator.clear_scale_view(index, channel),
                 }
             }
+            state.refit_at_home();
         }
         [None, None]
     })
@@ -300,6 +301,7 @@ pub(crate) fn geo_navigation() -> KeyedGeoPanZoom<ChartAppState, Identity> {
     .with_home(|state, plot| {
         if let Some((index, _)) = navigation_of(state, plot) {
             state.evaluator.clear_projection_view(index);
+            state.refit_at_home();
         }
         None
     })

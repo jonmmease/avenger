@@ -16,7 +16,8 @@ use avenger_app::{
 };
 use avenger_chart::Chart;
 use avenger_chart_eval::{
-    Carry, EvalError, Fit, Fitted, PreparedChart, Registry, ScaleIdentity, UpdateOptions, Views,
+    Carry, EvalError, Fit, Fitted, Layout, PreparedChart, Registry, ScaleIdentity, UpdateOptions,
+    Views,
 };
 use avenger_selection::{Clause, SelectionState};
 use avenger_style::{Cascade, Preferences};
@@ -25,9 +26,9 @@ use avenger_typst_label::LabelEngine;
 /// An update of a chart app: a new chart with what the app carries over from the chart that it
 /// replaces, new style inputs as the cascade of a style table, or both. The chart carries the
 /// fitted domain of each scale and the fit of each projection ([`Fit`]), the views of pans and
-/// zooms ([`Views`]), and the clauses of each selection ([`Carry`]). A chart converts to an update
-/// with the defaults, which fit each scale and each projection to the new rows and keep the views
-/// and the clauses.
+/// zooms ([`Views`]), the clauses of each selection ([`Carry`]), and the layout ([`Layout`]). A
+/// chart converts to an update with the defaults, which fit each scale and each projection to the
+/// new rows, keep the views and the clauses, and hold the layout.
 #[derive(Clone, Default)]
 #[must_use]
 pub struct ChartUpdate {
@@ -79,6 +80,16 @@ impl ChartUpdate {
         self
     }
 
+    /// Whether the new chart holds the layout of the chart that it replaces, `Layout::Hold` by
+    /// default: no strip around the plots of the new chart is smaller than it was, so the plots
+    /// stay where they are unless a strip needs more room. A host passes `Layout::Refit` for a new
+    /// version of the chart, such as after an edit of its source, so each strip takes the size of
+    /// its content.
+    pub fn layout(mut self, layout: Layout) -> Self {
+        self.options = self.options.layout(layout);
+        self
+    }
+
     /// The carry of every selection without an override, `Carry::Keep` by default.
     pub fn selections(mut self, carry: Carry) -> Self {
         self.options = self.options.selections(carry);
@@ -125,6 +136,8 @@ enum Command {
     Views(Vec<(ScaleIdentity, ArrayRef)>),
     /// The removal of every scale view.
     ResetViews,
+    /// A refit of the layout.
+    RefitLayout,
     Preferences(Preferences),
 }
 
@@ -141,6 +154,7 @@ pub(crate) enum Applied {
     ModesOn(Vec<String>),
     Views(Vec<(ScaleIdentity, ArrayRef)>),
     ResetViews,
+    RefitLayout,
     Preferences(Preferences),
 }
 
@@ -282,10 +296,19 @@ impl ChartUpdates {
         self.command(Command::Views(views));
     }
 
-    /// Removes every scale view, so that each scale fits its domain again. The app reports no
-    /// change.
+    /// Removes every scale view, so that each scale fits its domain again. When the chart then
+    /// shows no view of a projection either, its layout refits. The app reports no change.
     pub fn reset_views(&self) {
         self.command(Command::ResetViews);
+    }
+
+    /// Refits the layout: each strip around the plots takes the size of its content, as in a
+    /// chart that draws for the first time. Between refits the app holds its layout, so its plots
+    /// stay still while the content around them changes. The app refits when its size changes,
+    /// when its style inputs change, and when a double click returns its last plot home. The app
+    /// reports no change.
+    pub fn refit_layout(&self) {
+        self.command(Command::RefitLayout);
     }
 
     /// Sets the preferences of the reader, such as the color scheme, which `@media` conditions of
@@ -375,6 +398,7 @@ impl ChartUpdates {
                 Command::ModesOn(names) => applied.push(Applied::ModesOn(names)),
                 Command::Views(views) => applied.push(Applied::Views(views)),
                 Command::ResetViews => applied.push(Applied::ResetViews),
+                Command::RefitLayout => applied.push(Applied::RefitLayout),
                 Command::Preferences(preferences) => {
                     applied.push(Applied::Preferences(preferences))
                 }
