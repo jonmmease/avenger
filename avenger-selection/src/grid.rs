@@ -138,16 +138,28 @@ impl PixelGrid {
         if positions.null_count() > 0 {
             return Ok(None);
         }
-        let mut edges = [0.0; 2];
-        for (edge, position) in edges.iter_mut().zip(positions.values()) {
+        let on_edge = |position: &f64| {
             let cells = (position - self.origin) / self.cell;
-            if !cells.is_finite() || (cells - cells.round()).abs() > 1e-3 {
-                return Ok(None);
-            }
-            *edge = self.origin + cells.round() * self.cell;
+            cells.is_finite() && (cells - cells.round()).abs() <= 1e-3
+        };
+        if !positions.values().iter().all(on_edge) {
+            return Ok(None);
         }
-        let (low, high) = (edges[0].min(edges[1]), edges[0].max(edges[1]));
-        Ok(self.clone().span(low, high).ok())
+        Ok(self
+            .span_between(positions.value(0), positions.value(1))
+            .ok())
+    }
+
+    /// The cells of a box of whole cells whose edges are at the positions `a` and `b`, in the
+    /// units of the range, in either order: each edge is on an edge of a cell, which a position
+    /// that came through the values of the scale can miss by a rounding, so each takes the
+    /// nearest edge.
+    pub fn span_between(&self, a: f64, b: f64) -> Result<CellSpan> {
+        let edge = |position: f64| {
+            self.origin + ((position - self.origin) / self.cell).round() * self.cell
+        };
+        let (a, b) = (edge(a), edge(b));
+        self.clone().span(a.min(b), a.max(b))
     }
 }
 

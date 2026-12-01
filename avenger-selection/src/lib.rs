@@ -14,7 +14,7 @@ mod state;
 pub use clause::Clause;
 pub use condition::{Condition, PreparedCondition};
 pub use error::SelectionError;
-pub use focus::{Focus, FocusDimension};
+pub use focus::{focus_serves, Focus, FocusDimension};
 pub use grid::{CellSpan, PixelGrid, PolygonCells};
 pub use predicate::{Predicate, Resolution, Selected};
 pub use selected::{PreparedPredicate, SelectedOptions};

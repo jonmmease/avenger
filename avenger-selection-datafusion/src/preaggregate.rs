@@ -18,7 +18,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use avenger_datafusion_aggregate_state::{merge, state, Family};
 use avenger_datafusion_shared::{as_shared, transform_down_shared};
-use avenger_selection::{Condition, PixelGrid, Resolution, SelectionState};
+use avenger_selection::SelectionState;
 use datafusion::{
     common::{
         plan_err,
@@ -140,40 +140,7 @@ impl Focus {
     /// resolves by intersection when the owner has clauses. Every rollup of a focus serves the
     /// same states.
     pub fn serves(&self, state: &SelectionState) -> bool {
-        let mut moving = (state.clauses.iter())
-            .filter(|clause| clause.owner == self.owner)
-            .peekable();
-        if moving.peek().is_none() {
-            return true;
-        }
-        if state.resolution != Resolution::Intersect {
-            return false;
-        }
-        let dimension = |column: &str| (self.dimensions.iter()).find(|d| d.column == column);
-        let gridded = |column: &str, grid: &PixelGrid| {
-            dimension(column)
-                .and_then(|dimension| dimension.grid.as_ref())
-                .is_some_and(|focused| grid == focused)
-        };
-        moving
-            .flat_map(|clause| clause.conditions.iter())
-            .all(|condition| match condition {
-                Condition::Range {
-                    column,
-                    cells: Some(cells),
-                    ..
-                } => gridded(column, &cells.grid),
-                Condition::Polygon {
-                    x_column,
-                    y_column,
-                    cells: Some(cells),
-                    ..
-                } => gridded(x_column, &cells.grids[0]) && gridded(y_column, &cells.grids[1]),
-                Condition::Set { columns, .. } => columns.iter().all(|column| {
-                    dimension(column).is_some_and(|dimension| dimension.grid.is_none())
-                }),
-                _ => false,
-            })
+        avenger_selection::focus_serves(&self.owner, &self.dimensions, state)
     }
 
     /// The bound of the rows of a cells table for each group of the focus's rollups.
