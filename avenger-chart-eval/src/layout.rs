@@ -1353,8 +1353,12 @@ pub(crate) fn grow_floors(floors: &mut Floors, lowered: &Lowered, measured: &Mea
             overhang: answers.overhang,
             max_content: answers.max_content.map(|size| size.unwrap_or(0.0)),
         };
-        let floor = floors.strips.entry(key.clone()).or_default();
-        *floor = floor.max(answered);
+        match floors.strips.get_mut(key) {
+            Some(floor) => *floor = floor.max(answered),
+            None => {
+                floors.strips.insert(key.clone(), answered);
+            }
+        }
     }
     let present: HashSet<&StripKey> = lowered.strips.values().collect();
     floors.strips.retain(|key, _| present.contains(key));

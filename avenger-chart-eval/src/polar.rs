@@ -616,7 +616,7 @@ impl Polars {
     /// share a scale take the smallest of their outer radii, so each draws a value of the scale at
     /// one distance from its center.
     ///
-    /// `floors` holds the floor of each plot, by the name of its identity in `names`: the
+    /// `floors` holds the floor of each plot, by the name of its identity, which `name` gives: the
     /// farthest that its contents reached past the box of its circle on each side since the
     /// layout last refitted. The fit counts the floor as a reach, so the circle keeps its radius
     /// and its center while its contents reach no farther, and each floor grows to the reach of
@@ -624,7 +624,7 @@ impl Polars {
     pub(crate) fn fit(
         &self,
         sizes: &[[f32; 2]],
-        names: &[String],
+        name: &dyn Fn(usize) -> String,
         floors: &mut HashMap<String, Reach>,
         warnings: &mut Vec<EvalWarning>,
     ) -> Result<BTreeMap<usize, PolarFit>> {
@@ -634,7 +634,7 @@ impl Polars {
             let mut held: BTreeMap<usize, Reach> = BTreeMap::new();
             for plot in group {
                 let polar = &self.plots[plot];
-                let mut floor = (floors.get(&names[*plot]).copied()).unwrap_or_default();
+                let mut floor = (floors.get(&name(*plot)).copied()).unwrap_or_default();
                 let (mut fitted, mut fits) = self.outer_radius(polar, sizes[*plot], floor)?;
                 // The floors of the sides come from different contents, and together they can
                 // need more room than the plot has. The circle then fits its contents alone.
@@ -659,7 +659,7 @@ impl Polars {
                 let center = center(&extents, radius, sizes[*plot]);
                 let reach = reach_past_box(&extents, polar.sector, radius);
                 let floor = [0, 1, 2, 3].map(|side| reach[side].max(held[plot][side]));
-                floors.insert(names[*plot].clone(), floor);
+                floors.insert(name(*plot), floor);
                 let frame = self.frame(polar, center, radius);
                 let scale = |group: Option<usize>| {
                     group.map(|group| (group, self.axes[&group].axis.scale(&frame)))
@@ -676,7 +676,10 @@ impl Polars {
                 );
             }
         }
-        floors.retain(|name, _| self.plots.keys().any(|plot| names[*plot] == *name));
+        if !floors.is_empty() {
+            let names: BTreeSet<String> = self.plots.keys().map(|plot| name(*plot)).collect();
+            floors.retain(|name, _| names.contains(name));
+        }
         Ok(fits)
     }
 

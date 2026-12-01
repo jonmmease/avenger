@@ -435,6 +435,10 @@ impl ChartEvaluator {
                 prepared.geo_plots.set_image_resolver(resolver.clone())?;
             }
             self.prepared = Some(prepared);
+            // The guides of a chart that prepared again are other guides under the same content
+            // keys, as after new clauses of a selection that a domain reads, so the layout asks
+            // every answer again.
+            self.measured = None;
         }
         // The axes of the scales whose views changed show their new views, and the layout lowers
         // again, so their slabs measure again.
@@ -573,12 +577,9 @@ impl ChartEvaluator {
         // Each polar plot fits its circle at its size, and the scales of `theta` and `radius` take
         // their ranges at its frame, which the plots of a shared scale share.
         let sizes: Vec<[f32; 2]> = rects.iter().map(|rect| [rect.width, rect.height]).collect();
-        let names: Vec<String> = (resolved.tree.plots.iter())
-            .map(|plot| plot.identity.name())
-            .collect();
         let polar_fits = prepared.polars.fit(
             &sizes,
-            &names,
+            &|plot| resolved.tree.plots[plot].identity.name(),
             &mut self.state.floors.circles,
             &mut warnings,
         )?;
