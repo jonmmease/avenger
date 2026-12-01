@@ -46,7 +46,7 @@ use avenger_sql_project::{
 use avenger_chart::results::is_chart_field;
 use avenger_chart_app::ChartChange;
 use avenger_results_egui::{ColumnItem, ColumnSection, RowSource, RowStream};
-use avenger_selection::Clause;
+use avenger_selection::{Clause, Focus};
 use avenger_sql::analysis::{variable_value, Overrides};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
@@ -122,6 +122,9 @@ pub struct Session {
     single: bool,
     /// The column of the last run, or `None` after a run of one result.
     column: Option<Shown>,
+    /// The latest focus that a chart of the window reported, the selection that is about to move
+    /// there, with the id of the chart. The runs of the graph take it.
+    focus: Option<(u64, Focus)>,
 }
 
 /// A live graph, as a window keeps it between the changes of the chart's files.
@@ -222,9 +225,49 @@ impl Session {
             alone,
             single,
             column: None,
+            focus: None,
         };
         let outcome = session.run().await;
         Ok((session, outcome))
+    }
+
+    /// The focus of the runs of the graph: the latest that a chart of the window reported.
+    pub fn focus(&self) -> Option<&Focus> {
+        self.focus.as_ref().map(|(_, focus)| focus)
+    }
+
+    /// Takes the foci that the charts of the window reported, each with the id of its chart:
+    /// the selection that is about to move there, or `None` when none is, which clears the
+    /// focus only when that chart holds it, so a report that the pointer left one chart does
+    /// not clear the focus of the chart that it entered. When the latest focus is new and the
+    /// graph reads its selection, the graph runs once with it, so that the cells of the focus
+    /// are ready before the first move. That run changes no rows, so it gives the window
+    /// nothing.
+    pub async fn focused(&mut self, reports: Vec<(u64, Option<Focus>)>) {
+        let before = self.focus().cloned();
+        for (chart, focus) in reports {
+            match focus {
+                Some(focus) => self.focus = Some((chart, focus)),
+                None => {
+                    if self.focus.as_ref().is_some_and(|(held, _)| *held == chart) {
+                        self.focus = None;
+                    }
+                }
+            }
+        }
+        let Some(focus) = self.focus().filter(|focus| before.as_ref() != Some(focus)) else {
+            return;
+        };
+        let live = match &self.column {
+            Some(shown) => shown.live.as_ref(),
+            None => self.live.as_ref().map(|(live, _)| live),
+        };
+        if let Some(live) = live.filter(|live| live.reads.contains(&focus.selection)) {
+            // A run that fails here fails again at the next change, which reports it.
+            let _ = (live.graph)
+                .run(&self.selections, &self.variables, Some(focus))
+                .await;
+        }
     }
 
     /// What the changes `changes` of the gestures on the charts do to the chart, by the
@@ -276,7 +319,7 @@ impl Session {
         {
             let ran = match live
                 .graph
-                .run(&self.selections, &self.variables, None)
+                .run(&self.selections, &self.variables, self.focus())
                 .await
             {
                 Ok(ran) => ran,
@@ -312,7 +355,7 @@ impl Session {
     async fn run_graph(&self, live: &Live, schema: &SchemaRef) -> Outcome {
         let ran = live
             .graph
-            .run(&self.selections, &self.variables, None)
+            .run(&self.selections, &self.variables, self.focus())
             .await;
         let batches = match ran {
             Ok(mut charts) => charts.remove(0),
@@ -549,7 +592,7 @@ impl Session {
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };
             self.fit_variables(&graph);
-            let ran = match graph.run(&self.selections, &self.variables, None).await {
+            let ran = match (graph.run(&self.selections, &self.variables, self.focus())).await {
                 Ok(ran) => ran,
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };

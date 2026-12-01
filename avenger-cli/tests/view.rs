@@ -375,6 +375,89 @@ async fn a_brush_runs_the_chart_again_when_its_query_reads_the_selection() {
     assert_eq!(rows(&cleared).await, all);
 }
 
+/// The rows of the table of the chart of `outcome`, each the text of its values, in order.
+fn table_rows(outcome: &Outcome) -> Vec<String> {
+    let chart = chart_of(outcome);
+    let table = &chart.tables()[0];
+    let mut rows: Vec<String> = (0..table.num_rows())
+        .map(|row| {
+            (table.columns().iter())
+                .map(|column| arrow::util::display::array_value_to_string(column, row).unwrap())
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[tokio::test]
+async fn a_focus_prepares_the_runs_of_a_brush_and_changes_no_rows() {
+    use avenger_selection::{Clause, Condition, Focus, FocusDimension};
+    use std::sync::Arc;
+    let (_directory, root) = project();
+    let text = "DECLARE brush SELECTION;\n\
+                FROM vega_datasets.cars |> WHERE brush \
+                |> AGGREGATE mark_bar(x => Cylinders, y => COUNT(*)) AS chart\n";
+    std::fs::write(root.join("charts/linked.av.sql"), text).unwrap();
+    let chart = root.join("charts/linked.av.sql");
+    let open = || async { Session::open(chart.to_str().unwrap()).await.unwrap() };
+    // A point selection of the origins, of another chart, with any subset of them.
+    let picked = |origins: &[&str]| {
+        let values = Arc::new(arrow::array::StringArray::from(origins.to_vec()));
+        vec![Clause::new("origins").condition(Condition::values("Origin", None, values))]
+    };
+    let focus = |selection: &str| Focus {
+        selection: selection.to_string(),
+        owner: "origins".into(),
+        dimensions: vec![FocusDimension {
+            column: "Origin".into(),
+            grid: None,
+        }],
+    };
+    let (mut plain, _) = open().await;
+    let (mut focused, _) = open().await;
+    // The focus runs the graph once, and gives the window nothing.
+    focused.focused(vec![(1, Some(focus("brush")))]).await;
+    assert_eq!(focused.focus(), Some(&focus("brush")));
+    for origins in [&["USA"][..], &["USA", "Japan"], &["Europe"], &[]] {
+        let direct = plain
+            .gestured(vec![change("brush", picked(origins))])
+            .await
+            .unwrap();
+        let rolled = focused
+            .gestured(vec![change("brush", picked(origins))])
+            .await
+            .unwrap();
+        assert_eq!(table_rows(&rolled), table_rows(&direct), "{origins:?}");
+    }
+    // The report that the pointer left one chart, which arrives after the focus of the chart
+    // that it entered, clears only its own.
+    let reports = vec![
+        (1, Some(focus("brush"))),
+        (2, Some(focus("picks"))),
+        (1, None),
+    ];
+    focused.focused(reports).await;
+    assert_eq!(focused.focus(), Some(&focus("picks")));
+    focused.focused(vec![(2, None)]).await;
+    assert_eq!(focused.focus(), None);
+    // An edit of the chart runs it with the focus that the session holds.
+    focused.focused(vec![(3, Some(focus("brush")))]).await;
+    let brushed = change("brush", picked(&["USA", "Japan"]));
+    let expected = plain.gestured(vec![brushed.clone()]).await.unwrap();
+    focused.gestured(vec![brushed]).await.unwrap();
+    let outcomes = edit(
+        &mut focused,
+        &root,
+        "charts/linked.av.sql",
+        &format!("{text}\n"),
+    )
+    .await;
+    assert_eq!(table_rows(&outcomes[0]), table_rows(&expected));
+    assert_eq!(focused.focus(), Some(&focus("brush")));
+}
+
 #[tokio::test]
 async fn a_brush_runs_the_last_query_and_an_edit_analyzes_the_chart_again() {
     use avenger_selection::{Clause, Condition};
@@ -1253,6 +1336,47 @@ async fn a_cell_runs_with_the_cells_that_change_it_and_that_it_changes_under_the
     assert_eq!(column.opened, None);
     assert_eq!(column.sections.len(), 5);
     assert_eq!(session.title(), "reports/linked.qmd");
+}
+
+#[tokio::test]
+async fn a_focus_prepares_the_runs_of_a_column() {
+    use avenger_selection::{Clause, Condition, Focus, FocusDimension};
+    use std::sync::Arc;
+    let (_directory, root) = project();
+    std::fs::write(root.join("reports/linked.qmd"), LINKED).unwrap();
+    let document = root.join("reports/linked.qmd").display().to_string();
+    let target = format!("{document}#scatter");
+    let (mut plain, _) = Session::open(&target).await.unwrap();
+    let (mut focused, _) = Session::open(&target).await.unwrap();
+    let focus = Focus {
+        selection: "picked".into(),
+        owner: "scatter".into(),
+        dimensions: vec![FocusDimension {
+            column: "Origin".into(),
+            grid: None,
+        }],
+    };
+    focused.focused(vec![(1, Some(focus))]).await;
+    // The rows of the table of the chart of the section `counts`.
+    let counts = |outcome: Option<Outcome>| -> Vec<String> {
+        let Some(Outcome::Sections(sections)) = outcome else {
+            panic!("the brush changes sections");
+        };
+        assert_eq!(shown(&sections), [("counts", "ran"), ("rows", "rows")]);
+        let Section::Ran(result) = &sections[0].1 else {
+            panic!("a chart");
+        };
+        table_rows(&Outcome::Ran(result.clone()))
+    };
+    for origins in [&["USA"][..], &["USA", "Japan"]] {
+        let values = Arc::new(arrow::array::StringArray::from(origins.to_vec()));
+        let picked =
+            vec![Clause::new("scatter").condition(Condition::values("Origin", None, values))];
+        let direct = counts(plain.gestured(vec![change("picked", picked.clone())]).await);
+        let rolled = counts(focused.gestured(vec![change("picked", picked)]).await);
+        assert_eq!(rolled, direct, "{origins:?}");
+        assert_eq!(rolled.len(), origins.len());
+    }
 }
 
 #[tokio::test]

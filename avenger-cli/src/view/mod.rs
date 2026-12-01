@@ -77,7 +77,12 @@ pub(crate) struct Sink {
     closed: Arc<AtomicBool>,
     events: crossbeam_channel::Receiver<WindowEvent>,
     changes: crossbeam_channel::Receiver<ChartChange>,
+    foci: crossbeam_channel::Receiver<ChartFocus>,
 }
+
+/// The focus that a live chart of the window reported: the id of the chart, and the selection
+/// that is about to move there, or `None` when none is.
+pub(crate) type ChartFocus = (u64, Option<avenger_selection::Focus>);
 
 impl Sink {
     /// Sends `message` to the window and wakes it, or `false` when the window closed.
@@ -101,6 +106,11 @@ impl Sink {
     /// live chart of the window.
     pub(crate) fn changes(&self) -> &crossbeam_channel::Receiver<ChartChange> {
         &self.changes
+    }
+
+    /// The foci of the live charts of the window, where the pointer rests or presses.
+    pub(crate) fn foci(&self) -> &crossbeam_channel::Receiver<ChartFocus> {
+        &self.foci
     }
 
     /// Closes the window.
@@ -204,6 +214,16 @@ impl Window {
             view.set_on_change(on_change.clone());
             column.set_on_change(on_change);
         }
+        // The charts' apps report the selection that is about to move, which the session's runs
+        // prepare for.
+        let (focused, foci) = crossbeam_channel::unbounded();
+        {
+            let on_focus = move |chart: egui::Id, focus: Option<avenger_selection::Focus>| {
+                let _ = focused.send((chart.value(), focus));
+            };
+            view.set_on_focus(on_focus.clone());
+            column.set_on_focus(on_focus);
+        }
         {
             let sink = Sink {
                 sender,
@@ -211,6 +231,7 @@ impl Window {
                 closed: closed.clone(),
                 events: window_events,
                 changes,
+                foci,
             };
             std::thread::Builder::new()
                 .name("avenger-view".into())
@@ -567,6 +588,12 @@ fn follow(chart: String, sink: Sink) {
                         return;
                     }
                 }
+            }
+            recv(sink.foci()) -> focus => {
+                // Of the foci that arrived meanwhile, the session keeps the latest.
+                let mut foci: Vec<ChartFocus> = focus.into_iter().collect();
+                foci.extend(sink.foci().try_iter());
+                runtime.block_on(session.focused(foci));
             }
             default(wait) => {}
         }
