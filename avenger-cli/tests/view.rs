@@ -1577,3 +1577,100 @@ async fn a_line_of_a_cell_s_value_runs_its_column_and_another_line_runs_alone() 
         .unwrap();
     assert_eq!(kinds(&[first]), ["rows"]);
 }
+
+/// The times of the session of a window on a script of three histograms that filter each other,
+/// over a table of one million and of ten million rows that the project loads from a Parquet
+/// file: a move of a brush after the focus of its plot, and a move without a focus, each with
+/// the charts that the window draws. Run it with
+/// `cargo test --release -p avenger-cli --test view -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, which prints its times"]
+async fn measure_the_moves_of_a_brush_in_a_window() {
+    use arrow::array::{ArrayRef, Int64Array, RecordBatch};
+    use avenger_selection::{Clause, Condition, Focus, FocusDimension};
+    use datafusion::{dataframe::DataFrameWriteOptions, prelude::SessionContext};
+    use std::sync::Arc;
+    use std::time::Instant;
+    for rows in [1_000_000_i64, 10_000_000] {
+        let (_directory, root) = project();
+        let column = |factor: i64, modulus: i64| -> ArrayRef {
+            Arc::new(Int64Array::from_iter_values(
+                (1..=rows).map(|n| (n * factor) % modulus),
+            ))
+        };
+        let batch = RecordBatch::try_from_iter([
+            ("first", column(37, 101)),
+            ("second", column(53, 89)),
+            ("third", column(17, 61)),
+        ])
+        .unwrap();
+        let file = root.join("data/files/readings.parquet");
+        (SessionContext::new().read_batch(batch).unwrap())
+            .write_parquet(file.to_str().unwrap(), DataFrameWriteOptions::new(), None)
+            .await
+            .unwrap();
+        let data = "LOAD DATA OVERWRITE readings\n\
+                    FROM FILES (format = 'PARQUET', uris = ['data/files/readings.parquet']);\n";
+        std::fs::write(root.join("data/readings.av.sql"), data).unwrap();
+        let histogram = |column: &str| {
+            format!(
+                "FROM readings\n|> WHERE selected(brush, exclude => '{column}')\n\
+                 |> AGGREGATE mark_bar(x => x(bin({column}, maxbins => 40), \
+                 selection_field => '{column}'), y => COUNT(*), id => '{column}',\n     \
+                 tools => [select(brush, type => point(keys => ['{column}']))]) AS chart;\n"
+            )
+        };
+        let text = format!(
+            "DECLARE brush SELECTION;\n{}{}{}",
+            histogram("first"),
+            histogram("second"),
+            histogram("third"),
+        );
+        std::fs::write(root.join("charts/filters.av.sql"), text).unwrap();
+        let chart = root.join("charts/filters.av.sql");
+        let open = || async { Session::open(chart.to_str().unwrap()).await.unwrap() };
+        // A selection of the readings of `first` among the values `values`, by the mark `first`.
+        let picked = |values: std::ops::Range<i64>| {
+            let values = Arc::new(Int64Array::from_iter_values(values));
+            vec![Clause::new("first").condition(Condition::values("first", None, values))]
+        };
+        let focus = Focus {
+            selection: "brush".into(),
+            owner: "first".into(),
+            dimensions: vec![FocusDimension {
+                column: "first".into(),
+                grid: None,
+            }],
+        };
+        let mut times = Vec::new();
+        for focused in [true, false] {
+            let started = Instant::now();
+            let (mut session, _) = open().await;
+            let opened = started.elapsed().as_secs_f64() * 1000.0;
+            let started = Instant::now();
+            if focused {
+                session.focused(vec![(1, Some(focus.clone()))]).await;
+            }
+            let rested = started.elapsed().as_secs_f64() * 1000.0;
+            let mut moves = Vec::new();
+            for step in 0..20 {
+                let started = Instant::now();
+                let outcome = session
+                    .gestured(vec![change("brush", picked(step..step + 30))])
+                    .await;
+                assert!(matches!(outcome, Some(Outcome::Sections(_))));
+                moves.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            let mean = moves.iter().sum::<f64>() / moves.len() as f64;
+            let worst = moves.iter().copied().fold(0.0, f64::max);
+            times.push((opened, rested, mean, worst));
+        }
+        let (with, without) = (times[0], times[1]);
+        println!(
+            "{rows} rows: the window opens in {:.0} ms, the focus builds its cells in {:.1} ms, \
+             a move with the focus {:.2} ms (at most {:.2} ms), a move without it {:.1} ms (at \
+             most {:.1} ms)",
+            with.0, with.1, with.2, with.3, without.2, without.3
+        );
+    }
+}
