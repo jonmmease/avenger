@@ -691,7 +691,8 @@ FROM flights
 
     /// The times of a document of three histograms that filter each other, over one million and
     /// ten million flights: the first run with the focus of the brush of one histogram, a move
-    /// of that brush with the focus, and a move without it. Run it with
+    /// of that brush with the focus, a move without it, which tests each row by its cell, and a
+    /// move of an exact box, which tests each row by the ends of the box. Run it with
     /// `cargo test --release -p avenger-query-graph --test preaggregate -- --ignored --nocapture`.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "a measurement, which prints its times"]
@@ -794,16 +795,27 @@ FROM flights
             for step in 0..5 {
                 direct.push(timed(of(101.0 + 5.0 * step as f64), false).await);
             }
+            // An exact box of the same width, whose clause holds its ends and no cells, as
+            // `interval(cell => 0)` writes it: each chart tests each row by the ends.
+            let mut exact = Vec::new();
+            for step in 0..5 {
+                let start = 102.0 + 5.0 * step as f64;
+                let ends = [start, start + 150.0].map(|pixel| -30.0 + pixel * 140.0 / 600.0);
+                exact.push(timed(clauses(ends[0], ends[1]), false).await);
+            }
             let mean = |times: &[f64]| times.iter().sum::<f64>() / times.len() as f64;
             let worst = |times: &[f64]| times.iter().copied().fold(0.0, f64::max);
             println!(
                 "{rows} rows: the first run {opens:.1} ms, the first run with the focus \
                  {rests:.1} ms, a move with the focus {:.2} ms (at most {:.2} ms), a move \
-                 without it {:.1} ms (at most {:.1} ms)",
+                 without it {:.1} ms (at most {:.1} ms), a move of an exact box {:.1} ms (at \
+                 most {:.1} ms)",
                 mean(&focused),
                 worst(&focused),
                 mean(&direct),
                 worst(&direct),
+                mean(&exact),
+                worst(&exact),
             );
         }
     }
