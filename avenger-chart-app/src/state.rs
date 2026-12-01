@@ -308,9 +308,6 @@ pub struct ChartAppState {
     /// The width that the chart needs, as of the last evaluation, while the app is narrower than
     /// it or near it.
     pub(crate) min_width: Option<f32>,
-    /// The size that the last build gave the evaluator: the width of the app, and its height
-    /// unless the height is free. Another size refits the layout.
-    pub(crate) given: Option<(f32, Option<f32>)>,
     /// The scales that navigations move in place of the scales whose domains read a selection,
     /// by plot and channel, until the next build writes them to their selections.
     pub(crate) moved: Vec<(Identity, Channel, ConfiguredScale)>,
@@ -357,7 +354,6 @@ impl ChartAppState {
             free_height: false,
             content_size: None,
             min_width: None,
-            given: None,
             moved: Vec::new(),
             updates,
             on_change,

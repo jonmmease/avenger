@@ -441,8 +441,7 @@ fn plot_height(evaluator: &mut ChartEvaluator, size: [f32; 2]) -> f32 {
 /// The labels of a discrete x axis read across where each fits its band, slant at 315 degrees
 /// where the slant keeps them apart, and stand vertical where it does not, so the axis grows
 /// thicker and the plot shorter as the width narrows, and a resize across a change measures the
-/// axis again, as a new evaluation does, after the refit of the layout that a host makes at a
-/// resize.
+/// axis again, as a new evaluation does.
 #[test]
 fn discrete_labels_turn_where_they_do_not_fit() {
     let fresh = |size| plot_height(&mut evaluator(&months()), size);
@@ -452,9 +451,7 @@ fn discrete_labels_turn_where_they_do_not_fit() {
 
     let mut resized = evaluator(&months());
     assert_eq!(plot_height(&mut resized, [1400.0, 300.0]), wide);
-    resized.refit_layout();
     assert_eq!(plot_height(&mut resized, [480.0, 300.0]), narrow);
-    resized.refit_layout();
     assert_eq!(plot_height(&mut resized, [1400.0, 300.0]), wide);
     // Narrower still, the step no longer fits the slant, and the labels stand vertical, which
     // takes more room than the slant for the long names of months.

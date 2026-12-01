@@ -137,6 +137,11 @@ pub struct EvaluatedScale {
     pub plots: Vec<usize>,
 }
 
+/// How far the width that a host gives the chart stands from the width that
+/// [`ChartEvaluator::min_size`] answered when the host follows that answer, in pixels: a host
+/// rounds the width up, and stays at a width that the answer drifts from by a little.
+const FOLLOWED_WIDTH: f32 = 8.0;
+
 /// A chart prepared for evaluation at any size: its resolved models, its style tree, its drawn rows
 /// and selection states, and what the computed styles of the last host inputs give.
 ///
@@ -179,6 +184,12 @@ pub struct ChartEvaluator {
     /// Whether the next solve asks every answer again, and reuses none that the layout kept: the
     /// layout refitted, and a floor that it had raised a kept answer.
     asks_again: bool,
+    /// The size of the last evaluation: the width and the height that the host or the chart
+    /// gave. Another size refits the layout.
+    given: Option<[Option<f32>; 2]>,
+    /// The width that [`ChartEvaluator::min_size`] answered since the last evaluation. A host
+    /// that then gives the chart that width follows the chart, so the layout holds.
+    asked_width: Option<f32>,
     /// Whether the scene holds the drawings of the widgets.
     draws_widgets: bool,
     /// The image resolver of the host, which loads the tiles of geo plots.
@@ -334,6 +345,8 @@ impl ChartEvaluator {
             rects: Vec::new(),
             raised: false,
             asks_again: false,
+            given: None,
+            asked_width: None,
             draws_widgets: true,
             #[cfg(feature = "geo")]
             resolver: None,
@@ -407,11 +420,31 @@ impl ChartEvaluator {
         }
     }
 
+    /// Refits the layout when `host` gives the chart another size than the last evaluation had: a
+    /// strip that wraps takes another thickness at another length. A width that the chart asked
+    /// for is not another size. A host that scrolls gives the chart the width of
+    /// [`ChartEvaluator::min_size`], which grows when a strip grows, and a refit at that width
+    /// would shrink the other strips.
+    fn resize(&mut self, host: &HostInputs) {
+        let message = self.chart.message();
+        let size = [host.width.or(message.width), host.height.or(message.height)];
+        let asked = self.asked_width.take();
+        let Some(last) = self.given.replace(size) else {
+            return;
+        };
+        let followed = (asked.zip(size[0]))
+            .is_some_and(|(asked, width)| (width - asked).abs() < FOLLOWED_WIDTH);
+        if (size[0] != last[0] && !followed) || size[1] != last[1] {
+            self.refit_layout();
+        }
+    }
+
     /// Evaluates the chart for `host`: at the host's size, at the chart's `width` and `height` in
     /// a dimension where the host gives none, and at the chart's natural size in a dimension
     /// without either.
     pub fn evaluate(&mut self, host: &HostInputs) -> Result<EvaluatedChart> {
         self.state.views.retain(|_, view| view.moved());
+        self.resize(host);
         self.restyle(host);
         let styles = self.styles.as_ref().expect("the styles are computed");
         let chart = &self.chart;
@@ -1026,9 +1059,9 @@ impl ChartEvaluator {
     /// Refits the layout: at the next evaluation, each strip around the plots takes the size of
     /// its content, as in a chart that is evaluated for the first time. Between refits the layout
     /// holds: a strip takes at least the largest size that it took, so the plots move only when a
-    /// strip needs more room than it ever had. A new cascade and new preferences of the reader
-    /// refit the layout, and an update refits it with [`Layout::Refit`](crate::Layout::Refit). A
-    /// host refits it when it gives the chart another size, and when it gives the chart another
+    /// strip needs more room than it ever had. Another size, a new cascade, and new preferences
+    /// of the reader refit the layout, and an update refits it with
+    /// [`Layout::Refit`](crate::Layout::Refit). A host refits it when it gives the chart another
     /// host theme.
     pub fn refit_layout(&mut self) {
         self.state.floors = Floors::default();
@@ -1107,12 +1140,15 @@ impl ChartEvaluator {
     /// its minimum, with the measurements of that evaluation: the narrowest width that holds the
     /// plots of a fixed width, the columns of a wrap at their minimum, and the guides, and the
     /// height at that width. A narrower host makes the chart reach past its canvas. `None` before
-    /// the first evaluation. It solves the layout once more, without measuring.
-    pub fn min_size(&self) -> Result<Option<[f32; 2]>> {
+    /// the first evaluation. It solves the layout once more, without measuring. A host that gives
+    /// the chart about that width at its next evaluation follows the chart, so the layout holds
+    /// there and does not refit as at another size.
+    pub fn min_size(&mut self) -> Result<Option<[f32; 2]>> {
         let Some(measured) = &self.measured else {
             return Ok(None);
         };
         let size = measured.min_size()?;
+        self.asked_width = Some(size.width);
         Ok(Some([size.width, size.height]))
     }
 

@@ -355,6 +355,14 @@ fn a_held_layout_keeps_the_room_of_the_widest_labels() {
         let dark = rects(&evaluator.evaluate(&dark_host(size)).unwrap());
         let mut fresh = crate::support::evaluator(&chart);
         assert_eq!(dark, rects(&fresh.evaluate(&dark_host(size)).unwrap()));
+
+        // Another size refits the layout too.
+        viewed(&mut evaluator, 0.0, 4e6);
+        evaluator.clear_scale_view(0, Channel::Y);
+        let larger = [640.0, 360.0];
+        let resized = rects(&evaluator.evaluate(&dark_host(larger)).unwrap());
+        let mut fresh = crate::support::evaluator(&chart);
+        assert_eq!(resized, rects(&fresh.evaluate(&dark_host(larger)).unwrap()));
     }
 }
 
