@@ -31,7 +31,7 @@ const DRIFT: f32 = 4.0;
 
 /// The width that the chart of `state` needs after an evaluation in an app of the width `width`,
 /// while the app is narrower than it or near it, for [`ChartAppState::min_width`].
-fn min_width(state: &ChartAppState, width: f32) -> Result<Option<f32>, EvalError> {
+fn min_width(state: &mut ChartAppState, width: f32) -> Result<Option<f32>, EvalError> {
     let near = |needed: &f32| *needed > width - NEAR;
     // The smallest size takes a solve of the layout, so a chart that fits with room skips it:
     // its layout stays inside the app, and the last width that it needed is not near.
@@ -48,17 +48,6 @@ fn min_width(state: &ChartAppState, width: f32) -> Result<Option<f32>, EvalError
         (Some(now), Some(before)) if now <= before && before - now < DRIFT => Some(before),
         (needed, _) => needed,
     })
-}
-
-/// Whether the size `given` that a build gives the evaluator of `state` is another size than
-/// `last`, the size of the build before it, for which the layout refits: a strip that wraps takes
-/// another thickness at another length. A width that the chart asked for is not another size. A
-/// host that scrolls holds the app at the width that the chart needs, which grows when a strip
-/// grows, and a refit at it would shrink the other strips.
-fn resized(state: &ChartAppState, last: (f32, Option<f32>), given: (f32, Option<f32>)) -> bool {
-    let (width, height) = given;
-    let asked = (state.min_width).is_some_and(|needed| (width - needed).abs() < NEAR);
-    (width != last.0 && !asked) || height != last.1
 }
 
 pub(crate) fn app_error(error: EvalError) -> AvengerAppError {
@@ -106,11 +95,6 @@ impl AppBuild<ChartAppState> for ChartBuild {
             return Ok(());
         }
         let [width, height] = scenes.size();
-        let given = (width, (!state.free_height).then_some(height));
-        if state.given.is_some_and(|last| resized(state, last, given)) {
-            state.evaluator.refit_layout();
-        }
-        state.given = Some(given);
         // Under a free height, the chart lays out at the height that it needs at the width.
         let host = HostInputs {
             width: Some(width),
