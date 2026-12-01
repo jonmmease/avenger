@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use avenger_layout::{
     Cell, Column, Direction, Distribute, Edges, Explanation, Flow, Gap, Grid, GridSlot, GridTracks,
-    Layout, LayoutError, Leaf, MatchedParts, Measure, Measurement, NodeAnswers, Overflow, Overlay,
-    PathStep, Placement, Position, Rect, Region, RegionKind, RepresentationKind, Row, Side, Size,
-    Slab, SlabStack, Solution, SolveOptions, Tag, Track, Warning, Wrap,
+    Layout, LayoutError, Leaf, MatchedParts, Measure, Measurement, NodeMeasurement, Overflow,
+    Overlay, PathStep, Placement, Position, Rect, Region, RegionKind, RepresentationKind, Row,
+    Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track, Warning, Wrap,
 };
 
 type Id = &'static str;
@@ -2511,7 +2511,7 @@ fn an_overhang_widens_the_gap_and_the_padding_beside_its_plot() {
 }
 
 #[test]
-fn a_measured_layout_gives_the_answers_that_its_solution_counts() {
+fn a_measured_layout_gives_the_measurement_of_each_node_in_its_solution() {
     let row: L = auto_row([plot_with_labels("a", "xa")]).into();
     let measured = row
         .measure(
@@ -2519,14 +2519,14 @@ fn a_measured_layout_gives_the_answers_that_its_solution_counts() {
             &mut Measurer::heights(overhanging_labels),
         )
         .unwrap();
-    let answers: HashMap<Id, NodeAnswers> = (measured.answers())
-        .map(|(id, answers)| (*id, answers))
+    let measurements: HashMap<Id, NodeMeasurement> = (measured.measurements())
+        .map(|(id, measurement)| (*id, measurement))
         .collect();
-    // The labels answered their height and their overhang, and the plot answered nothing.
-    assert_eq!(answers["xa"].height, Some(12.0));
-    assert_eq!(answers["xa"].width, None);
-    assert_eq!(answers["xa"].overhang, [4.0, 20.0]);
-    assert_eq!(answers["a"].height, None);
+    // The layout measured the height and the overhang of the labels, and nothing of the plot.
+    assert_eq!(measurements["xa"].height, Some(12.0));
+    assert_eq!(measurements["xa"].width, None);
+    assert_eq!(measurements["xa"].overhang, [4.0, 20.0]);
+    assert_eq!(measurements["a"].height, None);
 }
 
 #[test]

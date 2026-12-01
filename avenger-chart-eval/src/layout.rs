@@ -1334,30 +1334,31 @@ pub(crate) fn below_floors(floors: &HashMap<SlabId, Floor>, measured: &Measured<
     const TOLERANCE: f32 = 1e-3;
     let below =
         |answer: Option<f32>, floor: f32| answer.is_some_and(|answer| answer < floor - TOLERANCE);
-    measured.answers().any(|(id, answers)| {
+    measured.measurements().any(|(id, measurement)| {
         let Some(floor) = floors.get(id) else {
             return false;
         };
         // The layout asks no size of a strip that a rule collapsed or merged into another, and
         // counts no overhang for it.
-        let asked = answers.height.is_some() || answers.width.is_some();
-        below(answers.height, floor.height)
-            || below(answers.width, floor.width)
-            || (asked && (0..2).any(|end| below(Some(answers.overhang[end]), floor.overhang[end])))
+        let asked = measurement.height.is_some() || measurement.width.is_some();
+        let overhang = |end: usize| below(Some(measurement.overhang[end]), floor.overhang[end]);
+        below(measurement.height, floor.height)
+            || below(measurement.width, floor.width)
+            || (asked && (overhang(0) || overhang(1)))
     })
 }
 
 /// Grows the floor of each strip of `lowered` to the answers that the solution of `measured`
 /// counts for it, and removes the floors of the strips that the chart no longer has.
 pub(crate) fn grow_floors(floors: &mut Floors, lowered: &Lowered, measured: &Measured<SlabId>) {
-    for (id, answers) in measured.answers() {
+    for (id, measurement) in measured.measurements() {
         let Some(key) = lowered.strips.get(id) else {
             continue;
         };
         let answered = Floor {
-            height: answers.height.unwrap_or(0.0),
-            width: answers.width.unwrap_or(0.0),
-            overhang: answers.overhang,
+            height: measurement.height.unwrap_or(0.0),
+            width: measurement.width.unwrap_or(0.0),
+            overhang: measurement.overhang,
         };
         match floors.strips.get_mut(key) {
             Some(floor) => *floor = floor.max(answered),

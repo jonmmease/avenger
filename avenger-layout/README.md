@@ -422,7 +422,7 @@ cache. Choose the next operation according to what changed:
 | `Measured::resize(size)` | Measurement must be deferred. It returns a solution using cached answers, falling back to the last measurements where necessary. |
 | `Layout::measure_reusing(previous, options, measure)` | The layout tree changed and measurements for unchanged content can be reused. |
 | `Measured::min_size()` | You need the narrowest layout and its required height, based on stored measurements. |
-| `Measured::answers()` | You need the answers that the solution counts for each node: its height, its width, and its overhang. |
+| `Measured::measurements()` | You need the measurement that the solution counts for each node: its height, its width, and its overhang. |
 
 A drag over a chart with axes calls `remeasure` on each frame, because an axis's labels answer
 only at the length that was asked. After `resize`, check `solution.stale()`. It identifies content that used a

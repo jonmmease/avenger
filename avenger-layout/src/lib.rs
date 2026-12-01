@@ -62,7 +62,7 @@ pub use explain::{
 };
 pub use geometry::{Direction, Edges, Rect, Side, Size};
 pub use measure::{Holds, Measure, Measurement};
-pub use measured::{Measured, NodeAnswers};
+pub use measured::{Measured, NodeMeasurement};
 pub use node::{
     Column, ContentKey, Distribute, Extent, Flow, Gap, Grid, GridSlot, Layout, Leaf, Overflow,
     Overlay, Placement, Position, Row, Sizing, Slab, SlabStack, SolveOptions, Tag, Track,
