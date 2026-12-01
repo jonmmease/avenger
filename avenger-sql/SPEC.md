@@ -292,7 +292,7 @@ FROM penguins
 
 ## Transforms
 
-- `bin`, `stack`, and `timeunit` are window functions with named options, as in `bin(body_mass_g, maxbins => 30) OVER ()`. Each returns a struct, such as the `start` and `end` of a bin. Without `extent`, `bin` takes the range of its rows without the conditions of a `WHERE` that test a selection, so the bins of a histogram below `WHERE brush` hold still while a reader moves the brush, and another filter still narrows them.
+- `bin`, `stack`, and `timeunit` are window functions with named options, as in `bin(body_mass_g, maxbins => 30) OVER ()`. Each returns a struct, such as the `start` and `end` of a bin. Without `extent`, `bin` takes the range of its rows without what the conditions of a `WHERE` test of a selection, so the bins of a histogram below `WHERE brush` hold still while a reader moves the brush, and another filter still narrows them. `timeunit` chooses its unit from the same rows when the call gives no `unit`. `extent_ignores => 'none'` and `unit_ignores => 'none'` take the range and the unit from the rows that every condition keeps, as a chart that bins only the rows that a brush selects does.
 - `lump(category, n => 3) OVER (PARTITION BY g)` keeps the heaviest categories of each partition and lumps the rest into an Other group. `weight` and `keep` set the weight and the rule.
 - `impute(key, [groups], value_column, value => 0)` adds the rows that each group lacks, as `|> CALL impute(...)` or in `FROM`.
 

@@ -324,6 +324,10 @@ async fn the_extent_of_a_bin_reads_its_rows_without_the_conditions_of_selections
         "brush AND island = 'Dream'",
         "selected(brush, empty => 'none') AND island = 'Dream'",
         "NOT brush AND island = 'Dream'",
+        // A selection in an `OR` can let every row of the island through.
+        "island = 'Dream' AND (sex = 'male' OR brush)",
+        // Under a `NOT`, the selection lets no row through, so the `NOT` keeps the island.
+        "NOT (island <> 'Dream' OR brush)",
     ] {
         let query = planned(&ctx, &script(filter, histogram)).await;
         let extents = extents(&query.plan);
@@ -345,5 +349,137 @@ async fn the_extent_of_a_bin_reads_its_rows_without_the_conditions_of_selections
             found.iter().all(|bin| dream.contains(bin)),
             "{filter}: {found:?}"
         );
+    }
+}
+
+/// The bins of the bill lengths and the units of the days of the penguins that the brush selects,
+/// where a day counts the grams of a penguin from the first day of 2020.
+fn windowed(call: &str) -> String {
+    format!(
+        "DECLARE brush SELECTION;\nFROM penguins \
+         |> EXTEND DATE_ADD(DATE '2020-01-01', INTERVAL CAST(body_mass_g AS INT64) DAY) AS day \
+         |> WHERE brush |> EXTEND {call} OVER () AS b |> AGGREGATE COUNT(*) AS n GROUP BY b"
+    )
+}
+
+#[tokio::test]
+async fn a_bin_and_a_timeunit_follow_the_selections_only_where_they_ignore_none() {
+    let ctx = pass::session();
+    // The bins or the units of the penguins that `state` selects.
+    let values = |call: String, state: SelectionState| {
+        let ctx = ctx.clone();
+        async move {
+            let query = planned(&ctx, &windowed(&call)).await;
+            let rows = rows(&ctx, &query, &query.plan, &state).await;
+            rows.into_iter()
+                .map(|row| row[0].clone())
+                .collect::<Vec<_>>()
+        }
+    };
+    for (function, value, option) in [
+        ("bin", "bill_length_mm", "extent_ignores"),
+        ("timeunit", "day", "unit_ignores"),
+    ] {
+        let call = |ignores: Option<&str>| match ignores {
+            Some(ignores) => format!("{function}({value}, {option} => '{ignores}')"),
+            None => format!("{function}({value})"),
+        };
+        let every = values(call(None), picked(&[])).await;
+        // The penguins of a narrow box of body masses have the bins and the unit of every
+        // penguin, by default and with `'selections'`.
+        let narrow = boxed(131.0, 140.0);
+        for ignores in [None, Some("selections")] {
+            let held = values(call(ignores), narrow.clone()).await;
+            assert!(!held.is_empty(), "{function}");
+            assert!(
+                held.iter().all(|value| every.contains(value)),
+                "{function} {ignores:?}: {held:?} of {every:?}"
+            );
+        }
+        // With `'none'`, they have bins and a unit of their own.
+        let own = values(call(Some("none")), narrow).await;
+        assert!(
+            own.iter().any(|value| !every.contains(value)),
+            "{function}: {own:?} of {every:?}"
+        );
+    }
+}
+
+#[test]
+fn the_rows_of_an_extent_and_of_a_unit_are_those_of_a_name_that_the_call_can_take() {
+    for (call, message) in [
+        (
+            "bin(bill_length_mm, extent_ignores => 'all')",
+            "`extent_ignores` takes `'selections'` or `'none'`",
+        ),
+        (
+            "bin(bill_length_mm, extent => [30, 60], extent_ignores => 'none')",
+            "this call gives `extent`",
+        ),
+        (
+            "timeunit(day, unit_ignores => 'brush')",
+            "`unit_ignores` takes `'selections'` or `'none'`",
+        ),
+        (
+            "timeunit(day, unit => 'month', unit_ignores => 'none')",
+            "this call gives `unit`",
+        ),
+    ] {
+        let analysis = pass::analysis(&windowed(call));
+        let messages: Vec<&str> = (analysis.diagnostics.iter())
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert!(
+            messages.iter().any(|found| found.contains(message)),
+            "{call}: {messages:?}"
+        );
+    }
+}
+
+/// The strategies of the plan of `text` for the focus of the islands, after a check that each
+/// rollup gives the rows of the aggregate that it replaces, for each state of the islands, and
+/// that the prepared plan gives as many rows as the plan.
+async fn strategies(text: &str) -> Vec<Strategy> {
+    let ctx = pass::session();
+    let query = planned(&ctx, text).await;
+    let prepared = prepare(&query.plan, &islands()).unwrap();
+    for state in island_states() {
+        for strategy in &prepared.strategies {
+            if let Strategy::Preaggregated(rollup) = strategy {
+                let direct = rows(&ctx, &query, rollup.aggregate(), &state).await;
+                let rolled = rows(&ctx, &query, rollup.rollup(), &state).await;
+                assert!(close(&direct, &rolled), "{text}:\n{direct:?}\n{rolled:?}");
+            }
+        }
+        assert_eq!(
+            rows(&ctx, &query, &prepared.plan, &state).await.len(),
+            rows(&ctx, &query, &query.plan, &state).await.len(),
+            "{text}"
+        );
+    }
+    prepared.strategies
+}
+
+#[tokio::test]
+async fn a_histogram_whose_bins_follow_the_selection_runs_its_direct_plan() {
+    // The bars are in bins that move with the selection, so no cells hold them. The count of the
+    // mark's rows and the extent of the bins have no bins, and each still has a rollup.
+    let histogram = "mark_bar(x => bin(bill_length_mm, extent_ignores => 'none'), y => COUNT(*))";
+    let strategies = strategies(&script("brush", histogram)).await;
+    let direct = (strategies.iter())
+        .filter(|strategy| matches!(strategy, Strategy::Direct(_)))
+        .count();
+    assert_eq!((direct, strategies.len()), (1, 3), "{strategies:?}");
+}
+
+#[tokio::test]
+async fn a_condition_that_only_holds_the_selection_runs_its_direct_plan() {
+    // The rollup keeps the cells that the moving clauses cover, which is the meaning of the
+    // `selected` call alone, and of no other condition that holds the call.
+    for filter in ["NOT brush", "brush OR island = 'Dream'"] {
+        let text = script(filter, "mark_bar(x => species, y => COUNT(*))");
+        let strategies = strategies(&text).await;
+        let direct = (strategies.iter()).all(|strategy| matches!(strategy, Strategy::Direct(_)));
+        assert!(direct && !strategies.is_empty(), "{text}: {strategies:?}");
     }
 }
