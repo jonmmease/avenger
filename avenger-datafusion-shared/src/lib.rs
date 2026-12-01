@@ -117,6 +117,53 @@ fn shared_id(input: &LogicalPlan) -> u64 {
     hasher.finish() & !VOLATILE
 }
 
+/// The shared node of `plan`, when `plan` is one.
+pub fn as_shared(plan: &LogicalPlan) -> Option<&SharedNode> {
+    match plan {
+        LogicalPlan::Extension(extension) => extension.node.as_any().downcast_ref::<SharedNode>(),
+        _ => None,
+    }
+}
+
+/// `plan` after `rewrite` of each of its nodes from the top, in its subqueries too, as
+/// [`LogicalPlan::transform_down_with_subqueries`] applies it. A shared node whose input the
+/// rewrite changes is made again over the new input, so it takes the id of that input and does
+/// not run as one with the references to the old input. The references to one node stay the
+/// references to one node, so `rewrite` gives equal plans for equal nodes. A node whose input the
+/// rewrite leaves keeps its id.
+pub fn transform_down_shared<F>(
+    plan: LogicalPlan,
+    rewrite: &mut F,
+) -> Result<Transformed<LogicalPlan>>
+where
+    F: FnMut(LogicalPlan) -> Result<Transformed<LogicalPlan>>,
+{
+    fn walk<F>(
+        plan: LogicalPlan,
+        rewrite: &mut F,
+        made: &mut HashMap<u64, Option<LogicalPlan>>,
+    ) -> Result<Transformed<LogicalPlan>>
+    where
+        F: FnMut(LogicalPlan) -> Result<Transformed<LogicalPlan>>,
+    {
+        plan.transform_down_with_subqueries(|node| {
+            let Some(shared_node) = as_shared(&node) else {
+                return rewrite(node);
+            };
+            let id = shared_node.id;
+            if !made.contains_key(&id) {
+                let input = walk(shared_node.input.clone(), rewrite, made)?;
+                made.insert(id, input.transformed.then(|| shared(input.data)));
+            }
+            Ok(match &made[&id] {
+                Some(again) => Transformed::new(again.clone(), true, TreeNodeRecursion::Jump),
+                None => Transformed::new(node, false, TreeNodeRecursion::Jump),
+            })
+        })
+    }
+    walk(plan, rewrite, &mut HashMap::new())
+}
+
 impl PartialOrd for SharedNode {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         self.id.partial_cmp(&other.id)
@@ -277,14 +324,6 @@ impl OptimizerRule for PruneShared {
             })))
         })
     }
-}
-
-/// The shared node that `plan` is, if it is one.
-fn as_shared(plan: &LogicalPlan) -> Option<&SharedNode> {
-    let LogicalPlan::Extension(extension) = plan else {
-        return None;
-    };
-    extension.node.as_any().downcast_ref::<SharedNode>()
 }
 
 /// The columns, by position, that the readers of each shared node of `plan` read, for each node
