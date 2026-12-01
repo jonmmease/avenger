@@ -1331,10 +1331,13 @@ pub(crate) fn below_floors(floors: &HashMap<SlabId, Floor>, measured: &Measured<
         let Some(floor) = floors.get(id) else {
             return false;
         };
+        // The layout asks no size of a strip that a rule collapsed or merged into another, and
+        // counts no overhang for it.
+        let asked = answers.height.is_some() || answers.width.is_some();
         below(answers.height, floor.height)
             || below(answers.width, floor.width)
             || (0..2).any(|index| {
-                below(Some(answers.overhang[index]), floor.overhang[index])
+                (asked && below(Some(answers.overhang[index]), floor.overhang[index]))
                     || below(answers.max_content[index], floor.max_content[index])
             })
     })
