@@ -119,7 +119,7 @@ Three crates build WebAssembly packages, each over the one before it, whose modu
 
 | File | Raw | gzip | Brotli |
 |---|---|---|---|
-| `avenger_chart_web_bg.wasm` | 10.44 MB | 3.62 MB | 2.53 MB |
+| `avenger_chart_web_bg.wasm` | 10.47 MB | 3.63 MB | 2.53 MB |
 | `avenger_chart_web.js` | 0.09 MB | 0.02 MB | 0.01 MB |
 
 The module holds Arrow's compute kernels, the chart evaluator, the label engine, and wgpu's WebGPU interface. It does not hold `wgpu-core` or `naga`, which only WebGL needs, or the fonts, whose seven faces are 2.09 MB raw and 1.19 MB as gzip.
