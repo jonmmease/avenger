@@ -358,3 +358,195 @@ async fn a_focus_warms_the_cells_of_each_provider_below_its_cached_rollup() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// The plans of avenger-sql's marks, as a chart graph holds them
+// ---------------------------------------------------------------------------------------
+
+mod marks {
+    use std::{collections::BTreeMap, sync::Arc};
+
+    use avenger_query_graph::{
+        chart_graph::{ChartGraph, ChartSelection},
+        Inputs, QueryGraph, ResultStore, SourceOptions, StoreConfig,
+    };
+    use avenger_selection::{Clause, Resolution, SelectionState};
+    use avenger_selection_datafusion::preaggregate::Focus;
+    use avenger_sql::{
+        analysis::{analyze, selection_placeholder, Options, Overrides, PlannedQuery},
+        catalog::MemoryCatalog,
+        library::Library,
+    };
+    use datafusion::{datasource::MemTable, prelude::SessionContext};
+
+    use super::common::{flights, gridded, outcomes, rows, store};
+    use super::{focus, grid};
+
+    /// A session of avenger-sql with the flights, and the catalog of its tables.
+    fn session() -> (SessionContext, MemoryCatalog) {
+        let ctx = SessionContext::new();
+        avenger_sql::register(&ctx).unwrap();
+        let flights = flights();
+        let table = Arc::new(MemTable::try_new(flights.schema(), vec![vec![flights]]).unwrap());
+        ctx.register_table("flights", table.clone()).unwrap();
+        (ctx, MemoryCatalog::new().with_table(&["flights"], table))
+    }
+
+    /// The chart graph of the last query of `text`, a script that declares the selection `brush`,
+    /// on `store`, with the planned query.
+    async fn chart_graph(store: &ResultStore, text: &str) -> (ChartGraph, PlannedQuery) {
+        let (ctx, catalog) = session();
+        let parse = avenger_sql_syntax::parse(text);
+        assert!(parse.ok(), "{text}: {:?}", parse.diagnostics());
+        let analysis = analyze(
+            &parse.syntax(),
+            &catalog,
+            &Library::new(),
+            &Options::default(),
+        );
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let query = analysis
+            .planned_query(&Default::default(), &ctx, &Overrides::new())
+            .await
+            .unwrap();
+        let selections = vec![ChartSelection {
+            name: "brush".into(),
+            placeholder: selection_placeholder("brush"),
+            resolution: Resolution::Intersect,
+            fields: None,
+        }];
+        let graph = ChartGraph::new(
+            store,
+            &ctx.state(),
+            vec![query.plan.clone()],
+            query.params.clone(),
+            selections,
+        )
+        .unwrap();
+        (graph, query)
+    }
+
+    /// The focus of the brush of the delays, in cells of one pixel, on the selection `brush` of a
+    /// script.
+    fn brush() -> Focus {
+        Focus {
+            parameter: format!("${}", selection_placeholder("brush")),
+            ..focus(1.0)
+        }
+    }
+
+    /// The inputs of a run of `query` with the box of the brush over the pixels `ends`, or
+    /// without a clause, and with `focus`.
+    fn gesture(query: &PlannedQuery, ends: Option<(f64, f64)>, focus: Option<Focus>) -> Inputs {
+        let clauses = (ends.into_iter())
+            .map(|(low, high)| {
+                Clause::new("delay").condition(gridded("delay", &grid(1.0), low, high))
+            })
+            .collect();
+        let state = SelectionState::new(Resolution::Intersect, clauses);
+        Inputs {
+            params: query.params.clone(),
+            selections: BTreeMap::from([(selection_placeholder("brush"), state)]),
+            focus,
+        }
+    }
+
+    /// The outcome of each node of a run of `graph` and the rows of each plan.
+    async fn run(graph: &QueryGraph, inputs: &Inputs) -> (Vec<&'static str>, Vec<Vec<String>>) {
+        let run = graph.run(inputs).await.unwrap();
+        let rows = run.batches.iter().map(|batches| rows(batches)).collect();
+        (outcomes(&run), rows)
+    }
+
+    const HISTOGRAM: &str = "DECLARE brush SELECTION;
+FROM flights
+|> WHERE brush
+|> EXTEND bin(distance, maxbins => 20) OVER () AS bin
+|> AGGREGATE COUNT(*) AS n, SUM(air_time) AS air GROUP BY bin";
+
+    const BARS: &str = "DECLARE brush SELECTION;
+FROM flights
+|> WHERE brush
+|> AGGREGATE mark_bar(x => bin(distance, maxbins => 20), y => COUNT(*)) AS chart";
+
+    /// A store that keeps the scan of the flights as a node.
+    fn materialized() -> ResultStore {
+        let store = store();
+        store.set_source_options(
+            "flights",
+            SourceOptions {
+                materialize: true,
+                ttl: None,
+            },
+        );
+        store
+    }
+
+    #[tokio::test]
+    async fn a_move_of_the_brush_reads_the_kept_cells_of_a_histogram() {
+        let (chart_graph, query) = chart_graph(&materialized(), HISTOGRAM).await;
+        let graph = chart_graph.graph().unwrap();
+        let focused = Some(brush());
+        let (_, opens) = run(graph, &gesture(&query, None, None)).await;
+        // The pointer rests: the cells compute, with the extent of the bins in their subquery,
+        // and the rollup hits under the key of the aggregate that it replaces.
+        let (enters, entered) = run(graph, &gesture(&query, None, focused.clone())).await;
+        assert_eq!(enters, ["widened", "computed", "hit"]);
+        assert_eq!(entered, opens);
+        // The brush moves: the run reads the kept cells and computes the rollup alone.
+        for ends in [(40.0, 120.0), (41.0, 121.0), (0.0, 240.0)] {
+            let (moves, moved) = run(graph, &gesture(&query, Some(ends), focused.clone())).await;
+            assert_eq!(moves, ["not read", "hit", "computed"]);
+            // The rows are those of the direct plan, on a store of its own.
+            let (direct_graph, _) = chart_graph_of(HISTOGRAM).await;
+            let direct = direct_graph.graph().unwrap();
+            let (_, direct) = run(direct, &gesture(&query, Some(ends), None)).await;
+            assert_eq!(moved, direct);
+        }
+    }
+
+    /// The chart graph of `text` on a new store.
+    async fn chart_graph_of(text: &str) -> (ChartGraph, PlannedQuery) {
+        chart_graph(&materialized(), text).await
+    }
+
+    #[tokio::test]
+    async fn a_move_of_the_brush_reads_the_kept_cells_of_the_aggregates_of_a_mark() {
+        // A mark reads its rows through a shared node, twice: for its bars and for the count of
+        // its rows. The cells of each aggregate are a node that the store keeps.
+        let (chart_graph, query) = chart_graph_of(BARS).await;
+        let graph = chart_graph.graph().unwrap();
+        let focused = Some(brush());
+        run(graph, &gesture(&query, None, None)).await;
+        // The nodes are the scan, the cells of the count of the rows, the cells of the bars, and
+        // the chart. The chart does not read its count of rows, so no run computes those cells.
+        let (enters, _) = run(graph, &gesture(&query, None, focused.clone())).await;
+        assert_eq!(enters, ["widened", "not read", "computed", "hit"]);
+        for ends in [(40.0, 120.0), (60.0, 180.0)] {
+            let (moves, _) = run(graph, &gesture(&query, Some(ends), focused.clone())).await;
+            assert_eq!(moves, ["not read", "not read", "hit", "computed"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_that_keeps_no_cells_computes_them_at_each_move() {
+        // No result fits the store, so no run keeps the cells.
+        let store = ResultStore::new(StoreConfig {
+            budget: 64 << 20,
+            max_result: 1,
+        });
+        let (chart_graph, query) = chart_graph(&store, HISTOGRAM).await;
+        let graph = chart_graph.graph().unwrap();
+        let focused = Some(brush());
+        for ends in [(40.0, 120.0), (60.0, 180.0)] {
+            let (moves, moved) = run(graph, &gesture(&query, Some(ends), focused.clone())).await;
+            assert_eq!(moves, ["uncached", "uncached"]);
+            let (_, direct) = run(graph, &gesture(&query, Some(ends), None)).await;
+            assert_eq!(moved, direct);
+        }
+    }
+}

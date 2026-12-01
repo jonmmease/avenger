@@ -50,6 +50,8 @@ arrow = { workspace = true }
 datafusion = { workspace = true, features = ["sql"] }
 avenger-chart-eval = { path = "../avenger-chart-eval", features = ["geo"] }
 avenger-render-fixtures = { path = "../avenger-render-fixtures" }
+# The grids of the boxes of the pre-aggregation tests.
+avenger-scales = { path = "../avenger-scales" }
 avenger-scenegraph = { path = "../avenger-scenegraph" }
 avenger-style = { path = "../avenger-style" }
 avenger-svg = { path = "../avenger-svg" }
