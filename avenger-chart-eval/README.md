@@ -155,10 +155,22 @@ family of its spec or from the id of its first geo plot.
 
 `PreparedChart::new` prepares a chart on any thread, and `ChartEvaluator::install` installs it with
 `UpdateOptions`: a `Fit` that refits, keeps, or extends the fitted domain of each scale and
-projection that carries over by identity, `Views` that keep or drop the views, and a `Carry` that
-keeps or resets the clauses of each selection. A variable keeps its value while the new chart
+projection that carries over by identity, `Views` that keep or drop the views, a `Carry` that
+keeps or resets the clauses of each selection, and a `Layout` that holds or refits the layout. A variable keeps its value while the new chart
 declares it with the same type, and takes the new chart's initial value otherwise. The modes that a widget or the host turned stay while the new chart declares them. A
 chart whose style tree equals the old one keeps the computed styles.
+
+An evaluator holds the layout of its chart, so the plots stay still while the content around them
+changes, as during a pan or after a filter. Each strip around the plots, such as a part of an axis,
+a legend, a title, the labels of a facet, or a widget, takes at least the largest size that it took
+at an earlier evaluation. A strip grows when its content needs more room, which moves the plots
+once, and does not shrink again. The first evaluation of a chart holds nothing, so a chart that is
+evaluated one time has the layout of its content. `ChartEvaluator::refit_layout` gives each strip
+the size of its content again, as a new cascade and new style inputs of the host do. A host calls
+it when it gives the chart another size, because a strip that wraps takes another thickness at
+another length. An update with `Layout::Hold`, the default, carries the size of each strip to the
+strip of the new chart with its identity, and `Layout::Refit` starts the new chart at the sizes of
+its content.
 
 ## Preparation and evaluation
 

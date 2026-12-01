@@ -44,7 +44,7 @@ use crate::{
     polar::{self, PolarInputs, Polars},
     reach::{self, Reach},
     state::{
-        self, Carried, Carry, EvaluationState, Fit, ProjectionIdentity, ScaleIdentity,
+        self, Carried, Carry, EvaluationState, Fit, Floors, ProjectionIdentity, ScaleIdentity,
         ScaleNavigation, ScaleView, UpdateOptions,
     },
     style::tree::{self, StyleNodes},
@@ -173,6 +173,9 @@ pub struct ChartEvaluator {
     revision: u64,
     /// The rectangle of each plot at the last evaluation.
     rects: Vec<avenger_layout::Rect>,
+    /// Whether a floor of the layout changed since the last solve. The next solve then asks every
+    /// answer again, because the answers that the layout kept came from other floors.
+    asks_again: bool,
     /// Whether the scene holds the drawings of the widgets.
     draws_widgets: bool,
     /// The image resolver of the host, which loads the tiles of geo plots.
@@ -326,6 +329,7 @@ impl ChartEvaluator {
             },
             revision: 0,
             rects: Vec::new(),
+            asks_again: false,
             draws_widgets: true,
             #[cfg(feature = "geo")]
             resolver: None,
@@ -353,6 +357,7 @@ impl ChartEvaluator {
             self.styles = None;
             self.prepared = None;
             self.measured = None;
+            self.refit_layout();
         }
     }
 
@@ -385,6 +390,11 @@ impl ChartEvaluator {
     fn restyle(&mut self, host: &HostInputs) {
         let stale = (self.styles.as_ref()).is_none_or(|styles| styles.needs_update(host));
         if stale {
+            // New inputs of the host can change the size of every label, so the layout refits.
+            // The styles of a chart that an update installed are computed for the same inputs.
+            if self.styles.is_some() {
+                self.refit_layout();
+            }
             self.styles = Some(self.cascade.compute(&self.tree, host));
             self.prepared = None;
             self.measured = None;
@@ -412,6 +422,7 @@ impl ChartEvaluator {
                 engine: &self.engine,
                 state: &self.state,
                 kinds: &self.kinds,
+                identities: &self.identities,
             })?;
             #[cfg(feature = "geo")]
             if let Some(resolver) = &self.resolver {
@@ -446,6 +457,7 @@ impl ChartEvaluator {
                 nodes: &self.nodes,
                 styles,
                 natural: &prepared.natural,
+                identities: &self.identities,
             });
         }
         let prepared = self.prepared.as_ref().expect("the chart is prepared");
@@ -453,14 +465,21 @@ impl ChartEvaluator {
         let message = chart.message();
         let size = [host.width.or(message.width), host.height.or(message.height)];
         let options = layout::solve_options(size, &styles[self.nodes.chart]);
+        // The floors hold during the solve, and grow to its answers after it.
+        let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
         let mut measurer = Measurer {
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,
             widgets: &prepared.widgets,
             engine: &self.engine,
+            floors: &floors,
         };
         let layout = &prepared.lowered.layout;
-        let measured = match (self.measured.take(), size) {
+        let kept = match std::mem::take(&mut self.asks_again) {
+            true => None,
+            false => self.measured.take(),
+        };
+        let measured = match (kept, size) {
             (Some(mut measured), [Some(width), Some(height)])
                 if measured.options().width.is_some() && measured.options().height.is_some() =>
             {
@@ -471,6 +490,7 @@ impl ChartEvaluator {
             (None, _) => layout.measure(&options, &mut measurer)?,
         };
         let solution = measured.solution().clone();
+        self.asks_again = layout::grow_floors(&mut self.state.floors, &prepared.lowered, &measured);
         self.measured = Some(measured);
 
         let mut warnings = self.warnings.clone();
@@ -805,8 +825,9 @@ impl ChartEvaluator {
     /// scales of the same type and fields,
     /// the clauses of its selections, as they stand at the installation, the value of each
     /// variable that the new chart declares with the same type, in place of its initial value,
-    /// and the modes that a
-    /// widget or the host turned on or off, which stand while the new chart declares them. A scale carries over
+    /// the modes that a
+    /// widget or the host turned on or off, which stand while the new chart declares them, and
+    /// the floors of the layout, by the identities of its strips. A scale carries over
     /// when the new chart has a scale with its identity and its kind of fit, and a projection when
     /// the new chart has a projection with its identity. The new chart keeps the computed styles
     /// of the old one when their style trees are equal.
@@ -917,6 +938,10 @@ impl ChartEvaluator {
             carried,
             projections,
             modes: std::mem::take(&mut self.state.modes),
+            floors: match options.holds_layout() {
+                true => std::mem::take(&mut self.state.floors),
+                false => Floors::default(),
+            },
         };
         self.prepared = None;
         self.measured = None;
@@ -970,6 +995,17 @@ impl ChartEvaluator {
         geo::ProjectionState::default()
     }
 
+    /// Refits the layout: at the next evaluation, each strip around the plots takes the size of
+    /// its content, as in a chart that is evaluated for the first time. Between refits the layout
+    /// holds: a strip takes at least the largest size that it took, so the plots move only when a
+    /// strip needs more room than it ever had. A new cascade and new style inputs of the host
+    /// refit the layout, and an update refits it with [`Layout::Refit`](crate::Layout::Refit). A
+    /// host refits it when it gives the chart another size.
+    pub fn refit_layout(&mut self) {
+        self.state.floors = Floors::default();
+        self.asks_again = true;
+    }
+
     /// The states of the evaluator's selections, by name.
     pub fn selections(&self) -> &BTreeMap<String, SelectionState> {
         &self.state.selections
@@ -1003,11 +1039,13 @@ impl ChartEvaluator {
         let styles = self.styles.as_ref().expect("the styles are computed");
         let width = host.width.or(self.chart.message().width);
         let options = layout::solve_options([width, None], &styles[self.nodes.chart]);
+        let floors = layout::strip_floors(&prepared.lowered, &self.state.floors);
         let mut measurer = Measurer {
             guides: &prepared.guides,
             geo_plots: &prepared.geo_plots,
             widgets: &prepared.widgets,
             engine: &self.engine,
+            floors: &floors,
         };
         let measured = prepared.lowered.layout.measure(&options, &mut measurer)?;
         let size = measured.solution().size();
@@ -1599,6 +1637,8 @@ struct Inputs<'a> {
     state: &'a EvaluationState,
     drawn: &'a [RecordBatch],
     kinds: &'a [FitKind],
+    /// The identity of each scale group that has one, which names the strips of its guides.
+    identities: &'a [Option<ScaleIdentity>],
 }
 
 /// The scales, the reach of the marks, the guides, and the layout of a chart at its computed
@@ -1615,6 +1655,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         state,
         drawn,
         kinds,
+        identities,
     } = *inputs;
     let EvaluationState {
         selections: states,
@@ -1857,6 +1898,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         nodes,
         styles,
         natural: &natural,
+        identities,
     });
     Ok(Prepared {
         positions,

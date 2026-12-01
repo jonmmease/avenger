@@ -2,7 +2,7 @@
 //! installs a new chart: the identities that carry the state to the new chart, the views of
 //! navigated scales, and how the fitted domains, the views, and the clauses of selections carry.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use arrow::{
     array::{Array, ArrayRef, BooleanArray},
@@ -13,6 +13,7 @@ use avenger_chart::{
     resolve::{Identity, Resolved, ScaleGroup},
     Chart, FitKind,
 };
+use avenger_guides::GuideSide;
 use avenger_scales::scales::{
     domain_summary::{CategoryOptions, CategoryOrder, DomainOptions},
     fitting::FittingScale,
@@ -236,6 +237,21 @@ pub enum Views {
     Drop,
 }
 
+/// Whether an update holds the layout of the chart that it replaces. A chart on screen holds its
+/// layout between its evaluations: each strip around its plots, such as a part of an axis, a
+/// legend, a title, or a widget, takes at least the largest size that it took before, so the plots
+/// move only when a strip needs more room than it ever had.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// No strip of the new chart is smaller than the strip of the old chart with its identity. A
+    /// strip still grows when its content needs more room.
+    #[default]
+    Hold,
+    /// Each strip takes the size of its content, as in a chart that is evaluated for the first
+    /// time.
+    Refit,
+}
+
 /// How an update carries the clauses of a selection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Carry {
@@ -252,8 +268,8 @@ pub enum Carry {
 }
 
 /// What an update carries from the old chart to the new one: a [`Fit`] for every scale and every
-/// projection, with overrides by identity, a [`Views`], and a [`Carry`] for every selection, with
-/// overrides by name.
+/// projection, with overrides by identity, a [`Views`], a [`Carry`] for every selection, with
+/// overrides by name, and a [`Layout`].
 #[derive(Clone, Debug, Default)]
 pub struct UpdateOptions {
     fit: Fit,
@@ -261,10 +277,11 @@ pub struct UpdateOptions {
     views: Views,
     carry: Carry,
     carries: Vec<(String, Carry)>,
+    layout: Layout,
 }
 
 impl UpdateOptions {
-    /// The defaults: `Fit::Refit`, `Views::Keep`, and `Carry::Keep`.
+    /// The defaults: `Fit::Refit`, `Views::Keep`, `Carry::Keep`, and `Layout::Hold`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -290,6 +307,12 @@ impl UpdateOptions {
         self
     }
 
+    /// Whether the new chart holds the layout of the old one.
+    pub fn layout(mut self, layout: Layout) -> Self {
+        self.layout = layout;
+        self
+    }
+
     /// The carry of every selection without an override.
     pub fn selections(mut self, carry: Carry) -> Self {
         self.carry = carry;
@@ -305,6 +328,10 @@ impl UpdateOptions {
     }
 
     /// The fit of the scale with `identity`.
+    pub(crate) fn holds_layout(&self) -> bool {
+        self.layout == Layout::Hold
+    }
+
     pub(crate) fn scale_fit(&self, identity: &ScaleIdentity) -> Fit {
         self.fit_where(|own| matches!(own, Fitted::Scale(own) if own == identity))
     }
@@ -335,9 +362,93 @@ impl UpdateOptions {
     }
 }
 
+/// The name of a scale in the identity of a strip of its guides.
+pub(crate) fn scale_name(identity: &ScaleIdentity) -> String {
+    match identity {
+        ScaleIdentity::Family { family, channel } => format!("family {family} {channel:?}"),
+        ScaleIdentity::Plot {
+            plot,
+            channel,
+            index,
+        } => format!("plot {} {channel:?} {index}", plot.name()),
+    }
+}
+
+/// The identity of a strip of the layout, which stays the same across the charts of one
+/// structure, so the strip keeps its floor from one evaluation to the next and across an update.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StripKey {
+    /// A part of an axis: the name of its scale, the name of the plot or the number of the empty
+    /// cell that hosts it, and the part.
+    Axis {
+        scale: String,
+        host: String,
+        part: usize,
+    },
+    /// A legend or a colorbar: the name of its first scale, and the name of the plot or the path
+    /// of the node that holds it.
+    Legend { scale: String, holder: String },
+    /// A title, by the path of its node.
+    Title(String),
+    /// An attribution, by the name of its plot.
+    Attribution(String),
+    /// A part of a facet guide: the name of the guide, the path of its host, and the part.
+    Facet {
+        name: String,
+        host: String,
+        part: usize,
+    },
+    /// The labels of a graticule on one side of a geo plot, by the name of the plot.
+    Graticule { plot: String, side: GuideSide },
+    /// A widget on a side or in a leaf, by its id.
+    Widget(String),
+}
+
+/// The floor of a strip: the largest answers that it gave the layout since the layout last
+/// refitted, which its next answers do not fall below.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Floor {
+    /// The height of a leaf or of a strip at the top or the bottom.
+    pub(crate) height: f32,
+    /// The width of a strip at the left or the right, and the least width of a leaf.
+    pub(crate) width: f32,
+    /// The reach of a strip past the start and the end of its length.
+    pub(crate) overhang: [f32; 2],
+    /// The length that the content takes with no constraint: horizontal, then vertical.
+    pub(crate) max_content: [f32; 2],
+}
+
+impl Floor {
+    /// The floor that holds the larger of each answer of `self` and `other`.
+    pub(crate) fn max(self, other: Self) -> Self {
+        Self {
+            height: self.height.max(other.height),
+            width: self.width.max(other.width),
+            overhang: [
+                self.overhang[0].max(other.overhang[0]),
+                self.overhang[1].max(other.overhang[1]),
+            ],
+            max_content: [
+                self.max_content[0].max(other.max_content[0]),
+                self.max_content[1].max(other.max_content[1]),
+            ],
+        }
+    }
+}
+
+/// The floors of a held layout: what keeps the plots of a chart on screen still while its
+/// content changes. A strip takes at least its floor, so it grows when its content needs more
+/// room and does not shrink again until the layout refits.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Floors {
+    /// The floor of each strip.
+    pub(crate) strips: HashMap<StripKey, Floor>,
+}
+
 /// What an evaluator keeps between the evaluations of one chart, and carries across an update to a
 /// new chart as its `UpdateOptions` say: the clauses of the selections, the views of the position
-/// scales and of the projections, and the fitted domains that an update carried from the old chart.
+/// scales and of the projections, the fitted domains that an update carried from the old chart,
+/// and the floors of the layout.
 #[derive(Default)]
 pub(crate) struct EvaluationState {
     /// The state of each selection by name, with its clauses.
@@ -357,6 +468,8 @@ pub(crate) struct EvaluationState {
     /// The modes that a mode widget or the host turned on or off, by name, in place of their
     /// initial states while the chart declares them.
     pub(crate) modes: BTreeMap<String, bool>,
+    /// The floors of the strips of the layout.
+    pub(crate) floors: Floors,
 }
 
 /// A fitted domain that an update carries from the old chart to a scale group of the new one,

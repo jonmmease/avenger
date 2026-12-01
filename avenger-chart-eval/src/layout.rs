@@ -37,8 +37,9 @@ use avenger_chart::{
 };
 use avenger_guides::{axis::AxisPart, facet::FacetGuidePart, GuideSide, PartExtent};
 use avenger_layout::{
-    Column, Direction, Distribute, Edges, Gap, Layout, Leaf, Measure, Measurement, Placement,
-    Position, Row, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track, Wrap,
+    Column, Direction, Distribute, Edges, Gap, Layout, Leaf, Measure, Measured, Measurement,
+    Placement, Position, Row, Side, Size, Slab, SlabStack, Solution, SolveOptions, Tag, Track,
+    Wrap,
 };
 use avenger_scales::scales::ConfiguredScale;
 use avenger_scenegraph::marks::{group::SceneGroup, mark::SceneMark};
@@ -49,6 +50,7 @@ use crate::{
     geo::GeoPlots,
     guides::{node_path, Guides, LegendGuide, FACET_PARTS},
     polar::Sector,
+    state::{scale_name, Floor, Floors, ScaleIdentity, StripKey},
     style::{
         number as style_number,
         tree::{owner_path, StyleNodes},
@@ -241,14 +243,22 @@ pub(crate) struct Lowering<'a> {
     /// The natural width and height of each plot that the discrete position scales with a `step`
     /// give it, which take the place of its `contain-intrinsic-size` along their directions.
     pub(crate) natural: &'a [[Option<f32>; 2]],
+    /// The identity of each scale group that has one, which names the strips of its guides.
+    pub(crate) identities: &'a [Option<ScaleIdentity>],
 }
 
-/// A lowered chart: its layout, the ids of the slabs of its guides in tree order, and the id of
-/// each plot, concat, wrap, and empty cell, by its path.
+/// A lowered chart: its layout, the ids of the slabs of its guides in tree order, the id of
+/// each plot, concat, wrap, and empty cell, by its path, and the identity and the content key of
+/// each strip that keeps a floor.
 pub(crate) struct Lowered {
     pub(crate) layout: Layout<SlabId>,
     pub(crate) slabs: Vec<SlabId>,
     pub(crate) nodes: HashMap<String, SlabId>,
+    /// The identity of each strip that has one.
+    pub(crate) strips: HashMap<SlabId, StripKey>,
+    /// The content key of each strip that has one. The layout asks one answer for the strips of
+    /// one key.
+    pub(crate) contents: HashMap<SlabId, String>,
 }
 
 /// The ids that the lowering hands out, with the tracks that take the sizes of their contents.
@@ -260,12 +270,24 @@ struct Ids {
     /// The tracks that hold widget leaves or panels and no plot of their own, by their table,
     /// their direction, and their index.
     content: HashSet<(usize, usize, usize)>,
+    strips: HashMap<SlabId, StripKey>,
+    contents: HashMap<SlabId, String>,
 }
 
 impl Ids {
     fn slab(&mut self, id: SlabId) -> SlabId {
         self.slabs.push(id);
         id
+    }
+
+    /// Records the identity of the strip `id`, when it has one, and its content key.
+    fn strip(&mut self, id: SlabId, key: Option<StripKey>, content: Option<&str>) {
+        if let Some(key) = key {
+            self.strips.insert(id, key);
+        }
+        if let Some(content) = content {
+            self.contents.insert(id, content.to_string());
+        }
     }
 
     fn node(&mut self, path: &str) -> SlabId {
@@ -348,6 +370,8 @@ pub(crate) fn lower(lowering: &Lowering) -> Lowered {
         layout,
         slabs: ids.slabs,
         nodes: ids.nodes,
+        strips: ids.strips,
+        contents: ids.contents,
     }
 }
 
@@ -444,7 +468,10 @@ impl Lowering<'_> {
                     .fold(0.0f32, f32::max);
                 let slabs = members.iter().map(|&widget| {
                     let id = ids.slab(id(widget));
-                    Slab::new().id(id).content_key(format!("widget {widget}"))
+                    let content = format!("widget {widget}");
+                    let key = StripKey::Widget(self.widgets[widget].evaluated.id.clone());
+                    ids.strip(id, Some(key), Some(&content));
+                    Slab::new().id(id).content_key(content)
                 });
                 let stack = SlabStack::new(slabs.collect::<Vec<_>>())
                     .tracks(Track::auto())
@@ -490,13 +517,16 @@ impl Lowering<'_> {
                     return Leaf::new().id(ids.node(&path)).into();
                 };
                 let id = ids.slab(SlabId::Leaf(widget));
+                let content = format!("widget {widget}");
+                let key = StripKey::Widget(self.widgets[widget].evaluated.id.clone());
+                ids.strip(id, Some(key), Some(&content));
                 ids.nodes.insert(path, id);
                 // The leaf fills the width of its cell, from the top of the cell, at the height
                 // that its widget needs at that width. An empty slab on each of its sides keeps
                 // the guides of the plots beside it from merging past it.
                 let mut leaf = Leaf::new()
                     .id(id)
-                    .content_key(format!("widget {widget}"))
+                    .content_key(content)
                     .place(Direction::Vertical, Placement::fit(Position::Start));
                 if let Some(width) = self.widgets[widget].width {
                     leaf = leaf.min_width(width).max_width(width);
@@ -538,6 +568,13 @@ impl Lowering<'_> {
             }
             for (part, facet_part) in FACET_PARTS.into_iter().enumerate() {
                 let id = ids.slab(SlabId::Facet { facet: index, part });
+                let content = facet.guide.content_key(facet_part);
+                let key = StripKey::Facet {
+                    name: facet.name.clone(),
+                    host: path.to_string(),
+                    part,
+                };
+                ids.strip(id, Some(key), Some(&content));
                 slabs.push((
                     layout_side(facet.side),
                     Hosted::Slab(
@@ -547,7 +584,7 @@ impl Lowering<'_> {
                                 name: facet.name.clone(),
                                 part,
                             })
-                            .content_key(facet.guide.content_key(facet_part)),
+                            .content_key(content),
                     ),
                 ));
             }
@@ -563,7 +600,7 @@ impl Lowering<'_> {
             }
         }
         for (side, members) in sides {
-            let stack = self.legend_stack(&members, SlabId::HeldLegend, ids);
+            let stack = self.legend_stack(&members, SlabId::HeldLegend, path, ids);
             slabs.push((layout_side(side), Hosted::Stack(stack)));
         }
         let held =
@@ -573,6 +610,7 @@ impl Lowering<'_> {
         }
         if let Some(index) = self.guides.title_of.get(path) {
             let id = ids.slab(SlabId::Title(*index));
+            ids.strip(id, Some(StripKey::Title(path.to_string())), None);
             slabs.push((
                 layout_side(self.guides.titles[*index].side),
                 Hosted::Slab(Slab::new().id(id).full()),
@@ -593,11 +631,13 @@ impl Lowering<'_> {
 
     /// A stack of the legends `members` along their side, apart by the largest offset among them,
     /// with the id of each from `id`. A legend takes the length that its entries need, and a
-    /// colorbar shares the rest, up to its longest length.
+    /// colorbar shares the rest, up to its longest length. `holder` names what holds the stack: a
+    /// plot by its name, or a concat or a wrap by its path.
     fn legend_stack(
         &self,
         members: &[usize],
         id: impl Fn(usize) -> SlabId,
+        holder: &str,
         ids: &mut Ids,
     ) -> SlabStack<SlabId> {
         let mut slabs = Vec::new();
@@ -606,7 +646,15 @@ impl Lowering<'_> {
         for index in members {
             let legend = &self.guides.legends[*index];
             let id = ids.slab(id(*index));
-            let mut slab = Slab::new().id(id).content_key(format!("legend {index}"));
+            let content = format!("legend {index}");
+            let key = self.identities[legend.group]
+                .as_ref()
+                .map(|identity| StripKey::Legend {
+                    scale: scale_name(identity),
+                    holder: holder.to_string(),
+                });
+            ids.strip(id, key, Some(&content));
+            let mut slab = Slab::new().id(id).content_key(content);
             if let Some(length) = legend.max_length {
                 slab = slab.max_length(length);
             }
@@ -942,6 +990,10 @@ impl Lowering<'_> {
         ids: &mut Ids,
     ) -> Vec<(Side, Slab<SlabId>)> {
         let mut slabs = Vec::new();
+        let host_name = match host {
+            AxisHost::Plot(plot) => self.resolved.tree.plots[plot].identity.name(),
+            AxisHost::Empty(cell) => format!("empty {cell}"),
+        };
         for &axis_index in axes {
             let axis = &self.guides.axes[axis_index];
             let owner_rules = node_rules(self.chart, self.owner(axis.group));
@@ -973,6 +1025,14 @@ impl Lowering<'_> {
                         format!("axis {axis_index} {part} {}", axis.revision),
                     ),
                 };
+                let strip = self.identities[axis.group]
+                    .as_ref()
+                    .map(|identity| StripKey::Axis {
+                        scale: scale_name(identity),
+                        host: host_name.clone(),
+                        part,
+                    });
+                ids.strip(id, strip, Some(&key));
                 slabs.push((
                     layout_side(axis.side),
                     Slab::new().id(id).tag(tag).content_key(key),
@@ -1088,6 +1148,11 @@ impl Lowering<'_> {
         }
         for (side, (guide_side, _)) in geo.into_iter().flat_map(|geo| &geo.labels).enumerate() {
             let id = ids.slab(SlabId::Graticule { plot, side });
+            let key = StripKey::Graticule {
+                plot: plot_ref.identity.name(),
+                side: *guide_side,
+            };
+            ids.strip(id, Some(key), None);
             leaf = leaf.slab(layout_side(*guide_side), Slab::new().id(id));
         }
         // The computed `contain-intrinsic-size` is the size that the plot counts at in a chart that
@@ -1132,8 +1197,14 @@ impl Lowering<'_> {
         // The legends run along the space of the plot, so beside a plot that keeps its aspect they
         // may pass its short side rather than squeeze and widen as the plot shrinks.
         for (tag, side, members) in stacks {
+            let holder = plot_ref.identity.name();
             let stack = self
-                .legend_stack(&members, |legend| SlabId::Legend { plot, legend }, ids)
+                .legend_stack(
+                    &members,
+                    |legend| SlabId::Legend { plot, legend },
+                    &holder,
+                    ids,
+                )
                 .tag(tag)
                 .space();
             leaf = leaf.slab_stack(layout_side(side), stack);
@@ -1141,12 +1212,15 @@ impl Lowering<'_> {
         if let Some(index) = plot_guides.attribution {
             let attribution = &guides.attributions[index];
             let id = ids.slab(SlabId::Attribution(index));
+            let content = attribution.attribution.content_key();
+            let key = StripKey::Attribution(plot_ref.identity.name());
+            ids.strip(id, Some(key), Some(&content));
             leaf = leaf.slab(
                 layout_side(attribution.side),
                 Slab::new()
                     .id(id)
                     .tag(TagKey::Attribution)
-                    .content_key(attribution.attribution.content_key()),
+                    .content_key(content),
             );
         }
         for (side, hosted) in self.host_slabs(&plot_ref.path, ids) {
@@ -1211,6 +1285,69 @@ pub(crate) struct Measurer<'a> {
     pub(crate) widgets: &'a [PreparedWidget],
     /// The label engine, which measures the widgets of leaves at the widths of their cells.
     pub(crate) engine: &'a LabelEngine,
+    /// The floor of each strip that has one, from [`strip_floors`], which holds during the
+    /// solve, so an answer depends only on its id and its length.
+    pub(crate) floors: &'a HashMap<SlabId, Floor>,
+}
+
+/// The floor that each strip of `lowered` answers with: its own floor, or for a strip that shares
+/// its answers by a content key, the largest of the floors of the strips of the key, so the key
+/// has one answer.
+pub(crate) fn strip_floors(lowered: &Lowered, floors: &Floors) -> HashMap<SlabId, Floor> {
+    let own = |id: &SlabId| {
+        let key = lowered.strips.get(id)?;
+        floors.strips.get(key).copied()
+    };
+    let mut shared: HashMap<&str, Floor> = HashMap::new();
+    for (id, content) in &lowered.contents {
+        if let Some(floor) = own(id) {
+            let entry = shared.entry(content.as_str()).or_default();
+            *entry = entry.max(floor);
+        }
+    }
+    let mut held = HashMap::new();
+    for id in &lowered.slabs {
+        let floor = match lowered.contents.get(id) {
+            Some(content) => shared.get(content.as_str()).copied(),
+            None => own(id),
+        };
+        if let Some(floor) = floor {
+            held.insert(*id, floor);
+        }
+    }
+    held
+}
+
+/// Grows the floor of each strip of `lowered` to the answers that the solution of `measured`
+/// counts for it, and removes the floors of the strips that the chart no longer has. It returns
+/// whether a floor of a strip of the chart changed, after which the answers that the layout kept
+/// no longer hold.
+pub(crate) fn grow_floors(
+    floors: &mut Floors,
+    lowered: &Lowered,
+    measured: &Measured<SlabId>,
+) -> bool {
+    let mut changed = false;
+    for (id, answers) in measured.answers() {
+        let Some(key) = lowered.strips.get(id) else {
+            continue;
+        };
+        let answered = Floor {
+            height: answers.height.unwrap_or(0.0),
+            width: answers.width.unwrap_or(0.0),
+            overhang: answers.overhang,
+            max_content: answers.max_content.map(|size| size.unwrap_or(0.0)),
+        };
+        let floor = floors.strips.entry(key.clone()).or_default();
+        let grown = floor.max(answered);
+        if grown != *floor {
+            *floor = grown;
+            changed = true;
+        }
+    }
+    let present: HashSet<&StripKey> = lowered.strips.values().collect();
+    floors.strips.retain(|key, _| present.contains(key));
+    changed
 }
 
 impl Measurer<'_> {
@@ -1262,33 +1399,11 @@ fn answer(extent: PartExtent) -> Measurement {
     Measurement::over(extent.thickness, extent.holds).with_overhang(extent.overhang)
 }
 
-impl Measure<SlabId> for Measurer<'_> {
-    /// The height that the widget of a leaf needs at the width of its cell, and the thickness of
-    /// a slab at its length.
-    fn height(&mut self, id: &SlabId, width: f32) -> Option<Measurement> {
-        if let SlabId::Leaf(widget) = id {
-            return Some(self.widgets[*widget].height(self.engine, width));
-        }
-        self.extent(id, width).map(answer)
-    }
-
-    /// The least width of the widget of a leaf without a `width`, and the thickness of a slab at
-    /// its length.
-    fn width(&mut self, id: &SlabId, height: f32) -> Option<Measurement> {
-        if let SlabId::Leaf(widget) = id {
-            let widget = &self.widgets[*widget];
-            return match widget.width {
-                Some(_) => None,
-                None => Some(widget.min_width(self.engine, height)),
-            };
-        }
-        self.extent(id, height).map(answer)
-    }
-
+impl Measurer<'_> {
     /// A legend's length with its entries on as few lines as its wrap allows, a widget's length
     /// along its side, and the preferred width of the widget of a leaf. A leaf has no preferred
     /// height, so it keeps the height that it needs at its width.
-    fn max_content(&mut self, id: &SlabId, direction: Direction) -> Option<f32> {
+    fn length(&self, id: &SlabId, direction: Direction) -> Option<f32> {
         if let SlabId::Leaf(widget) = id {
             let [width, _] = self.widgets[*widget].preferred;
             return (direction == Direction::Horizontal).then_some(width);
@@ -1313,6 +1428,62 @@ impl Measure<SlabId> for Measurer<'_> {
             false => Direction::Horizontal,
         };
         (direction == along).then(|| legend.max_content())
+    }
+
+    /// `measurement` at no less than the floor of `id`: its size at the floor that `size` reads,
+    /// and its overhang at the floor of each end.
+    fn held(
+        &self,
+        id: &SlabId,
+        mut measurement: Measurement,
+        size: impl Fn(&Floor) -> f32,
+    ) -> Measurement {
+        if let Some(floor) = self.floors.get(id) {
+            measurement.size = measurement.size.max(size(floor));
+            for (end, least) in floor.overhang.into_iter().enumerate() {
+                measurement.overhang[end] = measurement.overhang[end].max(least);
+            }
+        }
+        measurement
+    }
+}
+
+impl Measure<SlabId> for Measurer<'_> {
+    /// The height that the widget of a leaf needs at the width of its cell, and the thickness of
+    /// a slab at its length.
+    fn height(&mut self, id: &SlabId, width: f32) -> Option<Measurement> {
+        let measured = match id {
+            SlabId::Leaf(widget) => Some(self.widgets[*widget].height(self.engine, width)),
+            _ => self.extent(id, width).map(answer),
+        };
+        measured.map(|measurement| self.held(id, measurement, |floor| floor.height))
+    }
+
+    /// The least width of the widget of a leaf without a `width`, and the thickness of a slab at
+    /// its length.
+    fn width(&mut self, id: &SlabId, height: f32) -> Option<Measurement> {
+        let measured = match id {
+            SlabId::Leaf(widget) => {
+                let widget = &self.widgets[*widget];
+                match widget.width {
+                    Some(_) => None,
+                    None => Some(widget.min_width(self.engine, height)),
+                }
+            }
+            _ => self.extent(id, height).map(answer),
+        };
+        measured.map(|measurement| self.held(id, measurement, |floor| floor.width))
+    }
+
+    /// The length of [`Measurer::length`], at no less than its floor.
+    fn max_content(&mut self, id: &SlabId, direction: Direction) -> Option<f32> {
+        let measured = self.length(id, direction)?;
+        let index = match direction {
+            Direction::Horizontal => 0,
+            Direction::Vertical => 1,
+        };
+        let least = (self.floors.get(id)).map_or(0.0, |floor| floor.max_content[index]);
+        Some(measured.max(least))
     }
 }
 
