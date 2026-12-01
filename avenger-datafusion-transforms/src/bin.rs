@@ -1,7 +1,8 @@
 //! `bin` is a Vega-style bin transform: bins of a nice step, for at most `maxbins` bins. Its
 //! options, [`BinOptions`], with their defaults, are `maxbins` (20), `base` (10), `divide`
 //! ([5, 2]), `extent`, `span`, `step`, `steps`, `minstep` (0), `nice` (true), and `anchor`.
-//! Without `extent`, the extent is that of the finite values in each window partition. The
+//! Without `extent`, the extent is that of the finite values in each window partition, or of the
+//! rows that a front end gives [`crate::plan_windows`] for the extents. The
 //! result is `struct<start, end>`, the bounds of the bin of each value, or NULL for a value
 //! outside the bins: NULL, NaN, an infinite value, a value outside an explicit `extent`, or a
 //! value before the first bin, where an `anchor` moves the bins past the least value.
@@ -300,7 +301,7 @@ pub fn plan(input: LogicalPlan, call: BinCall, output: Column) -> Result<Logical
         gives_extent: options.extent.is_some(),
         options: options.expr(),
     };
-    plan_partitioned(input, &partition, vec![(call, output)])
+    plan_partitioned(input, None, &partition, vec![(call, output)])
 }
 
 /// The field `name` of the bins of the values of `input`.

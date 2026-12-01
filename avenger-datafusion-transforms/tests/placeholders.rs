@@ -72,7 +72,7 @@ async fn windows(ctx: &SessionContext, windows: Vec<Expr>) -> Result<LogicalPlan
     let outputs: Vec<Expr> = (windows.iter())
         .map(|w| Expr::Column(Column::from_name(w.schema_name().to_string())))
         .collect();
-    let (plan, rest) = plan_windows(plan, windows)?;
+    let (plan, rest) = plan_windows(plan, windows, &|_| Ok(None))?;
     assert!(rest.is_empty());
     LogicalPlanBuilder::from(plan)
         .project([col("g")].into_iter().chain(outputs))?

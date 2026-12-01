@@ -158,7 +158,8 @@ async fn placeholder_windows() -> Result<()> {
         .build()?;
     let column = |e: &Expr| Expr::Column(Column::from_name(e.schema_name().to_string()));
     view(&ctx, "windows", "SELECT * FROM t", |plan| {
-        let (plan, rest) = plan_windows(plan, vec![b.clone(), c.clone(), n.clone()])?;
+        let (plan, rest) =
+            plan_windows(plan, vec![b.clone(), c.clone(), n.clone()], &|_| Ok(None))?;
         assert_eq!(rest, vec![n.clone()]);
         // The window node adds the column of `row_number` last.
         let plan = LogicalPlanBuilder::window_plan(plan, rest)?;

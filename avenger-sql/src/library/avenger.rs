@@ -1083,7 +1083,9 @@ fn bin() -> Function {
              ()` bins all the rows together. Without options, `bin` chooses the step so the \
              range holds at most 20 bins, from steps of a power of 10 divided by 5 or 2. The \
              bounds hold the values from `start` up to, but not including, `end`, and are `NULL` \
-             for a value without a bin.",
+             for a value without a bin. The range of a partition does not follow the selections \
+             of the script: `bin` reads it without the conditions of a `WHERE` that test a \
+             selection, so the bins of a histogram hold still while a reader moves a brush.",
         )
         .param(
             "value",

@@ -283,7 +283,13 @@ pub(crate) fn windowed(plan: LogicalPlan, windows: Vec<Expr>) -> Result<LogicalP
     if windows.is_empty() {
         return Ok(plan);
     }
-    let (plan, windows) = avenger_datafusion_transforms::plan_windows(plan, windows)?;
+    // The extent of a `bin` reads its rows without the conditions that test a selection, so the
+    // bins of a chart hold still while its reader moves a selection.
+    let (plan, windows) = avenger_datafusion_transforms::plan_windows(
+        plan,
+        windows,
+        &avenger_selection_datafusion::unselected,
+    )?;
     match windows.is_empty() {
         true => Ok(plan),
         false => LogicalPlanBuilder::window_plan(plan, windows),

@@ -51,7 +51,7 @@ pub fn plan(input: LogicalPlan, call: TimeUnitCall, output: Column) -> Result<Lo
         gives_unit: options.unit.is_some(),
         options: options.expr(),
     };
-    plan_partitioned(input, &partition, vec![(call, output)])
+    plan_partitioned(input, None, &partition, vec![(call, output)])
 }
 
 /// The field `name` of the time units of the values of `input`, which checks the options when

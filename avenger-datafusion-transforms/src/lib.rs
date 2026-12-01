@@ -43,7 +43,7 @@ mod utils;
 mod window;
 
 pub use utils::StructGroupSplit;
-pub use window::plan_windows;
+pub use window::{ExtentRows, plan_windows};
 
 use std::fmt;
 
