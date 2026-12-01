@@ -37,6 +37,10 @@ A `PixelGrid` divides the range of a plot dimension's scale into cells of a fixe
 
 A brush that selects whole cells writes a range with a `CellSpan`: the grid and the first and last cells that the box covers. The cells, not the box's edges, then decide membership, so a query that groups rows by their cells keeps exactly the rows that the renderer styles.
 
+A box of whole cells writes its ends on the edges of its cells, so `PixelGrid::span_of` gives a range its cells again from its two ends, when each end is on an edge within a rounding. A clause that lost its cells, as one that crossed the chart format, which writes a range by its ends alone, then selects the rows that its box selected.
+
+A `Focus` is a selection that is about to move, such as the selection of the plot under the pointer: its name, the owner whose clause moves, and each dimension that the owner's clauses check, with the grid of a box of cells or without one for the column of a set. A runner of queries can aggregate the rows that it filters into the cells of the dimensions once, and answer each move from the cells, as avenger-selection-datafusion's pre-aggregation does. `Focus::with_cells` gives the ranges of the focused owner their cells from the grids of the focus.
+
 A lasso that selects whole cells writes a polygon condition with `PolygonCells`: a grid for each of the plot's two dimensions, and the cells whose centers are inside the lasso's paths by the even-odd rule, which `PolygonCells::cover` computes once from the paths in pixels. The cells are runs of the first dimension's cells for each row of the second dimension's cells. A point matches when its cell in each grid is one of them, so membership needs no edge tests, and a query can group rows by the pair of their cells.
 
 ## Prepared conditions

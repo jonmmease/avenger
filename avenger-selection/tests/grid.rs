@@ -300,3 +300,83 @@ fn a_range_matches_the_keys_of_its_cells() {
     let plain = range(None).prepare(&[DataType::Int64]).unwrap();
     assert!(plain.matches_keys(&[keys]).is_err());
 }
+
+/// The ends of a box of whole cells are on the edges of its cells, so the grid gives the box its
+/// cells again from its ends, in either order, within the rounding of the scale.
+#[test]
+fn the_ends_of_a_box_of_cells_give_its_cells() {
+    let grid = x_grid();
+    // The pixels 40 to 120 are the values 20 to 60: the cells 4 through 11.
+    for ends in [[20.0, 60.0], [60.0, 20.0], [20.0 + 1e-9, 60.0 - 1e-9]] {
+        let span = (grid
+            .span_of(&values(&[Some(ends[0]), Some(ends[1])]))
+            .unwrap())
+        .unwrap();
+        assert_eq!((span.first, span.last), (4, 11), "{ends:?}");
+        assert_eq!(span.grid, grid);
+    }
+    // An end inside a cell, a null end, and a range without two ends have no cells.
+    for ends in [
+        vec![Some(21.0), Some(60.0)],
+        vec![Some(20.0), None],
+        vec![Some(20.0)],
+    ] {
+        assert!(grid.span_of(&values(&ends)).unwrap().is_none(), "{ends:?}");
+    }
+}
+
+/// A focus gives the ranges of its owner their cells, in the grids of their columns, and leaves
+/// the clauses of other owners, of facets, and the ranges off its grids.
+#[test]
+fn a_focus_gives_the_ranges_of_its_owner_their_cells() {
+    use avenger_selection::{Clause, Focus, FocusDimension};
+    let range = |column: &str, low: f64, high: f64| Condition::Range {
+        column: column.into(),
+        channel: None,
+        ends: values(&[Some(low), Some(high)]),
+        exclude_end: false,
+        cells: None,
+    };
+    let focus = Focus {
+        selection: "brush".into(),
+        owner: "scatter".into(),
+        dimensions: vec![
+            FocusDimension {
+                column: "x".into(),
+                grid: Some(x_grid()),
+            },
+            FocusDimension {
+                column: "kind".into(),
+                grid: None,
+            },
+        ],
+    };
+    let cells = |clause: &Clause| -> Vec<Option<(i64, i64)>> {
+        (clause.conditions.iter())
+            .map(|condition| match condition {
+                Condition::Range { cells, .. } => cells.as_ref().map(|c| (c.first, c.last)),
+                _ => None,
+            })
+            .collect()
+    };
+    let clauses = vec![
+        Clause::new("scatter")
+            .condition(range("x", 20.0, 60.0))
+            .condition(range("y", 20.0, 60.0)),
+        Clause::new("scatter").condition(range("x", 21.0, 60.0)),
+        Clause::new("bars").condition(range("x", 20.0, 60.0)),
+        Clause::new("scatter")
+            .partition("panel", avenger_scales::scalar::Scalar::from("a"))
+            .condition(range("x", 20.0, 60.0)),
+    ];
+    let restored = focus.with_cells(&clauses);
+    assert_eq!(cells(&restored[0]), [Some((4, 11)), None]);
+    assert_eq!(cells(&restored[1]), [None]);
+    assert_eq!(cells(&restored[2]), [None]);
+    assert_eq!(cells(&restored[3]), [None]);
+    // A range that holds its cells keeps them.
+    assert_eq!(
+        cells(&focus.with_cells(&restored)[0]),
+        [Some((4, 11)), None]
+    );
+}

@@ -51,13 +51,7 @@ pub struct Focus {
     pub dimensions: Vec<FocusDimension>,
 }
 
-/// A dimension of a focused selection tool: a column that its conditions check, and the grid of
-/// its cells for a gridded range, or `None` for a column of a set.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FocusDimension {
-    pub column: String,
-    pub grid: Option<PixelGrid>,
-}
+pub use avenger_selection::FocusDimension;
 
 /// Why a site runs its direct plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

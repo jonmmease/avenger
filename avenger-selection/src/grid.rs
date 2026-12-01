@@ -123,6 +123,32 @@ impl PixelGrid {
             grid: self,
         })
     }
+
+    /// The cells of a range of the values `ends`, its two ends, when each end is on an edge of a
+    /// cell, within a thousandth of a cell: the cells from the edge of the lesser end to the edge
+    /// of the greater, as [`span`](Self::span) gives them. A box that selects whole cells writes
+    /// such ends, and the positions of its ends through the scale can miss their edges by a
+    /// rounding. `None` for an end that is null, has no position, or is not on an edge.
+    pub fn span_of(&self, ends: &ArrayRef) -> Result<Option<CellSpan>> {
+        if ends.len() != 2 {
+            return Ok(None);
+        }
+        let positions = cast(&self.positions(ends)?, &DataType::Float64)?;
+        let positions = positions.as_primitive::<Float64Type>();
+        if positions.null_count() > 0 {
+            return Ok(None);
+        }
+        let mut edges = [0.0; 2];
+        for (edge, position) in edges.iter_mut().zip(positions.values()) {
+            let cells = (position - self.origin) / self.cell;
+            if !cells.is_finite() || (cells - cells.round()).abs() > 1e-3 {
+                return Ok(None);
+            }
+            *edge = self.origin + cells.round() * self.cell;
+        }
+        let (low, high) = (edges[0].min(edges[1]), edges[0].max(edges[1]));
+        Ok(self.clone().span(low, high).ok())
+    }
 }
 
 /// Grids are equal when they have the same type of scale, domain, range, and options, the same
