@@ -64,6 +64,8 @@ A chart of a canvas shows as empty room where the page cannot draw it: without s
 
 A cell whose chart holds widgets alone is a panel of controls. Its element fills the width of its container and takes the height that its widgets need there. The widgets of a document write its selections and set its variables, so a widget in one cell reaches the charts of every other cell: the page runs each chart again when a widget sets a variable or writes a selection that its query reads.
 
+A brush reaches the charts of every other cell too. When the pointer rests or presses on a plot whose box or point selection the document's queries read, the page aggregates the rows of the charts that filter by the selection once, by the pixels of the box or by the keys of the point selection. Each move of the brush then reads those cells and not the rows, so the charts follow a drag over tables that the page could not filter again at each move. A chart of rows, an aggregate without states such as a median, and the charts of a box with `interval(cell => 0)` filter their rows again at each move. `tests/fixtures/crossfilter.qmd` is a document of three histograms that filter each other this way.
+
 `tests/fixtures/dashboard.qmd` is an example dashboard: two cells of widgets in a sidebar, a slider in the toolbar of a card, and the card's chart, which reads the variables of all three.
 
 ````markdown

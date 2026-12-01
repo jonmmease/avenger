@@ -5,7 +5,8 @@
 // the light and the dark scheme of its themes, and interactive.qmd's charts, which load the
 // runtime of the charts once, deck.qmd's chart alone on a slide, in its figure, widgets.qmd's slider
 // and the chart that reads its variable, which
-// are elements of one graph of the page's larger library, dashboard.qmd's widgets in a sidebar
+// are elements of one graph of the page's larger library, crossfilter.qmd's three histograms
+// whose boxes filter each other, dashboard.qmd's widgets in a sidebar
 // and in the toolbar of a card, with a plain chart that fills a card, filled.qmd's charts at the
 // widths of their cells and of their document, maps.qmd's map, and static.qmd's charts, which are
 // images. Run with
@@ -112,6 +113,17 @@ assert.equal(widgetsConfig.library, "avenger_query_web");
 assert.doesNotMatch(widgets, /<img /);
 const widgetsFigure = widgets.match(/<div id="fig-values"[\s\S]*?<\/figure>/)?.[0] ?? "";
 assert.match(widgetsFigure, /<avenger-chart [^>]*output="1">/);
+// A cross-filter: three histograms whose boxes filter each other are elements of one graph, which
+// the page's larger library runs, with the selection that their boxes write.
+cpSync(join(here, "fixtures", "crossfilter.qmd"), join(project, "crossfilter.qmd"));
+run("q2", ["render", "crossfilter.qmd"]);
+const crossfilter = readFileSync(join(project, "crossfilter.html"), "utf8");
+const filtered = [...crossfilter.matchAll(/<avenger-chart [^>]*graph="([^"]+)" output="(\d+)"><\/avenger-chart>/g)];
+assert.deepEqual(filtered.map((element) => element[2]), ["0", "1", "2"]);
+assert.equal(new Set(filtered.map((element) => element[1])).size, 1);
+const crossfilterConfig = JSON.parse(crossfilter.match(/id="avenger-runtime">([\s\S]*?)<\/script>/)[1].replaceAll("<\\/", "</"));
+assert.equal(crossfilterConfig.library, "avenger_query_web");
+assert.doesNotMatch(crossfilter, /<img /);
 // A dashboard: two cells of widgets in its sidebar, a slider in the toolbar of a card, the
 // card's chart, which reads the variables of all three, and a plain chart in a card of its own,
 // which draws in a canvas too, since a card gives its chart its size. Each is an element of one
