@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::hash::Hash;
 
 use crate::geometry::Size;
-use crate::measure::{AnswerKey, History, Measure};
+use crate::measure::{Answer, AnswerKey, History, Measure};
 use crate::node::{Layout, SolveOptions};
 use crate::solution::Solution;
 use crate::solve::{self, Answers, Measurements, Prepared};
@@ -25,6 +25,20 @@ pub struct Measured<Id> {
     measurements: Measurements,
     history: History<AnswerKey<Id>>,
     solution: Solution<Id>,
+}
+
+/// The answers of one node that the solution of a [`Measured`] layout counts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodeAnswers {
+    /// The height that a leaf or a top or bottom slab answered at its width.
+    pub height: Option<f32>,
+    /// The width that a leaf or a left or right slab answered at its height.
+    pub width: Option<f32>,
+    /// How far the content of a slab reaches past the start and the end of its slot, as the
+    /// passes of the measure counted it.
+    pub overhang: [f32; 2],
+    /// The max-content size that the node answered in each direction: horizontal, then vertical.
+    pub max_content: [Option<f32>; 2],
 }
 
 impl<Id: Clone + Eq + Hash> Measured<Id> {
@@ -110,6 +124,28 @@ impl<Id: Clone + Eq + Hash> Measured<Id> {
             ..self.options
         };
         self.stored(options, true).map(|solution| solution.size())
+    }
+
+    /// The answers that the solution counts for each node with an id: the height and the width
+    /// that the node last answered, the overhang that the passes counted for a slab, and its
+    /// max-content sizes. A node that shares its answers with others by a
+    /// [`ContentKey`](crate::ContentKey) has the answers of its key.
+    pub fn answers(&self) -> impl Iterator<Item = (&Id, NodeAnswers)> + '_ {
+        let measurements = &self.measurements;
+        (self.prepared.base.tree.nodes.iter().enumerate()).filter_map(move |(node, own)| {
+            let id = own.id.as_ref()?;
+            let size = |answer: &Option<Answer>| answer.as_ref().map(|answer| answer.size);
+            let height = size(&measurements.height[node])
+                .map(|height| height.max(measurements.fitted_height[node] as f32));
+            let answers = NodeAnswers {
+                height,
+                width: size(&measurements.width[node]),
+                overhang: measurements.overhang[node].map(|overhang| overhang as f32),
+                max_content: measurements.max_content[node]
+                    .map(|size| size.map(|size| size as f32)),
+            };
+            Some((id, answers))
+        })
     }
 
     /// Drops the stored answers of `id`, so that the next [`remeasure`](Self::remeasure) or

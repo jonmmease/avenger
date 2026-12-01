@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use avenger_layout::{
     Cell, Column, Direction, Distribute, Edges, Explanation, Flow, Gap, Grid, GridSlot, GridTracks,
-    Layout, LayoutError, Leaf, MatchedParts, Measure, Measurement, Overflow, Overlay, PathStep,
-    Placement, Position, Rect, Region, RegionKind, RepresentationKind, Row, Side, Size, Slab,
-    SlabStack, Solution, SolveOptions, Tag, Track, Warning, Wrap,
+    Layout, LayoutError, Leaf, MatchedParts, Measure, Measurement, NodeAnswers, Overflow, Overlay,
+    PathStep, Placement, Position, Rect, Region, RegionKind, RepresentationKind, Row, Side, Size,
+    Slab, SlabStack, Solution, SolveOptions, Tag, Track, Warning, Wrap,
 };
 
 type Id = &'static str;
@@ -2508,6 +2508,25 @@ fn an_overhang_widens_the_gap_and_the_padding_beside_its_plot() {
     assert_eq!(explanation.solves, 2);
     assert_eq!(explanation.raised_overhangs.len(), 2);
     assert_eq!(explanation.raised_overhangs[0].to, [4.0, 20.0]);
+}
+
+#[test]
+fn a_measured_layout_gives_the_answers_that_its_solution_counts() {
+    let row: L = auto_row([plot_with_labels("a", "xa")]).into();
+    let measured = row
+        .measure(
+            &SolveOptions::default(),
+            &mut Measurer::heights(overhanging_labels),
+        )
+        .unwrap();
+    let answers: HashMap<Id, NodeAnswers> = (measured.answers())
+        .map(|(id, answers)| (*id, answers))
+        .collect();
+    // The labels answered their height and their overhang, and the plot answered nothing.
+    assert_eq!(answers["xa"].height, Some(12.0));
+    assert_eq!(answers["xa"].width, None);
+    assert_eq!(answers["xa"].overhang, [4.0, 20.0]);
+    assert_eq!(answers["a"].height, None);
 }
 
 #[test]
