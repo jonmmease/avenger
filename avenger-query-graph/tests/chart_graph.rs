@@ -171,6 +171,53 @@ async fn a_graph_returns_the_rows_of_its_plans() {
     }
 }
 
+/// A front end can give each scan of a document a name of its own, as avenger-sql does for the
+/// queries of one script. The scans of one table under two names are one table of a baked graph,
+/// with the columns that the plans of both read, and each plan returns its rows.
+#[tokio::test]
+async fn the_scans_of_one_table_under_two_names_bake_one_table() {
+    let ctx = context();
+    let provider = ctx.table_provider("flights").await.unwrap();
+    ctx.register_table("flights_2", provider).unwrap();
+    let sqls = [
+        "SELECT carrier, count(*) AS n FROM flights WHERE selected($brush) GROUP BY carrier \
+         ORDER BY carrier",
+        "SELECT year, avg(distance) AS d FROM flights_2 WHERE selected($brush) GROUP BY year \
+         ORDER BY year",
+    ];
+    let mut plans = Vec::new();
+    for sql in sqls {
+        plans.push(plan(&ctx, sql).await);
+    }
+    let selections = [selection("brush", Some(&["delay"]))];
+    let graphs = graphs_of(&ctx, plans, &selections, Vec::new(), Vec::new()).await;
+    assert_eq!(graphs.encoded.warnings, Vec::<String>::new());
+    let file = ChartGraphFile::from_bytes(&graphs.encoded.bytes).unwrap();
+    assert_eq!(file.tables.len(), 1);
+    // The table holds the carrier, the year, the delay of the brush, and the distance.
+    let table = &file.tables[0];
+    let held: Vec<&str> = (table.result.as_ref().unwrap().columns.iter())
+        .map(|column| table.names[*column as usize].as_str())
+        .collect();
+    assert_eq!(held, ["carrier", "year", "delay", "distance"]);
+    let decoded = graphs.decoded();
+    for graph in [&graphs.live, &graphs.baked, &decoded] {
+        for range in [None, Some((0.0, 40.0)), Some((10.0, 60.0))] {
+            check(graph, &graphs.plans, &brushed("brush", range)).await;
+        }
+    }
+    // A table of the same rows under another provider is another table.
+    let other = common::flights();
+    let table = datafusion::datasource::MemTable::try_new(other.schema(), vec![vec![other]]);
+    ctx.register_table("copy", std::sync::Arc::new(table.unwrap()))
+        .unwrap();
+    let mut plans = vec![plan(&ctx, sqls[0]).await];
+    plans.push(plan(&ctx, &sqls[1].replace("flights_2", "copy")).await);
+    let graphs = graphs_of(&ctx, plans, &selections, Vec::new(), Vec::new()).await;
+    let file = ChartGraphFile::from_bytes(&graphs.encoded.bytes).unwrap();
+    assert_eq!(file.tables.len(), 2);
+}
+
 /// A live graph has no file, since a file holds no source, and a baked graph bakes to itself.
 #[tokio::test]
 async fn a_graph_encodes_after_it_bakes() {

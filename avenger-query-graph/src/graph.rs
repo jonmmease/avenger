@@ -18,7 +18,7 @@ use datafusion::{
     },
     datasource::source_as_provider,
     execution::SessionState,
-    logical_expr::LogicalPlan,
+    logical_expr::{LogicalPlan, TableScanBuilder},
 };
 
 use crate::{
@@ -431,7 +431,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|(_, provider)| provider.clone())
             .collect();
-        let identity = Identity::new(direct.clone(), scanned);
+        let identity = Identity::new(nameless(&direct)?, scanned);
         Ok((direct, sources, identity))
     }
 
@@ -591,6 +591,27 @@ impl<'a> Builder<'a> {
                 })
             })?
             .data)
+    }
+}
+
+/// The name of a scan in the identity of a node that is the scan alone.
+const SCAN: &str = "scan";
+
+/// `plan` as the identity of its node holds it. A scan of a table alone, without filters and
+/// without a fetch, takes one name for every table, since the identity tells its table by its
+/// provider. So the scans of one table under the names of several queries, as a front end that
+/// gives each scan of a document a name of its own writes them, are one node, whose rows a store
+/// keeps once and a baked graph holds once. The readers of a node read its columns by their
+/// positions, so the name of the scan is no part of what they read.
+fn nameless(plan: &LogicalPlan) -> Result<LogicalPlan> {
+    match plan {
+        LogicalPlan::TableScan(scan) if scan.filters.is_empty() && scan.fetch.is_none() => {
+            let scan = TableScanBuilder::new(SCAN, scan.source.clone())
+                .with_projection(scan.projection.clone())
+                .build()?;
+            Ok(LogicalPlan::TableScan(scan))
+        }
+        plan => Ok(plan.clone()),
     }
 }
 
