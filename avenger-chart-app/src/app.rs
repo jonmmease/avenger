@@ -92,10 +92,13 @@ impl ChartApp {
     }
 
     /// The callback that hears the focus of the selections that can pre-aggregate: a
-    /// [`SelectionFocus`] when the pointer enters or presses on a plot whose point selection, or
-    /// whose interval selection with a `cell`, can write a clause, again when the grid of the
-    /// focused plot changes, and `None` when the pointer leaves the plot. It runs on the thread of
-    /// the app's events, so it returns quickly.
+    /// [`SelectionFocus`] when the pointer rests or presses on a plot whose point selection, or
+    /// whose box that selects cells, can write a clause, again when the grid of the focused plot
+    /// changes, and `None` when the pointer rests outside such a plot or leaves the chart. A
+    /// press on such a plot holds its focus until the release, so a drag that leaves the plot
+    /// keeps it. A pointer that crosses a plot without a rest reports nothing, so a host can
+    /// prepare the data of a focus when it hears one. The callback runs on the thread of the
+    /// app's events, so it returns quickly.
     pub fn on_focus(
         mut self,
         on_focus: impl Fn(Option<&SelectionFocus>) + Send + Sync + 'static,

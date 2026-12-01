@@ -14,8 +14,13 @@ above all.
 - A `Select` of a plot or a layer draws boxes, lassos, and clicks through the coordinates of its
   plot, so a box is a rectangle in a Cartesian plot, an annular sector in a polar plot, and ranges
   of longitude and latitude on a geo plot. A layer's selection writes its own clauses and selects the
-  instances of its own marks. A box with a `cell` selects whole cells and reports its focus to the
-  host.
+  instances of its own marks. A box selects whole cells of one pixel, or of its `cell`, and exact
+  ranges with a `cell` of 0. `on_focus` tells the host the focus of a box of cells or of a point
+  selection, a `SelectionFocus`, when the pointer rests or presses on its plot, so the host can
+  prepare the rows that the moves of the selection read. A press holds the focus until its release.
+  `SelectionFocus::focus` gives the focus as a runner of queries takes it, avenger-selection's
+  `Focus`, and `to_message` and `from_message` convert it to and from the format's
+  `FocusMessage`, as a page sends it.
 - A `Tooltip` of a plot or a layer describes the instances of its marks. A tooltip without fields
   titles each column with the title of the first encoding of its layer that reads it and sets one,
   as its axis or its legend shows it, and the others by their names.

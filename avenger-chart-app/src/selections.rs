@@ -32,7 +32,7 @@ use avenger_coords::PlotCoords;
 use avenger_eventstream::{
     manager::SceneTrees,
     scene::{SceneGraphEvent, SceneGraphEventType},
-    stream::{EventStreamConfig, Rebuild},
+    stream::{DebounceConfig, EventStreamConfig, Rebuild},
 };
 use avenger_layout::Rect;
 use avenger_scales::{categories::CategoryIndex, scalar::Scalar};
@@ -148,10 +148,13 @@ fn scope(declared: &Declared) -> Vec<Condition> {
         .collect()
 }
 
-/// The width of the cells that the box of `declared` selects whole, when it declares one.
+/// The width of the cells that the box of `declared` selects whole: one pixel unless it declares
+/// a width, and `None` for a cell of 0, whose box selects exact ranges.
 fn cell(declared: &Declared) -> Option<f64> {
     match &declared.select.r#type {
-        Some(select::Type::Interval(interval)) => interval.cell,
+        Some(select::Type::Interval(interval)) => {
+            Some(interval.cell.unwrap_or(1.0)).filter(|cell| *cell > 0.0)
+        }
         _ => None,
     }
 }
@@ -174,8 +177,8 @@ fn grids(declared: &Declared, covers: [bool; 2]) -> [Option<PixelGrid>; 2] {
 }
 
 /// The focus that a press at `at` would start, when a brush takes presses there: the last area
-/// there of a point selection or of a box whose declaration has a `cell`, as a brush takes the
-/// last area under a press.
+/// there of a point selection or of a box that selects cells, as a brush takes the last area
+/// under a press.
 fn focus_at(state: &ChartAppState, at: [f32; 2]) -> Option<SelectionFocus> {
     let mut found = None;
     for (area, rect) in areas(state, Form::Points, true) {
@@ -250,44 +253,82 @@ pub(crate) fn refocus(state: &mut ChartAppState) {
     state.focus(focus);
 }
 
-/// The tool that reports the focus of selections that can pre-aggregate: the selection under the
-/// pointer, from a stream on the tooltips' scene, which is above the brushes, so a press reports
-/// its focus before a brush takes it. The stream handles each event and passes it on.
+/// The milliseconds that the pointer rests in a plot before the app reports the focus of the
+/// plot's selection, so a pointer that crosses a plot starts no work of a host.
+const REST: u64 = 150;
+
+/// The tool that reports the focus of selections that can pre-aggregate: the selection of the
+/// plot where the pointer rests or presses, from streams on the tooltips' scene, which is above
+/// the brushes, so a press reports its focus before a brush takes it. A press that starts in a
+/// plot holds the focus of the plot until its release, so a drag that leaves the plot keeps it,
+/// and the release reports the focus of the place of the pointer. The streams handle each event
+/// and pass it on.
 pub(crate) struct Focus;
+
+/// Whether a press that started on a focused selection holds the focus.
+#[derive(Default)]
+pub(crate) struct Held(bool);
 
 #[async_trait::async_trait]
 impl Tool<ChartAppState> for Focus {
-    type State = ();
+    type State = Held;
 
-    fn install(&self, tool: &mut ToolInstall<'_, ChartAppState, ()>) {
-        let events = EventStreamConfig {
-            types: vec![
-                SceneGraphEventType::CursorMoved,
-                SceneGraphEventType::MouseDown,
-                SceneGraphEventType::CursorLeft,
-            ],
+    fn install(&self, tool: &mut ToolInstall<'_, ChartAppState, Held>) {
+        let on = |types: &[SceneGraphEventType]| EventStreamConfig {
+            types: types.to_vec(),
             ..Default::default()
         };
-        tool.stream(TOOLTIP_SCENE, events, FollowFocus);
+        let rest = EventStreamConfig {
+            debounce: Some(DebounceConfig::new(REST)),
+            ..on(&[SceneGraphEventType::CursorMoved])
+        };
+        tool.stream(TOOLTIP_SCENE, rest, FollowFocus::Rest);
+        let press = on(&[SceneGraphEventType::MouseDown]);
+        tool.stream(TOOLTIP_SCENE, press, FollowFocus::Press);
+        let release = on(&[
+            SceneGraphEventType::MouseUp,
+            SceneGraphEventType::MouseCancel,
+        ]);
+        tool.stream(TOOLTIP_SCENE, release, FollowFocus::Release);
+        let leave = on(&[SceneGraphEventType::CursorLeft]);
+        tool.stream(TOOLTIP_SCENE, leave, FollowFocus::Leave);
     }
 }
 
-struct FollowFocus;
+/// What the pointer did, which decides the focus.
+enum FollowFocus {
+    /// The pointer rested.
+    Rest,
+    Press,
+    /// The press ended, at a release or a cancel.
+    Release,
+    /// The pointer left the chart.
+    Leave,
+}
 
 #[async_trait::async_trait]
-impl ToolHandler<ChartAppState, ()> for FollowFocus {
+impl ToolHandler<ChartAppState, Held> for FollowFocus {
     async fn handle(
         &self,
         event: &SceneGraphEvent,
         state: &mut ChartAppState,
-        _own: &mut (),
+        held: &mut Held,
         _trees: &SceneTrees<'_>,
     ) -> Rebuild {
-        let focus = match event {
-            SceneGraphEvent::CursorLeft => None,
-            event => event.position().and_then(|at| focus_at(state, at)),
-        };
-        state.focus(focus);
+        let under = event.position().and_then(|at| focus_at(state, at));
+        match self {
+            FollowFocus::Rest if !held.0 => state.focus(under),
+            FollowFocus::Leave if !held.0 => state.focus(None),
+            FollowFocus::Rest | FollowFocus::Leave => {}
+            FollowFocus::Press => {
+                held.0 = under.is_some();
+                state.focus(under);
+            }
+            FollowFocus::Release => {
+                held.0 = false;
+                state.focus(under);
+            }
+        }
         Rebuild::none()
     }
 }
@@ -487,17 +528,13 @@ fn write_interval(
                         .domain()
                         .clone(),
                     exclude_end: false,
-                    cells: (grids[dimension].clone()).and_then(|grid| {
+                    cells: (grids[dimension].as_ref()).and_then(|grid| {
                         let [low, high] = coords
                             .dimension(dimension)
                             .positions_of([first, second])
                             .ok()?;
-                        // The box covers whole cells, so each edge lies on a cell's edge, which the
-                        // conversion through data can miss by a rounding.
-                        let (origin, cell) = (grid.origin, grid.cell);
-                        let edge =
-                            |position: f64| origin + ((position - origin) / cell).round() * cell;
-                        grid.span(edge(low), edge(high)).ok()
+                        // The box covers whole cells, so each edge lies on a cell's edge.
+                        grid.span_between(low, high).ok()
                     }),
                 },
                 (false, None) => Condition::Range {

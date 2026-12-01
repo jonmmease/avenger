@@ -10,14 +10,16 @@ use std::{
     time::Duration,
 };
 
-use arrow::array::{Float64Array, RecordBatch, StringArray};
+use arrow::array::{ArrayRef, Float64Array, RecordBatch, StringArray};
 use avenger_app::app::AvengerApp;
 use avenger_chart::prelude::*;
 use avenger_chart_app::{
     ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Fit, Reports, ScaleIdentity,
+    SelectionFocus,
 };
 use avenger_eventstream::window::{ElementState, WindowEvent, WindowResizeEvent};
 use avenger_scenegraph::marks::mark::SceneMark;
+use avenger_selection::{Condition, Resolution};
 
 use support::*;
 
@@ -706,7 +708,7 @@ async fn the_change_of_a_box_crosses_the_format_with_its_clauses() {
         "brush",
         IntervalSelect::builder(),
     ))];
-    let (mut app, _, changes) = app_reporting(scatter(cars(), select), Reports::Settled).await;
+    let (mut app, focus, changes) = focus_app(scatter(cars(), select), Reports::Settled).await;
     let [x, y, width, height] = app.state().plots()[0].rect;
     let from = [x + width * 0.25, y + height * 0.1];
     send(&mut app, drag(from, [x + width * 0.6, y + height * 0.9])).await;
@@ -715,10 +717,50 @@ async fn the_change_of_a_box_crosses_the_format_with_its_clauses() {
     let read = through_format(change);
     assert!(read.settled);
     assert_eq!(read.modes, None);
-    assert_eq!(
-        format!("{:?}", read.selection("brush").unwrap()),
-        format!("{:?}", change.selection("brush").unwrap())
-    );
+    // The box selects cells of one pixel, and the format writes each range by its ends alone.
+    let written = change.selection("brush").unwrap();
+    let cells = |clauses: &[avenger_selection::Clause]| -> Vec<bool> {
+        (clauses[0].conditions.iter())
+            .map(|condition| matches!(condition, Condition::Range { cells: Some(_), .. }))
+            .collect()
+    };
+    assert_eq!(cells(written), [true, true]);
+    let without: Vec<avenger_selection::Clause> = (written.iter().cloned())
+        .map(|mut clause| {
+            for condition in &mut clause.conditions {
+                if let Condition::Range { cells, .. } = condition {
+                    *cells = None;
+                }
+            }
+            clause
+        })
+        .collect();
+    let crossed = read.selection("brush").unwrap();
+    assert_eq!(format!("{crossed:?}"), format!("{without:?}"));
+    // The focus of the plot crosses the format too, and gives the clause its cells again.
+    let focus = focus
+        .lock()
+        .unwrap()
+        .iter()
+        .flatten()
+        .last()
+        .cloned()
+        .unwrap();
+    let bytes = (SelectionFocus::to_message(Some(&focus)).unwrap())
+        .to_bytes()
+        .unwrap();
+    let message = avenger_chart::FocusMessage::from_bytes(bytes).unwrap();
+    let read = SelectionFocus::from_message(&message).unwrap();
+    assert_eq!(read, focus);
+    let restored = read.focus().unwrap().with_cells(crossed);
+    assert_eq!(format!("{restored:?}"), format!("{written:?}"));
+    // No focus crosses as a message without one.
+    let none = SelectionFocus::to_message(None)
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let none = avenger_chart::FocusMessage::from_bytes(none).unwrap();
+    assert_eq!(SelectionFocus::from_message(&none), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1528,40 +1570,190 @@ async fn a_chart_wider_than_the_app_gives_the_width_that_it_needs() {
     assert_eq!(free.state().min_width(), None);
 }
 
+/// The foci that an app reported, in order.
+type Foci = Arc<Mutex<Vec<Option<SelectionFocus>>>>;
+
+/// An app of `chart` that records its foci and its changes.
+async fn focus_app(chart: Chart, reports: Reports) -> (AvengerApp<ChartAppState>, Foci, Changes) {
+    let foci: Foci = Arc::new(Mutex::new(Vec::new()));
+    let changes: Changes = Arc::new(Mutex::new(Vec::new()));
+    let (heard, changed) = (foci.clone(), changes.clone());
+    let app = ChartApp::new(chart, cascade(), engine())
+        .size(SIZE)
+        .reports(reports)
+        .on_focus(move |focus| heard.lock().unwrap().push(focus.cloned()))
+        .on_change(move |change| changed.lock().unwrap().push(change.clone()))
+        .build()
+        .await
+        .unwrap()
+        .with_runtime(tokio::runtime::Handle::current())
+        .unwrap();
+    (app, foci, changes)
+}
+
+/// Waits past the rest of the pointer that reports a focus, and runs the app's due streams.
+async fn rest(app: &mut AvengerApp<ChartAppState>) {
+    std::thread::sleep(Duration::from_millis(250));
+    app.refresh().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_box_of_cells_reports_its_focus_under_the_pointer() {
-    let select = Select::interval("brush", IntervalSelect::builder().cell(10.0));
-    let updates = ChartUpdates::new();
-    let focus = Arc::new(Mutex::new(Vec::new()));
-    let heard = focus.clone();
-    let mut app = ChartApp::new(
-        scatter_of(vec![select.into()], Vec::new()),
-        cascade(),
-        engine(),
-    )
-    .size(SIZE)
-    .updates(&updates)
-    .on_focus(move |focus| heard.lock().unwrap().push(focus.cloned()))
-    .build()
-    .await
-    .unwrap()
-    .with_runtime(tokio::runtime::Handle::current())
-    .unwrap();
+async fn a_box_reports_its_focus_where_the_pointer_rests() {
+    for (select, cell) in [
+        (IntervalSelect::builder(), 1.0),
+        (IntervalSelect::builder().cell(10.0), 10.0),
+    ] {
+        let chart = scatter_of(vec![Select::interval("brush", select).into()], Vec::new());
+        let (mut app, foci, _) = focus_app(chart, Reports::Every).await;
+        let at = center(&app, 0);
+        // A pointer that moves over the plot reports nothing until it rests.
+        send(&mut app, [moved(at), moved([at[0] + 5.0, at[1]])]).await;
+        assert!(foci.lock().unwrap().is_empty());
+        rest(&mut app).await;
+        let reported = foci.lock().unwrap().clone();
+        let [Some(focused)] = reported.as_slice() else {
+            panic!("one focus, and not {reported:?}");
+        };
+        assert_eq!(focused.selection, "brush");
+        let dimensions: Vec<(&str, Option<f64>)> = (focused.dimensions.iter())
+            .map(|dimension| {
+                let cell = dimension.grid.as_ref().map(|grid| grid.cell);
+                (dimension.column.as_str(), cell)
+            })
+            .collect();
+        assert_eq!(dimensions, [("weight", Some(cell)), ("mpg", Some(cell))]);
+        // A rest at another place of the plot reports nothing more, and a rest outside every
+        // plot reports no focus.
+        send(&mut app, [moved([at[0] + 20.0, at[1]])]).await;
+        rest(&mut app).await;
+        assert_eq!(foci.lock().unwrap().len(), 1);
+        send(&mut app, [moved([2.0, 2.0])]).await;
+        rest(&mut app).await;
+        assert_eq!(foci.lock().unwrap().last(), Some(&None));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_reports_its_focus_at_once_and_holds_it_until_its_release() {
+    let select = Select::interval("brush", IntervalSelect::builder());
+    let chart = scatter_of(vec![select.into()], Vec::new());
+    let (mut app, foci, _) = focus_app(chart, Reports::Every).await;
     let at = center(&app, 0);
-    send(&mut app, [moved(at)]).await;
-    let focus = focus.lock().unwrap();
-    let Some(Some(focused)) = focus.last() else {
-        panic!("a focus, and not {focus:?}");
-    };
-    assert_eq!(focused.selection, "brush");
-    let columns: Vec<&str> = (focused.dimensions.iter())
-        .map(|dimension| dimension.column.as_str())
-        .collect();
-    assert_eq!(columns, ["weight", "mpg"]);
-    assert!(focused
-        .dimensions
+    send(&mut app, [moved(at), mouse(ElementState::Pressed)]).await;
+    assert!(matches!(foci.lock().unwrap().as_slice(), [Some(_)]));
+    // The drag leaves the plot and rests outside it, and the focus stays.
+    send(&mut app, [moved([at[0] + 40.0, at[1]]), moved([2.0, 2.0])]).await;
+    rest(&mut app).await;
+    assert_eq!(foci.lock().unwrap().len(), 1);
+    // The release outside every plot reports no focus.
+    send(&mut app, [mouse(ElementState::Released)]).await;
+    assert_eq!(foci.lock().unwrap().last(), Some(&None));
+    assert_eq!(foci.lock().unwrap().len(), 2);
+    // The box that the drag drew selects the cells of the focus.
+    let clauses = brush(&app);
+    let focus = foci.lock().unwrap()[0].clone().unwrap().focus().unwrap();
+    let state = avenger_selection::SelectionState::new(Resolution::Intersect, clauses);
+    assert!(!state.clauses.is_empty());
+    assert!(focus.serves(&state));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_with_a_cell_of_0_selects_no_cells_and_reports_no_focus() {
+    let select = Select::interval("brush", IntervalSelect::builder().cell(0.0));
+    let chart = scatter_of(vec![select.into()], Vec::new());
+    let (mut app, foci, _) = focus_app(chart, Reports::Every).await;
+    let [x, y, width, height] = app.state().plots()[0].rect;
+    let from = [x + width * 0.25, y + height * 0.1];
+    send(&mut app, drag(from, [x + width * 0.6, y + height * 0.9])).await;
+    rest(&mut app).await;
+    assert!(foci.lock().unwrap().iter().all(Option::is_none));
+    let clauses = brush(&app);
+    assert_eq!(clauses.len(), 1);
+    assert!(clauses[0]
+        .conditions
         .iter()
-        .all(|dimension| dimension.grid.is_some()));
+        .all(|condition| matches!(condition, Condition::Range { cells: None, .. })));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_point_selection_of_categories_reports_a_focus_that_serves_each_subset() {
+    // A box does not select along an axis of categories. A point selection does, and with
+    // `toggle`, it holds any subset of the categories.
+    let counts = RecordBatch::try_from_iter([
+        (
+            "origin",
+            Arc::new(StringArray::from(vec!["USA", "Europe", "Japan"])) as ArrayRef,
+        ),
+        ("cars", Arc::new(Float64Array::from(vec![8.0, 6.0, 4.0]))),
+    ])
+    .unwrap();
+    let points = PointSelect::builder()
+        .keys([PointKey::new("origin")])
+        .toggle(true);
+    let bars = CartesianLayer::bar(counts.clone(), BarMark::builder().x("origin").y("cars"));
+    let chart = Chart::builder(
+        Plot::cartesian([bars])
+            .id("plot")
+            .tools([Select::point("brush", points)]),
+    )
+    .selections([Selection::new("brush", SelectionResolution::Intersect)])
+    .build()
+    .unwrap();
+    let (mut app, foci, _) = focus_app(chart, Reports::Every).await;
+    let first = bar_of(&app, &counts, 0);
+    send(&mut app, [moved(first)]).await;
+    rest(&mut app).await;
+    let focus = foci.lock().unwrap().last().cloned().flatten().unwrap();
+    let keys: Vec<(&str, bool)> = (focus.dimensions.iter())
+        .map(|dimension| (dimension.column.as_str(), dimension.grid.is_some()))
+        .collect();
+    assert_eq!(keys, [("origin", false)]);
+    let focus = focus.focus().unwrap();
+    assert_eq!(
+        (focus.selection.as_str(), focus.owner.as_str()),
+        ("brush", "plot")
+    );
+    // The categories that the selection holds, and whether the focus serves its state.
+    let held = |app: &AvengerApp<ChartAppState>| -> (Vec<String>, bool) {
+        let clauses = brush(app);
+        let mut categories = Vec::new();
+        for clause in &clauses {
+            for condition in &clause.conditions {
+                let Condition::Set { values, .. } = condition else {
+                    panic!("a set, and not {condition:?}");
+                };
+                let values = values[0].as_any().downcast_ref::<StringArray>().unwrap();
+                categories.extend(values.iter().flatten().map(str::to_string));
+            }
+        }
+        categories.sort();
+        let state = avenger_selection::SelectionState::new(Resolution::Intersect, clauses);
+        (categories, focus.serves(&state))
+    };
+    assert_eq!(held(&app), (vec![], true));
+    // A click selects one category.
+    let click = |at| {
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ]
+    };
+    send(&mut app, click(first)).await;
+    assert_eq!(held(&app), (vec!["USA".to_string()], true));
+    // A click with Shift adds a second, and another removes the first.
+    std::thread::sleep(Duration::from_millis(600));
+    let second = bar_of(&app, &counts, 1);
+    send(&mut app, shift_click(second)).await;
+    assert_eq!(
+        held(&app),
+        (vec!["Europe".to_string(), "USA".to_string()], true)
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    send(&mut app, shift_click(first)).await;
+    assert_eq!(held(&app), (vec!["Europe".to_string()], true));
+    // The focus stayed the same through the clicks.
+    assert_eq!(foci.lock().unwrap().iter().flatten().count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
