@@ -235,8 +235,15 @@ impl ColumnView {
     }
 
     /// Shows `content` in the section `key`, in place of what it showed, and drops its errors.
-    /// A section of one chart that takes another chart keeps its views and its selections.
-    pub fn set_content(&mut self, key: &str, content: SectionContent, state: &RenderState) {
+    /// A section of one chart that takes another chart keeps its views and its selections, and
+    /// holds or refits its layout by `layout`, as [`ResultView::set_result`] does.
+    pub fn set_content(
+        &mut self,
+        key: &str,
+        content: SectionContent,
+        layout: avenger_chart_app::Layout,
+        state: &RenderState,
+    ) {
         let Some(section) = self.sections.iter_mut().find(|section| section.key == key) else {
             return;
         };
@@ -252,7 +259,7 @@ impl ColumnView {
                 Body::Chart(body) => {
                     if body.chart != chart {
                         if let Some(live) = &body.live {
-                            live.set_chart(chart.clone());
+                            live.set_chart(chart.clone(), layout);
                         }
                         body.chart = chart;
                         body.failed = None;
@@ -282,7 +289,7 @@ impl ColumnView {
                     unreachable!("a table");
                 };
                 match content {
-                    SectionContent::Result(result) => table.view.set_result(result, state),
+                    SectionContent::Result(result) => table.view.set_result(result, layout, state),
                     SectionContent::Rows(source) => table.view.set_rows(source, state),
                 }
             }

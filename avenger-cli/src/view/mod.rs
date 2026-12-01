@@ -30,8 +30,8 @@ use std::time::Duration;
 
 use avenger_chart_app::ChartChange;
 use avenger_results_egui::{
-    describe_change, ChartState, ColumnView, Exec, Images, ResultView, SectionContent, Shared,
-    Surface,
+    describe_change, ChartState, ColumnView, Exec, Images, Layout, ResultView, SectionContent,
+    Shared, Surface,
 };
 use avenger_sql_project::charts::label_engine;
 use avenger_sql_project::watch::{Burst, Watch};
@@ -46,7 +46,9 @@ pub use session::{Column, Outcome, Section, Session};
 pub(crate) enum Message {
     /// The project opened, with its stylesheet, or not.
     Opened(Result<Option<Sheet>, String>),
-    Outcome(Outcome),
+    /// What a change did to the chart, and whether its charts hold their layouts: they hold them
+    /// after a gesture, so their plots stay still, and refit them after a change of a file.
+    Outcome(Outcome, Layout),
     /// The window's title: the chart's file, with its statement's line now, its cell, and what
     /// its statement shows.
     Title(String),
@@ -276,14 +278,15 @@ impl Window {
         &mut self,
         key: &str,
         section: Section,
+        layout: Layout,
         state: &eframe::egui_wgpu::RenderState,
     ) {
         match section {
             Section::Ran(result) => {
-                (self.column).set_content(key, SectionContent::Result(result), state);
+                (self.column).set_content(key, SectionContent::Result(result), layout, state);
             }
             Section::Rows(source) => {
-                (self.column).set_content(key, SectionContent::Rows(source), state);
+                (self.column).set_content(key, SectionContent::Rows(source), layout, state);
             }
             Section::Failed(errors) => {
                 for error in &errors {
@@ -310,16 +313,16 @@ impl Window {
                     self.opening = false;
                     self.report(vec![error]);
                 }
-                Message::Outcome(Outcome::Ran(result)) => {
+                Message::Outcome(Outcome::Ran(result), layout) => {
                     self.show_result(state);
-                    self.view.set_result(result, state);
+                    self.view.set_result(result, layout, state);
                     self.reported = false;
                 }
-                Message::Outcome(Outcome::Rows(source)) => {
+                Message::Outcome(Outcome::Rows(source), _) => {
                     self.show_result(state);
                     self.view.set_rows(source, state);
                 }
-                Message::Outcome(Outcome::Column(column)) => {
+                Message::Outcome(Outcome::Column(column), layout) => {
                     if !std::mem::replace(&mut self.columns, true) {
                         self.view.clear(state);
                     }
@@ -331,17 +334,17 @@ impl Window {
                     } = column;
                     (self.column).set_outline(outline, opened.as_deref(), state);
                     for (key, section) in sections {
-                        self.show_section(&key, section, state);
+                        self.show_section(&key, section, layout, state);
                     }
                 }
-                Message::Outcome(Outcome::Sections(sections)) => {
+                Message::Outcome(Outcome::Sections(sections), layout) => {
                     self.errors.clear();
                     for (key, section) in sections {
-                        self.show_section(&key, section, state);
+                        self.show_section(&key, section, layout, state);
                     }
                 }
-                Message::Outcome(Outcome::Failed(errors)) => self.report(errors),
-                Message::Outcome(Outcome::Restyled(stylesheet)) => {
+                Message::Outcome(Outcome::Failed(errors), _) => self.report(errors),
+                Message::Outcome(Outcome::Restyled(stylesheet), _) => {
                     let errors: Vec<String> = (stylesheet.diagnostics.iter())
                         .map(|diagnostic| match stylesheet.path(diagnostic.span.source) {
                             Some(path) => format!("{path}: error: {}", diagnostic.message),
@@ -511,7 +514,7 @@ fn follow(chart: String, sink: Sink) {
     let mut title = session.title();
     if !send(Message::Opened(Ok(sheet)))
         || !send(Message::Title(title.clone()))
-        || !send(Message::Outcome(outcome))
+        || !send(Message::Outcome(outcome, Layout::Refit))
     {
         return;
     }
@@ -519,18 +522,22 @@ fn follow(chart: String, sink: Sink) {
     let Ok(mut watch) = Watch::new(&session.watched_directory(), move || {
         let _ = wake.send(());
     }) else {
-        send(Message::Outcome(Outcome::Failed(vec![format!(
-            "{}: the window cannot watch its files, so it shows the chart as it first ran",
-            session.watched_directory().display()
-        )])));
+        send(Message::Outcome(
+            Outcome::Failed(vec![format!(
+                "{}: the window cannot watch its files, so it shows the chart as it first ran",
+                session.watched_directory().display()
+            )]),
+            Layout::Refit,
+        ));
         return;
     };
     while !sink.closed() {
         let wait = match watch.changed() {
             Burst::Ended(paths) => {
                 let paths: Vec<PathBuf> = (paths.iter()).map(|path| canonical(path)).collect();
+                // The charts of a new version of a file lay out at the sizes of their content.
                 for outcome in runtime.block_on(session.changed(&paths)) {
-                    if !send(Message::Outcome(outcome)) {
+                    if !send(Message::Outcome(outcome, Layout::Refit)) {
                         return;
                     }
                 }
@@ -556,7 +563,7 @@ fn follow(chart: String, sink: Sink) {
                 let mut changes: Vec<ChartChange> = change.into_iter().collect();
                 changes.extend(sink.changes().try_iter());
                 if let Some(outcome) = runtime.block_on(session.gestured(changes)) {
-                    if !send(Message::Outcome(outcome)) {
+                    if !send(Message::Outcome(outcome, Layout::Hold)) {
                         return;
                     }
                 }
