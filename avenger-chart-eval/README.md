@@ -168,7 +168,8 @@ once, and does not shrink again. A polar plot, which fits its axis labels inside
 keeps the room of the farthest reach of its contents past its circle on each side, so its circle
 keeps its radius and its center. The first evaluation of a chart holds nothing, so a chart that is
 evaluated one time has the layout of its content. `ChartEvaluator::refit_layout` gives each strip
-the size of its content again, as a new cascade and new style inputs of the host do. A host calls
+the size of its content again, as a new cascade, new preferences of the reader, and a new host
+theme do. A host calls
 it when it gives the chart another size, because a strip that wraps takes another thickness at
 another length. An update with `Layout::Hold`, the default, carries the size of each strip to the
 strip of the new chart with its identity, and `Layout::Refit` starts the new chart at the sizes of

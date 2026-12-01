@@ -1288,6 +1288,8 @@ pub(crate) struct Measurer<'a> {
     /// The floor of each strip that has one, from [`strip_floors`], which holds during the
     /// solve, so an answer depends only on its id and its length.
     pub(crate) floors: &'a HashMap<SlabId, Floor>,
+    /// Whether a floor raised an answer above what its content measures.
+    pub(crate) raised: bool,
 }
 
 /// The floor that each strip of `lowered` answers with: its own floor, or for a strip that shares
@@ -1318,16 +1320,29 @@ pub(crate) fn strip_floors(lowered: &Lowered, floors: &Floors) -> HashMap<SlabId
     held
 }
 
+/// Whether the solution of `measured` counts an answer below the floor of its strip in `floors`.
+/// A fresh answer never does. An answer that the layout kept from before the floor grew can, so
+/// the solve then asks every answer again.
+pub(crate) fn below_floors(floors: &HashMap<SlabId, Floor>, measured: &Measured<SlabId>) -> bool {
+    const TOLERANCE: f32 = 1e-3;
+    let below =
+        |answer: Option<f32>, floor: f32| answer.is_some_and(|answer| answer < floor - TOLERANCE);
+    measured.answers().any(|(id, answers)| {
+        let Some(floor) = floors.get(id) else {
+            return false;
+        };
+        below(answers.height, floor.height)
+            || below(answers.width, floor.width)
+            || (0..2).any(|index| {
+                below(Some(answers.overhang[index]), floor.overhang[index])
+                    || below(answers.max_content[index], floor.max_content[index])
+            })
+    })
+}
+
 /// Grows the floor of each strip of `lowered` to the answers that the solution of `measured`
-/// counts for it, and removes the floors of the strips that the chart no longer has. It returns
-/// whether a floor of a strip of the chart changed, after which the answers that the layout kept
-/// no longer hold.
-pub(crate) fn grow_floors(
-    floors: &mut Floors,
-    lowered: &Lowered,
-    measured: &Measured<SlabId>,
-) -> bool {
-    let mut changed = false;
+/// counts for it, and removes the floors of the strips that the chart no longer has.
+pub(crate) fn grow_floors(floors: &mut Floors, lowered: &Lowered, measured: &Measured<SlabId>) {
     for (id, answers) in measured.answers() {
         let Some(key) = lowered.strips.get(id) else {
             continue;
@@ -1339,15 +1354,10 @@ pub(crate) fn grow_floors(
             max_content: answers.max_content.map(|size| size.unwrap_or(0.0)),
         };
         let floor = floors.strips.entry(key.clone()).or_default();
-        let grown = floor.max(answered);
-        if grown != *floor {
-            *floor = grown;
-            changed = true;
-        }
+        *floor = floor.max(answered);
     }
     let present: HashSet<&StripKey> = lowered.strips.values().collect();
     floors.strips.retain(|key, _| present.contains(key));
-    changed
 }
 
 impl Measurer<'_> {
@@ -1433,16 +1443,18 @@ impl Measurer<'_> {
     /// `measurement` at no less than the floor of `id`: its size at the floor that `size` reads,
     /// and its overhang at the floor of each end.
     fn held(
-        &self,
+        &mut self,
         id: &SlabId,
         mut measurement: Measurement,
         size: impl Fn(&Floor) -> f32,
     ) -> Measurement {
         if let Some(floor) = self.floors.get(id) {
+            let measured = measurement.clone();
             measurement.size = measurement.size.max(size(floor));
             for (end, least) in floor.overhang.into_iter().enumerate() {
                 measurement.overhang[end] = measurement.overhang[end].max(least);
             }
+            self.raised |= measurement != measured;
         }
         measurement
     }
@@ -1483,6 +1495,7 @@ impl Measure<SlabId> for Measurer<'_> {
             Direction::Vertical => 1,
         };
         let least = (self.floors.get(id)).map_or(0.0, |floor| floor.max_content[index]);
+        self.raised |= least > measured;
         Some(measured.max(least))
     }
 }

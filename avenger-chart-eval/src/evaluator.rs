@@ -173,8 +173,11 @@ pub struct ChartEvaluator {
     revision: u64,
     /// The rectangle of each plot at the last evaluation.
     rects: Vec<avenger_layout::Rect>,
-    /// Whether a floor of the layout changed since the last solve. The next solve then asks every
-    /// answer again, because the answers that the layout kept came from other floors.
+    /// Whether a floor raised an answer that the layout keeps for its next solves, above what
+    /// the content of its strip measures.
+    raised: bool,
+    /// Whether the next solve asks every answer again, and reuses none that the layout kept: the
+    /// layout refitted, and a floor that it had raised a kept answer.
     asks_again: bool,
     /// Whether the scene holds the drawings of the widgets.
     draws_widgets: bool,
@@ -329,6 +332,7 @@ impl ChartEvaluator {
             },
             revision: 0,
             rects: Vec::new(),
+            raised: false,
             asks_again: false,
             draws_widgets: true,
             #[cfg(feature = "geo")]
@@ -390,9 +394,11 @@ impl ChartEvaluator {
     fn restyle(&mut self, host: &HostInputs) {
         let stale = (self.styles.as_ref()).is_none_or(|styles| styles.needs_update(host));
         if stale {
-            // New inputs of the host can change the size of every label, so the layout refits.
-            // The styles of a chart that an update installed are computed for the same inputs.
-            if self.styles.is_some() {
+            // New preferences or a new theme can change the size of every label, so the layout
+            // refits. A size that changes the outcome of a condition is a resize, at which the
+            // host refits the layout, and an update that installed another style tree is none.
+            let same = |styles: &ComputedStyles| styles.same_preferences_and_theme(host);
+            if !self.styles.as_ref().is_none_or(same) {
                 self.refit_layout();
             }
             self.styles = Some(self.cascade.compute(&self.tree, host));
@@ -473,15 +479,21 @@ impl ChartEvaluator {
             widgets: &prepared.widgets,
             engine: &self.engine,
             floors: &floors,
+            raised: false,
         };
         let layout = &prepared.lowered.layout;
         let kept = match std::mem::take(&mut self.asks_again) {
             true => None,
             false => self.measured.take(),
         };
-        let measured = match (kept, size) {
+        let mut reused = kept.is_some();
+        // A kept layout solves again at another size. A layout that lowered again is another
+        // layout, which reuses the answers of the contents that it still has.
+        let mut measured = match (kept, size) {
             (Some(mut measured), [Some(width), Some(height)])
-                if measured.options().width.is_some() && measured.options().height.is_some() =>
+                if !changed
+                    && measured.options().width.is_some()
+                    && measured.options().height.is_some() =>
             {
                 measured.remeasure(Size::new(width, height), &mut measurer)?;
                 measured
@@ -489,8 +501,15 @@ impl ChartEvaluator {
             (Some(previous), _) => layout.measure_reusing(&previous, &options, &mut measurer)?,
             (None, _) => layout.measure(&options, &mut measurer)?,
         };
+        // An answer that the layout kept from before a floor grew can stand below the floor.
+        if reused && layout::below_floors(&floors, &measured) {
+            measurer.raised = false;
+            measured = layout.measure(&options, &mut measurer)?;
+            reused = false;
+        }
+        self.raised = (reused && self.raised) || measurer.raised;
         let solution = measured.solution().clone();
-        self.asks_again = layout::grow_floors(&mut self.state.floors, &prepared.lowered, &measured);
+        layout::grow_floors(&mut self.state.floors, &prepared.lowered, &measured);
         self.measured = Some(measured);
 
         let mut warnings = self.warnings.clone();
@@ -1006,12 +1025,13 @@ impl ChartEvaluator {
     /// Refits the layout: at the next evaluation, each strip around the plots takes the size of
     /// its content, as in a chart that is evaluated for the first time. Between refits the layout
     /// holds: a strip takes at least the largest size that it took, so the plots move only when a
-    /// strip needs more room than it ever had. A new cascade and new style inputs of the host
-    /// refit the layout, and an update refits it with [`Layout::Refit`](crate::Layout::Refit). A
-    /// host refits it when it gives the chart another size.
+    /// strip needs more room than it ever had. A new cascade, new preferences of the reader, and
+    /// a new host theme refit the layout, and an update refits it with
+    /// [`Layout::Refit`](crate::Layout::Refit). A host refits it when it gives the chart another
+    /// size.
     pub fn refit_layout(&mut self) {
         self.state.floors = Floors::default();
-        self.asks_again = true;
+        self.asks_again |= self.raised;
     }
 
     /// The states of the evaluator's selections, by name.
@@ -1054,6 +1074,7 @@ impl ChartEvaluator {
             widgets: &prepared.widgets,
             engine: &self.engine,
             floors: &floors,
+            raised: false,
         };
         let measured = prepared.lowered.layout.measure(&options, &mut measurer)?;
         let size = measured.solution().size();
@@ -1323,6 +1344,18 @@ impl ChartEvaluator {
     /// returns a plot's scales to their fit.
     pub fn clear_scale_views(&mut self) {
         self.state.views.clear();
+    }
+
+    /// Whether the chart shows a view: a scale view that moved, or a view of a projection. A chart
+    /// that shows none shows the fit of each scale and each projection, as a double click that
+    /// returned its last plot home leaves it.
+    pub fn shows_views(&self) -> bool {
+        let scales = self.state.views.values().any(|view| view.moved());
+        #[cfg(feature = "geo")]
+        let projections = !self.state.projections.views.is_empty();
+        #[cfg(not(feature = "geo"))]
+        let projections = false;
+        scales || projections
     }
 
     /// The view of the scale of `channel` of the plot at index `plot`, when it has one.
