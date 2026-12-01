@@ -274,7 +274,11 @@ impl Session {
         let mut sections = Vec::new();
         if let Some(live) = (shown.live.as_ref()).filter(|live| live.follows(selections, variables))
         {
-            let ran = match live.graph.run(&self.selections, &self.variables).await {
+            let ran = match live
+                .graph
+                .run(&self.selections, &self.variables, None)
+                .await
+            {
                 Ok(ran) => ran,
                 Err(error) => {
                     self.column = Some(shown);
@@ -306,7 +310,10 @@ impl Session {
     /// cuts no graph: the graph binds the clauses and the values in the plans that it holds, and
     /// plans the nodes that run again.
     async fn run_graph(&self, live: &Live, schema: &SchemaRef) -> Outcome {
-        let ran = live.graph.run(&self.selections, &self.variables).await;
+        let ran = live
+            .graph
+            .run(&self.selections, &self.variables, None)
+            .await;
         let batches = match ran {
             Ok(mut charts) => charts.remove(0),
             Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
@@ -542,7 +549,7 @@ impl Session {
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };
             self.fit_variables(&graph);
-            let ran = match graph.run(&self.selections, &self.variables).await {
+            let ran = match graph.run(&self.selections, &self.variables, None).await {
                 Ok(ran) => ran,
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };

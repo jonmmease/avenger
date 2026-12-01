@@ -370,13 +370,14 @@ mod marks {
         chart_graph::{ChartGraph, ChartSelection},
         Inputs, QueryGraph, ResultStore, SourceOptions, StoreConfig,
     };
-    use avenger_selection::{Clause, Resolution, SelectionState};
+    use avenger_selection::{Clause, Condition, FocusDimension, Resolution, SelectionState};
     use avenger_selection_datafusion::preaggregate::Focus;
     use avenger_sql::{
         analysis::{analyze, selection_placeholder, Options, Overrides, PlannedQuery},
         catalog::MemoryCatalog,
         library::Library,
     };
+    use datafusion::arrow::array::Float64Array;
     use datafusion::{datasource::MemTable, prelude::SessionContext};
 
     use super::common::{flights, gridded, outcomes, rows, store};
@@ -417,7 +418,7 @@ mod marks {
             name: "brush".into(),
             placeholder: selection_placeholder("brush"),
             resolution: Resolution::Intersect,
-            fields: None,
+            fields: Some(vec!["delay".into()]),
         }];
         let graph = ChartGraph::new(
             store,
@@ -532,21 +533,278 @@ FROM flights
         }
     }
 
+    /// The flights that fly farther than the average of the flights that the brush selects.
+    const FARTHER: &str = "DECLARE brush SELECTION;
+FROM flights
+|> WHERE distance > (FROM flights |> WHERE brush |> AGGREGATE AVG(distance))
+|> AGGREGATE COUNT(*) AS n";
+
     #[tokio::test]
-    async fn a_store_that_keeps_no_cells_computes_them_at_each_move() {
-        // No result fits the store, so no run keeps the cells.
-        let store = ResultStore::new(StoreConfig {
-            budget: 64 << 20,
-            max_result: 1,
-        });
-        let (chart_graph, query) = chart_graph(&store, HISTOGRAM).await;
+    async fn a_focus_whose_cells_are_no_node_runs_the_direct_plans() {
+        // The average is in a subquery of a filter, so the cells of its rollup are no node of
+        // the graph, and no run keeps them.
+        let (chart_graph, query) = chart_graph_of(FARTHER).await;
         let graph = chart_graph.graph().unwrap();
-        let focused = Some(brush());
+        let direct = graph.nodes(None).unwrap();
+        for _ in 0..2 {
+            assert!(Arc::ptr_eq(&graph.nodes(Some(&brush())).unwrap(), &direct));
+        }
         for ends in [(40.0, 120.0), (60.0, 180.0)] {
-            let (moves, moved) = run(graph, &gesture(&query, Some(ends), focused.clone())).await;
-            assert_eq!(moves, ["uncached", "uncached"]);
-            let (_, direct) = run(graph, &gesture(&query, Some(ends), None)).await;
-            assert_eq!(moved, direct);
+            let (_, moved) = run(graph, &gesture(&query, Some(ends), Some(brush()))).await;
+            let (plain_graph, _) = chart_graph_of(FARTHER).await;
+            let plain = plain_graph.graph().unwrap();
+            let (_, rows) = run(plain, &gesture(&query, Some(ends), None)).await;
+            assert_eq!(moved, rows);
+        }
+    }
+
+    /// The focus of the brush of the delays as a host names it: by the name of its selection.
+    fn named() -> avenger_selection::Focus {
+        avenger_selection::Focus {
+            selection: "brush".into(),
+            owner: "delay".into(),
+            dimensions: vec![FocusDimension {
+                column: "delay".into(),
+                grid: Some(grid(1.0)),
+            }],
+        }
+    }
+
+    /// The clauses of the brush of the delays from `low` to `high` minutes, as a change message
+    /// holds them: by the name of the selection, with the ends of the box and without its cells.
+    fn clauses(low: f64, high: f64) -> BTreeMap<String, Vec<Clause>> {
+        let condition = Condition::Range {
+            column: "delay".into(),
+            channel: None,
+            ends: Arc::new(Float64Array::from(vec![low, high])),
+            exclude_end: false,
+            cells: None,
+        };
+        BTreeMap::from([(
+            "brush".to_string(),
+            vec![Clause::new("delay").condition(condition)],
+        )])
+    }
+
+    /// The rows of the one chart of `graph` for `clauses` and `focus`.
+    async fn chart_rows(
+        graph: &ChartGraph,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        focus: Option<&avenger_selection::Focus>,
+    ) -> Vec<String> {
+        let ran = graph.run(clauses, &BTreeMap::new(), focus).await.unwrap();
+        rows(&ran[0])
+    }
+
+    #[tokio::test]
+    async fn a_chart_graph_runs_a_focus_live_baked_and_from_its_file() {
+        let (live, query) = chart_graph_of(HISTOGRAM).await;
+        let session = avenger_sql::bake::baked_session().unwrap();
+        let baked = live.bake(&session.state()).await.unwrap();
+        let encoded = baked.encode().await.unwrap();
+        assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+        let decoded = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+        let focus = named();
+        // A box of the pixels 40 to 120 of the delays: from 0 to 40 minutes.
+        let boxed = clauses(0.0, 40.0);
+        let mut with_cells = boxed.clone();
+        with_cells.insert("brush".into(), focus.with_cells(&boxed["brush"]));
+        for graph in [&live, &baked, &decoded] {
+            let all = chart_rows(graph, &BTreeMap::new(), Some(&focus)).await;
+            assert_eq!(all, chart_rows(graph, &BTreeMap::new(), None).await);
+            // The focused run gives the clause its cells, and selects the rows of a run of the
+            // clause with them. A flight of 40 minutes is on the far edge of the box: the cells
+            // do not hold it, and the range of the ends alone does.
+            let focused = chart_rows(graph, &boxed, Some(&focus)).await;
+            assert_eq!(focused, chart_rows(graph, &with_cells, None).await);
+            assert_ne!(focused, chart_rows(graph, &boxed, None).await);
+            assert_ne!(focused, all);
+        }
+        // The focused runs kept the cells: a run of another box reads them.
+        let moved = gesture(&query, Some((60.0, 180.0)), Some(brush()));
+        let (moves, _) = run(live.graph().unwrap(), &moved).await;
+        assert_eq!(moves, ["not read", "hit", "computed"]);
+    }
+
+    #[tokio::test]
+    async fn a_focus_that_does_not_fit_runs_the_plans_as_they_are() {
+        let (graph, _) = chart_graph_of(HISTOGRAM).await;
+        let focus = named();
+        // The ends of the box are not on the edges of the cells of the focus.
+        let off = clauses(0.3, 40.0);
+        assert_eq!(
+            chart_rows(&graph, &off, Some(&focus)).await,
+            chart_rows(&graph, &off, None).await
+        );
+        // The document has no such selection.
+        let other = avenger_selection::Focus {
+            selection: "lasso".into(),
+            ..focus.clone()
+        };
+        let boxed = clauses(0.0, 40.0);
+        assert_eq!(
+            chart_rows(&graph, &boxed, Some(&other)).await,
+            chart_rows(&graph, &boxed, None).await
+        );
+        // The clause of another owner is not the clause that moves.
+        let mut theirs = boxed.clone();
+        theirs.get_mut("brush").unwrap()[0].owner = "distance".into();
+        assert_eq!(
+            chart_rows(&graph, &theirs, Some(&focus)).await,
+            chart_rows(&graph, &theirs, None).await
+        );
+    }
+
+    /// `rows` flights: a delay from -30 to 110 minutes, a distance, and an air time.
+    fn many_flights(rows: usize) -> Vec<datafusion::arrow::array::RecordBatch> {
+        use datafusion::arrow::{
+            array::RecordBatch,
+            datatypes::{DataType, Field, Schema},
+        };
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("delay", DataType::Float64, false),
+            Field::new("distance", DataType::Float64, false),
+            Field::new("air_time", DataType::Float64, false),
+        ]));
+        let mut numbers = super::common::Numbers(11);
+        let mut batches = Vec::new();
+        let mut left = rows;
+        while left > 0 {
+            let size = left.min(1 << 20);
+            left -= size;
+            let mut column = |low: f64, high: f64| {
+                // Sums of uniform numbers, so the histograms have a peak.
+                let values: Vec<f64> = (0..size)
+                    .map(|_| (numbers.between(low, high) + numbers.between(low, high)) / 2.0)
+                    .collect();
+                Arc::new(Float64Array::from(values)) as datafusion::arrow::array::ArrayRef
+            };
+            let columns = vec![
+                column(-30.0, 110.0),
+                column(100.0, 2500.0),
+                column(20.0, 320.0),
+            ];
+            batches.push(RecordBatch::try_new(schema.clone(), columns).unwrap());
+        }
+        batches
+    }
+
+    /// The times of a document of three histograms that filter each other, over one million and
+    /// ten million flights: the first run with the focus of the brush of one histogram, a move
+    /// of that brush with the focus, and a move without it. Run it with
+    /// `cargo test --release -p avenger-query-graph --test preaggregate -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "a measurement, which prints its times"]
+    async fn measure_three_histograms_that_filter_each_other() {
+        use std::time::Instant;
+        for rows in [1_000_000, 10_000_000] {
+            let ctx = SessionContext::new();
+            avenger_sql::register(&ctx).unwrap();
+            let batches = many_flights(rows);
+            let table = Arc::new(MemTable::try_new(batches[0].schema(), vec![batches]).unwrap());
+            ctx.register_table("flights", table.clone()).unwrap();
+            let catalog = MemoryCatalog::new().with_table(&["flights"], table);
+            let mut plans = Vec::new();
+            let mut params = None;
+            for column in ["delay", "distance", "air_time"] {
+                let text = format!(
+                    "DECLARE brush SELECTION;
+FROM flights
+|> WHERE selected(brush, exclude => '{column}')
+|> AGGREGATE mark_bar(x => bin({column}, maxbins => 40), y => COUNT(*)) AS chart"
+                );
+                let parse = avenger_sql_syntax::parse(&text);
+                let analysis = analyze(
+                    &parse.syntax(),
+                    &catalog,
+                    &Library::new(),
+                    &Options::default(),
+                );
+                assert!(
+                    analysis.diagnostics.is_empty(),
+                    "{:?}",
+                    analysis.diagnostics
+                );
+                let query = analysis
+                    .planned_query(&Default::default(), &ctx, &Overrides::new())
+                    .await
+                    .unwrap();
+                params = Some(query.params.clone());
+                plans.push(query.plan);
+            }
+            let selections = vec![ChartSelection {
+                name: "brush".into(),
+                placeholder: selection_placeholder("brush"),
+                resolution: Resolution::Intersect,
+                fields: Some(vec!["delay".into(), "distance".into(), "air_time".into()]),
+            }];
+            let store = ResultStore::new(StoreConfig {
+                budget: 512 << 20,
+                max_result: 64 << 20,
+            });
+            store.set_source_options(
+                "flights",
+                SourceOptions {
+                    materialize: true,
+                    ttl: None,
+                },
+            );
+            let graph =
+                ChartGraph::new(&store, &ctx.state(), plans, params.unwrap(), selections).unwrap();
+            // A plot of the delays 600 pixels wide, with a box of cells of one pixel.
+            let scale = avenger_scales::scales::linear::LinearScale::configured(
+                (-30.0, 110.0),
+                (0.0, 600.0),
+            );
+            let grid = avenger_selection::PixelGrid::new(scale, 1.0).unwrap();
+            let focus = avenger_selection::Focus {
+                selection: "brush".into(),
+                owner: "delay".into(),
+                dimensions: vec![FocusDimension {
+                    column: "delay".into(),
+                    grid: Some(grid),
+                }],
+            };
+            // A box 150 pixels wide whose near edge is at the pixel `start`.
+            let boxed = |start: f64| {
+                let ends = [
+                    -30.0 + start * 140.0 / 600.0,
+                    -30.0 + (start + 150.0) * 140.0 / 600.0,
+                ];
+                focus.with_cells(&clauses(ends[0], ends[1])["brush"])
+            };
+            let timed = |clauses: BTreeMap<String, Vec<Clause>>, focused: bool| {
+                let graph = graph.clone();
+                let focus = focus.clone();
+                async move {
+                    let start = Instant::now();
+                    let focus = focused.then_some(&focus);
+                    graph.run(&clauses, &BTreeMap::new(), focus).await.unwrap();
+                    start.elapsed().as_secs_f64() * 1000.0
+                }
+            };
+            let of = |start: f64| BTreeMap::from([("brush".to_string(), boxed(start))]);
+            let opens = timed(BTreeMap::new(), false).await;
+            let rests = timed(BTreeMap::new(), true).await;
+            let mut focused = Vec::new();
+            for step in 0..40 {
+                focused.push(timed(of(100.0 + 5.0 * step as f64), true).await);
+            }
+            let mut direct = Vec::new();
+            for step in 0..5 {
+                direct.push(timed(of(101.0 + 5.0 * step as f64), false).await);
+            }
+            let mean = |times: &[f64]| times.iter().sum::<f64>() / times.len() as f64;
+            let worst = |times: &[f64]| times.iter().copied().fold(0.0, f64::max);
+            println!(
+                "{rows} rows: the first run {opens:.1} ms, the first run with the focus \
+                 {rests:.1} ms, a move with the focus {:.2} ms (at most {:.2} ms), a move \
+                 without it {:.1} ms (at most {:.1} ms)",
+                mean(&focused),
+                worst(&focused),
+                mean(&direct),
+                worst(&direct),
+            );
         }
     }
 }

@@ -27,6 +27,8 @@ use avenger_chart_datafusion::{
     functions::variable_value,
 };
 use avenger_selection::{Clause, Resolution, SelectionState};
+pub use avenger_selection::{Focus, FocusDimension};
+use avenger_selection_datafusion::preaggregate;
 use datafusion::{
     arrow::{
         array::RecordBatch,
@@ -1382,19 +1384,53 @@ impl ChartGraph {
             .collect()
     }
 
+    /// The focus of the charts' plans for `focus`, by the placeholder of its selection, or
+    /// `None` for a selection that the document does not have.
+    fn plan_focus(&self, focus: &Focus) -> Option<preaggregate::Focus> {
+        let selection = (self.selections.iter()).find(|s| s.name == focus.selection)?;
+        Some(preaggregate::Focus {
+            parameter: id(&selection.placeholder),
+            owner: focus.owner.clone(),
+            dimensions: focus.dimensions.clone(),
+        })
+    }
+
     /// The rows of each chart, in the order of the charts, with the clauses `clauses` of the
     /// selections, by their names, and the values `variables` of the variables that the
     /// document's widgets set, by their names. A selection that `clauses` does not name is
     /// empty, and a variable that `variables` does not name has its first value, as does one
     /// whose value is of another type than the variable's.
+    ///
+    /// `focus` is the selection that is about to move, by its name. The run then aggregates the
+    /// rows that the charts filter by the selection into cells, which the store keeps, and each
+    /// run with the focus answers from the cells, with the rows of a run without it, where only
+    /// the rounding of floating-point aggregates can differ. The clauses of the focused owner
+    /// take their cells from the grids of the focus, as [`Focus::with_cells`] gives them, so a
+    /// host that got its clauses without their cells, as from a change message, passes them as
+    /// they are. A focus of a selection that the document does not have, and a focus that the
+    /// clauses of its owner do not fit, run the plans as they are, and so does a focus whose
+    /// cells the store does not keep.
     pub async fn run(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
+        focus: Option<&Focus>,
     ) -> Result<Vec<Vec<RecordBatch>>> {
         let mut batches = match &self.graph {
             Some(graph) => {
-                let inputs = self.inputs(clauses, variables).await?;
+                let focused = focus.and_then(|focus| Some((focus, self.plan_focus(focus)?)));
+                let inputs = match focused {
+                    Some((focus, plan_focus)) => {
+                        let mut clauses = clauses.clone();
+                        if let Some(written) = clauses.get_mut(&focus.selection) {
+                            *written = focus.with_cells(written);
+                        }
+                        let mut inputs = self.inputs(&clauses, variables).await?;
+                        inputs.focus = Some(plan_focus);
+                        inputs
+                    }
+                    None => self.inputs(clauses, variables).await?,
+                };
                 graph.run(&inputs).await?.batches
             }
             None => Vec::new(),

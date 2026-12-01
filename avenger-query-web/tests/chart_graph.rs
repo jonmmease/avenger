@@ -43,8 +43,11 @@ fn chart(batches: &[RecordBatch]) -> Vec<u8> {
 async fn runs() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(FILE, &session.state()).unwrap();
-    let empty = graph.run(&BTreeMap::new(), &BTreeMap::new()).await.unwrap();
-    let brushed = graph.run(&brushed(), &BTreeMap::new()).await.unwrap();
+    let empty = graph
+        .run(&BTreeMap::new(), &BTreeMap::new(), None)
+        .await
+        .unwrap();
+    let brushed = graph.run(&brushed(), &BTreeMap::new(), None).await.unwrap();
     assert_eq!(chart(&brushed[0]), BRUSHED);
     assert_ne!(chart(&empty[0]), BRUSHED);
 }
@@ -55,9 +58,12 @@ async fn runs() {
 async fn follows() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(BINS, &session.state()).unwrap();
-    let first = graph.run(&BTreeMap::new(), &BTreeMap::new()).await.unwrap();
+    let first = graph
+        .run(&BTreeMap::new(), &BTreeMap::new(), None)
+        .await
+        .unwrap();
     let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(8_i64))]);
-    let moved = graph.run(&BTreeMap::new(), &moved).await.unwrap();
+    let moved = graph.run(&BTreeMap::new(), &moved, None).await.unwrap();
     assert_eq!(chart(&moved[1]), BINS_8);
     assert_ne!(chart(&first[1]), BINS_8);
     // The chart of the widget alone keeps its rows.

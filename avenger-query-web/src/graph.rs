@@ -111,7 +111,7 @@ impl ChartGraph {
         future_to_promise(async move {
             let clauses = inner.clauses.borrow().clone();
             let variables = inner.variables.borrow().clone();
-            let outputs = (inner.graph.run(&clauses, &variables).await)
+            let outputs = (inner.graph.run(&clauses, &variables, None).await)
                 .map_err(|error| JsError::new(&error.to_string()))?;
             let charts = Array::new();
             for batches in outputs {
