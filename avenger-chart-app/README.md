@@ -64,8 +64,7 @@ largest size that it took, during a pan or a zoom and across the charts of updat
 when its content needs more room, which moves the plots once, and does not shrink again until the
 layout refits. The layout refits, so each strip takes the size of its content, in these cases:
 
-- The size of the app changes. A width that the chart asked for through `min_width`, and a height
-  that it asked for through `content_size`, is no change.
+- The size of the app changes. A width that the chart asked for through `min_width` is no change.
 - The stylesheet or the reader's preferences change.
 - A double click returns a plot home, or `ChartUpdates::reset_views` removes the scale views, and
   the chart then shows no view.

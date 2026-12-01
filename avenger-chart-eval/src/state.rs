@@ -414,8 +414,6 @@ pub(crate) struct Floor {
     pub(crate) width: f32,
     /// The reach of a strip past the start and the end of its length.
     pub(crate) overhang: [f32; 2],
-    /// The length that the content takes with no constraint: horizontal, then vertical.
-    pub(crate) max_content: [f32; 2],
 }
 
 impl Floor {
@@ -427,10 +425,6 @@ impl Floor {
             overhang: [
                 self.overhang[0].max(other.overhang[0]),
                 self.overhang[1].max(other.overhang[1]),
-            ],
-            max_content: [
-                self.max_content[0].max(other.max_content[0]),
-                self.max_content[1].max(other.max_content[1]),
             ],
         }
     }

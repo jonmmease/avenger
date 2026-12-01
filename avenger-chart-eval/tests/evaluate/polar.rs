@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrow::array::{ArrayRef, RecordBatch, StringArray};
 use avenger_chart::prelude::*;
-use avenger_chart_eval::{EvaluatedChart, Layout, PreparedChart, Registry, UpdateOptions};
+use avenger_chart_eval::{EvaluatedChart, Layout, UpdateOptions};
 use avenger_scenegraph::marks::{arc::SceneArcMark, mark::SceneMark};
 
 use crate::support::*;
@@ -166,13 +166,7 @@ fn a_held_layout_keeps_the_circle_of_a_polar_plot() {
     );
 
     // The short names of an update keep the room of the long names, so the circle stays.
-    let updated = |options: &UpdateOptions| {
-        let mut evaluator = evaluator(&long);
-        evaluator.evaluate(&host([320.0, 240.0])).unwrap();
-        let prepared = PreparedChart::new(short.clone(), &engine(), &Registry::new()).unwrap();
-        evaluator.install(prepared, options).unwrap();
-        radius(&evaluator.evaluate(&host([320.0, 240.0])).unwrap())
-    };
+    let updated = |options: &UpdateOptions| radius(&updated(&long, &short, options).1);
     // The fit of a circle settles within a hundredth of a pixel, so the circle stays within that.
     let held = updated(&UpdateOptions::new());
     assert!((held - long_radius).abs() < 0.05, "{held} {long_radius}");

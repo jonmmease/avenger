@@ -50,23 +50,15 @@ fn min_width(state: &ChartAppState, width: f32) -> Result<Option<f32>, EvalError
     })
 }
 
-/// How far the height of the app stands from the height that the chart needs when a host gave the
-/// app that height, in pixels: a host rounds the height to its pixels.
-const FOLLOWED: f32 = 1.0;
-
 /// Whether the size `given` that a build gives the evaluator of `state` is another size than
 /// `last`, the size of the build before it, for which the layout refits: a strip that wraps takes
-/// another thickness at another length. A size that the chart asked for is not another size. A
-/// host that scrolls holds the app at the width that the chart needs, and a host of a chart of
-/// widgets alone gives the app the height of its content. Those sizes grow when a strip grows, and
-/// a refit at them would shrink the other strips.
+/// another thickness at another length. A width that the chart asked for is not another size. A
+/// host that scrolls holds the app at the width that the chart needs, which grows when a strip
+/// grows, and a refit at it would shrink the other strips.
 fn resized(state: &ChartAppState, last: (f32, Option<f32>), given: (f32, Option<f32>)) -> bool {
     let (width, height) = given;
-    let asked_width =
-        (state.min_width).is_some_and(|needed| width >= needed - FOLLOWED && width - needed < NEAR);
-    let asked_height = (height.zip(state.content_size))
-        .is_some_and(|(height, [_, needed])| (height - needed).abs() < FOLLOWED);
-    (width != last.0 && !asked_width) || (height != last.1 && !asked_height)
+    let asked = (state.min_width).is_some_and(|needed| (width - needed).abs() < NEAR);
+    (width != last.0 && !asked) || height != last.1
 }
 
 pub(crate) fn app_error(error: EvalError) -> AvengerAppError {

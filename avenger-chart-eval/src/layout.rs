@@ -443,6 +443,15 @@ impl Lowering<'_> {
         Some(owner_path(&self.nodes.nodes, owner))
     }
 
+    /// Records the strip `id` of the widget `widget`, by the id of the widget, and gives the
+    /// content key of the strip.
+    fn widget_strip(&self, widget: usize, id: SlabId, ids: &mut Ids) -> String {
+        let content = format!("widget {widget}");
+        let key = StripKey::Widget(self.widgets[widget].evaluated.id.clone());
+        ids.strip(id, Some(key), Some(&content));
+        content
+    }
+
     /// The widgets `members` on one side, by their sides, in a stack that wraps: each widget at
     /// its length, apart by the largest offset among them along a line, and each line past the
     /// offset that its widgets' thickness holds, with the id of each from `id`.
@@ -468,10 +477,9 @@ impl Lowering<'_> {
                     .fold(0.0f32, f32::max);
                 let slabs = members.iter().map(|&widget| {
                     let id = ids.slab(id(widget));
-                    let content = format!("widget {widget}");
-                    let key = StripKey::Widget(self.widgets[widget].evaluated.id.clone());
-                    ids.strip(id, Some(key), Some(&content));
-                    Slab::new().id(id).content_key(content)
+                    Slab::new()
+                        .id(id)
+                        .content_key(self.widget_strip(widget, id, ids))
                 });
                 let stack = SlabStack::new(slabs.collect::<Vec<_>>())
                     .tracks(Track::auto())
@@ -517,9 +525,7 @@ impl Lowering<'_> {
                     return Leaf::new().id(ids.node(&path)).into();
                 };
                 let id = ids.slab(SlabId::Leaf(widget));
-                let content = format!("widget {widget}");
-                let key = StripKey::Widget(self.widgets[widget].evaluated.id.clone());
-                ids.strip(id, Some(key), Some(&content));
+                let content = self.widget_strip(widget, id, ids);
                 ids.nodes.insert(path, id);
                 // The leaf fills the width of its cell, from the top of the cell, at the height
                 // that its widget needs at that width. An empty slab on each of its sides keeps
@@ -1119,6 +1125,8 @@ impl Lowering<'_> {
         let guides = self.guides;
         let plot_guides = &guides.plots[plot];
         let plot_ref = &self.resolved.tree.plots[plot];
+        // The name of the plot, which the identities of its strips hold.
+        let name = plot_ref.identity.name();
         let id = SlabId::Plot(plot);
         ids.nodes.insert(plot_ref.path.clone(), id);
         let style = self.plot_style(&plot_ref.path);
@@ -1149,7 +1157,7 @@ impl Lowering<'_> {
         for (side, (guide_side, _)) in geo.into_iter().flat_map(|geo| &geo.labels).enumerate() {
             let id = ids.slab(SlabId::Graticule { plot, side });
             let key = StripKey::Graticule {
-                plot: plot_ref.identity.name(),
+                plot: name.clone(),
                 side: *guide_side,
             };
             ids.strip(id, Some(key), None);
@@ -1197,12 +1205,11 @@ impl Lowering<'_> {
         // The legends run along the space of the plot, so beside a plot that keeps its aspect they
         // may pass its short side rather than squeeze and widen as the plot shrinks.
         for (tag, side, members) in stacks {
-            let holder = plot_ref.identity.name();
             let stack = self
                 .legend_stack(
                     &members,
                     |legend| SlabId::Legend { plot, legend },
-                    &holder,
+                    &name,
                     ids,
                 )
                 .tag(tag)
@@ -1213,7 +1220,7 @@ impl Lowering<'_> {
             let attribution = &guides.attributions[index];
             let id = ids.slab(SlabId::Attribution(index));
             let content = attribution.attribution.content_key();
-            let key = StripKey::Attribution(plot_ref.identity.name());
+            let key = StripKey::Attribution(name.clone());
             ids.strip(id, Some(key), Some(&content));
             leaf = leaf.slab(
                 layout_side(attribution.side),
@@ -1336,10 +1343,7 @@ pub(crate) fn below_floors(floors: &HashMap<SlabId, Floor>, measured: &Measured<
         let asked = answers.height.is_some() || answers.width.is_some();
         below(answers.height, floor.height)
             || below(answers.width, floor.width)
-            || (0..2).any(|index| {
-                (asked && below(Some(answers.overhang[index]), floor.overhang[index]))
-                    || below(answers.max_content[index], floor.max_content[index])
-            })
+            || (asked && (0..2).any(|end| below(Some(answers.overhang[end]), floor.overhang[end])))
     })
 }
 
@@ -1354,7 +1358,6 @@ pub(crate) fn grow_floors(floors: &mut Floors, lowered: &Lowered, measured: &Mea
             height: answers.height.unwrap_or(0.0),
             width: answers.width.unwrap_or(0.0),
             overhang: answers.overhang,
-            max_content: answers.max_content.map(|size| size.unwrap_or(0.0)),
         };
         match floors.strips.get_mut(key) {
             Some(floor) => *floor = floor.max(answered),
@@ -1417,36 +1420,6 @@ fn answer(extent: PartExtent) -> Measurement {
 }
 
 impl Measurer<'_> {
-    /// A legend's length with its entries on as few lines as its wrap allows, a widget's length
-    /// along its side, and the preferred width of the widget of a leaf. A leaf has no preferred
-    /// height, so it keeps the height that it needs at its width.
-    fn length(&self, id: &SlabId, direction: Direction) -> Option<f32> {
-        if let SlabId::Leaf(widget) = id {
-            let [width, _] = self.widgets[*widget].preferred;
-            return (direction == Direction::Horizontal).then_some(width);
-        }
-        if let SlabId::Widget(widget) = id {
-            let widget = &self.widgets[*widget];
-            let along = match widget.side.is_vertical() {
-                true => Direction::Vertical,
-                false => Direction::Horizontal,
-            };
-            return (direction == along).then_some(widget.extent()[0]);
-        }
-        let (SlabId::Legend { legend, .. } | SlabId::HeldLegend(legend)) = id else {
-            return None;
-        };
-        let slot = &self.guides.legends[*legend];
-        let LegendGuide::Legend(legend) = &slot.guide else {
-            return None;
-        };
-        let along = match slot.side.is_vertical() {
-            true => Direction::Vertical,
-            false => Direction::Horizontal,
-        };
-        (direction == along).then(|| legend.max_content())
-    }
-
     /// `measurement` at no less than the floor of `id`: its size at the floor that `size` reads,
     /// and its overhang at the floor of each end.
     fn held(
@@ -1494,16 +1467,34 @@ impl Measure<SlabId> for Measurer<'_> {
         measured.map(|measurement| self.held(id, measurement, |floor| floor.width))
     }
 
-    /// The length of [`Measurer::length`], at no less than its floor.
+    /// A legend's length with its entries on as few lines as its wrap allows, a widget's length
+    /// along its side, and the preferred width of the widget of a leaf. A leaf has no preferred
+    /// height, so it keeps the height that it needs at its width.
     fn max_content(&mut self, id: &SlabId, direction: Direction) -> Option<f32> {
-        let measured = self.length(id, direction)?;
-        let index = match direction {
-            Direction::Horizontal => 0,
-            Direction::Vertical => 1,
+        if let SlabId::Leaf(widget) = id {
+            let [width, _] = self.widgets[*widget].preferred;
+            return (direction == Direction::Horizontal).then_some(width);
+        }
+        if let SlabId::Widget(widget) = id {
+            let widget = &self.widgets[*widget];
+            let along = match widget.side.is_vertical() {
+                true => Direction::Vertical,
+                false => Direction::Horizontal,
+            };
+            return (direction == along).then_some(widget.extent()[0]);
+        }
+        let (SlabId::Legend { legend, .. } | SlabId::HeldLegend(legend)) = id else {
+            return None;
         };
-        let least = (self.floors.get(id)).map_or(0.0, |floor| floor.max_content[index]);
-        self.raised |= least > measured;
-        Some(measured.max(least))
+        let slot = &self.guides.legends[*legend];
+        let LegendGuide::Legend(legend) = &slot.guide else {
+            return None;
+        };
+        let along = match slot.side.is_vertical() {
+            true => Direction::Vertical,
+            false => Direction::Horizontal,
+        };
+        (direction == along).then(|| legend.max_content())
     }
 }
 

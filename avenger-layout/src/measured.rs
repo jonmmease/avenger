@@ -37,8 +37,6 @@ pub struct NodeAnswers {
     /// How far the content of a slab reaches past the start and the end of its slot, as the
     /// passes of the measure counted it.
     pub overhang: [f32; 2],
-    /// The max-content size that the node answered in each direction: horizontal, then vertical.
-    pub max_content: [Option<f32>; 2],
 }
 
 impl<Id: Clone + Eq + Hash> Measured<Id> {
@@ -127,22 +125,18 @@ impl<Id: Clone + Eq + Hash> Measured<Id> {
     }
 
     /// The answers that the solution counts for each node with an id: the height and the width
-    /// that the node last answered, the overhang that the passes counted for a slab, and its
-    /// max-content sizes. A node that shares its answers with others by a
-    /// [`ContentKey`](crate::ContentKey) has the answers of its key.
+    /// that the node last answered, and the overhang that the passes counted for a slab. A node
+    /// that shares its answers with others by a [`ContentKey`](crate::ContentKey) has the answers
+    /// of its key.
     pub fn answers(&self) -> impl Iterator<Item = (&Id, NodeAnswers)> + '_ {
         let measurements = &self.measurements;
         (self.prepared.base.tree.nodes.iter().enumerate()).filter_map(move |(node, own)| {
             let id = own.id.as_ref()?;
             let size = |answer: &Option<Answer>| answer.as_ref().map(|answer| answer.size);
-            let height = size(&measurements.height[node])
-                .map(|height| height.max(measurements.fitted_height[node] as f32));
             let answers = NodeAnswers {
-                height,
+                height: size(&measurements.height[node]),
                 width: size(&measurements.width[node]),
                 overhang: measurements.overhang[node].map(|overhang| overhang as f32),
-                max_content: measurements.max_content[node]
-                    .map(|size| size.map(|size| size as f32)),
             };
             Some((id, answers))
         })

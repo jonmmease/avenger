@@ -224,21 +224,6 @@ fn more_cars(rows: usize) -> RecordBatch {
     arrow::compute::concat_batches(&cars.schema(), [&cars.slice(0, rows), &doubled]).unwrap()
 }
 
-/// The evaluator of `chart`, evaluated at 320 by 240, with `chart` updated to `next` by `options`
-/// and evaluated again.
-fn updated(
-    chart: &Chart,
-    next: &Chart,
-    options: &UpdateOptions,
-) -> (ChartEvaluator, EvaluatedChart) {
-    let mut evaluator = evaluator(chart);
-    evaluator.evaluate(&host([320.0, 240.0])).unwrap();
-    let prepared = PreparedChart::new(next.clone(), &engine(), &Registry::new()).unwrap();
-    evaluator.install(prepared, options).unwrap();
-    let evaluated = evaluator.evaluate(&host([320.0, 240.0])).unwrap();
-    (evaluator, evaluated)
-}
-
 #[test]
 fn an_update_refits_keeps_or_extends_the_fitted_domains() {
     let old = cars_chart(cars());
@@ -324,76 +309,53 @@ fn viewed(evaluator: &mut ChartEvaluator, low: f64, high: f64) -> Vec<[f32; 4]> 
 
 #[test]
 fn a_held_layout_keeps_the_room_of_the_widest_labels() {
-    let chart = cars_chart(cars());
-    let mut evaluator = evaluator(&chart);
-    let first = rects(&evaluator.evaluate(&host([320.0, 240.0])).unwrap());
-
-    // A zoom far out shows wider labels, so the plot gives them room once.
-    let wide = viewed(&mut evaluator, 0.0, 4e6);
-    assert!(wide[0][0] > first[0][0] + 10.0, "{wide:?} {first:?}");
-    // The labels of a zoom back in are narrower, and the plot stays where it is, at each view.
-    let narrow = viewed(&mut evaluator, 10.0, 20.0);
-    assert_eq!(narrow[0][0], wide[0][0]);
-    assert_eq!(viewed(&mut evaluator, 0.0, 4e6), narrow);
-    assert_eq!(viewed(&mut evaluator, 10.0, 20.0), narrow);
-    // A chart that is evaluated for the first time at the narrow view gives its labels less room.
-    let mut fresh = crate::support::evaluator(&chart);
-    fresh.evaluate(&host([320.0, 240.0])).unwrap();
-    assert!(viewed(&mut fresh, 10.0, 20.0)[0][0] < narrow[0][0] - 10.0);
-
-    // The layout holds without the view too, until it refits.
-    evaluator.clear_scale_view(0, Channel::Y);
-    assert_eq!(
-        rects(&evaluator.evaluate(&host([320.0, 240.0])).unwrap()),
-        narrow
-    );
-    evaluator.refit_layout();
-    assert_eq!(
-        rects(&evaluator.evaluate(&host([320.0, 240.0])).unwrap()),
-        first
-    );
-}
-
-#[test]
-fn a_held_layout_keeps_the_room_of_a_collapsed_axis() {
+    // The cars alone, and in a row of two plots whose shared `y` collapses into one axis at the
+    // left of the row.
     let plot = |x: &str| {
         let symbols = CartesianLayer::symbol(cars(), SymbolMark::builder().x(x).y("mpg"));
         Plot::cartesian([symbols])
     };
-    // The axes of the shared `y` collapse into one, at the left of the row.
-    let chart = Chart::builder(
+    let row = Chart::builder(
         Concat::new(Direction::Row)
             .resolve(Resolve::builder().y(Sharing::Shared))
             .children([plot("weight"), plot("mpg")]),
     )
     .build()
     .unwrap();
-    let mut evaluator = evaluator(&chart);
-    let first = rects(&evaluator.evaluate(&host([320.0, 240.0])).unwrap());
-    let wide = viewed(&mut evaluator, 0.0, 4e6);
-    assert!(wide[0][0] > first[0][0] + 10.0, "{wide:?} {first:?}");
-    let narrow = viewed(&mut evaluator, 10.0, 20.0);
-    assert_eq!(narrow[0][0], wide[0][0]);
-    assert_eq!(viewed(&mut evaluator, 0.0, 4e6), narrow);
-    assert_eq!(viewed(&mut evaluator, 10.0, 20.0), narrow);
-}
+    let size = [320.0, 240.0];
+    for chart in [cars_chart(cars()), row] {
+        let mut evaluator = evaluator(&chart);
+        let first = rects(&evaluator.evaluate(&host(size)).unwrap());
 
-#[test]
-fn new_style_inputs_refit_the_layout() {
-    let chart = cars_chart(cars());
-    let mut evaluator = evaluator(&chart);
-    evaluator.evaluate(&host([320.0, 240.0])).unwrap();
-    let wide = viewed(&mut evaluator, 0.0, 4e6);
-    evaluator.clear_scale_view(0, Channel::Y);
-    // A reader who prefers the dark color scheme gets the layout of a chart that is evaluated
-    // for the first time.
-    let dark = rects(&evaluator.evaluate(&dark_host([320.0, 240.0])).unwrap());
-    let mut fresh = crate::support::evaluator(&chart);
-    assert_eq!(
-        dark,
-        rects(&fresh.evaluate(&dark_host([320.0, 240.0])).unwrap())
-    );
-    assert!(dark[0][0] < wide[0][0] - 10.0);
+        // A zoom far out shows wider labels, so the plot gives them room once.
+        let wide = viewed(&mut evaluator, 0.0, 4e6);
+        assert!(wide[0][0] > first[0][0] + 10.0, "{wide:?} {first:?}");
+        // The labels of a zoom back in are narrower, and the plot stays where it is, at each
+        // view.
+        let narrow = viewed(&mut evaluator, 10.0, 20.0);
+        assert_eq!(narrow[0][0], wide[0][0]);
+        assert_eq!(viewed(&mut evaluator, 0.0, 4e6), narrow);
+        assert_eq!(viewed(&mut evaluator, 10.0, 20.0), narrow);
+        // A chart that is evaluated for the first time at the narrow view gives its labels less
+        // room.
+        let mut fresh = crate::support::evaluator(&chart);
+        fresh.evaluate(&host(size)).unwrap();
+        assert!(viewed(&mut fresh, 10.0, 20.0)[0][0] < narrow[0][0] - 10.0);
+
+        // The layout holds without the view too, until it refits.
+        evaluator.clear_scale_view(0, Channel::Y);
+        assert_eq!(rects(&evaluator.evaluate(&host(size)).unwrap()), narrow);
+        evaluator.refit_layout();
+        assert_eq!(rects(&evaluator.evaluate(&host(size)).unwrap()), first);
+
+        // New preferences of the reader refit the layout too: a reader who prefers the dark
+        // color scheme gets the layout of a chart that is evaluated for the first time.
+        viewed(&mut evaluator, 0.0, 4e6);
+        evaluator.clear_scale_view(0, Channel::Y);
+        let dark = rects(&evaluator.evaluate(&dark_host(size)).unwrap());
+        let mut fresh = crate::support::evaluator(&chart);
+        assert_eq!(dark, rects(&fresh.evaluate(&dark_host(size)).unwrap()));
+    }
 }
 
 #[test]

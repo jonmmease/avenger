@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use avenger_chart::Chart;
-use avenger_chart_eval::{ChartEvaluator, EvaluatedChart, Registry};
+use avenger_chart_eval::{ChartEvaluator, EvaluatedChart, PreparedChart, Registry, UpdateOptions};
 use avenger_format_datetime_d3::D3DateTimeFormatProvider;
 use avenger_format_number_d3::D3NumberFormatProvider;
 use avenger_render_fixtures::raster::{assert_baseline, svg_to_png};
@@ -106,6 +106,21 @@ pub(crate) fn evaluator(chart: &Chart) -> ChartEvaluator {
 
 pub(crate) fn host([width, height]: [f32; 2]) -> HostInputs {
     HostInputs::sized(width, height)
+}
+
+/// The evaluator of `chart`, evaluated at 320 by 240, with `chart` updated to `next` by `options`
+/// and evaluated again.
+pub(crate) fn updated(
+    chart: &Chart,
+    next: &Chart,
+    options: &UpdateOptions,
+) -> (ChartEvaluator, EvaluatedChart) {
+    let mut evaluator = evaluator(chart);
+    evaluator.evaluate(&host([320.0, 240.0])).unwrap();
+    let prepared = PreparedChart::new(next.clone(), &engine(), &Registry::new()).unwrap();
+    evaluator.install(prepared, options).unwrap();
+    let evaluated = evaluator.evaluate(&host([320.0, 240.0])).unwrap();
+    (evaluator, evaluated)
 }
 
 /// Evaluates `chart` at `size`.
