@@ -13,6 +13,9 @@ avenger-sql-project/tests/projects/vega/data/files/vega_datasets/* filter=lfs di
 # The map data of the maps example project
 examples/quarto-maps/data/files/geo/* filter=lfs diff=lfs merge=lfs -text
 
+# The flights of the cross-filter example project
+examples/quarto-crossfilter/data/files/flights/* filter=lfs diff=lfs merge=lfs -text
+
 # Docs images, which READMEs show
 **/docs/images/*.png filter=lfs diff=lfs merge=lfs -text
 
