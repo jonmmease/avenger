@@ -477,7 +477,13 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
     }
 
     // Only the site's call reads the moving selection, and the operators between are immutable.
+    // The call is a condition of its own: the rollup keeps the cells that the moving clauses
+    // cover, which a `NOT` or an `OR` over the call does not mean.
     let others = split_conjunction_owned(filter.predicate.clone());
+    let is_call = |part: &Expr| {
+        matches!(part, Expr::ScalarFunction(ScalarFunction { func, .. }) if is_selected(func))
+            && moving_call(part, focus).is_some()
+    };
     if others
         .iter()
         .filter(|part| reads_focus(part, focus))
@@ -485,7 +491,7 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
         != 1
         || others
             .iter()
-            .any(|part| reads_focus(part, focus) && moving_call(part, focus).is_none())
+            .any(|part| reads_focus(part, focus) && !is_call(part))
     {
         return direct(DirectReason::UnsupportedOperator);
     }
@@ -503,11 +509,11 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
     }
 
     // Each aggregate has a family, and the groups are plain.
-    if aggregate
-        .group_expr
-        .iter()
-        .any(|expr| matches!(expr, Expr::GroupingSet(_)) || reads_focus(expr, focus))
-    {
+    // The groups hold still while the selection moves: the cells keep them. The bins of a
+    // histogram whose extent follows the selection do not.
+    if aggregate.group_expr.iter().any(|expr| {
+        matches!(expr, Expr::GroupingSet(_)) || reads_focus(expr, focus) || !immutable(expr, focus)
+    }) {
         return direct(DirectReason::UnsupportedAggregate);
     }
     let mut families = Vec::new();
@@ -539,6 +545,10 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
             || !order_by.is_empty()
             || null_treatment.is_some()
             || reads_focus(inner, focus)
+            || !immutable(arg, focus)
+            || condition
+                .as_ref()
+                .is_some_and(|condition| !immutable(condition, focus))
         {
             return direct(DirectReason::UnsupportedAggregate);
         }
