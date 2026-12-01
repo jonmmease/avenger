@@ -2,8 +2,11 @@
 //! texts, half circles, the fit of the outer radius to labels outside the circle, plots that share
 //! a scale, and the coordinates of polar plots.
 
+use std::sync::Arc;
+
+use arrow::array::{ArrayRef, RecordBatch, StringArray};
 use avenger_chart::prelude::*;
-use avenger_chart_eval::EvaluatedChart;
+use avenger_chart_eval::{EvaluatedChart, Layout, PreparedChart, Registry, UpdateOptions};
 use avenger_scenegraph::marks::{arc::SceneArcMark, mark::SceneMark};
 
 use crate::support::*;
@@ -115,6 +118,67 @@ fn a_rose_chart_draws_its_theta_axis_around_the_rim() {
         "{} {}",
         start[0],
         end[0]
+    );
+}
+
+#[test]
+fn a_held_layout_keeps_the_circle_of_a_polar_plot() {
+    // A rose chart of the categories, whose names label the rim, without a legend.
+    let rose = |names: [&str; 6]| {
+        let table = RecordBatch::try_from_iter([
+            (
+                "category",
+                Arc::new(StringArray::from(names.to_vec())) as ArrayRef,
+            ),
+            (
+                "amount",
+                categories().column_by_name("amount").unwrap().clone(),
+            ),
+        ])
+        .unwrap();
+        let bars = PolarLayer::bar(
+            table,
+            PolarBarMark::builder()
+                .theta(
+                    Encoding::scaled_field("category")
+                        .scale(Scale::band(BandScale::builder().padding_inner(0.1)))
+                        .axis(Axis::builder()),
+                )
+                .radius(Encoding::scaled_field("amount").scale(Scale::builder().zero(true))),
+        );
+        Chart::builder(Plot::polar([bars])).build().unwrap()
+    };
+    let long = rose([
+        "Alpha category",
+        "Bravo category",
+        "Charlie category",
+        "Delta category",
+        "Echo category",
+        "Foxtrot category",
+    ]);
+    let short = rose(["A", "B", "C", "D", "E", "F"]);
+    let radius = |evaluated: &EvaluatedChart| outer_radius(arcs(evaluated)[0]);
+    let long_radius = radius(&evaluate(&long, [320.0, 240.0]));
+    let short_radius = radius(&evaluate(&short, [320.0, 240.0]));
+    assert!(
+        short_radius > long_radius + 10.0,
+        "{short_radius} {long_radius}"
+    );
+
+    // The short names of an update keep the room of the long names, so the circle stays.
+    let updated = |options: &UpdateOptions| {
+        let mut evaluator = evaluator(&long);
+        evaluator.evaluate(&host([320.0, 240.0])).unwrap();
+        let prepared = PreparedChart::new(short.clone(), &engine(), &Registry::new()).unwrap();
+        evaluator.install(prepared, options).unwrap();
+        radius(&evaluator.evaluate(&host([320.0, 240.0])).unwrap())
+    };
+    // The fit of a circle settles within a hundredth of a pixel, so the circle stays within that.
+    let held = updated(&UpdateOptions::new());
+    assert!((held - long_radius).abs() < 0.05, "{held} {long_radius}");
+    assert_eq!(
+        updated(&UpdateOptions::new().layout(Layout::Refit)),
+        short_radius
     );
 }
 

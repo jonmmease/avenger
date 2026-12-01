@@ -164,7 +164,9 @@ An evaluator holds the layout of its chart, so the plots stay still while the co
 changes, as during a pan or after a filter. Each strip around the plots, such as a part of an axis,
 a legend, a title, the labels of a facet, or a widget, takes at least the largest size that it took
 at an earlier evaluation. A strip grows when its content needs more room, which moves the plots
-once, and does not shrink again. The first evaluation of a chart holds nothing, so a chart that is
+once, and does not shrink again. A polar plot, which fits its axis labels inside its rectangle,
+keeps the room of the farthest reach of its contents past its circle on each side, so its circle
+keeps its radius and its center. The first evaluation of a chart holds nothing, so a chart that is
 evaluated one time has the layout of its content. `ChartEvaluator::refit_layout` gives each strip
 the size of its content again, as a new cascade and new style inputs of the host do. A host calls
 it when it gives the chart another size, because a strip that wraps takes another thickness at

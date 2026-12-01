@@ -554,7 +554,15 @@ impl ChartEvaluator {
         // Each polar plot fits its circle at its size, and the scales of `theta` and `radius` take
         // their ranges at its frame, which the plots of a shared scale share.
         let sizes: Vec<[f32; 2]> = rects.iter().map(|rect| [rect.width, rect.height]).collect();
-        let polar_fits = prepared.polars.fit(&sizes, &mut warnings)?;
+        let names: Vec<String> = (resolved.tree.plots.iter())
+            .map(|plot| plot.identity.name())
+            .collect();
+        let polar_fits = prepared.polars.fit(
+            &sizes,
+            &names,
+            &mut self.state.floors.circles,
+            &mut warnings,
+        )?;
         let geo_fits =
             prepared
                 .geo_plots

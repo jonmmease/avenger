@@ -443,6 +443,10 @@ impl Floor {
 pub(crate) struct Floors {
     /// The floor of each strip.
     pub(crate) strips: HashMap<StripKey, Floor>,
+    /// The floor of the circle of each polar plot, by the name of the plot: the farthest that
+    /// its contents reached past the box of the circle toward the left, the right, the top, and
+    /// the bottom. A polar plot fits its axis labels inside its rectangle, so they are no strip.
+    pub(crate) circles: HashMap<String, [f32; 4]>,
 }
 
 /// What an evaluator keeps between the evaluations of one chart, and carries across an update to a

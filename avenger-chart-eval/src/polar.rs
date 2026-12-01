@@ -6,7 +6,7 @@
 //! of its axes, its marks at their angles and radii, and its axes, inside its box.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -615,17 +615,34 @@ impl Polars {
     /// Each polar plot fitted at the size of its rectangle in `sizes`, by plot. The plots that
     /// share a scale take the smallest of their outer radii, so each draws a value of the scale at
     /// one distance from its center.
+    ///
+    /// `floors` holds the floor of each plot, by the name of its identity in `names`: the
+    /// farthest that its contents reached past the box of its circle on each side since the
+    /// layout last refitted. The fit counts the floor as a reach, so the circle keeps its radius
+    /// and its center while its contents reach no farther, and each floor grows to the reach of
+    /// this fit.
     pub(crate) fn fit(
         &self,
         sizes: &[[f32; 2]],
+        names: &[String],
+        floors: &mut HashMap<String, Reach>,
         warnings: &mut Vec<EvalWarning>,
     ) -> Result<BTreeMap<usize, PolarFit>> {
         let mut fits = BTreeMap::new();
         for group in &self.groups {
             let mut radius = f32::INFINITY;
+            let mut held: BTreeMap<usize, Reach> = BTreeMap::new();
             for plot in group {
                 let polar = &self.plots[plot];
-                let (fitted, fits) = self.outer_radius(polar, sizes[*plot])?;
+                let mut floor = (floors.get(&names[*plot]).copied()).unwrap_or_default();
+                let (mut fitted, mut fits) = self.outer_radius(polar, sizes[*plot], floor)?;
+                // The floors of the sides come from different contents, and together they can
+                // need more room than the plot has. The circle then fits its contents alone.
+                if !fits && floor != Reach::default() {
+                    floor = Reach::default();
+                    (fitted, fits) = self.outer_radius(polar, sizes[*plot], floor)?;
+                }
+                held.insert(*plot, floor);
                 if !fits {
                     warnings.push(EvalWarning::Fit {
                         path: polar.path.clone(),
@@ -638,7 +655,11 @@ impl Polars {
             }
             for plot in group {
                 let polar = &self.plots[plot];
-                let center = center(&self.extents(polar, radius)?, radius, sizes[*plot]);
+                let extents = self.extents(polar, radius, held[plot])?;
+                let center = center(&extents, radius, sizes[*plot]);
+                let reach = reach_past_box(&extents, polar.sector, radius);
+                let floor = [0, 1, 2, 3].map(|side| reach[side].max(held[plot][side]));
+                floors.insert(names[*plot].clone(), floor);
                 let frame = self.frame(polar, center, radius);
                 let scale = |group: Option<usize>| {
                     group.map(|group| (group, self.axes[&group].axis.scale(&frame)))
@@ -655,6 +676,7 @@ impl Polars {
                 );
             }
         }
+        floors.retain(|name, _| self.plots.keys().any(|plot| names[*plot] == *name));
         Ok(fits)
     }
 
@@ -669,10 +691,10 @@ impl Polars {
     }
 
     /// The largest outer radius at which a plot of `size` holds the circle of `plot`, its marks
-    /// at points, and the labels of its axes, and whether they fit. The labels and the positions
-    /// of the marks change with the radius, so the fit measures them again at the radius that it
-    /// finds.
-    fn outer_radius(&self, plot: &PolarPlot, size: [f32; 2]) -> Result<(f32, bool)> {
+    /// at points, the labels of its axes, and the reach of `floor` past its box, and whether they
+    /// fit. The labels and the positions of the marks change with the radius, so the fit measures
+    /// them again at the radius that it finds.
+    fn outer_radius(&self, plot: &PolarPlot, size: [f32; 2], floor: Reach) -> Result<(f32, bool)> {
         let [[left, top], [right, bottom]] = plot.sector.unit_box();
         let largest = (size[0] / (right - left))
             .min(size[1] / (bottom - top))
@@ -680,7 +702,7 @@ impl Polars {
         let mut radius = largest;
         let mut fits = true;
         for _ in 0..FIT_PASSES {
-            let (next, next_fits) = fit_circle(&self.extents(plot, radius)?, size, largest);
+            let (next, next_fits) = fit_circle(&self.extents(plot, radius, floor)?, size, largest);
             let settled = (next - radius).abs() < 0.01;
             (radius, fits) = (next, next_fits);
             if settled {
@@ -690,13 +712,14 @@ impl Polars {
         Ok((radius, fits))
     }
 
-    /// What `plot` holds at `radius`: the box of its circle, the reach of its shown axes past the
-    /// box, and its marks at points with their reach.
-    fn extents(&self, plot: &PolarPlot, radius: f32) -> Result<Vec<Extent>> {
+    /// What `plot` holds at `radius`: the box of its circle, the reach of `floor` and of its shown
+    /// axes past the box, and its marks at points with their reach.
+    fn extents(&self, plot: &PolarPlot, radius: f32, floor: Reach) -> Result<Vec<Extent>> {
         let radius = radius.max(1e-3);
         let frame = self.frame(plot, [0.0, 0.0], radius);
         let [[left, top], [right, bottom]] = plot.sector.unit_box();
         let [middle_x, middle_y] = [(left + right) / 2.0, (top + bottom) / 2.0];
+        let [to_left, to_right, to_top, to_bottom] = floor;
         let mut extents = vec![
             Extent {
                 at: [left, top],
@@ -705,6 +728,22 @@ impl Polars {
             Extent {
                 at: [right, bottom],
                 reach: [0.0; 4],
+            },
+            Extent {
+                at: [left, middle_y],
+                reach: [to_left, 0.0, 0.0, 0.0],
+            },
+            Extent {
+                at: [right, middle_y],
+                reach: [0.0, to_right, 0.0, 0.0],
+            },
+            Extent {
+                at: [middle_x, top],
+                reach: [0.0, 0.0, to_top, 0.0],
+            },
+            Extent {
+                at: [middle_x, bottom],
+                reach: [0.0, 0.0, 0.0, to_bottom],
             },
         ];
         for group in [plot.theta, plot.radius].into_iter().flatten() {
@@ -895,6 +934,20 @@ fn fit_circle(extents: &[Extent], size: [f32; 2], largest: f32) -> (f32, bool) {
         }
     }
     (low, true)
+}
+
+/// How far `extents` at `radius` reach past the box of the circle of `sector`: toward the left,
+/// the right, the top, and the bottom.
+fn reach_past_box(extents: &[Extent], sector: Sector, radius: f32) -> Reach {
+    let [[left, top], [right, bottom]] = sector.unit_box();
+    let (before_x, after_x) = margins(extents, 0, radius);
+    let (before_y, after_y) = margins(extents, 1, radius);
+    [
+        before_x + left * radius,
+        after_x - right * radius,
+        before_y + top * radius,
+        after_y - bottom * radius,
+    ]
 }
 
 /// The center at which `extents` at `radius` stand in the middle of a plot of `size`.
