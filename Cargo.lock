@@ -1232,6 +1232,7 @@ dependencies = [
  "avenger-chart-app",
  "avenger-chart-web",
  "avenger-query-graph",
+ "avenger-scales",
  "avenger-selection",
  "avenger-sql",
  "datafusion-common",
