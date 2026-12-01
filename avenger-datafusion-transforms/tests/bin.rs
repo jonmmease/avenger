@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 
 use avenger_datafusion_transforms::bin::{self, BinCall, BinOptions};
-use avenger_datafusion_transforms::{OptionError, StructGroupSplit, plan_windows};
+use avenger_datafusion_transforms::{OptionError, Reads, StructGroupSplit, plan_windows};
 use common::{exec, rows, session, view};
 use datafusion::common::{Column, Result};
 use datafusion::functions_window::expr_fn::row_number;
@@ -149,7 +149,7 @@ async fn placeholder_windows() -> Result<()> {
             maxbins,
             ..Default::default()
         };
-        let window = bin::window(false).call(vec![col("x"), options.expr()]);
+        let window = bin::window(Reads::ExtentRows).call(vec![col("x"), options.expr()]);
         window.partition_by(vec![col("g")]).build()
     };
     let (b, c) = (placeholder(10.0)?, placeholder(4.0)?);

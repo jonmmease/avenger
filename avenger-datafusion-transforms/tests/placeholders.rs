@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use avenger_datafusion_transforms::impute::{self, ImputeCall, Named};
 use avenger_datafusion_transforms::lump::{self, Keep, LumpCall, Nulls};
-use avenger_datafusion_transforms::{bin, plan_windows, stack, timeunit};
+use avenger_datafusion_transforms::{Reads, bin, plan_windows, stack, timeunit};
 use common::{exec, input, session};
 use datafusion::arrow::array::{Array, ArrayRef, RecordBatch};
 use datafusion::arrow::datatypes::{DataType, Field};
@@ -79,15 +79,59 @@ async fn windows(ctx: &SessionContext, windows: Vec<Expr>) -> Result<LogicalPlan
         .build()
 }
 
+/// A `bin` without an extent and a `timeunit` without a unit take them from the rows that the
+/// front end gives, or from the rows of their input, as each call reads.
+#[tokio::test]
+async fn bin_and_timeunit_read_the_rows_of_the_front_end_or_of_their_input() -> Result<()> {
+    let ctx = session();
+    exec(&ctx, C).await?;
+    // The windows over the rows of the group `a`, where the front end gives the rows of every
+    // group, or no rows of its own.
+    let planned = |reads: Reads, every: bool| {
+        let ctx = ctx.clone();
+        async move {
+            let all = input(&ctx, "SELECT * FROM c").await?;
+            let plan = input(&ctx, "SELECT * FROM c WHERE g = 'a'").await?;
+            let options = |maxbins: Expr| vec![("maxbins".to_string(), maxbins)];
+            let windows = vec![
+                bin::window(reads).call(vec![col("x"), bin::options(options(lit(4.0)))?]),
+                timeunit::window(reads)
+                    .call(vec![col("d"), timeunit::options(options(lit(4_i64)))?]),
+            ];
+            let outputs: Vec<Expr> = (windows.iter())
+                .map(|w| Expr::Column(Column::from_name(w.schema_name().to_string())))
+                .collect();
+            let (plan, rest) = plan_windows(plan, windows, &|_| Ok(every.then(|| all.clone())))?;
+            assert!(rest.is_empty());
+            let plan = LogicalPlanBuilder::from(plan).project(outputs)?.build()?;
+            run(&ctx, plan, vec![]).await
+        }
+    };
+    let own = planned(Reads::ExtentRows, false).await?;
+    // The rows of every group give wider bins and a longer unit to the rows of `a`.
+    let wider = planned(Reads::ExtentRows, true).await?;
+    let column = |rows: &[String], index: usize| -> Vec<String> {
+        (rows.iter())
+            .map(|row| row.split(" | ").nth(index).expect("a cell").to_string())
+            .collect()
+    };
+    for (index, name) in ["bin", "timeunit"].into_iter().enumerate() {
+        assert_ne!(column(&wider, index), column(&own, index), "{name}");
+    }
+    // A call that reads its input takes none of the rows of the front end.
+    assert_eq!(planned(Reads::Input, true).await?, own);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_options_of_bin_and_timeunit_are_values() -> Result<()> {
     let ctx = session();
     exec(&ctx, C).await?;
     // A bin with a placeholder step, and a time unit with a placeholder unit, against literals.
     let calls = |step: Expr, unit: Expr| -> Result<Vec<Expr>> {
-        let bins =
-            bin::window(false).call(vec![col("x"), bin::options(vec![("step".into(), step)])?]);
-        let units = timeunit::window(true).call(vec![
+        let bins = bin::window(Reads::ExtentRows)
+            .call(vec![col("x"), bin::options(vec![("step".into(), step)])?]);
+        let units = timeunit::window(Reads::Nothing).call(vec![
             col("d"),
             timeunit::options(vec![("unit".into(), unit)])?,
         ]);

@@ -32,7 +32,7 @@ use datafusion::logical_expr::{
 
 use crate::OptionError;
 use crate::utils::{PartitionValue, interval_fields};
-use crate::window::{Output, PartitionedCall, Transform, placeholder, plan_partitioned};
+use crate::window::{Output, PartitionedCall, Reads, Transform, placeholder, plan_partitioned};
 
 // ---------------------------------------------------------------------------------------
 // Calls and options
@@ -280,11 +280,11 @@ pub fn options(given: Vec<(String, Expr)>) -> Result<Expr> {
 }
 
 /// The placeholder window of a call of `bin`, whose arguments are the value and the struct of
-/// [`options`], and whose `PARTITION BY` gives the window partitions. `gives_extent` tells
-/// whether the call gives an extent, which plans the bins without an aggregate.
-/// [`crate::plan_windows`] plans it.
-pub fn window(gives_extent: bool) -> Arc<WindowUDF> {
-    placeholder("bin".to_string(), Transform::Bin { gives_extent })
+/// [`options`], and whose `PARTITION BY` gives the window partitions. `reads` tells what the
+/// call reads for its extent: nothing for a call that gives an extent, which plans the bins
+/// without an aggregate. [`crate::plan_windows`] plans it.
+pub fn window(reads: Reads) -> Arc<WindowUDF> {
+    placeholder("bin".to_string(), Transform::Bin { reads })
 }
 
 /// The plan of `input` with the column `output`, the bin of each row by `call`, after the
