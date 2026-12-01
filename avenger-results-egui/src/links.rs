@@ -8,11 +8,16 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use arrow::array::ArrayRef;
-use avenger_chart_app::ChartChange;
-use avenger_selection::Clause;
+use avenger_chart_app::{ChartChange, SelectionFocus};
+use avenger_selection::{Clause, Focus};
 use eframe::egui;
 
-use crate::live::{LiveChart, OnChange};
+use crate::live::{LiveChart, OnChange, OnFocus};
+
+/// A host's callback that hears the focus of each live chart: the id of the chart in egui, and
+/// the selection that is about to move there, as a runner of queries takes it, or `None` when
+/// none is.
+pub(crate) type HostFocus = Arc<dyn Fn(egui::Id, Option<Focus>) + Send + Sync>;
 
 /// A change that a live chart reported, with the id of the chart.
 pub(crate) type Reported = (egui::Id, ChartChange);
@@ -24,6 +29,8 @@ pub(crate) struct Links {
     variables: BTreeMap<String, ArrayRef>,
     /// The changes that the live charts reported, by the id of the chart that reported each.
     changes: (Sender<Reported>, Receiver<Reported>),
+    /// The host's callback of the focus of the live charts that build from now on.
+    on_focus: Option<HostFocus>,
 }
 
 impl Default for Links {
@@ -32,6 +39,7 @@ impl Default for Links {
             clauses: BTreeMap::new(),
             variables: BTreeMap::new(),
             changes: channel(),
+            on_focus: None,
         }
     }
 }
@@ -45,6 +53,26 @@ impl Links {
             let _ = changes.send((id, change.clone()));
             ctx.request_repaint();
         })
+    }
+
+    /// Has `on_focus` hear the focus of the live charts that build from now on.
+    pub(crate) fn set_on_focus(&mut self, on_focus: HostFocus) {
+        self.on_focus = Some(on_focus);
+    }
+
+    /// The host's callback of the focus of the live charts.
+    pub(crate) fn host_focus(&self) -> Option<HostFocus> {
+        self.on_focus.clone()
+    }
+
+    /// The callback of the focus of the live chart `id`, which an app calls from the thread of
+    /// its events: it gives the host the focus as a runner of queries takes it, with the id of
+    /// the chart. `None` without a callback of the host.
+    pub(crate) fn on_focus(&self, id: egui::Id) -> Option<OnFocus> {
+        let host = self.on_focus.clone()?;
+        Some(Arc::new(move |focus: Option<&SelectionFocus>| {
+            host(id, focus.and_then(SelectionFocus::focus));
+        }))
     }
 
     /// Gives `chart`, which just built, the clauses of every selection and the value of every
