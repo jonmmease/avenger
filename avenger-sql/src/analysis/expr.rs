@@ -2002,9 +2002,12 @@ impl Pass<'_> {
                                     .unwrap_or_default()
                             }
                         };
+                        let planned = lifting::channel_value(&expr);
                         written.push(lifting::Written {
                             node: lifting::channel_node(&value, &channel),
-                            value: lifting::channel_value(&expr).clone(),
+                            span: (self.type_of(planned, arg_scope))
+                                .is_some_and(|ty| lifting::is_span(&ty)),
+                            value: planned.clone(),
                             range: value.syntax().text_range(),
                             text: lifting::channel_title(&value, &channel, self.library),
                             full: lifting::channel_text(&value, &channel),

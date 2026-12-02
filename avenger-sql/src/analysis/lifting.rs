@@ -161,6 +161,8 @@ pub(crate) struct Windows {
 /// complete text.
 pub(crate) struct Written {
     pub channel: String,
+    /// Whether the value is a span, a struct of a `start` and an `end`, as a bin is.
+    pub span: bool,
     /// The syntax of the value, inside its channel function and `datum` or `value`.
     pub node: ast::Expr,
     pub value: Expr,
@@ -407,6 +409,51 @@ impl Windows {
     }
 }
 
+/// Whether a channel value of `written` holds an aggregate or a window, so that its call lifts.
+pub(super) fn lifts(written: &[Written]) -> bool {
+    (written.iter()).any(|value| aggregates(&value.value) || windows(&value.value))
+}
+
+/// The name of the column of each channel value of `written` in the rows that a lifted call
+/// draws. A column takes its name, and a lifted value takes its text, or its complete text when
+/// another channel of the call takes the name. A column that meets a lifted value before it
+/// under its name keeps the name, and the lifted value takes its complete text.
+pub(super) fn lifted_names(written: &[Written]) -> Vec<(Expr, String)> {
+    let mut names: Vec<(Expr, String)> = Vec::new();
+    let taken = |name: &str, names: &[(Expr, String)]| names.iter().any(|(_, n)| n == name);
+    for value in written {
+        if names.iter().any(|(expr, _)| expr == &value.value) {
+            continue;
+        }
+        let mut name = match &value.value {
+            Expr::Column(column) => {
+                let earlier = names
+                    .iter()
+                    .position(|(expr, n)| n == &column.name && !matches!(expr, Expr::Column(_)));
+                if let Some(earlier) = earlier {
+                    let full = (written.iter())
+                        .find(|value| value.value == names[earlier].0)
+                        .map(|value| value.full.clone());
+                    if let Some(full) = full.filter(|full| !taken(full, &names)) {
+                        names[earlier].1 = full;
+                    }
+                }
+                column.name.clone()
+            }
+            _ if taken(&value.text, &names) => value.full.clone(),
+            _ => value.text.clone(),
+        };
+        let base = name.clone();
+        let mut number = 2;
+        while taken(&name, &names) {
+            name = format!("{base}_{number}");
+            number += 1;
+        }
+        names.push((value.value.clone(), name));
+    }
+    names
+}
+
 impl Pass<'_> {
     /// Records `mark`, the planned call `name` at `range` of a mark in an item of a pipe
     /// `AGGREGATE` grouped by `groups`, when its channels or its `ORDER BY` hold an aggregate or a
@@ -492,41 +539,7 @@ impl Pass<'_> {
         if !ok {
             return false;
         }
-        // A column takes its name, and a lifted value takes its text, or its complete text when
-        // another channel of the call takes the name. A column that meets a lifted value before
-        // it under its name keeps the name, and the lifted value takes its complete text.
-        let mut names: Vec<(Expr, String)> = Vec::new();
-        let taken = |name: &str, names: &[(Expr, String)]| names.iter().any(|(_, n)| n == name);
-        for value in written {
-            if names.iter().any(|(expr, _)| expr == &value.value) {
-                continue;
-            }
-            let mut name = match &value.value {
-                Expr::Column(column) => {
-                    let earlier = names.iter().position(|(expr, n)| {
-                        n == &column.name && !matches!(expr, Expr::Column(_))
-                    });
-                    if let Some(earlier) = earlier {
-                        let full = (written.iter())
-                            .find(|value| value.value == names[earlier].0)
-                            .map(|value| value.full.clone());
-                        if let Some(full) = full.filter(|full| !taken(full, &names)) {
-                            names[earlier].1 = full;
-                        }
-                    }
-                    column.name.clone()
-                }
-                _ if taken(&value.text, &names) => value.full.clone(),
-                _ => value.text.clone(),
-            };
-            let base = name.clone();
-            let mut number = 2;
-            while taken(&name, &names) {
-                name = format!("{base}_{number}");
-                number += 1;
-            }
-            names.push((value.value.clone(), name));
-        }
+        let names = lifted_names(written);
         // The keys of the windows leave out each channel that names one of them.
         let mut partitions = Windows::default();
         for value in written.iter().filter(|value| is_key(&value.value)) {
@@ -633,7 +646,7 @@ fn function_name(udf: &str) -> String {
 }
 
 /// Whether `ty` is the span type, a struct of a `start` and an `end`.
-fn is_span(ty: &datafusion::arrow::datatypes::DataType) -> bool {
+pub(super) fn is_span(ty: &datafusion::arrow::datatypes::DataType) -> bool {
     match ty {
         datafusion::arrow::datatypes::DataType::Struct(fields) => {
             fields.iter().any(|field| field.name() == "start")
