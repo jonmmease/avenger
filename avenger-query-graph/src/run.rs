@@ -11,7 +11,7 @@ use std::{
 
 use avenger_common::time::{Duration, Instant};
 use avenger_selection::SelectionState;
-use avenger_selection_datafusion::{bind_selections, preaggregate::Focus};
+use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
     common::{plan_err, Column, DataFusionError, ParamValues, Result},
@@ -28,6 +28,7 @@ use crate::{
     cut::{cut_requests, with_results, Kept},
     graph::{GraphInner, Nodes, QueryGraph, QueryNode},
     key::{address, resolution_code, KeyParts, NodeKey, SelectionKey},
+    prepared,
     reads::reads_owner,
     sources,
     store::{lock, Abort, Computed, Flight, FlightResult, ResultStore},
@@ -138,22 +139,7 @@ pub(crate) fn node_key(
         .map(|id| Ok(inputs.params.get_placeholders_with_values(id)?.value))
         .collect::<Result<Vec<_>>>()?;
     let selections = (node.reads.selections.iter())
-        .map(|(parameter, owners)| {
-            let state = selection_state(inputs, parameter)?;
-            let clauses: Vec<u64> = (state.clauses.iter())
-                .filter(|clause| reads_owner(owners, &clause.owner))
-                .map(|clause| clause.fingerprint())
-                .collect();
-            // A test that keeps no clause selects every row, whatever the resolution.
-            let resolution = match clauses.is_empty() {
-                true => None,
-                false => Some(resolution_code(state.resolution)),
-            };
-            Ok(SelectionKey {
-                resolution,
-                clauses,
-            })
-        })
+        .map(|(parameter, owners)| selection_key(inputs, parameter, owners))
         .collect::<Result<Vec<_>>>()?;
     let versions = (node.sources.iter())
         .map(|(_, provider)| versions.get(&address(provider)).copied().unwrap_or(0))
@@ -165,6 +151,29 @@ pub(crate) fn node_key(
         versions,
         settings: graph.settings,
     }))
+}
+
+/// The part of a key for the clauses of `owners` of the selection whose placeholder is
+/// `parameter`.
+pub(crate) fn selection_key(
+    inputs: &Inputs,
+    parameter: &str,
+    owners: &Owners,
+) -> Result<SelectionKey> {
+    let state = selection_state(inputs, parameter)?;
+    let clauses: Vec<u64> = (state.clauses.iter())
+        .filter(|clause| reads_owner(owners, &clause.owner))
+        .map(|clause| clause.fingerprint())
+        .collect();
+    // A test that keeps no clause selects every row, whatever the resolution.
+    let resolution = match clauses.is_empty() {
+        true => None,
+        false => Some(resolution_code(state.resolution)),
+    };
+    Ok(SelectionKey {
+        resolution,
+        clauses,
+    })
 }
 
 /// The state of the selection whose placeholder is `parameter`.
@@ -259,8 +268,8 @@ pub(crate) fn projected(node: &QueryNode, columns: &BTreeSet<usize>) -> Result<L
     }
 }
 
-/// The columns `columns` of `node`'s plan, bound for `inputs` and optimized with `state`.
-fn planned(
+/// The columns `columns` of `node`'s plan, bound for `inputs` and then optimized with `state`.
+fn direct(
     node: &QueryNode,
     columns: &BTreeSet<usize>,
     inputs: &Inputs,
@@ -272,6 +281,25 @@ fn planned(
         .collect();
     let plan = bind_selections(plan, &states)?.with_param_values(inputs.params.clone())?;
     state.optimize(&plan)
+}
+
+/// The optimized plan of the columns `columns` of `node` for `inputs`: the node's prepared plan
+/// with the values of the run. A node that prepares no plan, or whose plan fails to prepare
+/// where the direct plan does not, gets the direct plan, and stops preparing its plan.
+fn planned(
+    node: &QueryNode,
+    columns: &BTreeSet<usize>,
+    inputs: &Inputs,
+    state: &SessionState,
+) -> Result<LogicalPlan> {
+    if !prepared::prepares(node) {
+        return direct(node, columns, inputs, state);
+    }
+    prepared::planned(node, columns, inputs, state).or_else(|error| {
+        let plan = direct(node, columns, inputs, state)?;
+        node.plans.fall_back(&error);
+        Ok(plan)
+    })
 }
 
 /// Removes a computation from the store when it is dropped: when its task finishes, panics, or

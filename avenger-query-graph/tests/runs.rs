@@ -33,6 +33,8 @@ async fn run(
         assert!(!expected.is_empty());
         assert_eq!(rows(batches), expected);
     }
+    let fallbacks = graph.fallbacks();
+    assert!(fallbacks.is_empty(), "{fallbacks:?}");
     run
 }
 
@@ -354,19 +356,18 @@ async fn a_recursive_query_is_not_cut_inside() {
 async fn a_cut_that_the_optimizer_removes_does_not_run() {
     let ctx = context();
     let store = store();
-    // A false `$show` removes the cut below it, where the cast would fail for carriers such as
-    // `UA`.
+    // The `false` removes the cut below it, where the cast would fail for carriers such as `UA`.
     let (graph, plans) = graph(
         &ctx,
         &store,
-        &["SELECT delay FROM flights \
-           WHERE CAST(carrier AS BIGINT) > 0 AND year = $year AND $show"],
+        &["SELECT * FROM (SELECT delay FROM flights \
+           WHERE CAST(carrier AS BIGINT) > 0 AND year = $year AND delay > $least) WHERE false"],
     )
     .await;
     let values = inputs(
         &[
             ("year", ScalarValue::from(2023i64)),
-            ("show", ScalarValue::from(false)),
+            ("least", ScalarValue::from(0i64)),
         ],
         &[],
     );

@@ -5,6 +5,7 @@ mod cut;
 mod dot;
 mod graph;
 mod key;
+mod prepared;
 pub mod proto {
     //! The prost messages of package `avenger.graph.v1`, the messages of the file of a baked
     //! graph, generated from `proto/avenger/graph/v1/graph.proto`, whose comments are their

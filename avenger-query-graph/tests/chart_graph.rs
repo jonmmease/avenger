@@ -132,6 +132,8 @@ async fn check(graph: &ChartGraph, plans: &[LogicalPlan], clauses: &BTreeMap<Str
         assert!(!expected.is_empty());
         assert_eq!(rows(&outputs[position]), expected, "chart {position}");
     }
+    let fallbacks = graph.fallbacks();
+    assert!(fallbacks.is_empty(), "{fallbacks:?}");
 }
 
 const CHARTS: [&str; 4] = [
@@ -603,6 +605,8 @@ async fn check_varied(
         let label = format!("chart {position} for least {least} and count {count}");
         assert_eq!(rows(&outputs[position]), expected, "{label}");
     }
+    let fallbacks = graph.fallbacks();
+    assert!(fallbacks.is_empty(), "{fallbacks:?}");
 }
 
 /// A graph returns the rows of each plan run uncut for each value of the variables that widgets

@@ -644,6 +644,8 @@ async fn file_charts(
         assert_eq!(chart_bytes(&ran[1]), chart_bytes(&native));
         charts.push(chart_bytes(&ran[1]));
     }
+    // A node whose plan fails to prepare computes at the cost of a node without one.
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
     Ok(charts)
 }
 
@@ -1819,6 +1821,11 @@ async fn place_differences(
                 Err(error) => wrong.push(format!("{label}: the {kind} graph for {value}: {error}")),
             }
         }
+        for error in graph.fallbacks() {
+            wrong.push(format!(
+                "{label}: the {kind} graph prepares no plan: {error}"
+            ));
+        }
     }
     wrong
 }
@@ -1889,19 +1896,21 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
             wrong.extend(differences);
         }
     }
-    // One difference stays, which no reader of a chart sees. A graph plans a mark before a run
-    // binds the variables, where a window binds them first. So the column of
-    // `IF(split, zone, 'every zone')` can hold a null in the plan of a graph, as `zone` can,
-    // and holds none in the plan of a window for `split = FALSE`, where the `IF` is a constant.
-    // The chart of the graph says so of the column, with the rows of the window's chart.
+    // One difference stays, which no reader of a chart sees, where the check box is beside the
+    // chart. A graph plans a mark before a run binds the variables, where a window binds them
+    // first. So the column of `IF(split, zone, 'every zone')` can hold a null in the plan of a
+    // graph, as `zone` can, and holds none in the plan of a window for `split = FALSE`, where
+    // the `IF` is a constant. The chart of the graph says so of the column, with the rows of
+    // the window's chart. The chart of a check box in a cell of its own is the window's.
     let (nulls, wrong): (Vec<_>, Vec<_>) =
         wrong.into_iter().partition(|line| line.ends_with(NULLS));
     assert!(wrong.is_empty(), "{wrong:#?}");
+    let place = "a check box, in a column that a mark reads, beside the chart";
     assert!(
-        (nulls.iter()).all(|line| line.starts_with("a check box, in a column that a mark reads")),
+        nulls.iter().all(|line| line.starts_with(place)),
         "{nulls:#?}"
     );
-    assert_eq!(nulls.len(), 6, "{nulls:#?}");
+    assert_eq!(nulls.len(), 3, "{nulls:#?}");
 }
 
 /// The part of `text` whose query starts with `starts`.
@@ -2175,6 +2184,9 @@ async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
                 continue;
             }
         };
+        for error in graph.fallbacks() {
+            wrong.push(format!("{name}: the graph prepares no plan: {error}"));
+        }
         if row_texts(&ran, false) != row_texts(&native, false) {
             wrong.push(format!("{name}: the graph gives other rows"));
         } else if row_texts(&ran, true) != row_texts(&native, true) {
