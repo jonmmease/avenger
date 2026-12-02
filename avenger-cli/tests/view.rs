@@ -1615,8 +1615,8 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
         let histogram = |column: &str| {
             format!(
                 "FROM readings\n|> WHERE selected(brush, exclude => '{column}')\n\
-                 |> AGGREGATE mark_bar(x => x(bin({column}, maxbins => 40), \
-                 selection_field => '{column}'), y => COUNT(*), id => '{column}',\n     \
+                 |> AGGREGATE mark_bar(x => bin({column}, maxbins => 40), y => COUNT(*), \
+                 id => '{column}',\n     \
                  tools => [select(brush, type => point(keys => ['{column}']))]) AS chart;\n"
             )
         };

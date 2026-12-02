@@ -2,7 +2,7 @@
 
 An avenger-sql project of three histograms of one million flights that filter each other: the arrival delay, the departure time, and the distance of each flight. A box in one histogram filters the other two, in a window of `avenger view` and in a Quarto 2 page, which runs the queries in the browser without a server.
 
-Each histogram reads the selection without its own clause, `selected(brush, exclude => 'delay')`, so its own bars stay while its box moves. The box of a histogram tests the column that its bins divide, which `selection_field` names.
+Each histogram reads the selection without its own clause, `selected(brush, exclude => 'delay')`, so its own bars stay while its box moves. The box of a histogram tests the column that its bins divide.
 
 A box selects the flights in the pixels that it covers. When the pointer rests or presses on a histogram, the window or the page counts the flights of the other two histograms by those pixels once. Each move of the box then reads those counts and not the million flights, so the histograms follow a drag. `interval(cell => 0)` in place of `interval()` selects the flights between the edges of the box, and each move then filters the flights again.
 
