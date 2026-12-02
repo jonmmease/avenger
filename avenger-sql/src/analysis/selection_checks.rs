@@ -16,7 +16,10 @@ use avenger_sql_syntax::{
     ast::{self, AstNode},
     SyntaxNode, TextRange,
 };
-use datafusion::logical_expr::Expr;
+use datafusion::{
+    common::DFSchema,
+    logical_expr::{Expr, ExprSchemable},
+};
 
 /// The positional channels, whose columns a box or a lasso tests when its tool names none.
 const POSITIONS: [&str; 6] = ["x", "y", "theta", "radius", "longitude", "latitude"];
@@ -119,6 +122,70 @@ impl Pass<'_> {
         }
     }
 
+    /// Checks the `keys` of the mark call whose arguments are `list` and whose channels are
+    /// `written`, over rows of `schema`: each key is a column of the rows that the mark draws. A
+    /// mark whose channels compute statistics draws one row for each of its groups, so its keys
+    /// are columns of its channels.
+    pub(super) fn mark_keys(
+        &mut self,
+        list: Option<&ast::ArgList>,
+        written: &[Written],
+        schema: Option<&DFSchema>,
+    ) {
+        let Some(keys) = named(list, "keys") else {
+            return;
+        };
+        let range = keys.syntax().text_range();
+        // A call that lifts plans its arguments again, over the rows of its groups.
+        if self.diagnostics.iter().any(|known| known.range == range) {
+            return;
+        }
+        let lifted = lifting::lifts(written).then(|| lifting::lifted_names(written));
+        for key in strings(&keys).unwrap_or_default() {
+            // The type of the key's column: of the value of its channel, or of its column of
+            // the rows.
+            let data_type = schema.and_then(|rows| match &lifted {
+                Some(columns) => {
+                    let (value, _) = columns.iter().find(|(_, column)| *column == key)?;
+                    value.get_type(rows).ok()
+                }
+                None => {
+                    let field = rows.field_with_unqualified_name(&key).ok()?;
+                    Some(field.data_type().clone())
+                }
+            });
+            let held = match &data_type {
+                Some(data_type) if avenger_chart::lump::is_lump(data_type) => Some("lumps"),
+                Some(data_type) if avenger_chart::span::is_span(data_type) => Some("bins"),
+                _ => None,
+            };
+            if let Some(held) = held {
+                self.error(
+                    range,
+                    format!(
+                        "`{key}` is a column of {held}, which a key does not name: select \
+                         through the channel that draws it, as `point(channels => ['x'])` does"
+                    ),
+                );
+                continue;
+            }
+            let message = match &lifted {
+                Some(columns) if !columns.iter().any(|(_, column)| *column == key) => format!(
+                    "`{key}` is not a column of the rows of this mark, which computes statistics \
+                     and draws one row for each of its groups: a key of such a mark is the \
+                     column of one of its channels"
+                ),
+                None if schema
+                    .is_some_and(|rows| rows.field_with_unqualified_name(&key).is_err()) =>
+                {
+                    format!("`{key}` is not a column of the rows of this mark")
+                }
+                _ => continue,
+            };
+            self.error(range, message);
+        }
+    }
+
     /// Records the select tools of the mark call at `range`, whose arguments are `list` and
     /// whose channels are `written`, and gives its restyles the columns of its items.
     pub(super) fn mark_selections(
@@ -210,7 +277,21 @@ impl Pass<'_> {
                         });
                     match channels {
                         Some(channels) => channels.iter().map(|channel| column(channel)).collect(),
-                        None if keyed => named(list, "keys").and_then(|keys| strings(&keys)),
+                        None if keyed => {
+                            let keys = named(list, "keys").and_then(|keys| strings(&keys));
+                            if keys.is_none() {
+                                self.error(
+                                    select.syntax().text_range(),
+                                    format!(
+                                        "{name}() selects instances by the `keys` of its mark, \
+                                         which names none: name the `channels` that it selects \
+                                         through, or give the mark its `keys`, as \
+                                         `keys => ['id']`"
+                                    ),
+                                );
+                            }
+                            keys
+                        }
                         None => positions(),
                     }
                 }

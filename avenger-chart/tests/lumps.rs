@@ -177,6 +177,15 @@ fn a_channel_of_lumps_is_the_one_channel_of_a_click_and_no_channel_of_a_lasso() 
         &format!("{tool}.point.channels[0]"),
         "one channel",
     );
+    // A key names no column of lumps, which a selection reads through their channel.
+    let keyed = CartesianLayer::bar(ports(), BarMark::builder().x("port").y("tons"))
+        .id("bars")
+        .keys(["port"]);
+    invalid(
+        Chart::builder(Plot::cartesian([keyed])).build(),
+        "root.plot.cartesian.layers[0].keys[0]",
+        "a column of lumps, which a key does not name",
+    );
     let lasso = Select::lasso("pick", LassoSelect::builder().channels([Channel::X]));
     let bars = CartesianLayer::bar(ports(), BarMark::builder().x("port").y("tons"))
         .id("bars")

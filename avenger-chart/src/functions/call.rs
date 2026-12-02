@@ -285,6 +285,12 @@ impl MarkCall {
         Ok(())
     }
 
+    /// The keys of the call's layer, as its options name them: the columns that identify one
+    /// instance of the mark, which the table of the call holds.
+    pub fn keys(&self) -> Vec<String> {
+        self.layer_options.clone().into_parts().0.keys
+    }
+
     /// Sets the options of the mark's plot from `arg`, a fragment of the options of its
     /// coordinate system or an argument that converts to one, such as
     /// `geo(projection => 'mercator')` for a geo plot.

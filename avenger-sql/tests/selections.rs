@@ -858,22 +858,28 @@ FROM penguins
     );
     let unwritten = "DECLARE brush SELECTION;\nFROM penguins |> WHERE brush";
     assert_eq!(fields(unwritten, "brush"), Some(Vec::new()));
-    let unknown = mark("select(brush, type => point())");
-    assert_eq!(fields(&unknown, "brush"), None);
+    // A click without channels on a mark without keys has nothing to select by.
+    let unkeyed = mark("select(brush, type => point())");
+    let errors = pass::errors(&unkeyed);
+    assert!(
+        (errors.iter()).any(|(message, at)| at == "select(brush, type => point())"
+            && message.starts_with(
+                "point() selects instances by the `keys` of its mark, which names none"
+            )),
+        "{errors:?}"
+    );
 }
 
 #[tokio::test]
 async fn a_click_without_channels_selects_by_the_keys_of_its_mark() {
-    let script = |options: &str| {
-        format!(
-            "DECLARE picks SELECTION;
-FROM penguins
-|> AGGREGATE mark_bar(x => species, y => COUNT(*), {options}
-     tools => [select(picks, type => point())]) AS chart"
-        )
-    };
     // The keys of a mark call are the keys of its layer.
-    let charts = pass::charts(&script("keys => ['species'],")).await;
+    let charts = pass::charts(
+        "DECLARE picks SELECTION;
+FROM penguins
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), keys => ['species'],
+     tools => [select(picks, type => point())]) AS chart",
+    )
+    .await;
     let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
         panic!("a plot");
     };
@@ -881,12 +887,6 @@ FROM penguins
         panic!("a Cartesian plot");
     };
     assert_eq!(cartesian.layers[0].keys, ["species"]);
-    // A mark without keys names no instance.
-    let errors = pass::run(&script("")).await.unwrap_err();
-    assert!(
-        (errors.iter()).any(|error| error.contains("give the layer its `keys`")),
-        "{errors:?}"
-    );
 }
 
 #[tokio::test]
@@ -918,5 +918,82 @@ FROM penguins
             errors.iter().any(|error| error.contains(reason)),
             "{tool}: {errors:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn the_keys_of_a_mark_are_columns_of_its_table() {
+    let script = |mark: &str| {
+        format!(
+            "DECLARE picks SELECTION;
+FROM penguins
+|> AGGREGATE {mark} AS chart"
+        )
+    };
+    // The table of a scatter holds the column of its key, which no channel draws, so a click
+    // selects the clicked point by it.
+    let charts = pass::charts(&script(
+        "mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['species', 'island'],
+     tools => [select(picks, type => point())])",
+    ))
+    .await;
+    let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
+        panic!("a plot");
+    };
+    let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+        panic!("a Cartesian plot");
+    };
+    let layer = &cartesian.layers[0];
+    assert_eq!(layer.keys, ["species", "island"]);
+    let table = charts[0].table(layer.table.as_ref().unwrap());
+    let columns: Vec<&str> = (table.schema_ref().fields().iter())
+        .map(|field| field.name().as_str())
+        .collect();
+    assert_eq!(
+        columns,
+        ["bill_length_mm", "body_mass_g", "species", "island"]
+    );
+    // A key that a channel draws adds no column.
+    let charts = pass::charts(&script(
+        "mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['body_mass_g'])",
+    ))
+    .await;
+    assert_eq!(charts[0].tables()[0].num_columns(), 2);
+    // A key is a column of the rows that the mark draws. Bars of counts draw one row for each
+    // species, so their keys are among their groups.
+    pass::charts(&script(
+        "mark_bar(x => species, y => COUNT(*), keys => ['species'])",
+    ))
+    .await;
+    // The analysis reports a key that is no column of those rows, at the keys.
+    for (mark, at, reason) in [
+        (
+            "mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['name'])",
+            "['name']",
+            "`name` is not a column of the rows of this mark",
+        ),
+        (
+            "mark_bar(x => species, y => COUNT(*), keys => ['island'])",
+            "['island']",
+            "`island` is not a column of the rows of this mark, which computes statistics",
+        ),
+        // A key is a plain column. A click reads bins and lumps through their channel.
+        (
+            "mark_bar(x => bin(body_mass_g), y => COUNT(*), keys => ['body_mass_g'])",
+            "['body_mass_g']",
+            "`body_mass_g` is a column of bins, which a key does not name",
+        ),
+        (
+            "mark_bar(x => lump(island, n => 2), y => COUNT(*), keys => ['island'])",
+            "['island']",
+            "`island` is a column of lumps, which a key does not name",
+        ),
+    ] {
+        let errors = pass::errors(&script(mark));
+        assert!(
+            (errors.iter()).any(|(message, place)| place == at && message.starts_with(reason)),
+            "{mark}: {errors:?}"
+        );
+        assert_eq!(errors.len(), 1, "{mark}: {errors:?}");
     }
 }

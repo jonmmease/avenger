@@ -2028,6 +2028,7 @@ impl Pass<'_> {
         // A mark whose select tool writes clauses owns them by its id, which the call generates
         // when it writes none.
         if function.family == library::Family::Mark {
+            self.mark_keys(list.as_ref(), &written, arg_scope.schema);
             self.mark_selections(list.as_ref(), &written, range);
             let generated = self.generated_id(list.as_ref(), fname, range);
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);

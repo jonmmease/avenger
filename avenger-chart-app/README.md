@@ -15,9 +15,14 @@ above all.
   plot, so a box is a rectangle in a Cartesian plot, an annular sector in a polar plot, and ranges
   of longitude and latitude on a geo plot. A layer's selection writes its own clauses and selects the
   instances of its own marks. A box selects whole cells of one pixel, or of its `cell`, and exact
-  ranges with a `cell` of 0. `on_focus` tells the host the focus of a box of cells or of a point
-  selection, a `SelectionFocus`, when the pointer rests or presses on its plot, so the host can
-  prepare the rows that the moves of the selection read. A press holds the focus until its release.
+  ranges with a `cell` of 0. A click and a keyed lasso select through the channels of their tool,
+  in the layer of the tool, or by the keys of that layer. A click through a channel of lumps
+  selects over the column before its lumps, and a click through a channel of spans, such as bins,
+  selects a range, which a click with Shift extends or shrinks when the tool toggles. `on_focus`
+  tells the host the focus of a box of cells, or of a click through channels that draw neither
+  lumps nor spans, a `SelectionFocus`, when the pointer rests or presses on its plot, so the host
+  can prepare the rows that the moves of the selection read. A press holds the focus until its
+  release.
   `SelectionFocus::focus` gives the focus as a runner of queries takes it, avenger-selection's
   `Focus`, and `to_message` and `from_message` convert it to and from the format's
   `FocusMessage`, as a page sends it.

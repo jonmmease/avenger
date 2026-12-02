@@ -203,12 +203,21 @@ impl Checker<'_> {
             self.values.partition(layer.partition(), &path)?;
             let layer_scope = scope.with(layer.partition(), false);
             for (position, key) in layer.keys().iter().enumerate() {
-                column_type(
-                    key,
-                    &[table],
-                    &layer_scope,
-                    &format!("{path}.keys[{position}]"),
-                )?;
+                let path = format!("{path}.keys[{position}]");
+                // A key is a plain column: a selection reads lumps and spans through the channel
+                // that draws them, which records the column that they stand for.
+                let held = match column_type(key, &[table], &layer_scope, &path)? {
+                    Some(data_type) if crate::lump::is_lump(&data_type) => "lumps",
+                    Some(data_type) if crate::span::is_span(&data_type) => "spans, such as bins",
+                    _ => continue,
+                };
+                return Err(fail(
+                    path,
+                    format!(
+                        "`{key}` is a column of {held}, which a key does not name: select through \
+                         the channel that draws it, as the `channels` of a selection name it"
+                    ),
+                ));
             }
             for (position, tool) in layer.tools().iter().enumerate() {
                 let path = format!("{path}.tools[{position}]");
