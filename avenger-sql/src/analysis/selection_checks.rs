@@ -6,7 +6,7 @@
 //! in every other.
 
 use super::{
-    lifting::Written,
+    lifting::{self, Written},
     script::VariableWidget,
     selection::{named, select_calls, single_name},
     Diagnostic, Pass,
@@ -127,16 +127,35 @@ impl Pass<'_> {
         written: &[Written],
         range: TextRange,
     ) {
-        let columns: Vec<(String, String)> = (written.iter())
+        // A call that lifts draws each channel from a column that the lift names, as it draws
+        // `bin(body_mass_g)` from a column `body_mass_g`, and a tool's clause tests that column.
+        let lifted = lifting::lifts(written).then(|| lifting::lifted_names(written));
+        let column = |channel: &Written| {
+            let lifted = lifted.as_ref().and_then(|names| {
+                let named = names.iter().find(|(value, _)| value == &channel.value);
+                named.map(|(_, name)| name.clone())
+            });
+            lifted.unwrap_or_else(|| crate::functions::declaration::column_name(&channel.value))
+        };
+        // The column that a clause through each channel tests, and whether a restyle of the
+        // mark's items can test it: a span holds no value that a clause compares, so only its
+        // `selection_field` names a column of the items.
+        let columns: Vec<(String, String, bool)> = (written.iter())
             .map(|channel| {
-                let column = selection_field(list, &channel.channel)
-                    .unwrap_or_else(|| crate::functions::declaration::column_name(&channel.value));
-                (channel.channel.clone(), column)
+                let field = selection_field(list, &channel.channel);
+                let tested = field.is_some() || !channel.span;
+                let column = field.unwrap_or_else(|| column(channel));
+                (channel.channel.clone(), column, tested)
             })
             .collect();
         for read in &mut self.selection_reads {
             if read.restyle && read.columns.is_none() && range.contains_range(read.range) {
-                read.columns = Some(columns.iter().map(|(_, column)| column.clone()).collect());
+                read.columns = Some(
+                    (columns.iter())
+                        .filter(|(_, _, tested)| *tested)
+                        .map(|(_, column, _)| column.clone())
+                        .collect(),
+                );
             }
         }
         if self
@@ -157,8 +176,8 @@ impl Pass<'_> {
             };
             let column = |channel: &str| {
                 (columns.iter())
-                    .find(|(name, _)| name == channel)
-                    .map(|(_, column)| column.clone())
+                    .find(|(name, _, _)| name == channel)
+                    .map(|(_, column, _)| column.clone())
             };
             let positions = || {
                 Some(

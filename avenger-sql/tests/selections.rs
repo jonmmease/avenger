@@ -477,6 +477,91 @@ FROM penguins
 }
 
 #[test]
+fn a_tool_of_a_binned_channel_tests_the_column_that_its_bins_divide() {
+    // A histogram draws its bins from a column under the name of the column that they divide,
+    // so a read of its brush over rows with that column needs no `selection_field`.
+    let script = |rows: &str, x: &str| {
+        format!(
+            "DECLARE brush SELECTION;
+{rows} |> WHERE brush |> AGGREGATE COUNT(*) AS n;
+{rows}
+|> AGGREGATE mark_bar(x => {x}, y => COUNT(*),
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart"
+        )
+    };
+    let dates = "FROM UNNEST([DATE '2024-01-05', DATE '2024-02-03']) AS d";
+    for (rows, x, field) in [
+        (
+            "FROM penguins",
+            "bin(body_mass_g, maxbins => 20)",
+            "body_mass_g",
+        ),
+        (
+            "FROM penguins",
+            "x(bin(body_mass_g), title => 'Mass')",
+            "body_mass_g",
+        ),
+        (dates, "timeunit(d, unit => 'month')", "d"),
+    ] {
+        let analysis = analysis(&script(rows, x));
+        assert_eq!(
+            analysis.selections[0].fields,
+            Some(vec![field.to_string()]),
+            "{x}"
+        );
+    }
+    // The bins of another expression test a column that the rows lack, under its text.
+    let errors = pass::errors(&script("FROM penguins", "bin(body_mass_g / 1000)"));
+    assert!(
+        (errors.iter()).any(|(message, _)| message
+            .starts_with("`brush` tests `body_mass_g / 1000`, which these rows lack")),
+        "{errors:?}"
+    );
+    // A restyle of the bars can't test their bins, which hold no value that a clause compares.
+    let text = "DECLARE brush SELECTION;
+FROM penguins
+|> AGGREGATE mark_bar(x => bin(body_mass_g), y => COUNT(*),
+     fill => IF(brush, value('red'), value('gray')),
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+    let errors = pass::errors(text);
+    assert!(
+        (errors.iter()).any(|(message, _)| message
+            .starts_with("`brush` tests `body_mass_g`, which the items of this mark lack")),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_binned_channel_draws_a_column_under_the_name_of_the_column_that_its_bins_divide() {
+    let charts = pass::charts(
+        "DECLARE brush SELECTION;
+FROM penguins
+|> AGGREGATE mark_bar(x => bin(body_mass_g), y => COUNT(*),
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart",
+    )
+    .await;
+    let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
+        panic!("a plot");
+    };
+    let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+        panic!("a Cartesian plot");
+    };
+    let Some(avenger_chart::proto::cartesian_layer::Mark::Bar(bar)) = &cartesian.layers[0].mark
+    else {
+        panic!("a bar");
+    };
+    // The box tests the column of `x`, since the channel names no selection field.
+    let x = bar.x.as_ref().unwrap();
+    assert_eq!(
+        x.kind,
+        Some(avenger_chart::proto::encoding::Kind::ScaledField(
+            "body_mass_g".into()
+        ))
+    );
+    assert_eq!(x.selection_field, "");
+}
+
+#[test]
 fn exclude_names_a_mark_that_writes_the_selection() {
     let text = with_scatter(
         "FROM penguins |> WHERE selected(brush, exclude => ['scatter', 'nope']);",
