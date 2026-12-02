@@ -519,7 +519,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
         use arrow::array::AsArray;
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
-    let empty = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let empty = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
     let clause = Clause::new("scatter").condition(Condition::Range {
         column: "Horsepower".into(),
         channel: None,
@@ -528,7 +528,7 @@ fn the_charts_of_a_document_share_one_graph_whose_selections_filter_them() {
         cells: None,
     });
     let brushed = BTreeMap::from([("brush".to_string(), vec![clause])]);
-    let brushed = block(graph.run(&brushed, &BTreeMap::new()));
+    let brushed = block(graph.run(&brushed, &BTreeMap::new(), None));
     assert_eq!(chart(&empty[0]), chart(&brushed[0]));
     assert_ne!(chart(&empty[2]), chart(&brushed[2]));
 }
@@ -662,9 +662,9 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
         use arrow::array::AsArray;
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
-    let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
     let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(10_i64))]);
-    let moved = block(graph.run(&BTreeMap::new(), &moved));
+    let moved = block(graph.run(&BTreeMap::new(), &moved, None));
     for (cell, follows) in [false, true, false, true, false].into_iter().enumerate() {
         let same = chart(&first[cell]) == chart(&moved[cell]);
         assert_eq!(same, !follows, "cell {}", cell + 1);
@@ -678,7 +678,7 @@ fn a_chart_that_reads_the_variable_of_a_widget_follows_it_in_the_page() {
         cells: None,
     });
     let brushed = BTreeMap::from([("brush".to_string(), vec![clause])]);
-    let brushed = block(graph.run(&brushed, &BTreeMap::new()));
+    let brushed = block(graph.run(&brushed, &BTreeMap::new(), None));
     for (cell, follows) in [false, true, false, false, true].into_iter().enumerate() {
         let same = chart(&first[cell]) == chart(&brushed[cell]);
         assert_eq!(same, !follows, "cell {}", cell + 1);
@@ -715,7 +715,7 @@ fn the_widgets_of_two_cells_take_the_ids_of_the_document() {
     let bytes = std::fs::read(root.join("_avenger/graphs").join(graph)).unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
-    let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
     let widget = |cell: usize| {
         use arrow::array::AsArray;
         let bytes = ran[cell][0].column(0).as_binary_view().value(0).to_vec();
@@ -765,9 +765,9 @@ fn a_slider_beside_its_chart_in_one_cell_follows_in_the_page() {
         use arrow::array::AsArray;
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
-    let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let first = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
     let moved = BTreeMap::from([("bins".to_string(), ScalarValue::from(30_i64))]);
-    let moved = block(graph.run(&BTreeMap::new(), &moved));
+    let moved = block(graph.run(&BTreeMap::new(), &moved, None));
     assert_ne!(chart(&first[0]), chart(&moved[0]));
 }
 
@@ -1048,7 +1048,7 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
     let chart = |batches: &[arrow::array::RecordBatch]| {
         batches[0].column(0).as_binary_view().value(0).to_vec()
     };
-    let started = block(graph.run(&BTreeMap::new(), &BTreeMap::new()));
+    let started = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
     let controls = avenger_chart::Chart::from_bytes(chart(&started[0])).unwrap();
     let mut evaluator = evaluator_of(controls);
     let host = avenger_style::HostInputs::sized(640.0, 400.0);
@@ -1075,11 +1075,11 @@ fn a_page_follows_each_kind_of_widget_with_the_value_that_it_reports() {
         let reported = evaluator.variables()[name].clone();
         let reported = ScalarValue::try_from_array(&reported, 0).unwrap();
         let values = BTreeMap::from([(name.to_string(), reported.clone())]);
-        let ran = block(graph.run(&BTreeMap::new(), &values));
+        let ran = block(graph.run(&BTreeMap::new(), &values, None));
         let mut defaults = first;
         defaults[place] = default;
         let expected = graph_of(&root, &widgets_document(defaults));
-        let expected = block(expected.run(&BTreeMap::new(), &BTreeMap::new()));
+        let expected = block(expected.run(&BTreeMap::new(), &BTreeMap::new(), None));
         for cell in [1, 2] {
             assert_eq!(
                 rows_of(&chart(&ran[cell])),

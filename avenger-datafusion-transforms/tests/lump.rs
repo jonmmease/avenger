@@ -231,7 +231,11 @@ async fn lumped(ctx: &SessionContext, call: LumpCall) -> Result<String> {
 /// and a window node over its plan the other windows.
 fn windowed(input: LogicalPlan, windows: Vec<(&str, Expr)>) -> Result<LogicalPlan> {
     let columns = input.schema().columns().into_iter().map(Expr::Column);
-    let (plan, rest) = plan_windows(input, windows.iter().map(|(_, w)| w.clone()).collect())?;
+    let (plan, rest) = plan_windows(
+        input,
+        windows.iter().map(|(_, w)| w.clone()).collect(),
+        &|_| Ok(None),
+    )?;
     let plan = match rest.is_empty() {
         true => plan,
         false => LogicalPlanBuilder::window_plan(plan, rest)?,

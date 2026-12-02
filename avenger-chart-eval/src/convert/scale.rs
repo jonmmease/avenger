@@ -65,6 +65,110 @@ pub(crate) fn scale_impl(spec: &proto::Scale, registry: &Registry) -> Result<Arc
     )
 }
 
+/// The implementation and the options of a continuous scale type, as avenger-scales reads them:
+/// a linear, log, pow, symlog, or time scale, whose options need no style. `None` for another
+/// type.
+pub(crate) fn continuous(
+    scale_type: &scale::Type,
+) -> Option<(Arc<dyn ScaleImpl>, HashMap<String, Scalar>)> {
+    use scale::Type;
+    let mut options: HashMap<String, Scalar> = HashMap::new();
+    let mut set = |name: &str, value: Option<Scalar>| {
+        if let Some(value) = value {
+            options.insert(name.to_string(), value);
+        }
+    };
+    let number = |value: Option<f64>| value.map(Scalar::from);
+    let flag = |value: Option<bool>| value.map(Scalar::from);
+    let scale_impl: Arc<dyn ScaleImpl> = match scale_type {
+        Type::Linear(linear) => {
+            set("clamp", flag(linear.clamp));
+            set("round", flag(linear.round));
+            Arc::new(LinearScale)
+        }
+        Type::Log(log) => {
+            set("base", number(log.base));
+            set("clamp", flag(log.clamp));
+            set("round", flag(log.round));
+            Arc::new(LogScale)
+        }
+        Type::Pow(pow) => {
+            set("exponent", number(pow.exponent));
+            set("clamp", flag(pow.clamp));
+            set("round", flag(pow.round));
+            Arc::new(PowScale)
+        }
+        Type::Symlog(symlog) => {
+            set("constant", number(symlog.constant));
+            set("clamp", flag(symlog.clamp));
+            set("round", flag(symlog.round));
+            Arc::new(SymlogScale)
+        }
+        Type::Time(time) => {
+            if !time.timezone.is_empty() {
+                set("timezone", Some(Scalar::from(time.timezone.as_str())));
+            }
+            Arc::new(TimeScale)
+        }
+        _ => return None,
+    };
+    Some((scale_impl, options))
+}
+
+/// The type of the format of the continuous scale `scale`, with each of its options: a linear,
+/// log, pow, symlog, or time scale. `None` for another scale, such as a custom scale, and for a
+/// scale with an option that its type of the format does not hold.
+pub(crate) fn continuous_type(scale: &ConfiguredScale) -> Option<proto::ScaleBuilder> {
+    let options = &scale.config.options;
+    let number = |name: &str| options.get(name).and_then(|value| value.as_f64().ok());
+    let flag = |name: &str| options.get(name).and_then(|value| value.as_boolean().ok());
+    let only = |names: &[&str]| options.keys().all(|name| names.contains(&name.as_str()));
+    // A setter of each option that the scale has.
+    macro_rules! with {
+        ($builder:expr, $($name:ident: $read:ident),*) => {{
+            let mut builder = $builder;
+            $(if let Some(value) = $read(stringify!($name)) {
+                builder = builder.$name(value);
+            })*
+            builder
+        }};
+    }
+    Some(match scale.scale_impl.scale_type() {
+        "linear" if only(&["clamp", "round"]) => proto::Scale::linear(with!(
+            proto::LinearScale::builder(),
+            clamp: flag,
+            round: flag
+        )),
+        "log" if only(&["base", "clamp", "round"]) => proto::Scale::log(with!(
+            proto::LogScale::builder(),
+            base: number,
+            clamp: flag,
+            round: flag
+        )),
+        "pow" if only(&["exponent", "clamp", "round"]) => proto::Scale::pow(with!(
+            proto::PowScale::builder(),
+            exponent: number,
+            clamp: flag,
+            round: flag
+        )),
+        "symlog" if only(&["constant", "clamp", "round"]) => proto::Scale::symlog(with!(
+            proto::SymlogScale::builder(),
+            constant: number,
+            clamp: flag,
+            round: flag
+        )),
+        "time" if only(&["timezone"]) => {
+            let timezone = (options.get("timezone")).and_then(|value| value.as_string().ok());
+            let mut builder = proto::TimeScale::builder();
+            if let Some(timezone) = timezone {
+                builder = builder.timezone(timezone);
+            }
+            proto::Scale::time(builder)
+        }
+        _ => return None,
+    })
+}
+
 /// The options of a spec's type as avenger-scales reads them, with the paddings of a band, a point,
 /// or a nested band scale from the computed `padding-inner` and `padding-outer` of its `scale`
 /// node.
@@ -92,31 +196,12 @@ pub(crate) fn options(spec: &proto::Scale, style: &ComputedStyle) -> HashMap<Str
             _ => Scalar::from(values.into_iter().map(f64::from).collect::<Vec<_>>()),
         })
     };
-    match spec.r#type.as_ref().expect("a valid scale has a type") {
-        Type::Linear(linear) => {
-            set("clamp", flag(linear.clamp));
-            set("round", flag(linear.round));
-        }
-        Type::Log(log) => {
-            set("base", number(log.base));
-            set("clamp", flag(log.clamp));
-            set("round", flag(log.round));
-        }
-        Type::Pow(pow) => {
-            set("exponent", number(pow.exponent));
-            set("clamp", flag(pow.clamp));
-            set("round", flag(pow.round));
-        }
-        Type::Symlog(symlog) => {
-            set("constant", number(symlog.constant));
-            set("clamp", flag(symlog.clamp));
-            set("round", flag(symlog.round));
-        }
-        Type::Time(time) => {
-            if !time.timezone.is_empty() {
-                set("timezone", Some(Scalar::from(time.timezone.as_str())));
-            }
-        }
+    let scale_type = spec.r#type.as_ref().expect("a valid scale has a type");
+    if let Some((_, options)) = continuous(scale_type) {
+        return options;
+    }
+    match scale_type {
+        Type::Linear(_) | Type::Log(_) | Type::Pow(_) | Type::Symlog(_) | Type::Time(_) => {}
         Type::Band(band) => {
             set("align", number(band.align));
             set("padding_inner", padding(Property::PaddingInner));

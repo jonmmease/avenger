@@ -32,5 +32,7 @@ wasm-bindgen-futures = "0.4.80"
 avenger-scales = { path = "../avenger-scales" }
 # The session of a baked graph, for the test of the file of a real chart's graph.
 avenger-sql = { path = "../avenger-sql" }
+# The parse of the scripts whose marks the tests of pre-aggregation plan.
+avenger-sql-syntax = { path = "../avenger-sql-syntax" }
 datafusion = { workspace = true, features = ["sql"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

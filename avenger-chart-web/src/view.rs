@@ -13,7 +13,7 @@ use avenger_app::app::{AvengerApp, Changes};
 use avenger_chart::{ChangeMessage, Chart};
 use avenger_chart_app::{
     Carry, ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Fit, Reports,
-    ScaleIdentity, Views,
+    ScaleIdentity, SelectionFocus, Views,
 };
 use avenger_common::{canvas::CanvasDimensions, time::Instant};
 use avenger_eventstream::window::{ElementState, WindowEvent, WindowResizeEvent};
@@ -60,6 +60,11 @@ export interface ViewOptions {
    * changes when a gesture settles, with the selections that the gesture wrote and the
    * variables that it set before it. */
   reports?: "every" | "settled";
+  /** Hears the focus of the chart: the selection that is about to move, where the pointer rests
+   * or presses, and no selection when the pointer rests elsewhere or leaves. A page that runs
+   * the chart's queries gives it to their graph, which then answers the moves of the selection
+   * from cells. */
+  onFocus?: (focus: ChartFocus) => void;
   /** Whether the page leaves the height of the canvas free. The chart then lays out at the
    * width of the canvas and at the height that it needs at that width, and `onLayout` hears the
    * size, so that the page can give the canvas that height. By default, the chart lays out at
@@ -82,6 +87,14 @@ export interface ChartChange {
   variables: string[];
   modes: string[] | null;
   settled: boolean;
+}
+
+/** The focus of a chart: the bytes of its focus message, which avenger-chart's `FocusMessage`
+ * reads and a graph of avenger-query-web takes, and the name of the selection that is about to
+ * move, or `null` when none is. */
+export interface ChartFocus {
+  bytes: Uint8Array;
+  selection: string | null;
 }
 
 /** What the layout of a chart asks of its canvas, in CSS pixels. */
@@ -165,6 +178,8 @@ struct ViewOptions {
     wheel: Option<Wheel>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_change: JsValue,
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    on_focus: JsValue,
     reports: Option<ReportsOption>,
     free_height: Option<bool>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
@@ -421,6 +436,10 @@ struct View {
     /// that made them. The app's callback must be `Send`, so it queues them here.
     changes: Arc<Mutex<Vec<ChartChange>>>,
     on_change: Option<Function>,
+    /// The foci that the app reported, which the driver passes to `on_focus` before the changes
+    /// of the step that made them, so a press tells its focus before its brush writes a clause.
+    foci: Arc<Mutex<Vec<Option<SelectionFocus>>>>,
+    on_focus: Option<Function>,
     /// The callback that hears the content size and the smallest width of the app, and what it
     /// last heard.
     on_layout: Option<Function>,
@@ -544,6 +563,8 @@ impl ChartView {
         updates.set_preferences(scheme.preferences());
         let changes = Arc::new(Mutex::new(Vec::new()));
         let heard = changes.clone();
+        let foci = Arc::new(Mutex::new(Vec::new()));
+        let focused = foci.clone();
         let reports = match options.reports {
             Some(ReportsOption::Settled) => Reports::Settled,
             Some(ReportsOption::Every) | None => Reports::Every,
@@ -560,6 +581,11 @@ impl ChartView {
             .on_change(move |change| {
                 if let Ok(mut changes) = heard.lock() {
                     changes.push(change.clone());
+                }
+            })
+            .on_focus(move |focus| {
+                if let Ok(mut foci) = focused.lock() {
+                    foci.push(focus.cloned());
                 }
             })
             .build()
@@ -584,6 +610,8 @@ impl ChartView {
             updates,
             changes,
             on_change: options.on_change.dyn_into::<Function>().ok(),
+            foci,
+            on_focus: options.on_focus.dyn_into::<Function>().ok(),
             on_layout: options.on_layout.dyn_into::<Function>().ok(),
             layout: Cell::new(Layout::default()),
             state: RefCell::new(State::of(app.state())),
@@ -1032,9 +1060,58 @@ fn report_layout(view: &Rc<View>) -> bool {
     true
 }
 
+/// Passes the foci that the app reported to the page's `onFocus`, after the step that made them:
+/// each as the bytes of its focus message, with the name of its selection. A focus that the
+/// format does not hold, such as a focus with a grid of a custom scale, is no focus.
+fn report_foci(view: &Rc<View>) {
+    let foci = match view.foci.lock() {
+        Ok(mut foci) => std::mem::take(&mut *foci),
+        Err(_) => return,
+    };
+    let Some(on_focus) = &view.on_focus else {
+        return;
+    };
+    for focus in foci {
+        let message = match SelectionFocus::to_message(focus.as_ref()) {
+            Ok(message) => message,
+            Err(error) => {
+                log(&format!(
+                    "avenger-chart-web: a focus has no message: {error}"
+                ));
+                continue;
+            }
+        };
+        let Ok(bytes) = message.to_bytes() else {
+            continue;
+        };
+        let selection = (message.message().focused.as_ref()).map_or(JsValue::NULL, |focused| {
+            JsValue::from_str(&focused.selection)
+        });
+        let object = Object::new();
+        let set = |key: &str, value: JsValue| {
+            let _ = Reflect::set(&object, &JsValue::from_str(key), &value);
+        };
+        set("bytes", Uint8Array::from(&bytes[..]).into());
+        set("selection", selection);
+        if let Err(error) = on_focus.call1(&JsValue::NULL, &object) {
+            web_sys::console::error_2(
+                &JsValue::from_str("avenger-chart-web: onFocus threw"),
+                &error,
+            );
+        }
+        if view.destroyed.get() {
+            return;
+        }
+    }
+}
+
 /// Passes the changes that the app reported to the page's `onChange`, after the step that made
 /// them, when the view holds its app again, so the callback can call the view.
 fn report(view: &Rc<View>) {
+    report_foci(view);
+    if view.destroyed.get() {
+        return;
+    }
     let changes = match view.changes.lock() {
         Ok(mut changes) => std::mem::take(&mut *changes),
         Err(_) => return,

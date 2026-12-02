@@ -174,6 +174,15 @@ impl ColumnView {
         self.on_change = Some(Arc::new(on_change));
     }
 
+    /// Has `on_focus` hear the focus of each live chart of the column that builds from now on,
+    /// as [`ResultView::set_on_focus`](crate::ResultView::set_on_focus) describes.
+    pub fn set_on_focus(
+        &mut self,
+        on_focus: impl Fn(egui::Id, Option<avenger_selection::Focus>) + Send + Sync + 'static,
+    ) {
+        self.links.set_on_focus(Arc::new(on_focus));
+    }
+
     /// Whether the column has no section.
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty()
@@ -504,6 +513,7 @@ impl ColumnView {
                     ctx,
                     shared.state,
                     Some(self.links.on_change(id, ctx)),
+                    self.links.on_focus(id),
                 );
                 match live {
                     Ok(live) => {
@@ -666,6 +676,11 @@ impl ColumnView {
                                 if !table.linked {
                                     let report = links.on_change(table.id, &ctx);
                                     table.view.set_on_change(move |change| report(change));
+                                    if let Some(on_focus) = links.host_focus() {
+                                        table
+                                            .view
+                                            .set_on_focus(move |id, focus| on_focus(id, focus));
+                                    }
                                     table.view.share(&links.all());
                                     table.linked = true;
                                 }

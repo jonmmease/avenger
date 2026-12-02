@@ -126,7 +126,7 @@ async fn check(graph: &ChartGraph, plans: &[LogicalPlan], clauses: &BTreeMap<Str
         })
         .collect();
     let inputs = inputs(&[("year", ScalarValue::from(2023_i64))], &states);
-    let outputs = graph.run(clauses, &BTreeMap::new()).await.unwrap();
+    let outputs = graph.run(clauses, &BTreeMap::new(), None).await.unwrap();
     for (position, plan) in plans.iter().enumerate() {
         let expected = uncut(&ctx, plan, &inputs).await;
         assert!(!expected.is_empty());
@@ -169,6 +169,53 @@ async fn a_graph_returns_the_rows_of_its_plans() {
             check(graph, &graphs.plans, &brushed("brush", range)).await;
         }
     }
+}
+
+/// A front end can give each scan of a document a name of its own, as avenger-sql does for the
+/// queries of one script. The scans of one table under two names are one table of a baked graph,
+/// with the columns that the plans of both read, and each plan returns its rows.
+#[tokio::test]
+async fn the_scans_of_one_table_under_two_names_bake_one_table() {
+    let ctx = context();
+    let provider = ctx.table_provider("flights").await.unwrap();
+    ctx.register_table("flights_2", provider).unwrap();
+    let sqls = [
+        "SELECT carrier, count(*) AS n FROM flights WHERE selected($brush) GROUP BY carrier \
+         ORDER BY carrier",
+        "SELECT year, avg(distance) AS d FROM flights_2 WHERE selected($brush) GROUP BY year \
+         ORDER BY year",
+    ];
+    let mut plans = Vec::new();
+    for sql in sqls {
+        plans.push(plan(&ctx, sql).await);
+    }
+    let selections = [selection("brush", Some(&["delay"]))];
+    let graphs = graphs_of(&ctx, plans, &selections, Vec::new(), Vec::new()).await;
+    assert_eq!(graphs.encoded.warnings, Vec::<String>::new());
+    let file = ChartGraphFile::from_bytes(&graphs.encoded.bytes).unwrap();
+    assert_eq!(file.tables.len(), 1);
+    // The table holds the carrier, the year, the delay of the brush, and the distance.
+    let table = &file.tables[0];
+    let held: Vec<&str> = (table.result.as_ref().unwrap().columns.iter())
+        .map(|column| table.names[*column as usize].as_str())
+        .collect();
+    assert_eq!(held, ["carrier", "year", "delay", "distance"]);
+    let decoded = graphs.decoded();
+    for graph in [&graphs.live, &graphs.baked, &decoded] {
+        for range in [None, Some((0.0, 40.0)), Some((10.0, 60.0))] {
+            check(graph, &graphs.plans, &brushed("brush", range)).await;
+        }
+    }
+    // A table of the same rows under another provider is another table.
+    let other = common::flights();
+    let table = datafusion::datasource::MemTable::try_new(other.schema(), vec![vec![other]]);
+    ctx.register_table("copy", std::sync::Arc::new(table.unwrap()))
+        .unwrap();
+    let mut plans = vec![plan(&ctx, sqls[0]).await];
+    plans.push(plan(&ctx, &sqls[1].replace("flights_2", "copy")).await);
+    let graphs = graphs_of(&ctx, plans, &selections, Vec::new(), Vec::new()).await;
+    let file = ChartGraphFile::from_bytes(&graphs.encoded.bytes).unwrap();
+    assert_eq!(file.tables.len(), 2);
 }
 
 /// A live graph has no file, since a file holds no source, and a baked graph bakes to itself.
@@ -239,7 +286,7 @@ async fn a_state_tests_only_the_columns_that_the_tables_hold() {
     let clause = Clause::new("air").condition(exact("air_time", 0.0, 100.0));
     let clauses = BTreeMap::from([("brush".to_string(), vec![clause])]);
     for baked in [&graphs.baked, &graphs.decoded()] {
-        let error = (baked.run(&clauses, &BTreeMap::new()).await)
+        let error = (baked.run(&clauses, &BTreeMap::new(), None).await)
             .unwrap_err()
             .to_string();
         assert!(
@@ -315,7 +362,7 @@ async fn a_chart_with_a_subquery_beside_its_brush_follows_it_from_the_file() {
             for range in [None, Some((0.0, 40.0)), Some((90.0, 110.0)), None] {
                 let clauses = brushed("brush", range);
                 let expected = expected(&graphs.plans[0], &[], &clauses).await;
-                let ran = graph.run(&clauses, &BTreeMap::new()).await.unwrap();
+                let ran = graph.run(&clauses, &BTreeMap::new(), None).await.unwrap();
                 assert_eq!(rows(&ran[0]), expected, "{sql} for {range:?}");
             }
         }
@@ -368,7 +415,7 @@ async fn a_chart_with_a_subquery_beside_its_variable_follows_it_from_the_file() 
         for (least, range) in [(0.0, None), (60.0, None), (105.0, Some((0.0, 108.0)))] {
             let params = [("least", ScalarValue::from(least))];
             let clauses = brushed("brush", range);
-            let ran = graph.run(&clauses, &values(&params)).await.unwrap();
+            let ran = graph.run(&clauses, &values(&params), None).await.unwrap();
             for (position, plan) in graphs.plans.iter().enumerate() {
                 let expected = expected(plan, &params, &clauses).await;
                 let label = format!("chart {position} for least {least} and {range:?}");
@@ -428,7 +475,7 @@ async fn a_chart_whose_plan_does_not_travel_keeps_its_first_rows() {
     let first = uncut(&ctx, &graphs.plans[0], &empty).await;
     for range in [None, Some((0.0, 40.0))] {
         let outputs = (decoded
-            .run(&brushed("brush", range), &BTreeMap::new())
+            .run(&brushed("brush", range), &BTreeMap::new(), None)
             .await)
             .unwrap();
         assert_eq!(rows(&outputs[0]), first);
@@ -546,7 +593,10 @@ async fn check_varied(
         ("far", ScalarValue::from(far(least))),
     ];
     let inputs = inputs(&params, &states);
-    let outputs = graph.run(clauses, &values(&params[..2])).await.unwrap();
+    let outputs = graph
+        .run(clauses, &values(&params[..2]), None)
+        .await
+        .unwrap();
     for (position, plan) in plans.iter().enumerate() {
         let expected = uncut(&ctx, plan, &inputs).await;
         assert!(!expected.is_empty());
@@ -618,16 +668,19 @@ async fn a_value_that_its_variable_rejects_leaves_the_first_value() {
     let graphs = varied().await;
     let decoded = graphs.decoded();
     for graph in [&graphs.live, &graphs.baked, &decoded] {
-        let first = graph.run(&BTreeMap::new(), &BTreeMap::new()).await.unwrap();
+        let first = graph
+            .run(&BTreeMap::new(), &BTreeMap::new(), None)
+            .await
+            .unwrap();
         for wrong in [ScalarValue::from("forty"), ScalarValue::from(40_i64)] {
             let wrong = values(&[("least", wrong), ("other", ScalarValue::from(1_i64))]);
-            let ran = graph.run(&BTreeMap::new(), &wrong).await.unwrap();
+            let ran = graph.run(&BTreeMap::new(), &wrong, None).await.unwrap();
             for (position, first) in first.iter().enumerate() {
                 assert_eq!(rows(&ran[position]), rows(first), "chart {position}");
             }
         }
         let moved = values(&[("least", ScalarValue::from(40.0_f64))]);
-        let ran = graph.run(&BTreeMap::new(), &moved).await.unwrap();
+        let ran = graph.run(&BTreeMap::new(), &moved, None).await.unwrap();
         assert_ne!(rows(&ran[0]), rows(&first[0]));
     }
 }
@@ -650,7 +703,10 @@ async fn a_table_holds_the_columns_that_another_value_of_a_variable_reads() {
     for graph in [&graphs.live, &graphs.baked, &decoded] {
         for all in [true, false, true] {
             let params = [("all", ScalarValue::from(all))];
-            let ran = graph.run(&BTreeMap::new(), &values(&params)).await.unwrap();
+            let ran = graph
+                .run(&BTreeMap::new(), &values(&params), None)
+                .await
+                .unwrap();
             let expected = uncut(&ctx, &graphs.plans[0], &inputs(&params, &[])).await;
             assert_eq!(rows(&ran[0]), expected, "all {all}");
         }
@@ -690,7 +746,10 @@ async fn a_limit_and_an_offset_by_variables_follow_from_the_file() {
                 ("count", ScalarValue::from(count)),
                 ("skip", ScalarValue::from(skip)),
             ];
-            let ran = graph.run(&BTreeMap::new(), &values(&params)).await.unwrap();
+            let ran = graph
+                .run(&BTreeMap::new(), &values(&params), None)
+                .await
+                .unwrap();
             for (position, plan) in graphs.plans.iter().enumerate() {
                 let expected = uncut(&ctx, plan, &inputs(&params, &[])).await;
                 assert!(!expected.is_empty());
@@ -724,7 +783,10 @@ async fn a_plan_that_reads_only_the_rows_of_a_table_follows_its_variable() {
     for graph in [&graphs.live, &graphs.baked, &decoded] {
         for count in [5_i64, 2, 9] {
             let params = [("count", ScalarValue::from(count))];
-            let ran = graph.run(&BTreeMap::new(), &values(&params)).await.unwrap();
+            let ran = graph
+                .run(&BTreeMap::new(), &values(&params), None)
+                .await
+                .unwrap();
             for (position, plan) in graphs.plans.iter().enumerate() {
                 let expected = uncut(&ctx, plan, &inputs(&params, &[])).await;
                 assert_eq!(

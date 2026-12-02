@@ -320,7 +320,9 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
     let ran = |values: Overrides| {
         let graph = &graph;
         async move {
-            let ran = graph.run(&Default::default(), &graph_values(&values)).await;
+            let ran = graph
+                .run(&Default::default(), &graph_values(&values), None)
+                .await;
             pretty_format_batches(&ran.unwrap()[0]).unwrap().to_string()
         }
     };
@@ -394,7 +396,9 @@ async fn a_live_graph_gives_the_new_rows_of_a_changed_file() {
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
     let rows = || async {
-        let ran = graph.run(&Default::default(), &Default::default()).await;
+        let ran = graph
+            .run(&Default::default(), &Default::default(), None)
+            .await;
         pretty_format_batches(&ran.unwrap()[0]).unwrap().to_string()
     };
     let before = rows().await;
@@ -511,11 +515,17 @@ async fn a_chart_graph_builds_the_charts_of_the_native_run() {
             .collect()
             .await
             .unwrap();
-        let ran = graph.run(&selections, &Default::default()).await.unwrap();
+        let ran = graph
+            .run(&selections, &Default::default(), None)
+            .await
+            .unwrap();
         assert_eq!(chart_bytes(&ran[0]), chart_bytes(&native));
         charts.push(chart_bytes(&ran[0]));
         for other in [&live, &baked] {
-            let ran = other.run(&selections, &Default::default()).await.unwrap();
+            let ran = other
+                .run(&selections, &Default::default(), None)
+                .await
+                .unwrap();
             assert_eq!(chart_bytes(&ran[0]), chart_bytes(&native));
         }
     }
@@ -552,7 +562,7 @@ async fn the_charts_of_a_document_share_the_tables_of_their_graph() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
     let outputs = graph
-        .run(&Default::default(), &Default::default())
+        .run(&Default::default(), &Default::default(), None)
         .await
         .unwrap();
     assert_eq!(outputs.len(), 3);
@@ -574,7 +584,7 @@ async fn the_first_rows_of_a_baked_graph_have_the_order_of_its_runs() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
     let first = graph
-        .run(&Default::default(), &Default::default())
+        .run(&Default::default(), &Default::default(), None)
         .await
         .unwrap();
     let every = vec![Clause::new("scatter").condition(Condition::Range {
@@ -585,7 +595,10 @@ async fn the_first_rows_of_a_baked_graph_have_the_order_of_its_runs() {
         cells: None,
     })];
     let selections = std::collections::BTreeMap::from([("brush".to_string(), every)]);
-    let ran = graph.run(&selections, &Default::default()).await.unwrap();
+    let ran = graph
+        .run(&selections, &Default::default(), None)
+        .await
+        .unwrap();
     assert_eq!(chart_bytes(&ran[0]), chart_bytes(&first[0]));
 }
 
@@ -624,7 +637,10 @@ async fn file_charts(
             .collect()
             .await
             .unwrap();
-        let ran = graph.run(&selections, &Default::default()).await.unwrap();
+        let ran = graph
+            .run(&selections, &Default::default(), None)
+            .await
+            .unwrap();
         assert_eq!(chart_bytes(&ran[1]), chart_bytes(&native));
         charts.push(chart_bytes(&ran[1]));
     }
@@ -826,7 +842,10 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
     let mut charts = Vec::new();
     for clauses in [Vec::new(), own] {
         let selections = std::collections::BTreeMap::from([("brush".to_string(), clauses)]);
-        let ran = graph.run(&selections, &Default::default()).await.unwrap();
+        let ran = graph
+            .run(&selections, &Default::default(), None)
+            .await
+            .unwrap();
         for (index, query) in [&widget, &bars].into_iter().enumerate() {
             let native = (query.clone().with_clauses(&selections).await.unwrap())
                 .collect()
@@ -970,7 +989,7 @@ async fn the_cells_of_a_document_that_read_different_declarations_get_one_graph(
     }
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     let ran = graph
-        .run(&Default::default(), &Default::default())
+        .run(&Default::default(), &Default::default(), None)
         .await
         .unwrap();
     let native = native_charts(&queries).await;
@@ -990,7 +1009,7 @@ async fn a_named_constant_of_a_mark_that_reads_a_variable_builds_a_graph() {
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
     let ran = graph
-        .run(&Default::default(), &Default::default())
+        .run(&Default::default(), &Default::default(), None)
         .await
         .unwrap();
     assert_eq!(chart_bytes(&ran[0]), native_charts(&[query]).await[0]);
@@ -1006,7 +1025,7 @@ async fn the_widget_of_a_variable_builds_a_graph() {
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
     let ran = graph
-        .run(&Default::default(), &Default::default())
+        .run(&Default::default(), &Default::default(), None)
         .await
         .unwrap();
     assert_eq!(chart_bytes(&ran[0]), native_charts(&[query]).await[0]);
@@ -1152,7 +1171,7 @@ async fn a_document_follows_the_variable_of_its_widget() {
             let mut seen = Vec::new();
             for value in [4, 8, 2, 4] {
                 let ran = (graph
-                    .run(&Default::default(), &graph_values(&bins(value)))
+                    .run(&Default::default(), &graph_values(&bins(value)), None)
                     .await)
                     .unwrap();
                 for (index, text) in texts.iter().enumerate() {
@@ -1226,7 +1245,7 @@ async fn the_file_of_a_graph_holds_its_variables_and_the_values_of_their_sets() 
         (avenger_query_graph::chart_graph::ChartGraph::decode(&encoded.bytes, &session.state()))
             .unwrap();
     let moved = std::collections::BTreeMap::from([("bins".to_string(), ScalarValue::from(8_i64))]);
-    let ran = graph.run(&Default::default(), &moved).await.unwrap();
+    let ran = graph.run(&Default::default(), &moved, None).await.unwrap();
     let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
     std::fs::create_dir_all(&output).unwrap();
     std::fs::write(output.join("bins.graph"), &encoded.bytes).unwrap();
@@ -1260,7 +1279,7 @@ async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
             assert_eq!(names, ["most"]);
             for value in [4, 2] {
                 let ran = (graph
-                    .run(&Default::default(), &graph_values(&most(value)))
+                    .run(&Default::default(), &graph_values(&most(value)), None)
                     .await)
                     .unwrap();
                 let native = project.run_chart_with(CHART, chart, &most(value)).await;
@@ -1378,11 +1397,14 @@ async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
         }
         let values = std::collections::BTreeMap::from([(moved.name.clone(), moved.value.clone())]);
         for (graph, kind) in (three_graphs(&queries).await.iter()).zip(["live", "baked", "file"]) {
-            let ran = graph.run(&Default::default(), &values).await.unwrap();
+            let ran = graph.run(&Default::default(), &values, None).await.unwrap();
             if chart_bytes(&ran[1]) != expected {
                 wrong.push(format!("{widget}: the {kind} graph for {:?}", moved.value));
             }
-            let ran = (graph.run(&Default::default(), &Default::default()).await).unwrap();
+            let ran = (graph
+                .run(&Default::default(), &Default::default(), None)
+                .await)
+                .unwrap();
             if chart_bytes(&ran[1]) != first {
                 wrong.push(format!("{widget}: the {kind} graph for the first value"));
             }
@@ -1404,7 +1426,7 @@ async fn a_graph_runs_from_the_first_value_for_a_value_of_another_type() {
     for graph in three_graphs(&queries).await {
         for wrong in [ScalarValue::Float64(Some(8.0)), ScalarValue::from("8")] {
             let values = std::collections::BTreeMap::from([("bins".to_string(), wrong)]);
-            let ran = graph.run(&Default::default(), &values).await.unwrap();
+            let ran = graph.run(&Default::default(), &values, None).await.unwrap();
             assert_eq!(chart_bytes(&ran[1]), first[1]);
         }
     }
@@ -1457,7 +1479,7 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
         let mut seen = Vec::new();
         for bins in [4, 8, 3] {
             let ran = (graph
-                .run(&Default::default(), &graph_values(&value(bins)))
+                .run(&Default::default(), &graph_values(&value(bins)), None)
                 .await)
                 .unwrap();
             for (index, text) in texts.iter().enumerate().skip(1) {
@@ -1522,7 +1544,7 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
                 .collect()
                 .await
                 .unwrap();
-            let ran = graph.run(&selections, &Default::default()).await;
+            let ran = graph.run(&selections, &Default::default(), None).await;
             let ran = ran.unwrap_or_else(|error| panic!("bake {bake}: {error}"));
             assert_eq!(chart_bytes(&ran[1]), chart_bytes(&native), "bake {bake}");
         }
@@ -1551,9 +1573,12 @@ async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
     assert_ne!(first, expected);
     let values = std::collections::BTreeMap::from([("bins".to_string(), ScalarValue::from(5_i64))]);
     for (graph, kind) in (three_graphs(&[query]).await.iter()).zip(["live", "baked", "file"]) {
-        let ran = graph.run(&Default::default(), &values).await.unwrap();
+        let ran = graph.run(&Default::default(), &values, None).await.unwrap();
         assert_eq!(chart_bytes(&ran[0]), expected, "the {kind} graph");
-        let ran = (graph.run(&Default::default(), &Default::default()).await).unwrap();
+        let ran = (graph
+            .run(&Default::default(), &Default::default(), None)
+            .await)
+            .unwrap();
         assert_eq!(
             chart_bytes(&ran[0]),
             first,
@@ -1784,7 +1809,7 @@ async fn place_differences(
             (&values, &expected, other),
             (&Default::default(), &started, first),
         ] {
-            match graph.run(&Default::default(), values).await {
+            match graph.run(&Default::default(), values, None).await {
                 Ok(ran) => match chart_difference(&chart_bytes(&ran[position]), chart) {
                     None => {}
                     Some(what) => {
@@ -2140,7 +2165,10 @@ async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
                 continue;
             }
         };
-        let ran = match graph.run(&Default::default(), &Default::default()).await {
+        let ran = match graph
+            .run(&Default::default(), &Default::default(), None)
+            .await
+        {
             Ok(mut ran) => ran.remove(0),
             Err(error) => {
                 wrong.push(format!("{name}: the graph does not run: {error}"));

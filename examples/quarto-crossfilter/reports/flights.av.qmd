@@ -1,0 +1,50 @@
+---
+title: One million flights
+---
+
+Three histograms of one million flights filter each other. Drag a box along a histogram to keep
+the flights in it: the other two histograms then count those flights alone. Drag the box, or one
+of its edges, and the others follow. A click outside the box clears it.
+
+Each histogram reads the selection without its own clause, so its own bars stay while its box
+moves. When the pointer rests or presses on a histogram, the page counts the flights of the other
+two by the pixels of the box once, and each move of the box then reads those counts and not the
+million flights.
+
+```{avenger-sql}
+#| label: fig-delay
+#| fig-cap: Flights by their arrival delay
+DECLARE brush SELECTION;
+
+FROM flights
+|> WHERE selected(brush, exclude => 'delay')
+|> AGGREGATE mark_bar(
+     x => x(bin(ARR_DELAY, extent => [-60, 180], step => 5), selection_field => 'ARR_DELAY', title => 'Arrival delay (minutes)'),
+     y => y(COUNT(*), title => 'Flights'),
+     id => 'delay', height => 180,
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart
+```
+
+```{avenger-sql}
+#| label: fig-time
+#| fig-cap: Flights by their departure time
+FROM flights
+|> WHERE selected(brush, exclude => 'time')
+|> AGGREGATE mark_bar(
+     x => x(bin(DEP_TIME, extent => [0, 24], step => 0.5), selection_field => 'DEP_TIME', title => 'Departure time (hour)'),
+     y => y(COUNT(*), title => 'Flights'),
+     id => 'time', height => 180,
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart
+```
+
+```{avenger-sql}
+#| label: fig-distance
+#| fig-cap: Flights by their distance
+FROM flights
+|> WHERE selected(brush, exclude => 'distance')
+|> AGGREGATE mark_bar(
+     x => x(bin(DISTANCE, extent => [0, 3000], step => 100), selection_field => 'DISTANCE', title => 'Distance (miles)'),
+     y => y(COUNT(*), title => 'Flights'),
+     id => 'distance', height => 180,
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart
+```

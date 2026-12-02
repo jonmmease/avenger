@@ -61,7 +61,13 @@
 // chart filtered by `WHERE brush` or binned by `maxbins => bins` does, the graph runs again and
 // each element whose chart changed draws its new chart with its views, its brushes, and the
 // values of its widgets. Such an element reports every change, at most once in its tool's
-// throttle during a gesture, unless its `reports` attribute says otherwise.
+// throttle during a gesture, unless its `reports` attribute says otherwise. When the pointer rests
+// or presses on a plot whose selection the graph reads, a box that selects cells or a point
+// selection, the element tells the graph the focus of its view, and the graph runs once to
+// aggregate the rows that its queries filter by the selection into cells. Each move of the
+// selection then reads those cells and not the rows, and that first run changes no chart. A page
+// hears each focus as an `avenger-focus` event, whose `detail` is the view's focus,
+// `{ bytes, selection }`.
 // Graphs run in avenger-query-web's library, whose module holds this library's exports too. With
 // avenger-chart-web's own library, an element of a graph draws nothing, and the page warns once.
 //
@@ -191,6 +197,7 @@ function join(key, element) {
       variables: new Map(),
       running: false,
       again: false,
+      warm: false,
     };
     groups.set(key, group);
   }
@@ -226,6 +233,48 @@ function changed(group, from, change) {
   }
   const wrote = change.selections.length || change.variables.length;
   if (group.graph && wrote && group.graph.change(change.bytes)) rerun(group);
+}
+
+/** The number of the next element that tells a graph its focus. */
+let nextFocus = 1;
+
+/**
+ * Tells the graph of `group` the focus of `from`, the bytes of the focus message of its view, or
+ * `undefined` for an element whose view went away. The graph keeps the latest focus, and only the
+ * element that holds it clears it, so the report that the pointer left one element does not clear
+ * the focus of the element that it entered. A new focus whose selection the graph reads runs the
+ * graph once, which aggregates the rows that its queries filter by the selection into the cells
+ * that the next runs read.
+ */
+function focused(group, from, bytes) {
+  if (!group.graph) return;
+  if (bytes === undefined && from.focusKey === undefined) return;
+  from.focusKey ??= nextFocus++;
+  try {
+    if (group.graph.focus(from.focusKey, bytes)) warm(group);
+  } catch (error) {
+    console.warn("avenger-chart: the graph did not take a focus", error);
+  }
+}
+
+/**
+ * Runs `group`'s graph for its new focus, which changes no chart, so the run gives the elements
+ * nothing. While a run is in progress, the run waits for it.
+ */
+async function warm(group) {
+  if (group.running) {
+    group.warm = true;
+    return;
+  }
+  group.running = true;
+  try {
+    await group.graph.run();
+  } catch (error) {
+    console.warn("avenger-chart: the graph did not run", error);
+  } finally {
+    group.running = false;
+  }
+  if (group.again) rerun(group);
 }
 
 /**
@@ -269,6 +318,12 @@ async function rerun(group) {
     console.warn("avenger-chart: the graph did not run", error);
   } finally {
     group.running = false;
+  }
+  // A focus that arrived during the runs, which ran with it, has its cells unless the last run
+  // started before it.
+  if (group.warm) {
+    group.warm = false;
+    warm(group);
   }
 }
 
@@ -419,6 +474,7 @@ class AvengerChart extends HTMLElement {
 
   disconnectedCallback() {
     connected.delete(this);
+    if (this.group) focused(this.group, this, undefined);
     this.group?.elements.delete(this);
     this.group = undefined;
     near.unobserve(this);
@@ -537,6 +593,10 @@ class AvengerChart extends HTMLElement {
           if (this.group) changed(this.group, this, change);
           this.dispatchEvent(new CustomEvent("avenger-change", { detail: change, bubbles: true }));
         },
+        onFocus: (focus) => {
+          if (this.group) focused(this.group, this, focus.bytes);
+          this.dispatchEvent(new CustomEvent("avenger-focus", { detail: focus, bubbles: true }));
+        },
       });
     } catch (error) {
       canvas.remove();
@@ -593,6 +653,8 @@ class AvengerChart extends HTMLElement {
     this.drawn = false;
     this.view.free();
     this.view = undefined;
+    // A view that went away holds no focus.
+    if (this.group) focused(this.group, this, undefined);
     this.canvas?.remove();
     this.canvas = undefined;
     this.reserve();

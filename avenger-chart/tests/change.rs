@@ -215,3 +215,124 @@ fn a_change_holds_the_values_of_variables_with_their_types() {
         "two variables with the key",
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// The focus of a selection
+// ---------------------------------------------------------------------------------------
+
+/// A grid of a linear scale over the timestamps, 400 pixels wide, in cells of one pixel.
+fn grid(scale: ScaleBuilder) -> PixelGridBuilder {
+    PixelGrid::new(scale)
+        .range_start(0.0)
+        .range_end(400.0)
+        .origin(0.0)
+        .cell(1.0)
+}
+
+/// A focus of the box of the plot `plot` of a facet, with the grid `grid` of its dates and the
+/// key `origin` of its scope.
+fn focus(grid: PixelGridBuilder) -> SelectionFocusBuilder {
+    let dimensions = [
+        FocusDimension::new("date").channel(Channel::X).grid(grid),
+        FocusDimension::new("origin"),
+    ];
+    let focused = FocusedSelection::new("brush", "plot", dimensions)
+        .partition([PartitionValue::new("origin", "USA")]);
+    SelectionFocus::builder().focused(focused)
+}
+
+fn time_grid() -> PixelGridBuilder {
+    grid(Scale::time(TimeScale::builder().timezone("UTC")).explicit(Value::list(timestamps())))
+}
+
+#[test]
+fn a_focus_crosses_its_bytes_with_the_types_of_its_values() {
+    let message = avenger_chart::FocusMessage::new(focus(time_grid())).unwrap();
+    let bytes = message.to_bytes().unwrap();
+    let read = avenger_chart::FocusMessage::from_bytes(bytes).unwrap();
+    assert_eq!(read.message(), message.message());
+    let focused = read.message().focused.as_ref().unwrap();
+    assert_eq!(
+        (focused.selection.as_str(), focused.owner.as_str()),
+        ("brush", "plot")
+    );
+    let grid = focused.dimensions[0].grid.as_ref().unwrap();
+    let Some(avenger_chart::proto::scale::Domain::Explicit(domain)) =
+        &grid.scale.as_ref().unwrap().domain
+    else {
+        panic!("an explicit domain");
+    };
+    assert_eq!(
+        read.list_elements(domain).data_type(),
+        &DataType::Timestamp(TimeUnit::Millisecond, None)
+    );
+    assert!(focused.dimensions[1].grid.is_none());
+    // No selection is about to move.
+    let none = avenger_chart::FocusMessage::new(SelectionFocus::builder()).unwrap();
+    let none = avenger_chart::FocusMessage::from_bytes(none.to_bytes().unwrap()).unwrap();
+    assert!(none.message().focused.is_none());
+    // The bytes of a change are no focus.
+    let change = change().to_fragment().unwrap();
+    invalid(
+        avenger_chart::FocusMessage::from_bytes(change.encode_to_vec()),
+        "type",
+        "`avenger.chart.v1.ChartChange`",
+    );
+}
+
+#[test]
+fn a_focus_follows_the_rules_of_its_grids() {
+    let ends = || Value::list(timestamps());
+    let cases = [
+        (
+            grid(Scale::band(BandScale::builder()).explicit(ends())),
+            "focused.dimensions[0].grid.scale",
+            "a linear, log, pow, symlog, or time scale",
+        ),
+        (
+            grid(Scale::linear(LinearScale::builder())),
+            "focused.dimensions[0].grid.scale",
+            "an explicit domain",
+        ),
+        (
+            grid(Scale::linear(LinearScale::builder()).explicit(Value::list(square()))),
+            "focused.dimensions[0].grid.scale.explicit",
+            "its two ends",
+        ),
+        (
+            grid(
+                Scale::linear(LinearScale::builder())
+                    .explicit(ends())
+                    .zero(true),
+            ),
+            "focused.dimensions[0].grid.scale",
+            "no other field",
+        ),
+        (
+            time_grid().cell(0.0),
+            "focused.dimensions[0].grid.cell",
+            "positive and finite",
+        ),
+        (
+            time_grid().range_end(f64::NAN),
+            "focused.dimensions[0].grid.range_end",
+            "finite",
+        ),
+    ];
+    for (grid, path, reason) in cases {
+        invalid(avenger_chart::FocusMessage::new(focus(grid)), path, reason);
+    }
+    // A focus names its selection, its owner, and a dimension.
+    let unnamed = FocusedSelection::new("", "plot", [FocusDimension::new("date")]);
+    invalid(
+        avenger_chart::FocusMessage::new(SelectionFocus::builder().focused(unnamed)),
+        "focused.selection",
+        "",
+    );
+    let empty = FocusedSelection::new("brush", "plot", Vec::<FocusDimensionBuilder>::new());
+    invalid(
+        avenger_chart::FocusMessage::new(SelectionFocus::builder().focused(empty)),
+        "focused.dimensions",
+        "",
+    );
+}

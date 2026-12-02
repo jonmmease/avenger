@@ -58,7 +58,7 @@ pub mod table;
 mod validate;
 pub mod walk;
 
-pub use change::ChangeMessage;
+pub use change::{ChangeMessage, FocusMessage};
 pub use chart::Chart;
 pub use codec::{
     chart_field, charts_from_arrow, charts_to_arrow, list_value, values_from_ipc, values_to_ipc,

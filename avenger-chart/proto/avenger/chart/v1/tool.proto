@@ -190,12 +190,15 @@ message IntervalSelect {
   // geo plot, whose box selects a cyclic range of longitude. Empty selects on both of the plot's
   // positional channels.
   repeated Channel channels = 1;
-  // The width, in logical pixels, of the cells that the box selects whole, or unset to select
-  // exact ranges. A box of cells selects the rows in the cells that it covers, and with a width
-  // above 1, it snaps to the cells as it moves. Its clause holds the range from the first edge of
-  // those cells to the last, in the values of the column, as a clause of the chart, such as an
-  // initial clause, holds it. It is positive and finite. A box on a geo plot selects exact ranges,
-  // and a polar box selects cells of its radius and an exact range of its angle.
+  // The width, in logical pixels, of the cells that the box selects whole. When unset, 1, so a box
+  // selects the rows in the pixels that it covers. A box of cells selects the rows in the cells
+  // that it covers, and with a width above 1, it snaps to the cells as it moves. Its clause holds
+  // the range from the first edge of those cells to the last, in the values of the column, as a
+  // clause of the chart, such as an initial clause, holds it. A host that runs queries of the
+  // selection can aggregate their rows by the cells once, and answer each move of the box from
+  // the cells. With 0, the box selects exact ranges, the rows between its edges, and no cells. It
+  // is finite and not negative. A box on a geo plot selects exact ranges, and a polar box selects
+  // cells of its radius and an exact range of its angle.
   optional double cell = 2;
 }
 

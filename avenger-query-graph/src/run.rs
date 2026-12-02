@@ -744,7 +744,6 @@ pub(crate) async fn resolve(
     if let Some(error) = failed {
         return Err(DataFusionError::Shared(error));
     }
-
     Ok(Resolved {
         nodes,
         outcomes,

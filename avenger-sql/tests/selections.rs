@@ -231,6 +231,54 @@ FROM penguins |> AGGREGATE {item} AS chart"
     assert_eq!(select.selection, "brush");
 }
 
+#[tokio::test]
+async fn a_box_selects_cells_of_one_pixel_or_of_its_cell_and_no_cells_with_a_cell_of_0() {
+    use avenger_chart::proto::{layer_tool::Kind, select};
+    let script = |interval: &str| {
+        format!(
+            "DECLARE brush SELECTION;
+FROM penguins
+|> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g,
+     tools => [select(brush, type => {interval})]) AS chart"
+        )
+    };
+    // The cell of the box, as the chart declares it.
+    let declared = |chart: &avenger_chart::Chart| -> Option<f64> {
+        let Some(avenger_chart::proto::node::Node::Plot(plot)) = &chart.root().node else {
+            panic!("a plot");
+        };
+        let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+            panic!("a Cartesian plot");
+        };
+        let Some(Kind::Select(select)) = &cartesian.layers[0].tools[0].kind else {
+            panic!("a select tool");
+        };
+        let Some(select::Type::Interval(interval)) = &select.r#type else {
+            panic!("a box");
+        };
+        interval.cell
+    };
+    // A box without options leaves its cell to the format, whose default is one pixel, and a
+    // cell of 0 is a box of exact ranges.
+    let cases = [
+        ("interval()", None),
+        ("interval(cell => 4)", Some(4.0)),
+        ("interval(cell => 0)", Some(0.0)),
+    ];
+    for (interval, expected) in cases {
+        let charts = pass::charts(&script(interval)).await;
+        assert_eq!(declared(&charts[0]), expected, "{interval}");
+    }
+    // A cell is not negative.
+    let errors = pass::run(&script("interval(cell => -1)"))
+        .await
+        .unwrap_err();
+    assert!(
+        errors.iter().any(|error| error.contains("at least 0")),
+        "{errors:?}"
+    );
+}
+
 /// The id of the first layer of the plot of `chart`.
 fn layer_id(chart: &avenger_chart::Chart) -> String {
     let Some(avenger_chart::proto::node::Node::Plot(plot)) = &chart.root().node else {

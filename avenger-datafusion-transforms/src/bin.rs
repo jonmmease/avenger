@@ -1,7 +1,8 @@
 //! `bin` is a Vega-style bin transform: bins of a nice step, for at most `maxbins` bins. Its
 //! options, [`BinOptions`], with their defaults, are `maxbins` (20), `base` (10), `divide`
 //! ([5, 2]), `extent`, `span`, `step`, `steps`, `minstep` (0), `nice` (true), and `anchor`.
-//! Without `extent`, the extent is that of the finite values in each window partition. The
+//! Without `extent`, the extent is that of the finite values in each window partition, or of the
+//! rows that a front end gives [`crate::plan_windows`] for the extents. The
 //! result is `struct<start, end>`, the bounds of the bin of each value, or NULL for a value
 //! outside the bins: NULL, NaN, an infinite value, a value outside an explicit `extent`, or a
 //! value before the first bin, where an `anchor` moves the bins past the least value.
@@ -31,7 +32,7 @@ use datafusion::logical_expr::{
 
 use crate::OptionError;
 use crate::utils::{PartitionValue, interval_fields};
-use crate::window::{Output, PartitionedCall, Transform, placeholder, plan_partitioned};
+use crate::window::{Output, PartitionedCall, Reads, Transform, placeholder, plan_partitioned};
 
 // ---------------------------------------------------------------------------------------
 // Calls and options
@@ -279,11 +280,11 @@ pub fn options(given: Vec<(String, Expr)>) -> Result<Expr> {
 }
 
 /// The placeholder window of a call of `bin`, whose arguments are the value and the struct of
-/// [`options`], and whose `PARTITION BY` gives the window partitions. `gives_extent` tells
-/// whether the call gives an extent, which plans the bins without an aggregate.
-/// [`crate::plan_windows`] plans it.
-pub fn window(gives_extent: bool) -> Arc<WindowUDF> {
-    placeholder("bin".to_string(), Transform::Bin { gives_extent })
+/// [`options`], and whose `PARTITION BY` gives the window partitions. `reads` tells what the
+/// call reads for its extent: nothing for a call that gives an extent, which plans the bins
+/// without an aggregate. [`crate::plan_windows`] plans it.
+pub fn window(reads: Reads) -> Arc<WindowUDF> {
+    placeholder("bin".to_string(), Transform::Bin { reads })
 }
 
 /// The plan of `input` with the column `output`, the bin of each row by `call`, after the
@@ -300,7 +301,7 @@ pub fn plan(input: LogicalPlan, call: BinCall, output: Column) -> Result<Logical
         gives_extent: options.extent.is_some(),
         options: options.expr(),
     };
-    plan_partitioned(input, &partition, vec![(call, output)])
+    plan_partitioned(input, None, &partition, vec![(call, output)])
 }
 
 /// The field `name` of the bins of the values of `input`.

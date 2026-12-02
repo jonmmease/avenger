@@ -1,0 +1,39 @@
+---
+title: Cross-filter
+---
+
+Three histograms of one table filter each other: a box in one histogram filters the other two.
+Each histogram reads the selection without its own clause, so its own bars stay, and its bins
+hold still while a box moves. The box of a histogram tests the column that its bins divide, which
+`selection_field` names.
+
+```{avenger-sql}
+DECLARE brush SELECTION;
+
+CREATE TEMP TABLE readings AS (
+  FROM UNNEST(GENERATE_ARRAY(1, 3000)) AS n
+  |> SELECT MOD(n * 37, 101) AS first, MOD(n * 53, 89) AS second, MOD(n * 17, 61) AS third
+);
+
+FROM readings
+|> WHERE selected(brush, exclude => 'first')
+|> AGGREGATE mark_bar(x => x(bin(first, maxbins => 20), selection_field => 'first'),
+     y => COUNT(*), id => 'first',
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart
+```
+
+```{avenger-sql}
+FROM readings
+|> WHERE selected(brush, exclude => 'second')
+|> AGGREGATE mark_bar(x => x(bin(second, maxbins => 20), selection_field => 'second'),
+     y => COUNT(*), id => 'second',
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart
+```
+
+```{avenger-sql}
+FROM readings
+|> WHERE selected(brush, exclude => 'third')
+|> AGGREGATE mark_bar(x => x(bin(third, maxbins => 20), selection_field => 'third'),
+     y => COUNT(*), id => 'third',
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart
+```

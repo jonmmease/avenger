@@ -22,18 +22,31 @@ use crate::lump::{self, LumpCall};
 use crate::timeunit;
 use crate::utils::{PartitionValue, partition_values};
 
+/// What a call of `bin` reads for its extent, or a call of `timeunit` for its unit: one value of
+/// each window partition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reads {
+    /// Nothing: the call gives its extent or its unit.
+    Nothing,
+    /// The rows of [`ExtentRows`], such as the rows of the input without the filters of a
+    /// reader's selections, so the bins and the units hold still while the filters change.
+    ExtentRows,
+    /// The rows of the input, with each of its filters.
+    Input,
+}
+
 /// The transform of a placeholder window.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Transform {
-    /// `bin`, whose second argument is the struct of its options, and whether the call gives an
-    /// extent.
+    /// `bin`, whose second argument is the struct of its options, and what the call reads for
+    /// its extent.
     Bin {
-        gives_extent: bool,
+        reads: Reads,
     },
-    /// `timeunit`, whose second argument is the struct of its options, and whether the call
-    /// gives a unit.
+    /// `timeunit`, whose second argument is the struct of its options, and what the call reads
+    /// for its unit.
     TimeUnit {
-        gives_unit: bool,
+        reads: Reads,
     },
     Lump(Box<LumpCall>),
 }
@@ -133,17 +146,32 @@ pub(crate) enum Output {
     Partition(PartitionValue, Box<dyn FnOnce(Expr) -> Expr>),
 }
 
-/// The calls of `bin` and `timeunit` over one partition, with their output columns.
+/// The calls of `bin` and `timeunit` over one partition, with their output columns, and whether
+/// they read the rows of [`ExtentRows`].
 struct Group {
     partition: Vec<Expr>,
+    extents: bool,
     calls: Vec<(PartitionedCall, Column)>,
 }
+
+/// The rows that the extent of a `bin` and the unit of a `timeunit` read, from the input of the
+/// call, for a call that reads [`Reads::ExtentRows`]: a plan with the columns of the input whose
+/// rows hold the rows of the input, or `None` for the rows of the input. A front end whose
+/// inputs hold filters that the bins of a chart must not follow, such as the filters of a
+/// reader's selections, gives the input without them, so the bins hold still while the filters
+/// change.
+pub type ExtentRows<'a> = &'a dyn Fn(&LogicalPlan) -> Result<Option<LogicalPlan>>;
 
 /// `input` with the column of each placeholder of `windows`, and the other windows of
 /// `windows`, for a window node over the result. The column of a placeholder is named after the
 /// window, as a window node names its columns, so a projection over both reads each window as
-/// the column of its schema name.
-pub fn plan_windows(input: LogicalPlan, windows: Vec<Expr>) -> Result<(LogicalPlan, Vec<Expr>)> {
+/// the column of its schema name. A `bin` and a `timeunit` that read [`Reads::ExtentRows`] take
+/// their extent and their unit from the rows of `extent_rows`.
+pub fn plan_windows(
+    input: LogicalPlan,
+    windows: Vec<Expr>,
+    extent_rows: ExtentRows,
+) -> Result<(LogicalPlan, Vec<Expr>)> {
     let mut plan = input;
     let mut rest = Vec::new();
     // The calls of `bin` and `timeunit` by their partition, which one aggregate serves.
@@ -174,39 +202,54 @@ pub fn plan_windows(input: LogicalPlan, windows: Vec<Expr>) -> Result<(LogicalPl
                 plan = lump::plan(plan, call, output)?;
                 continue;
             }
-            Transform::Bin { gives_extent } => PartitionedCall::Bin {
+            Transform::Bin { reads } => PartitionedCall::Bin {
                 value,
                 options: argument(function, 1)?,
-                gives_extent: *gives_extent,
+                gives_extent: *reads == Reads::Nothing,
             },
-            Transform::TimeUnit { gives_unit } => PartitionedCall::TimeUnit {
+            Transform::TimeUnit { reads } => PartitionedCall::TimeUnit {
                 value,
                 options: argument(function, 1)?,
-                gives_unit: *gives_unit,
+                gives_unit: *reads == Reads::Nothing,
             },
         };
         let partition = &function.params.partition_by;
+        let extents = matches!(
+            transform,
+            Transform::Bin {
+                reads: Reads::ExtentRows
+            } | Transform::TimeUnit {
+                reads: Reads::ExtentRows
+            }
+        );
         match groups
             .iter_mut()
-            .find(|group| &group.partition == partition)
+            .find(|group| &group.partition == partition && group.extents == extents)
         {
             Some(group) => group.calls.push((call, output)),
             None => groups.push(Group {
                 partition: partition.clone(),
+                extents,
                 calls: vec![(call, output)],
             }),
         }
     }
     for group in groups {
-        plan = plan_partitioned(plan, &group.partition, group.calls)?;
+        let source = match group.extents {
+            true => extent_rows(&plan)?,
+            false => None,
+        };
+        plan = plan_partitioned(plan, source, &group.partition, group.calls)?;
     }
     Ok((plan, rest))
 }
 
 /// `input` with the column of each of `calls` over the window partitions of `partition`, after
-/// the columns of `input`.
+/// the columns of `input`. With `source`, a plan with the columns of `input`, the calls read the
+/// values of the partitions of its rows.
 pub(crate) fn plan_partitioned(
     input: LogicalPlan,
+    source: Option<LogicalPlan>,
     partition: &[Expr],
     calls: Vec<(PartitionedCall, Column)>,
 ) -> Result<LogicalPlan> {
@@ -226,12 +269,14 @@ pub(crate) fn plan_partitioned(
             }
         }
     }
-    let input = match projected.is_empty() {
-        true => input,
-        false => LogicalPlanBuilder::from(input)
-            .project(columns.iter().cloned().chain(projected))?
-            .build()?,
+    let with_keys = |plan: LogicalPlan| match projected.is_empty() {
+        true => Ok(plan),
+        false => LogicalPlanBuilder::from(plan)
+            .project(columns.iter().cloned().chain(projected.iter().cloned()))?
+            .build(),
     };
+    let input = with_keys(input)?;
+    let source = source.map(with_keys).transpose()?;
 
     let mut values = Vec::new();
     let mut outputs = Vec::with_capacity(calls.len());
@@ -256,7 +301,7 @@ pub(crate) fn plan_partitioned(
             }
         }
     }
-    let (builder, mut of_partitions) = partition_values(input, &keys, values, "partition")?;
+    let (builder, mut of_partitions) = partition_values(input, source, &keys, values, "partition")?;
     of_partitions.reverse();
     let mut exprs = columns;
     for (expr, output) in outputs {

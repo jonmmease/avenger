@@ -43,7 +43,7 @@ use avenger_datafusion_transforms::{
     stack,
     table_function::constant,
     timeunit::{self, TimeUnitOptions, Unit, UnitCalendar, WeekStart},
-    OptionError,
+    OptionError, Reads,
 };
 use datafusion::{
     arrow::{
@@ -1083,7 +1083,11 @@ fn bin() -> Function {
              ()` bins all the rows together. Without options, `bin` chooses the step so the \
              range holds at most 20 bins, from steps of a power of 10 divided by 5 or 2. The \
              bounds hold the values from `start` up to, but not including, `end`, and are `NULL` \
-             for a value without a bin.",
+             for a value without a bin. Without an `extent`, the range of a partition does not \
+             follow the selections of the script: `bin` reads it without what the conditions of \
+             each `WHERE` test of a selection, so the bins of a histogram hold still while a \
+             reader moves a brush. `extent_ignores => 'none'` reads it from the rows that every \
+             condition keeps.",
         )
         .param(
             "value",
@@ -1099,6 +1103,13 @@ fn bin() -> Function {
             "extent",
             "The range to bin, as `[low, high]`. A value outside it has no bin. When omitted, the \
              range of the finite values of the partition.",
+        )
+        .param(
+            "extent_ignores",
+            "What the range of a partition ignores, for a call without `extent`: \
+             `'selections'`, the conditions that test a selection, or `'none'`, so the bins \
+             follow each selection, as the bins of the rows that a brush selects do. When \
+             omitted, `'selections'`.",
         )
         .param(
             "span",
@@ -1120,9 +1131,9 @@ fn bin() -> Function {
         )
         .param("anchor", "A value at which a bin starts."),
         "(value: T[, maxbins => FLOAT64][, base => FLOAT64][, divide => ARRAY<FLOAT64>][, extent \
-         => ARRAY<FLOAT64>][, span => FLOAT64][, step => FLOAT64][, steps => ARRAY<FLOAT64>][, \
-         minstep => FLOAT64][, nice => BOOL][, anchor => FLOAT64]) -> STRUCT<start FLOAT64, end \
-         FLOAT64> where T: INT64 | NUMERIC | BIGNUMERIC | FLOAT64",
+         => ARRAY<FLOAT64>][, extent_ignores => STRING][, span => FLOAT64][, step => FLOAT64][, \
+         steps => ARRAY<FLOAT64>][, minstep => FLOAT64][, nice => BOOL][, anchor => FLOAT64]) -> \
+         STRUCT<start FLOAT64, end FLOAT64> where T: INT64 | NUMERIC | BIGNUMERIC | FLOAT64",
         bin_window,
     )
     .example(
@@ -1192,8 +1203,10 @@ fn timeunit() -> Function {
         .in_marks(DefaultWindow::Whole, true)
         .description(
             "`timeunit` takes no `ORDER BY` or frame in its `OVER` clause. Without a `unit`, it \
-             chooses one unit for each partition. With a `unit`, the partitions don't matter, so \
-             `OVER ()` serves. A count steps evenly across the longer units, so `'7 days'` are \
+             chooses one unit for each partition, from the rows of the partition without what \
+             the conditions of each `WHERE` test of a selection, so the units hold still while a \
+             reader moves a brush. `unit_ignores => 'none'` chooses it from the rows that every \
+             condition keeps. With a `unit`, the partitions don't matter, so `OVER ()` serves. A count steps evenly across the longer units, so `'7 days'` are \
              weeks, and a count that divides a longer unit, such as `'15 minutes'` or `'3 \
              months'`, starts again at each start of the longer unit. The result holds the start \
              of the unit, the start of the next unit, and the text of the unit with its \
@@ -1214,6 +1227,12 @@ fn timeunit() -> Function {
              start on Monday, and the fiscal units name the first month of their fiscal years, as \
              in `'fiscal_quarter(10)'`. Without one, a unit takes `week_start` or \
              `fiscal_year_start`. When omitted, `timeunit` chooses one unit for each partition.",
+        )
+        .param(
+            "unit_ignores",
+            "What the rows that choose the unit ignore, for a call without `unit`: \
+             `'selections'`, the conditions that test a selection, or `'none'`, so the unit \
+             follows each selection. When omitted, `'selections'`.",
         )
         .param(
             "min_unit",
@@ -1237,9 +1256,9 @@ fn timeunit() -> Function {
             "The number of the month, from 1 to 12, in which a fiscal year starts, such as 10 for \
              October.",
         ),
-        "(value: T[, unit => STRING][, min_unit => STRING][, maxbins => INT64][, week_start => \
-         INT64][, fiscal_year_start => INT64]) -> STRUCT<start T, end T, unit \
-         STRING> where T: DATE | DATETIME | TIMESTAMP",
+        "(value: T[, unit => STRING][, unit_ignores => STRING][, min_unit => STRING][, maxbins \
+         => INT64][, week_start => INT64][, fiscal_year_start => INT64]) -> STRUCT<start T, end \
+         T, unit STRING> where T: DATE | DATETIME | TIMESTAMP",
         timeunit_window,
     )
     .example(
@@ -1580,11 +1599,34 @@ impl Options<'_, '_> {
         self.call.value(self.index(name)).is_some()
     }
 
-    /// The options that the call gives, by name, as expressions of the plan.
-    fn given(&self) -> Vec<(String, Expr)> {
+    /// The options that the call gives, by name, as expressions of the plan, without the option
+    /// `planned`, which chooses the plan of the call and is no value of it.
+    fn given_without(&self, planned: &str) -> Vec<(String, Expr)> {
         (self.names.iter().enumerate().skip(1))
+            .filter(|(_, name)| *name != planned)
             .filter_map(|(index, name)| Some((name.clone(), self.call.value(index)?.clone())))
             .collect()
+    }
+
+    /// What the call reads for the value of the option `given`, such as the `extent` of a `bin`:
+    /// nothing when the call gives the value, and otherwise the rows that the option `ignores`
+    /// names, `'selections'` for the rows without the conditions of selections, which is the
+    /// default, or `'none'` for the rows of the input.
+    fn reads(&self, given: &str, ignores: &str) -> Result<Reads, super::CallError> {
+        let error = |message: String| Err(self.call.error_at(self.index(ignores), message));
+        match (self.gives(given), self.gives(ignores)) {
+            (true, true) => error(format!(
+                "`{ignores}` names the rows that give a call its `{given}`, and this call gives \
+                 `{given}`"
+            )),
+            (true, false) => Ok(Reads::Nothing),
+            (false, false) => Ok(Reads::ExtentRows),
+            (false, true) => match self.text(ignores)?.as_deref() {
+                Some("selections") => Ok(Reads::ExtentRows),
+                Some("none") => Ok(Reads::Input),
+                _ => error(format!("`{ignores}` takes `'selections'` or `'none'`")),
+            },
+        }
     }
 
     /// An error of an option, at its argument.
@@ -1625,8 +1667,9 @@ fn bin_window(o: &Options) -> Result<TransformWindow, super::CallError> {
     }
     options.anchor = o.number("anchor")?;
     options.check().map_err(|error| o.error(error))?;
-    let options = bin::options(o.given())?;
-    Ok((bin::window(o.gives("extent")), vec![options]))
+    let reads = o.reads("extent", "extent_ignores")?;
+    let options = bin::options(o.given_without("extent_ignores"))?;
+    Ok((bin::window(reads), vec![options]))
 }
 
 /// The window of a call of `stack`.
@@ -1669,6 +1712,7 @@ fn timeunit_window(o: &Options) -> Result<TransformWindow, super::CallError> {
     options.check().map_err(|error| o.error(error))?;
     let value = o.call.type_of(&o.call.arg(0))?;
     options.check_type(&value).map_err(|error| o.error(error))?;
-    let options = timeunit::options(o.given())?;
-    Ok((timeunit::window(o.gives("unit")), vec![options]))
+    let reads = o.reads("unit", "unit_ignores")?;
+    let options = timeunit::options(o.given_without("unit_ignores"))?;
+    Ok((timeunit::window(reads), vec![options]))
 }

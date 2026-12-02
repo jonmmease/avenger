@@ -123,6 +123,44 @@ impl PixelGrid {
             grid: self,
         })
     }
+
+    /// The cells of a range of the values `ends`, its two ends, when each end is on an edge of a
+    /// cell, within a thousandth of a cell: the cells from the edge of the lesser end to the edge
+    /// of the greater, as [`span`](Self::span) gives them. A box that selects whole cells writes
+    /// such ends, and the positions of its ends through the scale can miss their edges by a
+    /// rounding. `None` for an end that is null, has no position, or is not on an edge.
+    pub fn span_of(&self, ends: &ArrayRef) -> Result<Option<CellSpan>> {
+        if ends.len() != 2 {
+            return Ok(None);
+        }
+        let positions = cast(&self.positions(ends)?, &DataType::Float64)?;
+        let positions = positions.as_primitive::<Float64Type>();
+        if positions.null_count() > 0 {
+            return Ok(None);
+        }
+        let on_edge = |position: &f64| {
+            let cells = (position - self.origin) / self.cell;
+            cells.is_finite() && (cells - cells.round()).abs() <= 1e-3
+        };
+        if !positions.values().iter().all(on_edge) {
+            return Ok(None);
+        }
+        Ok(self
+            .span_between(positions.value(0), positions.value(1))
+            .ok())
+    }
+
+    /// The cells of a box of whole cells whose edges are at the positions `a` and `b`, in the
+    /// units of the range, in either order: each edge is on an edge of a cell, which a position
+    /// that came through the values of the scale can miss by a rounding, so each takes the
+    /// nearest edge.
+    pub fn span_between(&self, a: f64, b: f64) -> Result<CellSpan> {
+        let edge = |position: f64| {
+            self.origin + ((position - self.origin) / self.cell).round() * self.cell
+        };
+        let (a, b) = (edge(a), edge(b));
+        self.clone().span(a.min(b), a.max(b))
+    }
 }
 
 /// Grids are equal when they have the same type of scale, domain, range, and options, the same

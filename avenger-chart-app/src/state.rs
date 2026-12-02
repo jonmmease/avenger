@@ -9,8 +9,8 @@ use avenger_app_tools::brushes::Lasso;
 use avenger_chart::{
     builder::Value,
     proto::{self, encoding, layer_tool, tool, Channel},
-    resolve::{Identity, Layer},
-    ChangeMessage, Chart,
+    resolve::{Id, Identity, Layer},
+    ChangeMessage, Chart, FocusMessage,
 };
 use avenger_chart_eval::{
     change, ChartEvaluator, EvalError, EvalWarning, EvaluatedPlot, ProjectionIdentity,
@@ -181,6 +181,91 @@ pub struct FocusDimension {
     pub column: String,
     pub channel: Channel,
     pub grid: Option<PixelGrid>,
+}
+
+impl SelectionFocus {
+    /// The focus as the runner of the chart's queries takes it, such as a chart graph of
+    /// avenger-query-graph: the selection by its name, the owner by the id of its clauses, and
+    /// the column and the grid of each dimension. `None` for an owner with partition values, the
+    /// owner of a facet, whose clauses a runner does not pre-aggregate, and for an owner without
+    /// an id, which writes no clause.
+    pub fn focus(&self) -> Option<avenger_selection::Focus> {
+        if !self.owner.partition.is_empty() {
+            return None;
+        }
+        Some(avenger_selection::Focus {
+            selection: self.selection.clone(),
+            owner: self.owner.given_id()?.to_string(),
+            dimensions: (self.dimensions.iter())
+                .map(|dimension| avenger_selection::FocusDimension {
+                    column: dimension.column.clone(),
+                    grid: dimension.grid.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    /// The message of the format of `focus`, as a page sends it to the host of its queries: the
+    /// focus, or a message without one for no focus, as when the pointer leaves the plot. A focus
+    /// that the format does not hold is no focus: the focus of an owner without an id, and a
+    /// focus with a grid of a scale that has no message, such as a custom scale.
+    pub fn to_message(focus: Option<&Self>) -> Result<FocusMessage, EvalError> {
+        let focused = focus.and_then(|focus| {
+            let dimensions = (focus.dimensions.iter())
+                .map(|dimension| {
+                    let builder = proto::FocusDimension::new(dimension.column.clone())
+                        .channel(dimension.channel);
+                    Some(match &dimension.grid {
+                        Some(grid) => builder.grid(change::grid_to_format(grid)?),
+                        None => builder,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let partition = (focus.owner.partition.iter()).map(|(column, value)| {
+                proto::PartitionValue::new(column.clone(), Value::scalar(value.clone()))
+            });
+            Some(
+                proto::FocusedSelection::new(
+                    focus.selection.clone(),
+                    focus.owner.given_id()?,
+                    dimensions,
+                )
+                .partition(partition),
+            )
+        });
+        let mut builder = proto::SelectionFocus::builder();
+        if let Some(focused) = focused {
+            builder = builder.focused(focused);
+        }
+        Ok(FocusMessage::new(builder)?)
+    }
+
+    /// The focus of `message`, as the host of a chart's queries reads what a page sent, or `None`
+    /// for a message without a focus.
+    pub fn from_message(message: &FocusMessage) -> Option<Self> {
+        let focused = message.message().focused.as_ref()?;
+        let partition = (focused.partition.iter())
+            .map(|value| {
+                let found = value.value.as_ref().expect("a valid partition has a value");
+                (value.column.clone(), message.value(found).clone())
+            })
+            .collect();
+        Some(Self {
+            selection: focused.selection.clone(),
+            owner: Identity {
+                id: Id::Given(focused.owner.clone()),
+                partition,
+            },
+            dimensions: (focused.dimensions.iter())
+                .map(|dimension| FocusDimension {
+                    column: dimension.column.clone(),
+                    channel: dimension.channel(),
+                    grid: (dimension.grid.as_ref())
+                        .map(|grid| change::grid_from_format(message, grid)),
+                })
+                .collect(),
+        })
+    }
 }
 
 /// The callback that hears the changes of an app.

@@ -502,6 +502,7 @@ impl LiveCells {
             }
             let started = Instant::now();
             let size = rect.size();
+            let id = egui::Id::new(("live cell", self.result, key));
             let built = LiveChart::new(
                 chart.clone(),
                 env.cascade.clone(),
@@ -510,14 +511,12 @@ impl LiveCells {
                 env.images,
                 [size.x, size.y],
                 Place::Fill,
-                egui::Id::new(("live cell", self.result, key)),
+                id,
                 env.runtime,
                 ui.ctx(),
                 env.state,
-                Some(
-                    env.links
-                        .on_change(egui::Id::new(("live cell", self.result, key)), ui.ctx()),
-                ),
+                Some(env.links.on_change(id, ui.ctx())),
+                env.links.on_focus(id),
             );
             self.spent += started.elapsed();
             match built {

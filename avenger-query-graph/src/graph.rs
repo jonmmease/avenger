@@ -18,7 +18,7 @@ use datafusion::{
     },
     datasource::source_as_provider,
     execution::SessionState,
-    logical_expr::LogicalPlan,
+    logical_expr::{LogicalPlan, TableScanBuilder},
 };
 
 use crate::{
@@ -61,6 +61,8 @@ pub(crate) struct GraphInner {
     /// The plans as `compile` took them, which a focus prepares.
     pub plans: Vec<LogicalPlan>,
     pub direct: Arc<Nodes>,
+    /// The nodes of the latest foci: the variant of each, or the nodes of the direct plans for a
+    /// focus that has cells that are no node.
     pub variants: Mutex<Vec<(Focus, Arc<Nodes>)>>,
 }
 
@@ -69,6 +71,9 @@ pub(crate) struct GraphInner {
 pub(crate) struct Nodes {
     pub nodes: Arc<[QueryNode]>,
     pub tops: Vec<usize>,
+    /// Whether the cells of a rollup are no node, as the cells of a rollup inside a subquery
+    /// expression, so no run keeps them.
+    pub loose_cells: bool,
 }
 
 /// A node: its plan, with each cut as a scan, the inputs that its own operators read, the nodes
@@ -239,6 +244,13 @@ impl QueryGraph {
             &substitutions,
             self.inner.cut_scans,
         )?);
+        // Cells that are no node, as the cells of a rollup inside a subquery expression, are a
+        // result that no run keeps, so the focus would compute them again at each move. It runs
+        // the direct plans, which cost less.
+        let nodes = match nodes.loose_cells {
+            true => self.inner.direct.clone(),
+            false => nodes,
+        };
         if variants.len() == VARIANTS {
             variants.remove(0);
         }
@@ -294,6 +306,8 @@ struct Builder<'a> {
     substitutions: &'a [Substitution],
     /// Whether every scan is a node of its own.
     cut_scans: bool,
+    /// Whether the cells of each substitution are a node.
+    cells_found: Vec<bool>,
     nodes: Vec<QueryNode>,
     index: HashMap<Identity, usize>,
     infos: HashMap<*const LogicalPlan, Info>,
@@ -317,6 +331,7 @@ impl<'a> Builder<'a> {
             session,
             substitutions,
             cut_scans,
+            cells_found: vec![false; substitutions.len()],
             nodes: Vec::new(),
             index: HashMap::new(),
             infos: HashMap::new(),
@@ -329,6 +344,7 @@ impl<'a> Builder<'a> {
             tops.push(top);
         }
         Ok(Nodes {
+            loose_cells: builder.cells_found.contains(&false),
             nodes: builder.nodes.into(),
             tops,
         })
@@ -415,7 +431,7 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|(_, provider)| provider.clone())
             .collect();
-        let identity = Identity::new(direct.clone(), scanned);
+        let identity = Identity::new(nameless(&direct)?, scanned);
         Ok((direct, sources, identity))
     }
 
@@ -469,14 +485,16 @@ impl<'a> Builder<'a> {
             }
             Ok(TreeNodeRecursion::Continue)
         })?;
-        let cells = match (self.substitutions.iter()).any(|s| s.cells == *plan) {
-            true => {
-                let scanned = providers(plan)?;
-                (self.substitutions.iter())
-                    .any(|s| s.cells == *plan && s.cells_providers == scanned)
+        let mut cells = false;
+        if (self.substitutions.iter()).any(|s| s.cells == *plan) {
+            let scanned = providers(plan)?;
+            for (index, substitution) in self.substitutions.iter().enumerate() {
+                if substitution.cells == *plan && substitution.cells_providers == scanned {
+                    self.cells_found[index] = true;
+                    cells = true;
+                }
             }
-            false => false,
-        };
+        }
         let node = QueryNode {
             plan: cut,
             identity: identity.clone(),
@@ -573,6 +591,27 @@ impl<'a> Builder<'a> {
                 })
             })?
             .data)
+    }
+}
+
+/// The name of a scan in the identity of a node that is the scan alone.
+const SCAN: &str = "scan";
+
+/// `plan` as the identity of its node holds it. A scan of a table alone, without filters and
+/// without a fetch, takes one name for every table, since the identity tells its table by its
+/// provider. So the scans of one table under the names of several queries, as a front end that
+/// gives each scan of a document a name of its own writes them, are one node, whose rows a store
+/// keeps once and a baked graph holds once. The readers of a node read its columns by their
+/// positions, so the name of the scan is no part of what they read.
+fn nameless(plan: &LogicalPlan) -> Result<LogicalPlan> {
+    match plan {
+        LogicalPlan::TableScan(scan) if scan.filters.is_empty() && scan.fetch.is_none() => {
+            let scan = TableScanBuilder::new(SCAN, scan.source.clone())
+                .with_projection(scan.projection.clone())
+                .build()?;
+            Ok(LogicalPlan::TableScan(scan))
+        }
+        plan => Ok(plan.clone()),
     }
 }
 

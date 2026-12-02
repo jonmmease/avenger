@@ -113,6 +113,18 @@ impl ResultView {
         self.on_change = Some(Arc::new(on_change));
     }
 
+    /// Has `on_focus` hear the focus of each live chart of the view that builds from now on: the
+    /// id of the chart in egui, and the selection that is about to move there, where the
+    /// pointer rests or presses, as a runner of queries takes it, or `None` when none is. A
+    /// chart that goes away while it holds a focus reports `None`. The callback runs on the
+    /// thread of the window, so it returns quickly.
+    pub fn set_on_focus(
+        &mut self,
+        on_focus: impl Fn(egui::Id, Option<avenger_selection::Focus>) + Send + Sync + 'static,
+    ) {
+        self.links.set_on_focus(Arc::new(on_focus));
+    }
+
     /// The state of the chart that fills the view, once it builds: its selections, widgets,
     /// scales' domains, and modes, as text.
     pub fn chart_state(&self) -> Option<ChartState> {
@@ -344,6 +356,7 @@ impl Pane {
                 ui.ctx(),
                 env.state,
                 Some(env.links.on_change(id, ui.ctx())),
+                env.links.on_focus(id),
             );
             match built {
                 Ok(chart) => {

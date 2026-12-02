@@ -62,6 +62,20 @@ Binding fails for a condition of a column that the input does not have, or that 
 
 The filter has no pruning predicates beside the row tests. Selections filter tables in memory, which have no statistics for a scan to skip data by, so a predicate would only add work for every row.
 
+## Plans without selections
+
+`unselected` gives a plan without what its filters test of a selection, for a value that must hold still while a selection moves, such as the extent of the bins of a histogram. The plan reads every row that some state of the selections lets through. Each filter keeps its conditions that test no selection, through `AND`, `OR`, and `NOT`:
+
+| Filter | What stays |
+| --- | --- |
+| `a AND selected($brush)` | `a` |
+| `a AND (b OR selected($brush))` | `a` |
+| `a AND (b OR (c AND selected($brush)))` | `a AND (b OR c)` |
+| `NOT (a OR selected($brush))` | `NOT a` |
+| `a OR selected($brush)` | no filter |
+
+A comparison, a `CASE`, or a call that holds a `selected` call goes whole, and a `selected` call outside a filter stays.
+
 ## Pre-aggregation
 
 The `preaggregate` module rewrites a query before a selection moves, so that a move reruns only a small rollup, as in Mosaic's cross filters. When the pointer enters a plot, call `prepare` with the query's unoptimized plan and a `Focus`. The focus names the selection's placeholder, the owner whose clause will move, and each dimension of the owner's tool, with its grid when the dimension is gridded.
@@ -93,11 +107,15 @@ The rollup checks the keys with `in_keys($s, owner, keys)`, which `bind_selectio
 
 A call is pre-aggregated when all of these hold:
 
-1. Between the filter that holds the `selected` call and the aggregate, there are only projections, filters, and aliases of immutable single-row expressions, and no other expression reads the selection.
-2. Every aggregate has an aggregate-state family (`count`, `sum`, `min`, `max`, `avg`, and the variance and standard deviation functions), without `DISTINCT`, an aggregate `ORDER BY`, or grouping sets. `FILTER` clauses are allowed.
-3. The call keeps the default `empty => 'all'`, and each focused column reaches the aggregate unchanged.
+1. Between the filter that holds the `selected` call and the aggregate, there are only projections, filters, and aliases of immutable single-row expressions, and shared nodes of avenger-datafusion-shared, and no other expression reads the selection. A scalar subquery there is immutable when it reads no column of the query outside it, computes nothing volatile, and does not read the selection, such as the extent of a `bin`.
+2. The `selected` call is a condition of its own among the conditions that the filter joins with `AND`. A `NOT` or an `OR` over the call runs directly, because a rollup keeps the cells that the moving clauses cover.
+3. The groups and the arguments of the aggregate are immutable too. The bins of a histogram whose extent follows the selection are not, so its bars run directly.
+4. Every aggregate has an aggregate-state family (`count`, `sum`, `min`, `max`, `avg`, and the variance and standard deviation functions), under any number of aliases, without `DISTINCT`, an aggregate `ORDER BY`, or grouping sets. `FILTER` clauses are allowed.
+5. The call keeps the default `empty => 'all'`, and each focused column reaches the aggregate unchanged.
 
 The operators above the aggregate, such as a mark aggregate, a window, or a limit, stay as they are, because the rollup has the aggregate's schema.
+
+A shared node between the filter and the aggregate is made again in the cells subplan, over the filter that skips the moving owner. The cells of the aggregates that read one shared input therefore read one new node, as the plans of avenger-sql's marks do: a mark reads its filtered rows once for its aggregate and once for the count of its rows.
 
 ### The guard and the contract
 

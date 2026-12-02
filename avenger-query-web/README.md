@@ -16,6 +16,10 @@ const view = await ChartView.create(canvas, charts[0], {
   onChange: async (change) => {
     if (graph.change(change.bytes)) redraw(await graph.run());
   },
+  // The selection that is about to move: the graph aggregates its rows into cells once.
+  onFocus: async (focus) => {
+    if (graph.focus(1, focus.bytes)) await graph.run();
+  },
   reports: "every",
 });
 ```
@@ -23,7 +27,8 @@ const view = await ChartView.create(canvas, charts[0], {
 - `new ChartGraph(bytes)` reads a document's file, as avenger-cli's Quarto engine writes it. It throws for bytes of no file, or of a file whose plans name a function or a node that the library lacks.
 - `reads` gives the names of the selections that the graph's queries read, and `variableReads` the names of the variables that they read, directly or through a value that the document computes from them, as a `SET` does.
 - `change(bytes)` takes the selections and the variables of a view's change message and returns whether the graph reads one of them. A change that sets only a variable that no query reads returns false, so the page does not run the graph for it. A change holds one value for each variable that it sets, and the call fails for another count, as a window of `avenger view` does.
-- `run()` resolves to each chart's bytes, or `null`, for the clauses and the values that it took. The first run computes nothing, since the file holds each chart's rows for empty selections and the first values of the variables. A value of another type than its variable is no value of a run, which takes the first value of the variable in its place and does not fail.
+- `focus(view, bytes)` takes the focus of a view, the bytes that its `onFocus` gives, with a number that the page gives the view: the selection that is about to move there, where the pointer rests or presses, or none. The graph holds the latest focus and runs with it, and only the view that holds it clears it, so the report that the pointer left one view does not clear the focus of the view that it entered. `undefined` in place of the bytes clears the focus of a view that went away. The call returns whether the latest focus is new and the graph reads its selection. The page then runs the graph once: the run aggregates the rows that the queries filter by the selection into cells, by the cells of a box or by the keys of a point selection, and changes no chart. Each run with the focus reads those cells and not the rows, for the charts that the cells answer, as avenger-query-graph's README describes. A change writes a box by its ends alone, and the graph gives the box its cells again from the grid of the focus, and keeps them when the pointer leaves, so the runs with a focus and the runs without one select the same rows.
+- `run()` resolves to each chart's bytes, or `null`, for the clauses and the values that it took, with the latest focus. The first run computes nothing, since the file holds each chart's rows for empty selections and the first values of the variables. A value of another type than its variable is no value of a run, which takes the first value of the variable in its place and does not fail.
 - `ChartView`, `addFonts`, and the element are avenger-chart-web's.
 
 The `<avenger-chart>` element of avenger-chart-web draws an element with a `graph` attribute from its graph when the page loads this library, through `start`'s `glue` and `wasm`, `avenger_query_web.js` and `avenger_query_web_bg.wasm`, as avenger-chart-web's README describes.
@@ -52,6 +57,6 @@ The build of the Quarto runtime measured these sizes on 2026-11-27, with avenger
 
 | File | Raw | gzip | Brotli |
 |---|---|---|---|
-| `avenger_query_web_bg.wasm` | 25.31 MB | 8.76 MB | 5.67 MB |
+| `avenger_query_web_bg.wasm` | 25.33 MB | 8.77 MB | 5.67 MB |
 
 Over avenger-chart-web's module, which is 2.53 MB as Brotli, it holds DataFusion's logical plans with their decoder, optimizer, and planner, the operators and the functions that the plans of charts reach, the query graph, the functions of avenger's marks and compositions, and the functions of avenger-sql's library and the transforms, which a page builds from their names and state.

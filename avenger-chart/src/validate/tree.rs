@@ -539,7 +539,7 @@ impl Checker<'_> {
                         ));
                     }
                 }
-                positive(interval.cell, &format!("{path}.interval.cell"))?;
+                non_negative(interval.cell, &format!("{path}.interval.cell"))?;
             }
             Some(select::Type::Point(points)) => {
                 if points.keys.is_empty() {

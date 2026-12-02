@@ -16,7 +16,9 @@ use avenger_chart_app::ScaleIdentity;
 use crate::exec::Exec;
 use avenger_app::app::{AvengerApp, Changes};
 use avenger_chart::Chart;
-use avenger_chart_app::{ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Layout};
+use avenger_chart_app::{
+    ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Layout, SelectionFocus,
+};
 use avenger_common::cursor::CursorIcon;
 use avenger_common::time::Instant;
 use avenger_eventstream::window::{Key, MouseButton, WindowEvent, WindowResizeEvent};
@@ -32,6 +34,10 @@ use crate::state::{chart_state, ChartState};
 
 /// A host's callback that hears the changes of a chart's gestures.
 pub(crate) type OnChange = Arc<dyn Fn(&ChartChange) + Send + Sync>;
+
+/// A host's callback that hears the focus of a chart: the selection that is about to move, or
+/// `None` when none is.
+pub(crate) type OnFocus = Arc<dyn Fn(Option<&SelectionFocus>) + Send + Sync>;
 
 /// Where a live chart stands, which decides its height and its wheel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +75,21 @@ impl Kept {
     }
 }
 
+/// The callback of a chart's focus, and whether the chart last reported one. A chart that goes
+/// away while it holds a focus reports that it holds none, so its host prepares no more for it.
+struct Focused {
+    on_focus: OnFocus,
+    held: Arc<AtomicBool>,
+}
+
+impl Drop for Focused {
+    fn drop(&mut self) {
+        if self.held.swap(false, Ordering::SeqCst) {
+            (self.on_focus)(None);
+        }
+    }
+}
+
 /// A chart app in a rectangle of egui.
 pub struct LiveChart {
     app: AvengerApp<ChartAppState>,
@@ -76,6 +97,8 @@ pub struct LiveChart {
     place: Place,
     /// The views and the modes that the chart's changes reported.
     kept: Arc<Mutex<Kept>>,
+    /// What takes back the focus of a chart that goes away.
+    _focus: Option<Focused>,
     texture: Texture,
     painter: Painter,
     /// Whether the app's scenes changed since the texture drew them.
@@ -114,6 +137,7 @@ impl LiveChart {
         ctx: &egui::Context,
         state: &RenderState,
         on_change: Option<OnChange>,
+        on_focus: Option<OnFocus>,
     ) -> Result<Self, String> {
         let dimensions = gpu::dimensions(egui::vec2(size[0], size[1]), ctx.pixels_per_point());
         let updates = ChartUpdates::new();
@@ -135,6 +159,20 @@ impl LiveChart {
                     on_change(change);
                 }
             })
+        };
+        let focus = on_focus.map(|on_focus| Focused {
+            on_focus,
+            held: Arc::new(AtomicBool::new(false)),
+        });
+        let app = match &focus {
+            Some(Focused { on_focus, held }) => {
+                let (on_focus, held) = (on_focus.clone(), held.clone());
+                app.on_focus(move |focus| {
+                    held.store(focus.is_some(), Ordering::SeqCst);
+                    on_focus(focus);
+                })
+            }
+            None => app,
         };
         let app = app.build();
         let app = runtime.block_on(app).map_err(|error| error.to_string())?;
@@ -158,6 +196,7 @@ impl LiveChart {
             updates,
             place,
             kept,
+            _focus: focus,
             dirty: true,
             loading: false,
             refresh,

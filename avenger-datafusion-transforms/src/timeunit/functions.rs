@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use crate::utils::PartitionValue;
-use crate::window::{Output, PartitionedCall, Transform, placeholder, plan_partitioned};
+use crate::window::{Output, PartitionedCall, Reads, Transform, placeholder, plan_partitioned};
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, Int64Array, UInt8Array, UInt64Array};
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{
@@ -31,10 +31,10 @@ pub struct TimeUnitCall {
 
 /// The placeholder window of a call of `timeunit`, whose arguments are the value and the
 /// struct of its options, from [`options`], and whose `PARTITION BY` gives the window
-/// partitions. `gives_unit` tells whether the call gives a unit, which plans the units without
-/// an aggregate. [`crate::plan_windows`] plans it.
-pub fn window(gives_unit: bool) -> Arc<WindowUDF> {
-    placeholder("timeunit".to_string(), Transform::TimeUnit { gives_unit })
+/// partitions. `reads` tells what the call reads for its unit: nothing for a call that gives a
+/// unit, which plans the units without an aggregate. [`crate::plan_windows`] plans it.
+pub fn window(reads: Reads) -> Arc<WindowUDF> {
+    placeholder("timeunit".to_string(), Transform::TimeUnit { reads })
 }
 
 /// The plan of `input` with the column `output`, the time unit of each row by `call`, after the
@@ -51,7 +51,7 @@ pub fn plan(input: LogicalPlan, call: TimeUnitCall, output: Column) -> Result<Lo
         gives_unit: options.unit.is_some(),
         options: options.expr(),
     };
-    plan_partitioned(input, &partition, vec![(call, output)])
+    plan_partitioned(input, None, &partition, vec![(call, output)])
 }
 
 /// The field `name` of the time units of the values of `input`, which checks the options when

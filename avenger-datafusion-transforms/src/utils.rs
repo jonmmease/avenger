@@ -18,7 +18,7 @@ use datafusion::logical_expr::{
 };
 use datafusion::optimizer::{ApplyOrder, OptimizerConfig, OptimizerRule};
 
-use avenger_datafusion_shared::shared;
+use avenger_datafusion_shared::{as_shared, shared};
 
 // ---------------------------------------------------------------------------------------
 // Structs and options
@@ -46,11 +46,13 @@ pub(crate) struct PartitionValue {
 /// The input with each value of [`PartitionValue`] for each row: without keys, each value is a
 /// scalar subquery of the input; with keys, one aggregate of the input by the keys, joined back
 /// to the rows on the keys, where NULL keys match, as PARTITION BY puts them in one partition.
-/// The rows and the values read one run of the input, through a shared node. `name` names the
-/// aliases. Returns the builder of the input or the join, and the expression
-/// of each value.
+/// The rows and the values read one run of the input, through a shared node. With `source`, a
+/// plan with the columns of the input whose rows hold the rows of the input, the values are
+/// those of the partitions of its rows. `name` names the aliases.
+/// Returns the builder of the input or the join, and the expression of each value.
 pub(crate) fn partition_values(
     input: LogicalPlan,
+    source: Option<LogicalPlan>,
     keys: &[Column],
     values: Vec<PartitionValue>,
     name: &str,
@@ -58,12 +60,20 @@ pub(crate) fn partition_values(
     if values.is_empty() {
         return Ok((LogicalPlanBuilder::from(input), vec![]));
     }
-    // The rows and the values of their partitions read one run of the input.
-    let input = shared(input);
+    // The rows and the values of their partitions read one run of the input, and the values of
+    // a source read one run of the source.
+    let (input, source) = match source {
+        Some(source) if as_shared(&source).is_some() => (input, source),
+        Some(source) => (input, shared(source)),
+        None => {
+            let input = shared(input);
+            (input.clone(), input)
+        }
+    };
     if keys.is_empty() {
         let mut exprs = Vec::with_capacity(values.len());
         for v in values {
-            let subquery = LogicalPlanBuilder::from(input.clone())
+            let subquery = LogicalPlanBuilder::from(source.clone())
                 .aggregate(Vec::<Expr>::new(), v.aggregates)?
                 .project(vec![v.value])?
                 .build()?;
@@ -93,7 +103,7 @@ pub(crate) fn partition_values(
         projection.push(v.value.alias(&alias));
         exprs.push(Expr::Column(Column::new(Some(partitions.as_str()), alias)));
     }
-    let per_partition = LogicalPlanBuilder::from(input.clone())
+    let per_partition = LogicalPlanBuilder::from(source)
         .aggregate(group, aggregates)?
         .project(projection)?
         .alias(partitions.as_str())?

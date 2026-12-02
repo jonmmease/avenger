@@ -1,16 +1,65 @@
 //! A reader's changes of a chart in the format: the clauses of avenger-selection and the identities
 //! of scales as a [`ChartChange`](avenger_chart::proto::ChartChange) holds them, for a host that
-//! sends the changes to the host that builds the chart, such as a page to its server.
+//! sends the changes to the host that builds the chart, such as a page to its server. And the
+//! grids of avenger-selection as a [`SelectionFocus`](avenger_chart::proto::SelectionFocus) holds
+//! them, for a host that sends the focus of a selection to the host that runs the chart's queries.
 
+use std::sync::Arc;
+
+use arrow::array::Float64Array;
 use avenger_chart::{
     builder::Value,
     proto::{self, plot_key, scale_key},
     resolve::{Id, Identity},
-    ChangeMessage,
+    ChangeMessage, FocusMessage,
 };
-use avenger_selection::Clause;
+use avenger_scales::scales::{ConfiguredScale, ScaleConfig};
+use avenger_selection::{Clause, PixelGrid};
 
-use crate::{convert::selection, EvalError, ScaleIdentity};
+use crate::{convert::scale, convert::selection, EvalError, ScaleIdentity};
+
+/// The grid of the format of `grid`: the type of its scale with each of its options, the domain
+/// of the scale, its range in pixels, and its cells. `None` for a grid whose scale the format's
+/// grid does not hold: a custom scale, a scale that is not continuous, or a scale whose range is
+/// not two positions.
+pub fn grid_to_format(grid: &PixelGrid) -> Option<proto::PixelGridBuilder> {
+    let (start, end) = grid.scale.numeric_interval_range().ok()?;
+    let scale =
+        scale::continuous_type(&grid.scale)?.explicit(Value::list(grid.scale.domain().clone()));
+    Some(
+        proto::PixelGrid::new(scale)
+            .range_start(start)
+            .range_end(end)
+            .origin(grid.origin)
+            .cell(grid.cell),
+    )
+}
+
+/// The grid of avenger-selection of `grid`, a grid of `focus`, whose values the domain of its
+/// scale reads. Its scale gives each value the position that the scale of the grid's sender
+/// gives it, so the two give a value one cell.
+pub fn grid_from_format(focus: &FocusMessage, grid: &proto::PixelGrid) -> PixelGrid {
+    let spec = grid.scale.as_ref().expect("a valid grid has a scale");
+    let scale_type = spec.r#type.as_ref().expect("a valid scale has a type");
+    let (scale_impl, options) =
+        scale::continuous(scale_type).expect("the scale of a valid grid is continuous");
+    let Some(proto::scale::Domain::Explicit(domain)) = &spec.domain else {
+        panic!("the scale of a valid grid has an explicit domain");
+    };
+    PixelGrid {
+        scale: ConfiguredScale {
+            scale_impl,
+            config: ScaleConfig {
+                domain: focus.list_elements(domain),
+                range: Arc::new(Float64Array::from(vec![grid.range_start, grid.range_end])),
+                options,
+                context: Default::default(),
+            },
+        },
+        origin: grid.origin,
+        cell: grid.cell,
+    }
+}
 
 /// The clause of the format of `clause`, with the values of its conditions and its partition. A
 /// range or a polygon goes without its cells, since a box snaps its ends to the cells that it

@@ -1,0 +1,205 @@
+//! The state of a document's graph in a page: the clauses of its selections and the values of its
+//! variables, as the changes of its views write them, and the latest focus of its views. The
+//! page's [`ChartGraph`](crate::ChartGraph) holds one, and the tests run one natively.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use arrow::array::Array;
+use avenger_chart::{results::is_chart_field, ChangeMessage, FocusMessage};
+use avenger_chart_app::{ChartChange, SelectionFocus};
+use avenger_query_graph::chart_graph::ChartGraph;
+use avenger_selection::{Clause, Condition, Focus};
+use datafusion_common::ScalarValue;
+
+/// A document's graph with what its runs read: the clauses and the values that the changes of
+/// its views wrote, and the latest focus of its views.
+pub struct GraphSession {
+    graph: ChartGraph,
+    clauses: BTreeMap<String, Vec<Clause>>,
+    /// The values that the widgets set, by the names of their variables.
+    variables: BTreeMap<String, ScalarValue>,
+    reads: BTreeSet<String>,
+    variable_reads: BTreeSet<String>,
+    /// The latest focus that a view reported, the selection that is about to move there, with
+    /// the number of the view.
+    focus: Option<(u32, Focus)>,
+}
+
+/// What a run reads, as [`GraphSession::inputs`] gives it, so a run does not hold the session
+/// while it waits.
+pub struct RunInputs {
+    graph: ChartGraph,
+    clauses: BTreeMap<String, Vec<Clause>>,
+    variables: BTreeMap<String, ScalarValue>,
+    focus: Option<Focus>,
+}
+
+impl GraphSession {
+    /// Reads the file `bytes` of a baked graph, and compiles its plans in a baked graph's
+    /// session. It fails for bytes of no file, or of a file whose plans name a function or a
+    /// node that the library lacks.
+    pub fn new(bytes: &[u8]) -> Result<Self, String> {
+        let graph = avenger_sql::bake::baked_session()
+            .and_then(|session| ChartGraph::decode(bytes, &session.state()))
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            reads: graph.reads(),
+            variable_reads: graph.variable_reads(),
+            graph,
+            clauses: BTreeMap::new(),
+            variables: BTreeMap::new(),
+            focus: None,
+        })
+    }
+
+    /// The names of the selections that the graph's queries read.
+    pub fn reads(&self) -> &BTreeSet<String> {
+        &self.reads
+    }
+
+    /// The names of the variables that the graph's queries read, directly or through a value
+    /// that the document computes from them.
+    pub fn variable_reads(&self) -> &BTreeSet<String> {
+        &self.variable_reads
+    }
+
+    /// The latest focus of the views.
+    pub fn focus(&self) -> Option<&Focus> {
+        self.focus.as_ref().map(|(_, focus)| focus)
+    }
+
+    /// Takes the clauses of the selections that the change message `bytes` writes, and the
+    /// values of the variables that it sets. Returns whether a selection or a variable that the
+    /// graph reads changed.
+    ///
+    /// A change writes a range by its ends alone. A range of the focused owner takes its cells
+    /// again from the grid of the focus, and a range that the session held with cells, of the
+    /// same owner and the same ends, keeps them. So the runs with a focus and the runs without
+    /// one select the same rows, and the cells of a box that its plot's pointer left stay.
+    pub fn change(&mut self, bytes: Vec<u8>) -> Result<bool, String> {
+        let message = ChangeMessage::from_bytes(bytes).map_err(|error| error.to_string())?;
+        let change = ChartChange::from_message(&message).map_err(|error| error.to_string())?;
+        let mut read = false;
+        for (name, written) in change.selections {
+            read |= self.reads.contains(&name);
+            let written = match self.focus().filter(|focus| focus.selection == name) {
+                Some(focus) => focus.with_cells(&written),
+                None => written,
+            };
+            let held = self.clauses.remove(&name).unwrap_or_default();
+            self.clauses.insert(name, with_held_cells(written, &held));
+        }
+        for (name, value) in change.variables {
+            let value = avenger_sql::analysis::widget_value(&name, &value)?;
+            read |= self.variable_reads.contains(&name);
+            self.variables.insert(name, value);
+        }
+        Ok(read)
+    }
+
+    /// Takes the focus of the view `view`, the bytes of a focus message, as the view's `onFocus`
+    /// gives it: the selection that is about to move there, or a message without one, which
+    /// clears the focus only when that view holds it. So does `None`, for a view that went away.
+    /// Returns whether the latest focus is new and the graph reads its selection: a page then
+    /// runs the graph once, so that the cells of the focus are ready before the first move.
+    pub fn focused(&mut self, view: u32, bytes: Option<Vec<u8>>) -> Result<bool, String> {
+        let focus = match bytes {
+            Some(bytes) => {
+                let message = FocusMessage::from_bytes(bytes).map_err(|error| error.to_string())?;
+                SelectionFocus::from_message(&message).and_then(|focus| focus.focus())
+            }
+            None => None,
+        };
+        let before = self.focus().cloned();
+        match focus {
+            Some(focus) => self.focus = Some((view, focus)),
+            None => {
+                if self.focus.as_ref().is_some_and(|(held, _)| *held == view) {
+                    self.focus = None;
+                }
+            }
+        }
+        Ok(self.focus().is_some_and(|focus| {
+            before.as_ref() != Some(focus) && self.reads.contains(&focus.selection)
+        }))
+    }
+
+    /// What a run reads now: the clauses, the values, and the latest focus.
+    pub fn inputs(&self) -> RunInputs {
+        RunInputs {
+            graph: self.graph.clone(),
+            clauses: self.clauses.clone(),
+            variables: self.variables.clone(),
+            focus: self.focus().cloned(),
+        }
+    }
+}
+
+impl RunInputs {
+    /// Runs the graph, and gives the chart of each of its outputs, in order: the bytes of the
+    /// first chart of the output's first row, or `None` for an output without a chart.
+    pub async fn run(self) -> Result<Vec<Option<Vec<u8>>>, String> {
+        let outputs = (self.graph)
+            .run(&self.clauses, &self.variables, self.focus.as_ref())
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok((outputs.iter())
+            .map(|batches| {
+                let batch = batches.iter().find(|batch| batch.num_rows() > 0)?;
+                let schema = batch.schema();
+                let column = (schema.fields().iter()).position(|field| is_chart_field(field))?;
+                chart_bytes(batch.column(column).as_ref())
+            })
+            .collect())
+    }
+}
+
+/// `written` where each range without cells takes the cells of the range of `held` of the same
+/// owner, column, and ends.
+fn with_held_cells(mut written: Vec<Clause>, held: &[Clause]) -> Vec<Clause> {
+    for clause in &mut written {
+        let before = (held.iter())
+            .find(|held| held.owner == clause.owner && held.partition == clause.partition);
+        let Some(before) = before else {
+            continue;
+        };
+        for condition in &mut clause.conditions {
+            let Condition::Range {
+                column,
+                ends,
+                cells: cells @ None,
+                ..
+            } = condition
+            else {
+                continue;
+            };
+            *cells = before.conditions.iter().find_map(|held| match held {
+                Condition::Range {
+                    column: known,
+                    ends: known_ends,
+                    cells: Some(cells),
+                    ..
+                } if known == column && known_ends.to_data() == ends.to_data() => {
+                    Some(cells.clone())
+                }
+                _ => None,
+            });
+        }
+    }
+    written
+}
+
+/// The bytes of the first chart of `column`, a column of charts.
+fn chart_bytes(column: &dyn Array) -> Option<Vec<u8>> {
+    use arrow::array::AsArray;
+    use arrow::datatypes::DataType;
+    if column.is_null(0) {
+        return None;
+    }
+    match column.data_type() {
+        DataType::BinaryView => Some(column.as_binary_view().value(0).to_vec()),
+        DataType::Binary => Some(column.as_binary::<i32>().value(0).to_vec()),
+        DataType::LargeBinary => Some(column.as_binary::<i64>().value(0).to_vec()),
+        _ => None,
+    }
+}
