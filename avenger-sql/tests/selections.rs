@@ -886,3 +886,35 @@ FROM penguins
         "{errors:?}"
     );
 }
+
+#[tokio::test]
+async fn a_click_through_bins_selects_their_range() {
+    let histogram = |tool: &str| {
+        format!(
+            "DECLARE picks SELECTION;
+FROM penguins
+|> AGGREGATE mark_bar(x => bin(body_mass_g), y => COUNT(*),
+     tools => [select(picks, type => {tool})]) AS chart"
+        )
+    };
+    pass::charts(&histogram("point(channels => ['x'], toggle => TRUE)")).await;
+    pass::charts(&histogram("point(channels => ['x', 'y'])")).await;
+    // With `toggle`, the bins are the one channel of the click, and a lasso selects through no
+    // bins.
+    for (tool, reason) in [
+        (
+            "point(channels => ['x', 'y'], toggle => TRUE)",
+            "the one channel of a point selection with `toggle`",
+        ),
+        (
+            "lasso(channels => ['x'])",
+            "a lasso does not select through",
+        ),
+    ] {
+        let errors = pass::run(&histogram(tool)).await.unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.contains(reason)),
+            "{tool}: {errors:?}"
+        );
+    }
+}

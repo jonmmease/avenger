@@ -1524,6 +1524,32 @@ impl ChartEvaluator {
         let layer = layers.get(layer.unwrap_or(0))?;
         Some(layer.layer.keys().to_vec())
     }
+    /// The columns `columns` of the rows that a layer draws, for a tool of the plot at index
+    /// `plot`, or of its layer at the position `layer`: of the first such layer whose rows hold
+    /// every column. A point selection through a channel of spans reads the bins that its layer
+    /// draws from them.
+    pub fn drawn_columns(
+        &self,
+        plot: usize,
+        layer: Option<usize>,
+        columns: &[String],
+    ) -> Option<Vec<ArrayRef>> {
+        let resolved = self.chart.resolve();
+        let layers = resolved.tree.plots.get(plot)?.layers.clone();
+        let layers = match layer {
+            Some(position) => {
+                let index = layers.start + position;
+                index..(index + 1).min(layers.end)
+            }
+            None => layers,
+        };
+        layers.into_iter().find_map(|index| {
+            let rows = self.drawn.get(index)?;
+            (columns.iter())
+                .map(|column| rows.column_by_name(column).cloned())
+                .collect()
+        })
+    }
 
     /// The distinct keys of the lumps of the column `column` that the layers of the plot at index
     /// `plot` draw, a struct of each lump's `value` and `other`, in their first order, or `None`

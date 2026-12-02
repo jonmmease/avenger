@@ -221,11 +221,17 @@ message PointSelect {
   // hold, and of NULL when the plot's rows hold NULL lumps, which a lump writes with
   // `'nulls', 'drop'`. A query that removes the NULL lumps before the chart leaves NULL in the
   // Other group of the selection. Each of these conditions names the column before its lumps, so
-  // it selects the rows of a plot that draws no lumps. A channel of spans, such as bins, is not a
-  // channel of a point selection.
+  // it selects the rows of a plot that draws no lumps.
+  //
+  // A channel of spans, such as the bins of a histogram, records a range of its column: a click
+  // selects the values from the start of the clicked span to before its end. With `toggle`, a
+  // click with Shift on a span outside the range extends the range to it, on the span at an end
+  // of the range takes that span out, and on a span inside the range changes nothing. So the
+  // selection is one range, whose ends are edges of spans. A channel of spans is the one channel
+  // of a selection with `toggle`.
   repeated Channel channels = 1;
   // Whether a click with Shift adds the instance to the selection, or removes it when the
-  // selection holds it, instead of replacing the selection.
+  // selection holds it. Without it, a click with Shift replaces the selection, as a click does.
   bool toggle = 2;
 }
 

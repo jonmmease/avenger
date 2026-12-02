@@ -1616,8 +1616,8 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
             format!(
                 "FROM readings\n|> WHERE selected(brush, exclude => '{column}')\n\
                  |> AGGREGATE mark_bar(x => bin({column}, maxbins => 40), y => COUNT(*), \
-                 id => '{column}', keys => ['{column}'],\n     \
-                 tools => [select(brush, type => point())]) AS chart;\n"
+                 id => '{column}',\n     \
+                 tools => [select(brush, type => point(channels => ['x']))]) AS chart;\n"
             )
         };
         let text = format!(

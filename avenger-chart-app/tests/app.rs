@@ -622,6 +622,108 @@ async fn a_click_of_the_null_bar_of_a_lump_selects_null_and_the_other_bar_leaves
     assert_eq!(cylinders_set(&app), (vec![None, Some(4), Some(8)], true));
 }
 
+/// The counts of four bins of ten along `mass`, a column of spans from 0 to 40.
+fn histogram() -> RecordBatch {
+    use arrow::datatypes::{DataType, Field, Fields};
+    let edge = |name: &str| Field::new(name, DataType::Float64, true);
+    let bins = arrow::array::StructArray::new(
+        Fields::from(vec![edge("start"), edge("end")]),
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 10.0, 20.0, 30.0])),
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0, 40.0])),
+        ],
+        None,
+    );
+    RecordBatch::try_from_iter([
+        ("mass", Arc::new(bins) as arrow::array::ArrayRef),
+        (
+            "count",
+            Arc::new(Float64Array::from(vec![4.0, 8.0, 6.0, 2.0])),
+        ),
+    ])
+    .unwrap()
+}
+
+/// An app of the bars of the histogram, with the point selection `points` named `brush`.
+async fn histogram_app(points: PointSelectBuilder) -> AvengerApp<ChartAppState> {
+    let bars = CartesianLayer::bar(
+        histogram(),
+        BarMark::builder().x("mass").x2("mass").y("count"),
+    );
+    let chart = Chart::builder(
+        Plot::cartesian([bars])
+            .id("plot")
+            .tools([Select::point("brush", points)]),
+    )
+    .selections([Selection::new("brush", SelectionResolution::Intersect)])
+    .build()
+    .unwrap();
+    app(chart).await.0
+}
+
+/// The middle of the bar of the bin `bin` of the histogram.
+fn bin_of(app: &AvengerApp<ChartAppState>, bin: usize) -> [f32; 2] {
+    let plot = &app.state().plots()[0];
+    let x: arrow::array::ArrayRef = Arc::new(Float64Array::from(vec![bin as f64 * 10.0 + 5.0]));
+    let y: arrow::array::ArrayRef = Arc::new(Float64Array::from(vec![1.0]));
+    let [x, y] = plot.coords.pixels([&x, &y]).unwrap();
+    [plot.rect[0] + x.value(0), plot.rect[1] + y.value(0)]
+}
+
+/// The ends of the one range of `mass` that the selection `brush` holds, which leaves out its
+/// end, or `None` without a clause.
+fn mass_range(app: &AvengerApp<ChartAppState>) -> Option<(f64, f64)> {
+    let clauses = brush(app);
+    let clause = clauses.first()?;
+    let [avenger_selection::Condition::Range {
+        column,
+        ends,
+        exclude_end: true,
+        cells: None,
+        ..
+    }] = &clause.conditions[..]
+    else {
+        panic!("a range without its end, and not {:?}", clause.conditions);
+    };
+    assert_eq!(column, "mass");
+    let ends = ends.as_any().downcast_ref::<Float64Array>().unwrap();
+    Some((ends.value(0), ends.value(1)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_through_bins_selects_a_range_that_a_shift_click_extends_and_shrinks() {
+    let points = PointSelect::builder().channels([Channel::X]).toggle(true);
+    let mut app = histogram_app(points).await;
+    // A click selects the range of its bin.
+    let at = bin_of(&app, 1);
+    click_at(&mut app, at).await;
+    assert_eq!(mass_range(&app), Some((10.0, 20.0)));
+    // Each click with Shift, and the range after it: a bin outside the range extends the range
+    // to it, a bin inside it changes nothing, a bin at an end leaves it, and the only bin
+    // clears the selection.
+    for (bin, range) in [
+        (3, Some((10.0, 40.0))),
+        (2, Some((10.0, 40.0))),
+        (3, Some((10.0, 30.0))),
+        (1, Some((20.0, 30.0))),
+        (2, None),
+    ] {
+        std::thread::sleep(Duration::from_millis(600));
+        let at = bin_of(&app, bin);
+        send(&mut app, shift_click(at)).await;
+        assert_eq!(mass_range(&app), range, "after the bin {bin}");
+    }
+    // Without `toggle`, a click with Shift replaces the selection, as a click does.
+    let mut app = histogram_app(PointSelect::builder().channels([Channel::X])).await;
+    let at = bin_of(&app, 0);
+    click_at(&mut app, at).await;
+    assert_eq!(mass_range(&app), Some((0.0, 10.0)));
+    std::thread::sleep(Duration::from_millis(600));
+    let at = bin_of(&app, 2);
+    send(&mut app, shift_click(at)).await;
+    assert_eq!(mass_range(&app), Some((20.0, 30.0)));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_click_through_the_fill_selects_the_instances_of_that_fill() {
     let counts = RecordBatch::try_from_iter([

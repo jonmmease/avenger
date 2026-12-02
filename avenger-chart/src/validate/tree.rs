@@ -647,7 +647,7 @@ fn keyed(layers: &[(LayerRef, &RecordBatch)], path: &str) -> Result<()> {
 /// Checks the channels of a point selection or a lasso at `path`, which acts on `layers`: each
 /// is a first channel that a layer draws with a field, once. `toggle` is whether a point
 /// selection toggles, and `None` for a lasso. A channel of lumps is the one channel of a point
-/// selection, and no channel of a lasso. A channel of spans is no channel of either.
+/// selection, and so is a channel of spans of one that toggles. Neither is a channel of a lasso.
 fn through(
     channels: &[i32],
     toggle: Option<bool>,
@@ -703,10 +703,12 @@ fn through(
             .iter()
             .any(|data_type| crate::lump::is_lump(data_type));
         let reason = match (spans, lumps, toggle) {
-            (true, _, _) => {
-                "draws spans, such as bins, which a click and a lasso do not select through"
-            }
+            (true, _, None) => "draws spans, such as bins, which a lasso does not select through",
             (_, true, None) => "draws lumps, which a lasso does not select through",
+            (true, _, Some(true)) if channels.len() != 1 => {
+                "draws spans, such as bins, so it is the one channel of a point selection with \
+                 `toggle`"
+            }
             (_, true, Some(_)) if channels.len() != 1 => {
                 "draws lumps, so it is the point selection's one channel"
             }
