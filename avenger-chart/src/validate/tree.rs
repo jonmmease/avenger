@@ -4,14 +4,14 @@
 use arrow::{datatypes::DataType, record_batch::RecordBatch};
 
 use super::{
-    classes, fail, label_settings, named, non_negative, positive, shown_labels, size, title,
-    within, Checker, Result, REQUIRED,
+    classes, fail, label_settings, non_negative, positive, shown_labels, size, title, within,
+    Checker, Result, REQUIRED,
 };
 use crate::{
     layer::{CoordKind, LayerRef},
     proto::{
-        self, layer_tool, node::Node, plot::Coord, projection, select, spherical_clip, tool, track,
-        Channel, ProjectionType,
+        self, encoding::Kind, layer_tool, node::Node, plot::Coord, projection, select,
+        spherical_clip, tool, track, Channel, ProjectionType,
     },
 };
 
@@ -202,6 +202,14 @@ impl Checker<'_> {
             let table = tables[index].expect(REQUIRED);
             self.values.partition(layer.partition(), &path)?;
             let layer_scope = scope.with(layer.partition(), false);
+            for (position, key) in layer.keys().iter().enumerate() {
+                column_type(
+                    key,
+                    &[table],
+                    &layer_scope,
+                    &format!("{path}.keys[{position}]"),
+                )?;
+            }
             for (position, tool) in layer.tools().iter().enumerate() {
                 let path = format!("{path}.tools[{position}]");
                 match tool.kind.as_ref() {
@@ -211,7 +219,7 @@ impl Checker<'_> {
                     Some(layer_tool::Kind::Select(select)) => self.select(
                         select,
                         kind,
-                        &[table],
+                        &[(*layer, table)],
                         &layer_scope,
                         &format!("{path}.select"),
                     )?,
@@ -232,6 +240,10 @@ impl Checker<'_> {
             self.layer(*layer, table, &path)?;
         }
         self.widgets(&plot.widgets, path)?;
+        // The layers that draw rows, each with its table, which a tool of the plot acts on.
+        let drawn: Vec<(LayerRef, &RecordBatch)> = (layers.iter().zip(&tables))
+            .filter_map(|(layer, table)| Some((*layer, (*table)?)))
+            .collect();
         let tables: Vec<&RecordBatch> = tables.into_iter().flatten().collect();
         let mut navigations = 0;
         for (index, tool) in plot.tools.iter().enumerate() {
@@ -264,7 +276,7 @@ impl Checker<'_> {
                     self.tooltip(tooltip, &tables, &scope, &format!("{path}.tooltip"))?
                 }
                 Some(tool::Kind::Select(select)) => {
-                    self.select(select, kind, &tables, &scope, &format!("{path}.select"))?
+                    self.select(select, kind, &drawn, &scope, &format!("{path}.select"))?
                 }
                 None => unreachable!("{REQUIRED}"),
             }
@@ -510,7 +522,7 @@ impl Checker<'_> {
         &self,
         select: &proto::Select,
         kind: CoordKind,
-        tables: &[&RecordBatch],
+        layers: &[(LayerRef, &RecordBatch)],
         scope: &Scope,
         path: &str,
     ) -> Result<()> {
@@ -540,49 +552,169 @@ impl Checker<'_> {
                     }
                 }
                 non_negative(interval.cell, &format!("{path}.interval.cell"))?;
+                let positions = kind.positions();
+                let covered = (positions.iter().copied()).filter(|position| {
+                    interval.channels.is_empty() || interval.channels.contains(&(*position as i32))
+                });
+                for channel in covered {
+                    recorded(channel, layers, &format!("{path}.interval.channels"))?;
+                }
             }
             Some(select::Type::Point(points)) => {
-                if points.keys.is_empty() {
-                    return Err(fail(
-                        format!("{path}.point.keys"),
-                        "a point selection has a key column or more",
-                    ));
-                }
-                for (index, key) in points.keys.iter().enumerate() {
-                    let path = format!("{path}.point.keys[{index}]");
-                    let data_type = column_type(&key.column, tables, scope, &path)?;
-                    // A source is a column of the query's input, which the chart's tables need
-                    // not hold, so only its key is checked.
-                    let Some(source) = &key.source else {
-                        continue;
-                    };
-                    named(source, &format!("{path}.source"), "the source of a key")?;
-                    if points.keys.len() != 1 {
-                        return Err(fail(
-                            format!("{path}.source"),
-                            "a key with a source is the point selection's one key",
-                        ));
-                    }
-                    if !data_type.as_ref().is_some_and(crate::lump::is_lump) {
-                        return Err(fail(
-                            format!("{path}.source"),
-                            format!(
-                                "`{}` is a column of lumps, the one kind of key with a source",
-                                key.column
-                            ),
-                        ));
-                    }
+                let path = format!("{path}.point");
+                match points.channels.is_empty() {
+                    true => keyed(layers, &path)?,
+                    false => through(&points.channels, Some(points.toggle), layers, &path)?,
                 }
             }
             Some(select::Type::Lasso(lasso)) => {
-                for (index, key) in lasso.keys.iter().enumerate() {
-                    column_type(key, tables, scope, &format!("{path}.lasso.keys[{index}]"))?;
+                let path = format!("{path}.lasso");
+                if lasso.keyed && !lasso.channels.is_empty() {
+                    return Err(fail(
+                        path,
+                        "a keyed lasso selects by the `keys` of its layer, and names no `channels`",
+                    ));
                 }
+                if lasso.keyed {
+                    keyed(layers, &path)?;
+                }
+                through(&lasso.channels, None, layers, &path)?;
             }
             None => {}
         }
         Ok(())
     }
+}
+
+/// The column that a selection through `channel` records in each of `layers` that draws it with
+/// a field, which is one column: the `selection_field` of the layer's encoding, or its encoded
+/// column. `None` when no layer draws the channel with a field. A tool of a plot acts on each of
+/// its layers, so layers that record two columns through one channel are a failure.
+fn recorded(
+    channel: Channel,
+    layers: &[(LayerRef, &RecordBatch)],
+    path: &str,
+) -> Result<Option<String>> {
+    let mut found: Option<String> = None;
+    for (layer, _) in layers {
+        let Some(encoding) = layer.mark().and_then(|mark| mark.encoding(channel)) else {
+            continue;
+        };
+        let column = match (encoding.selection_field.as_str(), encoding.kind.as_ref()) {
+            ("", Some(Kind::DirectField(column) | Kind::ScaledField(column))) => column,
+            ("", _) => continue,
+            (field, _) => field,
+        };
+        match &found {
+            Some(other) if other != column => {
+                return Err(fail(
+                    path,
+                    format!(
+                        "the layers of the plot record `{other}` and `{column}` through `{}`: a \
+                         tool of a plot selects through a channel that its layers record as one \
+                         column",
+                        channel.field_name()
+                    ),
+                ));
+            }
+            _ => found = Some(column.to_string()),
+        }
+    }
+    Ok(found)
+}
+
+/// Checks a selection at `path` that selects instances by the keys of the `layers` that it acts
+/// on: its layer names keys, and a tool of a plot acts on layers that name the same keys.
+fn keyed(layers: &[(LayerRef, &RecordBatch)], path: &str) -> Result<()> {
+    let mut keys = layers.iter().map(|(layer, _)| layer.keys());
+    let Some(first) = keys.next().filter(|keys| !keys.is_empty()) else {
+        return Err(fail(
+            path,
+            "the selection selects instances by the `keys` of its layer, which names none: name \
+             the `channels` that it selects through, or give the layer its `keys`",
+        ));
+    };
+    match keys.all(|other| other == first) {
+        true => Ok(()),
+        false => Err(fail(
+            path,
+            "the layers of the plot name different `keys`: a tool of a plot selects instances by \
+             the keys that its layers share",
+        )),
+    }
+}
+
+/// Checks the channels of a point selection or a lasso at `path`, which acts on `layers`: each
+/// is a first channel that a layer draws with a field, once. `toggle` is whether a point
+/// selection toggles, and `None` for a lasso. A channel of lumps is the one channel of a point
+/// selection, and no channel of a lasso. A channel of spans is no channel of either.
+fn through(
+    channels: &[i32],
+    toggle: Option<bool>,
+    layers: &[(LayerRef, &RecordBatch)],
+    path: &str,
+) -> Result<()> {
+    for (index, raw) in channels.iter().enumerate() {
+        let path = format!("{path}.channels[{index}]");
+        let channel = Channel::try_from(*raw).unwrap_or_default();
+        let name = channel.field_name();
+        if crate::resolve::scale_channel(channel) != channel {
+            return Err(fail(
+                path,
+                format!(
+                    "`{name}` is the second channel of a pair, which a selection does not go \
+                     through"
+                ),
+            ));
+        }
+        if channels[..index].contains(raw) {
+            return Err(fail(path, format!("the selection names `{name}` twice")));
+        }
+        // The types of the columns that the layers draw through the channel.
+        let mut types = Vec::new();
+        for (layer, table) in layers {
+            let Some(encoding) = layer.mark().and_then(|mark| mark.encoding(channel)) else {
+                continue;
+            };
+            let Some(Kind::DirectField(column) | Kind::ScaledField(column)) = &encoding.kind else {
+                return Err(fail(
+                    path,
+                    format!(
+                        "`{name}` draws a constant, so a selection has no column to go through"
+                    ),
+                ));
+            };
+            types.extend(
+                table
+                    .column_by_name(column)
+                    .map(|column| column.data_type()),
+            );
+        }
+        if recorded(channel, layers, &path)?.is_none() {
+            return Err(fail(
+                path,
+                format!("no layer of the selection draws `{name}`"),
+            ));
+        }
+        let spans = types
+            .iter()
+            .any(|data_type| crate::span::is_span(data_type));
+        let lumps = types
+            .iter()
+            .any(|data_type| crate::lump::is_lump(data_type));
+        let reason = match (spans, lumps, toggle) {
+            (true, _, _) => {
+                "draws spans, such as bins, which a click and a lasso do not select through"
+            }
+            (_, true, None) => "draws lumps, which a lasso does not select through",
+            (_, true, Some(_)) if channels.len() != 1 => {
+                "draws lumps, so it is the point selection's one channel"
+            }
+            _ => continue,
+        };
+        return Err(fail(path, format!("`{name}` {reason}")));
+    }
+    Ok(())
 }
 
 /// The type of the column `name` of the first of `tables` that has it, or `None` for a partition

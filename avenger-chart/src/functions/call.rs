@@ -111,7 +111,7 @@ pub struct MarkCall {
     /// The options of the call's plot, which hold the tools that the call declares until `bind`
     /// places them.
     plot: Builder<proto::Plot>,
-    /// The options of the call's layer: its id and its classes.
+    /// The options of the call's layer: its id, its classes, and its keys.
     layer_options: Builder<proto::CartesianLayer>,
     columns: Vec<String>,
     selections: Vec<(String, proto::SelectionResolution)>,
@@ -342,7 +342,7 @@ impl MarkCall {
             tools.push(proto::LayerTool { kind: Some(kind) });
             false
         });
-        let (id, classes) = (layer_options.id, layer_options.classes);
+        let (id, classes, keys) = (layer_options.id, layer_options.classes, layer_options.keys);
         let parts = self.parts;
         let layer = match self.layer {
             LayerMark::Cartesian(mark) => to_fragment(builder(
@@ -350,6 +350,7 @@ impl MarkCall {
                     mark: Some(mark),
                     id,
                     classes,
+                    keys,
                     tools,
                     ..Default::default()
                 },
@@ -360,6 +361,7 @@ impl MarkCall {
                     mark: Some(mark),
                     id,
                     classes,
+                    keys,
                     tools,
                     ..Default::default()
                 },
@@ -370,6 +372,7 @@ impl MarkCall {
                     mark: Some(mark),
                     id,
                     classes,
+                    keys,
                     tools,
                     ..Default::default()
                 },

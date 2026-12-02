@@ -216,7 +216,7 @@ fn a_box_and_a_lasso_of_one_selection_take_modes_of_one_group_apart() {
         let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
         let tools = [
             ToolBuilder::from(Select::interval("brush", IntervalSelect::builder()).modes(["box"])),
-            ToolBuilder::from(Select::lasso("brush", Vec::<String>::new()).modes(lasso_modes)),
+            ToolBuilder::from(Select::lasso("brush", LassoSelect::builder()).modes(lasso_modes)),
         ];
         Chart::builder(Plot::cartesian([symbols]).id("plot").tools(tools))
             .selections([Selection::new("brush", SelectionResolution::Global)])

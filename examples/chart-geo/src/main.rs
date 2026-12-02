@@ -207,7 +207,7 @@ fn tools() -> [ToolBuilder; 3] {
     [
         ToolBuilder::from(Navigate::builder().modes(["pan"])),
         ToolBuilder::from(Select::interval(QUAKES, IntervalSelect::builder()).modes(["box"])),
-        ToolBuilder::from(Select::lasso(QUAKES, Vec::<String>::new()).modes(["lasso"])),
+        ToolBuilder::from(Select::lasso(QUAKES, LassoSelect::builder()).modes(["lasso"])),
     ]
 }
 

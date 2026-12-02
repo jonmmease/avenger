@@ -297,7 +297,7 @@ async fn a_mark_with_a_select_tool_and_no_id_takes_a_generated_id() {
 FROM penguins
 |> AGGREGATE
      mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(brush)]) AS first,
-     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(keys => ['species']))]) AS second,
+     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(channels => ['x']))]) AS second,
      mark_bar(x => species, y => COUNT(*)) AS plain";
     let batches = pass::run(text).await.unwrap();
     let ids: Vec<String> = ["first", "second", "plain"]
@@ -323,7 +323,7 @@ async fn the_marks_that_write_a_selection_without_a_resolution_intersect_their_c
 FROM penguins
 |> AGGREGATE
      mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(brush)]) AS first,
-     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(keys => ['species']))]) AS second";
+     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(channels => ['x']))]) AS second";
     let batches = pass::run(text).await.unwrap();
     for name in ["first", "second"] {
         let column = batches[0].column_by_name(name).unwrap();
@@ -454,7 +454,7 @@ async fn a_mark_that_computes_statistics_restyles_by_a_selection() {
         "DECLARE picks SELECTION;
 FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), fill => IF(picks, value('red'), value('gray')),
-     tools => [select(picks, type => point(keys => ['species']))]) AS chart",
+     tools => [select(picks, type => point(channels => ['x']))]) AS chart",
     )
     .await;
     assert_eq!(charts.len(), 1);
@@ -819,10 +819,70 @@ FROM penguins
         fields(&interval, "brush"),
         Some(vec!["body_mass_g".to_string()])
     );
-    let keyed = mark("select(brush, type => point(keys => ['species']))");
-    assert_eq!(fields(&keyed, "brush"), Some(vec!["species".to_string()]));
+    // A click without channels and a keyed lasso test the keys of their mark.
+    let keyed = |tool: &str| {
+        format!(
+            "DECLARE brush SELECTION;
+FROM penguins
+|> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, keys => ['species'],
+     tools => [select(brush, type => {tool})]) AS chart"
+        )
+    };
+    for tool in ["point()", "lasso(keyed => TRUE)"] {
+        assert_eq!(
+            fields(&keyed(tool), "brush"),
+            Some(vec!["species".to_string()]),
+            "{tool}"
+        );
+    }
+    // A click and a lasso through channels test the columns that the channels record.
+    let clicked = mark("select(brush, type => point(channels => ['y']))");
+    assert_eq!(
+        fields(&clicked, "brush"),
+        Some(vec!["flipper_length_mm".to_string()])
+    );
+    let lassoed = mark("select(brush, type => lasso(channels => ['x']))");
+    assert_eq!(
+        fields(&lassoed, "brush"),
+        Some(vec!["body_mass_g".to_string()])
+    );
+    let path = mark("select(brush, type => lasso())");
+    assert_eq!(
+        fields(&path, "brush"),
+        Some(vec![
+            "body_mass_g".to_string(),
+            "flipper_length_mm".to_string()
+        ])
+    );
     let unwritten = "DECLARE brush SELECTION;\nFROM penguins |> WHERE brush";
     assert_eq!(fields(unwritten, "brush"), Some(Vec::new()));
     let unknown = mark("select(brush, type => point())");
     assert_eq!(fields(&unknown, "brush"), None);
+}
+
+#[tokio::test]
+async fn a_click_without_channels_selects_by_the_keys_of_its_mark() {
+    let script = |options: &str| {
+        format!(
+            "DECLARE picks SELECTION;
+FROM penguins
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), {options}
+     tools => [select(picks, type => point())]) AS chart"
+        )
+    };
+    // The keys of a mark call are the keys of its layer.
+    let charts = pass::charts(&script("keys => ['species'],")).await;
+    let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
+        panic!("a plot");
+    };
+    let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+        panic!("a Cartesian plot");
+    };
+    assert_eq!(cartesian.layers[0].keys, ["species"]);
+    // A mark without keys names no instance.
+    let errors = pass::run(&script("")).await.unwrap_err();
+    assert!(
+        (errors.iter()).any(|error| error.contains("give the layer its `keys`")),
+        "{errors:?}"
+    );
 }

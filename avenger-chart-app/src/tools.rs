@@ -207,7 +207,7 @@ pub(crate) fn write_moved(state: &mut ChartAppState, only: Option<&Identity>) {
         let evaluator = &state.evaluator;
         let (Some(name), Some(column), false) = (
             evaluator.domain_selection(index, channel),
-            evaluator.selection_column(index, channel),
+            evaluator.selection_column(index, None, channel),
             unchanged,
         ) else {
             continue;

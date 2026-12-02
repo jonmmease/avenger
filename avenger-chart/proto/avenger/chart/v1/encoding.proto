@@ -83,12 +83,12 @@ message Encoding {
   // values. The reach of a row covers every value that the encoding and its conditional values can
   // give it, so a change of a selection does not fit the domains again.
   repeated ConditionalValue conditional = 7;
-  // The column that a selection through this channel records, when the encoded column derives from
-  // another, such as the bounds of the bins of a histogram. With a paired channel, `x` with `x2`,
-  // `y` with `y2`, `theta` with `theta2`, or `radius` with `radius2`, the two columns are the ends
-  // of a range of this column: a point selection records `[x, x2)` as a range without its end, and
-  // an interval selection records its range. When it is empty, a selection records the encoded
-  // column. It is unset on the second channels of the pairs.
+  // The column that a selection through this channel records in place of the encoded column: the
+  // column that a query derived the encoded column from, such as the column that a lump lumps or
+  // that the bins of a histogram divide. A box, a lasso, and a click through the channel record
+  // it, so other plots and the query itself can filter the rows of that column. It need not be a
+  // column of the layer's table. When it is empty, a selection records the encoded column. It is
+  // unset on the second channels of the pairs.
   string selection_field = 8;
   // The title of the encoded values in the axis or the legend of the channel's scale. When unset,
   // the title of a field is the name of its column, and a value has none. An empty title gives the

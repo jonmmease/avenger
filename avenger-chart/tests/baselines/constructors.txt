@@ -88,14 +88,12 @@ select(selection, type, scope, modes, throttle)
   scope: array of string
   modes: array of string
   throttle: integer
-lasso_select(keys)
-  keys: array of string
-point_select(keys, toggle)
-  keys: array of key(...); array of string -> column
+lasso_select(channels, keyed)
+  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, detail, order
+  keyed: Boolean
+point_select(channels, toggle)
+  channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, detail, order
   toggle: Boolean
-point_key(column, source)
-  column (positional, required): string
-  source: string
 interval_select(channels, cell)
   channels: array of one of x, y, x2, y2, theta, radius, theta2, radius2, longitude, latitude, longitude2, latitude2, geometry, text, image, path, color, fill, stroke, opacity, fill_opacity, stroke_opacity, stroke_width, stroke_dasharray, size, shape, angle, pattern, font_weight, font_style, width, height, detail, order
   cell: number
@@ -517,7 +515,6 @@ lifts
   Labels.format
   Legend.display
   NavigationLimits.bounds (oneof)
-  PointKey.column
   Projection.type (oneof)
   Scale.type (oneof)
   Select.selection

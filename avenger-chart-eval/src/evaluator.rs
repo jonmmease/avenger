@@ -1467,25 +1467,62 @@ impl ChartEvaluator {
         }
     }
 
-    /// The column that a selection through `channel` of the plot at index `plot` records: the
-    /// selection field of the plot's first encoding of the channel, or its encoded column.
-    pub fn selection_column(&self, plot: usize, channel: Channel) -> Option<String> {
+    /// The column that a selection through `channel` records, for a tool of the plot at index
+    /// `plot`, or of its layer at the position `layer`: the selection field of the encoding of
+    /// the channel, or its encoded column. A tool of the plot takes the first of its layers that
+    /// draws the channel with a field, and a valid chart's layers record one column there.
+    pub fn selection_column(
+        &self,
+        plot: usize,
+        layer: Option<usize>,
+        channel: Channel,
+    ) -> Option<String> {
+        self.channel_columns(plot, layer, channel)
+            .map(|(_, recorded)| recorded)
+    }
+
+    /// The column that `channel` draws and the column that a selection through it records, as
+    /// [`selection_column`](Self::selection_column) gives the second, for a tool of the plot at
+    /// index `plot`, or of its layer at the position `layer`.
+    pub fn channel_columns(
+        &self,
+        plot: usize,
+        layer: Option<usize>,
+        channel: Channel,
+    ) -> Option<(String, String)> {
         let resolved = self.chart.resolve();
         let plot_ref = resolved.tree.plots.get(plot)?;
-        resolved.tree.layers[plot_ref.layers.clone()]
-            .iter()
-            .find_map(|layer| {
-                let encoding = layer.mark.encoding(channel)?;
-                if !encoding.selection_field.is_empty() {
-                    return Some(encoding.selection_field.clone());
+        let layers = &resolved.tree.layers[plot_ref.layers.clone()];
+        let layers = match layer {
+            Some(position) => std::slice::from_ref(layers.get(position)?),
+            None => layers,
+        };
+        layers.iter().find_map(|layer| {
+            let encoding = layer.mark.encoding(channel)?;
+            let column = match encoding.kind.as_ref()? {
+                encoding::Kind::DirectField(column) | encoding::Kind::ScaledField(column) => {
+                    column.clone()
                 }
-                match encoding.kind.as_ref()? {
-                    encoding::Kind::DirectField(column) | encoding::Kind::ScaledField(column) => {
-                        Some(column.clone())
-                    }
-                    _ => None,
-                }
-            })
+                _ => return None,
+            };
+            let recorded = match encoding.selection_field.as_str() {
+                "" => column.clone(),
+                field => field.to_string(),
+            };
+            Some((column, recorded))
+        })
+    }
+
+    /// The keys of the instances that a tool selects, for a tool of the plot at index `plot`, or
+    /// of its layer at the position `layer`: the columns that identify one instance of the
+    /// layer's mark. A tool of the plot takes those of its first layer, and the layers of a valid
+    /// chart with a keyed tool of the plot name the same keys.
+    pub fn layer_keys(&self, plot: usize, layer: Option<usize>) -> Option<Vec<String>> {
+        let resolved = self.chart.resolve();
+        let plot_ref = resolved.tree.plots.get(plot)?;
+        let layers = &resolved.tree.layers[plot_ref.layers.clone()];
+        let layer = layers.get(layer.unwrap_or(0))?;
+        Some(layer.layer.keys().to_vec())
     }
 
     /// The distinct keys of the lumps of the column `column` that the layers of the plot at index

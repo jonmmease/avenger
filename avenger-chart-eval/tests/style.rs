@@ -533,13 +533,13 @@ fn a_select_without_a_form_stores_a_box() {
         ["rect"]
     );
     assert_eq!(
-        stores(Select::lasso("brush", Vec::<String>::new())),
+        stores(Select::lasso("brush", LassoSelect::builder())),
         ["path"]
     );
     assert_eq!(
         stores(Select::point(
             "brush",
-            PointSelect::builder().keys(["species"])
+            PointSelect::builder().channels([Channel::X])
         )),
         Vec::<String>::new()
     );

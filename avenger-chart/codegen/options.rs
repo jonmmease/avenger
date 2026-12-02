@@ -66,11 +66,11 @@ pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 6] = [
     ("CheckboxWidget", &["target"]),
 ];
 
-/// The layer of the mark functions, with the fields that a mark call takes: its id and its
-/// classes. Its other fields are its table, its partition, and its mark, which the call builds, its
-/// tools, which the call places from the tools that it declares, and its widgets. The layers of the
-/// other coordinate systems have the same options.
-pub(super) const MARK_LAYER: (&str, &[&str]) = ("CartesianLayer", &["id", "classes"]);
+/// The layer of the mark functions, with the fields that a mark call takes: its id, its classes,
+/// and its keys. Its other fields are its table, its partition, and its mark, which the call
+/// builds, its tools, which the call places from the tools that it declares, and its widgets. The
+/// layers of the other coordinate systems have the same options.
+pub(super) const MARK_LAYER: (&str, &[&str]) = ("CartesianLayer", &["id", "classes", "keys"]);
 
 /// The full names of the messages of the option tree, in the order that a walk from the roots
 /// finds them.

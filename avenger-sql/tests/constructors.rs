@@ -1023,13 +1023,13 @@ async fn one_name_builds_a_point_scale_and_a_point_selection() {
          |> AGGREGATE mark_symbol(
               x => x(species, scale => scale(type => point(padding => 0.5))),
               y => flipper_length_mm,
-              tools => [select(pick, type => point(keys => ['species'], toggle => TRUE))],
+              tools => [select(pick, type => point(channels => ['x'], toggle => TRUE))],
             ) AS chart",
     )
     .await;
     let select = Select::point(
         "pick",
-        PointSelect::builder().keys(["species"]).toggle(true),
+        PointSelect::builder().channels([Channel::X]).toggle(true),
     )
     .to_fragment()
     .unwrap();

@@ -110,7 +110,9 @@ fn bars(genres: &RecordBatch) -> PlotBuilder {
     // The label and the tooltip title of the Other bar name the number of genres it holds.
     let genre = "#if other [#value (#count)] else if null [No genre] else [#value]";
     let labels = Labels::builder().markup(genre);
-    let x = Encoding::scaled_field("lumped").axis(Axis::builder().title("Genre").labels(labels));
+    let x = Encoding::scaled_field("lumped")
+        .selection_field("genre")
+        .axis(Axis::builder().title("Genre").labels(labels));
     let y = Encoding::scaled_field("movies").axis(Axis::builder().title("Movies"));
     let tooltip = Tooltip::builder()
         .title(TooltipTitle::builder().column("lumped").markup(genre))
@@ -118,9 +120,7 @@ fn bars(genres: &RecordBatch) -> PlotBuilder {
     let bars = CartesianLayer::bar(genres.clone(), BarMark::builder().x(x).y(y).color(color()))
         .id("bars")
         .tools([LayerToolBuilder::from(tooltip)]);
-    let points = PointSelect::builder()
-        .keys([PointKey::new("lumped").source("genre")])
-        .toggle(true);
+    let points = PointSelect::builder().channels([Channel::X]).toggle(true);
     Plot::cartesian([bars])
         .id("genres")
         .title("Click a genre, Shift+click for more")

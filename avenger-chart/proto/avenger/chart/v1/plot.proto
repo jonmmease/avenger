@@ -52,6 +52,12 @@ message CartesianLayer {
   // The class names of the layer, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 5;
+  // The columns whose values identify one instance of the layer's mark, such as the id of a row:
+  // columns of the layer's table, or partition columns of the plot. A point selection without
+  // channels selects the clicked instance by them, and a keyed lasso the instances inside its
+  // path. Nothing checks that a tuple of their values names one instance, and the instances that
+  // share a tuple are selected together.
+  repeated string keys = 6;
 }
 
 // A polar plot: its options and its layers.
@@ -87,6 +93,12 @@ message PolarLayer {
   // The class names of the layer, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 5;
+  // The columns whose values identify one instance of the layer's mark, such as the id of a row:
+  // columns of the layer's table, or partition columns of the plot. A point selection without
+  // channels selects the clicked instance by them, and a keyed lasso the instances inside its
+  // path. Nothing checks that a tuple of their values names one instance, and the instances that
+  // share a tuple are selected together.
+  repeated string keys = 6;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -123,4 +135,10 @@ message GeoLayer {
   // The class names of the layer, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 5;
+  // The columns whose values identify one instance of the layer's mark, such as the id of a row:
+  // columns of the layer's table, or partition columns of the plot. A point selection without
+  // channels selects the clicked instance by them, and a keyed lasso the instances inside its
+  // path. Nothing checks that a tuple of their values names one instance, and the instances that
+  // share a tuple are selected together.
+  repeated string keys = 6;
 }

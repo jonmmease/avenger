@@ -339,19 +339,33 @@ fn a_stylesheet_draws_the_other_bar_gray_with_a_pattern() {
 }
 
 /// Whether each bar of the counted cars is light gray, outside the selection `pick` of the set
-/// `set`, which a point selection of the lumps writes over their source, `cylinders`.
+/// `set`, which a point selection through the lumps writes over their source, `cylinders`.
 fn picked_bars(set: impl Into<ValueSetBuilder>) -> Vec<bool> {
-    let color = Encoding::scaled_field("lumped").conditional([ConditionalValue::direct_value(
+    picked_bars_of("lumped", set)
+}
+
+/// [`picked_bars`] for lumps in the column `lumps`, which record `cylinders`: by the selection
+/// field of their channel, or as a column of that name, as a query that lumps a column in place
+/// writes them.
+fn picked_bars_of(lumps: &str, set: impl Into<ValueSetBuilder>) -> Vec<bool> {
+    let color = Encoding::scaled_field(lumps).conditional([ConditionalValue::direct_value(
         Predicate::negate(Predicate::selected("pick")),
         "lightgray",
     )]);
-    let pick = PointSelect::builder().keys([PointKey::new("lumped").source("cylinders")]);
-    let bars = CartesianLayer::bar(
-        counted_cars(),
-        BarMark::builder().x("lumped").y("cars").color(color),
-    )
-    .id("bars")
-    .tools([Select::point("pick", pick)]);
+    let pick = PointSelect::builder().channels([Channel::X]);
+    let x = match lumps {
+        "cylinders" => Encoding::scaled_field(lumps),
+        _ => Encoding::scaled_field(lumps).selection_field("cylinders"),
+    };
+    let counted = counted_cars();
+    let table = RecordBatch::try_from_iter([
+        (lumps, counted.column(0).clone()),
+        ("cars", counted.column(1).clone()),
+    ])
+    .unwrap();
+    let bars = CartesianLayer::bar(table, BarMark::builder().x(x).y("cars").color(color))
+        .id("bars")
+        .tools([Select::point("pick", pick)]);
     let selection = Selection::new("pick", SelectionResolution::Union)
         .initial([Clause::new([Condition::set(set)]).owner("bars")]);
     let chart = Chart::builder(Plot::cartesian([bars]).id("plot"))
@@ -387,6 +401,15 @@ fn a_selection_of_the_source_of_a_lump_selects_its_kept_bars_and_the_other_bar()
     );
     // A category that was Other at the click and is kept now matches as its value does.
     assert_eq!(picked_bars(complement(&[4, 8])), [true, true, false, false]);
+    // Lumps under the name of their source test their keys too, and not the lumps themselves.
+    assert_eq!(
+        picked_bars_of("cylinders", complement(&[4, 6])),
+        [true, false, true, false]
+    );
+    assert_eq!(
+        picked_bars_of("cylinders", [SetColumn::new("cylinders", [8i64])]),
+        [true, false, true, true]
+    );
 }
 
 #[test]

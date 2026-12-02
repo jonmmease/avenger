@@ -179,6 +179,15 @@ impl<'a> LayerRef<'a> {
         }
     }
 
+    /// The columns that identify one instance of the layer's mark.
+    pub fn keys(self) -> &'a [String] {
+        match self {
+            Self::Cartesian(layer) => &layer.keys,
+            Self::Polar(layer) => &layer.keys,
+            Self::Geo(layer) => &layer.keys,
+        }
+    }
+
     pub fn table(self) -> Option<&'a proto::TableRef> {
         match self {
             Self::Cartesian(layer) => layer.table.as_ref(),

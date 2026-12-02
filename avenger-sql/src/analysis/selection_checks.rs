@@ -200,9 +200,25 @@ impl Pass<'_> {
                         None => positions(),
                     }
                 }
-                Some((name, _)) if name == "lasso" => positions(),
-                Some((name, list)) if name == "point" => {
-                    named(list.as_ref(), "keys").and_then(|keys| strings(&keys))
+                // A click and a lasso select through their channels. Without them, a click and
+                // a keyed lasso select by the keys of their mark, and another lasso by both
+                // positions.
+                Some((name, options)) if name == "point" || name == "lasso" => {
+                    let channels =
+                        named(options.as_ref(), "channels").and_then(|items| strings(&items));
+                    let keyed = name == "point"
+                        || named(options.as_ref(), "keyed").is_some_and(|keyed| {
+                            keyed
+                                .syntax()
+                                .text()
+                                .to_string()
+                                .eq_ignore_ascii_case("true")
+                        });
+                    match channels {
+                        Some(channels) => channels.iter().map(|channel| column(channel)).collect(),
+                        None if keyed => named(list, "keys").and_then(|keys| strings(&keys)),
+                        None => positions(),
+                    }
                 }
                 Some(_) => None,
             };

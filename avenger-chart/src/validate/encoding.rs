@@ -441,14 +441,11 @@ impl Checker<'_> {
                 }
             }
         }
-        if !encoding.selection_field.is_empty() {
-            if scale_channel(channel) != channel {
-                return Err(fail(
-                    path,
-                    "the second channel of a pair has no selection field",
-                ));
-            }
-            column(table, &encoding.selection_field, path)?;
+        if !encoding.selection_field.is_empty() && scale_channel(channel) != channel {
+            return Err(fail(
+                path,
+                "the second channel of a pair has no selection field",
+            ));
         }
         Ok(())
     }

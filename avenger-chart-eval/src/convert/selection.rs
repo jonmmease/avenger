@@ -445,30 +445,51 @@ fn extreme(values: &[ArrayRef], greatest: bool) -> Result<ArrayRef> {
     Ok(all.slice(order.value(0) as usize, 1))
 }
 
-/// The key columns and the source columns of the lumps of the point selections of a chart: each
-/// key is a column of lumps, and the selection's sets name its source in its place.
+/// The columns of lumps that the point selections of a chart select through, each with the
+/// column that the selection's sets name in its place: the `selection_field` of the channel's
+/// encoding, or the column itself, in each layer that the selection's tool acts on.
 pub(crate) fn lump_sources(resolved: &avenger_chart::resolve::Resolved) -> Vec<(String, String)> {
-    use proto::{layer_tool, select, tool};
-    let plot_selects = (resolved.tree.plots.iter())
-        .flat_map(|plot| plot.plot.tools.iter())
-        .filter_map(|tool| match &tool.kind {
-            Some(tool::Kind::Select(select)) => Some(select),
+    use proto::{encoding::Kind, layer_tool, select, tool};
+    let tree = &resolved.tree;
+    // Each select tool with the layers that it acts on: those of its plot, or its own.
+    let plot_selects = tree.plots.iter().flat_map(|plot| {
+        let layers = &tree.layers[plot.layers.clone()];
+        (plot.plot.tools.iter()).filter_map(move |tool| match &tool.kind {
+            Some(tool::Kind::Select(select)) => Some((select, layers)),
             _ => None,
-        });
-    let layer_selects = (resolved.tree.layers.iter())
-        .flat_map(|layer| layer.layer.tools())
-        .filter_map(|tool| match &tool.kind {
-            Some(layer_tool::Kind::Select(select)) => Some(select),
+        })
+    });
+    let layer_selects = tree.layers.iter().flat_map(|layer| {
+        (layer.layer.tools().iter()).filter_map(move |tool| match &tool.kind {
+            Some(layer_tool::Kind::Select(select)) => Some((select, std::slice::from_ref(layer))),
             _ => None,
-        });
+        })
+    });
     let mut sources = Vec::new();
-    for select in plot_selects.chain(layer_selects) {
-        if let Some(select::Type::Point(points)) = &select.r#type {
-            for key in &points.keys {
-                let Some(source) = &key.source else {
+    for (select, layers) in plot_selects.chain(layer_selects) {
+        let Some(select::Type::Point(points)) = &select.r#type else {
+            continue;
+        };
+        for channel in &points.channels {
+            let channel = proto::Channel::try_from(*channel).unwrap_or_default();
+            for layer in layers {
+                let Some(encoding) = layer.mark.encoding(channel) else {
                     continue;
                 };
-                let pair = (key.column.clone(), source.clone());
+                let Some(Kind::DirectField(column) | Kind::ScaledField(column)) = &encoding.kind
+                else {
+                    continue;
+                };
+                let lumps = (layer.table.column_by_name(column))
+                    .is_some_and(|values| avenger_chart::lump::is_lump(values.data_type()));
+                if !lumps {
+                    continue;
+                }
+                let source = match encoding.selection_field.as_str() {
+                    "" => column.clone(),
+                    field => field.to_string(),
+                };
+                let pair = (column.clone(), source);
                 if !sources.contains(&pair) {
                     sources.push(pair);
                 }
@@ -508,14 +529,15 @@ pub(crate) fn through_lumps(
     else {
         return Ok(condition.clone());
     };
+    // A table that holds the source column beside its lumps tests the source. A column of lumps
+    // under the name of its source, as a query that lumps a column in place writes it, is no
+    // source column.
     let key_of = |column: &str| -> Option<(String, ArrayRef)> {
-        if table.column_by_name(column).is_some() {
-            return None;
-        }
-        sources.iter().find_map(|(key, source)| {
+        let found = sources.iter().find_map(|(key, source)| {
             let lumps = table.column_by_name(key).filter(|_| source == column)?;
             avenger_chart::lump::is_lump(lumps.data_type()).then(|| (key.clone(), lumps.clone()))
-        })
+        });
+        found.filter(|(key, _)| key == column || table.column_by_name(column).is_none())
     };
     let keys: Vec<Option<(String, ArrayRef)>> =
         columns.iter().map(|column| key_of(column)).collect();
