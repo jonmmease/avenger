@@ -85,6 +85,12 @@ A call of `now()` in a prepared plan is a placeholder too, which a run binds to 
 
 When the plan of a node fails to prepare, as the plan of a function that takes only a literal does, the run binds the node's values and then optimizes its plan. If that plan does not fail, the node prepares no more plans, and `QueryGraph::fallbacks` reports the error. If that plan fails too, the run fails with its error, and the next run prepares the node's plan again. A node that prepares no plan has the same rows and the same cache key as one that does. An error of a prepared plan after the optimizer, in the physical planner or in an operator, is the error of the run.
 
+## One partition for small inputs
+
+A node that scans no table of its own, and whose inputs have together at most the rows of one batch of the session (`datafusion.execution.batch_size`, 8,192 by default), computes with one partition. The partitions of the session cost such a node more than they give it: each adds operators that repartition and merge a few rows. A node that scans a table, and a node whose inputs have more rows, compute with the partitions of the session. The limit counts the rows that a node reads, and not the rows that it makes.
+
+The result of a node that computes with one partition is in the order of its rows, and a node that reads it reads it in that order. So the rows of a query without an `ORDER BY` can come in another order than the session's partitions give them. A query that needs an order states it, as in any session. A floating-point aggregate of such a node can also differ in its rounding from the aggregate that several partitions compute and merge.
+
 ## Sources and Task integration
 
 `ResultStore::set_source_options` sets two options for a table:

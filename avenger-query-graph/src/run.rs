@@ -14,7 +14,9 @@ use avenger_selection::SelectionState;
 use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
-    common::{plan_err, Column, DataFusionError, ParamValues, Result},
+    common::{
+        plan_err, tree_node::TreeNodeRecursion, Column, DataFusionError, ParamValues, Result,
+    },
     execution::SessionState,
     logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
     physical_expr::expressions::Column as PhysicalColumn,
@@ -25,7 +27,7 @@ use futures::{
 };
 
 use crate::{
-    cut::{cut_requests, with_results, Kept},
+    cut::{cut_requests, with_results, CutSource, Kept},
     graph::{GraphInner, Nodes, QueryGraph, QueryNode},
     key::{address, resolution_code, KeyParts, NodeKey, SelectionKey},
     prepared,
@@ -364,7 +366,7 @@ fn spawn(
     };
     let (task, abort) = crate::task::spawn(async move {
         let landing = landing;
-        let computed = compute(&store, &state, receiver, key.as_ref(), columns, widened).await;
+        let computed = compute(&store, state, receiver, key.as_ref(), columns, widened).await;
         drop(landing);
         computed
     });
@@ -375,7 +377,7 @@ fn spawn(
 /// Wait for a computation's job, then compute the node and keep its result under `key`.
 async fn compute(
     store: &ResultStore,
-    state: &SessionState,
+    mut state: SessionState,
     receiver: oneshot::Receiver<Job>,
     key: Option<&NodeKey>,
     columns: Vec<usize>,
@@ -402,10 +404,17 @@ async fn compute(
         .map(|present| present.then(|| computed.next().expect("a result for each cut")))
         .collect();
     let started = Instant::now();
+    // A node that scans no table of its own, and whose results have together at most the rows
+    // of one batch of the session, computes with one partition: the partitions of the session
+    // cost such a node more than they give it. Its result is then in the order of its rows.
+    let rows: usize = (results.iter().flatten()).map(|kept| kept.rows).sum();
+    if rows <= state.config().batch_size() && !scans_table(&job.plan)? {
+        state.config_mut().options_mut().execution.target_partitions = 1;
+    }
     let plan = with_results(job.plan, &results)?;
     let physical = state
         .query_planner()
-        .create_physical_plan(&plan, state)
+        .create_physical_plan(&plan, &state)
         .await?;
     // One partition gives the rows in an order that a reader can depend on, and the plan can
     // declare which order it is.
@@ -433,6 +442,19 @@ async fn compute(
         widened,
         stored,
     }))
+}
+
+/// Whether `plan`, the plan of a node, scans a table of its own, which is not the result of
+/// a cut.
+fn scans_table(plan: &LogicalPlan) -> Result<bool> {
+    let mut scans = false;
+    plan.apply_with_subqueries(|plan| {
+        if let LogicalPlan::TableScan(scan) = plan {
+            scans |= scan.source.as_ref().downcast_ref::<CutSource>().is_none();
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(scans)
 }
 
 /// The kept result of a resolved node, as the input of a job.
