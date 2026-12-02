@@ -992,11 +992,12 @@ pub(crate) fn style_dashes(style: &ComputedStyle) -> Option<Vec<f32>> {
 /// The masks of the conditional values of each channel of a layer: whether each predicate
 /// selects each drawn row, over the selection states. A condition of a column that neither the
 /// layer's table nor its partition has selects no row, with a warning. A layer that holds lumps
-/// in place of the source columns of `sources` tests their keys.
+/// in place of the source columns of `sources` tests their keys, and a layer that holds spans in
+/// place of a column tests whether a range covers each span.
 pub(crate) fn masks(
     rows: &LayerRows,
     states: &BTreeMap<String, SelectionState>,
-    sources: &[(String, String)],
+    sources: &crate::convert::selection::Sources,
     owners: &[String],
     path: &str,
     warnings: &mut Vec<EvalWarning>,
@@ -1004,13 +1005,15 @@ pub(crate) fn masks(
     let mark = rows.mark;
     let faceted = !rows.partition.is_empty();
     let len = rows.len();
-    // Rows that hold lumps in place of a selection's source columns test the lumps' keys.
+    // Rows that hold lumps in place of a selection's source columns test the lumps' keys, and
+    // rows that hold spans, such as bins, test whether a range covers them.
     let through;
-    let states = match sources.is_empty() {
+    let holds_spans = (rows.table.columns().iter())
+        .any(|column| avenger_chart::span::is_span(column.data_type()));
+    let states = match sources.lumps.is_empty() && !holds_spans {
         true => states,
         false => {
-            through =
-                crate::convert::selection::states_through_lumps(states, sources, &rows.table)?;
+            through = crate::convert::selection::states_through(states, sources, &rows.table)?;
             &through
         }
     };
@@ -1047,11 +1050,13 @@ pub(crate) fn masks(
     Ok(masks)
 }
 
-/// The column `name` of the drawn rows: a column of the layer or its partition, or the keys of a
-/// column of lumps that a condition through the lumps tests.
+/// The column `name` of the drawn rows: a column of the layer or its partition, the keys of a
+/// column of lumps that a condition through the lumps tests, or the starts or the ends of a
+/// column of spans that a condition through the spans tests.
 fn drawn(rows: &LayerRows, name: &str) -> Option<ArrayRef> {
     rows.column(name)
         .or_else(|| crate::convert::selection::lump_keys(name, &rows.table))
+        .or_else(|| crate::convert::selection::span_edges(name, &rows.table))
 }
 
 /// The names of the selections that `predicate` tests.

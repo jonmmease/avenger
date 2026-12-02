@@ -647,3 +647,46 @@ fn a_selection_domain_without_its_channel_warns() {
     );
     assert!(warnings(Some(Channel::X)).is_empty());
 }
+
+#[test]
+fn a_condition_that_covers_no_span_holds_for_none() {
+    use arrow::{
+        array::StructArray,
+        datatypes::{DataType, Field, Fields},
+    };
+    use avenger_selection::Condition;
+    let edge = |name: &str| Field::new(name, DataType::Float64, true);
+    let bins = StructArray::new(
+        Fields::from(vec![edge("start"), edge("end")]),
+        vec![numbers(&[0.0, 10.0]), numbers(&[10.0, 20.0])],
+        None,
+    );
+    let table = RecordBatch::try_from_iter([
+        ("mass", Arc::new(bins) as ArrayRef),
+        ("count", numbers(&[4.0, 8.0])),
+    ])
+    .unwrap();
+    // The path of a lasso and a cyclic range hold points and angles, which cover no bin.
+    let lasso = Condition::Polygon {
+        x_column: "mass".into(),
+        y_column: "count".into(),
+        polygons: vec![(numbers(&[0.0, 20.0, 20.0]), numbers(&[0.0, 0.0, 9.0]))],
+        cells: None,
+    };
+    let cyclic = Condition::CyclicRange {
+        column: "mass".into(),
+        channel: None,
+        start: 0.0,
+        end: 15.0,
+        period: 360.0,
+    };
+    for condition in [lasso, cyclic] {
+        let through = super::selection::through_spans(&condition, &[], &table).unwrap();
+        let [Condition::Set { columns, .. }] = &through[..] else {
+            panic!("a set, and not {through:?}");
+        };
+        let starts = super::selection::span_edges(&columns[0], &table).unwrap();
+        let held = through[0].matches(&[starts]).unwrap();
+        assert_eq!(held.true_count(), 0, "{condition:?}");
+    }
+}

@@ -634,7 +634,7 @@ impl ChartEvaluator {
             [0.0, 0.0, canvas.width, canvas.height],
         ));
         let mut data = SceneData::new();
-        let lump_sources = crate::convert::selection::lump_sources(&resolved);
+        let sources = crate::convert::selection::sources(&resolved);
         let mut plots = Vec::with_capacity(resolved.tree.plots.len());
         for (plot_index, plot_ref) in resolved.tree.plots.iter().enumerate() {
             let rect = rects[plot_index];
@@ -699,7 +699,7 @@ impl ChartEvaluator {
                 rows.masks = encode::masks(
                     &rows,
                     &self.state.selections,
-                    &lump_sources,
+                    &sources,
                     &owners(plot_ref, layer),
                     &layer.path,
                     &mut warnings,
@@ -1524,16 +1524,15 @@ impl ChartEvaluator {
         let layer = layers.get(layer.unwrap_or(0))?;
         Some(layer.layer.keys().to_vec())
     }
-    /// The columns `columns` of the rows that a layer draws, for a tool of the plot at index
-    /// `plot`, or of its layer at the position `layer`: of the first such layer whose rows hold
-    /// every column. A point selection through a channel of spans reads the bins that its layer
-    /// draws from them.
-    pub fn drawn_columns(
+
+    /// The rows that a layer draws, for a tool of the plot at index `plot`, or of its layer at the
+    /// position `layer`: those of the first such layer whose rows hold each of `columns`.
+    pub fn drawn_rows(
         &self,
         plot: usize,
         layer: Option<usize>,
         columns: &[String],
-    ) -> Option<Vec<ArrayRef>> {
+    ) -> Option<&RecordBatch> {
         let resolved = self.chart.resolve();
         let layers = resolved.tree.plots.get(plot)?.layers.clone();
         let layers = match layer {
@@ -1543,12 +1542,38 @@ impl ChartEvaluator {
             }
             None => layers,
         };
-        layers.into_iter().find_map(|index| {
-            let rows = self.drawn.get(index)?;
-            (columns.iter())
-                .map(|column| rows.column_by_name(column).cloned())
-                .collect()
-        })
+        (layers.into_iter())
+            .filter_map(|index| self.drawn.get(index))
+            .find(|rows| (columns.iter()).all(|column| rows.column_by_name(column).is_some()))
+    }
+
+    /// Whether each of `rows`, the rows that a layer of the chart draws, is in a selection whose
+    /// clause holds `conditions`, as a restyle of the layer tests them: through the lumps and the
+    /// spans that the rows hold in place of columns. A condition of a column that the rows lack,
+    /// such as a partition column of a scope, holds for each row.
+    pub fn selects(&self, rows: &RecordBatch, conditions: &[Condition]) -> Result<Vec<bool>> {
+        use crate::convert::selection;
+        let sources = selection::sources(&self.chart.resolve());
+        let mut held = vec![true; rows.num_rows()];
+        for condition in conditions {
+            for condition in selection::through(condition, &sources, rows)? {
+                let columns: Option<Vec<ArrayRef>> = (condition.columns().into_iter())
+                    .map(|name| {
+                        (rows.column_by_name(name).cloned())
+                            .or_else(|| selection::lump_keys(name, rows))
+                            .or_else(|| selection::span_edges(name, rows))
+                    })
+                    .collect();
+                let Some(columns) = columns else {
+                    continue;
+                };
+                let matched = condition.matches(&columns)?;
+                for (held, row) in held.iter_mut().zip(0..) {
+                    *held &= matched.value(row);
+                }
+            }
+        }
+        Ok(held)
     }
 
     /// The distinct keys of the lumps of the column `column` that the layers of the plot at index

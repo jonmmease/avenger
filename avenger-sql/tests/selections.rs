@@ -565,18 +565,20 @@ fn a_tool_of_a_binned_channel_tests_the_column_that_its_bins_divide() {
             .starts_with("`brush` tests `body_mass_g / 1000`, which these rows lack")),
         "{errors:?}"
     );
-    // A restyle of the bars can't test their bins, which hold no value that a clause compares.
-    let text = "DECLARE brush SELECTION;
-FROM penguins
-|> AGGREGATE mark_bar(x => bin(body_mass_g), y => COUNT(*),
+    // A restyle of the bars tests their bins, which a range of the binned column covers, by
+    // their own tool and by the tool of another mark.
+    for tools in [
+        "mark_bar(x => bin(body_mass_g), y => COUNT(*),
      fill => IF(brush, value('red'), value('gray')),
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
-    let errors = pass::errors(text);
-    assert!(
-        (errors.iter()).any(|(message, _)| message
-            .starts_with("`brush` tests `body_mass_g`, which the items of this mark lack")),
-        "{errors:?}"
-    );
+     tools => [select(brush, type => point(channels => ['x'], toggle => TRUE))]) AS chart",
+        "mark_bar(x => bin(body_mass_g), y => COUNT(*),
+     fill => IF(brush, value('red'), value('gray'))) AS bars,
+     mark_symbol(x => body_mass_g, y => bill_length_mm,
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart",
+    ] {
+        let text = format!("DECLARE brush SELECTION;\nFROM penguins\n|> AGGREGATE {tools}");
+        assert!(pass::errors(&text).is_empty(), "{:?}", pass::errors(&text));
+    }
 }
 
 #[tokio::test]

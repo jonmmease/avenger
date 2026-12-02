@@ -137,25 +137,19 @@ impl Pass<'_> {
             });
             lifted.unwrap_or_else(|| crate::functions::declaration::column_name(&channel.value))
         };
-        // The column that a clause through each channel tests, and whether a restyle of the
-        // mark's items can test it: a span holds no value that a clause compares, so only its
-        // `selection_field` names a column of the items.
-        let columns: Vec<(String, String, bool)> = (written.iter())
+        // The column that a clause through each channel tests, which a restyle of the mark's
+        // items tests too. The items of a channel of spans, such as bins, test whether a range
+        // of that column covers them.
+        let columns: Vec<(String, String)> = (written.iter())
             .map(|channel| {
-                let field = selection_field(list, &channel.channel);
-                let tested = field.is_some() || !channel.span;
-                let column = field.unwrap_or_else(|| column(channel));
-                (channel.channel.clone(), column, tested)
+                let column =
+                    selection_field(list, &channel.channel).unwrap_or_else(|| column(channel));
+                (channel.channel.clone(), column)
             })
             .collect();
         for read in &mut self.selection_reads {
             if read.restyle && read.columns.is_none() && range.contains_range(read.range) {
-                read.columns = Some(
-                    (columns.iter())
-                        .filter(|(_, _, tested)| *tested)
-                        .map(|(_, column, _)| column.clone())
-                        .collect(),
-                );
+                read.columns = Some(columns.iter().map(|(_, column)| column.clone()).collect());
             }
         }
         if self
@@ -176,8 +170,8 @@ impl Pass<'_> {
             };
             let column = |channel: &str| {
                 (columns.iter())
-                    .find(|(name, _, _)| name == channel)
-                    .map(|(_, column, _)| column.clone())
+                    .find(|(name, _)| name == channel)
+                    .map(|(_, column)| column.clone())
             };
             let positions = || {
                 Some(

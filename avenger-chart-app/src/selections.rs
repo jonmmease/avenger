@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use arrow::{
-    array::{Array, ArrayRef, AsArray, Float64Array},
+    array::{Array, ArrayRef, AsArray, Float64Array, RecordBatch},
     compute::cast,
     datatypes::DataType,
 };
@@ -752,25 +752,39 @@ fn condition_columns(keys: &[KeyColumn]) -> Vec<String> {
     keys.iter().map(|key| key.recorded.clone()).collect()
 }
 
-/// The columns of `keys` in the rows that the layer of `declared` draws, or `None` when its rows
-/// lack one, as they lack a key that is a partition column.
-fn drawn_key_columns(
+/// The rows that the layer of `declared` draws, with their columns of `keys`, or `None` when the
+/// rows lack one, as they lack a key that is a partition column.
+fn drawn_keys_of<'a>(
+    state: &'a ChartAppState,
+    declared: &Declared,
+    keys: &[KeyColumn],
+) -> Option<(&'a RecordBatch, Vec<ArrayRef>)> {
+    let names: Vec<String> = keys.iter().map(|key| key.drawn.clone()).collect();
+    let rows = (state.evaluator).drawn_rows(declared.index, declared.layer, &names)?;
+    let columns = names.iter().map(|name| rows.column_by_name(name).cloned());
+    Some((rows, columns.collect::<Option<_>>()?))
+}
+
+/// Whether each of `keys` draws a column that `kind` holds for, such as spans or lumps, in the
+/// layer of `declared`.
+fn keys_of_kind(
     state: &ChartAppState,
     declared: &Declared,
     keys: &[KeyColumn],
-) -> Option<Vec<ArrayRef>> {
-    let names: Vec<String> = keys.iter().map(|key| key.drawn.clone()).collect();
-    (state.evaluator).drawn_columns(declared.index, declared.layer, &names)
+    kind: fn(&DataType) -> bool,
+) -> Vec<bool> {
+    match drawn_keys_of(state, declared, keys) {
+        Some((_, columns)) => columns
+            .iter()
+            .map(|column| kind(column.data_type()))
+            .collect(),
+        None => vec![false; keys.len()],
+    }
 }
 
 /// Whether each of `keys` draws spans, such as bins, in the layer of `declared`.
 fn span_keys(state: &ChartAppState, declared: &Declared, keys: &[KeyColumn]) -> Vec<bool> {
-    match drawn_key_columns(state, declared, keys) {
-        Some(columns) => (columns.iter())
-            .map(|column| avenger_chart::span::is_span(column.data_type()))
-            .collect(),
-        None => vec![false; keys.len()],
-    }
+    keys_of_kind(state, declared, keys, avenger_chart::span::is_span)
 }
 
 /// The range of the column `column` that `spans` cover together: the values from the least of
@@ -796,69 +810,23 @@ fn span_range(column: &str, spans: &ArrayRef) -> Option<Condition> {
     })
 }
 
-/// Whether the range `ends` covers each of `spans`, from its start to its end.
-fn covered(spans: &ArrayRef, ends: &ArrayRef) -> Option<Vec<bool>> {
-    use arrow::compute::kernels::cmp::{gt_eq, lt_eq};
-    let spans = spans.as_struct_opt()?;
-    let ends = cast(ends, spans.column(0).data_type()).ok()?;
-    let low = arrow::array::Scalar::new(ends.slice(0, 1));
-    let high = arrow::array::Scalar::new(ends.slice(1, 1));
-    let from = gt_eq(spans.column(0), &low).ok()?;
-    let to = lt_eq(spans.column(1), &high).ok()?;
-    let holds = |test: &arrow::array::BooleanArray, row| test.is_valid(row) && test.value(row);
-    Some(
-        (0..spans.len())
-            .map(|row| holds(&from, row) && holds(&to, row))
-            .collect(),
-    )
-}
-
 /// The tuples of the values of `keys` that the selection of `declared` holds when a key draws
-/// spans: those of the rows that its layer draws whose span the range of the clause covers, and
-/// whose other values its set holds. So a range of several bins holds each of them, and a click
-/// with Shift on one adds it to them or takes it out. `None` when no key draws spans.
+/// spans: those of the rows that its layer draws that `conditions` select, as a restyle of the
+/// layer tests them. So a range of several bins holds each of them, and a click with Shift on
+/// one adds it to them or takes it out. `None` when no key draws spans.
 fn span_tuples(
     state: &ChartAppState,
     declared: &Declared,
     keys: &[KeyColumn],
     conditions: &[Condition],
 ) -> Option<Vec<Vec<Scalar>>> {
-    let columns = drawn_key_columns(state, declared, keys)?;
-    let spans = |column: &ArrayRef| avenger_chart::span::is_span(column.data_type());
-    if !columns.iter().any(spans) {
+    let (rows, columns) = drawn_keys_of(state, declared, keys)?;
+    if !(columns.iter()).any(|column| avenger_chart::span::is_span(column.data_type())) {
         return None;
     }
-    let rows = columns[0].len();
-    let mut held = vec![true; rows];
-    for (key, column) in keys.iter().zip(&columns) {
-        let tests = match spans(column) {
-            true => conditions.iter().find_map(|condition| match condition {
-                Condition::Range {
-                    column: name, ends, ..
-                } if *name == key.recorded => covered(column, ends),
-                _ => None,
-            }),
-            false => conditions.iter().find_map(|condition| match condition {
-                Condition::Set {
-                    columns: names,
-                    values,
-                    complement: false,
-                    ..
-                } => {
-                    let values = &values[names.iter().position(|name| *name == key.recorded)?];
-                    let positions = (CategoryIndex::new(values).ok()?.positions(column)).ok()?;
-                    Some(positions.iter().map(Option::is_some).collect())
-                }
-                _ => None,
-            }),
-        };
-        let tests = tests.unwrap_or_else(|| vec![false; rows]);
-        for (held, test) in held.iter_mut().zip(tests) {
-            *held &= test;
-        }
-    }
+    let held = state.evaluator.selects(rows, conditions).ok()?;
     let mut tuples: Vec<Vec<Scalar>> = Vec::new();
-    for row in (0..rows).filter(|&row| held[row]) {
+    for row in (0..rows.num_rows()).filter(|&row| held[row]) {
         let tuple: Option<Vec<Scalar>> = (columns.iter())
             .map(|column| Scalar::at(column.as_ref(), row).ok())
             .collect();
@@ -923,9 +891,11 @@ fn lump_source(state: &ChartAppState, declared: &Declared) -> Option<(String, St
     if !matches!(by(declared.select), Some(By::Channels(_))) {
         return None;
     }
-    (keys(state, declared)?.into_iter())
-        .find(|key| drawn_keys(state, declared, &key.drawn).is_some())
-        .map(|key| (key.drawn, key.recorded))
+    let keys = keys(state, declared)?;
+    let lumps = keys_of_kind(state, declared, &keys, avenger_chart::lump::is_lump);
+    (keys.into_iter().zip(lumps))
+        .find(|(_, lumps)| *lumps)
+        .map(|(key, _)| (key.drawn, key.recorded))
 }
 
 /// The keys of the lumps of `key` that the plot of `declared` draws: the plot's kept categories
@@ -1098,43 +1068,30 @@ fn write_keys(
         if tuples.is_empty() {
             return None;
         }
-        let spans = span_keys(state, &declared, &key_columns);
-        if spans.contains(&true) {
-            // A range of the column of each key of spans, and a set of the other keys.
-            let mut conditions = Vec::new();
-            let (mut columns, mut lists) = (Vec::new(), Vec::new());
-            for (index, key) in keys.iter().enumerate() {
-                let values = tuples.iter().map(|tuple| tuple[index].clone()).collect();
-                let values = Scalar::iter_to_array(values).ok()?;
-                match spans[index] {
-                    true => conditions.push(span_range(key, &values)?),
-                    false => {
-                        columns.push(key.clone());
-                        lists.push(values);
-                    }
-                }
-            }
-            if !columns.is_empty() {
-                let count = columns.len();
-                conditions.push(Condition::set(columns, vec![None; count], lists).ok()?);
-            }
-            conditions.extend(scope(&declared));
-            return Some(conditions);
-        }
         if let Some((key, source)) = lump_source(state, &declared) {
             let mut conditions = vec![lump_set(state, &declared, (&key, &source), &tuples)?];
             conditions.extend(scope(&declared));
             return Some(conditions);
         }
-        let lists = (0..keys.len())
-            .map(|column| {
-                Scalar::iter_to_array(tuples.iter().map(|tuple| tuple[column].clone()).collect())
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        let count = keys.len();
-        let set = Condition::set(keys, vec![None; count], lists).ok()?;
-        let mut conditions = vec![set];
+        // A range of the column of each key of spans, and one set of the other keys.
+        let spans = span_keys(state, &declared, &key_columns);
+        let mut conditions = Vec::new();
+        let (mut columns, mut lists) = (Vec::new(), Vec::new());
+        for (index, key) in keys.iter().enumerate() {
+            let values = tuples.iter().map(|tuple| tuple[index].clone()).collect();
+            let values = Scalar::iter_to_array(values).ok()?;
+            match spans[index] {
+                true => conditions.push(span_range(key, &values)?),
+                false => {
+                    columns.push(key.clone());
+                    lists.push(values);
+                }
+            }
+        }
+        if !columns.is_empty() {
+            let count = columns.len();
+            conditions.push(Condition::set(columns, vec![None; count], lists).ok()?);
+        }
         conditions.extend(scope(&declared));
         Some(conditions)
     })();
