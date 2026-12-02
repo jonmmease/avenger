@@ -110,8 +110,8 @@ Three crates build WebAssembly packages, each over the one before it, whose modu
 
 | Package | Input | Adds | Brotli |
 |---|---|---|---|
-| avenger-chart-web | a chart's message | the renderer and the `<avenger-chart>` element | 2.53 MB |
-| avenger-query-web | the file of a document's baked graph, which the Quarto engine writes | `ChartGraph`, which runs a document's queries for the reader's selections and widgets | 5.67 MB |
+| avenger-chart-web | a chart's message | the renderer and the `<avenger-chart>` element | 2.54 MB |
+| avenger-query-web | the file of a document's baked graph, which the Quarto engine writes | `ChartGraph`, which runs a document's queries for the reader's selections and widgets | 5.69 MB |
 | avenger-sql-web | a project's files | `SqlProject`, which builds charts from avenger-sql, with the features of an editor | 6.75 MB |
 
 ## Sizes
@@ -120,7 +120,7 @@ Three crates build WebAssembly packages, each over the one before it, whose modu
 
 | File | Raw | gzip | Brotli |
 |---|---|---|---|
-| `avenger_chart_web_bg.wasm` | 10.46 MB | 3.63 MB | 2.53 MB |
+| `avenger_chart_web_bg.wasm` | 10.50 MB | 3.64 MB | 2.54 MB |
 | `avenger_chart_web.js` | 0.09 MB | 0.02 MB | 0.01 MB |
 
 The module holds Arrow's compute kernels, the chart evaluator, the label engine, and wgpu's WebGPU interface. It does not hold `wgpu-core` or `naga`, which only WebGL needs, or the fonts, whose seven faces are 2.09 MB raw and 1.19 MB as gzip.
