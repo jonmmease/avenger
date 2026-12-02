@@ -16,7 +16,10 @@ use avenger_sql_syntax::{
     ast::{self, AstNode},
     SyntaxNode, TextRange,
 };
-use datafusion::logical_expr::Expr;
+use datafusion::{
+    common::DFSchema,
+    logical_expr::{Expr, ExprSchemable},
+};
 
 /// The positional channels, whose columns a box or a lasso tests when its tool names none.
 const POSITIONS: [&str; 6] = ["x", "y", "theta", "radius", "longitude", "latitude"];
@@ -119,6 +122,70 @@ impl Pass<'_> {
         }
     }
 
+    /// Checks the `keys` of the mark call whose arguments are `list` and whose channels are
+    /// `written`, over rows of `schema`: each key is a column of the rows that the mark draws. A
+    /// mark whose channels compute statistics draws one row for each of its groups, so its keys
+    /// are columns of its channels.
+    pub(super) fn mark_keys(
+        &mut self,
+        list: Option<&ast::ArgList>,
+        written: &[Written],
+        schema: Option<&DFSchema>,
+    ) {
+        let Some(keys) = named(list, "keys") else {
+            return;
+        };
+        let range = keys.syntax().text_range();
+        // A call that lifts plans its arguments again, over the rows of its groups.
+        if self.diagnostics.iter().any(|known| known.range == range) {
+            return;
+        }
+        let lifted = lifting::lifts(written).then(|| lifting::lifted_names(written));
+        for key in strings(&keys).unwrap_or_default() {
+            // The type of the key's column: of the value of its channel, or of its column of
+            // the rows.
+            let data_type = schema.and_then(|rows| match &lifted {
+                Some(columns) => {
+                    let (value, _) = columns.iter().find(|(_, column)| *column == key)?;
+                    value.get_type(rows).ok()
+                }
+                None => {
+                    let field = rows.field_with_unqualified_name(&key).ok()?;
+                    Some(field.data_type().clone())
+                }
+            });
+            let held = match &data_type {
+                Some(data_type) if avenger_chart::lump::is_lump(data_type) => Some("lumps"),
+                Some(data_type) if avenger_chart::span::is_span(data_type) => Some("bins"),
+                _ => None,
+            };
+            if let Some(held) = held {
+                self.error(
+                    range,
+                    format!(
+                        "`{key}` is a column of {held}, which a key does not name: select \
+                         through the channel that draws it, as `point(channels => ['x'])` does"
+                    ),
+                );
+                continue;
+            }
+            let message = match &lifted {
+                Some(columns) if !columns.iter().any(|(_, column)| *column == key) => format!(
+                    "`{key}` is not a column of the rows of this mark, which computes statistics \
+                     and draws one row for each of its groups: a key of such a mark is the \
+                     column of one of its channels"
+                ),
+                None if schema
+                    .is_some_and(|rows| rows.field_with_unqualified_name(&key).is_err()) =>
+                {
+                    format!("`{key}` is not a column of the rows of this mark")
+                }
+                _ => continue,
+            };
+            self.error(range, message);
+        }
+    }
+
     /// Records the select tools of the mark call at `range`, whose arguments are `list` and
     /// whose channels are `written`, and gives its restyles the columns of its items.
     pub(super) fn mark_selections(
@@ -137,25 +204,19 @@ impl Pass<'_> {
             });
             lifted.unwrap_or_else(|| crate::functions::declaration::column_name(&channel.value))
         };
-        // The column that a clause through each channel tests, and whether a restyle of the
-        // mark's items can test it: a span holds no value that a clause compares, so only its
-        // `selection_field` names a column of the items.
-        let columns: Vec<(String, String, bool)> = (written.iter())
+        // The column that a clause through each channel tests, which a restyle of the mark's
+        // items tests too. The items of a channel of spans, such as bins, test whether a range
+        // of that column covers them.
+        let columns: Vec<(String, String)> = (written.iter())
             .map(|channel| {
-                let field = selection_field(list, &channel.channel);
-                let tested = field.is_some() || !channel.span;
-                let column = field.unwrap_or_else(|| column(channel));
-                (channel.channel.clone(), column, tested)
+                let column =
+                    selection_field(list, &channel.channel).unwrap_or_else(|| column(channel));
+                (channel.channel.clone(), column)
             })
             .collect();
         for read in &mut self.selection_reads {
             if read.restyle && read.columns.is_none() && range.contains_range(read.range) {
-                read.columns = Some(
-                    (columns.iter())
-                        .filter(|(_, _, tested)| *tested)
-                        .map(|(_, column, _)| column.clone())
-                        .collect(),
-                );
+                read.columns = Some(columns.iter().map(|(_, column)| column.clone()).collect());
             }
         }
         if self
@@ -176,8 +237,8 @@ impl Pass<'_> {
             };
             let column = |channel: &str| {
                 (columns.iter())
-                    .find(|(name, _, _)| name == channel)
-                    .map(|(_, column, _)| column.clone())
+                    .find(|(name, _)| name == channel)
+                    .map(|(_, column)| column.clone())
             };
             let positions = || {
                 Some(
@@ -200,9 +261,39 @@ impl Pass<'_> {
                         None => positions(),
                     }
                 }
-                Some((name, _)) if name == "lasso" => positions(),
-                Some((name, list)) if name == "point" => {
-                    named(list.as_ref(), "keys").and_then(|keys| strings(&keys))
+                // A click and a lasso select through their channels. Without them, a click and
+                // a keyed lasso select by the keys of their mark, and another lasso by both
+                // positions.
+                Some((name, options)) if name == "point" || name == "lasso" => {
+                    let channels =
+                        named(options.as_ref(), "channels").and_then(|items| strings(&items));
+                    let keyed = name == "point"
+                        || named(options.as_ref(), "keyed").is_some_and(|keyed| {
+                            keyed
+                                .syntax()
+                                .text()
+                                .to_string()
+                                .eq_ignore_ascii_case("true")
+                        });
+                    match channels {
+                        Some(channels) => channels.iter().map(|channel| column(channel)).collect(),
+                        None if keyed => {
+                            let keys = named(list, "keys").and_then(|keys| strings(&keys));
+                            if keys.is_none() {
+                                self.error(
+                                    select.syntax().text_range(),
+                                    format!(
+                                        "{name}() selects instances by the `keys` of its mark, \
+                                         which names none: name the `channels` that it selects \
+                                         through, or give the mark its `keys`, as \
+                                         `keys => ['id']`"
+                                    ),
+                                );
+                            }
+                            keys
+                        }
+                        None => positions(),
+                    }
                 }
                 Some(_) => None,
             };

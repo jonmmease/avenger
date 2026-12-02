@@ -249,6 +249,87 @@ fn an_initial_clause_names_a_plot_that_selects_its_selection() {
 }
 
 #[test]
+fn a_click_and_a_lasso_select_through_channels_or_by_the_keys_of_their_layer() {
+    use avenger_chart::prelude::*;
+    // A scatter of the points whose layer names `keys`, with the tool `tool` of `pick`.
+    let chart = |keys: &[&str], tool: SelectBuilder| {
+        let mark = SymbolMark::builder()
+            .x("a")
+            .y("b")
+            .fill(Encoding::direct_value("red"));
+        let symbols = CartesianLayer::symbol(points(), mark)
+            .id("points")
+            .keys(keys.to_vec())
+            .tools([tool]);
+        Chart::builder(Plot::cartesian([symbols]))
+            .selections([Selection::new("pick", SelectionResolution::Union)])
+            .build()
+    };
+    let click =
+        |channels: Vec<Channel>| Select::point("pick", PointSelect::builder().channels(channels));
+    let lasso = |lasso: LassoSelectBuilder| Select::lasso("pick", lasso);
+    let keyed = || LassoSelect::builder().keyed(true);
+    chart(&[], click(vec![Channel::X])).unwrap();
+    chart(&["a"], click(Vec::new())).unwrap();
+    chart(&[], lasso(LassoSelect::builder().channels([Channel::Y]))).unwrap();
+    chart(&["a"], lasso(keyed())).unwrap();
+    // A tool without channels needs the keys of its layer, which are columns of its table. A
+    // channel is a first channel that the layer draws with a column, once.
+    let failures = [
+        (chart(&[], click(Vec::new())), "give the layer its `keys`"),
+        (chart(&[], lasso(keyed())), "give the layer its `keys`"),
+        (chart(&["c"], click(Vec::new())), "`c`"),
+        (
+            chart(&["a"], lasso(keyed().channels([Channel::Y]))),
+            "names no `channels`",
+        ),
+        (
+            chart(&[], click(vec![Channel::X2])),
+            "the second channel of a pair",
+        ),
+        (chart(&[], click(vec![Channel::Y, Channel::Y])), "twice"),
+        (
+            chart(&[], click(vec![Channel::Size])),
+            "no layer of the selection draws `size`",
+        ),
+        (chart(&[], click(vec![Channel::Fill])), "draws a constant"),
+    ];
+    for (built, reason) in failures {
+        let error = built.unwrap_err().to_string();
+        assert!(error.contains(reason), "`{error}` says `{reason}`");
+    }
+}
+
+#[test]
+fn a_tool_of_a_plot_selects_through_a_channel_that_its_layers_record_as_one_column() {
+    use avenger_chart::prelude::*;
+    // Two layers of one plot draw `x` from the columns `a` and `second`.
+    let chart = |second: EncodingBuilder, tool: ToolBuilder| {
+        let layers = [
+            CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b")),
+            CartesianLayer::symbol(points(), SymbolMark::builder().x(second).y("b")),
+        ];
+        Chart::builder(Plot::cartesian(layers).id("plot").tools([tool]))
+            .selections([Selection::new("brush", SelectionResolution::Union)])
+            .build()
+    };
+    let boxed = || ToolBuilder::from(Select::interval("brush", IntervalSelect::builder()));
+    let click = || {
+        let points = PointSelect::builder().channels([Channel::X]);
+        ToolBuilder::from(Select::point("brush", points))
+    };
+    for tool in [boxed, click] {
+        let error = chart(Encoding::scaled_field("b"), tool()).unwrap_err();
+        assert!(
+            error.to_string().contains("record `a` and `b` through `x`"),
+            "{error}"
+        );
+        // A selection field gives the two layers one column.
+        chart(Encoding::scaled_field("b").selection_field("a"), tool()).unwrap();
+    }
+}
+
+#[test]
 fn an_owner_writes_one_clause_of_a_selection() {
     let mut node = selecting();
     let tool = plot_mut(&mut node).tools[0].clone();

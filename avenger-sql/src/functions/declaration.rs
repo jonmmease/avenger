@@ -261,6 +261,21 @@ fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext)
     mark.properties(&properties).map_err(failed)?;
     let options = constants(name, "an option of its plot or its layer", options)?;
     mark.options(&options).map_err(failed)?;
+    // The keys of the mark are columns of its rows, which its table holds beside the columns of
+    // its channels. The analysis reports a key that is no column at its place.
+    for key in mark.keys() {
+        if fields.iter().any(|field| *field.name() == key) {
+            continue;
+        }
+        let Ok((qualifier, field)) = schema.qualified_field_with_unqualified_name(&key) else {
+            return plan_err!(
+                "{name}(): `{key}` of `keys` is not a column of the rows of the mark"
+            );
+        };
+        let column = Expr::Column(Column::new(qualifier.cloned(), field.name()));
+        fields.push(data_field(&column, &key, schema)?);
+        data.push(column);
+    }
     let coord = constants(name, "`coord`", coord.into_iter().collect())?;
     if let Some(coord) = coord.into_iter().next().flatten() {
         mark.coord(&coord).map_err(failed)?;

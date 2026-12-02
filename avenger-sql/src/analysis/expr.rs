@@ -2002,12 +2002,9 @@ impl Pass<'_> {
                                     .unwrap_or_default()
                             }
                         };
-                        let planned = lifting::channel_value(&expr);
                         written.push(lifting::Written {
                             node: lifting::channel_node(&value, &channel),
-                            span: (self.type_of(planned, arg_scope))
-                                .is_some_and(|ty| lifting::is_span(&ty)),
-                            value: planned.clone(),
+                            value: lifting::channel_value(&expr).clone(),
                             range: value.syntax().text_range(),
                             text: lifting::channel_title(&value, &channel, self.library),
                             full: lifting::channel_text(&value, &channel),
@@ -2031,6 +2028,7 @@ impl Pass<'_> {
         // A mark whose select tool writes clauses owns them by its id, which the call generates
         // when it writes none.
         if function.family == library::Family::Mark {
+            self.mark_keys(list.as_ref(), &written, arg_scope.schema);
             self.mark_selections(list.as_ref(), &written, range);
             let generated = self.generated_id(list.as_ref(), fname, range);
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);

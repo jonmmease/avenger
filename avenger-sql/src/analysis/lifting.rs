@@ -161,8 +161,6 @@ pub(crate) struct Windows {
 /// complete text.
 pub(crate) struct Written {
     pub channel: String,
-    /// Whether the value is a span, a struct of a `start` and an `end`, as a bin is.
-    pub span: bool,
     /// The syntax of the value, inside its channel function and `datum` or `value`.
     pub node: ast::Expr,
     pub value: Expr,
@@ -646,7 +644,7 @@ fn function_name(udf: &str) -> String {
 }
 
 /// Whether `ty` is the span type, a struct of a `start` and an `end`.
-pub(super) fn is_span(ty: &datafusion::arrow::datatypes::DataType) -> bool {
+fn is_span(ty: &datafusion::arrow::datatypes::DataType) -> bool {
     match ty {
         datafusion::arrow::datatypes::DataType::Struct(fields) => {
             fields.iter().any(|field| field.name() == "start")

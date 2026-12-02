@@ -297,7 +297,7 @@ async fn a_mark_with_a_select_tool_and_no_id_takes_a_generated_id() {
 FROM penguins
 |> AGGREGATE
      mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(brush)]) AS first,
-     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(keys => ['species']))]) AS second,
+     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(channels => ['x']))]) AS second,
      mark_bar(x => species, y => COUNT(*)) AS plain";
     let batches = pass::run(text).await.unwrap();
     let ids: Vec<String> = ["first", "second", "plain"]
@@ -323,7 +323,7 @@ async fn the_marks_that_write_a_selection_without_a_resolution_intersect_their_c
 FROM penguins
 |> AGGREGATE
      mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(brush)]) AS first,
-     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(keys => ['species']))]) AS second";
+     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(channels => ['x']))]) AS second";
     let batches = pass::run(text).await.unwrap();
     for name in ["first", "second"] {
         let column = batches[0].column_by_name(name).unwrap();
@@ -454,7 +454,7 @@ async fn a_mark_that_computes_statistics_restyles_by_a_selection() {
         "DECLARE picks SELECTION;
 FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), fill => IF(picks, value('red'), value('gray')),
-     tools => [select(picks, type => point(keys => ['species']))]) AS chart",
+     tools => [select(picks, type => point(channels => ['x']))]) AS chart",
     )
     .await;
     assert_eq!(charts.len(), 1);
@@ -565,18 +565,20 @@ fn a_tool_of_a_binned_channel_tests_the_column_that_its_bins_divide() {
             .starts_with("`brush` tests `body_mass_g / 1000`, which these rows lack")),
         "{errors:?}"
     );
-    // A restyle of the bars can't test their bins, which hold no value that a clause compares.
-    let text = "DECLARE brush SELECTION;
-FROM penguins
-|> AGGREGATE mark_bar(x => bin(body_mass_g), y => COUNT(*),
+    // A restyle of the bars tests their bins, which a range of the binned column covers, by
+    // their own tool and by the tool of another mark.
+    for tools in [
+        "mark_bar(x => bin(body_mass_g), y => COUNT(*),
      fill => IF(brush, value('red'), value('gray')),
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
-    let errors = pass::errors(text);
-    assert!(
-        (errors.iter()).any(|(message, _)| message
-            .starts_with("`brush` tests `body_mass_g`, which the items of this mark lack")),
-        "{errors:?}"
-    );
+     tools => [select(brush, type => point(channels => ['x'], toggle => TRUE))]) AS chart",
+        "mark_bar(x => bin(body_mass_g), y => COUNT(*),
+     fill => IF(brush, value('red'), value('gray'))) AS bars,
+     mark_symbol(x => body_mass_g, y => bill_length_mm,
+     tools => [select(brush, type => interval(channels => ['x']))]) AS chart",
+    ] {
+        let text = format!("DECLARE brush SELECTION;\nFROM penguins\n|> AGGREGATE {tools}");
+        assert!(pass::errors(&text).is_empty(), "{:?}", pass::errors(&text));
+    }
 }
 
 #[tokio::test]
@@ -819,10 +821,179 @@ FROM penguins
         fields(&interval, "brush"),
         Some(vec!["body_mass_g".to_string()])
     );
-    let keyed = mark("select(brush, type => point(keys => ['species']))");
-    assert_eq!(fields(&keyed, "brush"), Some(vec!["species".to_string()]));
+    // A click without channels and a keyed lasso test the keys of their mark.
+    let keyed = |tool: &str| {
+        format!(
+            "DECLARE brush SELECTION;
+FROM penguins
+|> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, keys => ['species'],
+     tools => [select(brush, type => {tool})]) AS chart"
+        )
+    };
+    for tool in ["point()", "lasso(keyed => TRUE)"] {
+        assert_eq!(
+            fields(&keyed(tool), "brush"),
+            Some(vec!["species".to_string()]),
+            "{tool}"
+        );
+    }
+    // A click and a lasso through channels test the columns that the channels record.
+    let clicked = mark("select(brush, type => point(channels => ['y']))");
+    assert_eq!(
+        fields(&clicked, "brush"),
+        Some(vec!["flipper_length_mm".to_string()])
+    );
+    let lassoed = mark("select(brush, type => lasso(channels => ['x']))");
+    assert_eq!(
+        fields(&lassoed, "brush"),
+        Some(vec!["body_mass_g".to_string()])
+    );
+    let path = mark("select(brush, type => lasso())");
+    assert_eq!(
+        fields(&path, "brush"),
+        Some(vec![
+            "body_mass_g".to_string(),
+            "flipper_length_mm".to_string()
+        ])
+    );
     let unwritten = "DECLARE brush SELECTION;\nFROM penguins |> WHERE brush";
     assert_eq!(fields(unwritten, "brush"), Some(Vec::new()));
-    let unknown = mark("select(brush, type => point())");
-    assert_eq!(fields(&unknown, "brush"), None);
+    // A click without channels on a mark without keys has nothing to select by.
+    let unkeyed = mark("select(brush, type => point())");
+    let errors = pass::errors(&unkeyed);
+    assert!(
+        (errors.iter()).any(|(message, at)| at == "select(brush, type => point())"
+            && message.starts_with(
+                "point() selects instances by the `keys` of its mark, which names none"
+            )),
+        "{errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_click_without_channels_selects_by_the_keys_of_its_mark() {
+    // The keys of a mark call are the keys of its layer.
+    let charts = pass::charts(
+        "DECLARE picks SELECTION;
+FROM penguins
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), keys => ['species'],
+     tools => [select(picks, type => point())]) AS chart",
+    )
+    .await;
+    let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
+        panic!("a plot");
+    };
+    let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+        panic!("a Cartesian plot");
+    };
+    assert_eq!(cartesian.layers[0].keys, ["species"]);
+}
+
+#[tokio::test]
+async fn a_click_through_bins_selects_their_range() {
+    let histogram = |tool: &str| {
+        format!(
+            "DECLARE picks SELECTION;
+FROM penguins
+|> AGGREGATE mark_bar(x => bin(body_mass_g), y => COUNT(*),
+     tools => [select(picks, type => {tool})]) AS chart"
+        )
+    };
+    pass::charts(&histogram("point(channels => ['x'], toggle => TRUE)")).await;
+    pass::charts(&histogram("point(channels => ['x', 'y'])")).await;
+    // With `toggle`, the bins are the one channel of the click, and a lasso selects through no
+    // bins.
+    for (tool, reason) in [
+        (
+            "point(channels => ['x', 'y'], toggle => TRUE)",
+            "the one channel of a point selection with `toggle`",
+        ),
+        (
+            "lasso(channels => ['x'])",
+            "a lasso does not select through",
+        ),
+    ] {
+        let errors = pass::run(&histogram(tool)).await.unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.contains(reason)),
+            "{tool}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_keys_of_a_mark_are_columns_of_its_table() {
+    let script = |mark: &str| {
+        format!(
+            "DECLARE picks SELECTION;
+FROM penguins
+|> AGGREGATE {mark} AS chart"
+        )
+    };
+    // The table of a scatter holds the column of its key, which no channel draws, so a click
+    // selects the clicked point by it.
+    let charts = pass::charts(&script(
+        "mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['species', 'island'],
+     tools => [select(picks, type => point())])",
+    ))
+    .await;
+    let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
+        panic!("a plot");
+    };
+    let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+        panic!("a Cartesian plot");
+    };
+    let layer = &cartesian.layers[0];
+    assert_eq!(layer.keys, ["species", "island"]);
+    let table = charts[0].table(layer.table.as_ref().unwrap());
+    let columns: Vec<&str> = (table.schema_ref().fields().iter())
+        .map(|field| field.name().as_str())
+        .collect();
+    assert_eq!(
+        columns,
+        ["bill_length_mm", "body_mass_g", "species", "island"]
+    );
+    // A key that a channel draws adds no column.
+    let charts = pass::charts(&script(
+        "mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['body_mass_g'])",
+    ))
+    .await;
+    assert_eq!(charts[0].tables()[0].num_columns(), 2);
+    // A key is a column of the rows that the mark draws. Bars of counts draw one row for each
+    // species, so their keys are among their groups.
+    pass::charts(&script(
+        "mark_bar(x => species, y => COUNT(*), keys => ['species'])",
+    ))
+    .await;
+    // The analysis reports a key that is no column of those rows, at the keys.
+    for (mark, at, reason) in [
+        (
+            "mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['name'])",
+            "['name']",
+            "`name` is not a column of the rows of this mark",
+        ),
+        (
+            "mark_bar(x => species, y => COUNT(*), keys => ['island'])",
+            "['island']",
+            "`island` is not a column of the rows of this mark, which computes statistics",
+        ),
+        // A key is a plain column. A click reads bins and lumps through their channel.
+        (
+            "mark_bar(x => bin(body_mass_g), y => COUNT(*), keys => ['body_mass_g'])",
+            "['body_mass_g']",
+            "`body_mass_g` is a column of bins, which a key does not name",
+        ),
+        (
+            "mark_bar(x => lump(island, n => 2), y => COUNT(*), keys => ['island'])",
+            "['island']",
+            "`island` is a column of lumps, which a key does not name",
+        ),
+    ] {
+        let errors = pass::errors(&script(mark));
+        assert!(
+            (errors.iter()).any(|(message, place)| place == at && message.starts_with(reason)),
+            "{mark}: {errors:?}"
+        );
+        assert_eq!(errors.len(), 1, "{mark}: {errors:?}");
+    }
 }

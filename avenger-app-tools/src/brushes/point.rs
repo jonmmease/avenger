@@ -129,6 +129,9 @@ where
     }
 }
 
+/// Whether a Shift+click of an area adds or removes an instance.
+type AreaToggles<State, A> = Box<dyn Fn(&State, &A) -> bool + Send + Sync>;
+
 /// Selects instances by clicking them in each of a set of areas, as a [`PointBrush`] does
 /// anywhere. The app names each area with a key of type `A`, and each area has its own instances
 /// and its own selection. A click acts on each area that contains it, among the area's instances,
@@ -139,6 +142,8 @@ pub struct KeyedPointBrush<State, A, I> {
     value: AreaValueOf<State, A, I>,
     on_change: AreaReport<State, A, I>,
     active: Active<State>,
+    /// Whether a Shift+click of an area adds or removes an instance.
+    toggles: AreaToggles<State, A>,
 }
 
 impl<State, A, I> KeyedPointBrush<State, A, I>
@@ -155,6 +160,7 @@ where
             value: Box::new(|_, _| Vec::new()),
             on_change: Box::new(|_, _, _| Rebuild::none()),
             active: Box::new(|_| true),
+            toggles: Box::new(|_, _| true),
         }
     }
 
@@ -198,6 +204,13 @@ where
     /// Set when the brush acts on clicks, such as in a selection mode. Defaults to always.
     pub fn active(mut self, active: impl Fn(&State) -> bool + Send + Sync + 'static) -> Self {
         self.active = Box::new(active);
+        self
+    }
+
+    /// Set the areas where a Shift+click adds or removes an instance. Elsewhere it replaces the
+    /// selection, as a click does. Defaults to every area.
+    pub fn toggles(mut self, toggles: impl Fn(&State, &A) -> bool + Send + Sync + 'static) -> Self {
+        self.toggles = Box::new(toggles);
         self
     }
 }
@@ -244,6 +257,7 @@ where
                 continue;
             };
             let selected = (self.value)(app, &area);
+            let shift = shift && (self.toggles)(app, &area);
             let next = next(id.as_ref(), &selected, shift);
             let rebuild = if next != selected {
                 (self.on_change)(app, &area, next)

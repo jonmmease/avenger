@@ -111,7 +111,7 @@ pub struct MarkCall {
     /// The options of the call's plot, which hold the tools that the call declares until `bind`
     /// places them.
     plot: Builder<proto::Plot>,
-    /// The options of the call's layer: its id and its classes.
+    /// The options of the call's layer: its id, its classes, and its keys.
     layer_options: Builder<proto::CartesianLayer>,
     columns: Vec<String>,
     selections: Vec<(String, proto::SelectionResolution)>,
@@ -285,6 +285,12 @@ impl MarkCall {
         Ok(())
     }
 
+    /// The keys of the call's layer, as its options name them: the columns that identify one
+    /// instance of the mark, which the table of the call holds.
+    pub fn keys(&self) -> Vec<String> {
+        self.layer_options.clone().into_parts().0.keys
+    }
+
     /// Sets the options of the mark's plot from `arg`, a fragment of the options of its
     /// coordinate system or an argument that converts to one, such as
     /// `geo(projection => 'mercator')` for a geo plot.
@@ -342,7 +348,7 @@ impl MarkCall {
             tools.push(proto::LayerTool { kind: Some(kind) });
             false
         });
-        let (id, classes) = (layer_options.id, layer_options.classes);
+        let (id, classes, keys) = (layer_options.id, layer_options.classes, layer_options.keys);
         let parts = self.parts;
         let layer = match self.layer {
             LayerMark::Cartesian(mark) => to_fragment(builder(
@@ -350,6 +356,7 @@ impl MarkCall {
                     mark: Some(mark),
                     id,
                     classes,
+                    keys,
                     tools,
                     ..Default::default()
                 },
@@ -360,6 +367,7 @@ impl MarkCall {
                     mark: Some(mark),
                     id,
                     classes,
+                    keys,
                     tools,
                     ..Default::default()
                 },
@@ -370,6 +378,7 @@ impl MarkCall {
                     mark: Some(mark),
                     id,
                     classes,
+                    keys,
                     tools,
                     ..Default::default()
                 },

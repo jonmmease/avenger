@@ -205,9 +205,28 @@ fn new_clauses_refit_a_selection_domain() {
         Some("brush")
     );
     assert_eq!(
-        evaluator.selection_column(0, Channel::X).as_deref(),
+        evaluator.selection_column(0, None, Channel::X).as_deref(),
         Some("weight")
     );
+}
+
+#[test]
+fn a_selection_records_the_column_of_the_layer_of_its_tool() {
+    // Two layers of one plot draw `x` from two columns, and the box is the second layer's.
+    let first = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+    let second = CartesianLayer::symbol(cars(), SymbolMark::builder().x("mpg").y("mpg"))
+        .id("second")
+        .tools([Select::interval("brush", IntervalSelect::builder())]);
+    let chart = Chart::builder(Plot::cartesian([first, second]).id("cars"))
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .build()
+        .unwrap();
+    let evaluator = evaluator(&chart);
+    let column = |layer| evaluator.selection_column(0, layer, Channel::X);
+    assert_eq!(column(Some(1)).as_deref(), Some("mpg"));
+    assert_eq!(column(Some(0)).as_deref(), Some("weight"));
+    // A tool of the plot takes the first layer that draws the channel.
+    assert_eq!(column(None).as_deref(), Some("weight"));
 }
 
 /// The first `rows` cars, and the cars after them with weights twice as large.

@@ -314,17 +314,26 @@ fn a_mark_parameter_wins_over_an_option_of_its_name() {
             "width",
             "height",
             "id",
-            "classes"
+            "classes",
+            "keys"
         ]
     );
     // The `width` channel of `text` wins over the width of its plot.
     assert_eq!(
         names("mark_text"),
-        ["title", "attribution", "tools", "height", "id", "classes"]
+        [
+            "title",
+            "attribution",
+            "tools",
+            "height",
+            "id",
+            "classes",
+            "keys"
+        ]
     );
     assert_eq!(
         names("mark_image"),
-        ["title", "attribution", "tools", "id", "classes"]
+        ["title", "attribution", "tools", "id", "classes", "keys"]
     );
 }
 

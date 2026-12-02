@@ -356,6 +356,8 @@ fn declarations(chart: &Chart) -> Vec<Declaration> {
 pub(crate) struct Declared<'a> {
     pub(crate) index: usize,
     pub(crate) plot: &'a EvaluatedPlot,
+    /// The position of the layer among the plot's layers, for a layer's declaration.
+    pub(crate) layer: Option<usize>,
     pub(crate) owner: &'a Identity,
     pub(crate) marks: Vec<String>,
     pub(crate) coords: &'a PlotCoords,
@@ -563,6 +565,7 @@ impl ChartAppState {
             Some(Declared {
                 index: declaration.plot,
                 plot,
+                layer: declaration.layer,
                 owner,
                 marks,
                 coords,

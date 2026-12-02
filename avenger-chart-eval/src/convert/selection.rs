@@ -445,30 +445,51 @@ fn extreme(values: &[ArrayRef], greatest: bool) -> Result<ArrayRef> {
     Ok(all.slice(order.value(0) as usize, 1))
 }
 
-/// The key columns and the source columns of the lumps of the point selections of a chart: each
-/// key is a column of lumps, and the selection's sets name its source in its place.
+/// The columns of lumps that the point selections of a chart select through, each with the
+/// column that the selection's sets name in its place: the `selection_field` of the channel's
+/// encoding, or the column itself, in each layer that the selection's tool acts on.
 pub(crate) fn lump_sources(resolved: &avenger_chart::resolve::Resolved) -> Vec<(String, String)> {
-    use proto::{layer_tool, select, tool};
-    let plot_selects = (resolved.tree.plots.iter())
-        .flat_map(|plot| plot.plot.tools.iter())
-        .filter_map(|tool| match &tool.kind {
-            Some(tool::Kind::Select(select)) => Some(select),
+    use proto::{encoding::Kind, layer_tool, select, tool};
+    let tree = &resolved.tree;
+    // Each select tool with the layers that it acts on: those of its plot, or its own.
+    let plot_selects = tree.plots.iter().flat_map(|plot| {
+        let layers = &tree.layers[plot.layers.clone()];
+        (plot.plot.tools.iter()).filter_map(move |tool| match &tool.kind {
+            Some(tool::Kind::Select(select)) => Some((select, layers)),
             _ => None,
-        });
-    let layer_selects = (resolved.tree.layers.iter())
-        .flat_map(|layer| layer.layer.tools())
-        .filter_map(|tool| match &tool.kind {
-            Some(layer_tool::Kind::Select(select)) => Some(select),
+        })
+    });
+    let layer_selects = tree.layers.iter().flat_map(|layer| {
+        (layer.layer.tools().iter()).filter_map(move |tool| match &tool.kind {
+            Some(layer_tool::Kind::Select(select)) => Some((select, std::slice::from_ref(layer))),
             _ => None,
-        });
+        })
+    });
     let mut sources = Vec::new();
-    for select in plot_selects.chain(layer_selects) {
-        if let Some(select::Type::Point(points)) = &select.r#type {
-            for key in &points.keys {
-                let Some(source) = &key.source else {
+    for (select, layers) in plot_selects.chain(layer_selects) {
+        let Some(select::Type::Point(points)) = &select.r#type else {
+            continue;
+        };
+        for channel in &points.channels {
+            let channel = proto::Channel::try_from(*channel).unwrap_or_default();
+            for layer in layers {
+                let Some(encoding) = layer.mark.encoding(channel) else {
                     continue;
                 };
-                let pair = (key.column.clone(), source.clone());
+                let Some(Kind::DirectField(column) | Kind::ScaledField(column)) = &encoding.kind
+                else {
+                    continue;
+                };
+                let lumps = (layer.table.column_by_name(column))
+                    .is_some_and(|values| avenger_chart::lump::is_lump(values.data_type()));
+                if !lumps {
+                    continue;
+                }
+                let source = match encoding.selection_field.as_str() {
+                    "" => column.clone(),
+                    field => field.to_string(),
+                };
+                let pair = (column.clone(), source);
                 if !sources.contains(&pair) {
                     sources.push(pair);
                 }
@@ -508,14 +529,15 @@ pub(crate) fn through_lumps(
     else {
         return Ok(condition.clone());
     };
+    // A table that holds the source column beside its lumps tests the source. A column of lumps
+    // under the name of its source, as a query that lumps a column in place writes it, is no
+    // source column.
     let key_of = |column: &str| -> Option<(String, ArrayRef)> {
-        if table.column_by_name(column).is_some() {
-            return None;
-        }
-        sources.iter().find_map(|(key, source)| {
+        let found = sources.iter().find_map(|(key, source)| {
             let lumps = table.column_by_name(key).filter(|_| source == column)?;
             avenger_chart::lump::is_lump(lumps.data_type()).then(|| (key.clone(), lumps.clone()))
-        })
+        });
+        found.filter(|(key, _)| key == column || table.column_by_name(column).is_none())
     };
     let keys: Vec<Option<(String, ArrayRef)>> =
         columns.iter().map(|column| key_of(column)).collect();
@@ -556,10 +578,168 @@ fn kept_keys(key_type: &arrow::datatypes::DataType, values: &ArrayRef) -> Result
     })
 }
 
-/// `states` for the rows of `table`, with each condition [`through_lumps`] of `sources`.
-pub(crate) fn states_through_lumps(
-    states: &BTreeMap<String, SelectionState>,
+/// The suffixes of the names of the starts and the ends of a column of spans, which
+/// [`through_spans`] tests and [`span_edges`] gives, names that no column of a table has.
+const STARTS: &str = "\u{0}starts";
+const ENDS: &str = "\u{0}ends";
+
+/// The starts or the ends of the column of spans of `table` that `name`, which
+/// [`through_spans`] gives, names, or `None` for another name.
+pub(crate) fn span_edges(name: &str, table: &arrow::array::RecordBatch) -> Option<ArrayRef> {
+    let (column, field) = match (name.strip_suffix(STARTS), name.strip_suffix(ENDS)) {
+        (Some(column), _) => (column, 0),
+        (_, Some(column)) => (column, 1),
+        _ => return None,
+    };
+    let spans = table.column_by_name(column)?;
+    (avenger_chart::span::is_span(spans.data_type()))
+        .then(|| spans.as_struct().column(field).clone())
+}
+
+/// The columns that the layers of a chart draw in place of other columns, each with the column
+/// that a selection records in its place: the lumps that point selections select through, and
+/// the spans, such as bins, whose channel names a selection field.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Sources {
+    pub(crate) lumps: Vec<(String, String)>,
+    pub(crate) spans: Vec<(String, String)>,
+}
+
+/// The [`Sources`] of a chart.
+pub(crate) fn sources(resolved: &avenger_chart::resolve::Resolved) -> Sources {
+    use proto::encoding::Kind;
+    let mut spans = Vec::new();
+    for layer in &resolved.tree.layers {
+        for (_, encoding) in layer.mark.encodings() {
+            let Some(Kind::DirectField(column) | Kind::ScaledField(column)) = &encoding.kind else {
+                continue;
+            };
+            let drawn = (layer.table.column_by_name(column))
+                .is_some_and(|values| avenger_chart::span::is_span(values.data_type()));
+            let pair = (column.clone(), encoding.selection_field.clone());
+            if drawn && !pair.1.is_empty() && pair.0 != pair.1 && !spans.contains(&pair) {
+                spans.push(pair);
+            }
+        }
+    }
+    Sources {
+        lumps: lump_sources(resolved),
+        spans,
+    }
+}
+
+/// `condition` for the rows of `table`, which hold spans, such as the bins of a histogram, in
+/// place of the values of a column: under the name of the column, or under another name with the
+/// column as the selection field of `sources`. A range of such a column holds for the spans that
+/// it covers: those that start at or after its first end and end at or before its second. A set
+/// of single values, the points inside a polygon, and a cyclic range cover no span, so each holds
+/// for none. Other conditions are as they are.
+pub(crate) fn through_spans(
+    condition: &Condition,
     sources: &[(String, String)],
+    table: &arrow::array::RecordBatch,
+) -> Result<Vec<Condition>> {
+    let is_spans = |name: &str| {
+        (table.column_by_name(name))
+            .is_some_and(|values| avenger_chart::span::is_span(values.data_type()))
+    };
+    // The spans of the table that hold the values of `column`: the column itself, or the spans
+    // that record it, when the table holds no column of its name.
+    let spans_of = |column: &str| -> Option<String> {
+        if is_spans(column) {
+            return Some(column.to_string());
+        }
+        let source = |(key, source): &&(String, String)| source == column && is_spans(key);
+        let key = sources.iter().find(source).map(|(key, _)| key.clone());
+        key.filter(|_| table.column_by_name(column).is_none())
+    };
+    // A condition over the starts of the spans of `column` that holds for none of them.
+    let none = |column: &str| -> Option<Condition> {
+        let starts = span_edges(&format!("{column}{STARTS}"), table)?;
+        Some(Condition::values(
+            format!("{column}{STARTS}"),
+            None,
+            starts.slice(0, 0),
+        ))
+    };
+    Ok(match condition {
+        Condition::Polygon {
+            x_column, y_column, ..
+        } if spans_of(x_column).or_else(|| spans_of(y_column)).is_some() => {
+            let column = spans_of(x_column).or_else(|| spans_of(y_column));
+            column
+                .and_then(|column| none(&column))
+                .into_iter()
+                .collect()
+        }
+        Condition::CyclicRange { column, .. } if spans_of(column).is_some() => {
+            let column = spans_of(column);
+            column
+                .and_then(|column| none(&column))
+                .into_iter()
+                .collect()
+        }
+        Condition::Range {
+            column,
+            channel,
+            ends,
+            ..
+        } if spans_of(column).is_some() => {
+            let column = spans_of(column).expect("a column of spans");
+            let unbounded = arrow::array::new_null_array(ends.data_type(), 1);
+            let edge = |name: &str, ends: [&dyn arrow::array::Array; 2]| -> Result<Condition> {
+                Ok(Condition::Range {
+                    column: format!("{column}{name}"),
+                    channel: channel.clone(),
+                    ends: arrow::compute::concat(&ends)?,
+                    exclude_end: false,
+                    cells: None,
+                })
+            };
+            vec![
+                edge(STARTS, [&ends.slice(0, 1), &unbounded])?,
+                edge(ENDS, [&unbounded, &ends.slice(1, 1)])?,
+            ]
+        }
+        Condition::Set {
+            columns,
+            channels,
+            values,
+            complement,
+        } if columns.iter().any(|column| spans_of(column).is_some()) => {
+            let names = (columns.iter())
+                .map(|column| match spans_of(column) {
+                    Some(spans) => format!("{spans}{STARTS}"),
+                    None => column.clone(),
+                })
+                .collect();
+            let none = values.iter().map(|list| list.slice(0, 0)).collect();
+            let set = Condition::set(names, channels.clone(), none)?;
+            vec![match complement {
+                true => set.complement()?,
+                false => set,
+            }]
+        }
+        other => vec![other.clone()],
+    })
+}
+
+/// `condition` for the rows of `table`, which hold lumps and spans of `sources` in place of
+/// columns: through its lumps, and then through its spans.
+pub(crate) fn through(
+    condition: &Condition,
+    sources: &Sources,
+    table: &arrow::array::RecordBatch,
+) -> Result<Vec<Condition>> {
+    let condition = through_lumps(condition, &sources.lumps, table)?;
+    through_spans(&condition, &sources.spans, table)
+}
+
+/// `states` for the rows of `table`, with each condition [`through`] the lumps and the spans of
+/// `sources`.
+pub(crate) fn states_through(
+    states: &BTreeMap<String, SelectionState>,
+    sources: &Sources,
     table: &arrow::array::RecordBatch,
 ) -> Result<BTreeMap<String, SelectionState>> {
     states
@@ -567,9 +747,10 @@ pub(crate) fn states_through_lumps(
         .map(|(name, state)| {
             let clauses = (state.clauses.iter())
                 .map(|clause| {
-                    let conditions = (clause.conditions.iter())
-                        .map(|condition| through_lumps(condition, sources, table))
-                        .collect::<Result<Vec<_>>>()?;
+                    let mut conditions = Vec::new();
+                    for condition in &clause.conditions {
+                        conditions.extend(through(condition, sources, table)?);
+                    }
                     Ok(Clause {
                         conditions,
                         ..clause.clone()

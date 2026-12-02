@@ -634,7 +634,7 @@ impl ChartEvaluator {
             [0.0, 0.0, canvas.width, canvas.height],
         ));
         let mut data = SceneData::new();
-        let lump_sources = crate::convert::selection::lump_sources(&resolved);
+        let sources = crate::convert::selection::sources(&resolved);
         let mut plots = Vec::with_capacity(resolved.tree.plots.len());
         for (plot_index, plot_ref) in resolved.tree.plots.iter().enumerate() {
             let rect = rects[plot_index];
@@ -699,7 +699,7 @@ impl ChartEvaluator {
                 rows.masks = encode::masks(
                     &rows,
                     &self.state.selections,
-                    &lump_sources,
+                    &sources,
                     &owners(plot_ref, layer),
                     &layer.path,
                     &mut warnings,
@@ -1467,25 +1467,113 @@ impl ChartEvaluator {
         }
     }
 
-    /// The column that a selection through `channel` of the plot at index `plot` records: the
-    /// selection field of the plot's first encoding of the channel, or its encoded column.
-    pub fn selection_column(&self, plot: usize, channel: Channel) -> Option<String> {
+    /// The column that a selection through `channel` records, for a tool of the plot at index
+    /// `plot`, or of its layer at the position `layer`: the selection field of the encoding of
+    /// the channel, or its encoded column. A tool of the plot takes the first of its layers that
+    /// draws the channel with a field, and a valid chart's layers record one column there.
+    pub fn selection_column(
+        &self,
+        plot: usize,
+        layer: Option<usize>,
+        channel: Channel,
+    ) -> Option<String> {
+        self.channel_columns(plot, layer, channel)
+            .map(|(_, recorded)| recorded)
+    }
+
+    /// The column that `channel` draws and the column that a selection through it records, as
+    /// [`selection_column`](Self::selection_column) gives the second, for a tool of the plot at
+    /// index `plot`, or of its layer at the position `layer`.
+    pub fn channel_columns(
+        &self,
+        plot: usize,
+        layer: Option<usize>,
+        channel: Channel,
+    ) -> Option<(String, String)> {
         let resolved = self.chart.resolve();
         let plot_ref = resolved.tree.plots.get(plot)?;
-        resolved.tree.layers[plot_ref.layers.clone()]
-            .iter()
-            .find_map(|layer| {
-                let encoding = layer.mark.encoding(channel)?;
-                if !encoding.selection_field.is_empty() {
-                    return Some(encoding.selection_field.clone());
+        let layers = &resolved.tree.layers[plot_ref.layers.clone()];
+        let layers = match layer {
+            Some(position) => std::slice::from_ref(layers.get(position)?),
+            None => layers,
+        };
+        layers.iter().find_map(|layer| {
+            let encoding = layer.mark.encoding(channel)?;
+            let column = match encoding.kind.as_ref()? {
+                encoding::Kind::DirectField(column) | encoding::Kind::ScaledField(column) => {
+                    column.clone()
                 }
-                match encoding.kind.as_ref()? {
-                    encoding::Kind::DirectField(column) | encoding::Kind::ScaledField(column) => {
-                        Some(column.clone())
-                    }
-                    _ => None,
+                _ => return None,
+            };
+            let recorded = match encoding.selection_field.as_str() {
+                "" => column.clone(),
+                field => field.to_string(),
+            };
+            Some((column, recorded))
+        })
+    }
+
+    /// The keys of the instances that a tool selects, for a tool of the plot at index `plot`, or
+    /// of its layer at the position `layer`: the columns that identify one instance of the
+    /// layer's mark. A tool of the plot takes those of its first layer, and the layers of a valid
+    /// chart with a keyed tool of the plot name the same keys.
+    pub fn layer_keys(&self, plot: usize, layer: Option<usize>) -> Option<Vec<String>> {
+        let resolved = self.chart.resolve();
+        let plot_ref = resolved.tree.plots.get(plot)?;
+        let layers = &resolved.tree.layers[plot_ref.layers.clone()];
+        let layer = layers.get(layer.unwrap_or(0))?;
+        Some(layer.layer.keys().to_vec())
+    }
+
+    /// The rows that a layer draws, for a tool of the plot at index `plot`, or of its layer at the
+    /// position `layer`: those of the first such layer whose rows hold each of `columns`.
+    pub fn drawn_rows(
+        &self,
+        plot: usize,
+        layer: Option<usize>,
+        columns: &[String],
+    ) -> Option<&RecordBatch> {
+        let resolved = self.chart.resolve();
+        let layers = resolved.tree.plots.get(plot)?.layers.clone();
+        let layers = match layer {
+            Some(position) => {
+                let index = layers.start + position;
+                index..(index + 1).min(layers.end)
+            }
+            None => layers,
+        };
+        (layers.into_iter())
+            .filter_map(|index| self.drawn.get(index))
+            .find(|rows| (columns.iter()).all(|column| rows.column_by_name(column).is_some()))
+    }
+
+    /// Whether each of `rows`, the rows that a layer of the chart draws, is in a selection whose
+    /// clause holds `conditions`, as a restyle of the layer tests them: through the lumps and the
+    /// spans that the rows hold in place of columns. A condition of a column that the rows lack,
+    /// such as a partition column of a scope, holds for each row.
+    pub fn selects(&self, rows: &RecordBatch, conditions: &[Condition]) -> Result<Vec<bool>> {
+        use crate::convert::selection;
+        let sources = selection::sources(&self.chart.resolve());
+        let mut held = vec![true; rows.num_rows()];
+        for condition in conditions {
+            for condition in selection::through(condition, &sources, rows)? {
+                let columns: Option<Vec<ArrayRef>> = (condition.columns().into_iter())
+                    .map(|name| {
+                        (rows.column_by_name(name).cloned())
+                            .or_else(|| selection::lump_keys(name, rows))
+                            .or_else(|| selection::span_edges(name, rows))
+                    })
+                    .collect();
+                let Some(columns) = columns else {
+                    continue;
+                };
+                let matched = condition.matches(&columns)?;
+                for (held, row) in held.iter_mut().zip(0..) {
+                    *held &= matched.value(row);
                 }
-            })
+            }
+        }
+        Ok(held)
     }
 
     /// The distinct keys of the lumps of the column `column` that the layers of the plot at index

@@ -319,3 +319,101 @@ fn a_union_open_at_both_ends_takes_the_fallback_domain() {
     let fallback = evaluate(&chart(Vec::new()), [320.0, 240.0]);
     assert_eq!(x(&evaluate(&open, [320.0, 240.0])), x(&fallback));
 }
+
+/// Whether each bar of four bins of ten, from 0 to 40, is gray, outside the selection `pick` of
+/// the one condition `condition` over the binned column `mass`. The bins are the column `bins`,
+/// which records `mass` by its name, or by the selection field of its channel.
+fn picked_bins(bins: &str, condition: ConditionBuilder) -> Vec<bool> {
+    use arrow::{
+        array::{ArrayRef, Float64Array, RecordBatch, StructArray},
+        datatypes::{DataType, Field, Fields},
+    };
+    use std::sync::Arc;
+    let edge = |name: &str| Field::new(name, DataType::Float64, true);
+    let spans = StructArray::new(
+        Fields::from(vec![edge("start"), edge("end")]),
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 10.0, 20.0, 30.0])),
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0, 40.0])),
+        ],
+        None,
+    );
+    let table = RecordBatch::try_from_iter([
+        (bins, Arc::new(spans) as ArrayRef),
+        (
+            "count",
+            Arc::new(Float64Array::from(vec![4.0, 8.0, 6.0, 2.0])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let x = match bins {
+        "mass" => Encoding::scaled_field(bins),
+        _ => Encoding::scaled_field(bins).selection_field("mass"),
+    };
+    let fill = Encoding::direct_value("steelblue").conditional([ConditionalValue::direct_value(
+        Predicate::negate(Predicate::selected("pick")),
+        "lightgray",
+    )]);
+    let bars = CartesianLayer::bar(
+        table,
+        BarMark::builder().x(x).x2(bins).y("count").fill(fill),
+    )
+    .id("bars")
+    .tools([Select::point(
+        "pick",
+        PointSelect::builder().channels([Channel::X]),
+    )]);
+    let selection = Selection::new("pick", SelectionResolution::Union)
+        .initial([Clause::new([condition]).owner("bars")]);
+    let chart = Chart::builder(Plot::cartesian([bars]).id("plot"))
+        .selections([selection])
+        .build()
+        .unwrap();
+    let evaluated = evaluate(&chart, [360.0, 240.0]);
+    assert!(evaluated.warnings.is_empty(), "{:#?}", evaluated.warnings);
+    let rects = (plot_group(&evaluated).marks.iter())
+        .find_map(|mark| match mark {
+            avenger_scenegraph::marks::mark::SceneMark::Rect(rect) => Some(rect),
+            _ => None,
+        })
+        .expect("a rect mark");
+    (rects.fill.as_vec(rects.len as usize, None).into_iter())
+        .map(|color| {
+            matches!(color, ColorOrGradient::Color(color)
+                if (color[0] - color[1]).abs() < 1e-3 && (color[1] - color[2]).abs() < 1e-3)
+        })
+        .collect()
+}
+
+#[test]
+fn a_range_selects_the_bins_that_it_covers() {
+    use arrow::array::{ArrayRef, Float64Array};
+    use std::sync::Arc;
+    let end = |value: f64| Value::scalar(Arc::new(Float64Array::from(vec![value])) as ArrayRef);
+    let range = |low: f64, high: f64| {
+        Condition::range(
+            ValueRange::new("mass")
+                .low(end(low))
+                .high(end(high))
+                .exclude_end(true),
+        )
+    };
+    // The range of the second and the third bin, as a click with Shift writes it.
+    assert_eq!(
+        picked_bins("mass", range(10.0, 30.0)),
+        [true, false, false, true]
+    );
+    // A range that ends inside a bin does not cover that bin.
+    assert_eq!(
+        picked_bins("mass", range(5.0, 25.0)),
+        [true, false, true, true]
+    );
+    // A set of single values covers no bin.
+    let set = Condition::set(ValueSetBuilder::from([SetColumn::new("mass", [15.0])]));
+    assert_eq!(picked_bins("mass", set), [true, true, true, true]);
+    // Bins under another name, whose channel records `mass`, test the same range.
+    assert_eq!(
+        picked_bins("bins", range(10.0, 30.0)),
+        [true, false, false, true]
+    );
+}

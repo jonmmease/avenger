@@ -168,34 +168,34 @@ fn picked(points: PointSelectBuilder, initial: Vec<ClauseBuilder>) -> Result<Cha
 }
 
 #[test]
-fn a_point_selection_names_the_source_of_its_lump() {
-    let points = |keys: Vec<PointKeyBuilder>| PointSelect::builder().keys(keys);
-    let path = "root.plot.cartesian.layers[0].tools[0].select.point.keys[0].source";
-    picked(
-        points(vec![PointKey::new("port").source("harbor")]),
-        Vec::new(),
-    )
-    .unwrap();
-    // The source of a column that is not a lump fails.
+fn a_channel_of_lumps_is_the_one_channel_of_a_click_and_no_channel_of_a_lasso() {
+    let channels = |channels: Vec<Channel>| PointSelect::builder().channels(channels);
+    let tool = "root.plot.cartesian.layers[0].tools[0].select";
+    picked(channels(vec![Channel::X]), Vec::new()).unwrap();
     invalid(
-        picked(
-            points(vec![PointKey::new("tons").source("weight")]),
-            Vec::new(),
-        ),
-        path,
-        "a column of lumps",
+        picked(channels(vec![Channel::X, Channel::Y]), Vec::new()),
+        &format!("{tool}.point.channels[0]"),
+        "one channel",
     );
-    // A key with a source is the one key.
+    // A key names no column of lumps, which a selection reads through their channel.
+    let keyed = CartesianLayer::bar(ports(), BarMark::builder().x("port").y("tons"))
+        .id("bars")
+        .keys(["port"]);
     invalid(
-        picked(
-            points(vec![
-                PointKey::new("port").source("harbor"),
-                PointKey::new("tons"),
-            ]),
-            Vec::new(),
-        ),
-        path,
-        "one key",
+        Chart::builder(Plot::cartesian([keyed])).build(),
+        "root.plot.cartesian.layers[0].keys[0]",
+        "a column of lumps, which a key does not name",
+    );
+    let lasso = Select::lasso("pick", LassoSelect::builder().channels([Channel::X]));
+    let bars = CartesianLayer::bar(ports(), BarMark::builder().x("port").y("tons"))
+        .id("bars")
+        .tools([lasso]);
+    invalid(
+        Chart::builder(Plot::cartesian([bars]))
+            .selections([Selection::new("pick", SelectionResolution::Union)])
+            .build(),
+        &format!("{tool}.lasso.channels[0]"),
+        "a lasso does not select through",
     );
 }
 
@@ -206,7 +206,7 @@ fn a_complement_round_trips() {
             .complement(true),
     )])
     .owner("bars");
-    let chart = picked(PointSelect::builder().keys(["port"]), vec![clause]).unwrap();
+    let chart = picked(PointSelect::builder().channels([Channel::X]), vec![clause]).unwrap();
     let read = Chart::from_bytes(chart.to_bytes().unwrap()).unwrap();
     let set = match &read.selections()[0].initial[0].conditions[0].kind {
         Some(avenger_chart::proto::condition::Kind::Set(set)) => set.clone(),

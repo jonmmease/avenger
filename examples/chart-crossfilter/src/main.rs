@@ -146,7 +146,7 @@ fn chart(movies: &RecordBatch) -> Chart {
         "Drag a lasso, Shift+drag for more",
         years(),
         tomatoes(),
-        Select::lasso(FILTER, Vec::<String>::new()),
+        Select::lasso(FILTER, LassoSelect::builder()),
     );
     let by_year = Concat::new(Direction::Column)
         .resolve(Resolve::builder().x(Sharing::Shared))

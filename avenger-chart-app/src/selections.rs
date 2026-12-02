@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use arrow::{
-    array::{Array, ArrayRef, AsArray, Float64Array},
+    array::{Array, ArrayRef, AsArray, Float64Array, RecordBatch},
     compute::cast,
     datatypes::DataType,
 };
@@ -67,13 +67,36 @@ enum Form {
 fn form(declared: &Declared) -> Form {
     match &declared.select.r#type {
         Some(select::Type::Point(_)) => Form::Points,
-        Some(select::Type::Lasso(lasso)) if !lasso.keys.is_empty() => Form::KeyedLasso,
+        Some(select::Type::Lasso(_)) if by(declared.select).is_some() => Form::KeyedLasso,
         Some(select::Type::Lasso(_)) => Form::Lasso,
         Some(select::Type::Interval(interval)) if !interval.channels.is_empty() => {
             let channels = dimensions(declared.plot);
             Form::Interval(channels.map(|channel| interval.channels.contains(&(channel as i32))))
         }
         Some(select::Type::Interval(_)) | None => Form::Interval([true, true]),
+    }
+}
+
+/// What a click or a keyed lasso selects instances by.
+enum By<'a> {
+    /// The values of the channels of its tool.
+    Channels(&'a [i32]),
+    /// The keys of its layer.
+    Keys,
+}
+
+/// What the selection of `select` selects instances by: a click through its channels, or by the
+/// keys of its layer without them, and a lasso through its channels, or by the keys when it is
+/// keyed. `None` for a box and for a lasso of rows.
+fn by(select: &proto::Select) -> Option<By<'_>> {
+    match &select.r#type {
+        Some(select::Type::Point(points)) if points.channels.is_empty() => Some(By::Keys),
+        Some(select::Type::Point(points)) => Some(By::Channels(&points.channels)),
+        Some(select::Type::Lasso(lasso)) if !lasso.channels.is_empty() => {
+            Some(By::Channels(&lasso.channels))
+        }
+        Some(select::Type::Lasso(lasso)) if lasso.keyed => Some(By::Keys),
+        _ => None,
     }
 }
 
@@ -87,6 +110,9 @@ fn dimensions(plot: &EvaluatedPlot) -> [Channel; 2] {
 struct Declared<'a> {
     index: usize,
     plot: &'a EvaluatedPlot,
+    /// The position of its layer among the plot's layers, for a layer's selection, whose channels
+    /// are those of that layer.
+    layer: Option<usize>,
     /// The owner of its clauses: the plot, or the layer.
     identity: &'a Identity,
     /// The marks that it selects the instances of, and the coordinates of its positions.
@@ -103,6 +129,7 @@ fn declared(state: &ChartAppState) -> impl Iterator<Item = Declared<'_>> {
         let crate::state::Declared {
             index,
             plot,
+            layer,
             owner,
             marks,
             coords,
@@ -115,6 +142,7 @@ fn declared(state: &ChartAppState) -> impl Iterator<Item = Declared<'_>> {
                 Some(tool::Kind::Select(select)) => Some(Declared {
                     index,
                     plot,
+                    layer,
                     identity: owner,
                     marks: marks.clone(),
                     coords,
@@ -202,20 +230,34 @@ fn focus_at(state: &ChartAppState, at: [f32; 2]) -> Option<SelectionFocus> {
 fn focus_of(state: &ChartAppState, area: &Area, kind: Form) -> Option<SelectionFocus> {
     let declared = declaration(state, area, |form| form == kind)?;
     let mut dimensions: Vec<FocusDimension> = match kind {
-        Form::Points => (keys(declared.select)?.iter())
-            .map(|key| FocusDimension {
-                column: key.clone(),
-                channel: Channel::Unspecified,
-                grid: None,
-            })
-            .collect(),
+        // The keys of a point selection identify single instances, a complement of lumps is no
+        // set of cells, and the range of a span holds no cells, so only the channels that draw
+        // neither lumps nor spans have a focus.
+        Form::Points => {
+            let through = matches!(by(declared.select), Some(By::Channels(_)));
+            let keys = keys(state, &declared)?;
+            let ranges = span_keys(state, &declared, &keys).contains(&true);
+            if !through || ranges || lump_source(state, &declared).is_some() {
+                return None;
+            }
+            (keys.into_iter())
+                .map(|key| FocusDimension {
+                    column: key.recorded,
+                    channel: Channel::Unspecified,
+                    grid: None,
+                })
+                .collect()
+        }
         Form::Interval(covers) => {
             let channels = dimensions(declared.plot);
             let grids = grids(&declared, covers);
             let mut focused = Vec::new();
             for dimension in (0..2).filter(|&dimension| covers[dimension]) {
                 let channel = channels[dimension];
-                let column = state.evaluator.selection_column(declared.index, channel)?;
+                let column =
+                    state
+                        .evaluator
+                        .selection_column(declared.index, declared.layer, channel)?;
                 focused.push(FocusDimension {
                     column,
                     channel,
@@ -366,7 +408,9 @@ fn areas(state: &ChartAppState, kind: Form, active: bool) -> Vec<(Area, Rect)> {
     };
     let usable = |declared: &Declared, dimension: usize| {
         let channel = dimensions(declared.plot)[dimension];
-        let recorded = state.evaluator.selection_column(declared.index, channel);
+        let recorded = state
+            .evaluator
+            .selection_column(declared.index, declared.layer, channel);
         let scale = declared.coords.scale(dimension);
         (recorded.is_some() || kind == Form::KeyedLasso)
             && scale.is_none_or(|scale| scale.numeric_interval_domain().is_ok())
@@ -432,7 +476,7 @@ fn interval(covers: [bool; 2], active: bool) -> KeyedIntervalBrush<ChartAppState
 fn shown_interval(state: &ChartAppState, area: &Area, covers: [bool; 2]) -> Option<Interval> {
     let (identity, name) = area;
     let owner = state.declared(identity)?;
-    let (index, plot, coords) = (owner.index, owner.plot, owner.coords);
+    let (index, layer, plot, coords) = (owner.index, owner.layer, owner.plot, owner.coords);
     let conditions = &state.clause(name, identity)?.conditions;
     let channels = dimensions(plot);
     let recorded = |column: &str| {
@@ -440,7 +484,7 @@ fn shown_interval(state: &ChartAppState, area: &Area, covers: [bool; 2]) -> Opti
             covers[dimension]
                 && state
                     .evaluator
-                    .selection_column(index, channels[dimension])
+                    .selection_column(index, layer, channels[dimension])
                     .as_deref()
                     == Some(column)
         })
@@ -505,7 +549,10 @@ fn write_interval(
                 continue;
             };
             let channel = channels[dimension];
-            let column = state.evaluator.selection_column(declared.index, channel)?;
+            let column =
+                state
+                    .evaluator
+                    .selection_column(declared.index, declared.layer, channel)?;
             let scale = coords.scale(dimension);
             let wraps = coords.dimension(dimension).period().is_some();
             let condition = match (wraps, scale) {
@@ -584,8 +631,9 @@ fn lasso(active: bool) -> KeyedLassoBrush<ChartAppState, Area, ()> {
 fn shown_polygons(state: &ChartAppState, area: &Area) -> Option<Vec<Vec<[f64; 2]>>> {
     let (identity, name) = area;
     let owner = state.declared(identity)?;
-    let (index, plot) = (owner.index, owner.plot);
-    let columns = dimensions(plot).map(|channel| state.evaluator.selection_column(index, channel));
+    let (index, layer, plot) = (owner.index, owner.layer, owner.plot);
+    let columns =
+        dimensions(plot).map(|channel| state.evaluator.selection_column(index, layer, channel));
     let mut polygons = Vec::new();
     for condition in &state.clause(name, identity)?.conditions {
         match condition {
@@ -629,8 +677,11 @@ fn vertices(x: &ArrayRef, y: &ArrayRef) -> Option<Vec<[f64; 2]>> {
 fn write_lasso(state: &mut ChartAppState, area: &Area, lasso: &Lasso<()>, settled: bool) {
     let conditions = (|| {
         let declared = declaration(state, area, |kind| kind == Form::Lasso)?;
-        let [x_column, y_column] = dimensions(declared.plot)
-            .map(|channel| state.evaluator.selection_column(declared.index, channel));
+        let [x_column, y_column] = dimensions(declared.plot).map(|channel| {
+            state
+                .evaluator
+                .selection_column(declared.index, declared.layer, channel)
+        });
         let (x_column, y_column) = (x_column?, y_column?);
         if lasso.polygons.is_empty() {
             return None;
@@ -662,15 +713,128 @@ fn write_lasso(state: &mut ChartAppState, area: &Area, lasso: &Lasso<()>, settle
     });
 }
 
-/// The key columns of a point selection or of a lasso with keys.
-fn keys(select: &proto::Select) -> Option<Vec<String>> {
-    match &select.r#type {
-        Some(select::Type::Point(points)) => {
-            Some(points.keys.iter().map(|key| key.column.clone()).collect())
+/// A column that a point selection or a keyed lasso selects by: the column of the layer's table
+/// whose value an instance holds, and the column that the selection's conditions name. A channel
+/// draws the first and records the second, and a key is both.
+#[derive(Clone, Debug, PartialEq)]
+struct KeyColumn {
+    drawn: String,
+    recorded: String,
+}
+
+/// The columns of the point selection or the keyed lasso of `declared`: those of its channels, in
+/// the layer of its tool, or the keys of that layer. `None` for another selection, for a channel
+/// that the layer draws with no field, and for a layer without keys.
+fn keys(state: &ChartAppState, declared: &Declared) -> Option<Vec<KeyColumn>> {
+    let evaluator = &state.evaluator;
+    match by(declared.select)? {
+        By::Keys => {
+            let keys = evaluator.layer_keys(declared.index, declared.layer)?;
+            let keys = keys.into_iter().map(|key| KeyColumn {
+                drawn: key.clone(),
+                recorded: key,
+            });
+            Some(keys.collect()).filter(|keys: &Vec<_>| !keys.is_empty())
         }
-        Some(select::Type::Lasso(lasso)) if !lasso.keys.is_empty() => Some(lasso.keys.clone()),
-        _ => None,
+        By::Channels(channels) => (channels.iter())
+            .map(|channel| {
+                let channel = Channel::try_from(*channel).unwrap_or_default();
+                let (drawn, recorded) =
+                    evaluator.channel_columns(declared.index, declared.layer, channel)?;
+                Some(KeyColumn { drawn, recorded })
+            })
+            .collect(),
     }
+}
+
+/// The columns that the conditions of a selection by `keys` name.
+fn condition_columns(keys: &[KeyColumn]) -> Vec<String> {
+    keys.iter().map(|key| key.recorded.clone()).collect()
+}
+
+/// The rows that the layer of `declared` draws, with their columns of `keys`, or `None` when the
+/// rows lack one, as they lack a key that is a partition column.
+fn drawn_keys_of<'a>(
+    state: &'a ChartAppState,
+    declared: &Declared,
+    keys: &[KeyColumn],
+) -> Option<(&'a RecordBatch, Vec<ArrayRef>)> {
+    let names: Vec<String> = keys.iter().map(|key| key.drawn.clone()).collect();
+    let rows = (state.evaluator).drawn_rows(declared.index, declared.layer, &names)?;
+    let columns = names.iter().map(|name| rows.column_by_name(name).cloned());
+    Some((rows, columns.collect::<Option<_>>()?))
+}
+
+/// Whether each of `keys` draws a column that `kind` holds for, such as spans or lumps, in the
+/// layer of `declared`.
+fn keys_of_kind(
+    state: &ChartAppState,
+    declared: &Declared,
+    keys: &[KeyColumn],
+    kind: fn(&DataType) -> bool,
+) -> Vec<bool> {
+    match drawn_keys_of(state, declared, keys) {
+        Some((_, columns)) => columns
+            .iter()
+            .map(|column| kind(column.data_type()))
+            .collect(),
+        None => vec![false; keys.len()],
+    }
+}
+
+/// Whether each of `keys` draws spans, such as bins, in the layer of `declared`.
+fn span_keys(state: &ChartAppState, declared: &Declared, keys: &[KeyColumn]) -> Vec<bool> {
+    keys_of_kind(state, declared, keys, avenger_chart::span::is_span)
+}
+
+/// The range of the column `column` that `spans` cover together: the values from the least of
+/// their starts to before the greatest of their ends. Spans apart leave no gap, so a selection
+/// of spans is one range, whose ends are edges of spans.
+fn span_range(column: &str, spans: &ArrayRef) -> Option<Condition> {
+    let spans = spans.as_struct_opt()?;
+    let options = |descending| {
+        Some(arrow::compute::SortOptions {
+            descending,
+            nulls_first: false,
+        })
+    };
+    let low = arrow::compute::sort(spans.column(0), options(false)).ok()?;
+    let high = arrow::compute::sort(spans.column(1), options(true)).ok()?;
+    let ends = arrow::compute::concat(&[&low.slice(0, 1), &high.slice(0, 1)]).ok()?;
+    Some(Condition::Range {
+        column: column.to_string(),
+        channel: None,
+        ends,
+        exclude_end: true,
+        cells: None,
+    })
+}
+
+/// The tuples of the values of `keys` that the selection of `declared` holds when a key draws
+/// spans: those of the rows that its layer draws that `conditions` select, as a restyle of the
+/// layer tests them. So a range of several bins holds each of them, and a click with Shift on
+/// one adds it to them or takes it out. `None` when no key draws spans.
+fn span_tuples(
+    state: &ChartAppState,
+    declared: &Declared,
+    keys: &[KeyColumn],
+    conditions: &[Condition],
+) -> Option<Vec<Vec<Scalar>>> {
+    let (rows, columns) = drawn_keys_of(state, declared, keys)?;
+    if !(columns.iter()).any(|column| avenger_chart::span::is_span(column.data_type())) {
+        return None;
+    }
+    let held = state.evaluator.selects(rows, conditions).ok()?;
+    let mut tuples: Vec<Vec<Scalar>> = Vec::new();
+    for row in (0..rows.num_rows()).filter(|&row| held[row]) {
+        let tuple: Option<Vec<Scalar>> = (columns.iter())
+            .map(|column| Scalar::at(column.as_ref(), row).ok())
+            .collect();
+        if let Some(tuple) = tuple.filter(|tuple| !tuples.contains(tuple)) {
+            tuples.push(tuple);
+        }
+    }
+    Some(tuples)
 }
 
 /// The brush of the point selections, with an area for each plot and point selection that it
@@ -680,6 +844,12 @@ fn points() -> KeyedPointBrush<ChartAppState, Area, Vec<Scalar>> {
     KeyedPointBrush::new()
         .areas(|state| areas(state, Form::Points, true))
         .instances(|state, area| keyed_instances(state, area, Form::Points))
+        .toggles(|state, area| {
+            let declared = declaration(state, area, |form| form == Form::Points);
+            declared.is_some_and(|declared| {
+                matches!(&declared.select.r#type, Some(select::Type::Point(points)) if points.toggle)
+            })
+        })
         .value(points_of)
         .on_change(|state, area, values| {
             write_points(state, area, values);
@@ -694,8 +864,11 @@ fn keyed_instances(state: &ChartAppState, area: &Area, kind: Form) -> Instances<
     let Some(declared) = declaration(state, area, |form| form == kind) else {
         return Instances::marks(Vec::<String>::new());
     };
-    let keys: Vec<(String, Option<ArrayRef>)> = (keys(declared.select).unwrap_or_default().iter())
-        .map(|key| (key.clone(), declared.identity.partition.get(key).cloned()))
+    let keys: Vec<(String, Option<ArrayRef>)> = (keys(state, &declared).unwrap_or_default().iter())
+        .map(|key| {
+            let partition = declared.identity.partition.get(&key.drawn).cloned();
+            (key.drawn.clone(), partition)
+        })
         .collect();
     Instances::marks(declared.marks.clone()).id(move |datum| {
         (keys.iter())
@@ -712,15 +885,17 @@ fn keyed_instances(state: &ChartAppState, area: &Area, kind: Form) -> Instances<
     })
 }
 
-/// The key of a point selection that is a column of lumps, and the source column that its sets
-/// name in its place, when the selection has one.
-fn lump_source<'a>(declared: &Declared<'a>) -> Option<(&'a str, &'a str)> {
-    match &declared.select.r#type {
-        Some(select::Type::Point(points)) => {
-            (points.keys.iter()).find_map(|key| Some((key.column.as_str(), key.source.as_deref()?)))
-        }
-        _ => None,
+/// The column of lumps that the point selection of `declared` selects through, and the column
+/// that its sets name in its place, when its channel draws lumps.
+fn lump_source(state: &ChartAppState, declared: &Declared) -> Option<(String, String)> {
+    if !matches!(by(declared.select), Some(By::Channels(_))) {
+        return None;
     }
+    let keys = keys(state, declared)?;
+    let lumps = keys_of_kind(state, declared, &keys, avenger_chart::lump::is_lump);
+    (keys.into_iter().zip(lumps))
+        .find(|(_, lumps)| *lumps)
+        .map(|(key, _)| (key.drawn, key.recorded))
 }
 
 /// The keys of the lumps of `key` that the plot of `declared` draws: the plot's kept categories
@@ -826,12 +1001,17 @@ fn keys_of(state: &ChartAppState, area: &Area, kind: Form) -> Vec<Vec<Scalar>> {
     let Some(declared) = declaration(state, area, |form| form == kind) else {
         return Vec::new();
     };
-    let Some(keys) = keys(declared.select) else {
+    let Some(key_columns) = keys(state, &declared) else {
         return Vec::new();
     };
+    let keys = condition_columns(&key_columns);
+    let lumps = lump_source(state, &declared);
     let Some(clause) = state.clause(name, identity) else {
         return Vec::new();
     };
+    if let Some(tuples) = span_tuples(state, &declared, &key_columns, &clause.conditions) {
+        return tuples;
+    }
     let mut tuples = Vec::new();
     for condition in &clause.conditions {
         match condition {
@@ -840,8 +1020,10 @@ fn keys_of(state: &ChartAppState, area: &Area, kind: Form) -> Vec<Vec<Scalar>> {
                 values,
                 complement,
                 ..
-            } if lump_source(&declared).is_some_and(|(_, source)| columns == &[source]) => {
-                let (key, _) = lump_source(&declared).expect("a lump source");
+            } if (lumps.as_ref())
+                .is_some_and(|(_, source)| columns.as_slice() == [source.as_str()]) =>
+            {
+                let (key, _) = lumps.as_ref().expect("a lump source");
                 tuples.extend(lump_tuples(state, &declared, key, &values[0], *complement));
             }
             Condition::Set {
@@ -881,23 +1063,35 @@ fn write_keys(
 ) {
     let conditions = (|| {
         let declared = declaration(state, area, |form| form == kind)?;
-        let keys = keys(declared.select)?;
+        let key_columns = keys(state, &declared)?;
+        let keys = condition_columns(&key_columns);
         if tuples.is_empty() {
             return None;
         }
-        if let Some(source) = lump_source(&declared) {
-            let mut conditions = vec![lump_set(state, &declared, source, &tuples)?];
+        if let Some((key, source)) = lump_source(state, &declared) {
+            let mut conditions = vec![lump_set(state, &declared, (&key, &source), &tuples)?];
             conditions.extend(scope(&declared));
             return Some(conditions);
         }
-        let lists = (0..keys.len())
-            .map(|column| {
-                Scalar::iter_to_array(tuples.iter().map(|tuple| tuple[column].clone()).collect())
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        let set = Condition::set(keys.to_vec(), vec![None; keys.len()], lists).ok()?;
-        let mut conditions = vec![set];
+        // A range of the column of each key of spans, and one set of the other keys.
+        let spans = span_keys(state, &declared, &key_columns);
+        let mut conditions = Vec::new();
+        let (mut columns, mut lists) = (Vec::new(), Vec::new());
+        for (index, key) in keys.iter().enumerate() {
+            let values = tuples.iter().map(|tuple| tuple[index].clone()).collect();
+            let values = Scalar::iter_to_array(values).ok()?;
+            match spans[index] {
+                true => conditions.push(span_range(key, &values)?),
+                false => {
+                    columns.push(key.clone());
+                    lists.push(values);
+                }
+            }
+        }
+        if !columns.is_empty() {
+            let count = columns.len();
+            conditions.push(Condition::set(columns, vec![None; count], lists).ok()?);
+        }
         conditions.extend(scope(&declared));
         Some(conditions)
     })();

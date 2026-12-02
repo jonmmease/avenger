@@ -371,10 +371,9 @@ async fn a_click_of_the_other_bar_selects_the_values_outside_the_kept_categories
         ),
     ])
     .unwrap();
-    let points = PointSelect::builder()
-        .keys([PointKey::new("lumped").source("cylinders")])
-        .toggle(true);
-    let bars = CartesianLayer::bar(counts.clone(), BarMark::builder().x("lumped").y("cars"));
+    let points = PointSelect::builder().channels([Channel::X]).toggle(true);
+    let x = Encoding::scaled_field("lumped").selection_field("cylinders");
+    let bars = CartesianLayer::bar(counts.clone(), BarMark::builder().x(x).y("cars"));
     let chart = Chart::builder(
         Plot::cartesian([bars])
             .id("plot")
@@ -484,19 +483,19 @@ fn lumped_counts(
     .unwrap()
 }
 
-/// An app of bars of `counts`, keyed by the column `key` with the source `source` when it has
-/// one, with a point selection `brush` that a Shift click toggles.
+/// An app of bars of `counts` along the column `key`, which records the column `source` when it
+/// has one, with a point selection `brush` through `x` that a Shift click toggles.
 async fn bars_app(
     counts: &RecordBatch,
     key: &str,
     source: Option<&str>,
 ) -> AvengerApp<ChartAppState> {
-    let point_key = match source {
-        Some(source) => PointKey::new(key).source(source),
-        None => PointKey::new(key),
+    let x = match source {
+        Some(source) => Encoding::scaled_field(key).selection_field(source),
+        None => Encoding::scaled_field(key),
     };
-    let points = PointSelect::builder().keys([point_key]).toggle(true);
-    let bars = CartesianLayer::bar(counts.clone(), BarMark::builder().x(key).y("cars"));
+    let points = PointSelect::builder().channels([Channel::X]).toggle(true);
+    let bars = CartesianLayer::bar(counts.clone(), BarMark::builder().x(x).y("cars"));
     let chart = Chart::builder(
         Plot::cartesian([bars])
             .id("plot")
@@ -621,6 +620,178 @@ async fn a_click_of_the_null_bar_of_a_lump_selects_null_and_the_other_bar_leaves
     std::thread::sleep(Duration::from_millis(600));
     click_at(&mut app, other).await;
     assert_eq!(cylinders_set(&app), (vec![None, Some(4), Some(8)], true));
+}
+
+/// The counts of four bins of ten along `mass`, a column of spans from 0 to 40.
+fn histogram() -> RecordBatch {
+    use arrow::datatypes::{DataType, Field, Fields};
+    let edge = |name: &str| Field::new(name, DataType::Float64, true);
+    let bins = arrow::array::StructArray::new(
+        Fields::from(vec![edge("start"), edge("end")]),
+        vec![
+            Arc::new(Float64Array::from(vec![0.0, 10.0, 20.0, 30.0])),
+            Arc::new(Float64Array::from(vec![10.0, 20.0, 30.0, 40.0])),
+        ],
+        None,
+    );
+    RecordBatch::try_from_iter([
+        ("mass", Arc::new(bins) as arrow::array::ArrayRef),
+        (
+            "count",
+            Arc::new(Float64Array::from(vec![4.0, 8.0, 6.0, 2.0])),
+        ),
+    ])
+    .unwrap()
+}
+
+/// An app of the bars of the histogram, with the point selection `points` named `brush`.
+async fn histogram_app(points: PointSelectBuilder) -> AvengerApp<ChartAppState> {
+    let bars = CartesianLayer::bar(
+        histogram(),
+        BarMark::builder().x("mass").x2("mass").y("count"),
+    );
+    let chart = Chart::builder(
+        Plot::cartesian([bars])
+            .id("plot")
+            .tools([Select::point("brush", points)]),
+    )
+    .selections([Selection::new("brush", SelectionResolution::Intersect)])
+    .build()
+    .unwrap();
+    app(chart).await.0
+}
+
+/// The middle of the bar of the bin `bin` of the histogram.
+fn bin_of(app: &AvengerApp<ChartAppState>, bin: usize) -> [f32; 2] {
+    let plot = &app.state().plots()[0];
+    let x: arrow::array::ArrayRef = Arc::new(Float64Array::from(vec![bin as f64 * 10.0 + 5.0]));
+    let y: arrow::array::ArrayRef = Arc::new(Float64Array::from(vec![1.0]));
+    let [x, y] = plot.coords.pixels([&x, &y]).unwrap();
+    [plot.rect[0] + x.value(0), plot.rect[1] + y.value(0)]
+}
+
+/// The ends of the one range of `mass` that the selection `brush` holds, which leaves out its
+/// end, or `None` without a clause.
+fn mass_range(app: &AvengerApp<ChartAppState>) -> Option<(f64, f64)> {
+    let clauses = brush(app);
+    let clause = clauses.first()?;
+    let [avenger_selection::Condition::Range {
+        column,
+        ends,
+        exclude_end: true,
+        cells: None,
+        ..
+    }] = &clause.conditions[..]
+    else {
+        panic!("a range without its end, and not {:?}", clause.conditions);
+    };
+    assert_eq!(column, "mass");
+    let ends = ends.as_any().downcast_ref::<Float64Array>().unwrap();
+    Some((ends.value(0), ends.value(1)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_through_bins_selects_a_range_that_a_shift_click_extends_and_shrinks() {
+    let points = PointSelect::builder().channels([Channel::X]).toggle(true);
+    let mut app = histogram_app(points).await;
+    // A click selects the range of its bin.
+    let at = bin_of(&app, 1);
+    click_at(&mut app, at).await;
+    assert_eq!(mass_range(&app), Some((10.0, 20.0)));
+    // Each click with Shift, and the range after it: a bin outside the range extends the range
+    // to it, a bin inside it changes nothing, a bin at an end leaves it, and the only bin
+    // clears the selection.
+    for (bin, range) in [
+        (3, Some((10.0, 40.0))),
+        (2, Some((10.0, 40.0))),
+        (3, Some((10.0, 30.0))),
+        (1, Some((20.0, 30.0))),
+        (2, None),
+    ] {
+        std::thread::sleep(Duration::from_millis(600));
+        let at = bin_of(&app, bin);
+        send(&mut app, shift_click(at)).await;
+        assert_eq!(mass_range(&app), range, "after the bin {bin}");
+    }
+    // Without `toggle`, a click with Shift replaces the selection, as a click does.
+    let mut app = histogram_app(PointSelect::builder().channels([Channel::X])).await;
+    let at = bin_of(&app, 0);
+    click_at(&mut app, at).await;
+    assert_eq!(mass_range(&app), Some((0.0, 10.0)));
+    std::thread::sleep(Duration::from_millis(600));
+    let at = bin_of(&app, 2);
+    send(&mut app, shift_click(at)).await;
+    assert_eq!(mass_range(&app), Some((20.0, 30.0)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_through_the_fill_selects_the_instances_of_that_fill() {
+    let counts = RecordBatch::try_from_iter([
+        (
+            "origin",
+            Arc::new(StringArray::from(vec!["USA", "Europe", "Japan"])) as arrow::array::ArrayRef,
+        ),
+        ("cars", Arc::new(Float64Array::from(vec![8.0, 6.0, 4.0]))),
+        (
+            "drive",
+            Arc::new(StringArray::from(vec!["rear", "front", "front"])),
+        ),
+    ])
+    .unwrap();
+    let points = PointSelect::builder().channels([Channel::Fill]);
+    let bars = CartesianLayer::bar(
+        counts.clone(),
+        BarMark::builder().x("origin").y("cars").fill("drive"),
+    );
+    let chart = Chart::builder(
+        Plot::cartesian([bars])
+            .id("plot")
+            .tools([Select::point("brush", points)]),
+    )
+    .selections([Selection::new("brush", SelectionResolution::Union)])
+    .build()
+    .unwrap();
+    let mut app = app(chart).await.0;
+    // The click of the Europe bar selects by its fill, which the Japan bar shares.
+    let europe = bar_of(&app, &counts, 1);
+    click_at(&mut app, europe).await;
+    let clauses = brush(&app);
+    let [avenger_selection::Condition::Set {
+        columns, values, ..
+    }] = &clauses[0].conditions[..]
+    else {
+        panic!("a set, and not {:?}", clauses[0].conditions);
+    };
+    assert_eq!(columns, &["drive".to_string()]);
+    let drives = values[0].as_any().downcast_ref::<StringArray>().unwrap();
+    assert_eq!(drives.iter().collect::<Vec<_>>(), [Some("front")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_through_lumps_under_the_name_of_their_source_selects_the_source() {
+    // The lumps are a column `cylinders`, as a query that lumps a column in place writes them,
+    // so their channel records that name without a selection field.
+    let lumped = lumped_counts(
+        vec![Some(4), Some(8), None],
+        vec![None, None, Some("Other")],
+        vec![207.0, 108.0, 91.0],
+        None,
+    );
+    let counts = RecordBatch::try_from_iter([
+        ("cylinders", lumped.column(0).clone()),
+        ("cars", lumped.column(1).clone()),
+    ])
+    .unwrap();
+    let mut app = bars_app(&counts, "cylinders", None).await;
+    let kept = bar_of(&app, &counts, 0);
+    click_at(&mut app, kept).await;
+    assert_eq!(cylinders_set(&app), (vec![Some(4)], false));
+    // A Shift click of the Other bar reads the kept bar back from the selection, and adds
+    // the complement of the kept categories that the selection does not hold.
+    std::thread::sleep(Duration::from_millis(600));
+    let other = bar_of(&app, &counts, 2);
+    send(&mut app, shift_click(other)).await;
+    assert_eq!(cylinders_set(&app), (vec![Some(8)], true));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1352,7 +1523,7 @@ async fn a_box_of_a_layer_writes_the_clause_of_the_layer() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lasso_writes_a_polygon_of_the_recorded_columns() {
-    let lasso = Select::lasso("brush", Vec::<String>::new());
+    let lasso = Select::lasso("brush", LassoSelect::builder());
     let (mut app, _, _) = app(scatter_of(vec![lasso.into()], Vec::new())).await;
     let [x, y, width, height] = app.state().plots()[0].rect;
     let path = [
@@ -1377,8 +1548,16 @@ async fn a_lasso_writes_a_polygon_of_the_recorded_columns() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_click_of_a_point_selection_writes_the_keys_of_the_instance() {
-    let points = Select::point("brush", PointSelect::builder().keys(["origin"]));
-    let (mut app, _, _) = app(scatter_of(vec![points.into()], Vec::new())).await;
+    // The layer names the column that identifies its instances, and the click names no channel.
+    let symbols = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"))
+        .id("points")
+        .keys(["origin"]);
+    let points = Select::point("brush", PointSelect::builder());
+    let chart = Chart::builder(Plot::cartesian([symbols]).id("plot").tools([points]))
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .build()
+        .unwrap();
+    let (mut app, _, _) = app(chart).await;
     let cars = cars();
     let at = first_car(&app, 0, &cars);
     send(
@@ -1421,8 +1600,9 @@ async fn a_click_of_an_instance_whose_key_is_null_selects_the_null_rows() {
     ])
     .unwrap();
     let symbols = CartesianLayer::symbol(named.clone(), SymbolMark::builder().x("weight").y("mpg"))
-        .id("points");
-    let points = Select::point("brush", PointSelect::builder().keys(["name"]));
+        .id("points")
+        .keys(["name"]);
+    let points = Select::point("brush", PointSelect::builder());
     let chart = Chart::builder(Plot::cartesian([symbols]).id("plot").tools([points]))
         .selections([Selection::new("brush", SelectionResolution::Union)])
         .build()
@@ -1687,9 +1867,7 @@ async fn a_point_selection_of_categories_reports_a_focus_that_serves_each_subset
         ("cars", Arc::new(Float64Array::from(vec![8.0, 6.0, 4.0]))),
     ])
     .unwrap();
-    let points = PointSelect::builder()
-        .keys([PointKey::new("origin")])
-        .toggle(true);
+    let points = PointSelect::builder().channels([Channel::X]).toggle(true);
     let bars = CartesianLayer::bar(counts.clone(), BarMark::builder().x("origin").y("cars"));
     let chart = Chart::builder(
         Plot::cartesian([bars])
