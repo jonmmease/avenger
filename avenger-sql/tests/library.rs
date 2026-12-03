@@ -620,3 +620,27 @@ fn the_parameters_whose_strings_fill_format_fields_take_format_patterns() {
         assert!(!formats.contains(other), "{other} in {formats:#?}");
     }
 }
+
+/// `RAND` is a number of chance of at least 0 and less than 1, which GoogleSQL's value does not
+/// fix: each row has its own, and each run has others.
+#[tokio::test]
+async fn rand_is_a_new_number_of_chance_for_each_row_and_each_run() {
+    let query = "FROM UNNEST(GENERATE_ARRAY(1, 8)) AS x |> SELECT RAND() AS r";
+    let numbers = || async {
+        let batches = pass::run(query).await.unwrap();
+        let column = datafusion::arrow::compute::concat(
+            &(batches.iter().map(|b| b.column(0).as_ref())).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let column = (column.as_any())
+            .downcast_ref::<datafusion::arrow::array::Float64Array>()
+            .expect("FLOAT64")
+            .clone();
+        column.values().to_vec()
+    };
+    let first = numbers().await;
+    assert_eq!(first.len(), 8);
+    assert!(first.iter().all(|r| (0.0..1.0).contains(r)), "{first:?}");
+    assert!(first.windows(2).any(|pair| pair[0] != pair[1]), "{first:?}");
+    assert_ne!(first, numbers().await);
+}
