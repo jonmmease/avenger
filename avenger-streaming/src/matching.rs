@@ -80,10 +80,8 @@ pub(crate) struct MatchState {
     /// Each partition's index, by the bytes of its partition values' row.
     index: HashMap<Box<[u8]>, usize>,
     partitions: Vec<Partition>,
-    /// The measures of the final matches, the number of them that `take_new_finals` gave, and
-    /// the measures' schema.
+    /// The measures of the final matches, and the measures' schema.
     finals: Vec<RecordBatch>,
-    given: usize,
     output_schema: SchemaRef,
 }
 
@@ -161,7 +159,6 @@ impl MatchState {
             index: HashMap::new(),
             partitions: Vec::new(),
             finals: Vec::new(),
-            given: 0,
             output_schema: Arc::new(front.measures.schema().as_arrow().clone()),
             call: call.clone(),
             conditions,
@@ -340,16 +337,9 @@ impl MatchState {
         execute(session, &self.measures).await
     }
 
-    /// The measures of the final matches since the last call.
-    pub(crate) fn take_new_finals(&mut self) -> Vec<RecordBatch> {
-        let new = self.finals[self.given..].to_vec();
-        self.given = self.finals.len();
-        new
-    }
-
-    /// Gives every final match's measures at the next `take_new_finals`.
-    pub(crate) fn give_finals_again(&mut self) {
-        self.given = 0;
+    /// The measures of the final matches, in batches that only accumulate.
+    pub(crate) fn finals(&self) -> &[RecordBatch] {
+        &self.finals
     }
 
     /// The measures of the open matches of every partition.

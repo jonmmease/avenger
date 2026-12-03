@@ -81,7 +81,7 @@ pub struct Latest {
 }
 
 /// The front of a streaming query, over the rows of the stages.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Front {
     /// An `AGGREGATE`: its output is the group values, then the aggregates, of each group, and
     /// one row without groups, also over no rows.
@@ -101,7 +101,7 @@ pub enum Front {
 }
 
 /// The pieces of a front of `MATCH_RECOGNIZE`, which a runtime runs on the rows that each needs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MatchFront {
     /// The rows' positions and conditions: the window projection under the clause's node, over
     /// the stages' rows that `staged` holds.
@@ -148,6 +148,22 @@ pub struct Slot {
     pub plan: LogicalPlan,
 }
 
+/// Two slots are equal when their plans are: they have one name and the columns of equal
+/// outputs, and each has a table of its own.
+impl PartialEq for Slot {
+    fn eq(&self, other: &Slot) -> bool {
+        self.plan == other.plan
+    }
+}
+
+impl Eq for Slot {}
+
+impl std::hash::Hash for Slot {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.plan.hash(state);
+    }
+}
+
 impl Slot {
     /// The slot of the output `schema`, as the table `name`.
     pub fn new(name: &str, schema: &DFSchemaRef) -> Slot {
@@ -187,7 +203,13 @@ impl Slot {
     /// Replaces the rows with `columns`, a batch of the replaced output's columns in order. It
     /// waits as [`Slot::set_empty`] does. The columns are compact, as [`compact`] makes them.
     pub async fn set(&self, columns: Vec<ArrayRef>) {
-        let columns = columns.into_iter().map(compact).collect();
+        self.set_compact(columns.into_iter().map(compact).collect())
+            .await;
+    }
+
+    /// Replaces the rows with `columns`, as [`Slot::set`] does, where the columns are compact
+    /// already.
+    pub(crate) async fn set_compact(&self, columns: Vec<ArrayRef>) {
         let batch = RecordBatch::try_new(self.schema.clone(), columns).expect("the slot's columns");
         *self.table.batches[0].write().await = vec![batch];
     }
@@ -198,7 +220,7 @@ impl Slot {
 /// column without a NULL has no validity buffer. The operators of a batch plan give such columns,
 /// so a reader that encodes the rows of the rest, as a chart does, writes the bytes that it
 /// writes of the batch plan's rows.
-fn compact(column: ArrayRef) -> ArrayRef {
+pub(crate) fn compact(column: ArrayRef) -> ArrayRef {
     let column: ArrayRef = match column.data_type() {
         DataType::Utf8View => Arc::new(column.as_string_view().gc()),
         DataType::BinaryView => Arc::new(column.as_binary_view().gc()),
