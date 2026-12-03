@@ -37,12 +37,6 @@ const errors = project.diagnostics("charts/revenue.av.sql");
 avenger-chart-web/scripts/build.sh avenger-sql-web [OUT_DIR]
 ```
 
-`scripts/build.sh` measured these sizes on 2026-11-27:
-
-| File | Raw | gzip | Brotli |
-|---|---|---|---|
-| `avenger_sql_web_bg.wasm` | 29.27 MB | 10.32 MB | 6.75 MB |
-
 Over avenger-query-web's module, it holds avenger-sql's parser and analysis, DataFusion's SQL planner, the readers of CSV, JSON, Arrow, and Parquet files, avenger-sql-project's loading of a project, and avenger-sql-language's features of an editor.
 
 ## Tests

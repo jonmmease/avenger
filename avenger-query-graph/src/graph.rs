@@ -24,6 +24,7 @@ use datafusion::{
 use crate::{
     cut::{cut_scan, CutSource},
     key::{address, settings_hash, Identity},
+    prepared::{Binding, Plans},
     reads::Reads,
     run::{Inputs, Run, RunKey},
     split::split_filters,
@@ -95,6 +96,10 @@ pub struct QueryNode {
     pub(crate) replaces: Vec<LogicalPlan>,
     /// Whether the node is the cells subplan of a pre-aggregation.
     pub(crate) cells: bool,
+    /// How a run binds the parameters that the node's own operators read.
+    pub(crate) binding: Binding,
+    /// The prepared plans of the node.
+    pub(crate) plans: Plans,
 }
 
 impl std::fmt::Debug for Identity {
@@ -266,6 +271,22 @@ impl QueryGraph {
     /// Run the graph with `inputs`, and return the batches of each plan.
     pub async fn run(&self, inputs: &Inputs) -> Result<Run> {
         crate::run::run(self, inputs).await
+    }
+
+    /// The error of each node that stopped preparing its plan, of the direct plans and of the
+    /// variants that the graph keeps: its plan failed to prepare, and the plan that a run bound
+    /// before the optimizer did not. The node computes that way from then on.
+    pub fn fallbacks(&self) -> Vec<String> {
+        let mut all = vec![self.inner.direct.clone()];
+        for (_, nodes) in lock(&self.inner.variants).iter() {
+            // A focus whose cells are no node runs the nodes of the direct plans.
+            if !Arc::ptr_eq(nodes, &self.inner.direct) {
+                all.push(nodes.clone());
+            }
+        }
+        (all.iter())
+            .flat_map(|nodes| nodes.nodes.iter().filter_map(|node| node.plans.fell_back()))
+            .collect()
     }
 
     /// A Graphviz DOT graph of the nodes of the direct plans, or of the variant for `focus`.
@@ -495,12 +516,15 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        let params: Vec<String> = own.params.iter().cloned().collect();
         let node = QueryNode {
+            binding: Binding::of(&cut, &params)?,
+            plans: Plans::default(),
             plan: cut,
             identity: identity.clone(),
             kept: !reads.volatile,
             reads,
-            params: own.params.iter().cloned().collect(),
+            params,
             selections: own.selection_reads(),
             tables,
             sources,

@@ -71,6 +71,26 @@ A node caches only the columns that the nodes above it read. A run learns them f
 
 The store keeps cached results within `budget` and evicts the least recently used. A result larger than `max_result` or than `budget` is used by its run and not cached. Identical cacheable subplans that are cut into nodes, such as a CTE with two references, share one result.
 
+## Prepared plans
+
+A node keeps its plan after DataFusion's analyzer and optimizer: its prepared plan. A value of a parameter is a placeholder in the prepared plan, and each run binds its values before it makes the physical plan. A new value of a parameter, such as each step of a slider, therefore computes the node again without the analyzer and the optimizer.
+
+A prepared plan is for the columns that the node's readers need, the clauses of the selections that the node's own operators read, and the type of each value. A node keeps its 8 prepared plans of the latest use. The optimizer does not see a value that a run binds after it, so a prepared plan is the plan for every value. The optimizer therefore removes no input that a value hides, such as the input below a condition that is false for the value, and the node of that input computes.
+
+A value in a call of an aggregate function or of a window function that rewrites its call in the optimizer, one with a `simplify`, is the exception. Such a function can need its arguments as literals there, as the aggregate of a chart's mark does. So a run binds the value before the optimizer, and the node prepares a plan for each such value.
+
+A limit or an offset by a value is not a literal in a prepared plan, such as the cast of a value. A run evaluates it after it binds its values, because DataFusion's physical planner takes only a literal there.
+
+A call of `now()` in a prepared plan is a placeholder too, which a run binds to the time of its start. A node that calls another stable function, such as `current_date()`, prepares no plan: each run binds its values and then optimizes its plan.
+
+When the plan of a node fails to prepare, as the plan of a function that takes only a literal does, the run binds the node's values and then optimizes its plan. If that plan does not fail, the node prepares no more plans, and `QueryGraph::fallbacks` reports the error. If that plan fails too, the run fails with its error, and the next run prepares the node's plan again. A node that prepares no plan has the same rows and the same cache key as one that does. An error of a prepared plan after the optimizer, in the physical planner or in an operator, is the error of the run.
+
+## One partition for small inputs
+
+A node that scans no table of its own, and whose inputs have together at most the rows of one batch of the session (`datafusion.execution.batch_size`, 8,192 by default), computes with one partition. The partitions of the session cost such a node more than they give it: each adds operators that repartition and merge a few rows. A node that scans a table, and a node whose inputs have more rows, compute with the partitions of the session. The limit counts the rows that a node reads, and not the rows that it makes.
+
+The result of a node that computes with one partition is in the order of its rows, and a node that reads it reads it in that order. So the rows of a query without an `ORDER BY` can come in another order than the session's partitions give them. A query that needs an order states it, as in any session. A floating-point aggregate of such a node can also differ in its rounding from the aggregate that several partitions compute and merge.
+
 ## Sources and Task integration
 
 `ResultStore::set_source_options` sets two options for a table:
@@ -135,7 +155,7 @@ The crate builds for WebAssembly, where a run spawns its computations on the pag
 
 ## Inspecting a graph
 
-`QueryGraph::nodes` returns the nodes of the direct plans, or of the variant for a focus. Each node has its plan, with the scan of each node that it reads named `input_<position>`, the inputs that its own operators read, and the nodes that it reads. `Run::outcomes` tells, for each node, whether the run hit its cached result, computed it, computed it without caching it, or did not read it, with its rows, bytes, columns, and time. `QueryGraph::to_dot` and `Run::to_dot` write the same as Graphviz DOT graphs.
+`QueryGraph::nodes` returns the nodes of the direct plans, or of the variant for a focus. Each node has its plan, with the scan of each node that it reads named `input_<position>`, the inputs that its own operators read, and the nodes that it reads. `Run::outcomes` tells, for each node, whether the run hit its cached result, computed it, computed it without caching it, or did not read it, with its rows, bytes, columns, and time. `QueryGraph::to_dot` and `Run::to_dot` write the same as Graphviz DOT graphs. `QueryGraph::fallbacks` returns the error of each node that stopped preparing its plan (see [Prepared plans](#prepared-plans)). `ChartGraph::fallbacks` returns those of the graph of its charts and of the graph of each value. A test of a host can assert that it is empty.
 
 ## Where a plan is cut
 
@@ -147,4 +167,4 @@ Some subplans are never cut:
 - Nothing inside a recursive query is cut, and inside a subquery expression only a table scan is cut, since the subquery's other operators can read the columns of the query outside it.
 - A table scan is a node of its own only when its source's scans are materialized, as every scan of a graph that bakes is, inside a subquery expression too, so the extent of a `bin` over the rows of a selection reads a node, not a file.
 
-Each node is bound and optimized apart from the others, so a filter that reads an input never moves through a cut. A cut that the optimizer removes, such as one below a filter that is false, does not run. A cached result keeps the order of its rows, so a sort below a cut and a limit above it select the same rows as the plan without the cut.
+Each node is bound and optimized apart from the others, so a filter that reads an input never moves through a cut. A cut that the optimizer removes, such as one below a filter that is false, does not run. The optimizer removes a cut only for a value that it sees (see [Prepared plans](#prepared-plans)): the node below `LIMIT $rows` runs when the value of `$rows` is 0, and the node below `WHERE $shown` runs when the value of `$shown` is false. A cached result keeps the order of its rows, so a sort below a cut and a limit above it select the same rows as the plan without the cut.

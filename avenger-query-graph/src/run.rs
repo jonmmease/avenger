@@ -11,10 +11,12 @@ use std::{
 
 use avenger_common::time::{Duration, Instant};
 use avenger_selection::SelectionState;
-use avenger_selection_datafusion::{bind_selections, preaggregate::Focus};
+use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
-    common::{plan_err, Column, DataFusionError, ParamValues, Result},
+    common::{
+        plan_err, tree_node::TreeNodeRecursion, Column, DataFusionError, ParamValues, Result,
+    },
     execution::SessionState,
     logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
     physical_expr::expressions::Column as PhysicalColumn,
@@ -25,9 +27,10 @@ use futures::{
 };
 
 use crate::{
-    cut::{cut_requests, with_results, Kept},
+    cut::{cut_requests, with_results, CutSource, Kept},
     graph::{GraphInner, Nodes, QueryGraph, QueryNode},
     key::{address, resolution_code, KeyParts, NodeKey, SelectionKey},
+    prepared,
     reads::reads_owner,
     sources,
     store::{lock, Abort, Computed, Flight, FlightResult, ResultStore},
@@ -138,22 +141,7 @@ pub(crate) fn node_key(
         .map(|id| Ok(inputs.params.get_placeholders_with_values(id)?.value))
         .collect::<Result<Vec<_>>>()?;
     let selections = (node.reads.selections.iter())
-        .map(|(parameter, owners)| {
-            let state = selection_state(inputs, parameter)?;
-            let clauses: Vec<u64> = (state.clauses.iter())
-                .filter(|clause| reads_owner(owners, &clause.owner))
-                .map(|clause| clause.fingerprint())
-                .collect();
-            // A test that keeps no clause selects every row, whatever the resolution.
-            let resolution = match clauses.is_empty() {
-                true => None,
-                false => Some(resolution_code(state.resolution)),
-            };
-            Ok(SelectionKey {
-                resolution,
-                clauses,
-            })
-        })
+        .map(|(parameter, owners)| selection_key(inputs, parameter, owners))
         .collect::<Result<Vec<_>>>()?;
     let versions = (node.sources.iter())
         .map(|(_, provider)| versions.get(&address(provider)).copied().unwrap_or(0))
@@ -165,6 +153,29 @@ pub(crate) fn node_key(
         versions,
         settings: graph.settings,
     }))
+}
+
+/// The part of a key for the clauses of `owners` of the selection whose placeholder is
+/// `parameter`.
+pub(crate) fn selection_key(
+    inputs: &Inputs,
+    parameter: &str,
+    owners: &Owners,
+) -> Result<SelectionKey> {
+    let state = selection_state(inputs, parameter)?;
+    let clauses: Vec<u64> = (state.clauses.iter())
+        .filter(|clause| reads_owner(owners, &clause.owner))
+        .map(|clause| clause.fingerprint())
+        .collect();
+    // A test that keeps no clause selects every row, whatever the resolution.
+    let resolution = match clauses.is_empty() {
+        true => None,
+        false => Some(resolution_code(state.resolution)),
+    };
+    Ok(SelectionKey {
+        resolution,
+        clauses,
+    })
 }
 
 /// The state of the selection whose placeholder is `parameter`.
@@ -259,8 +270,8 @@ pub(crate) fn projected(node: &QueryNode, columns: &BTreeSet<usize>) -> Result<L
     }
 }
 
-/// The columns `columns` of `node`'s plan, bound for `inputs` and optimized with `state`.
-fn planned(
+/// The columns `columns` of `node`'s plan, bound for `inputs` and then optimized with `state`.
+fn direct(
     node: &QueryNode,
     columns: &BTreeSet<usize>,
     inputs: &Inputs,
@@ -272,6 +283,25 @@ fn planned(
         .collect();
     let plan = bind_selections(plan, &states)?.with_param_values(inputs.params.clone())?;
     state.optimize(&plan)
+}
+
+/// The optimized plan of the columns `columns` of `node` for `inputs`: the node's prepared plan
+/// with the values of the run. A node that prepares no plan, or whose plan fails to prepare
+/// where the direct plan does not, gets the direct plan, and stops preparing its plan.
+fn planned(
+    node: &QueryNode,
+    columns: &BTreeSet<usize>,
+    inputs: &Inputs,
+    state: &SessionState,
+) -> Result<LogicalPlan> {
+    if !prepared::prepares(node) {
+        return direct(node, columns, inputs, state);
+    }
+    prepared::planned(node, columns, inputs, state).or_else(|error| {
+        let plan = direct(node, columns, inputs, state)?;
+        node.plans.fall_back(&error);
+        Ok(plan)
+    })
 }
 
 /// Removes a computation from the store when it is dropped: when its task finishes, panics, or
@@ -336,7 +366,7 @@ fn spawn(
     };
     let (task, abort) = crate::task::spawn(async move {
         let landing = landing;
-        let computed = compute(&store, &state, receiver, key.as_ref(), columns, widened).await;
+        let computed = compute(&store, state, receiver, key.as_ref(), columns, widened).await;
         drop(landing);
         computed
     });
@@ -347,7 +377,7 @@ fn spawn(
 /// Wait for a computation's job, then compute the node and keep its result under `key`.
 async fn compute(
     store: &ResultStore,
-    state: &SessionState,
+    mut state: SessionState,
     receiver: oneshot::Receiver<Job>,
     key: Option<&NodeKey>,
     columns: Vec<usize>,
@@ -374,10 +404,17 @@ async fn compute(
         .map(|present| present.then(|| computed.next().expect("a result for each cut")))
         .collect();
     let started = Instant::now();
+    // A node that scans no table of its own, and whose results have together at most the rows
+    // of one batch of the session, computes with one partition: the partitions of the session
+    // cost such a node more than they give it. Its result is then in the order of its rows.
+    let rows: usize = (results.iter().flatten()).map(|kept| kept.rows).sum();
+    if rows <= state.config().batch_size() && !scans_table(&job.plan)? {
+        state.config_mut().options_mut().execution.target_partitions = 1;
+    }
     let plan = with_results(job.plan, &results)?;
     let physical = state
         .query_planner()
-        .create_physical_plan(&plan, state)
+        .create_physical_plan(&plan, &state)
         .await?;
     // One partition gives the rows in an order that a reader can depend on, and the plan can
     // declare which order it is.
@@ -405,6 +442,19 @@ async fn compute(
         widened,
         stored,
     }))
+}
+
+/// Whether `plan`, the plan of a node, scans a table of its own, which is not the result of
+/// a cut.
+fn scans_table(plan: &LogicalPlan) -> Result<bool> {
+    let mut scans = false;
+    plan.apply_with_subqueries(|plan| {
+        if let LogicalPlan::TableScan(scan) = plan {
+            scans |= scan.source.as_ref().downcast_ref::<CutSource>().is_none();
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(scans)
 }
 
 /// The kept result of a resolved node, as the input of a job.

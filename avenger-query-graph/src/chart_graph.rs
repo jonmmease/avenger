@@ -1347,6 +1347,12 @@ impl ChartGraph {
         (self.graph.iter()).chain(self.values.iter().filter_map(|value| value.graph.as_ref()))
     }
 
+    /// The error of each node that stopped preparing its plan, as [`QueryGraph::fallbacks`] gives
+    /// them, of the graph of the charts' plans and of the graph of each value's plan.
+    pub fn fallbacks(&self) -> Vec<String> {
+        self.graphs().flat_map(QueryGraph::fallbacks).collect()
+    }
+
     /// The names of the selections that the charts read, so a caller runs the graph when one of
     /// them changes.
     pub fn reads(&self) -> BTreeSet<String> {

@@ -69,6 +69,8 @@ async fn run(
     for (batches, plan) in run.batches.iter().zip(plans) {
         assert_eq!(rows(batches), uncut(ctx, plan, inputs).await);
     }
+    let fallbacks = graph.fallbacks();
+    assert!(fallbacks.is_empty(), "{fallbacks:?}");
     outcomes(&run)
 }
 
