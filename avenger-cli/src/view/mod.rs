@@ -21,16 +21,22 @@
 //! once, in front, and says that the project loads until it opens.
 //!
 //! A chart whose query reads `avenger.events` follows the events of the window. While the graph
-//! of the session reads the events, the charts of the window capture them, the window sends the
-//! session the frame of each of its frames, and the session pushes the frames to the graph and
-//! runs it again.
+//! of the session reads the events, the charts of the window capture them, and the window sends
+//! the session the frame of events of each of its frames.
 //!
 //! A chart whose script has a `SET` with a schedule follows its ticks. The session's thread
-//! keeps a timer for each period of milliseconds. While the graph holds a statement of each
-//! frame, the window draws frame after frame and tells the thread each one. At a tick, the
-//! session gives the graph the frames of events that the window held, runs the statements that
-//! are due, and runs the graph again when a value changed. A period shorter than a frame runs
-//! once in about each frame.
+//! keeps the time of the next tick of each period of milliseconds. While the graph holds a
+//! statement of each frame, the window draws frame after frame and tells the thread each one
+//! as it starts.
+//!
+//! The events and the schedules run in passes: a pass gives the graph the frames of events
+//! that wait, runs the statements that are due, and runs the graph again, once, when a table
+//! that it reads or a value changed. While the window tells its frames, a pass runs at each
+//! frame of the window and at no other time, so the events wait for the next frame, and a
+//! period of milliseconds is due at the first frame at or after its time. Otherwise a pass runs
+//! when events arrive and at the time of each period. A period keeps its times, so a tick that
+//! runs late does not delay the ticks after it, and a tick that the thread missed is not made
+//! up. A period shorter than a frame runs once in about each frame.
 
 mod session;
 
@@ -461,6 +467,14 @@ impl eframe::App for Window {
             self.focused = true;
         }
         self.receive(ctx, state);
+        // A frame of a schedule of each frame: the session's thread runs its pass while the
+        // window draws this frame, which shows the chart of the pass before, and the window
+        // draws its next frame. A frame that the thread has not taken yet stands for this one
+        // too.
+        if self.each_frame {
+            let _ = self.ticks.try_send(());
+            ctx.request_repaint();
+        }
         // The charts follow the window's visuals: their background and their color scheme.
         let surface = Surface::of(&ctx.style().visuals);
         if surface != self.surface {
@@ -563,13 +577,6 @@ impl eframe::App for Window {
         if self.view.busy() || self.column.busy() {
             ctx.request_repaint();
         }
-        // A frame of a schedule of each frame: the session's thread runs its statements, and
-        // the window draws its next frame. A frame that the thread has not taken yet stands
-        // for this one too.
-        if self.each_frame {
-            let _ = self.ticks.try_send(());
-            ctx.request_repaint();
-        }
     }
 }
 
@@ -621,21 +628,24 @@ fn follow(chart: String, sink: Sink) {
     // chart's files can change the schedules.
     let mut timers: BTreeMap<u64, Instant> = BTreeMap::new();
     let mut each_frame = false;
-    let mut schedules = |session: &Session, timers: &mut BTreeMap<u64, Instant>| {
-        let periods = session.periods();
-        timers.retain(|millis, _| periods.contains(&Period::Millis(*millis)));
-        for period in &periods {
-            if let Period::Millis(millis) = period {
-                let next = Instant::now() + interval(*millis);
-                timers.entry(*millis).or_insert(next);
+    let schedules =
+        |session: &Session, timers: &mut BTreeMap<u64, Instant>, each_frame: &mut bool| {
+            let periods = session.periods();
+            timers.retain(|millis, _| periods.contains(&Period::Millis(*millis)));
+            for period in &periods {
+                if let Period::Millis(millis) = period {
+                    let next = Instant::now() + interval(*millis);
+                    timers.entry(*millis).or_insert(next);
+                }
             }
-        }
-        let on = periods.contains(&Period::Frame);
-        std::mem::replace(&mut each_frame, on) == on || sink.send(Message::Frames(on))
-    };
-    if !schedules(&session, &mut timers) {
+            let on = periods.contains(&Period::Frame);
+            std::mem::replace(each_frame, on) == on || sink.send(Message::Frames(on))
+        };
+    if !schedules(&session, &mut timers, &mut each_frame) {
         return;
     }
+    // The frames of events that wait for the next pass, in the order of their capture.
+    let mut held: Vec<RecordBatch> = Vec::new();
     let (wake, wakes) = crossbeam_channel::unbounded();
     let Ok(mut watch) = Watch::new(&session.watched_directory(), move || {
         let _ = wake.send(());
@@ -659,7 +669,7 @@ fn follow(chart: String, sink: Sink) {
                         return;
                     }
                 }
-                if !captures(&session) || !schedules(&session, &mut timers) {
+                if !captures(&session) || !schedules(&session, &mut timers, &mut each_frame) {
                     return;
                 }
                 // The statement's line follows edits around it.
@@ -674,10 +684,17 @@ fn follow(chart: String, sink: Sink) {
             Burst::Waiting(time) => time,
             Burst::Quiet => Duration::from_millis(500),
         };
-        // The wait ends at the next tick of a schedule.
+        // While the window tells its frames, a pass runs at each of them, and the wait ends at
+        // none of the schedules. Otherwise the wait ends at the next tick of a schedule, and at
+        // once for the events that waited for a frame of a schedule that a change of the files
+        // took away.
         let now = Instant::now();
         let until = |at: &Instant| at.saturating_duration_since(now);
-        let wait = timers.values().map(until).fold(wait, Duration::min);
+        let wait = match each_frame {
+            true => wait,
+            false if !held.is_empty() => Duration::ZERO,
+            false => timers.values().map(until).fold(wait, Duration::min),
+        };
         let mut due = BTreeSet::new();
         // `view` shows the chart's state in the chart alone, so its reports go unread.
         while sink.events().try_recv().is_ok() {}
@@ -694,17 +711,7 @@ fn follow(chart: String, sink: Sink) {
                     }
                 }
             }
-            recv(sink.frames()) -> frame => {
-                // The frames that arrived meanwhile go to the graph in their order, and the
-                // graph runs once after them.
-                let mut frames: Vec<RecordBatch> = frame.into_iter().collect();
-                frames.extend(sink.frames().try_iter());
-                if let Some(outcome) = runtime.block_on(session.pushed(frames)) {
-                    if !send(Message::Outcome(outcome, Layout::Hold)) {
-                        return;
-                    }
-                }
-            }
+            recv(sink.frames()) -> frame => held.extend(frame),
             recv(sink.foci()) -> focus => {
                 // Of the foci that arrived meanwhile, the session keeps the latest.
                 let mut foci: Vec<ChartFocus> = focus.into_iter().collect();
@@ -716,21 +723,33 @@ fn follow(chart: String, sink: Sink) {
             }
             default(wait) => {}
         }
-        // The periods whose time came. A tick that the thread missed is not made up.
+        // The frames that arrived meanwhile wait with the frames before them.
+        held.extend(sink.frames().try_iter());
+        // While the window tells its frames, the events and the periods of milliseconds wait
+        // for the next of them.
+        if each_frame && !due.contains(&Period::Frame) {
+            continue;
+        }
+        // The periods whose time came. A period keeps its times, so a tick that runs late does
+        // not delay the ticks after it, and a tick that the thread missed is not made up.
         let now = Instant::now();
         for (millis, at) in timers.iter_mut() {
             if *at <= now {
                 due.insert(Period::Millis(*millis));
-                *at = now + interval(*millis);
+                let step = interval(*millis);
+                let missed = now.duration_since(*at).as_nanos() / step.as_nanos();
+                *at += step * (u32::try_from(missed).unwrap_or(u32::MAX).saturating_add(1));
             }
         }
-        if !due.is_empty() {
-            // The frames of events that the window held go to the graph before the tick.
-            let frames: Vec<RecordBatch> = sink.frames().try_iter().collect();
-            if let Some(outcome) = runtime.block_on(session.ticked(frames, &due)) {
-                if !send(Message::Outcome(outcome, Layout::Hold)) {
-                    return;
-                }
+        if due.is_empty() && held.is_empty() {
+            continue;
+        }
+        // One pass: the frames of events go to the graph in their order, the statements that
+        // are due run, and the graph runs once after them.
+        let frames = std::mem::take(&mut held);
+        if let Some(outcome) = runtime.block_on(session.ticked(frames, &due)) {
+            if !send(Message::Outcome(outcome, Layout::Hold)) {
+                return;
             }
         }
     }
