@@ -15,7 +15,7 @@ use prost::Message;
 
 use super::{
     bytes, cast_string, datetime_format, encoding, error, interval, like, re2, string,
-    string_format,
+    string_format, subquery,
 };
 
 /// The state of a function of dates and times: its time zone by its name, its locale, and whether
@@ -113,7 +113,7 @@ impl State {
 }
 
 /// The library's functions without state.
-fn stateless() -> [Arc<ScalarUDF>; 11] {
+fn stateless() -> [Arc<ScalarUDF>; 12] {
     [
         Arc::new(string_format::FORMAT.clone()),
         string::INITCAP.clone(),
@@ -126,6 +126,7 @@ fn stateless() -> [Arc<ScalarUDF>; 11] {
         re2::CONTAINS.clone(),
         re2::EXTRACT.clone(),
         re2::REPLACE.clone(),
+        subquery::NULLABLE.clone(),
     ]
 }
 
