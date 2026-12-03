@@ -1,14 +1,16 @@
 # Charts that read their events in a Quarto page
 
-An avenger-sql project of one document whose charts read `avenger.events`, the table of the events of the pointer and of the keyboard on the charts of a script. Each query reduces the events to what its chart needs, so the charts follow a click or a drag in a window of `avenger view`, and in a Quarto 2 page, which runs the queries in the browser without a server.
+An avenger-sql project of one document whose charts read `avenger.events`, the table of the events of the pointer and of the keyboard on the charts of a script. Each query reduces the events to what its chart needs, so the charts follow a click or a drag in a window of `avenger view`, and in a Quarto 2 page, which runs the queries in the browser without a server. The last two examples are games, which also run on schedules: a `SET` with `OPTIONS (every = ...)` runs again at each period.
 
-The document has five examples:
+The document has seven examples:
 
 - A drill-down with a breadcrumb. One chart of sales goes from continents to countries to cities, and a row of crumbs above it goes back to any level. A temporary table holds one row for each place of each level, with its path and the path of its parent, so no query of the charts knows the levels. Each bar and each crumb names the path that a click on it leads to in its key, so the place of the document is the key of the latest click on either mark. The bar of a city names the path of its country, so a click on it stays at its level.
 - The rows of a clicked bar. A second chart shows the penguins of the species of the bar that the reader clicked last. The query of a temporary table keeps the latest click and joins its one row to the penguins.
 - The extent of a drag. A pattern over the presses, the moves, and the releases in the plot of the points finds each drag, with the least and the greatest body mass under the pointer. The release is optional in the pattern, so the bars of the second chart follow the pointer during a drag.
 - The annotation of an image. A reader draws rectangles on an image with a drag, selects one with a click, moves it by its body, resizes it by a handle, and removes it with the Delete key. One pattern finds each drag and tells what its press was on from `mark`. The keys of a rectangle and of a handle hold the rectangle as it was at the press, so a move is that rectangle and how far the pointer went, and the rectangle follows the pointer during a drag. The table of the rectangles declares its columns, since the marks of the chart below it read it and the tables behind it name those marks.
 - A pen on an image. Each click adds a corner to a shape, and a double click closes it. One pattern cuts the clicks into shapes, one match for each. The finish is optional in the pattern, so the outline of a shape in progress grows with each click. A closed shape draws back to its first corner.
+- A game of pairs. A click turns a card of sixteen face up, and a pattern over the clicks cuts them into turns of two cards. A turn of two cards with one symbol is a pair, which stays face up, and a click on a found card is no click of a turn. A clock on a schedule, ten times a second, sets one boolean: whether the latest turn is under a second old. Two cards that differ turn back when it changes, and the ticks between run nothing else.
+- A game of a bird and pipes. A click starts the game and each later click throws the bird up, so its height is a sum over the times between its flaps, with no state between the frames. Three statements run on schedules. The time of each frame moves the bird and the pipes. A chance of every second and a half has `events = TRUE`, so each of its values is a row of the events, and each row since the start is a pipe. The crash is computed in each frame and has `events = TRUE` too, so the frame of the collision writes one row. One pattern over the clicks and that row finds the start, the flaps, the crash, and the click that returns to the start. The marks of the sky, the pipes, the bird, and the words come from four queries in one plot, and each names the domain of its scales, 0 to 100.
 
 Each query of the events keeps the latest click or the latest drag with `ORDER BY ... DESC |> LIMIT 1`, so it runs incrementally: a frame of events costs it the new events, at any length of the session. `avenger check` gives a warning for a read of the events that does not.
 
@@ -16,7 +18,7 @@ Each query of the events keeps the latest click or the latest drag with `ORDER B
 
 - `avenger.toml`: the project's manifest.
 - `data/tables.av.sql`: the tables `sales` and `penguins`, from the CSV files of `data/files/`.
-- `reports/events.av.qmd`: the document of the three examples.
+- `reports/events.av.qmd`: the document of the examples.
 - `styles/main.css`: the project's stylesheet, which imports the base stylesheet.
 
 ## Run it
@@ -39,9 +41,9 @@ avenger quarto2-init
 q2 preview reports/events.av.qmd
 ```
 
-`avenger view` shows the charts of the document as a column, which follow the events of each chart. `avenger quarto2-init` installs the engine extension, the grammar, and a `_quarto.yml`, which this folder's `.gitignore` leaves out of the repository. A page needs a server, as `q2 preview` gives, and a browser with WebGPU. An image of the document, as `avenger render` draws it, shows each chart before any event.
+`avenger view` shows the charts of the document as a column, which follow the events of each chart. `avenger quarto2-init` installs the engine extension, the grammar, and a `_quarto.yml`, which this folder's `.gitignore` leaves out of the repository. A page needs a server, as `q2 preview` gives, and a browser with WebGPU. An image of the document, as `avenger render` draws it, shows each chart before any event. The schedules of the games run while the window or the page is open, at each frame for the bird, so the document draws without a pause.
 
-The last two examples draw an image from an `https` URL, so they need the network. The image is a PNG file: `avenger render` and `avenger view` draw no JPEG file. The example has no way to save its rectangles or its shapes: they are rows that the queries compute from the events of the session.
+The two examples of an image draw it from an `https` URL, so they need the network. The image is a PNG file: `avenger render` and `avenger view` draw no JPEG file. The example has no way to save its rectangles or its shapes: they are rows that the queries compute from the events of the session.
 
 ## Data
 
@@ -49,4 +51,4 @@ The last two examples draw an image from an `https` URL, so they need the networ
 | --- | --- | --- | --- |
 | `sales` | 26 | Made-up sales of cities, for this example | Public domain |
 | `penguins` | 344 | The [Palmer penguins](https://allisonhorst.github.io/palmerpenguins/), from Dr. Kristen Gorman and the Palmer Station, Antarctica LTER | CC0 |
-| The image of the last two examples | | [PNG transparency demonstration](https://commons.wikimedia.org/wiki/File:PNG_transparency_demonstration_1.png), by Daniel G., Ed g2s, and CyberShadow, which the charts load from Wikimedia Commons | CC BY-SA 3.0 |
+| The image of the annotation and of the pen | | [PNG transparency demonstration](https://commons.wikimedia.org/wiki/File:PNG_transparency_demonstration_1.png), by Daniel G., Ed g2s, and CyberShadow, which the charts load from Wikimedia Commons | CC BY-SA 3.0 |
