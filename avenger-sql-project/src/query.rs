@@ -572,8 +572,10 @@ impl ChartQuery {
     /// The graph of the query's plan, whose listing tables a run checks before it reuses a result
     /// that reads them.
     fn compile(&self) -> Result<QueryGraph> {
-        check_files(&self.store, &self.query.plan)?;
-        (self.store).compile(&self.ctx.state(), vec![self.query.plan.clone()])
+        // A run that happens once reads the rows of the one run of each table with a schedule.
+        let plan = self.query.run_plan()?;
+        check_files(&self.store, &plan)?;
+        (self.store).compile(&self.ctx.state(), vec![plan])
     }
 }
 
