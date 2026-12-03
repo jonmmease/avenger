@@ -4,7 +4,10 @@
 //! A frame of events is a batch of [`schema`]. A log numbers the rows in a column `seq` before
 //! these columns. The columns of [`SCRIPT_COLUMNS`] are the same in every script. The other
 //! columns hold text that no script reads: a query gets their values as the typed fields of the
-//! marks and of the facets that it names.
+//! marks, of the facets, and of the variables that it names.
+//!
+//! A row of the type [`types::SET`] is no input of a window: the graph of the document's queries
+//! writes it for a new value of a variable whose `SET` asks for its rows.
 
 use std::sync::Arc;
 
@@ -37,6 +40,8 @@ pub const PY: &str = "py";
 pub const MARK: &str = "mark";
 /// The index of the instance under the pointer among the instances that its mark draws.
 pub const INSTANCE: &str = "instance";
+/// The name of the variable that a row of [`types::SET`] sets, as its `DECLARE` writes it.
+pub const VARIABLE: &str = "variable";
 
 /// The `id` of the mark of each layer of the plot under the pointer, in the order of the layers,
 /// with a NULL for a mark without one.
@@ -50,6 +55,8 @@ pub const FACET_TEXTS: &str = "facet_texts";
 /// The position of the pointer through the scales of each layer of [`PLOT_MARKS`]: two values
 /// for each layer, in the order of the dimensions of its coordinate system.
 pub const INVERTED_TEXTS: &str = "inverted_texts";
+/// The value that a row of [`types::SET`] gives its variable, or NULL for the value NULL.
+pub const VALUE_TEXT: &str = "value_text";
 
 /// The struct column of a read of the table, which holds the keys of the instance under the
 /// pointer in a field of its mark, from [`KEY_TEXTS`].
@@ -60,10 +67,13 @@ pub const FACET: &str = "facet";
 /// The struct column of a read of the table, which holds the position of the pointer in a field
 /// of each mark of the plot, from [`INVERTED_TEXTS`].
 pub const INVERTED: &str = "inverted";
+/// The struct column of a read of the table, which holds the value that a row gives its
+/// variable in a field of the variable's name, from [`VALUE_TEXT`].
+pub const VALUE: &str = "value";
 
 /// The columns of the table of events that are the same in every script, after `seq`.
-pub const SCRIPT_COLUMNS: [&str; 13] = [
-    TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, MARK, INSTANCE,
+pub const SCRIPT_COLUMNS: [&str; 14] = [
+    TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, MARK, INSTANCE, VARIABLE,
 ];
 
 /// The values of [`TYPE`].
@@ -80,6 +90,8 @@ pub mod types {
     pub const KEY_RELEASE: &str = "key_release";
     pub const CLICK: &str = "click";
     pub const DOUBLE_CLICK: &str = "double_click";
+    /// A new value of a variable, which no input of a window is.
+    pub const SET: &str = "set";
 }
 
 /// The type of [`TS`].
@@ -112,11 +124,13 @@ pub fn schema() -> SchemaRef {
         number(PY),
         text(MARK),
         Field::new(INSTANCE, DataType::Int64, true),
+        text(VARIABLE),
         list(PLOT_MARKS),
         list(PLOT_FACETS),
         list(KEY_TEXTS),
         list(FACET_TEXTS),
         list(INVERTED_TEXTS),
+        text(VALUE_TEXT),
     ]))
 }
 
@@ -138,6 +152,7 @@ pub struct Event {
     pub py: Option<f64>,
     pub mark: Option<String>,
     pub instance: Option<i64>,
+    pub variable: Option<String>,
     /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`], and
     /// [`INVERTED_TEXTS`].
     pub plot_marks: Vec<Option<String>>,
@@ -145,6 +160,7 @@ pub struct Event {
     pub key_texts: Vec<Option<String>>,
     pub facet_texts: Vec<Option<String>>,
     pub inverted_texts: Vec<Option<String>>,
+    pub value_text: Option<String>,
 }
 
 /// The frame of `events`, in their order.
@@ -184,11 +200,13 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         Arc::new(Int64Array::from_iter(
             events.iter().map(|event| event.instance),
         )),
+        text(&|event| event.variable.as_deref()),
         list(&|event| &event.plot_marks),
         list(&|event| &event.plot_facets),
         list(&|event| &event.key_texts),
         list(&|event| &event.facet_texts),
         list(&|event| &event.inverted_texts),
+        text(&|event| event.value_text.as_deref()),
     ];
     RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")
 }
