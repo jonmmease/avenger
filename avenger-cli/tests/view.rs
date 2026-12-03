@@ -1143,6 +1143,136 @@ FROM vega_datasets.cars
     assert_ne!(first.tables()[0], second.tables()[0]);
 }
 
+/// The latest click on the bars of a chart, as a query of one row.
+const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark = 'bars' \
+                       |> ORDER BY seq DESC |> LIMIT 1";
+
+/// The bars of the cars of each origin, with the `id` `bars` and the origin as their key.
+const BARS: &str = "AGGREGATE mark_bar(x => Origin, y => COUNT(*), id => 'bars', \
+                    keys => ['Origin']) AS chart";
+
+/// The frame of the events of a click on the bar of `origin` of `chart`, as a window captures
+/// it: an app of the chart, as a window holds one, captures its events, the pointer moves along
+/// the feet of the bars until it rests on the bar, and the button goes down and up there.
+async fn click_on(chart: &avenger_chart::Chart, origin: &str) -> arrow::array::RecordBatch {
+    use avenger_chart::events::types;
+    use avenger_common::time::Instant;
+    use avenger_eventstream::window::{
+        ElementState, MouseButton, WindowCursorMoved, WindowEvent, WindowMouseInput,
+    };
+    let updates = avenger_chart_app::ChartUpdates::new();
+    let engine = avenger_sql_project::charts::label_engine();
+    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let app = avenger_chart_app::ChartApp::new(chart.clone(), cascade, engine)
+        .size([800.0, 400.0])
+        .updates(&updates)
+        .build()
+        .await
+        .unwrap();
+    let mut app = app.with_runtime(tokio::runtime::Handle::current()).unwrap();
+    updates.capture_events(true);
+    app.refresh().await;
+    let [left, top, width, height] = app.state().plots()[0].rect;
+    let mut found = false;
+    for step in 0..(width as usize / 4) {
+        let position = [left + 4.0 * step as f32, top + height - 4.0];
+        let moved = WindowEvent::CursorMoved(WindowCursorMoved { position });
+        app.update(&moved, Instant::now()).await;
+        let rows = app.state_mut().take_events();
+        let key = rows.last().and_then(|row| row.key_texts.first().cloned());
+        if key.flatten().as_deref() == Some(origin) {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "the pointer finds the bar of {origin}");
+    for state in [ElementState::Pressed, ElementState::Released] {
+        let button = MouseButton::Left;
+        let input = WindowEvent::MouseInput(WindowMouseInput { state, button });
+        app.update(&input, Instant::now()).await;
+    }
+    let rows = app.state_mut().take_events();
+    let kinds: Vec<&str> = rows.iter().map(|row| row.ty.as_str()).collect();
+    assert_eq!(kinds, [types::MOUSE_DOWN, types::MOUSE_UP, types::CLICK]);
+    avenger_chart::events::frame(&rows)
+}
+
+/// A session of a chart whose query reads the events follows a click on the chart, as the app
+/// of the window captures it: through the value of a `SET`, and through a temporary table.
+/// The chart of the value keeps the click through an edit of its text and through a project
+/// that opens again, since the log of the events holds through both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() {
+    let scripts = [
+        // The value of a variable keeps the cars of the origin of the click.
+        (
+            format!(
+                "DECLARE picked STRING;\n\
+                 SET picked = ({CLICKED} |> SELECT keys.bars.Origin);\n\
+                 FROM vega_datasets.cars |> WHERE picked IS NULL OR Origin = picked\n\
+                 |> {BARS}\n"
+            ),
+            1,
+        ),
+        // A temporary table drops the cars of the origin of the click.
+        (
+            format!(
+                "CREATE TEMP TABLE picked (Origin STRING) AS \
+                 ({CLICKED} |> SELECT keys.bars.Origin AS Origin);\n\
+                 FROM vega_datasets.cars |> WHERE Origin NOT IN (FROM picked |> SELECT Origin)\n\
+                 |> {BARS}\n"
+            ),
+            2,
+        ),
+    ];
+    for (index, (text, after)) in scripts.into_iter().enumerate() {
+        let (_directory, root) = project();
+        let path = root.join("charts/clicked.av.sql");
+        std::fs::write(&path, &text).unwrap();
+        let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+        assert!(session.reads_events(), "{text}");
+        assert_eq!(rows(&first).await, 3, "{text}");
+        let click = click_on(&chart_of(&first), "Japan").await;
+        // A frame of a move changes no table that the chart reads, and the click runs the chart.
+        let moved = avenger_chart::events::frame(&[avenger_chart::events::Event {
+            ty: avenger_chart::events::types::CURSOR_MOVED.to_string(),
+            ..Default::default()
+        }]);
+        assert!(session.pushed(vec![moved]).await.is_none(), "{text}");
+        let ran = session.pushed(vec![click]).await.expect("the chart runs");
+        assert_eq!(rows(&ran).await, after, "{text}");
+        if index > 0 {
+            continue;
+        }
+        // An edit of the chart's text builds a new graph over the same log.
+        let edited = format!("{text}\n");
+        let outcomes = edit(&mut session, &root, "charts/clicked.av.sql", &edited).await;
+        assert_eq!(kinds(&outcomes), ["ran"], "{text}");
+        assert_eq!(rows(&outcomes[0]).await, after, "{text}");
+        // A project that opens again reads the log of the project before it.
+        let manifest = root.join("avenger.toml");
+        let outcomes = session.changed(&[manifest]).await;
+        assert_eq!(kinds(&outcomes), ["restyled", "ran"], "{text}");
+        assert_eq!(rows(&outcomes[1]).await, after, "{text}");
+        assert!(session.reads_events(), "{text}");
+    }
+}
+
+/// A session of a chart that does not read the events asks for no capture, and frames do
+/// nothing to it.
+#[tokio::test]
+async fn a_chart_that_reads_no_event_asks_for_no_capture() {
+    let (_directory, root) = project();
+    let chart = root.join("charts/origins.av.sql");
+    let (mut session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    assert!(!session.reads_events());
+    let frame = avenger_chart::events::frame(&[avenger_chart::events::Event {
+        ty: avenger_chart::events::types::CLICK.to_string(),
+        ..Default::default()
+    }]);
+    assert!(session.pushed(vec![frame]).await.is_none());
+}
+
 /// A document of a slider, a chart that reads its variable and writes a selection, a chart and a
 /// table that read the selection, and a chart that shares nothing, under headings.
 const LINKED: &str = "\

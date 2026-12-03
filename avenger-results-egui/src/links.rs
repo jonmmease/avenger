@@ -4,10 +4,12 @@
 //! every chart of the result, and the copies of a widget in two charts show one value.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use arrow::array::ArrayRef;
+use arrow::array::{ArrayRef, RecordBatch};
+use avenger_chart::events::Event;
 use avenger_chart_app::{ChartChange, SelectionFocus};
 use avenger_selection::{Clause, Focus};
 use eframe::egui;
@@ -18,6 +20,51 @@ use crate::live::{LiveChart, OnChange, OnFocus};
 /// the selection that is about to move there, as a runner of queries takes it, or `None` when
 /// none is.
 pub(crate) type HostFocus = Arc<dyn Fn(egui::Id, Option<Focus>) + Send + Sync>;
+
+/// A host's callback that hears the events of the live charts of a view: a frame of
+/// `avenger_chart::events`, with the rows of one frame of the window.
+pub(crate) type OnEvents = Arc<dyn Fn(RecordBatch) + Send + Sync>;
+
+/// The events of the live charts of a view: whether the charts capture them, and the rows that
+/// the charts captured and the view has not given its host. Its clones share them, so the
+/// charts of the tables of a column write to the events of the column.
+#[derive(Clone, Default)]
+pub(crate) struct Events(Arc<Captured>);
+
+#[derive(Default)]
+struct Captured {
+    capture: AtomicBool,
+    rows: Mutex<Vec<Event>>,
+}
+
+impl Events {
+    /// Has the live charts capture their events from their next frame, or stop.
+    pub(crate) fn set_capture(&self, on: bool) {
+        self.0.capture.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether the live charts capture their events.
+    pub(crate) fn capture(&self) -> bool {
+        self.0.capture.load(Ordering::SeqCst)
+    }
+
+    /// Adds the rows `rows` of a chart, after the rows of the charts that showed before it.
+    pub(crate) fn push(&self, rows: Vec<Event>) {
+        let mut held = self.0.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        held.extend(rows);
+    }
+
+    /// Gives `on_events` the rows since the last call as one frame, when there are some.
+    pub(crate) fn give(&self, on_events: &OnEvents) {
+        let rows = {
+            let mut held = self.0.rows.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *held)
+        };
+        if !rows.is_empty() {
+            on_events(avenger_chart::events::frame(&rows));
+        }
+    }
+}
 
 /// A change that a live chart reported, with the id of the chart.
 pub(crate) type Reported = (egui::Id, ChartChange);
@@ -31,6 +78,8 @@ pub(crate) struct Links {
     changes: (Sender<Reported>, Receiver<Reported>),
     /// The host's callback of the focus of the live charts that build from now on.
     on_focus: Option<HostFocus>,
+    /// The events of the live charts.
+    events: Events,
 }
 
 impl Default for Links {
@@ -40,6 +89,7 @@ impl Default for Links {
             variables: BTreeMap::new(),
             changes: channel(),
             on_focus: None,
+            events: Events::default(),
         }
     }
 }
@@ -58,6 +108,17 @@ impl Links {
     /// Has `on_focus` hear the focus of the live charts that build from now on.
     pub(crate) fn set_on_focus(&mut self, on_focus: HostFocus) {
         self.on_focus = Some(on_focus);
+    }
+
+    /// The events of the live charts, which each chart that builds writes to.
+    pub(crate) fn events(&self) -> &Events {
+        &self.events
+    }
+
+    /// Has the live charts that build from now on write to `events`, the events of the view
+    /// around this one.
+    pub(crate) fn set_events(&mut self, events: &Events) {
+        self.events = events.clone();
     }
 
     /// The host's callback of the focus of the live charts.

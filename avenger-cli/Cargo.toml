@@ -30,6 +30,7 @@ avenger-sql = { path = "../avenger-sql", features = ["parquet"] }
 avenger-sql-language = { path = "../avenger-sql-language" }
 avenger-sql-project = { path = "../avenger-sql-project" }
 avenger-sql-syntax = { path = "../avenger-sql-syntax" }
+avenger-streaming = { path = "../avenger-streaming" }
 avenger-style = { path = "../avenger-style" }
 avenger-svg = { path = "../avenger-svg" }
 avenger-typst-label = { path = "../avenger-typst-label" }
@@ -61,6 +62,7 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 
 [dev-dependencies]
 arrow = { workspace = true }
+avenger-eventstream = { path = "../avenger-eventstream" }
 image = { workspace = true }
 lsp-server = "0.7"
 lsp-types = "0.95"
