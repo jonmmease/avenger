@@ -1,12 +1,14 @@
 use avenger_common::cursor::CursorIcon;
-use avenger_common::time::Instant;
+use avenger_common::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::any::{type_name, Any};
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use avenger_eventstream::manager::{EventStreamHandler, EventStreamManager, SceneTrees, StreamId};
+use avenger_eventstream::manager::{
+    EventStreamHandler, EventStreamManager, Input, SceneTrees, StreamId,
+};
 use avenger_eventstream::scene::{SceneGraphEvent, SceneGraphEventType};
 use avenger_eventstream::stream::{Disposition, EventStreamConfig, Level, Rebuild};
 use avenger_eventstream::window::WindowEvent;
@@ -76,6 +78,46 @@ pub trait AppBuild<State: Send + Sync + 'static>: Send + Sync {
     fn cursor(&self, _state: &State) -> Option<CursorIcon> {
         None
     }
+
+    /// Hear the inputs of one window event, after their handlers and before the scenes that
+    /// the handlers request rebuild, so the scenes are those that the inputs met. An app that
+    /// keeps a record of its inputs writes it here. Does nothing by default.
+    fn dispatched(&self, _state: &mut State, _inputs: &Inputs<'_>) {}
+}
+
+/// The inputs of one window event that the scenes of an app were offered, with the scenes as
+/// the inputs met them, for [`AppBuild::dispatched`].
+pub struct Inputs<'a> {
+    /// The inputs, in the order of their dispatch: a click or a double click comes before the
+    /// release that makes it.
+    pub inputs: &'a [Input],
+    /// The time of the window event on the clock of the app: the microseconds since the Unix
+    /// epoch, or the time of [`AvengerApp::with_clock`].
+    pub time: i64,
+    slots: &'a [Slot],
+    trees: &'a [SceneGraphRTree],
+}
+
+impl<'a> Inputs<'a> {
+    /// The index of the scene `name` in the marks of each input and in its lowest scene, or
+    /// `None` for a name that is no scene of the app.
+    pub fn scene(&self, name: &str) -> Option<usize> {
+        self.slots.iter().position(|slot| slot.name == name)
+    }
+
+    /// The hit-testing tree of the scene `name`, which holds the rows of its marks.
+    pub fn tree(&self, name: &str) -> Option<&'a SceneGraphRTree> {
+        self.trees.get(self.scene(name)?)
+    }
+}
+
+/// The time of an app's inputs: the microseconds since the Unix epoch.
+type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The microseconds since the Unix epoch on the clock of the system, which a page reads from
+/// the browser.
+fn system_micros() -> i64 {
+    (SystemTime::now().duration_since(UNIX_EPOCH)).map_or(0, |since| since.as_micros() as i64)
 }
 
 /// A reusable interaction with private state, event streams, and optional scenes.
@@ -547,6 +589,7 @@ impl<State: Send + Sync + 'static> AppBuilder<State> {
             cursor: CursorIcon::Default,
             copy_text: String::new(),
             text_entry: None,
+            clock: Arc::new(system_micros),
         };
         let (_, first_error) = app.build_and_gate(vec![Some(Level::Tree); count]).await;
         if let Some(error) = first_error {
@@ -832,6 +875,8 @@ pub struct AvengerApp<State: Send + Sync + 'static> {
     copy_text: String,
     /// Last reported caret area of the focused text entry.
     text_entry: Option<[f32; 4]>,
+    /// The time of the inputs that the build hears.
+    clock: Clock,
 }
 
 impl<State: Send + Sync + 'static> AvengerApp<State> {
@@ -923,6 +968,14 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
         let waker = self.waker.clone();
         images.set_on_change(move || waker.request(Refresh::Redraw));
         self.images = Some(Arc::new(images));
+        self
+    }
+
+    /// Take the time of the inputs that [`AppBuild::dispatched`] hears from `clock`, which
+    /// gives the microseconds since the Unix epoch, in place of the clock of the system. A test
+    /// gives a clock of known times.
+    pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        self.clock = Arc::new(clock);
         self
     }
 
@@ -1111,8 +1164,8 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
         self.manager.get_watched_files()
     }
 
-    /// Dispatch `event` and rebuild the scenes requested by its handlers.
-    /// A resize with both dimensions at least one logical pixel also requests every
+    /// Dispatch `event`, let the build hear its inputs, and rebuild the scenes requested by its
+    /// handlers. A resize with both dimensions at least one logical pixel also requests every
     /// scene with its tree.
     pub async fn update(&mut self, event: &WindowEvent, instant: Instant) -> Changes {
         let mut requested = vec![None; self.slots.len()];
@@ -1122,11 +1175,20 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
                 requested.fill(Some(Level::Tree));
             }
         }
-        let rebuild = (self.manager)
+        let dispatch = (self.manager)
             .dispatch_event(event, &mut self.states, &self.trees, instant)
             .await;
         self.set_alarm();
-        self.add_requests(&rebuild, &mut requested);
+        if !dispatch.inputs.is_empty() {
+            let inputs = Inputs {
+                inputs: &dispatch.inputs,
+                time: (self.clock)(),
+                slots: &self.slots,
+                trees: &self.trees,
+            };
+            self.build.dispatched(&mut self.states.app, &inputs);
+        }
+        self.add_requests(&dispatch.rebuild, &mut requested);
         let mut changes = Changes {
             scenes: self.build_and_gate(requested).await.0,
             ..Default::default()

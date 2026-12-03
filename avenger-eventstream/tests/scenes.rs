@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use avenger_common::time::Instant;
-use avenger_eventstream::manager::{EventStreamHandler, EventStreamManager, SceneTrees};
+use avenger_eventstream::manager::{EventStreamHandler, EventStreamManager, Input, SceneTrees};
 use avenger_eventstream::scene::{SceneGraphEvent, SceneGraphEventType};
 use avenger_eventstream::stream::{Disposition, EventStreamConfig, Rebuild};
 use avenger_eventstream::window::{
@@ -162,7 +162,7 @@ fn a_scenes_marks_stop_the_pointer_and_keys_fall_through() {
                 Some("box".to_string())
             )]
         );
-        assert_eq!(rebuild, Rebuild::scene("box"));
+        assert_eq!(rebuild.rebuild, Rebuild::scene("box"));
         let key = WindowEvent::KeyboardInput(WindowKeyboardInput {
             key: Key::Character('a'),
             state: ElementState::Pressed,
@@ -642,4 +642,122 @@ fn requests_for_a_scene_merge_to_the_higher_level() {
         Rebuild::scene("chart").and_tree("chart"),
         Rebuild::tree("chart")
     );
+}
+
+/// The type, the lowest scene, whether a stream consumed it, and the name of the mark of each
+/// scene, of each input of a dispatch.
+type Reported = Vec<(SceneGraphEventType, usize, bool, Vec<Option<String>>)>;
+
+fn reported(inputs: &[Input]) -> Reported {
+    (inputs.iter())
+        .map(|input| {
+            let marks = (input.marks.iter())
+                .map(|mark| mark.as_ref().map(|mark| mark.name.clone()))
+                .collect();
+            let ty = input.event.event_type();
+            assert!(input.event.mark_instance().is_none(), "{ty:?} has a mark");
+            (ty, input.lowest, input.consumed, marks)
+        })
+        .collect()
+}
+
+/// A dispatch reports each input that it offered to the scenes: the lowest scene that the input
+/// reached, whether a stream consumed it, and the mark of each scene under the pointer.
+#[test]
+fn a_dispatch_reports_its_inputs() {
+    block_on(async {
+        let log = Heard::default();
+        let types = [SceneGraphEventType::MouseDown, SceneGraphEventType::Click];
+        let mark = |name: &str| Some(name.to_string());
+        let now = Instant::now();
+        let trees = trees();
+
+        // A press over the box stops at the box, whose mark it hits, and no stream consumes it.
+        // The report holds the mark of the chart's scene too.
+        let mut manager = manager(&types, &log);
+        let report = manager
+            .dispatch_event(&moved(5.0, 5.0), &mut (), &trees, now)
+            .await;
+        let both = vec![mark("chart"), mark("box")];
+        assert_eq!(
+            reported(&report.inputs),
+            [(SceneGraphEventType::CursorMoved, 1, false, both.clone())]
+        );
+        let report = manager
+            .dispatch_event(&mouse(ElementState::Pressed), &mut (), &trees, now)
+            .await;
+        assert_eq!(
+            reported(&report.inputs),
+            [(SceneGraphEventType::MouseDown, 1, false, both.clone())]
+        );
+        // Its release makes a click, which the report holds before the release. The owner of
+        // the press is the box, so both stop there.
+        let report = manager
+            .dispatch_event(&mouse(ElementState::Released), &mut (), &trees, now)
+            .await;
+        assert_eq!(
+            reported(&report.inputs),
+            [
+                (SceneGraphEventType::Click, 1, false, both.clone()),
+                (SceneGraphEventType::MouseUp, 1, false, both.clone()),
+            ]
+        );
+        assert_eq!(report.inputs[0].hears, [true, true]);
+
+        // A press beside the box reaches the chart. A release over the box is another target in
+        // the scene of the box, which then does not hear the click.
+        manager
+            .dispatch_event(&moved(15.0, 15.0), &mut (), &trees, now)
+            .await;
+        let report = manager
+            .dispatch_event(&mouse(ElementState::Pressed), &mut (), &trees, now)
+            .await;
+        let chart = vec![mark("chart"), None];
+        assert_eq!(
+            reported(&report.inputs),
+            [(SceneGraphEventType::MouseDown, 0, false, chart)]
+        );
+        manager
+            .dispatch_event(&moved(5.0, 5.0), &mut (), &trees, now)
+            .await;
+        let report = manager
+            .dispatch_event(&mouse(ElementState::Released), &mut (), &trees, now)
+            .await;
+        assert_eq!(
+            reported(&report.inputs),
+            [
+                (SceneGraphEventType::Click, 0, false, both.clone()),
+                (SceneGraphEventType::MouseUp, 0, false, both.clone()),
+            ]
+        );
+        assert_eq!(report.inputs[0].hears, [true, false]);
+
+        // A stream of the box that consumes a press beside the box keeps it from the chart.
+        let mut manager = EventStreamManager::new();
+        let record = |name, scene| Record(name, scene, log.clone());
+        manager.register_handler(0, on(&types), Arc::new(record("chart", 0)));
+        manager.register_handler(1, on(&types), Arc::new(Consuming(record("box", 1))));
+        manager
+            .dispatch_event(&moved(15.0, 15.0), &mut (), &trees, now)
+            .await;
+        let report = manager
+            .dispatch_event(&mouse(ElementState::Pressed), &mut (), &trees, now)
+            .await;
+        let chart = vec![mark("chart"), None];
+        assert_eq!(
+            reported(&report.inputs),
+            [(SceneGraphEventType::MouseDown, 1, true, chart.clone())]
+        );
+        // A key reaches the bottom scene, since no stream of a key consumes it.
+        let key = WindowEvent::KeyboardInput(WindowKeyboardInput {
+            key: Key::Character('a'),
+            state: ElementState::Pressed,
+            text: None,
+        });
+        let report = manager.dispatch_event(&key, &mut (), &trees, now).await;
+        assert_eq!(
+            reported(&report.inputs),
+            [(SceneGraphEventType::KeyPress, 0, false, chart)]
+        );
+    });
 }

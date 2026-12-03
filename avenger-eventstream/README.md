@@ -78,6 +78,16 @@ They return named `Rebuild` requests: `Level::Scene` requests a graph rebuild wi
 `Level::Tree` requests both graph and tree. `dispatch_event` and `dispatch_due_wakes` merge these
 requests, keeping the higher level for each scene.
 
+`dispatch_event` returns a `Dispatch`: the merged `Rebuild`, and an `Input` for each event that
+the manager offered to the scenes from the top, in the order of their dispatch. The inputs are the
+event of the window's input, a `MouseCancel`, and before the `MouseUp` of a release, the `Click`
+or the `DoubleClick` that the release makes. An `Input` holds the event, the interactive mark
+under the pointer in each scene, the lowest scene that the event reached, whether a stream
+consumed it, and which scenes hear it: every scene, and for a click, the scenes whose press and
+release have one target. The events that the manager sends to one scene, such as `MouseEnter` and
+`MouseLeave`, are not inputs. A caller that records the inputs of a scene reads them from the
+`Dispatch`, since the handlers of a scene above it can stop an input before the scene hears it.
+
 The caller supplies mutable handler state on each dispatch. The manager retains stream and
 input-tracking state. `avenger-app` supplies app state together with private tool states.
 
