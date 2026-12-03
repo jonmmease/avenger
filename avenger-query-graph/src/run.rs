@@ -2,6 +2,7 @@
 //! down, and the computation of the misses.
 
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -15,10 +16,11 @@ use avenger_selection::SelectionState;
 use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
+    catalog::TableProvider,
     common::{
         plan_err, tree_node::TreeNodeRecursion, Column, DataFusionError, ParamValues, Result,
     },
-    datasource::source_as_provider,
+    datasource::{source_as_provider, MemTable},
     execution::SessionState,
     logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
     physical_expr::expressions::Column as PhysicalColumn,
@@ -406,12 +408,25 @@ async fn compute(
         .map(|present| present.then(|| computed.next().expect("a result for each cut")))
         .collect();
     let started = Instant::now();
-    // A node that scans no table of its own, and whose results have together at most the rows
-    // of one batch of the session, computes with one partition: the partitions of the session
-    // cost such a node more than they give it. Its result is then in the order of its rows.
-    let rows: usize = (results.iter().flatten()).map(|kept| kept.rows).sum();
-    if rows <= state.config().batch_size() && !scans_table(&job.plan)? {
-        state.config_mut().options_mut().execution.target_partitions = 1;
+    // A node that reads at most the rows of one batch of the session, from its results and
+    // from the tables in memory that it scans, computes with one partition: the partitions of
+    // the session cost such a node more than they give it. Its result is then in the order of
+    // its rows. A node that scans another table computes with the partitions of the session,
+    // since nothing counts the rows of that table before the scan.
+    if let Some(tables) = tables_in_memory(&job.plan)? {
+        let mut rows: usize = (results.iter().flatten()).map(|kept| kept.rows).sum();
+        for table in tables {
+            // The lock of each partition is free again before the next `await`.
+            let table = memory(&table).expect("a table in memory");
+            for partition in &table.batches {
+                rows += (partition.read().await.iter())
+                    .map(RecordBatch::num_rows)
+                    .sum::<usize>();
+            }
+        }
+        if rows <= state.config().batch_size() {
+            state.config_mut().options_mut().execution.target_partitions = 1;
+        }
     }
     let plan = with_results(job.plan, &results)?;
     let physical = state
@@ -446,19 +461,38 @@ async fn compute(
     }))
 }
 
-/// Whether `plan`, the plan of a node, scans a table of its own, which is not the result of
-/// a cut or the leaf of an `IF`, whose rows are those of the `IF`'s input.
-fn scans_table(plan: &LogicalPlan) -> Result<bool> {
-    let mut scans = false;
+/// The tables in memory that `plan`, the plan of a node, scans, in its subqueries too, or
+/// `None` when it scans a table that is neither in memory, nor the result of a cut, nor the
+/// leaf of an `IF`, whose rows are those of the `IF`'s input.
+fn tables_in_memory(plan: &LogicalPlan) -> Result<Option<Vec<Arc<dyn TableProvider>>>> {
+    let mut tables = Some(Vec::new());
     plan.apply_with_subqueries(|plan| {
-        if let LogicalPlan::TableScan(scan) = plan {
-            let leaf = source_as_provider(&scan.source)
-                .is_ok_and(|provider| leaf_name(provider.as_ref()).is_some());
-            scans |= scan.source.as_ref().downcast_ref::<CutSource>().is_none() && !leaf;
+        let LogicalPlan::TableScan(scan) = plan else {
+            return Ok(TreeNodeRecursion::Continue);
+        };
+        let leaf = source_as_provider(&scan.source)
+            .is_ok_and(|provider| leaf_name(provider.as_ref()).is_some());
+        if scan.source.as_ref().downcast_ref::<CutSource>().is_some() || leaf {
+            return Ok(TreeNodeRecursion::Continue);
         }
-        Ok(TreeNodeRecursion::Continue)
+        match source_as_provider(&scan.source) {
+            Ok(table) if memory(&table).is_some() => {
+                tables.as_mut().expect("tables until a stop").push(table);
+                Ok(TreeNodeRecursion::Continue)
+            }
+            _ => {
+                tables = None;
+                Ok(TreeNodeRecursion::Stop)
+            }
+        }
     })?;
-    Ok(scans)
+    Ok(tables)
+}
+
+/// `table` as a table in memory, if it is one.
+fn memory(table: &Arc<dyn TableProvider>) -> Option<&MemTable> {
+    let table: &dyn Any = table.as_ref();
+    table.downcast_ref()
 }
 
 /// The kept result of a resolved node, as the input of a job.

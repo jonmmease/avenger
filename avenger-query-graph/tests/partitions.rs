@@ -1,17 +1,20 @@
-//! A node that scans no table of its own, and whose inputs have together at most the rows of one
-//! batch, computes with one partition. The other nodes compute with the partitions of the
-//! session.
+//! A node that reads at most the rows of one batch, from its inputs and from the tables in memory
+//! that it scans, computes with one partition. The other nodes compute with the partitions of the
+//! session, and so does a node that scans a table that is not in memory.
 
 mod common;
 
 use std::sync::{Arc, Mutex};
 
 use avenger_query_graph::{QueryGraph, SourceOptions};
-use common::{context, inputs, plan, rows, store, uncut, ROWS};
+use common::{context, flights, inputs, plan, rows, store, uncut, ROWS};
 use datafusion::{
+    arrow::datatypes::SchemaRef,
+    catalog::{Session, TableProvider},
     common::{config::ConfigOptions, Result, ScalarValue},
+    datasource::MemTable,
     execution::session_state::SessionStateBuilder,
-    logical_expr::LogicalPlan,
+    logical_expr::{Expr, LogicalPlan, TableType},
     physical_optimizer::PhysicalOptimizerRule,
     physical_plan::ExecutionPlan,
     prelude::SessionContext,
@@ -44,6 +47,31 @@ impl PhysicalOptimizerRule for Seen {
     }
 }
 
+/// A table whose rows are not in memory, as far as its type tells: the rows of `flights`.
+#[derive(Debug)]
+struct Stored(MemTable);
+
+#[async_trait::async_trait]
+impl TableProvider for Stored {
+    fn schema(&self) -> SchemaRef {
+        self.0.schema()
+    }
+
+    fn table_type(&self) -> TableType {
+        TableType::Base
+    }
+
+    async fn scan(
+        &self,
+        state: &dyn Session,
+        projection: Option<&Vec<usize>>,
+        filters: &[Expr],
+        limit: Option<usize>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        self.0.scan(state, projection, filters, limit).await
+    }
+}
+
 /// A graph of `sql` in a session of two partitions whose batches have `batch` rows, with the
 /// partitions that plan each of its nodes.
 struct Planned {
@@ -54,9 +82,14 @@ struct Planned {
 }
 
 impl Planned {
-    /// The graph of `sql`, whose scans of `flights` are nodes when `materialize`.
+    /// The graph of `sql`, whose scans of `flights` are nodes when `materialize`. The table
+    /// `stored` has the rows of `flights`, and isn't a table in memory.
     async fn new(sql: &str, batch: usize, materialize: bool) -> Self {
         let ctx = context();
+        let flights = flights();
+        let table = MemTable::try_new(flights.schema(), vec![vec![flights]]).unwrap();
+        ctx.register_table("stored", Arc::new(Stored(table)))
+            .unwrap();
         assert_eq!(ctx.copied_config().target_partitions(), PARTITIONS);
         let seen = Arc::new(Seen::default());
         let mut state = SessionStateBuilder::new_from_existing(ctx.state())
@@ -103,13 +136,13 @@ impl Planned {
 const COUNTS: &str = "SELECT carrier, count(*) AS n FROM flights WHERE year = $year \
                       GROUP BY carrier ORDER BY carrier";
 
-/// The node above the scan reads the rows of the table. With batches of that many rows it
-/// computes with one partition, and with batches of one row less it computes with the
-/// partitions of the session, as the scan does.
+/// The scan reads the rows of the table in memory, and the node above the scan reads the rows
+/// of the scan. With batches of that many rows each computes with one partition, and with
+/// batches of one row less each computes with the partitions of the session.
 #[tokio::test]
 async fn a_node_over_at_most_the_rows_of_a_batch_plans_with_one_partition() {
     let at_most = Planned::new(COUNTS, ROWS, true).await;
-    assert_eq!(at_most.partitions(2022).await, [1, PARTITIONS]);
+    assert_eq!(at_most.partitions(2022).await, [1, 1]);
     // The scan is a hit, and the node above it computes for the new year.
     assert_eq!(at_most.partitions(2023).await, [1]);
 
@@ -118,13 +151,33 @@ async fn a_node_over_at_most_the_rows_of_a_batch_plans_with_one_partition() {
     assert_eq!(more.partitions(2023).await, [PARTITIONS]);
 }
 
-/// A node that scans a table of its own computes with the partitions of the session, whatever
-/// the rows of the table.
+/// A node that scans a table in memory counts the rows of the table, as it counts the rows of
+/// its inputs.
 #[tokio::test]
-async fn a_node_that_scans_a_table_plans_with_the_partitions_of_the_session() {
-    let graph = Planned::new(COUNTS, 8192, false).await;
+async fn a_node_that_scans_a_table_in_memory_counts_the_rows_of_the_table() {
+    let at_most = Planned::new(COUNTS, ROWS, false).await;
+    assert_eq!(at_most.partitions(2022).await, [1]);
+    assert_eq!(at_most.partitions(2023).await, [1]);
+
+    let more = Planned::new(COUNTS, ROWS - 1, false).await;
+    assert_eq!(more.partitions(2022).await, [PARTITIONS]);
+    assert_eq!(more.partitions(2023).await, [PARTITIONS]);
+}
+
+/// A node that scans a table that is not in memory computes with the partitions of the
+/// session, whatever the rows of the table, also when it scans a table in memory too.
+#[tokio::test]
+async fn a_node_that_scans_another_table_plans_with_the_partitions_of_the_session() {
+    let stored = COUNTS.replace("flights", "stored");
+    let graph = Planned::new(&stored, 8192, false).await;
     assert_eq!(graph.partitions(2022).await, [PARTITIONS]);
     assert_eq!(graph.partitions(2023).await, [PARTITIONS]);
+
+    let both = "SELECT carrier, count(*) AS n FROM flights WHERE year = $year \
+                AND carrier IN (SELECT carrier FROM stored WHERE year = $year) \
+                GROUP BY carrier ORDER BY carrier";
+    let graph = Planned::new(both, 8192, false).await;
+    assert_eq!(graph.partitions(2022).await, [PARTITIONS]);
 }
 
 /// A node that reads no input and scans no table computes with one partition.
