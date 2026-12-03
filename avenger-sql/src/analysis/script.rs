@@ -316,6 +316,7 @@ impl Pass<'_> {
                 id,
                 plan,
                 every: None,
+                events: false,
             });
         }
         plans
@@ -388,7 +389,11 @@ impl Pass<'_> {
                 }
             },
         };
-        let every = self.schedule(set);
+        let schedule = self.schedule(set, &variables);
+        let (every, events) = match schedule {
+            Some((every, events)) => (Some(every), events),
+            None => (None, false),
+        };
         if every.is_some() {
             self.scheduled_sets.push(ScheduledSet {
                 names: variables.iter().map(|v| v.name.clone()).collect(),
@@ -406,26 +411,64 @@ impl Pass<'_> {
                     id: variable.id,
                     plan,
                     every,
+                    events,
                 });
             }
         }
         plans
     }
 
-    /// The schedule of a `SET`, from its `OPTIONS`: `every`, a whole number of milliseconds or
-    /// `'frame'`. `OPTIONS` that give no schedule are an error, and the statement then has
-    /// none.
-    fn schedule(&mut self, set: &ast::SetStmt) -> Option<Every> {
+    /// The schedule of a `SET` of `variables`, from its `OPTIONS`: `every`, a whole number of
+    /// milliseconds or `'frame'`, and whether `events` asks for a row of the table of events
+    /// for each new value. `OPTIONS` that give no schedule are an error, and the statement then
+    /// has none.
+    fn schedule(&mut self, set: &ast::SetStmt, variables: &[Variable]) -> Option<(Every, bool)> {
         let options = set.options()?;
         let mut every = None;
+        let mut events = None;
         let mut named = false;
         for entry in (options.syntax().children()).filter_map(ast::OptionEntry::cast) {
             let Some(name) = entry.name() else {
                 continue;
             };
             let (text, at) = (name.text().unwrap_or_default(), name.syntax().text_range());
+            if text.eq_ignore_ascii_case("events") {
+                let value = match entry.expr() {
+                    Some(ast::Expr::Literal(literal)) => match literal.kind() {
+                        Some(ast::LiteralKind::True) => Some(true),
+                        Some(ast::LiteralKind::False) => Some(false),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let value_at = (entry.expr()).map_or(at, |expr| expr.syntax().text_range());
+                match (value, events) {
+                    (_, Some(_)) => self.error(at, "a SET sets `events` once"),
+                    (None, None) => self.error(value_at, "`events` is TRUE or FALSE"),
+                    (Some(value), None) => events = Some(value),
+                }
+                // A row holds the value as text, which the read of the row casts back.
+                for variable in variables.iter().filter(|_| value == Some(true)) {
+                    if !super::events::row_type(&variable.ty) {
+                        self.error(
+                            value_at,
+                            format!(
+                                "A row of the events holds no value of the type {}, the type \
+                                 of `{}`: the rows hold numbers, strings, booleans, dates, \
+                                 and timestamps",
+                                crate::types::googlesql_name(&variable.ty),
+                                variable.name
+                            ),
+                        );
+                    }
+                }
+                continue;
+            }
             if !text.eq_ignore_ascii_case("every") {
-                self.error(at, format!("a SET takes the option `every`, not `{text}`"));
+                self.error(
+                    at,
+                    format!("a SET takes the options `every` and `events`, not `{text}`"),
+                );
                 named = true;
                 continue;
             }
@@ -464,7 +507,7 @@ impl Pass<'_> {
                  milliseconds or 'frame', as in `OPTIONS (every = 1000)`",
             );
         }
-        every
+        every.map(|every| (every, events == Some(true)))
     }
 
     /// The script variable `name`, as the name at `range` of the model, when the script declares

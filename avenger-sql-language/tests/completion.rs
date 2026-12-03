@@ -825,4 +825,18 @@ FROM penguins
     assert_eq!(labels(&completions, CompletionKind::Field), ["by_island"]);
     let facet = item(&completions, "by_island").unwrap();
     assert_eq!(facet.detail.as_deref(), Some("STRUCT<island STRING>"));
+    // The variables whose `SET`s ask for their rows after `value.`, also of a `SET` below
+    // the read.
+    let (completions, _) = complete(
+        "DECLARE gap FLOAT64 DEFAULT 0.5;
+DECLARE n INT64 DEFAULT 0;
+FROM avenger.events |> SELECT value.$0;
+SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
+SET n = n + 1 OPTIONS (every = 1000);",
+    );
+    assert_eq!(labels(&completions, CompletionKind::Field), ["gap"]);
+    assert_eq!(
+        item(&completions, "gap").unwrap().detail.as_deref(),
+        Some("FLOAT64")
+    );
 }

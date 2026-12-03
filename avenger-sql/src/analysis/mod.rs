@@ -167,6 +167,10 @@ pub struct Analysis {
     /// The facets of the script that have an `id`, in the order of the text: a read of
     /// [`EVENTS`] holds the fields of those that its statement names in `facet`.
     pub event_facets: Vec<EventFacet>,
+    /// The variables of the script whose `SET`s with a schedule ask for the rows of their new
+    /// values, each with its name, as its `DECLARE` writes it, and its type: a read of
+    /// [`EVENTS`] holds the values of those that its statement names in `value`.
+    pub event_variables: Vec<(String, datafusion::arrow::datatypes::DataType)>,
     /// What the script's charts write and what its statements read of the names that its parts
     /// share, in the order of their kinds: each tool and each widget that writes a selection,
     /// each read of a selection, and each widget that sets a variable. They tell the parts of
@@ -256,6 +260,9 @@ pub enum StatementPlan {
         /// script open runs again. The plans of one such `SET` of several variables stand side
         /// by side with one schedule and the range of their statement.
         every: Option<Every>,
+        /// Whether the schedule asks for a row of the table of events for each new value,
+        /// with `events = TRUE`.
+        events: bool,
     },
     /// A statement that defines a name for the statements after it: a temporary table, a
     /// temporary function, or an import, which the pass inlines, or a table of files, which
@@ -475,6 +482,7 @@ impl Analysis {
                 let sets = of(&|index| plans.contains(&index));
                 PlannedSchedule {
                     every: sets[0].every.expect("the SET has a schedule"),
+                    events: sets[0].events,
                     variables: of(&|index| before.contains(&index)),
                     sets,
                 }
@@ -664,6 +672,7 @@ impl Analysis {
                 id,
                 plan,
                 every,
+                events,
             } = &statement.plan
             {
                 let plan = with_tables(plan, tables)?;
@@ -685,6 +694,7 @@ impl Analysis {
                     plan,
                     value,
                     every: *every,
+                    events: *events,
                 });
             }
         }
@@ -785,6 +795,8 @@ pub struct PlannedVariable {
     /// The schedule of the statement, a `SET` with `OPTIONS (every = ...)`. The run bound the
     /// value of one run of it.
     pub every: Option<Every>,
+    /// Whether the schedule asks for a row of the table of events for each new value.
+    pub events: bool,
 }
 
 /// A `SET` with a schedule, which a host that keeps the script open runs again at each period
@@ -792,6 +804,10 @@ pub struct PlannedVariable {
 #[derive(Clone, Debug)]
 pub struct PlannedSchedule {
     pub every: Every,
+    /// Whether a host that keeps the events of the script adds a row of
+    /// [`avenger_chart::events::types::SET`] to them for each new value of a variable of the
+    /// `SET`, which its `OPTIONS` ask for with `events = TRUE`.
+    pub events: bool,
     /// The statements before the `SET` that it reads, and those that their values read in
     /// turn, with every statement of its own variables: one for each `DECLARE` and each `SET`,
     /// in the order of the script, as [`PlannedQuery::variables`] holds those of a query. The
@@ -979,6 +995,7 @@ pub fn analyze(
     pass.check_selections(root);
     pass.check_ids();
     let widget_variables = pass.check_variables();
+    let event_variables = pass.row_variables();
     Analysis {
         statements,
         plan,
@@ -994,6 +1011,7 @@ pub fn analyze(
         event_reads: (pass.event_reads.iter()).map(|(_, range)| *range).collect(),
         event_marks: pass.marks,
         event_facets: pass.facets,
+        event_variables,
     }
 }
 
@@ -1041,6 +1059,7 @@ impl<'a> Round<'a> {
         let pass = &mut round.pass;
         round.data = DataScript::new(stmts);
         pass.written_ids = events::written_ids(stmts, library);
+        pass.row_variables = events::row_variables(stmts);
         if strict {
             pass.shapes = events::shapes(stmts);
         }
@@ -1132,6 +1151,10 @@ pub(crate) struct Pass<'a> {
     /// The ids that the mark calls and the facet calls of the script write, each with the index
     /// of its statement.
     written_ids: Vec<(String, usize, events::Part)>,
+    /// The names of the variables of the script's `SET`s that ask for their rows of the
+    /// events, as the statements write them, which the pass finds before it plans a
+    /// statement.
+    row_variables: Vec<String>,
     /// The marks and the facets of the statements that the pass analyzed without an error, of
     /// which a read holds those of the statements above it.
     recorded: events::Records,
@@ -1252,6 +1275,7 @@ impl<'a> Pass<'a> {
             marks: Vec::new(),
             facets: Vec::new(),
             written_ids: Vec::new(),
+            row_variables: Vec::new(),
             recorded: events::Records::default(),
             known: events::Records::default(),
             used_known: false,
