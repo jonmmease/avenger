@@ -237,17 +237,33 @@ fn without_wire_limits(plan: LogicalPlan) -> Result<LogicalPlan> {
 }
 
 /// The codec of a logical plan, with the functions and the nodes of `hosts`. A scan travels as
-/// the position of its table in `tables`.
+/// the position of its table in `tables`, or as the scan of `events`, the table of the events
+/// of the plan's document, which each reader has of its own.
 #[derive(Debug, Default)]
 pub struct PlanCodec {
     hosts: Hosts,
     tables: Vec<Arc<dyn TableProvider>>,
+    events: Option<Arc<dyn TableProvider>>,
 }
+
+/// The bytes of a scan of the table of events: one byte, where the position of a table is four.
+const EVENTS: [u8; 1] = [b'e'];
 
 impl PlanCodec {
     /// The codec of the plans that scan `tables`, with the functions and the nodes of `hosts`.
     pub fn new(hosts: Hosts, tables: Vec<Arc<dyn TableProvider>>) -> PlanCodec {
-        PlanCodec { hosts, tables }
+        PlanCodec {
+            hosts,
+            tables,
+            events: None,
+        }
+    }
+
+    /// The codec with `events`, the table of the events of the plans' document: a writer's
+    /// plans scan it, and a reader's plans scan the reader's own.
+    pub fn with_events(mut self, events: Arc<dyn TableProvider>) -> PlanCodec {
+        self.events = Some(events);
+        self
     }
 
     /// The bytes of `plan`.
@@ -349,6 +365,14 @@ impl LogicalExtensionCodec for PlanCodec {
             };
             return host.decode_table(&decoded.bytes, schema);
         }
+        if buf == EVENTS {
+            return match &self.events {
+                Some(events) => Ok(events.clone()),
+                None => Err(invalid(format!(
+                    "the scan of {table_ref} reads the events, and the reader has no table of them"
+                ))),
+            };
+        }
         let position = <[u8; 4]>::try_from(buf).map(u32::from_le_bytes);
         match position.ok().and_then(|at| self.tables.get(at as usize)) {
             Some(table) => Ok(table.clone()),
@@ -362,6 +386,10 @@ impl LogicalExtensionCodec for PlanCodec {
         node: Arc<dyn TableProvider>,
         buf: &mut Vec<u8>,
     ) -> Result<()> {
+        if (self.events.as_ref()).is_some_and(|events| Arc::ptr_eq(events, &node)) {
+            buf.extend(EVENTS);
+            return Ok(());
+        }
         if let Some(position) = (self.tables.iter()).position(|table| Arc::ptr_eq(table, &node)) {
             buf.extend((position as u32).to_le_bytes());
             return Ok(());

@@ -22,7 +22,7 @@ use avenger_query_graph::{
 use common::{
     events::{
         batch_rows, batches, chart_rows, charts, context, events_schema, log, plan, plan_over,
-        session, Random,
+        session as session_of, Random,
     },
     outcomes, rows, store,
 };
@@ -116,7 +116,7 @@ fn regrouped(frames: &[RecordBatch], random: &mut Random) -> Vec<RecordBatch> {
 
 /// The frames of a session that carry events.
 fn frames(count: usize, seed: u64) -> Vec<RecordBatch> {
-    batches(&session(count, seed, false))
+    batches(&session_of(count, seed, false))
         .into_iter()
         .filter(|f| f.num_rows() > 0)
         .collect()
@@ -141,7 +141,7 @@ async fn the_charts_have_the_batch_rows_after_every_frame() {
     let mut checked = 0;
     for (q, query) in QUERIES.iter().enumerate() {
         for seed in [11u64, 23] {
-            let frames = batches(&session(300, seed * 1_000 + q as u64, true));
+            let frames = batches(&session_of(300, seed * 1_000 + q as u64, true));
             let mut random = Random(seed + 7);
             let frames = regrouped(&frames, &mut random);
             let log = log();
@@ -424,18 +424,98 @@ async fn a_front_needs_the_value_of_each_parameter_that_it_reads() {
     );
 }
 
+/// The file of a graph whose plans read the events follows the frames that its reader pushes,
+/// as the live graph does: each query of the corpus, baked after events, has the rows of no
+/// event at first, splits after `decode` as it splits in the live graph, and has the batch
+/// plan's rows after each frame, in the baked graph and in the graph of its file.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_graph_with_events_bakes_the_rows_of_its_log() {
+async fn the_file_of_a_graph_follows_the_frames_as_the_live_graph_does() {
     let ctx = context();
-    let log = log();
-    let query = "FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS clicks";
-    let plan = plan(query, &log);
-    let graph = charts(&ctx, &store(), &log, vec![plan.clone()]);
     let session = avenger_sql::bake::baked_session().unwrap().state();
+    let mut checked = 0;
+    for (q, query) in QUERIES.iter().enumerate() {
+        let frames = batches(&session_of(120, 5_000 + q as u64, true));
+        let frames = regrouped(&frames, &mut Random(q as u64 + 3));
+        // The live graph holds events before it bakes, and the bake reads none of them.
+        let log = log();
+        let live = charts(&ctx, &store(), &log, vec![plan(query, &log)]);
+        for frame in frames.iter().take(3) {
+            live.push(frame.clone()).await.unwrap();
+        }
+        let held = log.len();
+        let baked = live.bake(&session).await.unwrap();
+        assert_eq!(log.len(), held, "{query}: the bake leaves the log");
+        let encoded = baked.encode().await.unwrap();
+        assert_eq!(encoded.warnings, Vec::<String>::new(), "{query}");
+        assert_eq!(encoded.plans, 1, "{query}");
+        let decoded = ChartGraph::decode(&encoded.bytes, &session).unwrap();
+        // The batch plan over a log of the same events as the two graphs took.
+        let reference = common::events::log();
+        let batch = plan(query, &reference);
+        let empty = batch_rows(&batch, None).await;
+        for (name, graph) in [("baked", &baked), ("decoded", &decoded)] {
+            assert!(graph.is_baked() && graph.reads_events(), "{query}, {name}");
+            assert_eq!(graph.batch_plans(), live.batch_plans(), "{query}, {name}");
+            assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{query}, {name}");
+            assert_eq!(
+                chart_rows(graph).await[0],
+                empty,
+                "{query}, {name}, no event"
+            );
+        }
+        for frame in frames {
+            if frame.num_rows() == 0 {
+                continue;
+            }
+            reference.append(frame.clone()).await.unwrap();
+            let want = batch_rows(&batch, None).await;
+            for (name, graph) in [("baked", &baked), ("decoded", &decoded)] {
+                graph.push(frame.clone()).await.unwrap();
+                assert_eq!(
+                    chart_rows(graph).await[0],
+                    want,
+                    "{query}, {name}, at {} events",
+                    reference.len()
+                );
+            }
+            checked += 1;
+        }
+        for graph in [&baked, &decoded] {
+            assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{query}");
+        }
+    }
+    assert!(checked > 500, "{checked} frames");
+}
+
+/// A graph whose plans read no event bakes as before, and a chart that reads the events only
+/// through a plan that does not split travels with its plan, which runs over the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_baked_graph_holds_a_log_only_for_the_plans_that_read_the_events() {
+    let ctx = context();
+    let session = avenger_sql::bake::baked_session().unwrap().state();
+    let log = log();
+    let quiet = plan("FROM one_row |> SELECT 1 AS n", &log);
+    let graph = charts(&ctx, &store(), &log, vec![quiet]);
     let baked = graph.bake(&session).await.unwrap();
     assert!(!baked.reads_events());
-    assert_eq!(chart_rows(&baked).await[0], ["0"]);
-    assert_eq!(chart_rows(&baked).await, chart_rows(&graph).await);
+    let decoded = ChartGraph::decode(&baked.encode().await.unwrap().bytes, &session).unwrap();
+    assert!(!decoded.reads_events());
+    assert!(decoded.push(event("click")).await.is_err());
+
+    // A window over the events reads every row, so its plan is its own rest.
+    let query = "FROM events |> EXTEND COUNT(*) OVER () AS n |> AGGREGATE MAX(n) AS n";
+    let graph = charts(&ctx, &store(), &log, vec![plan(query, &log)]);
+    assert_eq!(graph.batch_plans().len(), 1);
+    graph.push(event("click")).await.unwrap();
+    let baked = graph.bake(&session).await.unwrap();
+    let encoded = baked.encode().await.unwrap();
+    assert_eq!(encoded.warnings, Vec::<String>::new());
+    let decoded = ChartGraph::decode(&encoded.bytes, &session).unwrap();
+    assert_eq!(decoded.batch_plans(), graph.batch_plans());
+    assert_eq!(chart_rows(&decoded).await[0], ["null"]);
+    assert!(decoded.push(event("click")).await.unwrap());
+    assert!(decoded.push(event("click")).await.unwrap());
+    assert_eq!(chart_rows(&decoded).await[0], ["2"]);
 }
 
 /// A table of one row whose scans wait until the test releases them, and that counts its scans.
