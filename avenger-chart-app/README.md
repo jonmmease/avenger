@@ -49,6 +49,7 @@ chart's styles test and which its widgets, tooltips, and brushes follow. The app
 built app a multi-thread runtime with `AvengerApp::with_runtime`, and it applies the updates and
 the commands in the order of the calls. A newer chart overtakes the preparation of an older one,
 and a chart that fails to prepare keeps the app's chart, with its error in `ChartUpdates::error`.
+A native host that draws frame after frame calls `ChartUpdates::settle(deadline)` at its frame, before the app's refresh: the call waits until the chart that prepares is prepared, or until `deadline`, so a chart that arrived as the frame started shows in that frame and not a frame later.
 
 The app reports each `ChartChange`, the domains, the projections, the selections, the variables,
 and the modes that a gesture changed, to the callback of `ChartApp::on_change`: every change, or

@@ -2,7 +2,9 @@
 //! and sends to, which carries updates of the chart and of the style inputs, and the commands of the
 //! app's state. The app prepares each new chart as a job of its runtime, never on the sending
 //! thread and never on the render loop, and it applies the updates and the commands in the order
-//! of the calls.
+//! of the calls. A native host that draws frame after frame can wait a moment at its frame for
+//! the chart that prepares, with [`ChartUpdates::settle`], so the frame shows a chart that
+//! arrived as the frame started.
 
 use std::{
     collections::VecDeque,
@@ -332,6 +334,16 @@ impl ChartUpdates {
     /// The error of the last chart that failed to prepare, until a newer chart.
     pub fn error(&self) -> Option<Arc<BoxError>> {
         self.task.error()
+    }
+
+    /// Waits on this thread until the chart that prepares is prepared, or until `deadline`, so
+    /// the app's next build applies the chart. A host calls it at a frame, before the app's
+    /// refresh, with a deadline that leaves the frame the time to draw: a chart that arrives as
+    /// a frame starts then shows in that frame, where its preparation would otherwise end just
+    /// after the frame's build. The call returns at once when no chart prepares.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn settle(&self, deadline: std::time::Instant) {
+        self.task.wait(deadline);
     }
 
     /// Whether a chart waits to prepare or prepares.
