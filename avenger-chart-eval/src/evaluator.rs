@@ -12,7 +12,7 @@ use arrow::{
 use avenger_chart::{
     layer::{CoordKind, LayerRef, MarkMessage},
     proto::{encoding, node::Node, plot::Coord, Channel},
-    resolve::{scale_channel, Identity, Layer, PlotRef, Resolved},
+    resolve::{scale_channel, Identity, Layer, PlotFacet, PlotRef, Resolved},
     Chart, FitKind,
 };
 use avenger_color::ColorOrGradient;
@@ -91,6 +91,10 @@ pub struct EvaluatedPlot {
     pub coords: PlotCoords,
     /// Its layers, in the order that they draw.
     pub layers: Vec<EvaluatedLayer>,
+    /// The facets around it, from the root: the `id` and the column of each concat and wrap above
+    /// it that has a facet and an `id`. The partition of its identity holds the value of each
+    /// column.
+    pub facets: Vec<PlotFacet>,
 }
 
 /// A layer of a plot of an evaluation: its path, the names of its marks, and its coordinates.
@@ -815,6 +819,7 @@ impl ChartEvaluator {
                 rect: [rect.x, rect.y, rect.width, rect.height],
                 coords,
                 layers,
+                facets: plot_ref.facets(),
             });
         }
         marks.extend(layout::draw(&prepared.guides, &prepared.lowered, &solution));
