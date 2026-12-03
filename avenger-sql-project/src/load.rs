@@ -300,6 +300,20 @@ impl LoadedProject {
         &self.events
     }
 
+    /// Takes `events` as the log of the events of the project's charts, in place of the log of
+    /// the load, and registers its table in the session. A host that opens its project again,
+    /// as after a change of the manifest, gives the new project the log of the project before
+    /// it, so the charts keep their events. The charts that ran before read the log before.
+    pub fn set_events(&mut self, events: avenger_streaming::EventLog) -> Result<(), ProjectError> {
+        avenger_sql::register_event_log(&self.ctx, &events).map_err(ProjectError::Session)?;
+        self.events = events;
+        // The kept analyses of the charts scan the log before, so they go.
+        for chart in (self.charts.get_mut().expect("the tables of the charts")).values_mut() {
+            chart.analyzed = None;
+        }
+        Ok(())
+    }
+
     /// The dependencies of the data scripts, and their errors.
     pub fn graph(&self) -> &Graph {
         &self.graph
