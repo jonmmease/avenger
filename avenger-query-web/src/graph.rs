@@ -71,8 +71,8 @@ impl ChartGraph {
 
     /// The periods of the document's statements on a schedule, each a `SET` with
     /// `OPTIONS (every = ...)`, in milliseconds, with 0 for the period of each frame that the
-    /// page draws. A page keeps a timer for each period, and gives `tick` the periods that are
-    /// due. A graph without such a statement has none.
+    /// page draws. A page keeps a timer for each period, or takes the periods at its frames, and
+    /// gives `tick` the periods that are due. A graph without such a statement has none.
     #[wasm_bindgen(getter)]
     pub fn periods(&self) -> Vec<f64> {
         self.session.borrow().periods()

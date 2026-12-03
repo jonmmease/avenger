@@ -105,7 +105,8 @@ impl GraphSession {
     }
 
     /// The periods of the graph's statements on a schedule, in milliseconds, with 0 for the
-    /// period of each frame that the page draws: a page keeps a timer for each one.
+    /// period of each frame that the page draws: a page keeps a timer for each one, or takes
+    /// them at its frames.
     pub fn periods(&self) -> Vec<f64> {
         let periods = self.graph.periods().into_iter().map(|period| match period {
             Period::Millis(millis) => millis as f64,
