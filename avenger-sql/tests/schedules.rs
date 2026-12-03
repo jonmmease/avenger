@@ -1,5 +1,6 @@
-//! The `SET` with a schedule, `SET name = value OPTIONS (every = ...)`: its two periods, its
-//! errors, and its one run in a run of a script that happens once.
+//! The `SET` with a schedule, `SET name = value OPTIONS (every = ...)`: its two periods, the
+//! rows of the events that `events = TRUE` asks for, its errors, and its one run in a run of a
+//! script that happens once.
 
 mod pass;
 
@@ -66,7 +67,7 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
     let cases = [
         (
             "DECLARE n INT64;\nSET n = 1 OPTIONS (period = 5);\nFROM one_row |> SELECT n".into(),
-            "a SET takes the option `every`, not `period`",
+            "a SET takes the options `every` and `events`, not `period`",
             "period",
         ),
         (
@@ -95,6 +96,34 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
                 .into(),
             "a SET sets `every` once",
             "every",
+        ),
+        // The rows of the events are of a schedule, and `events` is a boolean literal.
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (events = TRUE);\nFROM one_row |> SELECT n".into(),
+            "the OPTIONS of a SET hold its schedule: give them `every`",
+            "OPTIONS (events = TRUE)",
+        ),
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = 5, events = 1);\n\
+             FROM one_row |> SELECT n"
+                .into(),
+            "`events` is TRUE or FALSE",
+            "1",
+        ),
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = 5, events = TRUE, events = FALSE);\n\
+             FROM one_row |> SELECT n"
+                .into(),
+            "a SET sets `events` once",
+            "events",
+        ),
+        // A row holds the value as text, which gives no array back.
+        (
+            "DECLARE a ARRAY<INT64>;\nSET a = [1] OPTIONS (every = 5, events = TRUE);\n\
+             FROM one_row |> SELECT a"
+                .into(),
+            "A row of the events holds no value of the type ARRAY<INT64>, the type of `a`",
+            "TRUE",
         ),
         // A selection is no value, and its tools write it.
         (
@@ -154,6 +183,35 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
         );
         assert_eq!(errors.len(), 1, "{text}: {errors:?}");
     }
+}
+
+#[test]
+fn a_schedule_asks_for_the_rows_of_its_variables() {
+    let asks = |text: &str| -> Vec<bool> {
+        let analysis = pass::analysis_in(&pass::catalog(), text);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{text}: {:?}",
+            analysis.diagnostics
+        );
+        (analysis.statements.iter())
+            .filter_map(|statement| match &statement.plan {
+                StatementPlan::Variable { events, .. } => Some(*events),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        asks(
+            "DECLARE gap FLOAT64 DEFAULT 0.5;\nDECLARE a, b INT64 DEFAULT 0;\n\
+             DECLARE n INT64 DEFAULT 0;\n\
+             SET gap = RAND() OPTIONS (every = 1500, events = TRUE);\n\
+             SET (a, b) = (b, a + 1) OPTIONS (Events = true, every = 'frame');\n\
+             SET n = n + 1 OPTIONS (every = 5, events = FALSE);\n\
+             FROM one_row |> SELECT gap, a, b, n"
+        ),
+        [false, false, false, false, true, true, true, false]
+    );
 }
 
 /// A run of a script that happens once runs a `SET` with a schedule once, as it runs every

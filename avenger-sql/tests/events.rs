@@ -2,7 +2,7 @@
 //! a query that doesn't run incrementally, and the fields of the marks that a statement names in
 //! the struct columns `keys` and `inverted` and of the facets that it names in `facet`, over a
 //! log whose rows a test writes, also of a mark or a facet that a statement below the read
-//! defines.
+//! defines, and the values of the variables that it names in `value`.
 
 mod pass;
 
@@ -75,6 +75,7 @@ fn a_read_has_the_columns_that_every_script_reads() {
             "py Float64",
             "mark Utf8",
             "instance Int64",
+            "variable Utf8",
         ]
     );
     // The path is the table's whatever the case of its names, and behind a range variable.
@@ -987,4 +988,189 @@ fn a_path_that_names_no_facet_has_the_reason_at_the_name() {
         message,
         "Unrecognized name: facet: a read of avenger.events has the column `facet` in a statement that names a facet in it, as `facet.panels`, so the statement that reads avenger.events names the facet"
     );
+}
+
+/// A script whose `SET`s with a schedule ask for the rows of `gap` and of `crashed`, below a
+/// read of those rows, and whose variable `n` makes no row.
+const ROWS: &str = "\
+DECLARE gap FLOAT64 DEFAULT 0.5;
+DECLARE crashed BOOL DEFAULT FALSE;
+DECLARE since TIMESTAMP;
+DECLARE n INT64 DEFAULT 0;
+SET since = (
+  FROM avenger.events
+  |> WHERE type = 'click' OR (variable = 'crashed' AND value.crashed)
+  |> ORDER BY seq DESC
+  |> LIMIT 1
+  |> SELECT ts
+);
+SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
+SET crashed = gap > 0.9 OPTIONS (every = 'frame', events = TRUE);
+SET n = n + 1 OPTIONS (every = 1000);
+";
+
+/// A row of the type `set` of `variable`, with the text `value` of its new value.
+fn set(variable: &str, value: Option<&str>) -> Event {
+    Event {
+        ty: "set".to_string(),
+        variable: Some(variable.to_string()),
+        value_text: value.map(String::from),
+        ..Event::default()
+    }
+}
+
+#[test]
+fn a_read_holds_the_value_of_each_variable_that_its_statement_names() {
+    // The field has the type of the variable's `DECLARE`, in a read above the `SET` and below
+    // it, whatever the case of the name.
+    assert_eq!(
+        columns(&format!(
+            "{ROWS}FROM avenger.events AS e
+|> WHERE variable = 'gap'
+|> SELECT ts, variable, value.gap, e.value.Crashed AS crashed"
+        )),
+        [
+            "ts Timestamp(µs, \"UTC\")",
+            "variable Utf8",
+            "gap Float64",
+            "crashed Boolean"
+        ]
+    );
+    // A statement that names no variable in `value` has no such column, and one that names a
+    // variable reads the struct of the variables that it names.
+    assert_eq!(
+        columns(&format!(
+            "{ROWS}FROM avenger.events |> WHERE value.gap > 0.5 |> SELECT value"
+        )),
+        ["value {gap: Float64}"]
+    );
+    // The chart function `value` stands beside the column.
+    let analysis = pass::analysis(&format!(
+        "{ROWS}FROM avenger.events
+|> WHERE variable = 'gap'
+|> AGGREGATE mark_symbol(x => value.gap, y => value(0.5)) AS chart"
+    ));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    // A struct column `value` of another table is that table's.
+    let analysis = pass::analysis(&format!(
+        "{ROWS}FROM t |> EXTEND STRUCT(x AS n) AS value |> SELECT value.n"
+    ));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+}
+
+#[tokio::test]
+async fn a_field_of_a_variable_is_set_in_the_rows_of_its_variable() {
+    let catalog = logged(&[
+        event("click", None, &[], &[], &[]),
+        set("gap", Some("0.30000000000000004")),
+        set("crashed", Some("true")),
+        // A variable can take NULL, so `variable` tells the row and the field does not.
+        set("gap", None),
+    ])
+    .await;
+    let rows = table_in(
+        &catalog,
+        &format!(
+            "{ROWS}FROM avenger.events
+|> SELECT seq, type, variable, value.gap = 0.1 + 0.2 AS gap, value.crashed AS crashed
+|> ORDER BY seq"
+        ),
+    )
+    .await;
+    assert_eq!(
+        rows,
+        "\
++-----+-------+----------+------+---------+
+| seq | type  | variable | gap  | crashed |
++-----+-------+----------+------+---------+
+| 1   | click |          |      |         |
+| 2   | set   | gap      | true |         |
+| 3   | set   | crashed  |      | true    |
+| 4   | set   | gap      |      |         |
++-----+-------+----------+------+---------+"
+    );
+    // A value of each type casts back from its text.
+    let script = "\
+DECLARE count INT64;
+DECLARE name STRING;
+DECLARE day DATE;
+DECLARE beat TIMESTAMP;
+SET (count, name, day, beat) = (1, 'a', CURRENT_DATE(), CURRENT_TIMESTAMP())
+  OPTIONS (every = 1000, events = TRUE);
+FROM avenger.events
+|> AGGREGATE
+     LOGICAL_OR(value.count = 9007199254740993) AS count,
+     LOGICAL_OR(value.name = 'a|b, c') AS name,
+     LOGICAL_OR(value.day = DATE '2024-02-29') AS day,
+     LOGICAL_OR(value.beat = TIMESTAMP '2024-02-29 13:45:10.123456+00') AS beat";
+    let text = |array: arrow::array::ArrayRef| -> String {
+        let text = arrow::compute::cast(&array, &DataType::Utf8).unwrap();
+        let text = text.as_any().downcast_ref::<arrow::array::StringArray>();
+        text.unwrap().value(0).to_string()
+    };
+    let beat = arrow::array::TimestampMicrosecondArray::from(vec![1_709_214_310_123_456])
+        .with_timezone("UTC");
+    let catalog = logged(&[
+        set("count", Some("9007199254740993")),
+        set("name", Some("a|b, c")),
+        set(
+            "day",
+            Some(&text(Arc::new(arrow::array::Date32Array::from(vec![
+                19_782,
+            ])))),
+        ),
+        set("beat", Some(&text(Arc::new(beat)))),
+    ])
+    .await;
+    let rows = table_in(&catalog, script).await;
+    let values: Vec<String> = (0..4)
+        .map(|place| pass_values(&rows, place)[0].clone())
+        .collect();
+    assert_eq!(values, ["true"; 4], "{rows}");
+}
+
+#[test]
+fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
+    // A name that is no variable.
+    let (at, message) = error(&format!("{ROWS}FROM avenger.events |> SELECT value.gaps"));
+    assert_eq!(at, "gaps");
+    assert_eq!(
+        message,
+        "No variable has the name `gaps`, which this path names in `value`: the variables of \
+         the script that make rows are `gap` and `crashed`"
+    );
+    // A variable of a schedule that asks for no rows, a variable that a script computes, and
+    // the variable of a widget.
+    let slider = "FROM t |> AGGREGATE slider(level, domain => [0, 9]) AS chart;";
+    for (script, name) in [
+        (format!("{ROWS}FROM avenger.events |> SELECT value.n"), "n"),
+        (
+            format!("{ROWS}FROM avenger.events |> SELECT value.since"),
+            "since",
+        ),
+        (
+            format!(
+                "DECLARE level INT64 DEFAULT 1;\n{slider}\n\
+                 FROM avenger.events |> SELECT value.level"
+            ),
+            "level",
+        ),
+    ] {
+        let (at, message) = error(&script);
+        assert_eq!(at, name, "{script}");
+        assert!(
+            message.starts_with(&format!(
+                "The variable `{name}` makes no row of the events, so `value` has no field of it"
+            )),
+            "{message}"
+        );
+    }
 }

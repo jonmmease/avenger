@@ -188,7 +188,7 @@ FROM one_row
 | --- | --- | --- |
 | `seq` | `INT64` | The place of the event among the events, from 1 |
 | `ts` | `TIMESTAMP` | The time of the event |
-| `type` | `STRING` | `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, or `double_click` |
+| `type` | `STRING` | `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, or `double_click`, or `set` in a row of a variable |
 | `button` | `STRING` | The button of a press, a release, or a click |
 | `key` | `STRING` | The key of a key event |
 | `shift`, `alt`, `ctrl`, `meta` | `BOOL` | Whether the modifier key is down |
@@ -196,6 +196,7 @@ FROM one_row
 | `px`, `py` | `FLOAT64` | The position of the pointer, in pixels from the top-left corner of the chart |
 | `mark` | `STRING` | The `id` of the mark under the pointer |
 | `instance` | `INT64` | The index of the instance under the pointer among the instances of its mark |
+| `variable` | `STRING` | The name of the variable that a row of the type `set` gives a new value, as "The rows of a variable" describes |
 
 A mark with an `id` has a field of its name in two struct columns of the table, `keys` and `inverted`, and a facet with an `id` has one in the struct column `facet`:
 
@@ -263,7 +264,7 @@ FROM one_row
 
 `beat` is a clock, which has the time of its latest run, ten times a second. `n` counts the seconds: its `DEFAULT` is where it starts, and each run sets it to one more.
 
-- `every` is a whole number of milliseconds, more than 0, or `'frame'`, once for each frame that the host draws. A period shorter than a frame runs once in about each frame. `OPTIONS` after a `SET` is an extension of GoogleSQL, and `every` is its one option.
+- `every` is a whole number of milliseconds, more than 0, or `'frame'`, once for each frame that the host draws. A period shorter than a frame runs once in about each frame. `OPTIONS` after a `SET` is an extension of GoogleSQL, with the options `every` and `events`.
 - The statement runs once when the host opens the script, and then at each period, and at no other time, whatever its value reads: the time, a chance of `RAND()`, a query of a table, or the events. So a `SET` with a schedule that reads `avenger.events` reads the events so far at each of its runs, and no event runs it.
 - The variable keeps its value between the runs. A run reads the values of that time, the value of its own variable among them, so `SET n = n + 1` counts from the `DEFAULT` of `n`, and `SET (height, speed) = (height + speed, speed - 1) OPTIONS (every = 'frame')` steps two variables as one: each value reads the values before the run.
 - A value that comes out the same runs nothing that reads it. A script pauses a schedule so: `SET beat = IF(playing, CURRENT_TIMESTAMP(), beat) OPTIONS (every = 'frame')`.
@@ -272,6 +273,30 @@ FROM one_row
 - A run that happens once, as `avenger render` and `avenger query` do, runs the statement once, as it runs any `SET`.
 - A host runs the schedules through the graph of its charts, as `ChartQuery::chart_graph_of` builds it from `PlannedQuery::schedules`, which holds every `SET` with a schedule of the script, whether a query reads its variable or not. The graph holds the value of each one, a host tells it the periods that are due with `ChartGraph::tick`, and the file of a baked graph holds the statements, so a page runs them.
 - `CURRENT_TIMESTAMP()`, `CURRENT_DATE()`, and `CURRENT_DATETIME()` in a query without a schedule are the time of each run of a live graph. In the file of a baked graph, a query that reads the time and nothing that the page changes keeps the rows of the bake, so a page reads the time through a `SET` with a schedule.
+
+### The rows of a variable
+
+A `SET` with a schedule that has `events = TRUE` in its `OPTIONS` adds a row to `avenger.events` for each new value of its variable. So a query reads the values that the variable had, and reads its changes among the clicks in a pattern.
+
+```sql
+DECLARE gap FLOAT64 DEFAULT 0.5;
+
+SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
+
+FROM avenger.events
+|> WHERE variable = 'gap'
+|> ORDER BY seq DESC
+|> LIMIT 3
+|> SELECT ts, value.gap
+```
+
+- The row has the type `set`, the name of the variable in `variable`, as its `DECLARE` writes it, and the time of the run in `ts`. Its other columns are `NULL` or `FALSE`.
+- `value` is a struct column, as `keys` is: in a statement, it has a field for each variable that the statement names in it, in a path such as `value.gap`. The field has the type of the variable's `DECLARE` and holds the new value in the rows of that variable. A variable can take `NULL`, so `variable` tells the rows of a variable, and its field does not.
+- Only the variable of a `SET` with `events = TRUE` makes rows. A path in `value` that names another variable is an error: a variable of a schedule without the option, a variable that the script computes, and the variable of a widget make no row. The `SET` stands above the read of its rows or below it.
+- A run that gives the variable the value that it has adds no row. The rows of one run of a `SET` of several variables follow the run together, in the order of the variables, so no statement of a tick reads a row of that tick.
+- A `SET` with `events = TRUE` can read the events, its own rows among them: it runs at its periods only, and its rows run it at no other time.
+- The log holds the value as text, as it holds a key of a mark, so the variable has a type whose text gives the value again: a number, a string, a boolean, a date, or a timestamp. `events = TRUE` for a variable of another type is an error.
+- A host adds the rows while a query of its charts reads the events, and a run that happens once adds none. `Analysis::event_variables` holds the variables of a script that make rows, with their types, and `PlannedSchedule::events` tells a host that a schedule asks for them.
 
 ## Compositions
 
