@@ -1,0 +1,547 @@
+//! The events that a chart app captures for the log of its document: a row for each input of
+//! the window, with the mark under the pointer and its keys, the facets around its plot, and
+//! the position of the pointer through the scales of each layer.
+
+mod support;
+
+use std::{sync::Arc, time::Duration};
+
+use arrow::array::{ArrayRef, Date32Array, Float64Array, RecordBatch, StringArray};
+use avenger_app::app::AvengerApp;
+use avenger_chart::{
+    events::{types, Event},
+    prelude::*,
+};
+use avenger_chart_app::ChartAppState;
+use avenger_eventstream::window::{ElementState, Key, NamedKey, WindowEvent, WindowKeyboardInput};
+
+use support::*;
+
+/// The time of the clock of each app of these tests.
+const TIME: i64 = 1_700_000_000_000_000;
+
+/// An app of `chart` that captures its events, at the time `TIME`.
+async fn capturing(chart: Chart) -> AvengerApp<ChartAppState> {
+    let (app, updates, _) = app(chart).await;
+    let mut app = app.with_clock(|| TIME);
+    updates.capture_events(true);
+    app.refresh().await;
+    app
+}
+
+/// The events of `app` since the last call.
+fn events(app: &mut AvengerApp<ChartAppState>) -> Vec<Event> {
+    app.state_mut().take_events()
+}
+
+fn types_of(events: &[Event]) -> Vec<&str> {
+    events.iter().map(|event| event.ty.as_str()).collect()
+}
+
+fn texts(values: &[Option<&str>]) -> Vec<Option<String>> {
+    (values.iter())
+        .map(|value| value.map(String::from))
+        .collect()
+}
+
+/// The number of the text at `index` of `texts`.
+fn number(texts: &[Option<String>], index: usize) -> f64 {
+    texts[index].as_ref().unwrap().parse().unwrap()
+}
+
+fn key(key: Key, state: ElementState) -> WindowEvent {
+    WindowEvent::KeyboardInput(WindowKeyboardInput {
+        key,
+        state,
+        text: None,
+    })
+}
+
+/// The pixel of the row `row` of `cars` in the plot at `plot`.
+fn car(app: &AvengerApp<ChartAppState>, plot: usize, cars: &RecordBatch, row: usize) -> [f32; 2] {
+    let plot = &app.state().plots()[plot];
+    let [x, y] = plot
+        .coords
+        .pixels([
+            &cars.column_by_name("weight").unwrap().slice(row, 1),
+            &cars.column_by_name("mpg").unwrap().slice(row, 1),
+        ])
+        .unwrap();
+    [plot.rect[0] + x.value(0), plot.rect[1] + y.value(0)]
+}
+
+/// The symbols of `cars` with the `id` `points` and the keys `origin` and `weight`.
+fn points(cars: RecordBatch) -> CartesianLayerBuilder {
+    CartesianLayer::symbol(cars, SymbolMark::builder().x("weight").y("mpg"))
+        .id("points")
+        .keys(["origin", "weight"])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_captures_nothing_until_its_host_asks() {
+    let chart = Chart::builder(Plot::cartesian([points(cars())]))
+        .build()
+        .unwrap();
+    let (mut app, updates, _) = app(chart).await;
+    let at = center(&app, 0);
+    send(&mut app, drag(at, [at[0] + 20.0, at[1]])).await;
+    assert!(events(&mut app).is_empty());
+    updates.capture_events(true);
+    app.refresh().await;
+    send(&mut app, [moved(at)]).await;
+    assert_eq!(types_of(&events(&mut app)), [types::CURSOR_MOVED]);
+    // The capture stops, and the rows that the host has not taken stay.
+    send(&mut app, [moved(at)]).await;
+    updates.capture_events(false);
+    app.refresh().await;
+    send(&mut app, [mouse(ElementState::Pressed)]).await;
+    assert_eq!(types_of(&events(&mut app)), [types::CURSOR_MOVED]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_on_an_instance_writes_its_mark_its_keys_and_its_position() {
+    let cars = cars();
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone())]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let at = car(&app, 0, &cars, 0);
+    send(
+        &mut app,
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    // The row of the click comes after the row of its release.
+    assert_eq!(
+        types_of(&rows),
+        [
+            types::CURSOR_MOVED,
+            types::MOUSE_DOWN,
+            types::MOUSE_UP,
+            types::CLICK
+        ]
+    );
+    let buttons: Vec<Option<&str>> = rows.iter().map(|row| row.button.as_deref()).collect();
+    assert_eq!(buttons, [None, Some("left"), Some("left"), Some("left")]);
+    for row in &rows {
+        assert_eq!(row.ts, TIME);
+        assert_eq!((row.px, row.py), (Some(at[0].into()), Some(at[1].into())));
+        assert_eq!(row.mark.as_deref(), Some("points"));
+        assert_eq!(row.instance, Some(0));
+        // The keys in the order of the layer's keys, as Arrow casts them to text.
+        assert_eq!(row.key_texts, texts(&[Some("USA"), Some("1800.0")]));
+        assert_eq!(row.plot_marks, texts(&[Some("points")]));
+        assert!(row.plot_facets.is_empty() && row.facet_texts.is_empty());
+        assert!(!row.consumed && row.key.is_none());
+        assert!(!(row.shift || row.alt || row.ctrl || row.meta));
+        // The position through the scales of the layer is that of the car.
+        assert_eq!(row.inverted_texts.len(), 2);
+        assert!(
+            (number(&row.inverted_texts, 0) - 1800.0).abs() < 2.0,
+            "{row:?}"
+        );
+        let mpg = 48.0 - 1800.0 / 140.0;
+        assert!(
+            (number(&row.inverted_texts, 1) - mpg).abs() < 0.1,
+            "{row:?}"
+        );
+    }
+
+    // A key has the position of the pointer and its mark, and the modifiers of the time.
+    let shift = Key::Named(NamedKey::Shift);
+    send(
+        &mut app,
+        [
+            key(shift, ElementState::Pressed),
+            key(Key::Character('a'), ElementState::Pressed),
+            key(Key::Character('a'), ElementState::Released),
+            key(Key::Named(NamedKey::ArrowLeft), ElementState::Pressed),
+            key(shift, ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    let keys: Vec<(&str, Option<&str>, bool)> = (rows.iter())
+        .map(|row| (row.ty.as_str(), row.key.as_deref(), row.shift))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (types::KEY_PRESS, Some("Shift"), true),
+            (types::KEY_PRESS, Some("a"), true),
+            (types::KEY_RELEASE, Some("a"), true),
+            (types::KEY_PRESS, Some("ArrowLeft"), true),
+            (types::KEY_RELEASE, Some("Shift"), false),
+        ]
+    );
+    assert!(rows.iter().all(|row| row.mark.as_deref() == Some("points")));
+    assert!(rows.iter().all(|row| row.px == Some(at[0].into())));
+
+    // After the pointer leaves the chart, a key has no position and no mark.
+    send(
+        &mut app,
+        [
+            WindowEvent::CursorLeft,
+            key(Key::Character('b'), ElementState::Pressed),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(types_of(&rows), [types::CURSOR_LEFT, types::KEY_PRESS]);
+    for row in &rows {
+        assert_eq!((row.px, row.py, row.mark.as_deref()), (None, None, None));
+        assert!(row.plot_marks.is_empty() && row.inverted_texts.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_and_a_release_on_two_instances_make_no_click() {
+    let cars = cars();
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone())]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let (from, to) = (car(&app, 0, &cars, 0), car(&app, 0, &cars, 5));
+    send(
+        &mut app,
+        [
+            moved(from),
+            mouse(ElementState::Pressed),
+            moved(to),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(
+        types_of(&rows),
+        [
+            types::CURSOR_MOVED,
+            types::MOUSE_DOWN,
+            types::CURSOR_MOVED,
+            types::MOUSE_UP
+        ]
+    );
+    let instances: Vec<Option<i64>> = rows.iter().map(|row| row.instance).collect();
+    assert_eq!(instances, [Some(0), Some(0), Some(5), Some(5)]);
+}
+
+/// The moves of the pointer that the host has not taken make one row, the last, and a row of
+/// another type between two moves keeps both.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_moves_between_two_takes_make_one_row() {
+    let chart = Chart::builder(Plot::cartesian([points(cars())]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let [x, y] = center(&app, 0);
+    send(&mut app, (0..5).map(|step| moved([x + step as f32, y]))).await;
+    let rows = events(&mut app);
+    assert_eq!(types_of(&rows), [types::CURSOR_MOVED]);
+    assert_eq!(rows[0].px, Some(f64::from(x + 4.0)));
+
+    let pressed = [
+        moved([x, y]),
+        moved([x + 1.0, y]),
+        mouse(ElementState::Pressed),
+        moved([x + 2.0, y]),
+        moved([x + 3.0, y]),
+        mouse(ElementState::Released),
+    ];
+    send(&mut app, pressed).await;
+    let rows = events(&mut app);
+    let moves: Vec<(&str, Option<f64>)> =
+        (rows.iter()).map(|row| (row.ty.as_str(), row.px)).collect();
+    let at = |offset: f32| Some(f64::from(x + offset));
+    assert_eq!(
+        moves[..4],
+        [
+            (types::CURSOR_MOVED, at(1.0)),
+            (types::MOUSE_DOWN, at(1.0)),
+            (types::CURSOR_MOVED, at(3.0)),
+            (types::MOUSE_UP, at(3.0)),
+        ]
+    );
+}
+
+/// The cars with a column `size`, `light` under 3,000 and `heavy` from it.
+fn sized_cars() -> RecordBatch {
+    let cars = cars();
+    let weight = cars.column_by_name("weight").unwrap();
+    let weight = weight.as_any().downcast_ref::<Float64Array>().unwrap();
+    let size = (weight.iter()).map(|weight| match weight.unwrap() < 3000.0 {
+        true => "light",
+        false => "heavy",
+    });
+    let size: ArrayRef = Arc::new(StringArray::from_iter_values(size));
+    let schema = cars.schema();
+    let mut columns: Vec<(&str, ArrayRef)> = vec![("size", size)];
+    for (field, column) in schema.fields().iter().zip(cars.columns()) {
+        columns.push((field.name(), column.clone()));
+    }
+    RecordBatch::try_from_iter(columns).unwrap()
+}
+
+/// A column of the origins, each a row of the sizes, of symbols with the `id` `points`. The
+/// facet of the origins has the `id` `origins` and the facet of the sizes the `id` `sizes`.
+fn grid() -> Chart {
+    let rows = Node::partitions(
+        &sized_cars(),
+        "origin",
+        PartitionOrder::Ascending,
+        |origin| {
+            let cells = Node::partitions(&origin, "size", PartitionOrder::Ascending, |cell| {
+                Ok(Plot::cartesian([points(cell)]))
+            })?;
+            Ok(Concat::new(Direction::Row)
+                .facet("size")
+                .children(cells)
+                .id("sizes"))
+        },
+    )
+    .unwrap();
+    let column = Concat::new(Direction::Column)
+        .facet("origin")
+        .children(rows)
+        .id("origins");
+    Chart::builder(column).build().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_holds_the_facets_around_its_plot_and_their_keys() {
+    let mut app = capturing(grid()).await;
+    // The plots in tree order: Europe heavy, Europe light, Japan heavy, and so on.
+    let plot = 3;
+    let [left, top, ..] = app.state().plots()[plot].rect;
+    let at = [left + 2.0, top + 2.0];
+    send(
+        &mut app,
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(rows.len(), 4);
+    for row in &rows {
+        assert_eq!(row.plot_facets, texts(&[Some("origins"), Some("sizes")]));
+        assert_eq!(row.facet_texts, texts(&[Some("Japan"), Some("light")]));
+        assert_eq!(row.plot_marks, texts(&[Some("points")]));
+        assert_eq!((row.mark.as_deref(), row.instance), (None, None));
+        assert!(row.key_texts.is_empty());
+    }
+}
+
+/// A drag keeps the plot of its press: a pointer that leaves the plot has the facets of that
+/// plot and the position of the plot's nearest edge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drag_over_the_empty_part_of_a_facet_keeps_the_plot_of_its_press() {
+    let mut app = capturing(grid()).await;
+    let [left, top, width, _] = app.state().plots()[3].rect;
+    let [other, ..] = app.state().plots()[2].rect;
+    assert!(
+        other + 20.0 < left,
+        "the heavy cars of Japan are at the left"
+    );
+    let from = [left + width - 2.0, top + 2.0];
+    let inside = [left + 2.0, top + 2.0];
+    let outside = [other + 10.0, top + 2.0];
+    send(
+        &mut app,
+        [
+            moved(from),
+            mouse(ElementState::Pressed),
+            moved(inside),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let edge = number(&events(&mut app)[2].inverted_texts, 0);
+    std::thread::sleep(Duration::from_millis(600));
+    send(
+        &mut app,
+        [
+            moved(from),
+            mouse(ElementState::Pressed),
+            moved(outside),
+            mouse(ElementState::Released),
+            moved(outside),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(
+        types_of(&rows),
+        [
+            types::CURSOR_MOVED,
+            types::MOUSE_DOWN,
+            types::CURSOR_MOVED,
+            types::MOUSE_UP,
+            types::CLICK,
+            types::CURSOR_MOVED
+        ]
+    );
+    for row in &rows[..5] {
+        assert_eq!(row.facet_texts, texts(&[Some("Japan"), Some("light")]));
+    }
+    // The pointer is in the plot of the heavy cars, and the row has the left edge of the plot
+    // of the press, 2 pixels to the left of the position inside it.
+    assert_eq!(rows[2].px, Some(f64::from(outside[0])));
+    let at_edge = number(&rows[2].inverted_texts, 0);
+    assert!(at_edge < edge, "{at_edge} and {edge}");
+    let per_pixel = (number(&rows[0].inverted_texts, 0) - edge) / f64::from(width - 4.0);
+    assert!((edge - at_edge - 2.0 * per_pixel).abs() < per_pixel / 2.0);
+    // After the release, the plot under the pointer is the plot of the row.
+    assert_eq!(rows[5].facet_texts, texts(&[Some("Japan"), Some("heavy")]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_holds_the_position_through_the_scales_of_each_layer() {
+    // The second layer has a `y` of its own, and no `id`.
+    let symbols = points(cars());
+    let weights = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("weight"));
+    let plot =
+        Plot::cartesian([symbols, weights]).resolve(Resolve::builder().y(Sharing::Independent));
+    let mut app = capturing(Chart::builder(plot).build().unwrap()).await;
+    let at = center(&app, 0);
+    send(&mut app, [moved(at)]).await;
+    let rows = events(&mut app);
+    let row = &rows[0];
+    assert_eq!(row.plot_marks, texts(&[Some("points"), None]));
+    // Two texts for each layer, in the order of the layers.
+    assert_eq!(row.inverted_texts.len(), 4);
+    let x = number(&row.inverted_texts, 0);
+    assert_eq!(number(&row.inverted_texts, 2), x);
+    let (mpg, weight) = (
+        number(&row.inverted_texts, 1),
+        number(&row.inverted_texts, 3),
+    );
+    assert!((10.0..50.0).contains(&mpg), "{mpg}");
+    assert!((1500.0..5000.0).contains(&weight), "{weight}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_position_on_a_band_is_its_category_and_on_a_time_scale_a_timestamp() {
+    // Three bars, one for each origin, over the days of January 2024.
+    let origins: ArrayRef = Arc::new(StringArray::from(vec!["USA", "Europe", "Japan"]));
+    let days: ArrayRef = Arc::new(Date32Array::from(vec![19723, 19733, 19743]));
+    let table = RecordBatch::try_from_iter([("origin", origins), ("day", days)]).unwrap();
+    let bars =
+        CartesianLayer::bar(table.clone(), BarMark::builder().x("origin").y("day")).id("bars");
+    let mut app = capturing(Chart::builder(Plot::cartesian([bars])).build().unwrap()).await;
+    let plot = app.state().plots()[0].clone();
+    let [left, top, _, height] = plot.rect;
+    let band = |row: usize| {
+        let [x, _] = plot
+            .coords
+            .pixels([
+                &table.column(0).slice(row, 1),
+                &table.column(1).slice(row, 1),
+            ])
+            .unwrap();
+        left + x.value(0)
+    };
+    assert!(height > 200.0);
+    let y = top + 100.0;
+    send(&mut app, [moved([band(1), y])]).await;
+    let row = &events(&mut app)[0];
+    assert_eq!(row.inverted_texts[0].as_deref(), Some("Europe"));
+    // The time of a domain of dates is a timestamp of UTC, which holds the time of day.
+    let time = row.inverted_texts[1].as_deref().unwrap();
+    assert!(
+        time.starts_with("2024-01-1") && time.ends_with('Z'),
+        "{time}"
+    );
+    assert!(!time.contains("T00:00:00"), "{time}");
+
+    // Between two bands, the position has no category, and its text holds the place.
+    let mut bands = [band(0), band(1), band(2)];
+    bands.sort_by(f32::total_cmp);
+    // A band starts at the pixel of its category, and the padding is before it.
+    let between = bands[1] - 1.0;
+    send(&mut app, [moved([between, y])]).await;
+    let row = &events(&mut app)[0];
+    assert_eq!(row.inverted_texts.len(), 2);
+    assert_eq!(row.inverted_texts[0], None);
+    assert!(row.inverted_texts[1].is_some());
+}
+
+/// A scatter plot of the cars with a navigation in the mode `pan` and a box in the mode `box`.
+fn tools() -> Chart {
+    let tools = vec![
+        ToolBuilder::from(Navigate::builder().modes(["pan"])),
+        ToolBuilder::from(Select::interval("brush", IntervalSelect::builder()).modes(["box"])),
+    ];
+    Chart::builder(Plot::cartesian([points(cars())]).id("plot").tools(tools))
+        .selections([Selection::new("brush", SelectionResolution::Union)])
+        .modes([
+            Mode::new("pan").group("drag"),
+            Mode::new("box").group("drag"),
+        ])
+        .build()
+        .unwrap()
+}
+
+/// The rows of a pan and of a zoom have `consumed` false, since a navigation handles their
+/// inputs and consumes none. The rows of the drag of a box have `consumed` true.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_tells_whether_a_tool_consumed_its_input() {
+    let (app, updates, _) = app(tools()).await;
+    let mut app = app.with_clock(|| TIME);
+    updates.capture_events(true);
+    app.refresh().await;
+    let [x, y, width, height] = app.state().plots()[0].rect;
+    let (from, to) = (
+        [x + width * 0.25, y + height * 0.25],
+        [x + width * 0.6, y + height * 0.75],
+    );
+    let fitted = domains(&app, 0);
+    send(&mut app, drag(from, to)).await;
+    send(&mut app, [wheel(2.0)]).await;
+    assert_ne!(domains(&app, 0), fitted);
+    let rows = events(&mut app);
+    let consumed: Vec<(&str, bool)> = (rows.iter())
+        .map(|row| (row.ty.as_str(), row.consumed))
+        .collect();
+    assert_eq!(
+        consumed,
+        [
+            (types::CURSOR_MOVED, false),
+            (types::MOUSE_DOWN, false),
+            (types::CURSOR_MOVED, false),
+            (types::MOUSE_UP, false),
+            (types::CLICK, false),
+            (types::MOUSE_WHEEL, false),
+        ]
+    );
+
+    std::thread::sleep(Duration::from_millis(600));
+    updates.set_mode("box", true);
+    app.refresh().await;
+    send(&mut app, drag(from, to)).await;
+    assert_eq!(
+        app.state().evaluator().selections()["brush"].clauses.len(),
+        1
+    );
+    let rows = events(&mut app);
+    let consumed: Vec<(&str, bool)> = (rows.iter())
+        .map(|row| (row.ty.as_str(), row.consumed))
+        .collect();
+    assert_eq!(
+        consumed,
+        [
+            (types::CURSOR_MOVED, false),
+            (types::MOUSE_DOWN, true),
+            (types::CURSOR_MOVED, true),
+            (types::MOUSE_UP, true),
+            (types::CLICK, true),
+        ]
+    );
+}
