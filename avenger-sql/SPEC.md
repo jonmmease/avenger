@@ -347,9 +347,38 @@ FROM penguins
 - A subquery of a condition doesn't read a column of the input. A per-row condition holds no `IN` or `EXISTS` of a subquery: join the rows of the subquery before the `IF`, and test a column of the join. An aggregate or a window function in a condition is an error outside a subquery.
 - A per-row `IF` doesn't take the rows of the last run of a recursion, so a recursive term writes such a choice with `CASE` or `WHERE`. An `IF` doesn't read a column of the query around it.
 
+## Events
+
+The built-in table `avenger.events` holds the events of the pointer and of the keyboard on the charts of a script, one row for each event, in their order. A query reduces the events to what a chart needs, such as the latest click, and the chart follows the reader in a window of `avenger view` and in a page:
+
+```sql
+DECLARE picked STRING;
+
+SET picked = (
+  FROM avenger.events
+  |> WHERE type = 'click' AND mark = 'bars'
+  |> ORDER BY seq DESC
+  |> LIMIT 1
+  |> SELECT keys.bars.species
+);
+
+FROM penguins
+|> WHERE picked IS NULL OR species = picked
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart
+```
+
+- A row has `seq`, the place of its event from 1, `ts`, its time, and `type`: `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, or `double_click`. It has the `button` of a press, a release, or a click, the `key` of a key event, the modifier keys `shift`, `alt`, `ctrl`, and `meta`, and whether a tool of the chart `consumed` the input. `px` and `py` are the position of the pointer in the pixels of its chart, `mark` is the `id` of the mark under the pointer, and `instance` is the index of the instance there.
+- A mark with an `id` has a field of its name in two struct columns. `keys.bars` holds the `keys` of the mark `bars`, with the names and the types of their columns, in the rows of an event on an instance of the mark. `inverted.bars` holds the position of the pointer through the scales of the mark, as `inverted.bars.x`, in the rows of an event in a plot that draws the mark, on an instance or not. A facet with an `id` has a field in the struct column `facet`, as `facet.panels.island`, which holds the key of the panel of the event.
+- A statement has the fields of the marks and of the facets that it names, which are those of the other statements of the script, above the read or below it. So a read of the events of a mark stands in another statement than the mark.
+- A chart follows the events of its own mark through a name with a declared type, as `picked` above: the read stands above the statement of the mark, which reads the variable. The declaration is the type of a `DECLARE`, or the column list of a temporary table, as `CREATE TEMP TABLE picked (species STRING) AS ...`. Without it, the read has an error that names the declaration to add. A statement of a mark that does not read the result of the read needs no declaration.
+- A script reads the events in the query of a `SET` or of a `DEFAULT` of a variable, in the query of a `CREATE TEMP TABLE`, and in the query of a chart. The table has no row before the first event, so a scalar subquery of it gives `NULL`, and a `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`. A run that happens once reads no event, so an image of `avenger render` shows a chart before any event.
+- A query of the events runs incrementally when it reduces them with an aggregate, with `DISTINCT`, with an `ORDER BY ... LIMIT` whose last key is `seq`, or with a `MATCH_RECOGNIZE` ordered by `seq`, over steps that read one event at a time, such as `WHERE` and `SELECT`. Each frame of events then costs the query its new events. A join of the result with a table, or a filter of it, runs after the reduction. An `ORDER BY ... LIMIT` directly over the matches of a `MATCH_RECOGNIZE` keeps only the matches of its limit, as `ORDER BY last_seq DESC |> LIMIT 1` keeps the latest match. A pattern whose last variable is optional matches a gesture in progress, so the measures of a drag follow the pointer.
+- A query that does not reduce the events so, such as one with a window function or a join over the events themselves, reads every event again at each frame. It gives the same rows, and `avenger check` gives it a warning at its read, with the reason.
+
 ## Where to look
 
-- `avenger-sql/README.md`: the language, marks, transforms, `MATCH_RECOGNIZE`'s choices, and conformance with GoogleSQL.
+- `avenger-sql/README.md`: the language, marks, the table of events, transforms, `MATCH_RECOGNIZE`'s choices, and conformance with GoogleSQL.
+- `examples/quarto-events`: a document of charts that read the events.
 - `avenger-sql-syntax/sql.ungram`: the grammar of the subset.
 - `library::reference`: every function, its forms, and its parameters.
 - `avenger-chart/VEGA-LITE.md`: the names of Vega-Lite and Altair in the format and in avenger-sql.
