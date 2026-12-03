@@ -433,7 +433,7 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
         (
             format!("CREATE OR REPLACE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS ({step});\nFROM steps"),
             "a table with a schedule takes no OR REPLACE and no IF NOT EXISTS",
-            &"CREATE OR REPLACE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n)",
+            "CREATE OR REPLACE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n)",
         ),
         // The table is the one table of its name.
         (
@@ -495,11 +495,10 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
             "avenger.new_events",
         ),
         (
-            format!(
-                "CREATE TEMP TABLE clicks AS (FROM avenger.new_events |> SELECT seq);\n\
-                 CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (\
-                 FROM clicks |> SELECT seq AS n);\nFROM steps"
-            ),
+            "CREATE TEMP TABLE clicks AS (FROM avenger.new_events |> SELECT seq);\n\
+             CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (\
+             FROM clicks |> SELECT seq AS n);\nFROM steps"
+                .into(),
             "only the query of a statement with a schedule reads it",
             "avenger.new_events",
         ),

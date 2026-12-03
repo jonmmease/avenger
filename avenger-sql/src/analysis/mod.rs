@@ -1205,7 +1205,6 @@ pub fn analyze(
     // statement waits, so a script that names no mark below a read has one round. Where the
     // records stop and a statement still waits, the result is a round in which a missing record
     // is an error.
-    let scheduled = scheduled_tables(stmts.as_deref().unwrap_or_default(), catalog.type_options());
     let mut records = events::Records::default();
     let mut strict = false;
     let mut rounds = 0;
@@ -1218,7 +1217,6 @@ pub fn analyze(
             library,
             options,
             &records,
-            &scheduled,
             strict,
         );
         let settled = round.waits == 0 && (!round.pass.used_known || round.records == records);
@@ -1306,11 +1304,9 @@ impl<'a> Round<'a> {
         library: &'a Library,
         options: &'a Options,
         known: &events::Records,
-        scheduled: &[ScheduledTable],
         strict: bool,
     ) -> Self {
         let mut pass = Pass::new(root, catalog, library, options);
-        pass.scheduled = scheduled.to_vec();
         pass.known = known.clone();
         pass.strict = strict;
         let mut round = Round {
@@ -1329,6 +1325,7 @@ impl<'a> Round<'a> {
             return round;
         };
         let pass = &mut round.pass;
+        pass.scheduled = scheduled_tables(stmts, catalog.type_options());
         round.data = DataScript::new(stmts);
         pass.written_ids = events::written_ids(stmts, library);
         pass.row_variables = events::row_variables(stmts);
