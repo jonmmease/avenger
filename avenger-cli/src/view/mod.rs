@@ -24,16 +24,25 @@
 //! of the session reads the events, the charts of the window capture them, the window sends the
 //! session the frame of each of its frames, and the session pushes the frames to the graph and
 //! runs it again.
+//!
+//! A chart whose script has a `SET` with a schedule follows its ticks. The session's thread
+//! keeps a timer for each period of milliseconds. While the graph holds a statement of each
+//! frame, the window draws frame after frame and tells the thread each one. At a tick, the
+//! session gives the graph the frames of events that the window held, runs the statements that
+//! are due, and runs the graph again when a value changed. A period shorter than a frame runs
+//! once in about each frame.
 
 mod session;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use avenger_chart_app::ChartChange;
+use avenger_query_graph::chart_graph::Period;
 use avenger_results_egui::{
     describe_change, ChartState, ColumnView, Exec, Images, Layout, ResultView, SectionContent,
     Shared, Surface,
@@ -61,6 +70,10 @@ pub(crate) enum Message {
     /// Whether the charts of the window capture their events, which they do while the graph of
     /// the session reads the events.
     Capture(bool),
+    /// Whether the window tells the session's thread each of its frames, and draws frame after
+    /// frame, which it does while the graph of the session holds a `SET` with a schedule of
+    /// each frame.
+    Frames(bool),
 }
 
 /// Opens a window on `chart`, a chart script, `doc.qmd#NAME`, or a statement as `FILE:LINE`, in
@@ -88,6 +101,7 @@ pub(crate) struct Sink {
     changes: crossbeam_channel::Receiver<ChartChange>,
     foci: crossbeam_channel::Receiver<ChartFocus>,
     frames: crossbeam_channel::Receiver<RecordBatch>,
+    ticks: crossbeam_channel::Receiver<()>,
 }
 
 /// The focus that a live chart of the window reported: the id of the chart, and the selection
@@ -127,6 +141,13 @@ impl Sink {
     /// window in which a chart captured events, in the order of their capture.
     pub(crate) fn frames(&self) -> &crossbeam_channel::Receiver<RecordBatch> {
         &self.frames
+    }
+
+    /// The frames of the window, while the session asked for them with [`Message::Frames`]: at
+    /// most one waits, so a thread that is slower than the window ticks once for the frames
+    /// that it missed.
+    pub(crate) fn ticks(&self) -> &crossbeam_channel::Receiver<()> {
+        &self.ticks
     }
 
     /// Closes the window.
@@ -193,6 +214,9 @@ struct Window {
     closed: Arc<AtomicBool>,
     /// Whether the window asked for focus, which it does on its first frame.
     focused: bool,
+    /// Whether the window tells the session's thread each of its frames, through `ticks`.
+    each_frame: bool,
+    ticks: crossbeam_channel::Sender<()>,
 }
 
 impl Window {
@@ -250,6 +274,7 @@ impl Window {
             view.set_on_events(on_events.clone());
             column.set_on_events(on_events);
         }
+        let (ticks, ticked) = crossbeam_channel::bounded(1);
         {
             let sink = Sink {
                 sender,
@@ -259,6 +284,7 @@ impl Window {
                 changes,
                 foci,
                 frames,
+                ticks: ticked,
             };
             std::thread::Builder::new()
                 .name("avenger-view".into())
@@ -285,6 +311,8 @@ impl Window {
             messages,
             closed,
             focused: false,
+            each_frame: false,
+            ticks,
         })
     }
 
@@ -356,6 +384,7 @@ impl Window {
                     self.view.capture_events(on);
                     self.column.capture_events(on);
                 }
+                Message::Frames(on) => self.each_frame = on,
                 Message::Opened(Ok(sheet)) => {
                     self.opening = false;
                     self.sheet = sheet;
@@ -534,6 +563,13 @@ impl eframe::App for Window {
         if self.view.busy() || self.column.busy() {
             ctx.request_repaint();
         }
+        // A frame of a schedule of each frame: the session's thread runs its statements, and
+        // the window draws its next frame. A frame that the thread has not taken yet stands
+        // for this one too.
+        if self.each_frame {
+            let _ = self.ticks.try_send(());
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -580,6 +616,26 @@ fn follow(chart: String, sink: Sink) {
     if !captures(&session) {
         return;
     }
+    // The time of the next tick of each period of milliseconds of the session's schedules,
+    // and whether the window tells its frames, for a schedule of each frame. A change of the
+    // chart's files can change the schedules.
+    let mut timers: BTreeMap<u64, Instant> = BTreeMap::new();
+    let mut each_frame = false;
+    let mut schedules = |session: &Session, timers: &mut BTreeMap<u64, Instant>| {
+        let periods = session.periods();
+        timers.retain(|millis, _| periods.contains(&Period::Millis(*millis)));
+        for period in &periods {
+            if let Period::Millis(millis) = period {
+                let next = Instant::now() + interval(*millis);
+                timers.entry(*millis).or_insert(next);
+            }
+        }
+        let on = periods.contains(&Period::Frame);
+        std::mem::replace(&mut each_frame, on) == on || sink.send(Message::Frames(on))
+    };
+    if !schedules(&session, &mut timers) {
+        return;
+    }
     let (wake, wakes) = crossbeam_channel::unbounded();
     let Ok(mut watch) = Watch::new(&session.watched_directory(), move || {
         let _ = wake.send(());
@@ -603,7 +659,7 @@ fn follow(chart: String, sink: Sink) {
                         return;
                     }
                 }
-                if !captures(&session) {
+                if !captures(&session) || !schedules(&session, &mut timers) {
                     return;
                 }
                 // The statement's line follows edits around it.
@@ -618,6 +674,11 @@ fn follow(chart: String, sink: Sink) {
             Burst::Waiting(time) => time,
             Burst::Quiet => Duration::from_millis(500),
         };
+        // The wait ends at the next tick of a schedule.
+        let now = Instant::now();
+        let until = |at: &Instant| at.saturating_duration_since(now);
+        let wait = timers.values().map(until).fold(wait, Duration::min);
+        let mut due = BTreeSet::new();
         // `view` shows the chart's state in the chart alone, so its reports go unread.
         while sink.events().try_recv().is_ok() {}
         crossbeam_channel::select! {
@@ -650,9 +711,35 @@ fn follow(chart: String, sink: Sink) {
                 foci.extend(sink.foci().try_iter());
                 runtime.block_on(session.focused(foci));
             }
+            recv(sink.ticks()) -> _ => {
+                due.insert(Period::Frame);
+            }
             default(wait) => {}
         }
+        // The periods whose time came. A tick that the thread missed is not made up.
+        let now = Instant::now();
+        for (millis, at) in timers.iter_mut() {
+            if *at <= now {
+                due.insert(Period::Millis(*millis));
+                *at = now + interval(*millis);
+            }
+        }
+        if !due.is_empty() {
+            // The frames of events that the window held go to the graph before the tick.
+            let frames: Vec<RecordBatch> = sink.frames().try_iter().collect();
+            if let Some(outcome) = runtime.block_on(session.ticked(frames, &due)) {
+                if !send(Message::Outcome(outcome, Layout::Hold)) {
+                    return;
+                }
+            }
+        }
     }
+}
+
+/// The time between two ticks of a period of `millis` milliseconds: the period, or about a
+/// frame for a shorter one.
+fn interval(millis: u64) -> Duration {
+    Duration::from_millis(millis.max(16))
 }
 
 /// The canonical path of `path`, or for a file that went away, its directory's with its name.

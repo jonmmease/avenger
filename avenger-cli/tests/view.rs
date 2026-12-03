@@ -615,13 +615,14 @@ async fn a_read_that_excludes_a_widget_skips_the_clause_of_its_gesture() {
             let clauses = evaluator.selections()["f"].clauses.clone();
             assert_eq!(clauses.len(), 1, "{name}: the gesture writes one clause");
             assert_eq!(clauses[0].owner, slider.id);
-            let ran = (session.gestured(vec![change("f", clauses)]).await).unwrap();
-            let second = chart_of(&ran);
+            let ran = session.gestured(vec![change("f", clauses)]).await;
             // The slider fits its domain to the rows of the read, so a read that follows the
-            // slider's clause builds another chart, and a read that excludes it the same one.
+            // slider's clause builds another chart, and a read that excludes it the same one,
+            // which the session does not show again.
+            let changed = ran
+                .is_some_and(|ran| first.to_bytes().unwrap() != chart_of(&ran).to_bytes().unwrap());
             assert_eq!(
-                first.to_bytes().unwrap() != second.to_bytes().unwrap(),
-                follows,
+                changed, follows,
                 "{name}: `WHERE {read}` after the slider's gesture"
             );
         }
@@ -1803,4 +1804,97 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
             with.0, with.1, with.2, with.3, without.2, without.3
         );
     }
+}
+
+/// A chart script of a counter on a schedule of a second, and a chart that reads a value that
+/// the script computes from the counter.
+const COUNTED: &str = "\
+DECLARE n INT64 DEFAULT 0;
+DECLARE every_origin BOOL;
+SET n = n + 1 OPTIONS (every = 1000);
+SET every_origin = n > 2;
+FROM vega_datasets.cars |> WHERE every_origin OR Origin = 'Japan'
+|> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart
+";
+
+/// A session runs the `SET`s with a schedule of its script at the ticks of their periods. A
+/// tick that changes the rows of its chart shows the chart, and a tick that changes none shows
+/// nothing. The values hold through an edit of the script and through a project that opens
+/// again, whose graphs start from them.
+#[tokio::test]
+async fn a_tick_runs_the_scheduled_sets_and_shows_the_rows_that_changed() {
+    use avenger_query_graph::chart_graph::Period;
+    use std::collections::BTreeSet;
+    let (_directory, root) = project();
+    let path = root.join("charts/counted.av.sql");
+    std::fs::write(&path, COUNTED).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let second = BTreeSet::from([Period::Millis(1000)]);
+    assert_eq!(session.periods(), second);
+    assert!(!session.reads_events());
+    // The start ran the counter once.
+    assert_eq!(rows(&first).await, 1);
+    // A tick of another period runs nothing.
+    let frame = BTreeSet::from([Period::Frame]);
+    assert!(session.ticked(Vec::new(), &frame).await.is_none());
+    // The counter is 2: the value that the chart reads is the same, and so are its rows.
+    assert!(session.ticked(Vec::new(), &second).await.is_none());
+    let ran = session.ticked(Vec::new(), &second).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 3);
+    // An edit builds a new graph, which starts from the counter of the graph before.
+    let edited = format!("{COUNTED}\n");
+    let outcomes = edit(&mut session, &root, "charts/counted.av.sql", &edited).await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(rows(&outcomes[0]).await, 3);
+    // A project that opens again keeps the counter.
+    let outcomes = session.changed(&[root.join("avenger.toml")]).await;
+    assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
+    assert_eq!(rows(&outcomes[1]).await, 3);
+    assert_eq!(session.periods(), second);
+    // A chart without a schedule has no period.
+    let chart = root.join("charts/origins.av.sql");
+    let (session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    assert!(session.periods().is_empty());
+}
+
+/// A tick of a column runs the graph of its charts once, and shows the sections whose rows
+/// changed. Each chart reads a value that the script computes from the counter, so a tick that
+/// leaves the value of a chart computes nothing of it.
+#[tokio::test]
+async fn a_tick_of_a_column_shows_the_sections_whose_rows_changed() {
+    use avenger_query_graph::chart_graph::Period;
+    use std::collections::BTreeSet;
+    let text = "\
+DECLARE n INT64 DEFAULT 0;
+DECLARE wide BOOL;
+DECLARE wider BOOL;
+SET n = n + 1 OPTIONS (every = 'frame');
+SET wide = n > 1;
+SET wider = n > 2;
+FROM vega_datasets.cars |> WHERE wide OR Origin = 'Japan'
+|> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart;
+
+FROM vega_datasets.cars |> WHERE wider OR Origin = 'USA'
+|> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart
+";
+    let (_directory, root) = project();
+    let path = root.join("charts/ticked.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let column = column_of(first);
+    assert_eq!(
+        shown(&column.sections),
+        [("query 1", "ran"), ("query 2", "ran")]
+    );
+    let frame = BTreeSet::from([Period::Frame]);
+    assert_eq!(session.periods(), frame);
+    for (key, other) in [("query 1", "query 2"), ("query 2", "query 1")] {
+        assert_eq!(section_rows(&column.sections, other).await, 1);
+        let Some(Outcome::Sections(sections)) = session.ticked(Vec::new(), &frame).await else {
+            panic!("the tick changes a section");
+        };
+        assert_eq!(shown(&sections), [(key, "ran")]);
+        assert_eq!(section_rows(&sections, key).await, 3);
+    }
+    assert!(session.ticked(Vec::new(), &frame).await.is_none());
 }
