@@ -1,8 +1,15 @@
-//! The built-in table `avenger.events`: its columns, the state before any event, and the warning
-//! of a query that doesn't run incrementally.
+//! The built-in table `avenger.events`: its columns, the state before any event, the warning of
+//! a query that doesn't run incrementally, and the fields of the marks that a statement names in
+//! the struct columns `keys` and `inverted`, over a log whose rows a test writes.
 
 mod pass;
 
+use std::sync::Arc;
+
+use arrow::datatypes::DataType;
+use avenger_chart::events::Event;
+use avenger_sql::catalog::MemoryCatalog;
+use avenger_streaming::EventLog;
 use datafusion::arrow::util::pretty::pretty_format_batches;
 
 /// The rows of the script `text`, as a table.
@@ -146,4 +153,419 @@ fn a_query_with_a_front_has_no_warning() {
     ] {
         assert_eq!(warnings(text), [], "{text}");
     }
+}
+
+/// The event of the type `ty` on `mark`, with the texts `keys` of the keys of its instance, over
+/// a plot of the layers `plot_marks` with the texts `inverted` of the position through the
+/// scales of each.
+fn event(
+    ty: &str,
+    mark: Option<&str>,
+    keys: &[&str],
+    plot_marks: &[Option<&str>],
+    inverted: &[&str],
+) -> Event {
+    let texts = |values: &[&str]| values.iter().map(|value| Some(value.to_string())).collect();
+    Event {
+        ty: ty.to_string(),
+        mark: mark.map(String::from),
+        instance: mark.map(|_| 0),
+        key_texts: texts(keys),
+        plot_marks: (plot_marks.iter())
+            .map(|mark| mark.map(String::from))
+            .collect(),
+        inverted_texts: texts(inverted),
+        ..Event::default()
+    }
+}
+
+/// The catalog of the tests with the log of `events` as the table `avenger.events`.
+async fn logged(events: &[Event]) -> MemoryCatalog {
+    let log = EventLog::new(avenger_chart::events::schema()).unwrap();
+    log.append(avenger_chart::events::frame(events))
+        .await
+        .unwrap();
+    pass::catalog().with_table(&["avenger", "events"], log.table())
+}
+
+/// The rows of the script `text` over `catalog`, as a table.
+async fn table_in(catalog: &MemoryCatalog, text: &str) -> String {
+    let batches = pass::run_in(&pass::session(), catalog, text)
+        .await
+        .unwrap_or_else(|errors| panic!("{text}: {errors:?}"));
+    pretty_format_batches(&batches).unwrap().to_string()
+}
+
+/// The type `ty` as a test reads it: the fields of a struct in braces.
+fn shape(ty: &DataType) -> String {
+    match ty {
+        DataType::Struct(fields) => {
+            let fields: Vec<String> = (fields.iter())
+                .map(|field| format!("{}: {}", field.name(), shape(field.data_type())))
+                .collect();
+            format!("{{{}}}", fields.join(", "))
+        }
+        ty => ty.to_string(),
+    }
+}
+
+/// The names and the types of the columns of the last query of `text`, which has no error.
+fn columns(text: &str) -> Vec<String> {
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let plan = analysis.plan.unwrap();
+    (plan.schema().fields().iter())
+        .map(|field| format!("{} {}", field.name(), shape(field.data_type())))
+        .collect()
+}
+
+/// A scatter of the penguins with the id `dots` and two keys, and bars with the id `bars` and
+/// one key.
+const MARKS: &str = "\
+FROM penguins
+|> AGGREGATE mark_symbol(
+     x => bill_length_mm, y => island, id => 'dots', keys => ['species', 'body_mass_g']
+   ) AS chart;
+FROM penguins
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart;
+";
+
+#[test]
+fn a_read_holds_the_fields_of_the_marks_that_its_statement_names() {
+    // The keys have the names and the types of their columns, and a position has a
+    // floating-point number for a numeric column and the type of another column.
+    let found = columns(&format!(
+        "{MARKS}FROM avenger.events |> SELECT keys.dots, inverted.dots, inverted.bars"
+    ));
+    assert_eq!(
+        found,
+        [
+            "dots {species: Utf8, body_mass_g: Float64}",
+            "dots {x: Float64, y: Utf8}",
+            "bars {x: Utf8, y: Float64}",
+        ]
+    );
+    // A statement has a struct column only where it names a mark in it, and a field only of
+    // the marks that it names.
+    let found = columns(&format!(
+        "{MARKS}FROM avenger.events |> WHERE keys.bars.species = 'Adelie' |> SELECT keys"
+    ));
+    assert_eq!(found, ["keys {bars: {species: Utf8}}"]);
+    let errors = pass::errors(&format!("{MARKS}FROM avenger.events |> SELECT inverted"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].1, "inverted");
+    // A polar mark and a mark of a map have the channels of their coordinate systems.
+    let found = columns(
+        "FROM penguins
+         |> AGGREGATE mark_polar_bar(theta => species, radius => COUNT(*), id => 'wedges') AS chart;
+         FROM penguins
+         |> AGGREGATE mark_geo_symbol(
+              longitude => bill_length_mm, latitude => bill_depth_mm, id => 'quakes',
+              coord => geo(projection => 'equal_earth')
+            ) AS chart;
+         FROM avenger.events |> SELECT inverted.wedges, inverted.quakes",
+    );
+    assert_eq!(
+        found,
+        [
+            "wedges {theta: Utf8, radius: Float64}",
+            "quakes {longitude: Float64, latitude: Float64}",
+        ]
+    );
+}
+
+#[test]
+fn a_path_reads_a_field_behind_a_range_variable_in_backticks_and_through_a_wildcard() {
+    let script = "\
+FROM penguins
+|> AGGREGATE mark_symbol(
+     x => bill_length_mm, y => bill_depth_mm, id => 'my-dots', keys => ['species', 'island']
+   ) AS chart;
+FROM avenger.events AS e
+|> SELECT e.keys.`my-dots`.species, E.Keys.`MY-DOTS`.island AS place, e.inverted.`my-dots`.*";
+    assert_eq!(
+        columns(script),
+        ["species Utf8", "place Utf8", "x Float64", "y Float64"]
+    );
+    // The measures of a pattern read the fields behind its variables.
+    let script = format!(
+        "{MARKS}FROM avenger.events
+|> MATCH_RECOGNIZE(
+     ORDER BY seq
+     MEASURES
+       ANY_VALUE(press.keys.dots.species) AS species,
+       MAX(drag.inverted.dots.x) AS reach
+     PATTERN (press drag+)
+     DEFINE
+       press AS type = 'mouse_down' AND mark = 'dots',
+       drag AS type = 'cursor_moved'
+   )"
+    );
+    assert_eq!(columns(&script), ["species Utf8", "reach Float64"]);
+}
+
+#[tokio::test]
+async fn a_field_is_set_in_the_rows_of_its_mark() {
+    let layers = [Some("dots"), None, Some("bars")];
+    let positions = ["41.5", "Biscoe", "41.5", "Biscoe", "Gentoo", "12"];
+    let click = |mark: Option<&str>, keys: &[&str]| event("click", mark, keys, &layers, &positions);
+    let catalog = logged(&[
+        // A click on a dot, on a bar, and on no instance of the plot of the two marks.
+        click(Some("dots"), &["Adelie", "3750"]),
+        click(Some("bars"), &["Gentoo"]),
+        click(None, &[]),
+        // A move outside of every plot.
+        event("cursor_moved", None, &[], &[], &[]),
+    ])
+    .await;
+    // The keys of the two marks have other columns, of other types.
+    let rows = table_in(
+        &catalog,
+        &format!(
+            "{MARKS}FROM avenger.events
+|> SELECT seq, keys.dots.species AS dot, keys.dots.body_mass_g AS mass, keys.bars.species AS bar
+|> ORDER BY seq"
+        ),
+    )
+    .await;
+    assert_eq!(
+        rows,
+        "\
++-----+--------+--------+--------+
+| seq | dot    | mass   | bar    |
++-----+--------+--------+--------+
+| 1   | Adelie | 3750.0 |        |
+| 2   |        |        | Gentoo |
+| 3   |        |        |        |
+| 4   |        |        |        |
++-----+--------+--------+--------+"
+    );
+    // A position is set for each named mark of the plot under the pointer, at the place of
+    // the mark among the layers of the plot.
+    let rows = table_in(
+        &catalog,
+        &format!(
+            "{MARKS}FROM avenger.events
+|> SELECT seq, inverted.dots.x, inverted.dots.y, inverted.bars.x AS bar, inverted.bars.y AS count,
+     inverted.dots IS NULL AS outside
+|> ORDER BY seq"
+        ),
+    )
+    .await;
+    assert_eq!(
+        rows,
+        "\
++-----+------+--------+--------+-------+---------+
+| seq | x    | y      | bar    | count | outside |
++-----+------+--------+--------+-------+---------+
+| 1   | 41.5 | Biscoe | Gentoo | 12.0  | false   |
+| 2   | 41.5 | Biscoe | Gentoo | 12.0  | false   |
+| 3   | 41.5 | Biscoe | Gentoo | 12.0  | false   |
+| 4   |      |        |        |       | true    |
++-----+------+--------+--------+-------+---------+"
+    );
+}
+
+#[tokio::test]
+async fn the_keys_of_two_marks_of_the_same_keys_coalesce() {
+    let script = "\
+FROM penguins
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart;
+FROM penguins
+|> AGGREGATE mark_text(x => species, text => species, id => 'crumbs', keys => ['species'])
+   AS chart;
+FROM avenger.events
+|> WHERE type = 'click'
+|> SELECT seq, COALESCE(keys.bars, keys.crumbs).species AS species
+|> ORDER BY seq";
+    let click = |mark: &str, key: &str| event("click", Some(mark), &[key], &[], &[]);
+    let catalog = logged(&[click("bars", "Adelie"), click("crumbs", "Gentoo")]).await;
+    let rows = table_in(&catalog, script).await;
+    assert_eq!(pass_values(&rows, 1), ["Adelie", "Gentoo"], "{rows}");
+}
+
+/// The values of the column at `place` of the table `table`, in the order of its rows.
+fn pass_values(table: &str, place: usize) -> Vec<String> {
+    (table.lines().skip(3))
+        .filter(|line| line.starts_with('|'))
+        .map(|line| line.split('|').nth(place + 1).unwrap().trim().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_text_of_a_key_casts_back_to_its_value() {
+    use arrow::compute::cast;
+    // A key of each type, whose text the log holds as Arrow casts the value.
+    let script = "\
+FROM t
+|> EXTEND
+     DATE '2024-02-29' AS d,
+     TIMESTAMP '2024-02-29 13:45:10.123456+00' AS moment,
+     0.1 + 0.2 AS f,
+     x > 1 AS b
+|> AGGREGATE mark_symbol(x => x, y => f, id => 'dots', keys => ['x', 's', 'd', 'moment', 'f', 'b'])
+   AS chart;
+FROM avenger.events
+|> SELECT
+     keys.dots.x = 9007199254740993 AS x,
+     keys.dots.s = 'a|b, c' AS s,
+     keys.dots.d = DATE '2024-02-29' AS d,
+     keys.dots.moment = TIMESTAMP '2024-02-29 13:45:10.123456+00' AS moment,
+     keys.dots.f = 0.1 + 0.2 AS f,
+     keys.dots.b AS b";
+    let value = |array: arrow::array::ArrayRef| -> String {
+        let text = cast(&array, &DataType::Utf8).unwrap();
+        let text = text.as_any().downcast_ref::<arrow::array::StringArray>();
+        text.unwrap().value(0).to_string()
+    };
+    let moment = arrow::array::TimestampMicrosecondArray::from(vec![1_709_214_310_123_456])
+        .with_timezone("UTC");
+    let keys = [
+        value(Arc::new(arrow::array::Int64Array::from(vec![
+            9_007_199_254_740_993,
+        ]))),
+        "a|b, c".to_string(),
+        value(Arc::new(arrow::array::Date32Array::from(vec![19_782]))),
+        value(Arc::new(moment)),
+        value(Arc::new(arrow::array::Float64Array::from(vec![0.1 + 0.2]))),
+        value(Arc::new(arrow::array::BooleanArray::from(vec![true]))),
+    ];
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let catalog = logged(&[event("click", Some("dots"), &keys, &[], &[])]).await;
+    let rows = table_in(&catalog, script).await;
+    let values: Vec<String> = (0..6)
+        .map(|place| pass_values(&rows, place)[0].clone())
+        .collect();
+    assert_eq!(values, ["true"; 6], "{rows}");
+}
+
+/// The one error of `text`, and the text at it.
+fn error(text: &str) -> (String, String) {
+    let errors = pass::errors(text);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let (message, at) = errors.into_iter().next().unwrap();
+    (at, message)
+}
+
+#[test]
+fn a_path_that_names_no_field_has_the_reason_at_the_name() {
+    // A name that is the id of no mark.
+    let (at, message) = error(&format!(
+        "{MARKS}FROM avenger.events |> SELECT keys.dot.species"
+    ));
+    assert_eq!(at, "dot");
+    assert_eq!(
+        message,
+        "No mark has the id `dot`, which this path names in `keys`: the marks with an `id` above it are `dots` and `bars`"
+    );
+    // Beside a mark that the statement names, and behind a range variable.
+    let (at, _) = error(&format!(
+        "{MARKS}FROM avenger.events AS e |> SELECT e.inverted.dots.x, e.inverted.lines.x"
+    ));
+    assert_eq!(at, "lines");
+    let (at, message) =
+        error("FROM avenger.events |> WHERE inverted.dots.x > 1 |> AGGREGATE COUNT(*)");
+    assert_eq!(at, "dots");
+    assert!(
+        message.ends_with("the statements above it define no mark with an `id`"),
+        "{message}"
+    );
+    // A mark below the read.
+    let (at, message) = error(
+        "FROM avenger.events |> SELECT keys.dots.species;
+         FROM penguins
+         |> AGGREGATE mark_symbol(
+              x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['species']
+            ) AS chart",
+    );
+    assert_eq!(at, "dots");
+    assert_eq!(
+        message,
+        "The mark `dots` is not above this read of its events: a read holds the fields of the marks of the statements above it"
+    );
+    // A mark without keys has a position and no keys.
+    let lines = "FROM penguins
+         |> AGGREGATE mark_line(x => bill_length_mm, y => bill_depth_mm, id => 'lines') AS chart;";
+    let (at, message) = error(&format!(
+        "{lines}FROM avenger.events |> SELECT inverted.lines.x, keys.lines"
+    ));
+    assert_eq!(at, "lines");
+    assert_eq!(
+        message,
+        "The mark `lines` has no keys, so `keys` has no field of it: give the mark its keys, as `keys => ['id']`"
+    );
+    // A field of a mark that the mark does not have keeps its error.
+    let (at, message) = error(&format!(
+        "{MARKS}FROM avenger.events |> SELECT keys.dots.island"
+    ));
+    assert_eq!(at, "island");
+    assert!(
+        message.starts_with("Field name island does not exist in STRUCT<"),
+        "{message}"
+    );
+}
+
+#[test]
+fn two_marks_of_one_id_have_one_field_when_they_have_the_same_fields() {
+    let mark = |id: &str, key: &str| {
+        format!(
+            "FROM penguins
+             |> AGGREGATE mark_symbol(
+                  x => bill_length_mm, y => bill_depth_mm, id => '{id}', keys => ['{key}']
+                ) AS chart;"
+        )
+    };
+    let read = "FROM avenger.events |> SELECT keys.dots.species";
+    let same = format!(
+        "{}{}{read}",
+        mark("dots", "species"),
+        mark("dots", "species")
+    );
+    assert_eq!(columns(&same), ["species Utf8"]);
+    let (at, message) = error(&format!(
+        "{}{}FROM avenger.events |> SELECT keys.dots",
+        mark("dots", "species"),
+        mark("dots", "island")
+    ));
+    assert_eq!(at, "dots");
+    assert_eq!(
+        message,
+        "Two marks have the id `dots`, and their keys or their coordinate systems differ, so the field has no one type: give one of the marks another `id`"
+    );
+    // Two ids that differ only in case are one name of a field.
+    let (at, message) = error(&format!(
+        "{}{}{read}",
+        mark("dots", "species"),
+        mark("Dots", "species")
+    ));
+    assert_eq!(at, "dots");
+    assert_eq!(
+        message,
+        "The ids `dots` and `Dots` of two marks differ only in case, and the name of a field ignores case: give one of the marks another `id`"
+    );
+}
+
+#[test]
+fn a_struct_column_without_a_mark_has_the_help_of_its_rule() {
+    let help = ": a read of avenger.events has the column `keys` in a statement that names a mark in it, as `keys.bars`, so the statement that reads avenger.events names the mark";
+    // An alias of the whole struct names no mark.
+    let (at, message) = error(&format!(
+        "{MARKS}FROM avenger.events |> EXTEND keys AS k |> SELECT k.bars.species"
+    ));
+    assert_eq!(at, "keys");
+    assert_eq!(message, format!("Unrecognized name: keys{help}"));
+    // A temporary table has the columns of its own statement.
+    let (at, message) = error(&format!(
+        "{MARKS}CREATE TEMP TABLE clicks AS (FROM avenger.events |> WHERE type = 'click');
+         FROM clicks |> SELECT keys.bars.species"
+    ));
+    assert_eq!(at, "keys");
+    assert_eq!(message, format!("Unrecognized name: keys{help}"));
+    // A script that reads no event has the plain error.
+    let (_, message) = error("FROM t |> SELECT keys.bars");
+    assert_eq!(message, "Unrecognized name: keys");
 }

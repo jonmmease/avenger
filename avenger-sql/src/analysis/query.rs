@@ -618,17 +618,22 @@ impl Pass<'_> {
         );
         let qualifier = self.qualifiers.fresh(&name);
         let names = std::iter::once(events::SEQ).chain(events::SCRIPT_COLUMNS);
-        let columns: Vec<Col> = names
-            .map(|column| Col {
-                name: column.to_string(),
-                column: Column::new(Some(qualifier.clone()), column),
-                definition: Some(path_range),
-            })
+        let col = |column: &str| Col {
+            name: column.to_string(),
+            column: Column::new(Some(qualifier.clone()), column),
+            definition: Some(path_range),
+        };
+        let mut columns: Vec<Col> = names.map(col).collect();
+        let mut exprs: Vec<Expr> = (columns.iter())
+            .map(|col| Expr::Column(col.column.clone()))
             .collect();
+        // The fields of the marks that the statement names, as casts of the text of the log.
+        for (column, value) in self.struct_columns(&qualifier) {
+            columns.push(col(column.name()));
+            exprs.push(value.alias_qualified(Some(qualifier.clone()), column.name()));
+        }
         let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
-            .and_then(|builder| {
-                builder.project(columns.iter().map(|col| Expr::Column(col.column.clone())))
-            })
+            .and_then(|builder| builder.project(exprs))
             .and_then(|builder| builder.build());
         let plan = match plan {
             Ok(plan) => plan,

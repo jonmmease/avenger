@@ -43,6 +43,7 @@ use datafusion::{
 
 pub use data::analyze_data;
 pub(crate) use data::{script_targets, StatementTarget};
+pub use events::EventMark;
 pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
     MatchRecognizePart, Model, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
@@ -157,6 +158,12 @@ pub struct Analysis {
     /// The warnings of the analysis: texts that run but likely do not do what they mean, such as
     /// a mark that filters by a selection that it writes.
     pub warnings: Vec<Diagnostic>,
+    /// The ranges of the reads of [`EVENTS`], in the order of the text. A script without one
+    /// needs no log of events.
+    pub event_reads: Vec<TextRange>,
+    /// The marks of the script that have an `id`, in the order of the text: a read of
+    /// [`EVENTS`] holds the fields of those that its statement names in `keys` and `inverted`.
+    pub event_marks: Vec<EventMark>,
     /// What the script's charts write and what its statements read of the names that its parts
     /// share, in the order of their kinds: each tool and each widget that writes a selection,
     /// each read of a selection, and each widget that sets a variable. They tell the parts of
@@ -790,12 +797,15 @@ pub fn analyze(
         Some(script) => {
             let stmts: Vec<ast::Stmt> = script.stmts().collect();
             data = DataScript::new(&stmts);
+            pass.written_ids = events::written_ids(&stmts, library);
             for (index, stmt) in stmts.iter().enumerate() {
                 let range = stmt.syntax().text_range();
                 let errors = pass.diagnostics.len();
                 pass.statement = index;
+                pass.named = events::named_parts(stmt.syntax());
                 data.later(&mut pass, index);
                 let planned = pass.script_statement(stmt, &mut data);
+                pass.event_field_errors(errors);
                 if pass.diagnostics.len() != errors {
                     if matches!(stmt, ast::Stmt::Query(_)) {
                         plan = None;
@@ -851,6 +861,8 @@ pub fn analyze(
         widget_variables,
         warnings: pass.warnings,
         shared,
+        event_reads: (pass.event_reads.iter()).map(|(_, range)| *range).collect(),
+        event_marks: pass.marks,
     }
 }
 
@@ -896,6 +908,14 @@ pub(crate) struct Pass<'a> {
     /// scan and the range of each read.
     events: Option<Arc<dyn datafusion::catalog::TableProvider>>,
     event_reads: Vec<(datafusion::common::TableReference, TextRange)>,
+    /// The marks with an `id` of the statements so far, whose fields a read of the events holds.
+    marks: Vec<EventMark>,
+    /// The ids that the mark calls of the script write, each with the index of its statement.
+    written_ids: Vec<(String, usize)>,
+    /// The names after the struct columns of the events in the paths of the statement that the
+    /// pass plans, and those of them that gave a read no field, each with the reason.
+    named: Vec<events::Named>,
+    missing: Vec<(events::Named, String)>,
     /// The temporary tables, and the table arguments of a table function's body.
     temp_tables: Vec<WithName>,
     /// The temporary functions, and the functions of the imported modules under their paths.
@@ -990,6 +1010,10 @@ impl<'a> Pass<'a> {
             warnings: Vec::new(),
             events: None,
             event_reads: Vec::new(),
+            marks: Vec::new(),
+            written_ids: Vec::new(),
+            named: Vec::new(),
+            missing: Vec::new(),
             temp_tables: Vec::new(),
             functions: Vec::new(),
             constants: Vec::new(),
