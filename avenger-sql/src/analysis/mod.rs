@@ -939,9 +939,9 @@ impl<'a> Round<'a> {
                 continue;
             }
             let marks = pass.marks.iter().filter(|mark| mark.statement == index);
-            round.records.marks.extend(marks.cloned());
+            pass.recorded.marks.extend(marks.cloned());
             let facets = pass.facets.iter().filter(|facet| facet.statement == index);
-            round.records.facets.extend(facets.cloned());
+            pass.recorded.facets.extend(facets.cloned());
             for planned in planned {
                 if let StatementPlan::Query(query) = &planned {
                     round.plan = Some(query.clone());
@@ -952,6 +952,7 @@ impl<'a> Round<'a> {
                 });
             }
         }
+        round.records = pass.recorded.clone();
         round
     }
 }
@@ -1005,6 +1006,9 @@ pub(crate) struct Pass<'a> {
     /// The ids that the mark calls and the facet calls of the script write, each with the index
     /// of its statement.
     written_ids: Vec<(String, usize, events::Part)>,
+    /// The marks and the facets of the statements that the pass analyzed without an error, of
+    /// which a read holds those of the statements above it.
+    recorded: events::Records,
     /// The marks and the facets that the round before this one recorded, of which a read holds
     /// those of the statements below it, and whether a read of this round holds one.
     known: events::Records,
@@ -1122,6 +1126,7 @@ impl<'a> Pass<'a> {
             marks: Vec::new(),
             facets: Vec::new(),
             written_ids: Vec::new(),
+            recorded: events::Records::default(),
             known: events::Records::default(),
             used_known: false,
             strict: false,
