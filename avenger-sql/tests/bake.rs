@@ -66,6 +66,33 @@ async fn bars(frame: DataFrame) -> Vec<String> {
     lines
 }
 
+/// A baked session merges the branches of a `UNION ALL` without tasks, so a plan with one runs
+/// where there is no Tokio runtime, as in a page.
+#[test]
+fn a_union_under_an_aggregate_runs_in_a_baked_session_without_a_runtime() {
+    use datafusion::{
+        arrow::array::{Int64Array, RecordBatch},
+        functions_aggregate::expr_fn::sum,
+        prelude::{col, lit},
+    };
+
+    let rows = futures::executor::block_on(async {
+        let session = baked_session().unwrap();
+        let column = Arc::new(Int64Array::from(vec![1, 2, 3])) as _;
+        let rows = RecordBatch::try_from_iter([("n", column)]).unwrap();
+        let rows = session.read_batch(rows).unwrap();
+        let more = (rows
+            .clone()
+            .select(vec![(col("n") + lit(10i64)).alias("n")]))
+        .unwrap();
+        let both = rows.union(more).unwrap();
+        let total = both.aggregate(vec![], vec![sum(col("n"))]).unwrap();
+        total.collect().await.unwrap()
+    });
+    let total = rows[0].column(0).as_any().downcast_ref::<Int64Array>();
+    assert_eq!(total.unwrap().values(), &[42]);
+}
+
 /// A chart whose layers share an input travels with its shared nodes and its brush, and builds
 /// the bars of the session that planned it, for an empty brush and for a brush of one species.
 #[tokio::test]

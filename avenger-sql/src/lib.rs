@@ -95,15 +95,18 @@ pub fn register_event_log(ctx: &SessionContext, log: &avenger_streaming::EventLo
 /// input to the columns that its readers read, DataFusion's pushdown of filters with the guard
 /// that keeps a predicate that names no column above an extension node, the rule that groups by the
 /// fields of a struct, such as a bin, the rule that plans an aggregate grouped by a lump
-/// without joining the lump to its rows, and `selected`, which reads a selection. Registering two
+/// without joining the lump to its rows, the rule that merges the partitions of a plan without
+/// tasks in a session of one partition, and `selected`, which reads a selection. Registering two
 /// times adds the rules once.
 pub fn register(ctx: &SessionContext) -> Result<()> {
     use avenger_datafusion_shared::{GuardedPushDownFilter, InlineShared, PruneShared};
     use avenger_datafusion_transforms::{lump::LumpAggregateFusion, StructGroupSplit};
+    use avenger_streaming::chain::ChainPartitions;
     use datafusion::{
         common::plan_err,
         execution::SessionStateBuilder,
         optimizer::{AnalyzerRule, OptimizerRule},
+        physical_optimizer::PhysicalOptimizerRule,
     };
     use std::sync::Arc;
 
@@ -151,10 +154,17 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
         // After DataFusion's rules, which inline views and coerce the types of the plan.
         analyzers.push(Arc::new(LumpAggregateFusion));
     }
+    let mut physical = state.physical_optimizers().to_vec();
+    if !(physical.iter()).any(|rule| rule.name() == ChainPartitions.name()) {
+        // Last, after the rules that add the merges of partitions. A session of one partition,
+        // as that of a page, then merges them without tasks, which need a Tokio runtime.
+        physical.push(Arc::new(ChainPartitions));
+    }
     *state = SessionStateBuilder::new_from_existing(state.clone())
         .with_query_planner(Arc::new(QueryPlanner))
         .with_analyzer_rules(analyzers)
         .with_optimizer_rules(rules)
+        .with_physical_optimizer_rules(physical)
         .build();
     // `selected`, which a read of a selection plans, and the rewrite that names a selection that
     // a run did not bind.
