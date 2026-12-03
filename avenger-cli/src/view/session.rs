@@ -23,14 +23,15 @@
 //! log holds through the edits of the chart's files and through a project that opens again, so
 //! a chart keeps the events of its window. A table without charts follows no event.
 //!
-//! A window follows the `SET`s with a schedule of its script through the same graph, which
-//! holds the value of each one between its ticks. The window tells the session the periods that
-//! are due, the session gives the graph the frames of events that the window held and then the
-//! tick, and it runs the graph again when a statement gave its variable another value. A run
-//! that gives the rows of the run before shows nothing. The values hold through the edits of
+//! A window follows the statements with a schedule of its script, the `SET`s and the temporary
+//! tables, through the same graph, which holds the value or the rows of each one between its
+//! ticks. The window tells the session the periods that are due, the session gives the graph
+//! the frames of events that the window held and then the tick, and it runs the graph again
+//! when a statement gave its variable another value or its table other rows. A run that gives
+//! the rows of the run before shows nothing. The values and the rows hold through the edits of
 //! the chart's files and through a project that opens again: the graph of the next run starts
-//! from them, and runs each statement once, as every graph does at its start. A table without
-//! charts follows no schedule.
+//! from them, and runs each statement once, as every graph does at its start. A table whose
+//! columns an edit changed starts without a row. A table without charts follows no schedule.
 //!
 //! A window shows a query with the queries of its file that change it and that it changes, as
 //! avenger-sql-project's `connected_queries` tells them. The units of a file are the cells of a
@@ -357,9 +358,9 @@ impl Session {
         self.graph().is_some_and(ChartGraph::reads_events)
     }
 
-    /// The periods of the `SET`s with a schedule of the graph of the last run, so the window
-    /// keeps a timer for each period of milliseconds, and tells the session its frames for the
-    /// period of each frame. A table without charts has no graph, so it has no schedule.
+    /// The periods of the statements with a schedule of the graph of the last run, so the
+    /// window keeps a timer for each period of milliseconds, and tells the session its frames
+    /// for the period of each frame. A table without charts has no graph, so it has no schedule.
     pub fn periods(&self) -> BTreeSet<Period> {
         self.graph().map(ChartGraph::periods).unwrap_or_default()
     }
@@ -374,12 +375,12 @@ impl Session {
         self.ticked(frames, &BTreeSet::new()).await
     }
 
-    /// What a tick of the `SET`s with a schedule whose periods are `periods` does to the chart,
-    /// after the frames `frames` of the events that the window held, which go to the graph
-    /// first, as [`Session::pushed`] gives them. The graph runs the statements that are due, and
-    /// when one gave its variable another value, or a frame changed a table that the graph
-    /// reads, the graph runs again, once. A run that gives the rows of the run before shows
-    /// nothing, as a tick whose values come out the same does.
+    /// What a tick of the statements with a schedule whose periods are `periods` does to the
+    /// chart, after the frames `frames` of the events that the window held, which go to the
+    /// graph first, as [`Session::pushed`] gives them. The graph runs the statements that are
+    /// due, and when one gave its variable another value or its table other rows, or a frame
+    /// changed a table that the graph reads, the graph runs again, once. A run that gives the
+    /// rows of the run before shows nothing, as a tick whose values come out the same does.
     pub async fn ticked(
         &mut self,
         frames: Vec<RecordBatch>,

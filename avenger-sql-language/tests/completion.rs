@@ -809,6 +809,13 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
         lines.detail.as_deref(),
         Some("STRUCT<x FLOAT64, y FLOAT64>")
     );
+    // The same after a struct column of the events since the last tick of a statement.
+    let (completions, _) = complete(&format!(
+        "{EVENT_MARKS}CREATE TEMP TABLE picked (species STRING) OPTIONS (every = 'frame') AS (
+  FROM avenger.new_events |> WHERE type = 'click' |> SELECT keys.$0
+)"
+    ));
+    assert_eq!(labels(&completions, CompletionKind::Field), ["dots"]);
     // A script that reads no event completes no mark.
     let (completions, _) = complete(&format!("{EVENT_MARKS}FROM penguins |> SELECT keys.$0"));
     assert!(labels(&completions, CompletionKind::Field).is_empty());

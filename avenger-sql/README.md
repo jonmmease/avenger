@@ -271,7 +271,7 @@ FROM one_row
 - A variable has one `SET` with a schedule and no other `SET`. The `SET` stands above every read of its variable, so a read above it is an error. A `SET` with a schedule of a selection, and of a variable that a widget sets, are errors.
 - A variable without a schedule that reads the variable of a `SET` with one is computed again when that value changes, and when anything else that it reads does, as the events.
 - A run that happens once, as `avenger render` and `avenger query` do, runs the statement once, as it runs any `SET`.
-- A host runs the schedules through the graph of its charts, as `ChartQuery::chart_graph_of` builds it from `PlannedQuery::schedules`, which holds every `SET` with a schedule of the script, whether a query reads its variable or not. The graph holds the value of each one, a host tells it the periods that are due with `ChartGraph::tick`, and the file of a baked graph holds the statements, so a page runs them.
+- A host runs the schedules through the graph of its charts, as `ChartQuery::chart_graph_of` builds it from `PlannedQuery::schedules`, which holds every statement with a schedule of the script, whether a query reads its variable or its table or not. The graph holds the value of each one, a host tells it the periods that are due with `ChartGraph::tick`, and the file of a baked graph holds the statements, so a page runs them.
 - `CURRENT_TIMESTAMP()`, `CURRENT_DATE()`, and `CURRENT_DATETIME()` in a query without a schedule are the time of each run of a live graph. In the file of a baked graph, a query that reads the time and nothing that the page changes keeps the rows of the bake, so a page reads the time through a `SET` with a schedule.
 
 ### The rows of a variable
@@ -297,6 +297,44 @@ FROM avenger.events
 - A `SET` with `events = TRUE` can read the events, its own rows among them: it runs at its periods only, and its rows run it at no other time.
 - The log holds the value as text, as it holds a key of a mark, so the variable has a type whose text gives the value again: a number, a string, a boolean, a date, or a timestamp. `events = TRUE` for a variable of another type is an error.
 - A host adds the rows while a query of its charts reads the events, and a run that happens once adds none. `Analysis::event_variables` holds the variables of a script that make rows, with their types, and `PlannedSchedule::events` tells a host that a schedule asks for them.
+
+## Tables on a schedule
+
+A temporary table with `OPTIONS (every = ...)` holds its rows between the runs of its statement, which a host runs at the ticks of its period, as it runs a `SET` with a schedule. The query of the statement reads the rows that the table held when the tick began, so the table is a state that each run steps.
+
+```sql
+DECLARE gravity FLOAT64 DEFAULT 0.5;
+
+CREATE TEMP TABLE balls (id INT64, x FLOAT64, y FLOAT64, speed FLOAT64)
+OPTIONS (every = 'frame') AS (
+  FROM avenger.previous.balls
+  |> SELECT id, x, y + speed AS y, speed + gravity AS speed
+  |> WHERE y < 400
+  |> UNION ALL (
+       FROM avenger.new_events
+       |> WHERE type = 'click'
+       |> SELECT seq AS id, px AS x, py AS y, 0.0 AS speed
+     )
+);
+
+FROM balls
+|> AGGREGATE mark_symbol(x => x, y => y) AS chart
+```
+
+A click adds a ball at the pointer. Each frame moves every ball by its speed and adds `gravity` to the speed, and a ball that passes 400 pixels leaves the table.
+
+- The statement is `CREATE TEMP TABLE name (columns) OPTIONS (every = ...) AS (query)`. `every` is that of a `SET` with a schedule, and it is the one option: the rows of a table are no rows of the events, so `events` is an error. The column list is the type of the table for a read above the statement, so the statement takes it, with `AS` and a query, whose rows take the names and the types of the list as those of any `CREATE TEMP TABLE` with columns do.
+- The table is the one table of its name: the statement takes no `OR REPLACE` and no `IF NOT EXISTS`, and no other statement creates a table of the name.
+- The plain name of the table is its rows of now. A read of it stands below the statement, and a read above the statement, and in the statement's own query, is an error.
+- `avenger.previous.name` in a `FROM` is the rows that the table `name` with a schedule held when the latest tick began. Any statement reads it, above the table or below it, and the table's own query. In an expression, `avenger.previous.name` is the value that the variable `name` of a `SET` with a schedule had when the latest tick began, which is the first value of the variable before the first tick. The path ignores case, and a name without a schedule there is an error.
+- The table has no row before its first run, and `avenger.previous.name` has no row in that run. A branch of the query gives the table its first rows, beside the step: a branch that an event guards, as the clicks above, or that a variable guards, as `FROM one_row |> WHERE NOT avenger.previous.started |> SELECT ...` with `SET started = TRUE OPTIONS (every = 'frame')`. The variable keeps the branch to the first run, where a test of the table for no row would give the first rows again when the table loses its last row.
+- A tick runs the statements with a schedule that are due, tables and `SET`s, in the order of the script. Before the first one, the host keeps the rows of each table and the value of each variable as those of before the tick. A statement then reads the new rows and the new values of the statements above it by their plain names, and the kept ones through `avenger.previous`. So two tables that read each other through `avenger.previous` step from the same state, whichever stands first.
+- `avenger.new_events` has the columns of `avenger.events`, the fields of the marks among them, and holds the events since the latest run of the statement that reads it. The first run reads every event so far, and each event reaches the statement in one run. Only the query of a table with a schedule, or the value of a `SET` with one, reads it: a read in another statement is an error, as is a read in a temporary table that such a statement reads.
+- What reads the table runs again when a run changed its rows, and a run that gives the rows that the table holds runs nothing. A query without a schedule that reads `avenger.previous` runs again when the kept rows or values changed.
+- A run that fails ends its tick with its error. The table keeps the rows that it held, the statements below it do not run in that tick, and the statements above it keep their new rows and values.
+- A run that happens once, as `avenger render` and `avenger query` do, runs each statement once, in the order of the script: `PlannedQuery::run_plan` gives the plan of the query over the rows of that run of each table. The rows of before are none there, and the events are those of the log, which has none.
+- The plans of an analysis scan stand-ins: `ScheduledRows` for the rows of a table, with its name and its `Tick`, now or before, and `NewEvents` for the events since the last tick. `scheduled_reads` and `reads_new_events` give those that a plan scans, and a host puts its own tables in their place with `replace_held`. `StatementPlan::Table` holds the plan of a table's statement, and `PlannedSchedule::table` holds it for a host, among the `SET`s of `PlannedQuery::schedules`, in the order of the script.
+- `ChartQuery::chart_graph_of` builds the graph that holds the rows, and `ChartGraph::tick` steps them. The file of a baked graph holds the statements, and its tables start without a row, so a page steps them from its first run. A window of `avenger view` keeps the rows of a table through an edit of its script while the columns of the table stay the same.
 
 ## Compositions
 
