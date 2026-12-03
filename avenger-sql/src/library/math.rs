@@ -71,6 +71,13 @@ pub(super) fn functions() -> Vec<Function> {
             f::ceil,
         )
         .example("CEILING(1.2)", "2.0"),
+        Function::scalar(
+            "RAND",
+            "Returns a number of chance, at least 0 and less than 1, a new one for each row and \
+             for each run.",
+        )
+        .form("() -> FLOAT64", |_| Ok(f::random()))
+        .safe(),
         Function::scalar("SQRT", "Returns the square root of a number.")
             .param("x", "The number.")
             .form(&format!("(x: T) -> T where T: {FLOATS}"), |call| {
