@@ -2088,6 +2088,19 @@ impl Pass<'_> {
                 false => Owner::Composition,
             };
             self.owner_id(list.as_ref(), None, owner, range);
+            if super::events::is_facet(fname) {
+                // The key of a facet is its second argument, or the argument `key`.
+                let key = (args.iter())
+                    .find(|(name, _)| {
+                        (name.as_deref()).is_some_and(|name| name.eq_ignore_ascii_case("key"))
+                    })
+                    .or_else(|| args.iter().filter(|(name, _)| name.is_none()).nth(1));
+                let key = match key {
+                    Some((_, Arg::Value(key))) => Some(key.clone()),
+                    _ => None,
+                };
+                self.event_facet(list.as_ref(), key.as_ref(), arg_scope, range);
+            }
         }
         // A layer moves the widgets of its charts into the plot of its marks, so widgets alone
         // have no plot.

@@ -812,4 +812,17 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
     // A script that reads no event completes no mark.
     let (completions, _) = complete(&format!("{EVENT_MARKS}FROM penguins |> SELECT keys.$0"));
     assert!(labels(&completions, CompletionKind::Field).is_empty());
+    // The facets with an `id` after `facet.`, each with the struct of its key, also of a
+    // statement below the read.
+    let (completions, _) = complete(
+        "FROM avenger.events |> SELECT facet.$0;
+FROM penguins
+|> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, id => 'dots') AS chart
+   GROUP BY island, species
+|> AGGREGATE facet_column(chart, island, id => 'by_island') AS chart GROUP BY species
+|> AGGREGATE facet_row(chart, species) AS chart",
+    );
+    assert_eq!(labels(&completions, CompletionKind::Field), ["by_island"]);
+    let facet = item(&completions, "by_island").unwrap();
+    assert_eq!(facet.detail.as_deref(), Some("STRUCT<island STRING>"));
 }

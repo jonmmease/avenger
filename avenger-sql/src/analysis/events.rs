@@ -1,6 +1,6 @@
-//! The reads of the built-in table of events, [`super::EVENTS`]: the marks whose fields a read
-//! holds in its struct columns, the fields as casts of the text of the log, and the check of the
-//! queries that do not run incrementally.
+//! The reads of the built-in table of events, [`super::EVENTS`]: the marks and the facets whose
+//! fields a read holds in its struct columns, the fields as casts of the text of the log, and the
+//! check of the queries that do not run incrementally.
 
 use std::collections::HashSet;
 
@@ -36,15 +36,42 @@ pub(super) enum StructColumn {
     Keys,
     /// The position of the pointer through the scales of a mark, by the `id` of the mark.
     Inverted,
+    /// The key of the panel under the pointer, by the `id` of its facet.
+    Facet,
+}
+
+/// A part of the charts of a script whose `id` names a field of a struct column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    Mark,
+    Facet,
+}
+
+impl Part {
+    fn noun(self) -> &'static str {
+        match self {
+            Part::Mark => "mark",
+            Part::Facet => "facet",
+        }
+    }
 }
 
 impl StructColumn {
-    const ALL: [Self; 2] = [Self::Keys, Self::Inverted];
+    const ALL: [Self; 3] = [Self::Keys, Self::Inverted, Self::Facet];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Keys => events::KEYS,
             Self::Inverted => events::INVERTED,
+            Self::Facet => events::FACET,
+        }
+    }
+
+    /// The part whose `id` names a field of the column.
+    fn part(self) -> Part {
+        match self {
+            Self::Keys | Self::Inverted => Part::Mark,
+            Self::Facet => Part::Facet,
         }
     }
 
@@ -78,11 +105,52 @@ impl EventMark {
         let fields = match StructColumn::of(column)? {
             StructColumn::Keys => &self.keys,
             StructColumn::Inverted => &self.positions,
+            StructColumn::Facet => return None,
         };
         let fields: Vec<Field> = (fields.iter())
             .map(|(name, ty)| Field::new(name, ty.clone(), true))
             .collect();
         (!fields.is_empty()).then(|| DataType::Struct(fields.into()))
+    }
+}
+
+/// A facet of a script that has an `id`, whose field a read of the events holds in `facet`: the
+/// struct of its key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventFacet {
+    pub id: String,
+    /// The index of the statement of the facet's call.
+    pub statement: usize,
+    /// The range of the call.
+    pub call: TextRange,
+    /// The name of the column of the facet's key, and its type.
+    pub key: (String, DataType),
+}
+
+impl EventFacet {
+    /// The type of the field of the facet in the struct column `facet` of a read of the events:
+    /// the struct of its key.
+    pub fn field_type(&self) -> DataType {
+        let (name, ty) = &self.key;
+        DataType::Struct(vec![Field::new(name, ty.clone(), true)].into())
+    }
+}
+
+/// The marks and the facets that a round of the pass recorded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Records {
+    pub marks: Vec<EventMark>,
+    pub facets: Vec<EventFacet>,
+}
+
+impl Records {
+    /// Whether the records hold a mark or a facet whose call `last` does not hold.
+    pub(super) fn grew(&self, last: &Records) -> bool {
+        let marks =
+            (self.marks.iter()).any(|mark| !last.marks.iter().any(|known| known.call == mark.call));
+        let facets = (self.facets.iter())
+            .any(|facet| !last.facets.iter().any(|known| known.call == facet.call));
+        marks || facets
     }
 }
 
@@ -124,20 +192,36 @@ pub(super) fn named_parts(statement: &SyntaxNode) -> Vec<Named> {
     found
 }
 
-/// The ids that the mark calls of `statements` write, each with the index of its statement.
-pub(super) fn written_ids(statements: &[ast::Stmt], library: &Library) -> Vec<(String, usize)> {
+/// Whether `name` is the name of a facet function, a composition that takes a key.
+pub(super) fn is_facet(name: &str) -> bool {
+    avenger_chart::functions::composition(&name.to_ascii_lowercase())
+        .is_some_and(|composition| composition.kind.takes_key())
+}
+
+/// The ids that the mark calls and the facet calls of `statements` write, each with the index of
+/// its statement.
+pub(super) fn written_ids(
+    statements: &[ast::Stmt],
+    library: &Library,
+) -> Vec<(String, usize, Part)> {
     let mut found = Vec::new();
     for (index, statement) in statements.iter().enumerate() {
         for call in (statement.syntax().descendants()).filter_map(ast::CallExpr::cast) {
             let names = call.path().and_then(|path| path.names());
-            let mark = matches!(names.as_deref(), Some([name])
-                if library.get(name).is_some_and(|function| function.family == Family::Mark));
+            let part = match names.as_deref() {
+                Some([name]) => match library.get(name).map(|function| function.family) {
+                    Some(Family::Mark) => Some(Part::Mark),
+                    Some(Family::Composition) if is_facet(name) => Some(Part::Facet),
+                    _ => None,
+                },
+                _ => None,
+            };
             let id = named(call.arg_list().as_ref(), "id").and_then(|id| match id {
                 ast::Expr::Literal(literal) => literal.string_value(),
                 _ => None,
             });
-            if let (true, Some(id)) = (mark, id) {
-                found.push((id, index));
+            if let (Some(part), Some(id)) = (part, id) {
+                found.push((id, index, part));
             }
         }
     }
@@ -225,20 +309,21 @@ fn positions(coord: CoordKind) -> [&'static str; 2] {
     }
 }
 
-/// The ids of `marks`, each once, as a list in a message.
-fn listed(marks: &[EventMark]) -> String {
+/// The ids `held` of the parts `part` of a script, each once, as a list in a message.
+fn listed(part: Part, held: impl Iterator<Item = String>) -> String {
+    let noun = part.noun();
     let mut ids: Vec<String> = Vec::new();
-    for mark in marks {
-        let id = format!("`{}`", mark.id);
+    for id in held {
+        let id = format!("`{id}`");
         if !ids.contains(&id) {
             ids.push(id);
         }
     }
     match ids.as_slice() {
-        [] => "the script defines no mark with an `id`".to_string(),
-        [only] => format!("the mark of the script with an `id` is {only}"),
+        [] => format!("the script defines no {noun} with an `id`"),
+        [only] => format!("the {noun} of the script with an `id` is {only}"),
         [rest @ .., last] => format!(
-            "the marks of the script with an `id` are {} and {last}",
+            "the {noun}s of the script with an `id` are {} and {last}",
             rest.join(", ")
         ),
     }
@@ -313,6 +398,38 @@ impl Pass<'_> {
         }
     }
 
+    /// Records the facet call at `range`, whose arguments are `list` and whose key is `key`,
+    /// when it writes an `id`. A call that lifts plans its arguments again, and the later plan
+    /// replaces the record of the call.
+    pub(super) fn event_facet(
+        &mut self,
+        list: Option<&ast::ArgList>,
+        key: Option<&Expr>,
+        scope: Scope,
+        range: TextRange,
+    ) {
+        let id = named(list, "id").and_then(|id| match id {
+            ast::Expr::Literal(literal) => literal.string_value(),
+            _ => None,
+        });
+        let (Some(id), Some(key)) = (id, key) else {
+            return;
+        };
+        let Some(data_type) = self.type_of(key, scope) else {
+            return;
+        };
+        let facet = EventFacet {
+            id,
+            statement: self.statement,
+            call: range,
+            key: (crate::functions::declaration::column_name(key), data_type),
+        };
+        match self.facets.iter_mut().find(|known| known.call == range) {
+            Some(known) => *known = facet,
+            None => self.facets.push(facet),
+        }
+    }
+
     /// The struct columns of a read of the events under the scan name `qualifier`, each with the
     /// expression of its struct over the columns of the log: for each mark that the statement
     /// names in the column, a field of the mark. A column in which the statement names no mark
@@ -335,7 +452,11 @@ impl Pass<'_> {
                 {
                     continue;
                 }
-                if let Some(field) = self.mark_field(column, &name, qualifier) {
+                let field = match column.part() {
+                    Part::Mark => self.mark_field(column, &name, qualifier),
+                    Part::Facet => self.facet_field(&name, qualifier),
+                };
+                if let Some(field) = field {
                     fields.push(field);
                 }
             }
@@ -364,37 +485,14 @@ impl Pass<'_> {
         // marks.
         let statement = self.statement;
         let above = (self.marks.iter()).filter(|mark| mark.statement < statement);
-        let below = (self.known.iter()).filter(|mark| mark.statement > statement);
+        let below = (self.known.marks.iter()).filter(|mark| mark.statement > statement);
         let marks: Vec<EventMark> = (above.chain(below))
             .filter(|mark| mark.id.eq_ignore_ascii_case(&name.id))
             .cloned()
             .collect();
         self.used_known |= marks.iter().any(|mark| mark.statement > statement);
         let Some(first) = marks.first() else {
-            let written = (self.written_ids.iter())
-                .find(|(id, at)| id.eq_ignore_ascii_case(&name.id) && *at >= statement)
-                .cloned();
-            let message = match written {
-                // The statement waits for the record of the mark, which a next round holds.
-                Some(_) if !self.strict => {
-                    self.waited = true;
-                    return None;
-                }
-                Some((id, at)) => self.cycle(&id, at),
-                None => {
-                    let held: Vec<EventMark> = (self.marks.iter())
-                        .chain(self.known.iter().filter(|mark| mark.statement >= statement))
-                        .cloned()
-                        .collect();
-                    format!(
-                        "No mark has the id `{}`, which this path names in `{}`: {}",
-                        name.id,
-                        column.name(),
-                        listed(&held)
-                    )
-                }
-            };
-            self.missing.push((name.clone(), message));
+            self.unheld(name);
             return None;
         };
         if let Some(other) = marks.iter().find(|mark| mark.id != first.id) {
@@ -452,6 +550,7 @@ impl Pass<'_> {
                     .collect();
                 (log(events::MARK).eq(id), fields)
             }
+            StructColumn::Facet => return None,
             StructColumn::Inverted => {
                 // The place of the mark among the layers of the plot under the pointer, whose
                 // positions are two texts for each layer.
@@ -475,33 +574,144 @@ impl Pass<'_> {
         Some((first.id.clone(), field))
     }
 
-    /// The reason that the statement that the pass plans holds no record of the mark `id` of
-    /// the statement `mark`, which is not above it, after the rounds: the statement of the mark
-    /// waits for a name whose type this statement gives, so the two wait for each other. The
-    /// reason names the declaration that ends the wait.
-    fn cycle(&self, id: &str, mark: usize) -> String {
-        if mark == self.statement {
-            return format!(
-                "The statement of the mark `{id}` reads the events of the mark, and a statement \
-                 can't wait for its own marks: read the events in a statement above it, in the \
-                 `SET` of a variable whose `DECLARE` has a type or in a temporary table that \
-                 declares its columns"
+    /// The field of the facet that `name` names in `facet`, with the `id` of the facet, or
+    /// `None` with the reason in `missing`.
+    fn facet_field(&mut self, name: &Named, qualifier: &TableReference) -> Option<(String, Expr)> {
+        let statement = self.statement;
+        let above = (self.facets.iter()).filter(|facet| facet.statement < statement);
+        let below = (self.known.facets.iter()).filter(|facet| facet.statement > statement);
+        let facets: Vec<EventFacet> = (above.chain(below))
+            .filter(|facet| facet.id.eq_ignore_ascii_case(&name.id))
+            .cloned()
+            .collect();
+        self.used_known |= facets.iter().any(|facet| facet.statement > statement);
+        let Some(first) = facets.first() else {
+            self.unheld(name);
+            return None;
+        };
+        if let Some(other) = facets.iter().find(|facet| facet.id != first.id) {
+            self.error_once(
+                name.at,
+                format!(
+                    "The ids `{}` and `{}` of two facets differ only in case, and the name of a \
+                     field ignores case: give one of the facets another `id`",
+                    first.id, other.id
+                ),
             );
         }
-        match self.waited_for(mark) {
+        if facets.iter().any(|facet| facet.key != first.key) {
+            self.error_once(
+                name.at,
+                format!(
+                    "Two facets have the id `{}`, and their keys differ in name or in type, so \
+                     the field has no one type: give one of the facets another `id`",
+                    first.id
+                ),
+            );
+        }
+        let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
+        // The place of the facet among the facets around the plot under the pointer, whose
+        // keys are one text for each.
+        let place = datafusion::logical_expr::cast(
+            array_position(log(events::PLOT_FACETS), lit(first.id.clone()), lit(1_i64)),
+            DataType::Int64,
+        );
+        let (key, ty) = &first.key;
+        let text = array_element(log(events::FACET_TEXTS), place.clone());
+        let value = match can_cast_types(&DataType::Utf8, ty) {
+            true => try_cast(text, ty.clone()),
+            false => text,
+        };
+        let fields = vec![lit(key.clone()), value];
+        let field = when(place.is_not_null(), core::named_struct(fields))
+            .end()
+            .ok()?;
+        Some((first.id.clone(), field))
+    }
+
+    /// The path of `name` names a part of which the pass holds no record. In a round that is not
+    /// strict, the statement waits where a statement at or below it writes the `id`. Otherwise
+    /// the reason is in `missing`, which is an error where the path then reads no field.
+    fn unheld(&mut self, name: &Named) {
+        let statement = self.statement;
+        let part = name.column.part();
+        let written = (self.written_ids.iter())
+            .find(|(id, at, kind)| {
+                *kind == part && id.eq_ignore_ascii_case(&name.id) && *at >= statement
+            })
+            .cloned();
+        let message = match written {
+            // The statement waits for the record, which a next round holds.
+            Some(_) if !self.strict => {
+                self.waited = true;
+                return;
+            }
+            Some((id, at, _)) => self.cycle(part, &id, at),
+            None => {
+                let held: Vec<String> = match part {
+                    Part::Mark => (self.marks.iter())
+                        .chain((self.known.marks.iter()).filter(|mark| mark.statement >= statement))
+                        .map(|mark| mark.id.clone())
+                        .collect(),
+                    Part::Facet => (self.facets.iter())
+                        .chain(
+                            (self.known.facets.iter()).filter(|facet| facet.statement >= statement),
+                        )
+                        .map(|facet| facet.id.clone())
+                        .collect(),
+                };
+                // A mark has its fields in the other columns.
+                let mark = (self.written_ids.iter()).any(|(id, _, kind)| {
+                    part == Part::Facet && *kind == Part::Mark && id.eq_ignore_ascii_case(&name.id)
+                });
+                let note = match mark {
+                    true => format!(
+                        ". `{}` is the `id` of a mark, whose fields are in `keys` and `inverted`",
+                        name.id
+                    ),
+                    false => String::new(),
+                };
+                format!(
+                    "No {} has the id `{}`, which this path names in `{}`: {}{note}",
+                    part.noun(),
+                    name.id,
+                    name.column.name(),
+                    listed(part, held.into_iter())
+                )
+            }
+        };
+        self.missing.push((name.clone(), message));
+    }
+
+    /// The reason that the statement that the pass plans holds no record of the mark or the
+    /// facet `id` of the statement `at`, which is not above it, after the rounds: the statement
+    /// of the part waits for a name whose type this statement gives, so the two wait for each
+    /// other. The reason names the declaration that ends the wait.
+    fn cycle(&self, part: Part, id: &str, at: usize) -> String {
+        let noun = part.noun();
+        if at == self.statement {
+            return format!(
+                "The statement of the {noun} `{id}` reads the events of the {noun}, and a \
+                 statement can't wait for its own {noun}s: read the events in a statement above \
+                 it, in the `SET` of a variable whose `DECLARE` has a type or in a temporary \
+                 table that declares its columns"
+            );
+        }
+        match self.waited_for(at) {
             Some(Untyped::Variable(name)) => format!(
-                "The statement of the mark `{id}` reads the variable `{name}`, and `{name}` \
-                 takes its type from this read of the events of the mark: give the `DECLARE` of \
-                 `{name}` a type, as `DECLARE {name} STRING DEFAULT ...`"
+                "The statement of the {noun} `{id}` reads the variable `{name}`, and `{name}` \
+                 takes its type from this read of the events of the {noun}: give the `DECLARE` \
+                 of `{name}` a type, as `DECLARE {name} STRING DEFAULT ...`"
             ),
             Some(Untyped::Table(name)) => format!(
-                "The statement of the mark `{id}` reads the table `{name}`, and the columns of \
-                 `{name}` take their types from this read of the events of the mark: declare \
-                 the columns of `{name}`, as `CREATE TEMP TABLE {name} (column TYPE, ...) AS ...`"
+                "The statement of the {noun} `{id}` reads the table `{name}`, and the columns \
+                 of `{name}` take their types from this read of the events of the {noun}: \
+                 declare the columns of `{name}`, as `CREATE TEMP TABLE {name} (column TYPE, \
+                 ...) AS ...`"
             ),
             None => format!(
-                "The mark `{id}` is of a statement below this read that has an error, so the \
-                 read has no field of the mark"
+                "The {noun} `{id}` is of a statement below this read that has an error, so the \
+                 read has no field of the {noun}"
             ),
         }
     }
@@ -568,9 +778,13 @@ impl Pass<'_> {
     pub(super) fn struct_column_help(&self, name: &str) -> Option<String> {
         let column = StructColumn::of(name)?;
         self.events.as_ref()?;
+        let (noun, id) = match column.part() {
+            Part::Mark => ("mark", "bars"),
+            Part::Facet => ("facet", "panels"),
+        };
         Some(format!(
-            ": a read of avenger.events has the column `{0}` in a statement that names a mark in \
-             it, as `{0}.bars`, so the statement that reads avenger.events names the mark",
+            ": a read of avenger.events has the column `{0}` in a statement that names a {noun} \
+             in it, as `{0}.{id}`, so the statement that reads avenger.events names the {noun}",
             column.name()
         ))
     }
