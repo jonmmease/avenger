@@ -3149,3 +3149,32 @@ async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
         assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
     }
 }
+
+/// The rows of a clock that asks for them hold its times: the text of a row casts back to a
+/// timestamp, one row for the start and one for each tick.
+#[tokio::test]
+async fn the_rows_of_a_clock_hold_its_times() {
+    use avenger_query_graph::chart_graph::Period;
+    let text = "DECLARE beat TIMESTAMP;\n\
+        DECLARE seen INT64;\n\
+        SET beat = CURRENT_TIMESTAMP() OPTIONS (every = 100, events = TRUE);\n\
+        SET seen = (FROM avenger.events \
+        |> WHERE variable = 'beat' AND value.beat > TIMESTAMP '2026-01-01 00:00:00+00' \
+        AND ts > TIMESTAMP '2026-01-01 00:00:00+00' |> AGGREGATE COUNT(*));\n\
+        FROM host |> WHERE v <= seen |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let mut charts = Vec::new();
+    for seen in 1..=3 {
+        charts.push(chart_with(&project, text, &[("seen", seen)]).await);
+    }
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        assert!(first_chart(graph).await == charts[0], "{kind}");
+        for chart in &charts[1..] {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            assert!(tick(graph, Period::Millis(100)).await, "{kind}");
+            assert!(first_chart(graph).await == *chart, "{kind}");
+        }
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
