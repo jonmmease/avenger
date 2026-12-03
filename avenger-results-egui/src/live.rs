@@ -21,7 +21,7 @@ use avenger_chart_app::{
 };
 use avenger_common::cursor::CursorIcon;
 use avenger_common::time::Instant;
-use avenger_eventstream::window::{Key, MouseButton, WindowEvent, WindowResizeEvent};
+use avenger_eventstream::window::{Key, MouseButton, NamedKey, WindowEvent, WindowResizeEvent};
 
 use avenger_style::{Cascade, Preferences};
 use avenger_typst_label::LabelEngine;
@@ -487,9 +487,14 @@ impl LiveChart {
                 }
                 egui::Event::Text(text) if keyboard => {
                     for c in text.chars() {
-                        let text = Some(c.to_string());
-                        events.push(input::key_event(Key::Character(c), true, text));
-                        events.push(input::key_event(Key::Character(c), false, None));
+                        // The space bar is a named key with its text, as in a window of winit
+                        // and in a page, so a row of the events names it `Space` in each.
+                        let key = match c {
+                            ' ' => Key::Named(NamedKey::Space),
+                            c => Key::Character(c),
+                        };
+                        events.push(input::key_event(key, true, Some(c.to_string())));
+                        events.push(input::key_event(key, false, None));
                     }
                 }
                 egui::Event::Paste(text) if keyboard => {
