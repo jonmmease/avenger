@@ -53,6 +53,54 @@ FROM big AS p
     assert_eq!(document.definition(find(&document, "UPPER", 0)), None);
 }
 
+/// A read of `avenger.previous.name` is a use of the temporary table `name` with a schedule in
+/// a `FROM`, and of the variable `name` with a schedule in an expression.
+#[test]
+fn a_read_of_the_tick_before_goes_to_its_table_or_its_variable() {
+    let text = "DECLARE most INT64 DEFAULT 0;
+CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
+  FROM avenger.previous.steps |> SELECT n + 1 AS n
+);
+SET most = avenger.previous.most + 1 OPTIONS (every = 'frame');
+FROM steps |> WHERE n > avenger.previous.most";
+    let document = document(text);
+    let offset = |needle: &str, n: usize| usize::from(find(&document, needle, n));
+    assert_eq!(
+        target(&document, "steps", 1),
+        Some(("steps", offset("steps", 0)))
+    );
+    assert_eq!(
+        target(&document, "most", 2),
+        Some(("most", offset("most", 0)))
+    );
+    assert_eq!(
+        target(&document, "most", 3),
+        Some(("most", offset("most", 0)))
+    );
+    let ranges = |needle: &str| {
+        let found = document.references(find(&document, needle, 0));
+        (found
+            .iter()
+            .map(|reference| usize::from(reference.range.start())))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ranges("steps"),
+        (0..3).map(|n| offset("steps", n)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        ranges("most"),
+        (0..4).map(|n| offset("most", n)).collect::<Vec<_>>()
+    );
+    // A rename of the table edits its reads of the tick before.
+    let edits = document
+        .rename(find(&document, "steps", 2), "walk")
+        .unwrap();
+    assert_eq!(edited(&document, &edits), text.replace("steps", "walk"));
+    let edits = document.rename(find(&document, "most", 0), "top").unwrap();
+    assert_eq!(edited(&document, &edits), text.replace("most", "top"));
+}
+
 #[test]
 fn references_of_a_column_alias_stop_at_a_new_column_of_its_name() {
     let text = "FROM penguins

@@ -9,6 +9,9 @@
 //! A value with a [`ChartSchedule`] is that of a statement on a schedule: the graph holds it
 //! between the ticks of its period, a run computes it at no other time, and [`ChartGraph::tick`]
 //! runs the statements that a host says are due.
+//! [`ChartGraph::with_tables`] names the temporary tables with a schedule of the document, each
+//! a [`ChartTable`]: the graph holds the rows of each between the ticks, in a [`TableRows`] that
+//! the plans scan, and a tick gives a table the rows of the plan of its statement.
 //! A live graph can take the log of the events of its document: each plan that scans the log's
 //! table runs as the fronts of avenger-streaming and the rest of the plan over their tables, and
 //! [`ChartGraph::push`] gives the graph the events of a frame.

@@ -20,6 +20,7 @@ FROM penguins
 - `SET name = value OPTIONS (every = 1000)` runs the `SET` on a schedule while a window of `avenger view` or a page keeps the script open: once at the start, and then every 1000 milliseconds, or at each frame with `every = 'frame'`. What reads the variable is computed again when its value changed. The value reads what the value of any `SET` reads, and the variable itself, so `SET n = n + 1 OPTIONS (every = 1000)` counts the seconds from the `DEFAULT` of `n`, and `SET now = CURRENT_TIMESTAMP() OPTIONS (every = 'frame')` is a clock. The statement is the one `SET` of its variable and stands above every read of it. A run that happens once, as `avenger render` does, runs it once.
 - `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which the select tools of charts and the widgets write and which starts empty. `'intersect'`, the default, selects a row that the clause of every writer selects, so the brushes of several charts and the widgets of a panel narrow the rows together. `'union'` selects a row that the clause of some writer selects, and `'global'` holds one clause, which a new gesture in any chart replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark or of a widget, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, `SET` can't assign it, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
 - `CREATE TEMP TABLE t AS (query)`, or `CREATE TEMP TABLE t (columns)`, names a table for the statements after it.
+- `CREATE TEMP TABLE t (columns) OPTIONS (every = 1000) AS (query)` runs the statement on a schedule, as a `SET` with `every` does, and the table holds the rows of its latest run between the runs. "Tables on a schedule" below describes it.
 - `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO} TEMP TABLE` name a table of files for the statements after it, as in a data script below.
 - `CREATE TEMP [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query.
 - `IMPORT MODULE path [AS alias]` imports the public functions and constants of a module that the catalog holds. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions and constants.
@@ -392,9 +393,36 @@ FROM avenger.events
 - The variable has a number, a string, a boolean, a date, or a timestamp. A run that leaves the value as it is adds no row, and a variable without `events = TRUE` makes none, so a path in `value` that names it is an error.
 - The rows of a tick are one frame of events after its statements. A `SET` with `events = TRUE` that reads the events, its own rows among them, runs at its periods only. So a `SET` of each frame keeps a condition among the events: the frame in which it comes true writes one row, which a pattern reads between the clicks.
 
+## Tables on a schedule
+
+A temporary table with `OPTIONS (every = ...)` holds rows that change with time, such as the state of a simulation or the points that a reader placed. Its statement runs once at the start and then at each tick of its period, and the rows of each run are the rows of the table until the next one. The query reads `avenger.previous.balls`, the rows that the table held when the tick began, so each run steps the rows of the run before it:
+
+```sql
+CREATE TEMP TABLE balls (x FLOAT64, y FLOAT64) OPTIONS (every = 'frame') AS (
+  FROM avenger.previous.balls
+  |> SELECT x, y + 2 AS y
+  |> WHERE y < 400
+  |> UNION ALL (
+       FROM avenger.new_events
+       |> WHERE type = 'click'
+       |> SELECT px AS x, py AS y
+     )
+);
+
+FROM balls
+|> AGGREGATE mark_symbol(x => x, y => y) AS chart
+```
+
+- The statement takes the list of the table's columns, `AS`, and a query, and no `OR REPLACE` or `IF NOT EXISTS`. `every` is that of a `SET`, and the table is the one table of its name. The table has no row before its first run, and `avenger.previous.balls` has none during it, so the query gives the first rows beside the step, as a `UNION ALL` does.
+- The plain name of the table is its rows of now, in the statements below the table. `avenger.previous.name` in a `FROM` is the rows that the table `name` held when the latest tick began, in any statement, its own among them. In an expression, `avenger.previous.name` is the value that the variable `name` of a `SET` on a schedule had then, which is its `DEFAULT` before the first tick.
+- A tick runs the statements on a schedule that are due, tables and `SET`s, in the order of the script. A statement reads the new rows and the new values of the statements above it by their plain names, and the rows and the values of before the tick through `avenger.previous`. So two tables that each read the other through `avenger.previous` step together.
+- `avenger.new_events` has the columns of `avenger.events`, and holds the events since the latest run of the statement that reads it, so each event reaches the statement once. Only the query of a table or of a `SET` on a schedule reads it.
+- What reads the table is computed again when a run changed its rows, and a run that gives the same rows runs nothing. A run that fails ends its tick: its table keeps its rows, the statements below it wait for the next tick, and the statements above it keep their new rows and values.
+- A run that happens once, as `avenger render` does, runs each statement once, in the order of the script, from no row and no event. A window of `avenger view` keeps the rows of a table through an edit of its script while the columns stay the same.
+
 ## Where to look
 
-- `avenger-sql/README.md`: the language, marks, the table of events, transforms, `MATCH_RECOGNIZE`'s choices, and conformance with GoogleSQL.
+- `avenger-sql/README.md`: the language, marks, the table of events, statements on a schedule, transforms, `MATCH_RECOGNIZE`'s choices, and conformance with GoogleSQL.
 - `examples/quarto-events`: a document of charts that read the events.
 - `avenger-sql-syntax/sql.ungram`: the grammar of the subset.
 - `library::reference`: every function, its forms, and its parameters.
