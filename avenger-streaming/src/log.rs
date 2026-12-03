@@ -24,8 +24,8 @@ pub const SEQ: &str = "seq";
 
 /// The append-only log of a chart's events. It numbers each event in the order of arrival, in the
 /// column `seq` from 1, so the order of the events is a column that queries read and that has no
-/// ties. The log is also the table `events`: [`EventLog::table`] goes in avenger-sql's catalog, so
-/// batch plans read it and [`avenger_sql::streaming::split`] recognizes it.
+/// ties. The log is also the table of events: [`EventLog::table`] goes in a catalog, so batch
+/// plans read it and [`split`](crate::split()) recognizes it.
 #[derive(Clone)]
 pub struct EventLog {
     inner: Arc<Inner>,
