@@ -1,6 +1,7 @@
 //! The built-in table `avenger.events`: its columns, the state before any event, the warning of
 //! a query that doesn't run incrementally, and the fields of the marks that a statement names in
-//! the struct columns `keys` and `inverted`, over a log whose rows a test writes.
+//! the struct columns `keys` and `inverted`, over a log whose rows a test writes, also of a mark
+//! that a statement below the read defines.
 
 mod pass;
 
@@ -460,7 +461,7 @@ fn a_path_that_names_no_field_has_the_reason_at_the_name() {
     assert_eq!(at, "dot");
     assert_eq!(
         message,
-        "No mark has the id `dot`, which this path names in `keys`: the marks with an `id` above it are `dots` and `bars`"
+        "No mark has the id `dot`, which this path names in `keys`: the marks of the script with an `id` are `dots` and `bars`"
     );
     // Beside a mark that the statement names, and behind a range variable.
     let (at, _) = error(&format!(
@@ -471,22 +472,24 @@ fn a_path_that_names_no_field_has_the_reason_at_the_name() {
         error("FROM avenger.events |> WHERE inverted.dots.x > 1 |> AGGREGATE COUNT(*)");
     assert_eq!(at, "dots");
     assert!(
-        message.ends_with("the statements above it define no mark with an `id`"),
+        message.ends_with("the script defines no mark with an `id`"),
         "{message}"
     );
-    // A mark below the read.
-    let (at, message) = error(
+    // A mark of a statement below the read that has an error.
+    let errors = pass::errors(
         "FROM avenger.events |> SELECT keys.dots.species;
          FROM penguins
          |> AGGREGATE mark_symbol(
-              x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['species']
+              x => bill_length_mm, y => depth, id => 'dots', keys => ['species']
             ) AS chart",
     );
-    assert_eq!(at, "dots");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].1, "dots");
     assert_eq!(
-        message,
-        "The mark `dots` is not above this read of its events: a read holds the fields of the marks of the statements above it"
+        errors[0].0,
+        "The mark `dots` is of a statement below this read that has an error, so the read has no field of the mark"
     );
+    assert_eq!(errors[1].1, "depth");
     // A mark without keys has a position and no keys.
     let lines = "FROM penguins
          |> AGGREGATE mark_line(x => bill_length_mm, y => bill_depth_mm, id => 'lines') AS chart;";
@@ -568,4 +571,154 @@ fn a_struct_column_without_a_mark_has_the_help_of_its_rule() {
     // A script that reads no event has the plain error.
     let (_, message) = error("FROM t |> SELECT keys.bars");
     assert_eq!(message, "Unrecognized name: keys");
+}
+
+/// Bars of the penguins with the id `bars` and the key `species`, of the rows that `filter`
+/// keeps.
+fn bars(filter: &str) -> String {
+    format!(
+        "FROM penguins
+         |> WHERE {filter}
+         |> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species'])
+            AS chart"
+    )
+}
+
+/// The latest click on the bars, as a query of one value.
+const PICKED: &str = "FROM avenger.events
+|> WHERE type = 'click' AND mark = 'bars'
+|> ORDER BY seq DESC
+|> LIMIT 1
+|> SELECT keys.bars.species";
+
+#[tokio::test]
+async fn a_chart_reads_a_typed_variable_whose_set_names_the_mark_of_the_chart() {
+    let script = format!(
+        "DECLARE picked STRING;
+         SET picked = ({PICKED});
+         CREATE TEMP TABLE chart AS ({});
+         FROM one |> SELECT picked",
+        bars("picked IS NULL OR species = picked")
+    );
+    let analysis = pass::analysis(&script);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+    let marks: Vec<&str> = (analysis.event_marks.iter())
+        .map(|mark| mark.id.as_str())
+        .collect();
+    assert_eq!(marks, ["bars"]);
+    // The read holds the keys of the mark below it: the variable is the key of the latest click.
+    let click = |species: &str| event("click", Some("bars"), &[species], &[Some("bars")], &[]);
+    let catalog = logged(&[click("Adelie"), click("Gentoo")]).await;
+    let rows = table_in(&catalog, &script).await;
+    assert_eq!(values(&rows), ["Gentoo"], "{rows}");
+    // Before any event, the variable is NULL.
+    let rows = table(&script).await;
+    assert_eq!(values(&rows), [""], "{rows}");
+    // A variable whose `DECLARE` gives it a `DEFAULT` of its type.
+    let script = format!(
+        "DECLARE picked STRING DEFAULT ({PICKED});
+         {}",
+        bars("species = picked")
+    );
+    assert_eq!(pass::errors(&script), []);
+}
+
+#[test]
+fn a_chart_reads_a_table_with_columns_whose_query_names_the_mark_of_the_chart() {
+    // The read is behind two tables without columns, and the table that the chart reads
+    // declares its columns.
+    let script = format!(
+        "CREATE TEMP TABLE clicks AS (
+           FROM avenger.events
+           |> WHERE type = 'click'
+           |> SELECT seq, keys.bars.species AS species
+         );
+         CREATE TEMP TABLE latest AS (FROM clicks |> ORDER BY seq DESC |> LIMIT 1);
+         CREATE TEMP TABLE picked (species STRING) AS (FROM latest |> SELECT species);
+         {}",
+        bars("species IN (FROM picked |> SELECT species)")
+    );
+    assert_eq!(pass::errors(&script), []);
+    // The statement of the mark does not read the result of the read, so no table declares its
+    // columns.
+    let script = format!(
+        "CREATE TEMP TABLE clicks AS (
+           FROM avenger.events |> WHERE type = 'click' |> SELECT keys.bars.species AS species
+         );
+         {};
+         FROM clicks |> AGGREGATE COUNT(*) AS n GROUP BY species",
+        bars("TRUE")
+    );
+    assert_eq!(pass::errors(&script), []);
+    assert_eq!(columns(&script), ["species Utf8", "n Int64"]);
+}
+
+#[test]
+fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
+    // A `DECLARE` without a type whose `DEFAULT` names a mark below it, which reads the
+    // variable.
+    let errors = pass::errors(&format!(
+        "DECLARE picked DEFAULT ({PICKED});
+         {}",
+        bars("species = picked")
+    ));
+    assert_eq!(errors[0].1, "bars", "{errors:?}");
+    assert_eq!(
+        errors[0].0,
+        "The statement of the mark `bars` reads the variable `picked`, and `picked` takes its type from this read of the events of the mark: give the `DECLARE` of `picked` a type, as `DECLARE picked STRING DEFAULT ...`"
+    );
+    // A way of tables without columns from the statement of the mark back to the read.
+    let errors = pass::errors(&format!(
+        "CREATE TEMP TABLE clicks AS (
+           FROM avenger.events
+           |> WHERE type = 'click'
+           |> SELECT seq, keys.bars.species AS species
+         );
+         CREATE TEMP TABLE latest AS (FROM clicks |> ORDER BY seq DESC |> LIMIT 1);
+         {}",
+        bars("species IN (FROM latest |> SELECT species)")
+    ));
+    assert_eq!(errors[0].1, "bars", "{errors:?}");
+    assert_eq!(
+        errors[0].0,
+        "The statement of the mark `bars` reads the table `latest`, and the columns of `latest` take their types from this read of the events of the mark: declare the columns of `latest`, as `CREATE TEMP TABLE latest (column TYPE, ...) AS ...`"
+    );
+    // A statement that reads the events of its own mark.
+    let (at, message) = error(&bars(&format!("species = ({PICKED})")));
+    assert_eq!(at, "bars");
+    assert_eq!(
+        message,
+        "The statement of the mark `bars` reads the events of the mark, and a statement can't wait for its own marks: read the events in a statement above it, in the `SET` of a variable whose `DECLARE` has a type or in a temporary table that declares its columns"
+    );
+}
+
+#[test]
+fn the_generated_ids_of_a_script_of_several_rounds_are_those_of_one_round() {
+    let dots = "FROM penguins
+         |> AGGREGATE mark_symbol(
+              x => bill_length_mm, y => bill_depth_mm, tools => [select(f)]
+            ) AS chart";
+    let analysis = pass::analysis(&format!(
+        "DECLARE f SELECTION;
+         DECLARE picked STRING;
+         SET picked = ({PICKED});
+         {dots};
+         {};
+         {dots}",
+        bars("picked IS NULL OR species = picked")
+    ));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let marks: Vec<&str> = (analysis.event_marks.iter())
+        .map(|mark| mark.id.as_str())
+        .collect();
+    assert_eq!(marks, ["mark_symbol_1", "bars", "mark_symbol_2"]);
 }
