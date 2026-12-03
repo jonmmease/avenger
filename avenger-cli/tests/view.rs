@@ -1952,3 +1952,50 @@ FROM vega_datasets.cars |> WHERE wider OR Origin = 'USA'
     }
     assert!(session.ticked(Vec::new(), &frame).await.is_none());
 }
+
+/// The charts of a file that read one temporary table with a schedule read the same rows: a
+/// tick steps the table once, whatever the number of the charts, and both sections show its
+/// rows. The table keeps its rows through an edit of the file, as that of one chart does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_charts_of_a_column_read_one_table_with_a_schedule() {
+    use avenger_query_graph::chart_graph::Period;
+    use std::collections::BTreeSet;
+    let text = "\
+CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
+    FROM avenger.previous.steps |> SELECT n + 1 AS n
+    |> UNION ALL (FROM one_row |> SELECT 0 AS n)
+);
+FROM steps |> AGGREGATE mark_symbol(x => n, y => n) AS chart;
+
+FROM steps |> WHERE n > 0 |> AGGREGATE mark_symbol(x => n, y => n) AS chart
+";
+    let (_directory, root) = project();
+    let path = root.join("charts/stepped.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let column = column_of(first);
+    assert_eq!(
+        shown(&column.sections),
+        [("query 1", "ran"), ("query 2", "ran")]
+    );
+    assert_eq!(section_rows(&column.sections, "query 1").await, 1);
+    assert_eq!(section_rows(&column.sections, "query 2").await, 0);
+    let frame = BTreeSet::from([Period::Frame]);
+    assert_eq!(session.periods(), frame);
+    for rows in [2, 3] {
+        let Some(Outcome::Sections(sections)) = session.ticked(Vec::new(), &frame).await else {
+            panic!("the tick changes the sections");
+        };
+        assert_eq!(shown(&sections), [("query 1", "ran"), ("query 2", "ran")]);
+        assert_eq!(section_rows(&sections, "query 1").await, rows);
+        assert_eq!(section_rows(&sections, "query 2").await, rows - 1);
+    }
+    // The graph of the file after an edit starts from the three rows, and steps them once.
+    let edited = format!("{text}\n");
+    let outcomes = edit(&mut session, &root, "charts/stepped.av.sql", &edited).await;
+    let [Outcome::Column(column)] = outcomes.as_slice() else {
+        panic!("a column: {:?}", kinds(&outcomes));
+    };
+    assert_eq!(section_rows(&column.sections, "query 1").await, 4);
+    assert_eq!(section_rows(&column.sections, "query 2").await, 3);
+}
