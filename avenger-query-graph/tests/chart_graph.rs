@@ -78,10 +78,17 @@ async fn graphs_of(
     values: Vec<ChartValue>,
 ) -> Graphs {
     let selections = selections.to_vec();
-    let live = ChartGraph::new(&store(), &ctx.state(), plans.clone(), year(), selections)
-        .unwrap()
-        .with_variables(variables, values)
-        .unwrap();
+    let live = ChartGraph::new(
+        &store(),
+        &ctx.state(),
+        plans.clone(),
+        year(),
+        selections,
+        None,
+    )
+    .unwrap()
+    .with_variables(variables, values)
+    .unwrap();
     let baked = live.bake(&baked_session().state()).await.unwrap();
     let encoded = baked.encode().await.unwrap();
     Graphs {

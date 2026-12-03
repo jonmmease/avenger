@@ -2448,3 +2448,122 @@ async fn the_charts_of_an_if_follow_the_variable_of_a_widget() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Frames of clicks on the bars of the keys `keys`, each after a move, and of a click on no
+/// mark, as a host captures them.
+fn clicks(keys: &[&str]) -> Vec<RecordBatch> {
+    use avenger_chart::events::{frame, types, Event};
+    let event = |at: usize, ty: &str, key: Option<&str>| Event {
+        ts: at as i64 * 16_667,
+        ty: ty.to_string(),
+        px: Some(10.0 * at as f64),
+        py: Some(20.0),
+        mark: key.map(|_| "bars".to_string()),
+        instance: key.map(|_| 0),
+        key_texts: key.iter().map(|key| Some(key.to_string())).collect(),
+        plot_marks: vec![Some("bars".to_string())],
+        inverted_texts: vec![None, None],
+        ..Event::default()
+    };
+    let mut frames = Vec::new();
+    for (at, key) in keys.iter().enumerate() {
+        frames.push(frame(&[event(at, types::CURSOR_MOVED, None)]));
+        frames.push(frame(&[
+            event(at, types::MOUSE_DOWN, Some(key)),
+            event(at, types::MOUSE_UP, Some(key)),
+            event(at, types::CLICK, Some(key)),
+        ]));
+    }
+    frames.push(frame(&[event(keys.len(), types::CLICK, None)]));
+    frames
+}
+
+/// The chart of `graph` for no clause and the first values of its variables.
+async fn first_chart(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Vec<u8> {
+    let (clauses, values) = (Default::default(), Default::default());
+    chart_bytes(&graph.run(&clauses, &values, None).await.unwrap()[0])
+}
+
+/// The latest click on the bars of `host`, as a query of one value, the key of the bar.
+const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark = 'bars' \
+                       |> ORDER BY seq DESC |> LIMIT 1";
+
+/// A value, a temporary table, and a chart that read the events follow the frames that a host
+/// pushes to the live graph of their document: after each frame, the graph builds the chart of
+/// a run of the script over the log, and no plan of it reads every event again.
+#[tokio::test]
+async fn a_live_graph_follows_the_frames_of_the_events() {
+    let texts = [
+        // The value of a variable, which the chart of the mark below it reads.
+        format!(
+            "DECLARE picked STRING;\n\
+             SET picked = ({CLICKED} |> SELECT keys.bars.k);\n\
+             FROM host |> WHERE picked IS NULL OR k = picked \
+             |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
+        ),
+        // A temporary table with columns.
+        format!(
+            "CREATE TEMP TABLE picked (k STRING) AS ({CLICKED} |> SELECT keys.bars.k AS k);\n\
+             FROM host |> WHERE k IN (FROM picked |> SELECT k) \
+             |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
+        ),
+        // A chart of the events.
+        "FROM avenger.events |> WHERE type = 'click' \
+         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark, 'none') AS target \
+         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart"
+            .to_string(),
+        // A value that joins a table of the script after a front.
+        format!(
+            "DECLARE total INT64;\n\
+             SET total = ({CLICKED} |> JOIN host AS h ON h.k = keys.bars.k \
+                          |> AGGREGATE SUM(h.v));\n\
+             FROM host |> WHERE total IS NULL OR v <= total \
+             |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
+        ),
+    ];
+    for text in &texts {
+        let (_root, project) = one_partition().await;
+        let run = || async {
+            let query = project.run_chart(CHART, text).await.unwrap();
+            chart_bytes(&query.collect().await.unwrap())
+        };
+        let queries = [project.run_chart(CHART, text).await.unwrap()];
+        let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+        assert!(graph.reads_events(), "{text}");
+        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{text}");
+        let mut charts = vec![run().await];
+        assert_eq!(first_chart(&graph).await, charts[0], "{text}");
+        for frame in clicks(&["a", "b", "b", "c", "a"]) {
+            let changed = graph.push(frame).await.unwrap();
+            let want = run().await;
+            assert_eq!(first_chart(&graph).await, want, "{text}");
+            if charts.last() != Some(&want) {
+                assert!(changed, "{text}");
+                charts.push(want);
+            }
+        }
+        // The charts follow the clicks: the first chart and those of some clicks.
+        assert!(charts.len() >= 3, "{text}: {} charts", charts.len());
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{text}");
+        assert_eq!(project.events().len(), 21);
+    }
+}
+
+/// A chart that reads no event computes nothing for a frame: the push changes no table, and a
+/// run after it reads the results that the store keeps.
+#[tokio::test]
+async fn a_chart_that_reads_no_event_runs_nothing_for_a_frame() {
+    let (_root, project, scans) = project().await;
+    let text = "FROM host |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert!(!graph.reads_events());
+    let chart = first_chart(&graph).await;
+    let scanned = scans.load(Ordering::SeqCst);
+    for frame in clicks(&["a", "b"]) {
+        assert!(!graph.push(frame).await.unwrap());
+    }
+    assert_eq!(first_chart(&graph).await, chart);
+    assert_eq!(scans.load(Ordering::SeqCst), scanned);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}

@@ -1225,6 +1225,7 @@ name = "avenger-query-graph"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "avenger-chart",
  "avenger-chart-datafusion",
  "avenger-common",
  "avenger-datafusion-if",
@@ -1235,6 +1236,7 @@ dependencies = [
  "avenger-selection-datafusion",
  "avenger-sql",
  "avenger-sql-syntax",
+ "avenger-streaming",
  "datafusion",
  "datafusion-proto-common",
  "futures",
@@ -1453,6 +1455,7 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-language",
  "avenger-sql-syntax",
+ "avenger-streaming",
  "avenger-style",
  "avenger-typst-label",
  "bytes",

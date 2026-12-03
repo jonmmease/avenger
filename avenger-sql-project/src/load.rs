@@ -63,6 +63,9 @@ pub struct LoadedProject {
     charts: std::sync::Mutex<BTreeMap<String, ChartTables>>,
     /// The results of the chart queries' runs, which later runs reuse.
     store: avenger_query_graph::ResultStore,
+    /// The log of the events of the project's charts, which is the session's table
+    /// `avenger.events`.
+    events: avenger_streaming::EventLog,
 }
 
 /// What the project keeps of a chart script by its path: its own tables of files, as its last
@@ -259,6 +262,7 @@ impl LoadedProject {
     /// read.
     pub async fn load(files: ProjectFiles, ctx: SessionContext) -> Result<Self, ProjectError> {
         avenger_sql::register(&ctx).map_err(ProjectError::Session)?;
+        let events = avenger_sql::register_events(&ctx).map_err(ProjectError::Session)?;
         files.source().register(&ctx);
         let (texts, modules) = read(&files).await?;
         let graph = graph(&files, &texts, &modules, &default_schema(&ctx));
@@ -271,6 +275,7 @@ impl LoadedProject {
             scripts: BTreeMap::new(),
             charts: Default::default(),
             store: crate::query::store(),
+            events,
         };
         let all = project.texts.keys().cloned().collect();
         project.load_scripts(all).await;
@@ -284,6 +289,15 @@ impl LoadedProject {
     /// The session that holds the tables of the project.
     pub fn session(&self) -> &SessionContext {
         &self.ctx
+    }
+
+    /// The log of the events of the project's charts, which the session holds as the table
+    /// `avenger.events`. The scripts of the project that read the events scan its table, also
+    /// after a reload, so a host that captures the events of a chart pushes them to the chart's
+    /// graph, which appends them to this log, and the graph of a script that loads again reads
+    /// the log from its start.
+    pub fn events(&self) -> &avenger_streaming::EventLog {
+        &self.events
     }
 
     /// The dependencies of the data scripts, and their errors.
@@ -536,7 +550,7 @@ impl LoadedProject {
         let query = analysis
             .planned_statement(statement, &tables, &self.ctx, overrides)
             .await?;
-        ChartQuery::new(query, &self.ctx, &self.store).await
+        ChartQuery::new(query, &self.ctx, &self.store, &self.events).await
     }
 
     /// The variables of the chart script at `path`, whose text is `text`, and their values as its

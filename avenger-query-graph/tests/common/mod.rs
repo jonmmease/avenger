@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod events;
+
 use std::sync::Arc;
 
 use avenger_query_graph::{Inputs, ResultStore, StoreConfig};

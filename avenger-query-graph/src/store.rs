@@ -18,7 +18,7 @@ use futures::future::{BoxFuture, Shared};
 use crate::{
     cut::Kept,
     graph::{GraphId, QueryGraph},
-    key::{Identity, NodeKey},
+    key::{address, Identity, NodeKey},
     sources,
 };
 
@@ -227,6 +227,17 @@ impl ResultStore {
             if named {
                 source.version += 1;
             }
+        }
+        state.purge();
+    }
+
+    /// Report a change inside the table of `provider`, as [`ResultStore::table_changed`] does
+    /// for the providers of a name, for a table that the caller holds and that the plans of the
+    /// store's graphs scan under names of their own, as the table of a front over events.
+    pub fn provider_changed(&self, provider: &Arc<dyn TableProvider>) {
+        let mut state = self.state();
+        if let Some(source) = state.sources.get_mut(&address(provider)) {
+            source.version += 1;
         }
         state.purge();
     }
