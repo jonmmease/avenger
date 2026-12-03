@@ -66,7 +66,7 @@ use datafusion::{
 use datafusion_proto_common as protobuf;
 use prost::Message;
 
-pub use crate::scheduled::{NewEvents, TableRows};
+pub use crate::scheduled::{NewEvents, Scheduled, TableRows};
 use crate::{
     cut::{cut_requests, cut_schema, kept_table, scan_under, CutSource, Kept},
     graph::{Nodes, QueryGraph, QueryNode},
@@ -2664,18 +2664,59 @@ impl ChartGraph {
             .collect()
     }
 
-    /// Gives the variables of the statements on a schedule the values `values`, by their
-    /// names, as a host does that kept them from the graph of the document before a reload. A
-    /// value of another type than its variable's is left out. The start of the graph then runs
-    /// each statement once from these values.
-    pub fn set_scheduled_values(&self, values: &BTreeMap<String, ScalarValue>) {
-        let mut held = self.held();
+    /// What the graph holds of its statements on a schedule: the value of each variable of a
+    /// `SET`, as [`ChartGraph::scheduled_values`] gives it, and the rows of each table, each
+    /// with the number of the log's events that the runs of its statement have read.
+    pub async fn scheduled(&self) -> Scheduled {
+        let read = |events: &Option<NewEvents>| events.as_ref().map_or(0, NewEvents::read);
+        let mut kept = Scheduled::default();
+        let values = self.scheduled_values();
         for value in self.values.iter().filter(|value| value.schedule.is_some()) {
-            let (Some(kept), Some(first)) = (values.get(&value.name), &value.first) else {
+            if let Some(current) = values.get(&value.name) {
+                let held = (current.clone(), read(&value.new_events));
+                kept.values.insert(value.name.clone(), held);
+            }
+        }
+        for table in &self.tables {
+            let held = (table.rows.rows().await, read(&table.new_events));
+            kept.rows.insert(table.name.clone(), held);
+        }
+        kept
+    }
+
+    /// Gives the statements on a schedule what `kept` holds of them, by the names of their
+    /// variables and of their tables, as a host does that kept it from the graph of the
+    /// document before a reload. A value of another type than its variable's is left out, and
+    /// so are the rows of other columns than their table's: such a statement starts as the
+    /// document writes it, and its first run reads every event so far. The start of the graph
+    /// then runs each statement once from what it holds.
+    pub async fn set_scheduled(&self, kept: &Scheduled) {
+        for value in self.values.iter().filter(|value| value.schedule.is_some()) {
+            let (Some((kept, read)), Some(first)) = (kept.values.get(&value.name), &value.first)
+            else {
                 continue;
             };
             if kept.data_type() == first.data_type() {
-                held.values.insert(value.placeholder.clone(), kept.clone());
+                let held = (value.placeholder.clone(), kept.clone());
+                self.held().values.extend([held]);
+                if let Some(events) = &value.new_events {
+                    events.set_read(*read);
+                }
+            }
+        }
+        for (index, table) in self.tables.iter().enumerate() {
+            let Some((rows, read)) = kept.rows.get(&table.name) else {
+                continue;
+            };
+            if !table.rows.fits(rows) {
+                continue;
+            }
+            if let Ok(true) = table.rows.set(rows).await {
+                self.store.provider_changed(&table.rows.now());
+                self.held().moved.insert(index);
+            }
+            if let Some(events) = &table.new_events {
+                events.set_read(*read);
             }
         }
     }

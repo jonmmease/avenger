@@ -3,6 +3,7 @@
 //! latest tick began, and the events since the last tick of a statement.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -14,7 +15,7 @@ use avenger_streaming::EventLog;
 use datafusion::{
     arrow::{array::RecordBatch, compute::concat_batches, datatypes::SchemaRef},
     catalog::TableProvider,
-    common::Result,
+    common::{Result, ScalarValue},
     datasource::MemTable,
 };
 
@@ -97,6 +98,17 @@ impl TableRows {
         Ok(true)
     }
 
+    /// Whether `batches` have the columns of the table, by their names and their types.
+    pub(crate) fn fits(&self, batches: &[RecordBatch]) -> bool {
+        batches.iter().all(|batch| {
+            let (wanted, found) = (self.schema.fields(), batch.schema());
+            wanted.len() == found.fields().len()
+                && (wanted.iter().zip(found.fields())).all(|(wanted, found)| {
+                    wanted.name() == found.name() && wanted.data_type() == found.data_type()
+                })
+        })
+    }
+
     /// Keeps the rows of now as the rows of the tick before, as the start of a tick does.
     pub(crate) async fn keep(&self) {
         let now = self.rows().await;
@@ -166,5 +178,27 @@ impl NewEvents {
     /// Whether `other` is these events, as a clone is.
     pub(crate) fn same(&self, other: &NewEvents) -> bool {
         Arc::ptr_eq(&self.table, &other.table)
+    }
+}
+
+/// What a graph holds of its statements on a schedule between their ticks, as a host keeps it
+/// across a reload of its document, for the graph of the document after the reload: the
+/// counter of a document goes on, and its tables keep their rows, through an edit of its file.
+#[derive(Clone, Debug, Default)]
+pub struct Scheduled {
+    /// The value of each variable of a `SET` with a schedule, by the name of the variable,
+    /// with the number of the log's events that the runs of its statement have read, which is
+    /// 0 for a statement that does not read the events since its last tick.
+    pub values: BTreeMap<String, (ScalarValue, usize)>,
+    /// The rows of each temporary table with a schedule, by the name of the table, with the
+    /// number of the log's events that the runs of its statement have read, likewise.
+    pub rows: BTreeMap<String, (Vec<RecordBatch>, usize)>,
+}
+
+impl Scheduled {
+    /// Adds what `later` holds, in place of what this holds of the same names.
+    pub fn extend(&mut self, later: Scheduled) {
+        self.values.extend(later.values);
+        self.rows.extend(later.rows);
     }
 }
