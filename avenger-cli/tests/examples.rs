@@ -519,10 +519,9 @@ async fn the_game_of_pairs_keeps_a_pair_and_turns_two_other_cards_back() {
     // The symbols of the cards that are face up, sorted, and the number of the found cards.
     let faces = |document: &Document| -> Vec<String> {
         let table = &document.chart(9).tables()[1];
-        let values = table.column_by_name("face").expect("the column");
+        let values = table.column_by_name("symbol").expect("the column");
         let mut texts: Vec<String> = (0..table.num_rows())
             .map(|row| arrow::util::display::array_value_to_string(values, row).unwrap())
-            .filter(|face| !face.is_empty())
             .collect();
         texts.sort();
         texts
