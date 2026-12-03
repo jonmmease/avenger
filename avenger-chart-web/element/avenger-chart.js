@@ -185,8 +185,9 @@ function frame() {
  * of one graph, by the URL of its file, and the elements that name one `group`, by its name. Each
  * holds its elements, the last change of each selection, and the last change of each variable. A
  * graph's group also holds its decoded graph and the charts of its last run once it loads,
- * whether a run or a push is in progress or a run is due again, and the frames of events that
- * wait for the graph.
+ * whether a run or a push is in progress or a run is due again, the frames of events that wait
+ * for the graph, the periods of its schedules whose ticks wait for it, and what stops the
+ * timers of those schedules while they run.
  */
 const groups = new Map();
 
@@ -204,6 +205,8 @@ function join(key, element) {
       again: false,
       warm: false,
       frames: [],
+      due: new Set(),
+      timers: undefined,
     };
     groups.set(key, group);
   }
@@ -221,7 +224,72 @@ function graphOf(element) {
     group.graph = new library.ChartGraph(new Uint8Array(await response.arrayBuffer()));
     group.charts = await group.graph.run();
   })();
+  // The schedules of the graph tick while an element of the page shows it.
+  group.loaded.then(
+    () => schedule(group),
+    () => {},
+  );
   return group;
+}
+
+/**
+ * Starts the ticks of the schedules of `group`'s graph, the `SET`s of its script with
+ * `OPTIONS (every = ...)`, unless they run or no element shows the graph: a timer for each
+ * period of milliseconds, and each frame that the page draws for the period 0. A period shorter
+ * than a frame ticks once in about each frame.
+ */
+function schedule(group) {
+  if (!group.graph || group.timers || !group.elements.size) return;
+  const periods = group.graph.periods;
+  if (!periods.length) return;
+  group.timers = [];
+  for (const period of periods) {
+    if (period > 0) {
+      const timer = setInterval(() => ticked(group, period), Math.max(period, 16));
+      group.timers.push(() => clearInterval(timer));
+    } else {
+      let request;
+      const step = () => {
+        ticked(group, period);
+        request = requestAnimationFrame(step);
+      };
+      request = requestAnimationFrame(step);
+      group.timers.push(() => cancelAnimationFrame(request));
+    }
+  }
+}
+
+/** Stops the ticks of the schedules of `group`'s graph, as when its last element leaves the page. */
+function unschedule(group) {
+  for (const stop of group.timers ?? []) stop();
+  group.timers = undefined;
+  group.due.clear();
+}
+
+/**
+ * A tick of the period `period` of `group`'s schedules. A period waits once: a tick that
+ * arrives while the tick before it waits for the graph adds nothing.
+ */
+function ticked(group, period) {
+  group.due.add(period);
+  drain(group);
+}
+
+/**
+ * Runs the statements of the periods that wait in `group`, after the frames of events that
+ * waited, and tells whether one gave its variable another value. The caller holds the group's
+ * run.
+ */
+async function takeTicks(group) {
+  if (!group.due.size) return false;
+  const periods = [...group.due];
+  group.due.clear();
+  try {
+    return await group.graph.tick(periods);
+  } catch (error) {
+    console.warn("avenger-chart: the graph did not run its schedules", error);
+    return false;
+  }
 }
 
 /**
@@ -301,15 +369,17 @@ async function takeFrames(group) {
 }
 
 /**
- * Gives `group`'s graph the frames that wait, unless a run or a push is in progress, which takes
- * them when it ends, and runs the graph again when a frame changed a table that its queries read.
+ * Gives `group`'s graph the frames that wait and then the ticks that wait, unless a run or a
+ * push is in progress, which takes them when it ends, and runs the graph again when a frame
+ * changed a table that its queries read or a tick changed a value.
  */
 async function drain(group) {
-  if (group.running || !group.frames.length) return;
+  if (group.running || (!group.frames.length && !group.due.size)) return;
   group.running = true;
   let changed = false;
   try {
     changed = await takeFrames(group);
+    changed = (await takeTicks(group)) || changed;
   } finally {
     group.running = false;
   }
@@ -344,9 +414,9 @@ function applyGroup(view, group) {
 }
 
 /**
- * Runs `group`'s graph, once more for each change that arrives meanwhile and for the frames of
- * events that arrive meanwhile and change a table that it reads, and gives each element whose
- * chart changed its new chart. An element keeps the values of its widgets across the new
+ * Runs `group`'s graph, once more for each change that arrives meanwhile, for the frames of
+ * events that arrive meanwhile and change a table that it reads, and for the ticks that arrive
+ * meanwhile and change a value, and gives each element whose chart changed its new chart. An element keeps the values of its widgets across the new
  * chart, so a chart that holds a widget beside the marks that read its variable keeps the
  * widget's gesture.
  */
@@ -367,6 +437,7 @@ async function rerun(group) {
       }
       group.charts = charts;
       if (await takeFrames(group)) group.again = true;
+      if (await takeTicks(group)) group.again = true;
     } while (group.again);
   } catch (error) {
     console.warn("avenger-chart: the graph did not run", error);
@@ -530,6 +601,7 @@ class AvengerChart extends HTMLElement {
     connected.delete(this);
     if (this.group) focused(this.group, this, undefined);
     this.group?.elements.delete(this);
+    if (this.group && !this.group.elements.size) unschedule(this.group);
     this.group = undefined;
     near.unobserve(this);
     far.unobserve(this);
