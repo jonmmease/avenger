@@ -387,8 +387,9 @@ impl Session {
     ) -> Option<Outcome> {
         let graph = self.graph()?;
         let mut changed = false;
-        for frame in frames {
-            match graph.push(frame).await {
+        // The frames that waited for the pass are one push, which the graph's queries take once.
+        if !frames.is_empty() {
+            match graph.push_frames(frames).await {
                 Ok(pushed) => changed |= pushed,
                 Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
             }
