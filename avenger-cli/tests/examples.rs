@@ -598,7 +598,9 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     let mut document = Document::open(&root).await;
     let frame = Period::Frame;
     let words = |document: &Document| labels(document.chart(11));
-    let height = |document: &Document| values(document.chart(11), "height")[0];
+    // The bottom of the bird, which is 2.7 under its height: 47.3 at the start.
+    let foot = |document: &Document| values(document.chart(11), "foot")[0];
+    let waits = |document: &Document| (foot(document) - 47.3).abs() < 1e-9;
     let edges = |document: &Document| values(document.chart(11), "edge");
     // A click on the sky, away from the bird, the pipes, and the words.
     async fn click(document: &mut Document) {
@@ -614,7 +616,7 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     document.tick(Period::Millis(1500)).await;
     document.tick(frame).await;
     assert_eq!(words(&document), ["Click to start"]);
-    assert!(height(&document) == 50.0 && edges(&document).is_empty());
+    assert!(waits(&document) && edges(&document).is_empty());
 
     // A click starts the game: the number of the pipes shows, and the frames move the bird up.
     click(&mut document).await;
@@ -622,8 +624,8 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     assert_eq!(words(&document), ["0"]);
     tokio::time::sleep_until(started + Duration::from_millis(200)).await;
     document.tick(frame).await;
-    let risen = height(&document);
-    assert!(risen > 52.0 && risen < 64.0, "{risen}");
+    let risen = foot(&document);
+    assert!(risen > 49.3 && risen < 61.3, "{risen}");
 
     // A new chance is a pipe at the right edge, which the frames move left.
     document.tick(Period::Millis(1500)).await;
@@ -641,33 +643,33 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     document.push(frames).await;
     tokio::time::sleep_until(started + Duration::from_millis(1600)).await;
     document.tick(frame).await;
-    let flapped = height(&document);
+    let flapped = foot(&document);
     assert!(flapped > 0.0, "{flapped}");
     assert!(edges(&document)[0] < made[0]);
     assert_eq!(words(&document), ["0"]);
 
-    // The bird falls out of the sky. The frame of the collision writes the row of the crash,
+    // The bird falls to the bottom of the sky. The frame of the collision writes the row of the crash,
     // and the game is over in that tick: its clock stops, so the bird and the pipe stay.
     tokio::time::sleep_until(started + Duration::from_millis(2800)).await;
     document.tick(frame).await;
     assert_eq!(words(&document), ["0", "Game over"]);
-    let (fallen, stopped) = (height(&document), edges(&document));
+    let (fallen, stopped) = (foot(&document), edges(&document));
     assert!(fallen < 0.0, "{fallen}");
     tokio::time::sleep(Duration::from_millis(50)).await;
     document.tick(frame).await;
     document.tick(Period::Millis(1500)).await;
     document.tick(frame).await;
     assert_eq!(words(&document), ["0", "Game over"]);
-    assert!(height(&document) == fallen && edges(&document) == stopped);
+    assert!(foot(&document) == fallen && edges(&document) == stopped);
 
     // One more click returns to the start, and the next starts a game without the old pipes.
     click(&mut document).await;
     assert_eq!(words(&document), ["Click to start"]);
-    assert!(height(&document) == 50.0 && edges(&document).is_empty());
+    assert!(waits(&document) && edges(&document).is_empty());
     click(&mut document).await;
     document.tick(frame).await;
     assert_eq!(words(&document), ["0"]);
-    assert!(height(&document) >= 50.0 && edges(&document).is_empty());
+    assert!(foot(&document) > 47.2 && edges(&document).is_empty());
 }
 
 /// The graph of the page of the document, which the engine of Quarto writes to a file, plays
@@ -721,7 +723,8 @@ async fn the_graph_of_the_page_of_the_document_plays_the_game_of_a_bird() {
     let periods = [Period::Frame, Period::Millis(100), Period::Millis(1500)];
     assert_eq!(graph.periods(), BTreeSet::from(periods));
 
-    // The chart of the bird of a run of the graph: the chart with the column `height`.
+    // The chart of the bird of a run of the graph: the chart with the column `foot`, the bottom
+    // of the bird.
     let (clauses, variables) = (BTreeMap::new(), BTreeMap::new());
     let bird = || async {
         let ran = graph.run(&clauses, &variables, None).await.unwrap();
@@ -731,7 +734,7 @@ async fn the_graph_of_the_page_of_the_document_plays_the_game_of_a_bird() {
         });
         let found = charts.into_iter().find(|chart| {
             let mut tables = chart.tables().iter();
-            tables.any(|table| table.column_by_name("height").is_some())
+            tables.any(|table| table.column_by_name("foot").is_some())
         });
         found.expect("the chart of the bird")
     };
@@ -755,16 +758,16 @@ async fn the_graph_of_the_page_of_the_document_plays_the_game_of_a_bird() {
     assert_eq!(labels(&bird().await), ["0"]);
     tokio::time::sleep_until(started + Duration::from_millis(200)).await;
     assert!(tick(Period::Frame).await);
-    assert!(values(&bird().await, "height")[0] > 52.0);
+    assert!(values(&bird().await, "foot")[0] > 49.3);
     assert!(tick(Period::Millis(1500)).await);
     assert!(tick(Period::Frame).await);
     assert_eq!(values(&bird().await, "edge").len(), 1);
 
-    // The bird falls out of the sky, and the tick of the collision ends the game.
+    // The bird falls to the bottom of the sky, and the tick of the collision ends the game.
     tokio::time::sleep_until(started + Duration::from_millis(1700)).await;
     assert!(tick(Period::Frame).await);
     let over = bird().await;
     assert_eq!(labels(&over), ["0", "Game over"]);
-    assert!(values(&over, "height")[0] < 0.0);
+    assert!(values(&over, "foot")[0] < 0.0);
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }

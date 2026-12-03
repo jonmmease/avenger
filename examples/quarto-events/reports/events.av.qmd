@@ -607,7 +607,8 @@ CREATE TEMP TABLE game AS (
         array_concat([began], ifnull(flaps, [])) AS flaps,
 );
 
--- The bird: each flap throws it up at one speed, so its height is a sum over its flaps.
+-- The bird: each flap throws it up at one speed, so its height is a sum over its flaps. Its
+-- foot and its head are the bottom and the top of the box that its mark draws.
 CREATE TEMP TABLE bird AS (
     FROM game
     |> CROSS JOIN UNNEST(flaps) AS flapped WITH OFFSET AS n
@@ -615,6 +616,7 @@ CREATE TEMP TABLE bird AS (
     |> EXTEND timestamp_diff(ifnull(lead(flapped) OVER (ORDER BY n), clock), flapped, MILLISECOND)
         / 1000 AS secs
     |> AGGREGATE ifnull(50 + sum(56 * secs - 60 * secs * secs), 50) AS height
+    |> SELECT height - 2.7 AS foot, height + 2.7 AS head
 );
 
 -- The pipes: each new value of `gap` since the game began is a pipe, made at the right edge
@@ -630,13 +632,15 @@ CREATE TEMP TABLE pipes AS (
     |> SELECT pipe.middle, 100 - 25 * timestamp_diff(clock, pipe.made, MILLISECOND) / 1000 AS edge
 );
 
--- A crash: the bird leaves the sky, or it is in a pipe and not in its opening.
+-- A crash: the bird touches an edge of the sky or a wall of a pipe. The bird is the box that
+-- its mark draws, from 23 to 27 and from its foot to its head, and the walls are those that the
+-- marks of a pipe draw, so the test and the picture agree at any size of the chart.
 SET crashed = phase = 'playing'
     AND (
         FROM bird
-        |> LEFT JOIN pipes ON edge < 29 AND edge + 8 > 21
+        |> LEFT JOIN pipes ON edge < 27 AND edge + 8 > 23
         |> AGGREGATE logical_or(
-            height < 0 OR height > 100 OR ifnull(abs(height - middle) > 11.6, FALSE),
+            foot < 0 OR head > 100 OR ifnull(foot < middle - 15.6 OR head > middle + 15.6, FALSE),
            )
     ) OPTIONS (every = 'frame', events = TRUE);
 
@@ -646,7 +650,7 @@ CREATE TEMP TABLE words AS (
             STRUCT(
                 CAST((
                     FROM pipes
-                    |> AGGREGATE countif(edge + 8 < 21)
+                    |> AGGREGATE countif(edge + 8 < 23)
                 ) AS STRING) AS label,
                 92 AS level,
                 phase != 'ready' AS shown,
@@ -689,11 +693,13 @@ FROM (
        ) AS walls
 ) CROSS JOIN (
     FROM bird
-    |> AGGREGATE mark_symbol(
-        x => x(25, scale => scale(domain => [0, 100]), axis => FALSE),
-        y => y(height, scale => scale(domain => [0, 100]), axis => FALSE),
+    |> AGGREGATE mark_rect(
+        x => x(23, scale => scale(domain => [0, 100]), axis => FALSE),
+        x2 => 27,
+        y => y(foot, scale => scale(domain => [0, 100]), axis => FALSE),
+        y2 => head,
         fill => 'gold',
-        size => 400,
+        corner_radius => 4,
        ) AS flyer
 ) CROSS JOIN (
     FROM words
