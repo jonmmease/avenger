@@ -1,6 +1,6 @@
 //! The split of a query over the table of events: for each read of the events, the stateless
 //! stages over it and the front that reduces their rows, and the downstream that reads the fronts'
-//! outputs.
+//! outputs. The reads whose outputs are equal have one front.
 //!
 //! [`Fronts`](crate::Fronts) runs each frame's events through each read's stages once and applies
 //! the rows that they keep to its front, whose output is a small table that it maintains.
@@ -38,18 +38,20 @@ use datafusion::{
 /// A query over `events`, split for a streaming runtime.
 #[derive(Debug, Clone)]
 pub struct Split {
-    /// A front for each read of `events`, in the order of the plan.
+    /// A front for each read of `events`, in the order of the plan, and one front for the reads
+    /// whose outputs are equal nodes, as the reads of one temporary table are.
     pub fronts: Vec<FrontSplit>,
     /// The rest of the query, which reads each front's output through its slot, and joins or
     /// unions the outputs of several fronts.
     pub downstream: LogicalPlan,
     /// The downstream as the latest rows of the front's output, for a query of one front whose
-    /// output keeps its final rows, such as `MATCH_RECOGNIZE`.
+    /// output keeps its final rows, such as `MATCH_RECOGNIZE`, and that the downstream reads at
+    /// one place.
     pub latest: Option<Latest>,
 }
 
-/// A read of `events`: the stages over its scan, the front over the stages, and the slot of the
-/// front's output.
+/// A read of `events`, or several with equal outputs: the stages over its scan, the front over
+/// the stages, and the slot of the front's output.
 #[derive(Debug, Clone)]
 pub struct FrontSplit {
     /// The stages: the plan of the rows that reach the front, over the table `events`.
@@ -225,8 +227,8 @@ pub fn reads_events(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> bool
 }
 
 /// The split of `plan`, the plan of a query, whose catalog's table of events is `events`, or why
-/// it doesn't split. Each read of `events` has a front of its own, and the downstream reads the
-/// fronts' outputs.
+/// it doesn't split. Each read of `events` has a front, which the reads with equal outputs
+/// share, and the downstream reads the fronts' outputs.
 pub fn split(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> Result<Split, Rejection> {
     let mut reads = 0;
     let _ = plan.apply_with_subqueries(|node| {
@@ -245,18 +247,22 @@ pub fn split(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> Result<Spli
     if paths.len() < reads {
         return reject("a correlated subquery reads events");
     }
-    // The analyzer names each scan of a table on its own, so the output nodes of two fronts
-    // differ. Two equal ones would both read the first front's slot, which holds the same rows.
-    let mut fronts = Vec::new();
-    let mut replaced = Vec::new();
-    for (index, path) in paths.iter().enumerate() {
-        let name = match index {
+    // The analyzer names each scan of a table on its own, so the output nodes of two reads that
+    // a query writes differ. The reads of one plan that a query holds at several places, as the
+    // plan of a temporary table, have equal output nodes, which hold the same rows: a front reads
+    // no table but the events. They have one front, whose slot replaces each of them.
+    let mut fronts: Vec<FrontSplit> = Vec::new();
+    let mut replaced: Vec<LogicalPlan> = Vec::new();
+    for path in &paths {
+        let name = match fronts.len() {
             0 => "front".to_string(),
             n => format!("front_{n}"),
         };
         let (front, node) = front_of(path, &name)?;
-        fronts.push(front);
-        replaced.push(node);
+        if !replaced.contains(&node) {
+            fronts.push(front);
+            replaced.push(node);
+        }
     }
     // A function whose value changes as time passes, anywhere: a stream would read it at other
     // times than the batch plan does, and an optimized plan holds its value as a constant.
@@ -395,8 +401,17 @@ fn front_split(
 }
 
 /// The downstream as the latest rows of the front's output, when it starts with row-wise stages
-/// over `slot` and an `ORDER BY ... LIMIT` of literals.
+/// over `slot` and an `ORDER BY ... LIMIT` of literals, and reads `slot` at no other place: a
+/// runtime of the latest rows gives the slot the rows of one read.
 fn latest(downstream: &LogicalPlan, slot: &Slot) -> Option<Latest> {
+    let mut reads = 0;
+    let _ = downstream.apply_with_subqueries(|node| {
+        reads += usize::from(node == &slot.plan);
+        Ok(TreeNodeRecursion::Continue)
+    });
+    if reads != 1 {
+        return None;
+    }
     let path = path_to(downstream, &slot.plan)?;
     let mut at = path.len() - 1;
     while at > 0 && stateless(&path[at - 1]).unwrap_or(false) {

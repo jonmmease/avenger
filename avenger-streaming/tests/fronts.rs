@@ -113,6 +113,42 @@ async fn the_rest_of_the_latest_matches_reads_one_table_of_their_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_rest_reads_the_table_of_one_front_at_each_of_its_equal_reads() {
+    let ctx = context();
+    let drags = "FROM events \
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
+             PATTERN (down move+ up?) \
+             DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup')";
+    let queries = [
+        // An aggregate at two places.
+        "FROM one_row |> WITH clicks AS (FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n GROUP BY target) \
+         |> SELECT (FROM clicks |> AGGREGATE MAX(n) AS most) AS most, (FROM clicks |> AGGREGATE COUNT(*) AS targets) AS targets"
+            .to_string(),
+        // A pattern at two places, of which the first reads its latest match: the one table
+        // holds every match, and not the latest ones only.
+        format!(
+            "FROM one_row |> WITH drags AS ({drags}) \
+             |> SELECT (FROM drags |> ORDER BY last DESC |> LIMIT 1 |> SELECT last - first) AS latest, \
+                       (FROM drags |> AGGREGATE COUNT(*) AS n) AS drags"
+        ),
+    ];
+    for query in queries {
+        let log = log();
+        let plan = plan(&query, &log);
+        let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+        assert_eq!(fronts.mode(), Mode::Streaming, "{query}");
+        assert_eq!(fronts.tables().len(), 1, "{query}");
+        assert_eq!(fronts.set_params(&HashMap::new()).await.unwrap(), [0]);
+        for frame in frames(1_500, 5) {
+            log.append(frame).await.unwrap();
+            fronts.apply().await.unwrap();
+            let want = batch_rows(&ctx, &plan, None).await;
+            assert_eq!(rest_rows(&ctx, fronts.rest()).await, want, "{query}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_plan_that_doesnt_split_is_its_own_rest_over_the_table_of_the_log() {
     let ctx = context();
     let log = log();
