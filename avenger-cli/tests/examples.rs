@@ -5,7 +5,7 @@
 //! chart, as a window holds one, captures the events of each step, and each chart of each run
 //! evaluates.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,6 +23,7 @@ use avenger_eventstream::window::{
     ElementState, Key, MouseButton, NamedKey, WindowCursorMoved, WindowEvent, WindowKeyboardInput,
     WindowMouseInput,
 };
+use avenger_query_graph::chart_graph::Period;
 
 const DOCUMENT: &str = "reports/events.av.qmd";
 
@@ -132,13 +133,28 @@ impl Document {
     /// charts of the sections that each run changed.
     async fn push(&mut self, frames: Vec<RecordBatch>) {
         for frame in frames {
-            match self.session.pushed(vec![frame]).await {
-                None => {}
-                Some(Outcome::Sections(sections)) => self.take(sections),
-                Some(Outcome::Column(column)) => self.take(column.sections),
-                Some(Outcome::Failed(errors)) => panic!("the frame runs: {errors:?}"),
-                Some(_) => panic!("a frame gives the sections of the column"),
-            }
+            let outcome = self.session.pushed(vec![frame]).await;
+            self.keep(outcome);
+        }
+    }
+
+    /// A tick of the schedules of the period `period`, as a timer of a window gives it, and
+    /// keeps the charts of the sections that the run changed.
+    async fn tick(&mut self, period: Period) {
+        let periods = BTreeSet::from([period]);
+        let outcome = self.session.ticked(Vec::new(), &periods).await;
+        self.keep(outcome);
+    }
+
+    /// Keeps the charts of the sections of `outcome`, the outcome of a run after a frame or a
+    /// tick.
+    fn keep(&mut self, outcome: Option<Outcome>) {
+        match outcome {
+            None => {}
+            Some(Outcome::Sections(sections)) => self.take(sections),
+            Some(Outcome::Column(column)) => self.take(column.sections),
+            Some(Outcome::Failed(errors)) => panic!("the run fails: {errors:?}"),
+            Some(_) => panic!("a run gives the sections of the column"),
         }
     }
 }
@@ -492,4 +508,161 @@ async fn the_clicks_of_the_pen_are_the_corners_of_its_shapes() {
     let frames = pointer.tap("sheet", position, types::CLICK).await;
     document.push(frames).await;
     assert_eq!(corners(&document), 5);
+}
+
+/// The game of pairs: a click turns a card, two cards of one symbol stay face up, and two
+/// others turn back at the tick of the clock after a second.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_game_of_pairs_keeps_a_pair_and_turns_two_other_cards_back() {
+    let (_directory, root) = project();
+    let mut document = Document::open(&root).await;
+    // The symbols of the cards that are face up, sorted, and the number of the found cards.
+    let faces = |document: &Document| -> Vec<String> {
+        let table = &document.chart(9).tables()[1];
+        let values = table.column_by_name("face").expect("the column");
+        let mut texts: Vec<String> = (0..table.num_rows())
+            .map(|row| arrow::util::display::array_value_to_string(values, row).unwrap())
+            .filter(|face| !face.is_empty())
+            .collect();
+        texts.sort();
+        texts
+    };
+    let found = |document: &Document| -> usize {
+        let shades = document.column(9, "shade");
+        shades.iter().filter(|shade| *shade == "gold").count()
+    };
+    assert_eq!(document.chart(9).tables()[0].num_rows(), 16);
+    assert_eq!((faces(&document), found(&document)), (vec![], 0));
+    assert_eq!(document.column(10, "label"), ["0 turns"]);
+
+    // The cards 0 and 9 show one symbol: the pair stays face up.
+    for (card, up) in [("0", vec!["A"]), ("9", vec!["A", "A"])] {
+        let frames = click_on(document.chart(9), "cards", card).await;
+        document.push(frames).await;
+        assert_eq!(faces(&document), up);
+    }
+    assert_eq!(found(&document), 2);
+    assert_eq!(document.column(10, "label"), ["1 turns"]);
+
+    // A click on a found card is no click of a turn.
+    let frames = click_on(document.chart(9), "cards", "0").await;
+    document.push(frames).await;
+    assert_eq!(faces(&document), ["A", "A"]);
+
+    // The cards 1 and 2 show two symbols: they are face up, and a tick within the second
+    // leaves them so.
+    for (card, up) in [("1", vec!["A", "A", "B"]), ("2", vec!["A", "A", "B", "C"])] {
+        let frames = click_on(document.chart(9), "cards", card).await;
+        document.push(frames).await;
+        assert_eq!(faces(&document), up);
+    }
+    document.tick(Period::Millis(100)).await;
+    assert_eq!(faces(&document), ["A", "A", "B", "C"]);
+    // After the second, a tick of the clock turns them back, and the pair stays.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    document.tick(Period::Millis(100)).await;
+    assert_eq!(
+        (faces(&document), found(&document)),
+        (vec!["A".to_string(); 2], 2)
+    );
+    assert_eq!(document.column(10, "label"), ["2 turns"]);
+}
+
+/// The numbers of the column `column` of the first table of `chart` that has it.
+fn values(chart: &Chart, column: &str) -> Vec<f64> {
+    let table = (chart.tables().iter())
+        .find(|table| table.column_by_name(column).is_some())
+        .unwrap_or_else(|| panic!("a table of the chart has the column {column}"));
+    let values = arrow::compute::cast(table.column_by_name(column).unwrap(), &DataType::Float64);
+    values
+        .unwrap()
+        .as_primitive::<Float64Type>()
+        .values()
+        .to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start() {
+    use std::time::Duration;
+    let (_directory, root) = project();
+    let mut document = Document::open(&root).await;
+    let frame = Period::Frame;
+    let words = |document: &Document| -> Vec<String> {
+        let chart = document.chart(11);
+        let table = (chart.tables().iter())
+            .find(|table| table.column_by_name("label").is_some())
+            .expect("the table of the words");
+        let labels = table.column_by_name("label").unwrap();
+        (0..table.num_rows())
+            .map(|row| arrow::util::display::array_value_to_string(labels, row).unwrap())
+            .collect()
+    };
+    let height = |document: &Document| values(document.chart(11), "height")[0];
+    let edges = |document: &Document| values(document.chart(11), "edge");
+    // A click on the sky, away from the bird, the pipes, and the words.
+    async fn click(document: &mut Document) {
+        let mut pointer = Pointer::on(document.chart(11)).await;
+        let position = pointer.image(100.0, 500.0);
+        let frames = pointer.tap("sky", position, types::CLICK).await;
+        document.push(frames).await;
+    }
+
+    // The start: the bird waits in the middle, and the frames and the chances change nothing.
+    assert_eq!(words(&document), ["Click to start"]);
+    document.tick(frame).await;
+    document.tick(Period::Millis(1500)).await;
+    document.tick(frame).await;
+    assert_eq!(words(&document), ["Click to start"]);
+    assert!(height(&document) == 50.0 && edges(&document).is_empty());
+
+    // A click starts the game: the number of the pipes shows, and the frames move the bird up.
+    click(&mut document).await;
+    let started = tokio::time::Instant::now();
+    assert_eq!(words(&document), ["0"]);
+    tokio::time::sleep_until(started + Duration::from_millis(200)).await;
+    document.tick(frame).await;
+    let risen = height(&document);
+    assert!(risen > 52.0 && risen < 60.0, "{risen}");
+
+    // A new chance is a pipe at the right edge, which the frames move left.
+    document.tick(Period::Millis(1500)).await;
+    document.tick(frame).await;
+    let made = edges(&document);
+    assert!(
+        made.len() == 1 && made[0] > 90.0 && made[0] <= 100.0,
+        "{made:?}"
+    );
+    // A flap throws the bird up: without it, the bird is under the sky 1.4 seconds after the
+    // start.
+    tokio::time::sleep_until(started + Duration::from_millis(600)).await;
+    click(&mut document).await;
+    tokio::time::sleep_until(started + Duration::from_millis(1450)).await;
+    document.tick(frame).await;
+    let flapped = height(&document);
+    assert!(flapped > 0.0, "{flapped}");
+    assert!(edges(&document)[0] < made[0]);
+    assert_eq!(words(&document), ["0"]);
+
+    // The bird falls out of the sky. The frame of the collision writes the row of the crash,
+    // and the game is over in that tick: its clock stops, so the bird and the pipe stay.
+    tokio::time::sleep_until(started + Duration::from_millis(2800)).await;
+    document.tick(frame).await;
+    assert_eq!(words(&document), ["0", "Game over"]);
+    let (fallen, stopped) = (height(&document), edges(&document));
+    assert!(fallen < 0.0, "{fallen}");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    document.tick(frame).await;
+    document.tick(Period::Millis(1500)).await;
+    document.tick(frame).await;
+    assert_eq!(words(&document), ["0", "Game over"]);
+    assert!(height(&document) == fallen && edges(&document) == stopped);
+
+    // One more click returns to the start, and the next starts a game without the old pipes.
+    click(&mut document).await;
+    assert_eq!(words(&document), ["Click to start"]);
+    assert!(height(&document) == 50.0 && edges(&document).is_empty());
+    click(&mut document).await;
+    document.tick(frame).await;
+    assert_eq!(words(&document), ["0"]);
+    assert!(height(&document) >= 50.0 && edges(&document).is_empty());
 }
