@@ -209,7 +209,9 @@ rustybuzz = "0.20.1"
 ttf-parser = "0.25.1"
 brotli = "8.0.1"
 font-subset = { version = "0.1.0", features = ["woff2"] }
-prost = "0.14.4"
+# Without a limit on the nesting of a message: the plan of a chart in the file of a graph nests
+# the plans of the temporary tables that it reads, past the 100 levels of the default.
+prost = { version = "0.14.4", features = ["no-recursion-limit"] }
 prost-build = { version = "0.14.4", default-features = false }
 prost-types = "0.14.4"
 protoc-bin-vendored = "3.3.0"
