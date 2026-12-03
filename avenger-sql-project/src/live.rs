@@ -184,6 +184,20 @@ impl Loader {
         Ok((changes, LoadState::of(&project)))
     }
 
+    /// The log of the events of the project's charts, as [`LoadedProject::events`] gives it.
+    pub async fn events(&self) -> avenger_streaming::EventLog {
+        self.project.read().await.events().clone()
+    }
+
+    /// Takes `events` as the log of the events of the project's charts, as
+    /// [`LoadedProject::set_events`] does.
+    pub async fn set_events(
+        &self,
+        events: avenger_streaming::EventLog,
+    ) -> Result<(), ProjectError> {
+        self.project.write().await.set_events(events)
+    }
+
     /// The query of the chart script at `path`, whose text is `text`, as
     /// [`LoadedProject::run_chart`] plans it.
     pub async fn run_chart(&self, path: &str, text: &str) -> Result<ChartQuery, ChartError> {
