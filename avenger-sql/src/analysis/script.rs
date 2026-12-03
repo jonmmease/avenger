@@ -77,6 +77,23 @@ pub struct WidgetVariable {
     pub data_type: DataType,
 }
 
+/// When a `SET` with a schedule runs again: the `every` of its `OPTIONS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Every {
+    /// After each period of this many milliseconds.
+    Millis(u64),
+    /// Once for each frame that the host draws.
+    Frame,
+}
+
+/// A `SET` with a schedule: the names that it assigns, as their `DECLARE`s write them, and the
+/// range of the statement.
+#[derive(Clone, Debug)]
+pub(super) struct ScheduledSet {
+    pub names: Vec<String>,
+    pub statement: TextRange,
+}
+
 /// The prefix of the name of the placeholder of a variable's value.
 const VARIABLE: &str = "__var_";
 
@@ -294,7 +311,12 @@ impl Pass<'_> {
                 definition,
                 default: declare.expr().is_some(),
             });
-            plans.push(StatementPlan::Variable { name, id, plan });
+            plans.push(StatementPlan::Variable {
+                name,
+                id,
+                plan,
+                every: None,
+            });
         }
         plans
     }
@@ -366,6 +388,13 @@ impl Pass<'_> {
                 }
             },
         };
+        let every = self.schedule(set);
+        if every.is_some() {
+            self.scheduled_sets.push(ScheduledSet {
+                names: variables.iter().map(|v| v.name.clone()).collect(),
+                statement: set.syntax().text_range(),
+            });
+        }
         let mut plans = Vec::new();
         for (variable, value) in variables.into_iter().zip(values) {
             let Some(value) = self.value_of_type(value, &variable.ty, at, scope) else {
@@ -376,10 +405,66 @@ impl Pass<'_> {
                     name: variable.name,
                     id: variable.id,
                     plan,
+                    every,
                 });
             }
         }
         plans
+    }
+
+    /// The schedule of a `SET`, from its `OPTIONS`: `every`, a whole number of milliseconds or
+    /// `'frame'`. `OPTIONS` that give no schedule are an error, and the statement then has
+    /// none.
+    fn schedule(&mut self, set: &ast::SetStmt) -> Option<Every> {
+        let options = set.options()?;
+        let mut every = None;
+        let mut named = false;
+        for entry in (options.syntax().children()).filter_map(ast::OptionEntry::cast) {
+            let Some(name) = entry.name() else {
+                continue;
+            };
+            let (text, at) = (name.text().unwrap_or_default(), name.syntax().text_range());
+            if !text.eq_ignore_ascii_case("every") {
+                self.error(at, format!("a SET takes the option `every`, not `{text}`"));
+                named = true;
+                continue;
+            }
+            if named {
+                self.error(at, "a SET sets `every` once");
+                continue;
+            }
+            named = true;
+            let found = match entry.expr() {
+                Some(ast::Expr::Literal(literal)) => {
+                    match (literal.int_value(), literal.string_value()) {
+                        (Some(millis), _) if millis > 0 => Some(Every::Millis(millis)),
+                        (None, Some(text)) if text.eq_ignore_ascii_case("frame") => {
+                            Some(Every::Frame)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            match found {
+                Some(found) => every = Some(found),
+                None => {
+                    let at = (entry.expr()).map_or(at, |expr| expr.syntax().text_range());
+                    self.error(
+                        at,
+                        "`every` is a whole number of milliseconds, more than 0, or 'frame'",
+                    );
+                }
+            }
+        }
+        if !named {
+            self.error(
+                options.syntax().text_range(),
+                "the OPTIONS of a SET hold its schedule: give them `every`, a number of \
+                 milliseconds or 'frame', as in `OPTIONS (every = 1000)`",
+            );
+        }
+        every
     }
 
     /// The script variable `name`, as the name at `range` of the model, when the script declares
@@ -479,6 +564,7 @@ impl Pass<'_> {
             }
             targeted.push((declared, widget));
         }
+        self.check_schedules(&sets, &widgets);
         for (name, at) in sets {
             let widget = targeted.iter().find(|(variable, _)| variable.name == name);
             if let Some((_, widget)) = widget {
@@ -494,6 +580,65 @@ impl Pass<'_> {
             }
         }
         targeted.into_iter().map(|(variable, _)| variable).collect()
+    }
+
+    /// The errors of the variables of the `SET`s with a schedule. Such a `SET` is the one
+    /// `SET` of each of its variables, wherever another stands, since the variable keeps its
+    /// value between the runs of the schedule. A read of the variable stands below the
+    /// statement, as it does for every `SET`, so a run that happens once reads the value of
+    /// the statement's one run.
+    fn check_schedules(&mut self, sets: &[(String, TextRange)], widgets: &[VariableWidget]) {
+        let scheduled = std::mem::take(&mut self.scheduled_sets);
+        let mut first: Vec<(&str, TextRange)> = Vec::new();
+        for set in &scheduled {
+            for name in &set.names {
+                if !first.iter().any(|(known, _)| known == name) {
+                    first.push((name, set.statement));
+                }
+            }
+        }
+        let mut errors = Vec::new();
+        for (name, statement) in first {
+            for (set, at) in sets {
+                if set == name && !statement.contains_range(*at) {
+                    errors.push((
+                        *at,
+                        format!(
+                            "`{name}` has a SET with a schedule, which is its one SET, since \
+                             `{name}` keeps its value between the runs of the schedule: give \
+                             `{name}` its first value with the `DEFAULT` of its `DECLARE`, or \
+                             SET another variable"
+                        ),
+                    ));
+                }
+            }
+            for used in &self.model.names {
+                let Definition::Variable {
+                    name: variable,
+                    definition,
+                    ..
+                } = &used.definition
+                else {
+                    continue;
+                };
+                let above = used.range.end() <= statement.start();
+                let declares = *definition == Some(used.range);
+                let assigned = sets.iter().any(|(_, at)| *at == used.range)
+                    || widgets.iter().any(|widget| widget.target == used.range);
+                if variable == name && above && !declares && !assigned {
+                    errors.push((
+                        used.range,
+                        format!(
+                            "`{name}` is read above its SET with a schedule, where it has \
+                             the value of its `DECLARE` only: move the read below the SET"
+                        ),
+                    ));
+                }
+            }
+        }
+        for (at, message) in errors {
+            self.error(at, message);
+        }
     }
 
     /// The placeholder of the script variable `name`, when the script declares one.

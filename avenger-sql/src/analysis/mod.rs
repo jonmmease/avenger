@@ -50,7 +50,7 @@ pub use model::{
 };
 pub use print::{Lifted, LiftedOperator};
 pub use script::{
-    is_variable_placeholder, statement_placeholder, variable_placeholder, WidgetVariable,
+    is_variable_placeholder, statement_placeholder, variable_placeholder, Every, WidgetVariable,
 };
 pub use selection::{placeholder as selection_placeholder, resolution_name, Selection};
 
@@ -252,6 +252,10 @@ pub enum StatementPlan {
         name: String,
         id: String,
         plan: LogicalPlan,
+        /// The schedule of a `SET` with `OPTIONS (every = ...)`, which a host that keeps the
+        /// script open runs again. The plans of one such `SET` of several variables stand side
+        /// by side with one schedule and the range of their statement.
+        every: Option<Every>,
     },
     /// A statement that defines a name for the statements after it: a temporary table, a
     /// temporary function, or an import, which the pass inlines, or a table of files, which
@@ -392,8 +396,90 @@ impl Analysis {
             variable_reads: variable_reads(&self.statements[..at], &plan),
             plan,
             variables,
+            schedules: self.schedules(tables, ctx, overrides).await?,
             widget_variables: self.widget_variables.clone(),
         })
+    }
+
+    /// The statements of the script's `SET`s with a schedule, by the indices of the first and
+    /// past the last plan of each, with the indices of the statements before it that it reads:
+    /// those of its part, and every statement of its own variables with their parts.
+    fn scheduled(&self) -> Vec<(std::ops::Range<usize>, std::collections::BTreeSet<usize>)> {
+        let mut scheduled = Vec::new();
+        let mut first = 0;
+        while first < self.statements.len() {
+            let statement = &self.statements[first];
+            if !matches!(
+                &statement.plan,
+                StatementPlan::Variable { every: Some(_), .. }
+            ) {
+                first += 1;
+                continue;
+            }
+            let plans = (self.statements[first..].iter())
+                .take_while(|other| other.range == statement.range)
+                .count();
+            let mut before = std::collections::BTreeSet::new();
+            for at in first..first + plans {
+                before.extend(self.part(at).statements);
+                let StatementPlan::Variable { name, .. } = &self.statements[at].plan else {
+                    continue;
+                };
+                for (index, earlier) in self.statements[..first].iter().enumerate() {
+                    let own = matches!(
+                        &earlier.plan,
+                        StatementPlan::Variable { name: other, .. } if other == name
+                    );
+                    if own {
+                        before.extend(self.part(index).statements);
+                    }
+                }
+            }
+            before.retain(|index| *index < first);
+            scheduled.push((first..first + plans, before));
+            first += plans;
+        }
+        scheduled
+    }
+
+    /// The `SET`s of the script with a schedule, as [`PlannedQuery::schedules`] holds them. One
+    /// run evaluates the statements that they read and each of them once, in the order of the
+    /// script.
+    async fn schedules(
+        &self,
+        tables: &crate::data::ScriptTables,
+        ctx: &datafusion::prelude::SessionContext,
+        overrides: &Overrides,
+    ) -> datafusion::common::Result<Vec<PlannedSchedule>> {
+        let scheduled = self.scheduled();
+        if scheduled.is_empty() {
+            return Ok(Vec::new());
+        }
+        let indices: Vec<usize> = (scheduled.iter())
+            .flat_map(|(plans, before)| before.iter().copied().chain(plans.clone()))
+            .collect::<std::collections::BTreeSet<usize>>()
+            .into_iter()
+            .filter(|index| matches!(self.statements[*index].plan, StatementPlan::Variable { .. }))
+            .collect();
+        let statements = indices.iter().map(|index| &self.statements[*index]);
+        let bound = self.bind(statements, tables, ctx, overrides).await?;
+        let of = |wanted: &dyn Fn(usize) -> bool| -> Vec<PlannedVariable> {
+            (indices.iter().zip(&bound))
+                .filter(|(index, _)| wanted(**index))
+                .map(|(_, variable)| variable.clone())
+                .collect()
+        };
+        Ok(scheduled
+            .iter()
+            .map(|(plans, before)| {
+                let sets = of(&|index| plans.contains(&index));
+                PlannedSchedule {
+                    every: sets[0].every.expect("the SET has a schedule"),
+                    variables: of(&|index| before.contains(&index)),
+                    sets,
+                }
+            })
+            .collect())
     }
 
     /// The index among the statements of the query whose statement has the range `statement`.
@@ -490,7 +576,10 @@ impl Analysis {
             return Vec::new();
         };
         let mut tables = std::collections::BTreeSet::new();
-        for index in self.part(at).statements {
+        // The part of the query, and the `SET`s with a schedule, which every query plans.
+        let scheduled = (self.scheduled().into_iter())
+            .flat_map(|(plans, before)| before.into_iter().chain(plans));
+        for index in self.part(at).statements.into_iter().chain(scheduled) {
             if let StatementPlan::Query(plan) | StatementPlan::Variable { plan, .. } =
                 &self.statements[index].plan
             {
@@ -561,8 +650,22 @@ impl Analysis {
         use datafusion::scalar::ScalarValue;
         let mut values: std::collections::HashMap<String, ScalarValue> = Default::default();
         let mut variables = Vec::new();
+        // The values of the statement at hand, which the plans after the statement read: the
+        // values of one `SET` of several variables all read the values before the statement.
+        let mut assigned: Vec<(String, ScalarValue)> = Vec::new();
+        let mut at = None;
         for statement in statements {
-            if let StatementPlan::Variable { name, id, plan } = &statement.plan {
+            if at != Some(statement.range) {
+                values.extend(assigned.drain(..));
+                at = Some(statement.range);
+            }
+            if let StatementPlan::Variable {
+                name,
+                id,
+                plan,
+                every,
+            } = &statement.plan
+            {
                 let plan = with_tables(plan, tables)?;
                 let value = match overrides.get(name) {
                     Some(value) => value.clone(),
@@ -575,12 +678,13 @@ impl Analysis {
                         }
                     }
                 };
-                values.insert(id.clone(), value.clone());
+                assigned.push((id.clone(), value.clone()));
                 variables.push(PlannedVariable {
                     name: name.clone(),
                     id: id.clone(),
                     plan,
                     value,
+                    every: *every,
                 });
             }
         }
@@ -656,6 +760,10 @@ pub struct PlannedQuery {
     /// computes the value of a `SET` or a `DEFAULT` again from these plans when a widget sets a
     /// variable that it reads.
     pub variables: Vec<PlannedVariable>,
+    /// Every `SET` of the script with a schedule, in the order of the script, above the query
+    /// or below it, whether the query reads its variables or not: a host runs each one while
+    /// the script is open.
+    pub schedules: Vec<PlannedSchedule>,
     /// The variables that the widgets of the script set, as [`Analysis::widget_variables`]
     /// holds them.
     pub widget_variables: Vec<WidgetVariable>,
@@ -674,6 +782,25 @@ pub struct PlannedVariable {
     pub plan: LogicalPlan,
     /// The value that the run bound: of the plan, or of an override of the variable.
     pub value: datafusion::scalar::ScalarValue,
+    /// The schedule of the statement, a `SET` with `OPTIONS (every = ...)`. The run bound the
+    /// value of one run of it.
+    pub every: Option<Every>,
+}
+
+/// A `SET` with a schedule, which a host that keeps the script open runs again at each period
+/// of `every`, with the values that the variables have then, its own among them.
+#[derive(Clone, Debug)]
+pub struct PlannedSchedule {
+    pub every: Every,
+    /// The statements before the `SET` that it reads, and those that their values read in
+    /// turn, with every statement of its own variables: one for each `DECLARE` and each `SET`,
+    /// in the order of the script, as [`PlannedQuery::variables`] holds those of a query. The
+    /// value of a variable of the `SET` before its first run is the value of its `DECLARE`
+    /// here.
+    pub variables: Vec<PlannedVariable>,
+    /// The values that the `SET` assigns, one for each of its variables. Their plans all read
+    /// the values before the statement, and each holds the value of one run.
+    pub sets: Vec<PlannedVariable>,
 }
 
 impl PlannedQuery {
@@ -714,7 +841,7 @@ fn variable_reads(
     let mut depends: std::collections::HashMap<&str, std::collections::BTreeSet<String>> =
         Default::default();
     for statement in statements {
-        if let StatementPlan::Variable { name, id, plan } = &statement.plan {
+        if let StatementPlan::Variable { name, id, plan, .. } = &statement.plan {
             let mut names = std::collections::BTreeSet::from([name.clone()]);
             for read in placeholders(plan) {
                 names.extend(depends.get(read.as_str()).into_iter().flatten().cloned());
@@ -985,6 +1112,9 @@ pub(crate) struct Pass<'a> {
     /// `SET`s assign, each with its range, which `check_variables` checks after the pass.
     variable_widgets: Vec<script::VariableWidget>,
     variable_sets: Vec<(String, TextRange)>,
+    /// The `SET`s of the script with a schedule, which `check_variables` checks after the
+    /// pass.
+    scheduled_sets: Vec<script::ScheduledSet>,
     /// The ids of the script's marks, layers, and widgets, which `check_ids` checks after the
     /// pass.
     owner_ids: Vec<selection_checks::OwnerId>,
@@ -1113,6 +1243,7 @@ impl<'a> Pass<'a> {
             selection_reads: Vec::new(),
             variable_widgets: Vec::new(),
             variable_sets: Vec::new(),
+            scheduled_sets: Vec::new(),
             owner_ids: Vec::new(),
             statement: 0,
             warnings: Vec::new(),

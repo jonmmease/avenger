@@ -237,6 +237,8 @@ DECLARE label DEFAULT 'x';
 IMPORT MODULE charts.scales AS s OPTIONS (a = 1);
 SET hi = (FROM t |> AGGREGATE MAX(v));
 SET (lo, label) = (1, 'y');
+SET lo = lo + 1 OPTIONS (every = 1000);
+SET (lo, hi) = (hi, (FROM t |> AGGREGATE MIN(v))) OPTIONS (every = 'frame');
 CREATE TEMP TABLE big AS (FROM t |> WHERE v > hi);
 CREATE TEMPORARY TABLE IF NOT EXISTS shaped (a INT64 NOT NULL, b ARRAY<STRING>)
     OPTIONS (description = 'shaped');
