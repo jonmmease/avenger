@@ -21,8 +21,6 @@ use datafusion::{
 };
 
 pub(crate) enum FrontState {
-    /// Before the query prepares its front.
-    Empty,
     Aggregate(Box<AggregateState>),
     Limit(LimitState),
     Match(Box<crate::matching::MatchState>),
@@ -113,7 +111,6 @@ impl FrontState {
     /// Applies `rows` of the stages, and returns whether the output changed.
     pub(crate) async fn apply(&mut self, rows: &RecordBatch) -> Result<bool> {
         match self {
-            FrontState::Empty => Ok(false),
             FrontState::Aggregate(state) => state.apply(rows),
             FrontState::Limit(state) => state.apply(rows),
             FrontState::Match(state) => state.apply(rows).await,
@@ -123,7 +120,6 @@ impl FrontState {
     /// The output's columns.
     pub(crate) fn output(&self) -> Result<Vec<ArrayRef>> {
         match self {
-            FrontState::Empty => Ok(Vec::new()),
             FrontState::Aggregate(state) => state.output(),
             FrontState::Limit(state) => state.output(),
             FrontState::Match(state) => state.output(),

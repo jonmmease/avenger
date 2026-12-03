@@ -9,6 +9,7 @@ readme = "README.md"
 [dependencies]
 avenger-datafusion-transforms = { path = "../avenger-datafusion-transforms" }
 datafusion = { workspace = true }
+futures = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

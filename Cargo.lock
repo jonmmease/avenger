@@ -1510,6 +1510,7 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-syntax",
  "datafusion",
+ "futures",
  "tokio",
 ]
 
