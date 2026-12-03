@@ -369,6 +369,11 @@ Map from range back to domain:
 let domain_value = scale.invert_scalar(0.5).unwrap(); // 50.0
 ```
 
+`invert_category` gives the category at a position of a band scale or a point scale, as an array
+of one value of the type of the domain: the category whose band holds the position, with none in
+the padding between two bands and outside the bands, or the category of the nearest point, with
+none outside the range. Other scales give none.
+
 ### Ticks
 Generate tick marks for axes:
 ```rust

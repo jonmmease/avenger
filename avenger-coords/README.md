@@ -46,6 +46,8 @@ assert_eq!(coords.value(1, 50.0)?, 5.0);
 
 `PlotCoords::cartesian(size, scales)` gives the coordinates of a Cartesian plot of `size`.
 
+`datum(dimension, position)` gives the data at a position as an array of one value of the type that a reader of the data expects: a number for a numeric scale and for a dimension without a scale, a timestamp of UTC in microseconds for a time scale, also for a domain of dates, and the category of a band scale or of a point scale. It gives none for a position that is not finite, for the padding of a band scale, and for a scale without an inverse.
+
 `contains(pixel)` tells whether the plot shows a position at a pixel. `dimension(d)` gives a view of one dimension: its conversions, its direction, its period in positions and in data, the conversion of a range of data to positions and back across a wrap, and whether its extent shows, clamps, or a range holds a position. `positions([x, y])` gives the positions of a batch of rows without projecting them.
 
 ## Geographic projections
