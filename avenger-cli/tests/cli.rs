@@ -53,6 +53,31 @@ fn a_project_without_errors_checks_clean() {
 }
 
 #[test]
+fn a_query_of_the_events_that_does_not_run_incrementally_has_a_warning() {
+    let (_directory, root) = project();
+    std::fs::write(
+        root.join("charts/moves.av.sql"),
+        "FROM avenger.events\n\
+         |> EXTEND LAG(px) OVER (ORDER BY seq) AS last\n\
+         |> AGGREGATE MAX(last) AS last\n",
+    )
+    .unwrap();
+    let (status, stdout, stderr) = avenger(&root, &["check", "charts/moves.av.sql"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with(
+            "charts/moves.av.sql:1:6: warning: A query of this read of avenger.events does not run incrementally, so it reads every event again at each frame of events: "
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(" 1 | FROM avenger.events\n   |      ^^^^^^^^^^^^^^\n"),
+        "{stdout}"
+    );
+    assert_eq!(stderr, "0 errors, 1 warning\n");
+}
+
+#[test]
 fn an_error_has_its_place_its_line_and_exit_status_1() {
     let (_directory, root) = project();
     std::fs::write(

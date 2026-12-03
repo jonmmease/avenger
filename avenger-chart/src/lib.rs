@@ -45,6 +45,7 @@ mod chart;
 mod codec;
 mod compose;
 mod error;
+pub mod events;
 mod infer;
 pub mod layer;
 pub mod lump;

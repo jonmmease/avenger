@@ -1413,6 +1413,7 @@ dependencies = [
  "avenger-selection",
  "avenger-selection-datafusion",
  "avenger-sql-syntax",
+ "avenger-streaming",
  "avenger-style",
  "avenger-svg",
  "avenger-typst-label",

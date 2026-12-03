@@ -536,6 +536,15 @@ impl DataScript {
         schema: bool,
     ) -> Option<Target> {
         let statement = StatementTarget::create(create, schema)?;
+        if let (true, [name]) = (schema, statement.names.as_slice()) {
+            if name.eq_ignore_ascii_case(super::EVENTS[0]) {
+                pass.error(
+                    statement.path.syntax().text_range(),
+                    "The schema avenger holds the built-in tables of avenger-sql, such as avenger.events, so a script can't create it",
+                );
+                return None;
+            }
+        }
         let replaces = statement.replaces;
         let target = self.target(pass, statement)?;
         if self.existing(&target.names, schema).is_none() || replaces {
