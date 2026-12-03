@@ -14,7 +14,9 @@
 //! - an `ORDER BY ... LIMIT`, whose kept rows only leave when a new row takes their place;
 //! - a `MATCH_RECOGNIZE` ordered by `seq`, whose matches before its settled frontier are final.
 //!
-//! [`split`] rejects a query of another shape, which runs as its batch plan.
+//! A read of the events in a subquery of an expression that reads no row around it has its stages
+//! and its front in the subquery. [`split`] rejects a query of another shape, which runs as its
+//! batch plan.
 
 use std::{fmt, sync::Arc};
 
@@ -205,31 +207,23 @@ pub fn reads_events(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> bool
 /// it doesn't split. Each read of `events` has a front of its own, and the downstream reads the
 /// fronts' outputs.
 pub fn split(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> Result<Split, Rejection> {
-    let count = |subqueries: bool| {
-        let mut count = 0;
-        let visit = |node: &LogicalPlan| {
-            if scans(node, events) {
-                count += 1;
-            }
-            Ok(TreeNodeRecursion::Continue)
-        };
-        match subqueries {
-            true => plan.apply_with_subqueries(visit),
-            false => plan.apply(visit),
+    let mut reads = 0;
+    let _ = plan.apply_with_subqueries(|node| {
+        if scans(node, events) {
+            reads += 1;
         }
-        .expect("a walk of the plan");
-        count
-    };
-    let reads = count(false);
+        Ok(TreeNodeRecursion::Continue)
+    });
     if reads == 0 {
         return reject("the query doesn't read events");
     }
-    // A subquery of an expression that reads events has no front that the runtime evaluates.
-    if count(true) > reads {
-        return reject("a subquery of an expression reads events");
-    }
     let mut paths = Vec::new();
     paths_to_events(plan, events, &mut Vec::new(), &mut paths);
+    // A subquery with a reference to the rows around it has no rows of its own, so a front in it
+    // has none to keep.
+    if paths.len() < reads {
+        return reject("a correlated subquery reads events");
+    }
     // The analyzer names each scan of a table on its own, so the output nodes of two fronts
     // differ. Two equal ones would both read the first front's slot, which holds the same rows.
     let mut fronts = Vec::new();
@@ -413,7 +407,8 @@ fn latest(downstream: &LogicalPlan, slot: &Slot) -> Option<Latest> {
     })
 }
 
-/// The nodes from `plan` down to the node `target`, or `None` without one.
+/// The nodes down to the node `target` of `plan`, or `None` without one, from `plan` or from the
+/// subquery that holds the node, as [`paths_to_events`] gives a path.
 fn path_to(plan: &LogicalPlan, target: &LogicalPlan) -> Option<Vec<LogicalPlan>> {
     if plan == target {
         return Some(vec![plan.clone()]);
@@ -424,13 +419,36 @@ fn path_to(plan: &LogicalPlan, target: &LogicalPlan) -> Option<Vec<LogicalPlan>>
             return Some(path);
         }
     }
-    None
+    (subqueries(plan).iter()).find_map(|subquery| path_to(subquery, target))
 }
 
-/// `plan` with the node `target` replaced by `with`.
+/// The plans of the subqueries of the expressions of `node` that read no row around them. Each is
+/// a plan of its own, which runs once for its query.
+fn subqueries(node: &LogicalPlan) -> Vec<Arc<LogicalPlan>> {
+    let mut plans = Vec::new();
+    for expr in node.expressions() {
+        let _ = expr.apply(|e| {
+            let subquery = match e {
+                Expr::ScalarSubquery(subquery) => Some(subquery),
+                Expr::Exists(exists) => Some(&exists.subquery),
+                Expr::InSubquery(in_subquery) => Some(&in_subquery.subquery),
+                _ => None,
+            };
+            if let Some(subquery) = subquery
+                && subquery.outer_ref_columns.is_empty()
+            {
+                plans.push(subquery.subquery.clone());
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+    }
+    plans
+}
+
+/// `plan` with the node `target` replaced by `with`, in its subqueries too.
 fn replace(plan: &LogicalPlan, target: &LogicalPlan, with: &LogicalPlan) -> LogicalPlan {
     plan.clone()
-        .transform_down(|p| match &p == target {
+        .transform_down_with_subqueries(|p| match &p == target {
             true => Ok(Transformed::new(
                 with.clone(),
                 true,
@@ -558,7 +576,10 @@ fn scans(node: &LogicalPlan, events: &Arc<dyn TableProvider>) -> bool {
     }
 }
 
-/// The paths of nodes from `plan` down to each of its scans of `events`, after `prefix`, in `out`.
+/// The paths of nodes down to each scan of `events` of `plan`, after `prefix`, in `out`. The path
+/// of a scan in a subquery of an expression that reads no row around it starts at the subquery,
+/// whose plan has its own stages and its own front, and the rest of the query reads the front's
+/// output there.
 fn paths_to_events(
     plan: &LogicalPlan,
     events: &Arc<dyn TableProvider>,
@@ -571,6 +592,9 @@ fn paths_to_events(
     }
     for input in plan.inputs() {
         paths_to_events(input, events, prefix, out);
+    }
+    for subquery in subqueries(plan) {
+        paths_to_events(&subquery, events, &mut Vec::new(), out);
     }
     prefix.pop();
 }

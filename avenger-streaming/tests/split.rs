@@ -119,6 +119,16 @@ fn the_fronts_split() {
             "FROM events |> MATCH_RECOGNIZE(ORDER BY seq MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE a AS type = 'down', b AS type = 'move') |> UNION ALL (FROM events |> MATCH_RECOGNIZE(ORDER BY seq MEASURES COUNT(*) AS n PATTERN (e) DEFINE e AS type = 'escape'))",
             "match of 2 variables in 0 partitions, 0 rows back and 0 ahead; match of 1 variables in 0 partitions, 0 rows back and 0 ahead",
         ),
+        // A read in a subquery of an expression that reads no row around it, as the value of a
+        // variable does: the subquery's plan has the front.
+        (
+            "FROM one_row |> SELECT IFNULL((FROM events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT target), 'none') AS latest",
+            "limit of 1 after 0, by 1 keys",
+        ),
+        (
+            "FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n |> SELECT n, (FROM events |> AGGREGATE COUNT(*) AS c) AS total",
+            "aggregate of 0 groups and 1 aggregates; aggregate of 0 groups and 1 aggregates",
+        ),
         // Equal reads, each with a front of its own.
         (
             "FROM events |> AGGREGATE COUNT(*) AS n |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS n) AS again",
@@ -166,8 +176,12 @@ fn the_other_shapes_are_rejected() {
             "a MATCH_RECOGNIZE over events whose ORDER BY isn't seq ascending, the order in which events arrive",
         ),
         (
-            "FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n |> SELECT n, (FROM events |> AGGREGATE COUNT(*) AS c) AS total",
-            "a subquery of an expression reads events",
+            "FROM targets AS t |> SELECT (FROM events |> WHERE target = t.target |> AGGREGATE COUNT(*) AS c) AS clicks",
+            "a correlated subquery reads events",
+        ),
+        (
+            "FROM targets |> SELECT (FROM events |> SELECT x) AS x",
+            "the query has no front over events, so its result grows with every event",
         ),
         (
             "FROM events |> MATCH_RECOGNIZE(ORDER BY seq MEASURES COUNT(*) AS n PATTERN (a) DEFINE a AS x > (FROM targets |> AGGREGATE COUNT(*) AS c))",
@@ -262,6 +276,13 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
         (
             format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 2 OFFSET 1"),
             Some(1),
+        ),
+        // The latest match in a subquery of an expression.
+        (
+            format!(
+                "FROM one_row |> SELECT ({brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT STRUCT(x0, x1)) AS span"
+            ),
+            Some(0),
         ),
         // An aggregate of every match, and a front whose output changes its rows.
         (format!("{brush} |> AGGREGATE COUNT(*) AS drags"), None),
