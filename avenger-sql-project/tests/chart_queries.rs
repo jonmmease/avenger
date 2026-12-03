@@ -2702,6 +2702,42 @@ async fn the_log_of_a_project_holds_through_its_reloads() {
     assert_eq!(chart_bytes(&query.collect().await.unwrap()), before);
 }
 
+/// The file of a graph holds a chart over a chain of 60 temporary tables that read the events,
+/// whose plan nests past the 100 levels that prost decodes by default, and the graph of the file
+/// builds the chart of the live graph.
+#[tokio::test]
+async fn the_file_of_a_graph_holds_a_chart_over_a_long_chain_of_tables() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    let mut text = String::from(
+        "CREATE TEMP TABLE t0 AS (FROM avenger.events |> WHERE type = 'click' \
+         |> SELECT IFNULL(mark, 'none') AS target, 0 AS n);\n",
+    );
+    for index in 1..=60 {
+        let before = index - 1;
+        text.push_str(&format!(
+            "CREATE TEMP TABLE t{index} AS (FROM t{before} |> SELECT target, n + 1 AS n);\n"
+        ));
+    }
+    text.push_str(
+        "FROM t60 |> AGGREGATE COUNT(*) AS clicks GROUP BY target \
+         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart",
+    );
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let encoded = encode(&queries).await;
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    assert_eq!(encoded.plans, 1);
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let decoded = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+    let live = ChartQuery::chart_graph_of(&queries).unwrap();
+    for graph in [&live, &decoded] {
+        for frame in clicks(&["a", "b"]) {
+            graph.push(frame).await.unwrap();
+        }
+    }
+    assert_eq!(first_chart(&decoded).await, first_chart(&live).await);
+}
+
 /// A chart that reads the clock has the time of each run of its live graph, and not the time
 /// of the analysis of its script, and its plan is prepared once.
 #[tokio::test]
