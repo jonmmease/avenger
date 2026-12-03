@@ -22,8 +22,8 @@ use std::{fmt, sync::Arc};
 
 use datafusion::{
     arrow::{
-        array::{ArrayRef, RecordBatch},
-        datatypes::{Field, Schema, SchemaRef},
+        array::{Array, ArrayRef, AsArray, RecordBatch, make_array},
+        datatypes::{DataType, Field, Schema, SchemaRef},
     },
     common::{
         Column, DFSchemaRef, ScalarValue,
@@ -183,10 +183,31 @@ impl Slot {
     }
 
     /// Replaces the rows with `columns`, a batch of the replaced output's columns in order. It
-    /// waits as [`Slot::set_empty`] does.
+    /// waits as [`Slot::set_empty`] does. The columns are compact, as [`compact`] makes them.
     pub async fn set(&self, columns: Vec<ArrayRef>) {
+        let columns = columns.into_iter().map(compact).collect();
         let batch = RecordBatch::try_new(self.schema.clone(), columns).expect("the slot's columns");
         *self.table.batches[0].write().await = vec![batch];
+    }
+}
+
+/// `column` without the buffers that its values do not need: a column of views holds the data
+/// of its own values only, and not the buffers of the frames that its values came from, and a
+/// column without a NULL has no validity buffer. The operators of a batch plan give such columns,
+/// so a reader that encodes the rows of the rest, as a chart does, writes the bytes that it
+/// writes of the batch plan's rows.
+fn compact(column: ArrayRef) -> ArrayRef {
+    let column: ArrayRef = match column.data_type() {
+        DataType::Utf8View => Arc::new(column.as_string_view().gc()),
+        DataType::BinaryView => Arc::new(column.as_binary_view().gc()),
+        _ => column,
+    };
+    match column.nulls() {
+        Some(nulls) if nulls.null_count() == 0 => {
+            let data = column.to_data().into_builder().nulls(None);
+            make_array(data.build().expect("the column without its validity"))
+        }
+        _ => column,
     }
 }
 

@@ -66,6 +66,8 @@ struct Streaming {
     latest: Option<LatestState>,
     /// The values of the parameters that the fronts read, by their names without `$`.
     params: HashMap<String, ScalarValue>,
+    /// Whether the parameters have their first values, and each front its state.
+    prepared: bool,
 }
 
 /// A front of the plan and the stages over its read of the events.
@@ -95,60 +97,44 @@ struct LatestState {
 }
 
 impl Fronts {
-    /// The fronts of `plan`, a plan whose table of events is the log's, over the log's events so
-    /// far. The fronts run in `ctx`, a session with the functions of the plan. `params` holds a
-    /// value for each parameter that the fronts read, by its name without `$`, and can hold
-    /// others.
-    pub async fn new(
-        ctx: SessionContext,
+    /// The fronts of `plan`, a plan whose table of events is the log's. The fronts run in a copy
+    /// of `ctx`, a session with the functions of the plan, with one partition, since the stages
+    /// of a front read the rows of a frame in their order. `states` holds the names, without
+    /// `$`, of the placeholders of the plan that take no scalar value, as the state of a
+    /// selection: a plan with a front that reads one runs as its batch plan.
+    ///
+    /// The fronts hold no event until the first [`Fronts::set_params`], which gives their
+    /// parameters their first values.
+    pub fn new(
+        ctx: &SessionContext,
         log: EventLog,
         plan: &LogicalPlan,
-        params: &HashMap<String, ScalarValue>,
+        states: &BTreeSet<String>,
     ) -> Result<Fronts> {
-        let (run, tables) = match split(plan, &log.table()) {
-            Ok(split) => {
-                let latest = split.latest.clone();
-                let slots: Vec<&Slot> = match &latest {
-                    Some(latest) => vec![&latest.limited],
-                    None => split.fronts.iter().map(|front| &front.slot).collect(),
+        let mut state = ctx.state();
+        state.config_mut().options_mut().execution.target_partitions = 1;
+        let ctx = SessionContext::new_with_state(state);
+        let streaming = split(plan, &log.table()).and_then(|split| {
+            let streaming = Streaming::new(split);
+            let state = streaming.reads().find(|name| states.contains(*name));
+            match state.cloned() {
+                Some(name) => Err(crate::Rejection {
+                    message: format!(
+                        "a front over events reads `${name}`, which is no scalar value"
+                    ),
+                }),
+                None => Ok(streaming),
+            }
+        });
+        let (run, tables) = match streaming {
+            Ok(streaming) => {
+                let slots: Vec<&Slot> = match &streaming.latest {
+                    Some(latest) => vec![&latest.pieces.limited],
+                    None => (streaming.split.fronts.iter())
+                        .map(|front| &front.slot)
+                        .collect(),
                 };
                 let tables = slots.iter().map(|slot| slot.table()).collect();
-                let events_schema =
-                    Arc::new(split.fronts[0].scan.projected_schema.as_arrow().clone());
-                let frame = Arc::new(MemTable::try_new(events_schema.clone(), vec![vec![]])?);
-                let fronts = (split.fronts.iter())
-                    .map(|front| {
-                        let mut reads = param_names(&front.stages);
-                        reads.extend(front_reads(&front.front));
-                        FrontRun {
-                            stages: LogicalPlan::default(),
-                            state: FrontState::Empty,
-                            reads,
-                            applied: 0,
-                            stale: true,
-                        }
-                    })
-                    .collect();
-                let latest = latest.map(|pieces| {
-                    let mut reads = param_names(&pieces.stages);
-                    reads.extend(param_names(&pieces.top));
-                    LatestState {
-                        stages: LogicalPlan::default(),
-                        top: LogicalPlan::default(),
-                        pieces,
-                        reads,
-                        kept: Vec::new(),
-                        limited: None,
-                    }
-                });
-                let streaming = Streaming {
-                    split,
-                    fronts,
-                    frame,
-                    events_schema,
-                    latest,
-                    params: HashMap::new(),
-                };
                 (Run::Streaming(Box::new(streaming)), tables)
             }
             Err(rejection) => {
@@ -163,22 +149,13 @@ impl Fronts {
                 (run, vec![log.table()])
             }
         };
-        let mut fronts = Fronts {
+        Ok(Fronts {
             ctx,
             log,
             run,
             tables,
             changed: BTreeSet::new(),
-        };
-        if let Run::Streaming(streaming) = &mut fronts.run {
-            streaming.params = streaming.values(params)?;
-            let all = vec![true; streaming.fronts.len()];
-            streaming.prepare(&fronts.ctx, &all, true)?;
-        }
-        fronts.apply().await?;
-        // Every table has its first rows.
-        fronts.changed.clear();
-        Ok(fronts)
+        })
     }
 
     /// How the plan runs.
@@ -210,20 +187,18 @@ impl Fronts {
     /// The names of the parameters that the fronts read, without `$`. The rest can read others.
     pub fn reads(&self) -> BTreeSet<String> {
         match &self.run {
-            Run::Streaming(streaming) => {
-                let fronts = streaming.fronts.iter().flat_map(|front| &front.reads);
-                let latest = streaming.latest.iter().flat_map(|latest| &latest.reads);
-                fronts.chain(latest).cloned().collect()
-            }
+            Run::Streaming(streaming) => streaming.reads().cloned().collect(),
             Run::Batch { .. } => BTreeSet::new(),
         }
     }
 
     /// Applies the log's events after the ones that the fronts applied. Returns the places in
     /// [`Fronts::tables`] of the tables whose rows changed since the last call that returned
-    /// them.
+    /// them. Before the first [`Fronts::set_params`], the fronts of a plan that splits apply no
+    /// event.
     pub async fn apply(&mut self) -> Result<Vec<usize>> {
         match &mut self.run {
+            Run::Streaming(streaming) if !streaming.prepared => return Ok(Vec::new()),
             Run::Streaming(streaming) => {
                 streaming
                     .apply(&self.ctx, &self.log, &mut self.changed)
@@ -241,8 +216,9 @@ impl Fronts {
     }
 
     /// Sets the values of the parameters that the fronts read, from `params`, which holds a value
-    /// for each of them and can hold others. A front that reads a parameter whose value changed
-    /// rebuilds from the log's events. Returns the tables whose rows changed, as
+    /// for each of them, by its name without `$`, and can hold others. The first call builds
+    /// each front, and a later one builds again, from the log's events, each front that reads a
+    /// parameter whose value changed. Returns the tables whose rows changed, as
     /// [`Fronts::apply`] does, and applies the log's events as it does.
     pub async fn set_params(
         &mut self,
@@ -254,7 +230,12 @@ impl Fronts {
                 .filter(|(name, value)| streaming.params.get(*name) != Some(value))
                 .map(|(name, _)| name)
                 .collect();
-            if !changed.is_empty() {
+            if !streaming.prepared {
+                streaming.params = values;
+                let all = vec![true; streaming.fronts.len()];
+                streaming.prepare(&self.ctx, &all, true)?;
+                streaming.prepared = true;
+            } else if !changed.is_empty() {
                 let reads_changed =
                     |reads: &BTreeSet<String>| reads.iter().any(|name| changed.contains(name));
                 let latest =
@@ -271,15 +252,59 @@ impl Fronts {
 }
 
 impl Streaming {
+    /// The fronts of `split`, which hold no event and no value of a parameter.
+    fn new(split: Split) -> Streaming {
+        let events_schema = Arc::new(split.fronts[0].scan.projected_schema.as_arrow().clone());
+        let frame = MemTable::try_new(events_schema.clone(), vec![vec![]]).expect("a table");
+        let fronts = (split.fronts.iter())
+            .map(|front| {
+                let mut reads = param_names(&front.stages);
+                reads.extend(front_reads(&front.front));
+                FrontRun {
+                    stages: LogicalPlan::default(),
+                    state: FrontState::Empty,
+                    reads,
+                    applied: 0,
+                    stale: true,
+                }
+            })
+            .collect();
+        let latest = split.latest.clone().map(|pieces| {
+            let mut reads = param_names(&pieces.stages);
+            reads.extend(param_names(&pieces.top));
+            LatestState {
+                stages: LogicalPlan::default(),
+                top: LogicalPlan::default(),
+                pieces,
+                reads,
+                kept: Vec::new(),
+                limited: None,
+            }
+        });
+        Streaming {
+            split,
+            fronts,
+            frame: Arc::new(frame),
+            events_schema,
+            latest,
+            params: HashMap::new(),
+            prepared: false,
+        }
+    }
+
+    /// The names of the parameters that the fronts read.
+    fn reads(&self) -> impl Iterator<Item = &String> {
+        let fronts = self.fronts.iter().flat_map(|front| &front.reads);
+        let latest = self.latest.iter().flat_map(|latest| &latest.reads);
+        fronts.chain(latest)
+    }
+
     /// The values of the parameters that the fronts read, from `params`.
     fn values(
         &self,
         params: &HashMap<String, ScalarValue>,
     ) -> Result<HashMap<String, ScalarValue>> {
-        let fronts = self.fronts.iter().flat_map(|front| &front.reads);
-        let latest = self.latest.iter().flat_map(|latest| &latest.reads);
-        fronts
-            .chain(latest)
+        self.reads()
             .map(|name| match params.get(name) {
                 Some(value) => Ok((name.clone(), value.clone())),
                 None => plan_err!("a front reads the parameter `{name}`, which has no value"),
