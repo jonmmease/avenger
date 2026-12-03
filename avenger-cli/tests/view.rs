@@ -1256,6 +1256,63 @@ async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() 
     }
 }
 
+/// A session of a chart that reads a temporary table with a schedule steps the table at the
+/// ticks of the window, and the table keeps its rows through an edit of the chart's text and
+/// through a project that opens again: the graph after each starts from the rows, and runs the
+/// statement once. A table whose columns an edit changes starts without a row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
+    use avenger_query_graph::chart_graph::Period;
+    let script = |column: &str| {
+        format!(
+            "CREATE TEMP TABLE steps (n {column}) OPTIONS (every = 'frame') AS (\n\
+                 FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
+                 |> UNION ALL (FROM one_row |> SELECT CAST(0 AS {column}) AS n)\n\
+             );\n\
+             FROM steps |> AGGREGATE mark_symbol(x => n, y => n) AS chart\n"
+        )
+    };
+    let text = script("INT64");
+    let (_directory, root) = project();
+    let path = root.join("charts/steps.av.sql");
+    std::fs::write(&path, &text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    // The first run of the graph runs the statement once.
+    assert_eq!(rows(&first).await, 1);
+    let periods = session.periods();
+    assert_eq!(periods, [Period::Frame].into());
+    for after in [2, 3] {
+        let ran = session.ticked(Vec::new(), &periods).await;
+        assert_eq!(rows(&ran.expect("the chart runs")).await, after);
+    }
+    // An edit of the chart's text builds a new graph, which starts from the three rows.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/steps.av.sql",
+        &format!("{text}\n"),
+    )
+    .await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(rows(&outcomes[0]).await, 4);
+    let ran = session.ticked(Vec::new(), &periods).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 5);
+    // A project that opens again does the same.
+    let outcomes = session.changed(&[root.join("avenger.toml")]).await;
+    assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
+    assert_eq!(rows(&outcomes[1]).await, 6);
+    // The rows of a column of another type are not the rows of the table.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/steps.av.sql",
+        &script("FLOAT64"),
+    )
+    .await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(rows(&outcomes[0]).await, 1);
+}
+
 /// A session of a chart that does not read the events asks for no capture, and frames do
 /// nothing to it.
 #[tokio::test]

@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use avenger_chart::results::QueryResult;
-use avenger_query_graph::chart_graph::{ChartGraph, Period};
+use avenger_query_graph::chart_graph::{ChartGraph, Period, Scheduled};
 use avenger_sql_project::{
     charts_to_run, connected_queries,
     qmd::{OutlineItem, Qmd},
@@ -142,10 +142,10 @@ pub struct Session {
     /// The latest focus that a chart of the window reported, the selection that is about to move
     /// there, with the id of the chart. The runs of the graph take it.
     focus: Option<(u64, Focus)>,
-    /// The values of the variables of the `SET`s with a schedule, by their names, as the graph
-    /// before this one held them: the graph of a run starts from them, through the edits of the
-    /// chart's files.
-    scheduled: BTreeMap<String, ScalarValue>,
+    /// What the graph before this one held of its statements with a schedule: the values of
+    /// the variables of the `SET`s, and the rows of the tables. The graph of a run starts from
+    /// them, through the edits of the chart's files.
+    scheduled: Scheduled,
     /// The rows of the last run of the graph of one result, which a run that gives the same
     /// rows does not show again.
     rows: Vec<RecordBatch>,
@@ -214,7 +214,7 @@ impl Session {
     /// of the file.
     pub async fn open(chart: &str) -> Result<(Session, Outcome), String> {
         let (selections, values) = (BTreeMap::new(), BTreeMap::new());
-        Self::open_with(chart, false, selections, values.clone(), values, None).await
+        Self::open_with(chart, false, selections, values, Scheduled::default(), None).await
     }
 
     /// Opens the project of `chart`, as [`Session::open`] does, for a session that runs its
@@ -222,20 +222,20 @@ impl Session {
     /// with a value.
     pub async fn open_single(chart: &str) -> Result<(Session, Outcome), String> {
         let (selections, values) = (BTreeMap::new(), BTreeMap::new());
-        Self::open_with(chart, true, selections, values.clone(), values, None).await
+        Self::open_with(chart, true, selections, values, Scheduled::default(), None).await
     }
 
     /// Opens the project of `chart`, as [`Session::open`] does, or as [`Session::open_single`]
     /// for `single`, with the clauses `selections` of its selections, the values `variables`
-    /// of its variables, the values `scheduled` of the variables of its `SET`s with a schedule,
-    /// and `events`, the log of the events of a session before it, which the project reads in
-    /// place of a new log.
+    /// of its variables, the values and the rows `scheduled` of its statements with a
+    /// schedule, and `events`, the log of the events of a session before it, which the project
+    /// reads in place of a new log.
     async fn open_with(
         chart: &str,
         single: bool,
         selections: BTreeMap<String, Vec<Clause>>,
         variables: BTreeMap<String, ScalarValue>,
-        scheduled: BTreeMap<String, ScalarValue>,
+        scheduled: Scheduled,
         events: Option<EventLog>,
     ) -> Result<(Session, Outcome), String> {
         let loaded = match single {
@@ -588,9 +588,9 @@ impl Session {
     /// Runs the chart, with the units of its file that change it and that it changes, as the module
     /// describes. A graph that does not build fails the run.
     pub async fn run(&mut self) -> Outcome {
-        // The graph of this run starts from the values of the schedules of the graph before.
-        if let Some(graph) = self.graph() {
-            self.scheduled.extend(graph.scheduled_values());
+        // The graph of this run starts from what the graph before held of its schedules.
+        if let Some(graph) = self.graph().cloned() {
+            self.scheduled.extend(graph.scheduled().await);
         }
         self.live = None;
         let units = match self.single {
@@ -659,7 +659,7 @@ impl Session {
             Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
         };
         self.fit_variables(&graph);
-        graph.set_scheduled_values(&self.scheduled);
+        graph.set_scheduled(&self.scheduled).await;
         let live = Live::new(graph);
         let outcome = match self.graph_rows(&live).await {
             Ok(rows) => {
@@ -732,7 +732,7 @@ impl Session {
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };
             self.fit_variables(&graph);
-            graph.set_scheduled_values(&self.scheduled);
+            graph.set_scheduled(&self.scheduled).await;
             let ran = match (graph.run(&self.selections, &self.variables, self.focus())).await {
                 Ok(ran) => ran,
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
@@ -813,8 +813,8 @@ impl Session {
         }
         let (selections, variables) = (self.selections.clone(), self.variables.clone());
         let mut scheduled = self.scheduled.clone();
-        if let Some(graph) = self.graph() {
-            scheduled.extend(graph.scheduled_values());
+        if let Some(graph) = self.graph().cloned() {
+            scheduled.extend(graph.scheduled().await);
         }
         // The project that opens reads the log of this one, so its charts keep their events.
         let events = Some(self.target.loader.events().await);

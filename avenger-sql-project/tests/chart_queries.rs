@@ -2791,17 +2791,24 @@ async fn a_counter_adds_one_at_each_tick_and_at_no_run_between() {
     assert!(tick(&graph, Period::Frame).await);
     assert_eq!(scheduled(&graph, "n"), ScalarValue::from(1_i64));
     // The values of the graph before a reload: the start runs the statement from them.
-    let kept = std::collections::BTreeMap::from([
-        ("n".to_string(), ScalarValue::from(1_i64)),
-        ("other".to_string(), ScalarValue::from(5_i64)),
-    ]);
+    let kept = |values: &[(&str, ScalarValue)]| avenger_query_graph::chart_graph::Scheduled {
+        values: (values.iter())
+            .map(|(name, value)| (name.to_string(), (value.clone(), 0)))
+            .collect(),
+        ..Default::default()
+    };
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    graph.set_scheduled_values(&kept);
+    let values = [
+        ("n", ScalarValue::from(1_i64)),
+        ("other", ScalarValue::from(5_i64)),
+    ];
+    graph.set_scheduled(&kept(&values)).await;
     assert!(first_chart(&graph).await == charts[1]);
     // A value of another type is left out.
-    let kept = std::collections::BTreeMap::from([("n".to_string(), ScalarValue::from("two"))]);
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    graph.set_scheduled_values(&kept);
+    graph
+        .set_scheduled(&kept(&[("n", ScalarValue::from("two"))]))
+        .await;
     assert!(first_chart(&graph).await == charts[0]);
 
     // The graph's file, which the tests of avenger-query-web run, written beside its baseline.
@@ -3362,6 +3369,53 @@ async fn a_statement_with_a_schedule_reads_the_events_since_its_last_tick() {
         assert_eq!(first_rows(graph).await, table(header, &["3,3"]), "{kind}");
         assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
     }
+}
+
+/// A graph takes what the graph of its document before a reload held of its statements with
+/// a schedule: a table keeps its rows while its columns are those of the rows, and a statement
+/// that reads the events since its last tick reads on from its place in the log. The start of
+/// the graph then runs each statement once. A table of other columns starts without a row, and
+/// reads every event so far.
+#[tokio::test]
+async fn a_graph_starts_from_the_rows_that_the_graph_before_it_held() {
+    use avenger_query_graph::chart_graph::Period;
+    let script = |columns: &str, select: &str| {
+        format!(
+            "CREATE TEMP TABLE marks ({columns}) OPTIONS (every = 'frame') AS (\n\
+                 FROM avenger.previous.marks\n\
+                 |> UNION ALL (FROM avenger.new_events |> WHERE type = 'click' |> SELECT {select})\n\
+             );\n\
+             FROM marks |> AGGREGATE COUNT(*) AS marks"
+        )
+    };
+    let text = script("id INT64", "seq AS id");
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    for frame in clicks(&["a"]) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(first_rows(&graph).await, table("marks", &["2"]));
+    let kept = graph.scheduled().await;
+    // The five events of the frames.
+    assert_eq!(kept.rows["marks"].1, 5);
+
+    // The same script, after one more click: the table holds its two rows, and reads the one.
+    graph.push(clicks(&[]).remove(0)).await.unwrap();
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    graph.set_scheduled(&kept).await;
+    assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
+    assert!(!tick(&graph, Period::Frame).await);
+
+    // A table of other columns starts without a row, from every event so far.
+    let text = script("id INT64, kind STRING", "seq AS id, type AS kind");
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    graph.set_scheduled(&kept).await;
+    assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert_eq!(first_rows(&graph).await, table("marks", &["3"]));
 }
 
 /// A query that reads the events and a table with a schedule follows both: the frames of the
