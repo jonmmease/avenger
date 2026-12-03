@@ -197,6 +197,27 @@ FROM one_row
 | `mark` | `STRING` | The `id` of the mark under the pointer |
 | `instance` | `INT64` | The index of the instance under the pointer among the instances of its mark |
 
+A mark with an `id` has a field of its name in two struct columns of the table, `keys` and `inverted`:
+
+```sql
+FROM penguins
+|> AGGREGATE mark_symbol(
+     x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['species', 'island']
+   ) AS chart;
+
+FROM avenger.events
+|> WHERE type = 'click' AND mark = 'dots'
+|> ORDER BY seq DESC
+|> LIMIT 1
+|> SELECT keys.dots.species, keys.dots.island, inverted.dots.x
+```
+
+- `keys.dots` is a struct of the keys of the mark `dots`, with the names and the types of their columns. It is set in the rows of an event on an instance of the mark, and `NULL` in the others, so one field of `keys` at most is set in a row, and `mark` tells which. A mark without keys has no field in `keys`.
+- `inverted.dots` is a struct of the position of the pointer through the scales of the mark, with a field for each dimension of its coordinate system: `x` and `y`, `theta` and `radius`, or `longitude` and `latitude`. It is set in the rows of an event in a plot that draws the mark, on an instance or not. A field is a `FLOAT64` for a channel of a numeric column, also behind a bin or an aggregate, a `TIMESTAMP` for a channel of a date, and the type of the column for another. A channel that the mark call does not write is a `FLOAT64`.
+- In a statement, a struct column has a field for each mark that the statement names in it, in a path such as `keys.dots`, `e.keys.dots.species` behind a range variable or a variable of a pattern, or `keys.dots.*`. A statement that names no mark in a column does not have the column. So the columns of a temporary table are those of its own statement: a statement that reads the table reads the fields that the query of the table names. An `id` that is no identifier takes backticks, as `` keys.`my-mark` ``.
+- The marks of a read are those of the statements above it. Two marks of one `id` have one field when their keys and their coordinate systems are the same, and are an error at a path that names the `id` otherwise. Two ids that differ only in case are an error at such a path too, since the name of a field ignores case.
+- The log holds the keys and the positions as text, as Arrow casts each value, since the keys and the positions of two marks differ in number and in type. The plan of a read casts the text of each field back to its type, and a text that the type does not read gives `NULL`. A key of a type that no text casts to keeps its text. `Analysis::event_marks` holds the marks of a script with an `id`, with the types of their fields, and `Analysis::event_reads` the ranges of its reads of the table.
+
 - The table has no row before the first event, so a query of it gives no row and a scalar subquery of it gives `NULL`. A `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`.
 - The catalog's table at the path `avenger.events` is the log of the events, which a host gives. Without one, the analysis plans a read over an empty log of `avenger_chart::events::schema`, as it plans `one_row`. The log holds columns of text that no script reads, so the plan of a read is a projection of the columns above.
 - The schema `avenger` holds the built-in tables, so a `CREATE SCHEMA avenger` of a data script is an error.

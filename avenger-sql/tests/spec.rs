@@ -114,8 +114,8 @@ async fn count_charts(frame: DataFrame) -> Result<usize, String> {
     Ok(count)
 }
 
-/// Checks that each example of `text` fits in 100 columns, runs, and, when it names a column
-/// `chart`, builds a chart or more.
+/// Checks that each example of `text` fits in 100 columns, runs, and, when its last statement
+/// names a column `chart`, builds a chart or more.
 async fn check(text: &str, count: usize) {
     let examples = examples::examples(text);
     assert_eq!(examples.len(), count);
@@ -130,7 +130,9 @@ async fn check(text: &str, count: usize) {
         let charts = run(&ctx, example)
             .await
             .unwrap_or_else(|error| panic!("{example}\n{error}"));
-        if example.contains("AS chart") {
+        let last = example.trim_end().trim_end_matches(';');
+        let last = last.rsplit(';').next().unwrap_or(last);
+        if last.contains("AS chart") {
             assert!(charts > 0, "{example}builds no chart");
         } else {
             assert_eq!(charts, 0, "{example}");
@@ -145,7 +147,7 @@ async fn the_examples_of_the_guide_run() {
 
 #[tokio::test]
 async fn the_examples_of_the_readme_run() {
-    check(include_str!("../README.md"), 10).await;
+    check(include_str!("../README.md"), 11).await;
 }
 
 #[tokio::test]

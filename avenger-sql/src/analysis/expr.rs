@@ -800,10 +800,11 @@ impl Pass<'_> {
             }
             let names = self.scope_names(scope, names.len() > 1);
             let names = names.iter().map(String::as_str);
-            let message = did_you_mean(
-                format!("Unrecognized name: {first}"),
-                closest_name(&first, names),
-            );
+            let message = format!("Unrecognized name: {first}");
+            let message = match self.struct_column_help(&first) {
+                Some(help) => message + &help,
+                None => did_you_mean(message, closest_name(&first, names)),
+            };
             self.error(refs[0].syntax().text_range(), message);
             return None;
         };
@@ -885,7 +886,10 @@ impl Pass<'_> {
                     Lookup::Found(Expr::Column(col.column.clone()), 2)
                 }
                 [] => {
-                    let message = format!("Name {name} not found inside {}", var.name);
+                    let mut message = format!("Name {name} not found inside {}", var.name);
+                    if let Some(help) = self.struct_column_help(name) {
+                        message.push_str(&help);
+                    }
                     self.error(range(1), message);
                     Lookup::Failed
                 }
@@ -2040,6 +2044,8 @@ impl Pass<'_> {
             self.mark_selections(list.as_ref(), &written, range);
             let generated = self.generated_id(list.as_ref(), fname, range);
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);
+            let id = generated.as_deref();
+            self.event_mark(fname, list.as_ref(), id, &written, arg_scope, range);
             if let Some(id) = generated {
                 args.push((
                     Some("id".to_string()),
@@ -3030,7 +3036,7 @@ fn string_literals(expr: &ast::Expr) -> Vec<TextRange> {
 /// reads a text as Typst markup. A syntax that is not a literal reads it as no syntax that the
 /// analysis knows, so no string of its call is markup.
 /// The value of `expr` when it is a string literal.
-fn literal_string(expr: &ast::Expr) -> Option<String> {
+pub(super) fn literal_string(expr: &ast::Expr) -> Option<String> {
     match expr {
         ast::Expr::Literal(literal) => literal.string_value().map(|value| value.to_string()),
         _ => None,
