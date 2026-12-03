@@ -771,6 +771,32 @@ impl Pass<'_> {
             Lookup::Failed => return None,
             Lookup::Missing => None,
         };
+        // The value that a variable with a schedule held when the latest tick began.
+        let previous = super::PREVIOUS;
+        if found.is_none()
+            && names.len() > 2
+            && names[..2]
+                .iter()
+                .zip(previous)
+                .all(|(name, part)| name.eq_ignore_ascii_case(part))
+        {
+            let at = refs[2].syntax().text_range();
+            let Some(value) = self.previous_variable(&names[2], at) else {
+                let name = &names[2];
+                let table =
+                    (self.scheduled.iter()).any(|table| table.name.eq_ignore_ascii_case(name));
+                let message = match table {
+                    true => format!(
+                        "`{name}` is a table with a schedule: a FROM reads its rows of the \
+                         tick before, as `FROM avenger.previous.{name}`"
+                    ),
+                    false => format!("Undeclared variable: {name}"),
+                };
+                self.error(at, message);
+                return None;
+            };
+            found = Some((value, 3));
+        }
         // A script variable or a selection, which a column hides, then a constant of a module.
         if found.is_none() {
             let at = refs[0].syntax().text_range();
