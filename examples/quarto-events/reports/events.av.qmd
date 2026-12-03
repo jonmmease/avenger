@@ -1,0 +1,166 @@
+---
+title: Events
+---
+
+Charts that read `avenger.events`, the table of the events of the pointer and of the keyboard
+on the charts of this document. Each query reduces the events to what its chart needs, so the
+charts follow a click or a drag in a window of `avenger view` and in a page.
+
+## A drill-down with a breadcrumb
+
+Click a bar to see the places under it, and a crumb to go back to its level. A temporary table
+holds one row for each place of each level, with its path and the path of its parent, so no
+query of the charts knows the levels. Each bar and each crumb names the path that a click on
+it leads to in its key, so the place of the document is the key of the latest click on either.
+
+```{avenger-sql}
+DECLARE here STRING DEFAULT '';
+
+-- One row for each place of each level: its path, the path of its parent, and its total.
+CREATE TEMP TABLE places AS (
+    FROM sales
+    |> AGGREGATE sum(amount) AS amount
+    |> SELECT '' AS path, CAST(NULL AS STRING) AS parent, 'All' AS label, 0 AS depth, amount
+    |> UNION ALL
+        (
+            FROM sales
+            |> AGGREGATE sum(amount) AS amount GROUP BY continent
+            |> SELECT continent AS path, '' AS parent, continent AS label, 1 AS depth, amount
+        ),
+        (
+            FROM sales
+            |> AGGREGATE sum(amount) AS amount GROUP BY continent, country
+            |> SELECT
+                concat(continent, '/', country) AS path,
+                continent AS parent,
+                country AS label,
+                2 AS depth,
+                amount,
+        ),
+        (
+            FROM sales
+            |> AGGREGATE sum(amount) AS amount GROUP BY continent, country, city
+            |> SELECT
+                concat(continent, '/', country, '/', city) AS path,
+                concat(continent, '/', country) AS parent,
+                city AS label,
+                3 AS depth,
+                amount,
+        ),
+);
+
+-- The place of the latest click, on a bar or on a crumb.
+SET here = ifnull(
+    (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark IN ('bars', 'crumbs')
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT coalesce(keys.bars.target, keys.crumbs.path)
+    ),
+    '',
+);
+
+-- The crumbs: every place on the way to here.
+FROM places
+|> WHERE path = '' OR path = here OR starts_with(here, concat(path, '/'))
+|> AGGREGATE mark_text(
+    x => x(depth, scale => scale(domain => [-0.5, 3.5]), axis => FALSE),
+    text => label,
+    id => 'crumbs',
+    keys => ['path'],
+    height => 40,
+   ) AS crumbs
+```
+
+```{avenger-sql}
+-- The bars: the places directly under here. A click on a place with no place under it stays.
+FROM places
+|> WHERE parent = here
+|> LEFT JOIN (
+    FROM places
+    |> SELECT DISTINCT parent AS branch
+   ) ON branch = path
+|> EXTEND if(branch IS NULL, parent, path) AS target
+|> AGGREGATE mark_bar(
+    x => x(label, title => 'Place'),
+    y => y(amount, title => 'Sales'),
+    id => 'bars',
+    keys => ['target'],
+   ) AS chart
+```
+
+## The rows of a clicked bar
+
+Click the bar of a species to see its penguins. The query of the temporary table keeps the
+latest click on a bar and joins its one row to the penguins.
+
+```{avenger-sql}
+FROM penguins
+|> AGGREGATE mark_bar(
+    x => species,
+    y => count(*),
+    id => 'species_bars',
+    keys => ['species'],
+   ) AS chart
+```
+
+```{avenger-sql}
+CREATE TEMP TABLE picked AS (
+    FROM avenger.events
+    |> WHERE type = 'click' AND mark = 'species_bars'
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> JOIN penguins AS p ON p.species = keys.species_bars.species
+    |> SELECT p.*
+);
+
+FROM picked
+|> AGGREGATE mark_symbol(
+    x => x(bill_length_mm, scale => scale(domain => [30, 60])),
+    y => y(bill_depth_mm, scale => scale(domain => [12, 22])),
+   ) AS chart
+```
+
+## The extent of a drag
+
+Drag across the points to count the penguins whose body mass is in the extent of the drag. A
+pattern finds each drag, and the release is optional in it, so the extent follows the pointer
+during a drag.
+
+```{avenger-sql}
+FROM penguins
+|> AGGREGATE mark_symbol(
+    x => x(body_mass_g, scale => scale(zero => FALSE)),
+    y => y(flipper_length_mm, scale => scale(zero => FALSE)),
+    id => 'dots',
+   ) AS chart
+```
+
+```{avenger-sql}
+DECLARE span STRUCT<lo FLOAT64, hi FLOAT64>;
+
+SET span = (
+    FROM avenger.events
+    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up') AND inverted.dots IS NOT NULL
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES min(inverted.dots.x) AS lo, max(inverted.dots.x) AS hi, max(seq) AS last_seq
+        PATTERN (press move+ release?)
+        DEFINE
+            press AS type = 'mouse_down',
+            move AS type = 'cursor_moved',
+            release AS type = 'mouse_up',
+       )
+    |> ORDER BY last_seq DESC
+    |> LIMIT 1
+    |> SELECT STRUCT(lo, hi)
+);
+
+FROM penguins
+|> WHERE span IS NULL OR body_mass_g BETWEEN span.lo AND span.hi
+|> AGGREGATE mark_bar(
+    x => species,
+    y => y(count(*), scale => scale(domain => [0, 160])),
+   ) AS chart
+```
