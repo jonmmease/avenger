@@ -392,16 +392,20 @@ async function warm(group) {
 }
 
 /**
- * Gives the frames of events that wait in `group` to its graph, in their order, and tells whether
- * one of them changed a table that the graph's queries read. The caller holds the group's run.
+ * Gives the frames of events that wait in `group` to its graph, in their order and together, so
+ * the graph's queries take their rows once, and tells whether one of them changed a table that
+ * the queries read. The frames that arrive meanwhile follow, together too. The caller holds the
+ * group's run.
  */
 async function takeFrames(group) {
   let changed = false;
   while (group.frames.length) {
     try {
-      changed = (await group.graph.push(group.frames.shift())) || changed;
+      changed = (await group.graph.push(group.frames.splice(0))) || changed;
     } catch (error) {
-      console.warn("avenger-chart: the graph did not take a frame of events", error);
+      // The graph can hold the frames before the one that it refused, so it runs again.
+      changed = true;
+      console.warn("avenger-chart: the graph did not take frames of events", error);
     }
   }
   return changed;

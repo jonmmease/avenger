@@ -420,7 +420,7 @@ mod session {
         let mut changes = 0;
         for rows in super::clicks(&["a", "b", "b", "c"]) {
             let bytes = frame_bytes(&rows).unwrap();
-            let changed = session.push(&bytes).unwrap().run().await.unwrap();
+            let changed = session.push([&bytes[..]]).unwrap().run().await.unwrap();
             let frame = avenger_chart::events::frame(&rows);
             assert_eq!(direct.push(frame).await.unwrap(), changed);
             assert_eq!(charts(&session).await, super::charts(&direct).await);
@@ -428,12 +428,25 @@ mod session {
         }
         assert_eq!(changes, 4);
         assert_ne!(charts(&session).await, first);
+        // The frames of one push apply as the frames of a push each do.
+        let frames: Vec<Vec<u8>> = (super::clicks(&["c", "a"]).iter())
+            .map(|rows| frame_bytes(rows).unwrap())
+            .collect();
+        let push = session.push(frames.iter().map(Vec::as_slice)).unwrap();
+        assert!(push.run().await.unwrap());
+        for rows in super::clicks(&["c", "a"]) {
+            direct
+                .push(avenger_chart::events::frame(&rows))
+                .await
+                .unwrap();
+        }
+        assert_eq!(charts(&session).await, super::charts(&direct).await);
 
-        assert!(session.push(b"no stream").is_err());
+        assert!(session.push([&b"no stream"[..]]).is_err());
         let plain = GraphSession::new(FILE).unwrap();
         assert!(!plain.reads_events());
         let bytes = frame_bytes(&super::clicks(&["a"])[0]).unwrap();
-        assert!(plain.push(&bytes).unwrap().run().await.is_err());
+        assert!(plain.push([&bytes[..]]).unwrap().run().await.is_err());
     }
 
     /// The session of a page gives the periods of the statements on a schedule of its graph,

@@ -324,6 +324,56 @@ async fn a_push_reports_whether_a_table_changed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_frames_of_one_push_apply_as_the_frames_of_a_push_each_do() {
+    let ctx = context();
+    let last_click =
+        "FROM events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT seq";
+    let moves = "FROM events |> WHERE type = 'pointermove' |> AGGREGATE COUNT(*) AS n";
+    let drags = QUERIES[11];
+    let graph = || {
+        let log = log();
+        let plans = [last_click, moves, drags].map(|query| plan(query, &log));
+        charts(&ctx, &store(), &log, plans.to_vec())
+    };
+    let (each, together) = (graph(), graph());
+    assert_eq!(chart_rows(&each).await, chart_rows(&together).await);
+    // The frames of a drag and a click, with a frame of no row among them.
+    let kinds = [
+        "pointerdown",
+        "pointermove",
+        "pointermove",
+        "pointerup",
+        "click",
+    ];
+    let mut frames: Vec<RecordBatch> = kinds.map(event).to_vec();
+    frames.insert(2, event("click").slice(0, 0));
+    let mut changed = false;
+    for frame in frames.clone() {
+        changed |= each.push(frame).await.unwrap();
+    }
+    assert!(changed);
+    assert!(together.push_frames(frames).await.unwrap());
+    let rows = chart_rows(&together).await;
+    assert_eq!(rows, chart_rows(&each).await);
+    assert_eq!(rows[..2], [vec!["5".to_string()], vec!["2".to_string()]]);
+    // No frame and frames of no row change nothing.
+    assert!(!together.push_frames(Vec::new()).await.unwrap());
+    let empty = vec![event("click").slice(0, 0); 2];
+    assert!(!together.push_frames(empty).await.unwrap());
+    assert_eq!(chart_rows(&together).await, rows);
+    // A frame that the log refuses ends the push: the frame before it applies, and the frame
+    // after it does not join the log.
+    let other = Schema::new(vec![Field::new("x", DataType::Float64, true)]);
+    let column = Arc::new(Float64Array::from(vec![1.0]));
+    let refused = RecordBatch::try_new(Arc::new(other), vec![column]).unwrap();
+    let frames = vec![event("pointermove"), refused, event("click")];
+    let error = together.push_frames(frames).await.err().unwrap();
+    assert!(error.to_string().contains("the log takes"), "{error}");
+    let rows = chart_rows(&together).await;
+    assert_eq!(rows[..2], [vec!["5".to_string()], vec!["3".to_string()]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_charts_of_equal_rests_read_the_tables_of_their_own_fronts() {
     // The rest of each chart is the one row of its front's table, under the same names.
     let ctx = context();
