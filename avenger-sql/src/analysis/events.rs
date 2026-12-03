@@ -474,10 +474,10 @@ impl Pass<'_> {
         qualifier: &TableReference,
     ) -> Option<(String, Expr)> {
         // The records of the statements above the read are of this round, and those of the
-        // statements below it are of the round before. A statement holds no record of its own
-        // marks.
+        // statements below it are of the round before, each of a statement without an error. A
+        // statement holds no record of its own marks.
         let statement = self.statement;
-        let above = (self.marks.iter()).filter(|mark| mark.statement < statement);
+        let above = self.recorded.marks.iter();
         let below = (self.known.marks.iter()).filter(|mark| mark.statement > statement);
         let marks: Vec<EventMark> = (above.chain(below))
             .filter(|mark| mark.id.eq_ignore_ascii_case(&name.id))
@@ -571,7 +571,7 @@ impl Pass<'_> {
     /// `None` with the reason in `missing`.
     fn facet_field(&mut self, name: &Named, qualifier: &TableReference) -> Option<(String, Expr)> {
         let statement = self.statement;
-        let above = (self.facets.iter()).filter(|facet| facet.statement < statement);
+        let above = self.recorded.facets.iter();
         let below = (self.known.facets.iter()).filter(|facet| facet.statement > statement);
         let facets: Vec<EventFacet> = (above.chain(below))
             .filter(|facet| facet.id.eq_ignore_ascii_case(&name.id))
@@ -623,32 +623,40 @@ impl Pass<'_> {
     }
 
     /// The path of `name` names a part of which the pass holds no record. In a round that is not
-    /// strict, the statement waits where a statement at or below it writes the `id`. Otherwise
-    /// the reason is in `missing`, which is an error where the path then reads no field.
+    /// strict, the statement waits where a statement of the script writes the `id`: a statement
+    /// below this one, or one above it that waits in this round. Otherwise the reason is in
+    /// `missing`, which is an error where the path then reads no field.
     fn unheld(&mut self, name: &Named) {
         let statement = self.statement;
         let part = name.column.part();
-        let written = (self.written_ids.iter())
-            .find(|(id, at, kind)| {
-                *kind == part && id.eq_ignore_ascii_case(&name.id) && *at >= statement
-            })
-            .cloned();
-        let message = match written {
-            // The statement waits for the record, which a next round holds.
-            Some(_) if !self.strict => {
-                self.waited = true;
-                return;
+        let written: Vec<(String, usize)> = (self.written_ids.iter())
+            .filter(|(id, _, kind)| *kind == part && id.eq_ignore_ascii_case(&name.id))
+            .map(|(id, at, _)| (id.clone(), *at))
+            .collect();
+        // The statement waits for the record, which a next round holds.
+        if !written.is_empty() && !self.strict {
+            self.waited = true;
+            return;
+        }
+        let below = written.iter().find(|(_, at)| *at >= statement);
+        let message = match (below, written.first()) {
+            (Some((id, at)), _) => self.cycle(part, id, *at),
+            (None, Some((id, _))) => {
+                let noun = part.noun();
+                format!(
+                    "The {noun} `{id}` is of a statement above this read that has an error, so \
+                     the read has no field of the {noun}"
+                )
             }
-            Some((id, at, _)) => self.cycle(part, &id, at),
-            None => {
+            (None, None) => {
                 let held: Vec<String> = match part {
-                    Part::Mark => (self.marks.iter())
-                        .chain((self.known.marks.iter()).filter(|mark| mark.statement >= statement))
+                    Part::Mark => (self.recorded.marks.iter())
+                        .chain((self.known.marks.iter()).filter(|mark| mark.statement > statement))
                         .map(|mark| mark.id.clone())
                         .collect(),
-                    Part::Facet => (self.facets.iter())
+                    Part::Facet => (self.recorded.facets.iter())
                         .chain(
-                            (self.known.facets.iter()).filter(|facet| facet.statement >= statement),
+                            (self.known.facets.iter()).filter(|facet| facet.statement > statement),
                         )
                         .map(|facet| facet.id.clone())
                         .collect(),

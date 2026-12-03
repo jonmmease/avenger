@@ -655,6 +655,40 @@ fn a_chart_reads_a_table_with_columns_whose_query_names_the_mark_of_the_chart() 
 }
 
 #[test]
+fn a_read_waits_for_a_mark_above_it_whose_statement_waits() {
+    // The dots read the events of the bars below them, a table with columns reads the events
+    // of the dots, and the bars read the table.
+    let script = "\
+FROM penguins
+|> WHERE species = (FROM avenger.events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.species)
+|> AGGREGATE mark_symbol(
+     x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['body_mass_g']
+   ) AS chart;
+CREATE TEMP TABLE picked (mass FLOAT64) AS (
+  FROM avenger.events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.dots.body_mass_g
+);
+FROM penguins
+|> WHERE body_mass_g > (FROM picked |> SELECT mass)
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart";
+    assert_eq!(pass::errors(script), []);
+    // A mark above the read whose statement has an error.
+    let errors = pass::errors(
+        "FROM penguins
+         |> AGGREGATE mark_symbol(
+              x => bill_length_mm, y => depth, id => 'dots', keys => ['species']
+            ) AS chart;
+         FROM avenger.events |> SELECT keys.dots.species",
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].1, "depth");
+    assert_eq!(errors[1].1, "dots");
+    assert_eq!(
+        errors[1].0,
+        "The mark `dots` is of a statement above this read that has an error, so the read has no field of the mark"
+    );
+}
+
+#[test]
 fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
     // A `DECLARE` without a type whose `DEFAULT` names a mark below it, which reads the
     // variable.

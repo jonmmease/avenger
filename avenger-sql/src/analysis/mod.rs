@@ -815,13 +815,14 @@ pub fn analyze(
             &records,
             strict,
         );
-        let settled = round.waits == 0 && (!round.pass.used_known || round.records == records);
+        let settled =
+            round.waits == 0 && (!round.pass.used_known || round.pass.recorded == records);
         if strict || settled {
             break round;
         }
-        let grew = round.records.grew(&records);
+        let grew = round.pass.recorded.grew(&records);
         strict = (round.waits > 0 && !grew) || rounds > limit;
-        records = round.records;
+        records = round.pass.recorded;
     };
     let Round {
         mut pass,
@@ -878,8 +879,6 @@ struct Round<'a> {
     /// The number of the statements that wait for the record of a mark below them, or for a name
     /// that such a statement defines.
     waits: usize,
-    /// The marks and the facets of the statements that the round analyzed without an error.
-    records: events::Records,
 }
 
 impl<'a> Round<'a> {
@@ -904,7 +903,6 @@ impl<'a> Round<'a> {
             plan: None,
             data: DataScript::default(),
             waits: 0,
-            records: events::Records::default(),
         };
         let Some(stmts) = stmts else {
             round.pass.error(
@@ -939,9 +937,9 @@ impl<'a> Round<'a> {
                 continue;
             }
             let marks = pass.marks.iter().filter(|mark| mark.statement == index);
-            round.records.marks.extend(marks.cloned());
+            pass.recorded.marks.extend(marks.cloned());
             let facets = pass.facets.iter().filter(|facet| facet.statement == index);
-            round.records.facets.extend(facets.cloned());
+            pass.recorded.facets.extend(facets.cloned());
             for planned in planned {
                 if let StatementPlan::Query(query) = &planned {
                     round.plan = Some(query.clone());
@@ -1004,6 +1002,9 @@ pub(crate) struct Pass<'a> {
     /// The ids that the mark calls and the facet calls of the script write, each with the index
     /// of its statement.
     written_ids: Vec<(String, usize, events::Part)>,
+    /// The marks and the facets of the statements that the pass analyzed without an error, of
+    /// which a read holds those of the statements above it.
+    recorded: events::Records,
     /// The marks and the facets that the round before this one recorded, of which a read holds
     /// those of the statements below it, and whether a read of this round holds one.
     known: events::Records,
@@ -1120,6 +1121,7 @@ impl<'a> Pass<'a> {
             marks: Vec::new(),
             facets: Vec::new(),
             written_ids: Vec::new(),
+            recorded: events::Records::default(),
             known: events::Records::default(),
             used_known: false,
             strict: false,
