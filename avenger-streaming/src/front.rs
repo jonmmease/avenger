@@ -31,7 +31,7 @@ pub(crate) enum FrontState {
 impl FrontState {
     /// The state of `front` over the rows of the schema `input`, the stages' output.
     pub(crate) fn new(
-        ctx: &datafusion::prelude::SessionContext,
+        sessions: &crate::fronts::Sessions,
         front: &Front,
         input: &DFSchemaRef,
         params: &Option<ParamValues>,
@@ -87,7 +87,7 @@ impl FrontState {
                 Ok(FrontState::Aggregate(Box::new(state)))
             }
             Front::MatchRecognize(front) => Ok(FrontState::Match(Box::new(
-                crate::matching::MatchState::new(ctx, front, input, params, props)?,
+                crate::matching::MatchState::new(sessions, front, input, params, props)?,
             ))),
             Front::Limit { order, skip, fetch } => {
                 let order: Vec<datafusion::logical_expr::SortExpr> = (order.iter())

@@ -31,9 +31,10 @@ const CHUNK_ROWS: usize = 8_192;
 
 /// The sessions that run the plans of the fronts, each with one partition, since the stages of
 /// a front read the rows of a frame in their order.
-struct Sessions {
+#[derive(Clone)]
+pub(crate) struct Sessions {
     /// A copy of the caller's session, which prepares the fronts.
-    ctx: SessionContext,
+    pub(crate) ctx: SessionContext,
     /// The session of small plans, which runs a plan over at most `batch` rows.
     small: SessionContext,
     /// The rows of a batch of the session.
@@ -42,7 +43,7 @@ struct Sessions {
 
 impl Sessions {
     /// The session that runs a plan over `rows` rows.
-    fn of(&self, rows: usize) -> &SessionContext {
+    pub(crate) fn of(&self, rows: usize) -> &SessionContext {
         match rows <= self.batch {
             true => &self.small,
             false => &self.ctx,
@@ -261,7 +262,7 @@ impl Fronts {
             if !streaming.prepared {
                 streaming.params = values;
                 let all = vec![true; streaming.fronts.len()];
-                streaming.prepare(&self.sessions.ctx, &all, true)?;
+                streaming.prepare(&self.sessions, &all, true)?;
                 streaming.prepared = true;
             } else if !changed.is_empty() {
                 let reads_changed =
@@ -272,7 +273,7 @@ impl Fronts {
                     .map(|front| reads_changed(&front.reads))
                     .collect();
                 streaming.params = values;
-                streaming.prepare(&self.sessions.ctx, &rebuild, latest)?;
+                streaming.prepare(&self.sessions, &rebuild, latest)?;
             }
         }
         self.apply().await
@@ -353,8 +354,8 @@ impl Streaming {
 
     /// A new front for each front whose place `rebuild` holds, with the plans of the parameters,
     /// and the plans of the latest rows when `latest` or when a front is new.
-    fn prepare(&mut self, ctx: &SessionContext, rebuild: &[bool], latest: bool) -> Result<()> {
-        let state = ctx.state();
+    fn prepare(&mut self, sessions: &Sessions, rebuild: &[bool], latest: bool) -> Result<()> {
+        let state = sessions.ctx.state();
         let mut rebuilt = false;
         for (index, _) in rebuild.iter().enumerate().filter(|(_, rebuild)| **rebuild) {
             rebuilt = true;
@@ -363,7 +364,7 @@ impl Streaming {
             let stages = bind(&frame_stages(front, &self.frame)?, &params)?;
             let run = &mut self.fronts[index];
             run.state = FrontState::new(
-                ctx,
+                sessions,
                 &front.front,
                 stages.schema(),
                 &params,
