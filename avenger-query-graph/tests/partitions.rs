@@ -1,10 +1,15 @@
 //! A node that reads at most the rows of one batch, from its inputs and from the tables in memory
 //! that it scans, computes with one partition. The other nodes compute with the partitions of the
-//! session, and so does a node that scans a table that is not in memory.
+//! session, and so does a node that scans a table that is not in memory. A node that computes
+//! with one partition for its few rows also plans without the rules of the physical optimizer
+//! that the session of small plans skips.
 
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex,
+};
 
 use avenger_query_graph::{QueryGraph, SourceOptions};
 use common::{context, flights, inputs, plan, rows, store, uncut, ROWS};
@@ -47,6 +52,30 @@ impl PhysicalOptimizerRule for Seen {
     }
 }
 
+/// A rule of the physical optimizer with the name of a rule that the session of small plans
+/// skips, which counts the plans that it gets.
+#[derive(Debug, Default)]
+struct Skipped(AtomicUsize);
+
+impl PhysicalOptimizerRule for Skipped {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        _config: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(plan)
+    }
+
+    fn name(&self) -> &str {
+        "LimitPushdown"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
 /// A table whose rows are not in memory, as far as its type tells: the rows of `flights`.
 #[derive(Debug)]
 struct Stored(MemTable);
@@ -77,6 +106,7 @@ impl TableProvider for Stored {
 struct Planned {
     ctx: SessionContext,
     seen: Arc<Seen>,
+    skipped: Arc<Skipped>,
     plan: LogicalPlan,
     graph: QueryGraph,
 }
@@ -92,8 +122,10 @@ impl Planned {
             .unwrap();
         assert_eq!(ctx.copied_config().target_partitions(), PARTITIONS);
         let seen = Arc::new(Seen::default());
+        let skipped = Arc::new(Skipped::default());
         let mut state = SessionStateBuilder::new_from_existing(ctx.state())
             .with_physical_optimizer_rule(seen.clone())
+            .with_physical_optimizer_rule(skipped.clone())
             .build();
         (state.config_mut().options_mut())
             .set("datafusion.execution.batch_size", &batch.to_string())
@@ -110,6 +142,7 @@ impl Planned {
         Self {
             ctx,
             seen,
+            skipped,
             plan,
             graph,
         }
@@ -118,9 +151,16 @@ impl Planned {
     /// Runs the graph for the year `year`, and checks its rows against the plan run uncut. The
     /// partitions that planned the nodes of the run, in ascending order.
     async fn partitions(&self, year: i64) -> Vec<usize> {
+        self.planned(year).await.0
+    }
+
+    /// [`partitions`](Self::partitions), with the number of the nodes of the run that planned
+    /// with the rule that the session of small plans skips.
+    async fn planned(&self, year: i64) -> (Vec<usize>, usize) {
         let values = inputs(&[("year", ScalarValue::from(year))], &[]);
         let run = self.graph.run(&values).await.unwrap();
         let mut seen = std::mem::take(&mut *self.seen.0.lock().unwrap());
+        let skipped = self.skipped.0.load(Ordering::SeqCst);
         assert_eq!(
             rows(&run.batches[0]),
             uncut(&self.ctx, &self.plan, &values).await
@@ -129,7 +169,7 @@ impl Planned {
         self.seen.0.lock().unwrap().clear();
         assert!(self.graph.fallbacks().is_empty());
         seen.sort();
-        seen
+        (seen, skipped)
     }
 }
 
@@ -178,6 +218,18 @@ async fn a_node_that_scans_another_table_plans_with_the_partitions_of_the_sessio
                 GROUP BY carrier ORDER BY carrier";
     let graph = Planned::new(both, 8192, false).await;
     assert_eq!(graph.partitions(2022).await, [PARTITIONS]);
+}
+
+/// A node that reads at most the rows of a batch plans without a rule that the session of small
+/// plans skips, and a node that reads more rows plans with it. The rule is one of the session's
+/// own with the name of a skipped rule, so the test doesn't depend on the plans of DataFusion.
+#[tokio::test]
+async fn a_node_over_at_most_the_rows_of_a_batch_plans_without_the_skipped_rules() {
+    let at_most = Planned::new(COUNTS, ROWS, true).await;
+    assert_eq!(at_most.planned(2022).await, (vec![1, 1], 0));
+
+    let more = Planned::new(COUNTS, ROWS - 1, true).await;
+    assert_eq!(more.planned(2022).await.1, 2);
 }
 
 /// A node that reads no input and scans no table computes with one partition.

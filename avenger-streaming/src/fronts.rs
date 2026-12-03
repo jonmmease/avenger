@@ -22,11 +22,33 @@ use crate::{
     EventLog, Mode, execute, expr_param_names,
     front::FrontState,
     param_names,
+    small::small_state,
     split::{Front, FrontSplit, Latest, Slot, Split, reads_events, split},
 };
 
 /// The most events that a catch-up runs through the stages at once.
 const CHUNK_ROWS: usize = 8_192;
+
+/// The sessions that run the plans of the fronts, each with one partition, since the stages of
+/// a front read the rows of a frame in their order.
+struct Sessions {
+    /// A copy of the caller's session, which prepares the fronts.
+    ctx: SessionContext,
+    /// The session of small plans, which runs a plan over at most `batch` rows.
+    small: SessionContext,
+    /// The rows of a batch of the session.
+    batch: usize,
+}
+
+impl Sessions {
+    /// The session that runs a plan over `rows` rows.
+    fn of(&self, rows: usize) -> &SessionContext {
+        match rows <= self.batch {
+            true => &self.small,
+            false => &self.ctx,
+        }
+    }
+}
 
 /// The fronts of one plan over the events of a log, without the run of the rest of the plan.
 ///
@@ -35,7 +57,7 @@ const CHUNK_ROWS: usize = 8_192;
 /// tables. A plan that doesn't split is its own rest, over the table of the log. After
 /// [`Fronts::apply`], the rest gives the rows of the plan over every event of the log.
 pub struct Fronts {
-    ctx: SessionContext,
+    sessions: Sessions,
     log: EventLog,
     run: Run,
     /// The tables that the rest reads.
@@ -99,9 +121,11 @@ struct LatestState {
 impl Fronts {
     /// The fronts of `plan`, a plan whose table of events is the log's. The fronts run in a copy
     /// of `ctx`, a session with the functions of the plan, with one partition, since the stages
-    /// of a front read the rows of a frame in their order. `states` holds the names, without
-    /// `$`, of the placeholders of the plan that take no scalar value, as the state of a
-    /// selection: a plan with a front that reads one runs as its batch plan.
+    /// of a front read the rows of a frame in their order. A plan of a front over at most a
+    /// batch of rows, as the stages over the events of a frame, runs in the session of small
+    /// plans ([`small_state`]). `states` holds the names, without `$`, of the placeholders of
+    /// the plan that take no scalar value, as the state of a selection: a plan with a front
+    /// that reads one runs as its batch plan.
     ///
     /// The fronts hold no event until the first [`Fronts::set_params`], which gives their
     /// parameters their first values.
@@ -113,7 +137,11 @@ impl Fronts {
     ) -> Result<Fronts> {
         let mut state = ctx.state();
         state.config_mut().options_mut().execution.target_partitions = 1;
-        let ctx = SessionContext::new_with_state(state);
+        let sessions = Sessions {
+            small: SessionContext::new_with_state(small_state(&state)),
+            batch: state.config().batch_size(),
+            ctx: SessionContext::new_with_state(state),
+        };
         let streaming = split(plan, &log.table()).and_then(|split| {
             let streaming = Streaming::new(split);
             let state = streaming.reads().find(|name| states.contains(*name));
@@ -150,7 +178,7 @@ impl Fronts {
             }
         };
         Ok(Fronts {
-            ctx,
+            sessions,
             log,
             run,
             tables,
@@ -201,7 +229,7 @@ impl Fronts {
             Run::Streaming(streaming) if !streaming.prepared => return Ok(Vec::new()),
             Run::Streaming(streaming) => {
                 streaming
-                    .apply(&self.ctx, &self.log, &mut self.changed)
+                    .apply(&self.sessions, &self.log, &mut self.changed)
                     .await?
             }
             Run::Batch { applied, .. } => {
@@ -233,7 +261,7 @@ impl Fronts {
             if !streaming.prepared {
                 streaming.params = values;
                 let all = vec![true; streaming.fronts.len()];
-                streaming.prepare(&self.ctx, &all, true)?;
+                streaming.prepare(&self.sessions.ctx, &all, true)?;
                 streaming.prepared = true;
             } else if !changed.is_empty() {
                 let reads_changed =
@@ -244,7 +272,7 @@ impl Fronts {
                     .map(|front| reads_changed(&front.reads))
                     .collect();
                 streaming.params = values;
-                streaming.prepare(&self.ctx, &rebuild, latest)?;
+                streaming.prepare(&self.sessions.ctx, &rebuild, latest)?;
             }
         }
         self.apply().await
@@ -370,13 +398,13 @@ impl Streaming {
     /// `changed`. A table has its new rows before a later front can fail.
     async fn apply(
         &mut self,
-        ctx: &SessionContext,
+        sessions: &Sessions,
         log: &EventLog,
         changed: &mut BTreeSet<usize>,
     ) -> Result<()> {
         for index in 0..self.fronts.len() {
             let run = &mut self.fronts[index];
-            run.stale |= apply_front(ctx, log, &self.frame, &self.events_schema, run).await?;
+            run.stale |= apply_front(sessions, log, &self.frame, &self.events_schema, run).await?;
             if !run.stale {
                 continue;
             }
@@ -392,14 +420,16 @@ impl Streaming {
                     let finals = front.take_new_finals();
                     if !finals.is_empty() {
                         let mut candidates = latest.kept.clone();
-                        candidates.extend(run_over(ctx, slot, &latest.stages, &finals).await?);
+                        candidates.extend(run_over(sessions, slot, &latest.stages, &finals).await?);
                         latest.kept =
-                            run_over(ctx, &pieces.candidates, &latest.top, &candidates).await?;
+                            run_over(sessions, &pieces.candidates, &latest.top, &candidates)
+                                .await?;
                     }
                     let mut candidates = latest.kept.clone();
                     let open = front.open_rows();
-                    candidates.extend(run_over(ctx, slot, &latest.stages, &open).await?);
-                    let first = run_over(ctx, &pieces.candidates, &latest.top, &candidates).await?;
+                    candidates.extend(run_over(sessions, slot, &latest.stages, &open).await?);
+                    let first =
+                        run_over(sessions, &pieces.candidates, &latest.top, &candidates).await?;
                     let rows = concat(&first)?.and_then(|rows| {
                         let skip = pieces.skip.min(rows.num_rows());
                         (skip < rows.num_rows()).then(|| rows.slice(skip, rows.num_rows() - skip))
@@ -429,7 +459,7 @@ impl Streaming {
 /// Runs the log's events after the ones that `run` applied through its stages, which read them
 /// from `frame`, and its front, and returns whether the front's output changed.
 async fn apply_front(
-    ctx: &SessionContext,
+    sessions: &Sessions,
     log: &EventLog,
     frame: &MemTable,
     events_schema: &SchemaRef,
@@ -455,7 +485,7 @@ async fn apply_front(
             rows = 0;
             let count = events.num_rows();
             *frame.batches[0].write().await = vec![events];
-            for kept in execute(ctx, &run.stages).await? {
+            for kept in execute(sessions.of(count), &run.stages).await? {
                 if kept.num_rows() > 0 {
                     changed |= run.state.apply(&kept).await?;
                 }
@@ -510,7 +540,7 @@ fn concat(batches: &[RecordBatch]) -> Result<Option<RecordBatch>> {
 
 /// The rows of `plan` over `rows`, which it reads through `slot`, or none without rows.
 async fn run_over(
-    ctx: &SessionContext,
+    sessions: &Sessions,
     slot: &Slot,
     plan: &LogicalPlan,
     rows: &[RecordBatch],
@@ -519,7 +549,7 @@ async fn run_over(
         return Ok(Vec::new());
     };
     slot.set(rows.columns().to_vec()).await;
-    execute(ctx, plan).await
+    execute(sessions.of(rows.num_rows()), plan).await
 }
 
 /// The parameters that `front` reads.

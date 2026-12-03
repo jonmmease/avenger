@@ -91,6 +91,8 @@ A node that reads at most the rows of one batch of the session (`datafusion.exec
 
 The result of a node that computes with one partition is in the order of its rows, and a node that reads it reads it in that order. So the rows of a query without an `ORDER BY` can come in another order than the session's partitions give them. A query that needs an order states it, as in any session. A floating-point aggregate of such a node can also differ in its rounding from the aggregate that several partitions compute and merge.
 
+Such a node is a small plan, and it also plans without the rules of DataFusion's physical optimizer that pay only over many rows or many partitions: those that move a projection, a filter, a limit, or a sort towards the sources, answer an aggregate from the statistics of a source, or change how many rows an operator keeps or buffers (`SKIPPED_RULES` of `avenger_streaming::small`). DataFusion plans each computation of a node physically, and those rules cost a node of a few rows more than the run of its operators. The node keeps the rules that add the sorts and the merges that its operators require, and every rule of the session that is not DataFusion's. Its rows are the same with and without the skipped rules, except that a `LIMIT` over rows that tie in its order can keep other rows of the tie. A node of a baked graph, which has one partition at any size, plans as a small plan under the same limit of rows.
+
 ## Sources and Task integration
 
 `ResultStore::set_source_options` sets two options for a table:

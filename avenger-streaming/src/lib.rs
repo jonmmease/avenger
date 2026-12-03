@@ -19,6 +19,7 @@ mod front;
 mod fronts;
 mod log;
 mod matching;
+pub mod small;
 pub mod split;
 
 use std::collections::BTreeSet;
