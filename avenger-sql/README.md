@@ -180,7 +180,8 @@ DECLARE clicks INT64;
 SET clicks = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
 
 FROM one_row
-|> AGGREGATE mark_text(text => FORMAT('%d clicks', clicks)) AS chart
+|> SELECT FORMAT('%d clicks', clicks) AS label
+|> AGGREGATE mark_text(text => label) AS chart
 ```
 
 | Column | Type | Value |
@@ -200,20 +201,20 @@ A mark with an `id` has a field of its name in two struct columns of the table, 
 
 ```sql
 FROM penguins
-|> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['id'])
-   AS chart;
+|> AGGREGATE mark_symbol(
+     x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['species', 'island']
+   ) AS chart;
 
 FROM avenger.events
 |> WHERE type = 'click' AND mark = 'dots'
 |> ORDER BY seq DESC
 |> LIMIT 1
-|> JOIN penguins AS p ON p.id = keys.dots.id
-|> SELECT p.species, inverted.dots.x
+|> SELECT keys.dots.species, keys.dots.island, inverted.dots.x
 ```
 
 - `keys.dots` is a struct of the keys of the mark `dots`, with the names and the types of their columns. It is set in the rows of an event on an instance of the mark, and `NULL` in the others, so one field of `keys` at most is set in a row, and `mark` tells which. A mark without keys has no field in `keys`.
 - `inverted.dots` is a struct of the position of the pointer through the scales of the mark, with a field for each dimension of its coordinate system: `x` and `y`, `theta` and `radius`, or `longitude` and `latitude`. It is set in the rows of an event in a plot that draws the mark, on an instance or not. A field is a `FLOAT64` for a channel of a numeric column, also behind a bin or an aggregate, a `TIMESTAMP` for a channel of a date, and the type of the column for another. A channel that the mark call does not write is a `FLOAT64`.
-- In a statement, a struct column has a field for each mark or facet that the statement names in it, in a path such as `keys.dots`, `e.keys.dots.id` behind a range variable or a variable of a pattern, or `keys.dots.*`. A statement that names no mark or facet in a column does not have the column. So the columns of a temporary table are those of its own statement: a statement that reads the table reads the fields that the query of the table names. An `id` that is no identifier takes backticks, as `` keys.`my-mark` ``.
+- In a statement, a struct column has a field for each mark or facet that the statement names in it, in a path such as `keys.dots`, `e.keys.dots.species` behind a range variable or a variable of a pattern, or `keys.dots.*`. A statement that names no mark or facet in a column does not have the column. So the columns of a temporary table are those of its own statement: a statement that reads the table reads the fields that the query of the table names. An `id` that is no identifier takes backticks, as `` keys.`my-mark` ``.
 - `facet.panels` is a struct of the key of the facet `panels`, a `facet_row`, a `facet_column`, or a `facet_wrap` call with an `id`: one field, with the name and the type of the column of the key. It is set in the rows of an event in a plot of a panel of the facet, so a plot under a row facet and a column facet sets a field of each. A facet without an `id` has no field. A name in `facet` that is the `id` of a mark is an error, since the fields of a mark are in `keys` and `inverted`.
 - The marks and the facets of a read are those of the other statements of the script, above the read or below it. Two marks of one `id` have one field when their keys and their coordinate systems are the same, and are an error at a path that names the `id` otherwise. So are two facets of one `id` whose keys differ in name or in type. A statement with an error gives a read no mark and no facet, and a read that names one of them has an error that says so. Two ids that differ only in case are an error at such a path too, since the name of a field ignores case.
 - The log holds the keys and the positions as text, as Arrow casts each value, since the keys and the positions of two marks differ in number and in type. The plan of a read casts the text of each field back to its type, and a text that the type does not read gives `NULL`. A key of a type that no text casts to keeps its text. `Analysis::event_marks` and `Analysis::event_facets` hold the marks and the facets of a script with an `id`, with the types of their fields, and `Analysis::event_reads` the ranges of its reads of the table.
