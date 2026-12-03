@@ -28,12 +28,12 @@ use datafusion::{
     execution::context::ExecutionProps,
     logical_expr::{LogicalPlan, physical_planning_context::PhysicalPlanningContext},
     physical_expr::{PhysicalExpr, create_physical_expr},
-    prelude::SessionContext,
 };
 
 use crate::{
     execute,
     front::bind_params,
+    fronts::Sessions,
     split::{MatchFront, Slot},
 };
 
@@ -52,7 +52,8 @@ fn seq_in(conditions: &LogicalPlan, name: &str) -> Result<usize> {
 type Numbered<'m> = (u64, &'m Match);
 
 pub(crate) struct MatchState {
-    ctx: SessionContext,
+    /// The sessions of the fronts, which run the conditions and the measures by their rows.
+    sessions: Sessions,
     /// The conditions and the measures, bound to the parameters and optimized, and the slots of
     /// the rows that they read.
     conditions: LogicalPlan,
@@ -100,7 +101,7 @@ struct Partition {
 
 impl MatchState {
     pub(crate) fn new(
-        ctx: &SessionContext,
+        sessions: &Sessions,
         front: &MatchFront,
         input: &DFSchemaRef,
         params: &Option<ParamValues>,
@@ -110,7 +111,7 @@ impl MatchState {
             Some(params) => plan.clone().with_param_values(params.clone()),
             None => Ok(plan.clone()),
         };
-        let state = ctx.state();
+        let state = sessions.ctx.state();
         let conditions = state.optimize(&bind(&front.conditions)?)?;
         let measures = state.optimize(&bind(&front.measures)?)?;
         let planning = PhysicalPlanningContext::default();
@@ -139,7 +140,7 @@ impl MatchState {
             .map(|c| output.index_of_column(c))
             .collect::<Result<_>>()?;
         Ok(MatchState {
-            ctx: ctx.clone(),
+            sessions: sessions.clone(),
             program: Program::compile(&call.pattern)
                 .map_err(datafusion::common::DataFusionError::Plan)?,
             staged: front.staged.clone(),
@@ -234,8 +235,9 @@ impl MatchState {
         partition.total += new.num_rows();
         let (base, total, frontier) = (partition.base, partition.total, partition.frontier);
         // The conditions of the tail, in the order of `seq`.
+        let session = self.sessions.of(partition.rows.num_rows());
         self.staged.set(partition.rows.columns().to_vec()).await;
-        let output = execute(&self.ctx, &self.conditions).await?;
+        let output = execute(session, &self.conditions).await?;
         let output = concat_batches(
             &Arc::new(self.conditions.schema().as_arrow().clone()),
             &output,
@@ -333,8 +335,9 @@ impl MatchState {
         }
         columns.push(Arc::new(Int64Array::from(numbers)));
         columns.push(Arc::new(StringArray::from(classes)));
+        let session = self.sessions.of(sources.len());
         self.node_rows.set(columns).await;
-        execute(&self.ctx, &self.measures).await
+        execute(session, &self.measures).await
     }
 
     /// The measures of the final matches since the last call.
