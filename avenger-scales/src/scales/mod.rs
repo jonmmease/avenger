@@ -725,6 +725,17 @@ pub trait ScaleImpl: Debug + Send + Sync + 'static {
         ))
     }
 
+    /// The category of the domain at `position` in the range, as an array of one value, or
+    /// `None` where the range holds no category at the position. The default is `None`, for a
+    /// scale whose range does not place its categories along positions.
+    fn invert_category(
+        &self,
+        _config: &ScaleConfig,
+        _position: f64,
+    ) -> Result<Option<ArrayRef>, AvengerScaleError> {
+        Ok(None)
+    }
+
     /// Get the domain values for ticks for the scale
     /// These can be scaled to number for position, and scaled to string for labels.
     fn ticks(
@@ -1103,6 +1114,14 @@ impl ConfiguredScale {
     /// Invert a range interval to a subset of the domain
     pub fn invert_range_interval(&self, range: (f64, f64)) -> Result<ArrayRef, AvengerScaleError> {
         self.scale_impl.invert_range_interval(&self.config, range)
+    }
+
+    /// The category of the domain at `position` in the range, as an array of one value. A band
+    /// scale gives the category whose band holds the position, and `None` in the padding between
+    /// two bands and outside the bands. A point scale gives the category of the nearest point,
+    /// and `None` outside the range. Another scale gives `None`.
+    pub fn invert_category(&self, position: f64) -> Result<Option<ArrayRef>, AvengerScaleError> {
+        self.scale_impl.invert_category(&self.config, position)
     }
 
     /// Get the domain values for ticks for the scale
