@@ -256,3 +256,335 @@ async fn a_run_that_happens_once_runs_a_schedule_once() {
         ["2", "1"]
     );
 }
+
+/// The names of the tables with a schedule of `text`, each with its period and the names of
+/// its columns.
+fn tables(text: &str) -> Vec<(String, Every, Vec<String>)> {
+    let analysis = pass::analysis_in(&pass::catalog(), text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{text}: {:?}",
+        analysis.diagnostics
+    );
+    (analysis.statements.iter())
+        .filter_map(|statement| match &statement.plan {
+            StatementPlan::Table {
+                name,
+                schema,
+                every,
+                ..
+            } => {
+                let columns = schema.fields().iter().map(|field| field.name().clone());
+                Some((name.clone(), *every, columns.collect()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_temporary_table_takes_a_schedule() {
+    assert_eq!(
+        tables(
+            "CREATE TEMP TABLE steps (n INT64, speed FLOAT64) OPTIONS (every = 'frame') AS (\n\
+                 FROM avenger.previous.steps\n\
+                 |> SELECT n + 1 AS n, speed\n\
+             );\n\
+             CREATE TEMP TABLE slow (n INT64) options (EVERY = 250) AS (\n\
+                 FROM steps |> SELECT n\n\
+             );\n\
+             FROM slow |> SELECT n"
+        ),
+        [
+            (
+                "steps".to_string(),
+                Every::Frame,
+                vec!["n".to_string(), "speed".to_string()]
+            ),
+            (
+                "slow".to_string(),
+                Every::Millis(250),
+                vec!["n".to_string()]
+            ),
+        ]
+    );
+}
+
+/// A statement above a table with a schedule reads the rows of its tick before, and a read of
+/// the table scans the rows that a host holds: the plan of a reader holds no copy of the
+/// query of the table.
+#[test]
+fn a_read_of_a_table_with_a_schedule_scans_the_rows_that_a_host_holds() {
+    use avenger_sql::analysis::{scheduled_reads, Tick};
+    let analysis = pass::analysis(
+        "CREATE TEMP TABLE before AS (\n\
+             FROM avenger.previous.steps |> SELECT n AS was\n\
+         );\n\
+         CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
+             FROM avenger.previous.steps\n\
+             |> SELECT n + 1 AS n\n\
+             |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
+         );\n\
+         FROM steps\n\
+         |> CROSS JOIN before\n\
+         |> SELECT n, was",
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let plan = analysis.plan.as_ref().unwrap();
+    assert_eq!(
+        scheduled_reads(plan),
+        [
+            ("steps".to_string(), Tick::Now),
+            ("steps".to_string(), Tick::Previous)
+        ]
+    );
+    let text = format!("{}", plan.display_indent());
+    assert_eq!(text.matches("TableScan").count(), 2, "{text}");
+    assert!(!text.contains("Union"), "{text}");
+    // The plan of the table reads its own rows of the tick before.
+    let step = (analysis.statements.iter())
+        .find_map(|statement| match &statement.plan {
+            StatementPlan::Table { plan, .. } => Some(plan),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        scheduled_reads(step),
+        [("steps".to_string(), Tick::Previous)]
+    );
+}
+
+/// `avenger.previous.name` in an expression is the value that a variable with a schedule held
+/// when the latest tick began, above its `SET` and below it, with the type of its `DECLARE`.
+#[test]
+fn an_expression_reads_the_value_of_the_tick_before_of_a_variable() {
+    use avenger_sql::analysis::previous_placeholder;
+    let analysis = pass::analysis(
+        "DECLARE state STRING DEFAULT 'Menu';\n\
+         DECLARE left_menu BOOL DEFAULT avenger.previous.state = 'Menu' AND state != 'Menu';\n\
+         SET state = 'Playing' OPTIONS (every = 1000);\n\
+         FROM one_row |> SELECT state, avenger.previous.state AS was, left_menu",
+    );
+    // The read of `state` in the DEFAULT of `left_menu` stands above the SET.
+    let messages: Vec<&str> = (analysis.diagnostics.iter())
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].contains("`state` is read above its SET with a schedule"));
+
+    let analysis = pass::analysis(
+        "DECLARE state STRING DEFAULT 'Menu';\n\
+         DECLARE was_menu BOOL DEFAULT avenger.previous.state = 'Menu';\n\
+         SET state = 'Playing' OPTIONS (every = 1000);\n\
+         FROM one_row |> SELECT state, avenger.previous.state AS was, was_menu",
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let plan = format!("{}", analysis.plan.as_ref().unwrap().display_indent());
+    assert!(
+        plan.contains(&format!("${}", previous_placeholder("state"))),
+        "{plan}"
+    );
+    let schema = analysis.plan.as_ref().unwrap().schema();
+    assert_eq!(
+        schema.field(1).data_type(),
+        &datafusion::arrow::datatypes::DataType::Utf8
+    );
+}
+
+#[test]
+fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
+    let step = "FROM avenger.previous.steps |> SELECT n + 1 AS n";
+    let table = format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS ({step});\n");
+    let cases: Vec<(String, &str, &str)> = vec![
+        // The columns give a read above the statement its type.
+        (
+            format!("CREATE TEMP TABLE steps OPTIONS (every = 16) AS ({step});\nFROM steps"),
+            "a table with a schedule takes its columns",
+            "steps",
+        ),
+        (
+            "CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16);\nFROM steps".into(),
+            "a table with a schedule takes AS and a query",
+            "CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16)",
+        ),
+        (
+            format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16, events = TRUE) AS ({step});\nFROM steps"),
+            "the rows of a table with a schedule are no rows of the events",
+            "events",
+        ),
+        (
+            format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 0) AS ({step});\nFROM steps"),
+            "`every` is a whole number of milliseconds, more than 0, or 'frame'",
+            "0",
+        ),
+        (
+            "CREATE TEMP TABLE steps (n INT64) OPTIONS (period = 5) AS (FROM one_row |> SELECT 1 AS n);\nFROM steps".into(),
+            "a temporary table takes the option `every`, not `period`",
+            "period",
+        ),
+        (
+            format!("CREATE OR REPLACE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS ({step});\nFROM steps"),
+            "a table with a schedule takes no OR REPLACE and no IF NOT EXISTS",
+            &"CREATE OR REPLACE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n)",
+        ),
+        // The table is the one table of its name.
+        (
+            format!("{table}CREATE OR REPLACE TEMP TABLE steps AS (FROM one_row |> SELECT 1 AS n);\nFROM steps"),
+            "`steps` is a table with a schedule, which is the one table of its name",
+            "steps",
+        ),
+        (
+            format!("CREATE TEMP TABLE steps AS (FROM one_row |> SELECT 1 AS n);\n{table}FROM steps"),
+            "`steps` is a table with a schedule, which is the one table of its name",
+            "steps",
+        ),
+        // The plain name is the rows of now, below the statement of the table.
+        (
+            "CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (\
+             FROM steps |> SELECT n + 1 AS n);\nFROM steps"
+                .into(),
+            "`steps` is the table of this statement, which has a schedule",
+            "steps",
+        ),
+        (
+            format!("FROM steps |> SELECT n;\n{table}FROM steps"),
+            "`steps` is a table with a schedule whose statement is below this read",
+            "steps",
+        ),
+        // The rows of a tick before are those of a table with a schedule.
+        (
+            "CREATE TEMP TABLE once AS (FROM one_row |> SELECT 1 AS n);\n\
+             FROM avenger.previous.once"
+                .into(),
+            "`once` has no schedule, so it holds no rows of a tick before",
+            "avenger.previous.once",
+        ),
+        (
+            "FROM avenger.previous.nothing".into(),
+            "No table with a schedule has the name `nothing`",
+            "avenger.previous.nothing",
+        ),
+        (
+            format!("{table}FROM one_row |> SELECT avenger.previous.steps"),
+            "`steps` is a table with a schedule: a FROM reads its rows of the tick before",
+            "steps",
+        ),
+        // The value of a tick before is that of a variable with a schedule.
+        (
+            "DECLARE n INT64 DEFAULT 0;\nFROM one_row |> SELECT avenger.previous.n".into(),
+            "`n` has no SET with a schedule, so it has no value of a tick before",
+            "n",
+        ),
+        (
+            "FROM one_row |> SELECT avenger.previous.nothing".into(),
+            "Undeclared variable: nothing",
+            "nothing",
+        ),
+        // The events since the last tick are those of a statement with a schedule.
+        (
+            "FROM avenger.new_events |> SELECT seq".into(),
+            "only the query of a statement with a schedule reads it",
+            "avenger.new_events",
+        ),
+        (
+            format!(
+                "CREATE TEMP TABLE clicks AS (FROM avenger.new_events |> SELECT seq);\n\
+                 CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS (\
+                 FROM clicks |> SELECT seq AS n);\nFROM steps"
+            ),
+            "only the query of a statement with a schedule reads it",
+            "avenger.new_events",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(&text);
+        assert!(
+            (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
+            "{text}: {errors:?}"
+        );
+        assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+    }
+}
+
+/// A statement with a schedule reads the events since its last tick, a table and a `SET`.
+#[test]
+fn a_statement_with_a_schedule_reads_the_new_events() {
+    use avenger_sql::analysis::reads_new_events;
+    let analysis = pass::analysis(
+        "DECLARE clicks INT64 DEFAULT 0;\n\
+         SET clicks = clicks + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE count(*))\n\
+             OPTIONS (every = 'frame');\n\
+         CREATE TEMP TABLE balls (id INT64, stamp TIMESTAMP) OPTIONS (every = 'frame') AS (\n\
+             FROM avenger.previous.balls\n\
+             |> UNION ALL (\n\
+                 FROM avenger.new_events\n\
+                 |> WHERE type = 'click'\n\
+                 |> SELECT seq AS id, ts AS stamp\n\
+             )\n\
+         );\n\
+         FROM balls |> AGGREGATE count(*) AS balls, any_value(clicks) AS clicks",
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let reads: Vec<bool> = (analysis.statements.iter())
+        .filter_map(|statement| match &statement.plan {
+            StatementPlan::Variable { plan, .. } | StatementPlan::Table { plan, .. } => {
+                Some(reads_new_events(plan))
+            }
+            StatementPlan::Query(plan) => Some(reads_new_events(plan)),
+            StatementPlan::Definition => None,
+        })
+        .collect();
+    assert_eq!(reads, [false, true, true, false]);
+    assert_eq!(analysis.event_reads.len(), 2);
+}
+
+/// A run that happens once runs each table with a schedule once, in the order of the script:
+/// no table holds a row of a tick before, and a statement below a table reads the rows of the
+/// table's one run.
+#[tokio::test]
+async fn a_run_that_happens_once_runs_a_table_with_a_schedule_once() {
+    let rows = pass::rows(
+        "DECLARE first INT64 DEFAULT 10;\n\
+         CREATE TEMP TABLE before AS (\n\
+             FROM avenger.previous.steps |> AGGREGATE count(*) AS was\n\
+         );\n\
+         CREATE TEMP TABLE steps (n INT64, label STRING) OPTIONS (every = 'frame') AS (\n\
+             FROM avenger.previous.steps\n\
+             |> SELECT n + 1 AS n, label\n\
+             |> UNION ALL (FROM UNNEST([first, first + 1]) AS n |> SELECT n, 'new' AS label)\n\
+         );\n\
+         CREATE TEMP TABLE twice (n INT64) OPTIONS (every = 500) AS (\n\
+             FROM steps |> SELECT n * 2 AS n\n\
+         );\n\
+         FROM steps\n\
+         |> CROSS JOIN before\n\
+         |> SELECT n, label, was, (FROM twice |> AGGREGATE max(n)) AS most\n\
+         |> ORDER BY n",
+    )
+    .await;
+    let cells = |line: &str| -> Vec<String> {
+        (line
+            .split('|')
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty()))
+        .map(String::from)
+        .collect()
+    };
+    let rows: Vec<Vec<String>> = (rows.iter())
+        .filter(|line| line.starts_with('|') && !line.contains("label"))
+        .map(|line| cells(line))
+        .collect();
+    assert_eq!(rows, [["10", "new", "0", "22"], ["11", "new", "0", "22"]]);
+}
