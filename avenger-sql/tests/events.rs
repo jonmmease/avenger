@@ -445,6 +445,50 @@ FROM avenger.events
     assert_eq!(values, ["true"; 6], "{rows}");
 }
 
+/// The texts of a position are those that a chart app writes: a number as Arrow casts a
+/// floating-point number, a time as it casts a timestamp of microseconds at the offset of UTC,
+/// and a category as its text.
+#[tokio::test]
+async fn the_text_of_a_position_casts_back_to_its_value() {
+    use arrow::compute::cast;
+    let script = "\
+FROM t
+|> EXTEND DATE '2024-02-29' AS d
+|> AGGREGATE mark_symbol(x => d, y => x, id => 'days') AS chart;
+FROM t
+|> EXTEND TIMESTAMP '2024-02-29 13:45:10.123456+00' AS moment
+|> AGGREGATE mark_symbol(x => moment, y => s, id => 'moments') AS chart;
+FROM avenger.events
+|> SELECT
+     inverted.days.x = TIMESTAMP '2024-02-29 06:00:00+00' AS day,
+     inverted.days.y = 0.1 + 0.2 AS number,
+     inverted.moments.x = TIMESTAMP '2024-02-29 13:45:10.123456+00' AS moment,
+     inverted.moments.y = 'a|b, c' AS category";
+    let value = |array: arrow::array::ArrayRef| -> String {
+        let text = cast(&array, &DataType::Utf8).unwrap();
+        let text = text.as_any().downcast_ref::<arrow::array::StringArray>();
+        text.unwrap().value(0).to_string()
+    };
+    let time = |micros: i64| {
+        let time = arrow::array::TimestampMicrosecondArray::from(vec![micros]);
+        value(Arc::new(time.with_timezone("+00:00")))
+    };
+    // A time in a domain of dates holds the time of day.
+    let day = time(1_709_186_400_000_000);
+    let number = value(Arc::new(arrow::array::Float64Array::from(vec![0.1 + 0.2])));
+    let moment = time(1_709_214_310_123_456);
+    let events = [
+        event("click", None, &[], &[Some("days")], &[&day, &number]),
+        event("click", None, &[], &[Some("moments")], &[&moment, "a|b, c"]),
+    ];
+    let rows = table_in(&logged(&events).await, script).await;
+    let values: Vec<Vec<String>> = (0..4).map(|place| pass_values(&rows, place)).collect();
+    assert_eq!(values[0], ["true", ""], "{rows}");
+    assert_eq!(values[1], ["true", ""], "{rows}");
+    assert_eq!(values[2], ["", "true"], "{rows}");
+    assert_eq!(values[3], ["", "true"], "{rows}");
+}
+
 /// The one error of `text`, and the text at it.
 fn error(text: &str) -> (String, String) {
     let errors = pass::errors(text);

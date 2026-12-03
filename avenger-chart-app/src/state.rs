@@ -8,6 +8,7 @@ use arrow::array::ArrayRef;
 use avenger_app_tools::brushes::Lasso;
 use avenger_chart::{
     builder::Value,
+    events::Event,
     proto::{self, encoding, layer_tool, tool, Channel},
     resolve::{Id, Identity, Layer},
     ChangeMessage, Chart, FocusMessage,
@@ -24,6 +25,7 @@ use avenger_style::{Cascade, Preferences};
 use avenger_typst_label::LabelEngine;
 
 use crate::{
+    events::Capture,
     updates::{ChartUpdates, PreparedUpdate},
     widgets::WidgetControls,
 };
@@ -418,6 +420,8 @@ pub struct ChartAppState {
     /// The preferences of the reader, such as the color scheme, which the chart's styles and the
     /// app's tooltips and brushes follow.
     pub(crate) preferences: Preferences,
+    /// The rows of the events that the app captures for its host.
+    pub(crate) capture: Capture,
 }
 
 impl ChartAppState {
@@ -453,6 +457,7 @@ impl ChartAppState {
             lassos: Vec::new(),
             controls: WidgetControls::default(),
             preferences: Preferences::default(),
+            capture: Capture::default(),
         })
     }
 
@@ -475,6 +480,26 @@ impl ChartAppState {
     /// The plots of the last evaluation.
     pub fn plots(&self) -> &[EvaluatedPlot] {
         &self.plots
+    }
+
+    /// The events of the app since the last call, in the order of their inputs: a row of
+    /// `avenger_chart::events` for each input of the window that the table of events holds,
+    /// while [`ChartUpdates::capture_events`] asks for them. A press, a release, a move, a
+    /// leave, a turn of the wheel, and a key each make a row, and a click and a double click
+    /// make a row after the row of their release. A move replaces the move directly before it
+    /// among the rows that the host has not taken, so a host that takes the rows once in each
+    /// of its frames gets one move for a frame. `frame` of `avenger_chart::events` makes the
+    /// batch of the rows, which the log of a document takes.
+    ///
+    /// A row holds the mark of the chart's scene under the pointer and its keys, when a layer
+    /// of the row's plot draws it, the ids of the marks and of the facets of the plot, the keys
+    /// of the facets, and the position of the pointer through the scales of each layer. The
+    /// plot of a row is the plot under the pointer. During a press on a plot, it is the plot of
+    /// the press, and a pointer that leaves the plot has the position of the plot's nearest
+    /// edge. `consumed` holds for an input that a stream consumed or that stopped at a scene
+    /// above the chart's.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        self.capture.take()
     }
 
     /// The warnings of the last evaluation.

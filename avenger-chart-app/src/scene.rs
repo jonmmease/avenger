@@ -4,14 +4,14 @@
 
 use async_trait::async_trait;
 use avenger_app::{
-    app::{AppBuild, BuiltScene, Scene, Scenes},
+    app::{AppBuild, BuiltScene, Inputs, Scene, Scenes},
     error::AvengerAppError,
 };
 use avenger_chart_eval::EvalError;
 use avenger_style::HostInputs;
 
 use crate::{
-    selections,
+    events, selections,
     state::{ChartAppState, ChartChange},
     tools,
     updates::Applied,
@@ -87,6 +87,7 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 }
                 Applied::RefitLayout => state.evaluator.refit_layout(),
                 Applied::Preferences(preferences) => state.preferences = preferences,
+                Applied::CaptureEvents(on) => state.capture.set(on),
             }
         }
         tools::write_moved(state, None);
@@ -119,5 +120,9 @@ impl AppBuild<ChartAppState> for ChartBuild {
                 data: evaluated.data,
             },
         )
+    }
+
+    fn dispatched(&self, state: &mut ChartAppState, inputs: &Inputs<'_>) {
+        events::capture(state, inputs);
     }
 }
