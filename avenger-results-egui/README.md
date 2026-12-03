@@ -34,7 +34,7 @@ The wheel zooms a chart under the pointer while a navigation of the chart is act
 
 ## What a host gives
 
-The charts of a view share what `Shared` holds: eframe's wgpu `RenderState`, whose device draws the charts into egui textures, an `Exec`, the runtime of the charts' apps and of the cells' background evaluations, natively on a multithreaded tokio runtime and on the web on the page's thread, the cascade and the reader's preferences, the label engine, and `Images`, the caches of the charts' images.
+The charts of a view share what `Shared` holds: eframe's wgpu `RenderState`, whose device draws the charts into egui textures, an `Exec`, the runtime of the charts' apps and of the cells' background evaluations, natively on a multithreaded tokio runtime and on the web on the page's thread, the cascade and the reader's preferences, the label engine, and `Images`, the caches of the charts' images. `Shared::settle` is the time until which a live chart waits at this frame for a new chart of its own to prepare, so the frame shows a chart that arrived as it started. A host that draws frame after frame sets it and leaves the frame the time to draw, and `None` is no wait.
 
 `Surface` gives the charts the background of egui's panels, so that a chart and the panel around it are one surface, and the color scheme of egui's visuals, with the preferences and the cascade of both from avenger-sql-project's `charts` module. `Images::new` takes the `ImageCacheOptions` of the host, so that each host fetches with its own User-Agent and keeps its own disk cache. `StaticChart` is the chart of a table cell, which evaluates without an app at any size.
 

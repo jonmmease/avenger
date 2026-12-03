@@ -76,6 +76,8 @@ pub struct Env<'a> {
     pub images: &'a Images,
     /// The selections that the live charts share.
     pub(crate) links: &'a crate::links::Links,
+    /// The time until which a live chart waits at this frame for its new chart to prepare.
+    pub(crate) settle: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -536,7 +538,7 @@ impl LiveCells {
             .get_mut(&key)
             .expect("the live chart of the cell");
         // The cell that has the focus, among the cells of the table, has an outline.
-        if chart.show(ui, rect, env.state, env.runtime) {
+        if chart.show(ui, rect, env.state, env.runtime, env.settle) {
             let stroke = ui.visuals().selection.stroke;
             ui.painter()
                 .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);

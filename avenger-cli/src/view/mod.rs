@@ -37,6 +37,11 @@
 //! when events arrive and at the time of each period. A period keeps its times, so a tick that
 //! runs late does not delay the ticks after it, and a tick that the thread missed is not made
 //! up. A period shorter than a frame runs once in about each frame.
+//!
+//! The pass of a frame runs while the window draws that frame, and the next frame shows its
+//! chart. A frame waits a moment, [`FRAME_WAIT`] at most, for the pass before it when that pass
+//! runs late, and for the chart of a pass to prepare, so a pass that takes a little more than
+//! a frame's time still shows in its frame, and the charts come one in each frame.
 
 mod session;
 
@@ -80,7 +85,14 @@ pub(crate) enum Message {
     /// frame, which it does while the graph of the session holds a `SET` with a schedule of
     /// each frame.
     Frames(bool),
+    /// The pass of a frame that the window told ended, after its outcome.
+    Passed,
 }
+
+/// The longest that a frame of the window waits, from its start, for the pass of the frame
+/// before it and for a chart to prepare: about half of a frame of a display of 120 Hz, which
+/// leaves the frame the time to draw.
+const FRAME_WAIT: Duration = Duration::from_millis(4);
 
 /// Opens a window on `chart`, a chart script, `doc.qmd#NAME`, or a statement as `FILE:LINE`, in
 /// the color scheme `scheme`, or the system's, until the window closes.
@@ -223,6 +235,11 @@ struct Window {
     /// Whether the window tells the session's thread each of its frames, through `ticks`.
     each_frame: bool,
     ticks: crossbeam_channel::Sender<()>,
+    /// The frames that the window told whose passes have not ended.
+    passing: u32,
+    /// The time until which this frame waits for a chart that prepares, in the frames of a
+    /// schedule of each frame.
+    settle: Option<Instant>,
 }
 
 impl Window {
@@ -319,6 +336,8 @@ impl Window {
             focused: false,
             each_frame: false,
             ticks,
+            passing: 0,
+            settle: None,
         })
     }
 
@@ -331,6 +350,7 @@ impl Window {
             preferences: &self.preferences,
             engine: &self.engine,
             images: &self.images,
+            settle: self.settle,
         }
     }
 
@@ -379,71 +399,96 @@ impl Window {
         }
     }
 
-    /// Takes the messages of the session's thread.
-    fn receive(&mut self, ctx: &egui::Context, state: &eframe::egui_wgpu::RenderState) {
+    /// Takes the messages of the session's thread: those that wait, and then, until `deadline`,
+    /// those of the passes of the frames that the window told, so a pass that runs a little
+    /// late still shows in this frame.
+    fn receive(
+        &mut self,
+        ctx: &egui::Context,
+        state: &eframe::egui_wgpu::RenderState,
+        deadline: Instant,
+    ) {
         while let Ok(message) = self.messages.try_recv() {
-            match message {
-                Message::Title(title) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+            self.take(message, ctx, state);
+        }
+        while self.passing > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(left) {
+                Ok(message) => self.take(message, ctx, state),
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Takes the message `message` of the session's thread.
+    fn take(
+        &mut self,
+        message: Message,
+        ctx: &egui::Context,
+        state: &eframe::egui_wgpu::RenderState,
+    ) {
+        match message {
+            Message::Title(title) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+            }
+            Message::Capture(on) => {
+                self.view.capture_events(on);
+                self.column.capture_events(on);
+            }
+            Message::Frames(on) => self.each_frame = on,
+            Message::Passed => self.passing = self.passing.saturating_sub(1),
+            Message::Opened(Ok(sheet)) => {
+                self.opening = false;
+                self.sheet = sheet;
+                self.restyle(state);
+            }
+            Message::Opened(Err(error)) => {
+                self.opening = false;
+                self.report(vec![error]);
+            }
+            Message::Outcome(Outcome::Ran(result), layout) => {
+                self.show_result(state);
+                self.view.set_result(result, layout, state);
+                self.reported = false;
+            }
+            Message::Outcome(Outcome::Rows(source), _) => {
+                self.show_result(state);
+                self.view.set_rows(source, state);
+            }
+            Message::Outcome(Outcome::Column(column), layout) => {
+                if !std::mem::replace(&mut self.columns, true) {
+                    self.view.clear(state);
                 }
-                Message::Capture(on) => {
-                    self.view.capture_events(on);
-                    self.column.capture_events(on);
+                self.errors.clear();
+                let Column {
+                    outline,
+                    opened,
+                    sections,
+                } = column;
+                (self.column).set_outline(outline, opened.as_deref(), state);
+                for (key, section) in sections {
+                    self.show_section(&key, section, layout, state);
                 }
-                Message::Frames(on) => self.each_frame = on,
-                Message::Opened(Ok(sheet)) => {
-                    self.opening = false;
-                    self.sheet = sheet;
-                    self.restyle(state);
+            }
+            Message::Outcome(Outcome::Sections(sections), layout) => {
+                self.errors.clear();
+                for (key, section) in sections {
+                    self.show_section(&key, section, layout, state);
                 }
-                Message::Opened(Err(error)) => {
-                    self.opening = false;
-                    self.report(vec![error]);
+            }
+            Message::Outcome(Outcome::Failed(errors), _) => self.report(errors),
+            Message::Outcome(Outcome::Restyled(stylesheet), _) => {
+                let errors: Vec<String> = (stylesheet.diagnostics.iter())
+                    .map(|diagnostic| match stylesheet.path(diagnostic.span.source) {
+                        Some(path) => format!("{path}: error: {}", diagnostic.message),
+                        None => format!("error: {}", diagnostic.message),
+                    })
+                    .collect();
+                if !errors.is_empty() {
+                    self.report(errors);
                 }
-                Message::Outcome(Outcome::Ran(result), layout) => {
-                    self.show_result(state);
-                    self.view.set_result(result, layout, state);
-                    self.reported = false;
-                }
-                Message::Outcome(Outcome::Rows(source), _) => {
-                    self.show_result(state);
-                    self.view.set_rows(source, state);
-                }
-                Message::Outcome(Outcome::Column(column), layout) => {
-                    if !std::mem::replace(&mut self.columns, true) {
-                        self.view.clear(state);
-                    }
-                    self.errors.clear();
-                    let Column {
-                        outline,
-                        opened,
-                        sections,
-                    } = column;
-                    (self.column).set_outline(outline, opened.as_deref(), state);
-                    for (key, section) in sections {
-                        self.show_section(&key, section, layout, state);
-                    }
-                }
-                Message::Outcome(Outcome::Sections(sections), layout) => {
-                    self.errors.clear();
-                    for (key, section) in sections {
-                        self.show_section(&key, section, layout, state);
-                    }
-                }
-                Message::Outcome(Outcome::Failed(errors), _) => self.report(errors),
-                Message::Outcome(Outcome::Restyled(stylesheet), _) => {
-                    let errors: Vec<String> = (stylesheet.diagnostics.iter())
-                        .map(|diagnostic| match stylesheet.path(diagnostic.span.source) {
-                            Some(path) => format!("{path}: error: {}", diagnostic.message),
-                            None => format!("error: {}", diagnostic.message),
-                        })
-                        .collect();
-                    if !errors.is_empty() {
-                        self.report(errors);
-                    }
-                    self.sheet = stylesheet.sheet;
-                    self.restyle(state);
-                }
+                self.sheet = stylesheet.sheet;
+                self.restyle(state);
             }
         }
     }
@@ -466,13 +511,21 @@ impl eframe::App for Window {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.focused = true;
         }
-        self.receive(ctx, state);
+        // The frame waits until this time, at most, for a pass that runs late and for a chart
+        // that prepares.
+        let deadline = Instant::now() + FRAME_WAIT;
+        self.receive(ctx, state, deadline);
+        // The charts wait only in the frames of a schedule, where a chart comes at each frame:
+        // a chart of a brush or of a widget prepares while the window draws on.
+        self.settle = self.each_frame.then_some(deadline);
         // A frame of a schedule of each frame: the session's thread runs its pass while the
         // window draws this frame, which shows the chart of the pass before, and the window
         // draws its next frame. A frame that the thread has not taken yet stands for this one
         // too.
         if self.each_frame {
-            let _ = self.ticks.try_send(());
+            if self.ticks.try_send(()).is_ok() {
+                self.passing += 1;
+            }
             ctx.request_repaint();
         }
         // The charts follow the window's visuals: their background and their color scheme.
@@ -751,6 +804,10 @@ fn follow(chart: String, sink: Sink) {
             if !send(Message::Outcome(outcome, Layout::Hold)) {
                 return;
             }
+        }
+        // The window waits for the pass of a frame that it told.
+        if due.contains(&Period::Frame) && !send(Message::Passed) {
+            return;
         }
     }
 }

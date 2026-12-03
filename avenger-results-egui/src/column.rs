@@ -689,7 +689,13 @@ impl ColumnView {
                                     let color = ui.visuals().error_fg_color;
                                     ui.painter().galley(at, failed.clone(), color);
                                 } else if let Some(live) = &mut chart.live {
-                                    live.show(ui, rect, shared.state, shared.runtime);
+                                    live.show(
+                                        ui,
+                                        rect,
+                                        shared.state,
+                                        shared.runtime,
+                                        shared.settle,
+                                    );
                                     // The chart laid out at its new width, and tells the
                                     // height that the next frame gives it.
                                     let needs = live.content_height();
