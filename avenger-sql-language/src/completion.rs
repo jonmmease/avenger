@@ -616,6 +616,10 @@ impl Document {
     /// After `name.`, the columns of the range variable `name`, or the fields of the struct
     /// column `name`.
     fn fields(&self, dot: &SyntaxToken, scope: Option<&OperatorScope>, items: &mut Items) {
+        if let Some(marks) = self.event_marks(dot) {
+            push_fields(marks, items);
+            return;
+        }
         let Some(scope) = scope else {
             if let Some(fields) =
                 (self.model().field_base_at(dot.text_range().start())).and_then(struct_fields)
@@ -654,6 +658,28 @@ impl Document {
         if let Some(fields) = ty.and_then(struct_fields) {
             push_fields(fields, items);
         }
+    }
+
+    /// After a struct column of `avenger.events`, `keys.` or `inverted.`, in a script that reads
+    /// the events: the marks of the script that have a field there, each with the type of its
+    /// field. The column of a statement holds only the marks that the statement names, so the
+    /// marks are those of the script and not the fields of the column.
+    fn event_marks(&self, dot: &SyntaxToken) -> Option<Vec<(String, String)>> {
+        let analysis = self
+            .analysis()
+            .filter(|analysis| !analysis.event_reads.is_empty())?;
+        let column = dot.prev_token().filter(|token| !token.kind().is_trivia())?;
+        let column = unquote(column.text());
+        let mut marks: Vec<(String, String)> = Vec::new();
+        for mark in &analysis.event_marks {
+            let known = marks
+                .iter()
+                .any(|(id, _)| id.eq_ignore_ascii_case(&mark.id));
+            if let (false, Some(ty)) = (known, mark.field_type(&column)) {
+                marks.push((mark.id.clone(), googlesql_name(&ty)));
+            }
+        }
+        (!marks.is_empty()).then_some(marks)
     }
 
     /// The variables of the `DECLARE`s before `start`.

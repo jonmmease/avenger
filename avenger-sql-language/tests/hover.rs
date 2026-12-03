@@ -408,3 +408,31 @@ fn hover_shows_the_alias_of_a_recursion_and_its_depth() {
         "```googlesql\nlevel: INT64\n```\n\nDefined by `level`"
     );
 }
+
+#[test]
+fn hover_shows_the_fields_of_a_mark_in_a_struct_column_of_the_events() {
+    let document = document(
+        "FROM penguins
+         |> AGGREGATE mark_symbol(
+              x => bill_length_mm, y => island, id => 'dots', keys => ['species']
+            ) AS chart;
+         FROM avenger.events
+         |> ORDER BY seq DESC
+         |> LIMIT 1
+         |> SELECT keys.dots.species, inverted.dots.y",
+    );
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (range, markdown) = hover(&document, "dots.species", 0).unwrap();
+    assert_eq!(range, "dots");
+    assert!(markdown.contains("STRUCT<species STRING>"), "{markdown}");
+    let (range, markdown) = hover(&document, "dots.y", 0).unwrap();
+    assert_eq!(range, "dots");
+    assert!(
+        markdown.contains("STRUCT<x FLOAT64, y STRING>"),
+        "{markdown}"
+    );
+}
