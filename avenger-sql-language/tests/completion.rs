@@ -775,3 +775,41 @@ fn a_subpipeline_completes_the_columns_of_the_input() {
         completions.items
     );
 }
+
+/// Two marks with an `id`: dots with a key, and lines without keys.
+const EVENT_MARKS: &str = "\
+FROM penguins
+|> AGGREGATE mark_symbol(
+     x => bill_length_mm, y => island, id => 'dots', keys => ['species']
+   ) AS chart;
+FROM penguins
+|> AGGREGATE mark_line(x => bill_length_mm, y => body_mass_g, id => 'lines') AS chart;
+";
+
+#[test]
+fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script() {
+    // The marks with keys after `keys.`, each with the struct of its keys.
+    let (completions, _) = complete(&format!(
+        "{EVENT_MARKS}FROM avenger.events |> SELECT keys.$0"
+    ));
+    assert_eq!(labels(&completions, CompletionKind::Field), ["dots"]);
+    let dots = item(&completions, "dots").unwrap();
+    assert_eq!(dots.detail.as_deref(), Some("STRUCT<species STRING>"));
+    // Every mark with an `id` after `inverted.`, behind a range variable too, and beside a
+    // mark that the statement names, whose column holds only that mark.
+    let (completions, _) = complete(&format!(
+        "{EVENT_MARKS}FROM avenger.events AS e |> WHERE e.inverted.dots.x > 1 |> SELECT e.inverted.$0"
+    ));
+    assert_eq!(
+        labels(&completions, CompletionKind::Field),
+        ["dots", "lines"]
+    );
+    let lines = item(&completions, "lines").unwrap();
+    assert_eq!(
+        lines.detail.as_deref(),
+        Some("STRUCT<x FLOAT64, y FLOAT64>")
+    );
+    // A script that reads no event completes no mark.
+    let (completions, _) = complete(&format!("{EVENT_MARKS}FROM penguins |> SELECT keys.$0"));
+    assert!(labels(&completions, CompletionKind::Field).is_empty());
+}
