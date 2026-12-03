@@ -550,13 +550,17 @@ fn a_statement_with_a_schedule_reads_the_new_events() {
     assert_eq!(analysis.event_reads.len(), 2);
 }
 
-/// A run that happens once runs each table with a schedule once, in the order of the script:
-/// no table holds a row of a tick before, and a statement below a table reads the rows of the
-/// table's one run.
+/// A run that happens once runs each table with a schedule once, in the order of the script,
+/// between the statements of the variables: no table holds a row of a tick before, a table
+/// reads the variables above it, and a statement below a table reads the rows of the table's
+/// one run, a `SET` with a schedule and one without among them.
 #[tokio::test]
 async fn a_run_that_happens_once_runs_a_table_with_a_schedule_once() {
     let rows = pass::rows(
-        "DECLARE first INT64 DEFAULT 10;\n\
+        "DECLARE first INT64 DEFAULT 5;\n\
+         DECLARE most INT64 DEFAULT 0;\n\
+         DECLARE total INT64 DEFAULT 0;\n\
+         SET first = first * 2;\n\
          CREATE TEMP TABLE before AS (\n\
              FROM avenger.previous.steps |> AGGREGATE count(*) AS was\n\
          );\n\
@@ -565,12 +569,14 @@ async fn a_run_that_happens_once_runs_a_table_with_a_schedule_once() {
              |> SELECT n + 1 AS n, label\n\
              |> UNION ALL (FROM UNNEST([first, first + 1]) AS n |> SELECT n, 'new' AS label)\n\
          );\n\
+         SET most = (FROM steps |> AGGREGATE max(n));\n\
+         SET total = total + (FROM steps |> AGGREGATE sum(n)) OPTIONS (every = 1000);\n\
          CREATE TEMP TABLE twice (n INT64) OPTIONS (every = 500) AS (\n\
-             FROM steps |> SELECT n * 2 AS n\n\
+             FROM steps |> SELECT n * 2 + total AS n\n\
          );\n\
          FROM steps\n\
          |> CROSS JOIN before\n\
-         |> SELECT n, label, was, (FROM twice |> AGGREGATE max(n)) AS most\n\
+         |> SELECT n, label, was, most, total, (FROM twice |> AGGREGATE max(n)) AS twice\n\
          |> ORDER BY n",
     )
     .await;
@@ -586,5 +592,11 @@ async fn a_run_that_happens_once_runs_a_table_with_a_schedule_once() {
         .filter(|line| line.starts_with('|') && !line.contains("label"))
         .map(|line| cells(line))
         .collect();
-    assert_eq!(rows, [["10", "new", "0", "22"], ["11", "new", "0", "22"]]);
+    assert_eq!(
+        rows,
+        [
+            ["10", "new", "0", "11", "21", "43"],
+            ["11", "new", "0", "11", "21", "43"]
+        ]
+    );
 }
