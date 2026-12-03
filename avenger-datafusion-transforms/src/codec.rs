@@ -1,7 +1,9 @@
 //! The transforms in a plan that travels, such as to a page: each function travels by its name
 //! and the bytes of its state, and a [`TableFunctionNode`] by the bytes of the transform of each
-//! of its partitions, its partition columns, and its schema, with its input as its child. A
-//! front end that sends its plans, such as avenger-sql, calls these from its codec.
+//! of its partitions, its partition columns, and its schema, with its input as its child. A call
+//! of `MATCH_RECOGNIZE`, and a call of `impute` whose values wait for the parameters of its plan,
+//! travel as the calls, which a reader plans again. A front end that sends its plans, such as
+//! avenger-sql, calls these from its codec.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -16,7 +18,7 @@ use prost::Message;
 use crate::{
     bin,
     impute::{self, Fill, GapKind, Gaps, ImputeCall, ImputeTransform, Named, Spec, Stat, Step},
-    match_recognize::{Anchor, Program, Skip, node::PartitionMatch, pattern::Inst},
+    match_recognize::{self, Anchor, MatchRecognizeCall, Pattern, Skip},
     stack,
     table_function::{PartitionTransform, TableFunctionNode, TableTransform},
     timeunit::functions as timeunit,
@@ -163,7 +165,6 @@ struct TableFunctionBytes {
 }
 
 const IMPUTE: &str = "impute";
-const MATCH_RECOGNIZE: &str = "match_recognize";
 
 /// The transform of a table function's node that a reader decoded: the transform of each
 /// partition, as the node's planner made it where the plan was written, with the schema of its
@@ -198,10 +199,7 @@ fn names(schema: &DFSchema) -> Vec<String> {
 
 impl TableTransform for Resolved {
     fn name(&self) -> &'static str {
-        match self.kind.as_str() {
-            IMPUTE => "Impute",
-            _ => "MatchRecognize",
-        }
+        "Impute"
     }
 
     fn arguments(&self) -> Vec<Expr> {
@@ -237,6 +235,9 @@ impl TableTransform for Resolved {
 /// The first byte of the bytes of a call of `impute` whose values wait for the parameters of
 /// its plan.
 const IMPUTE_CALL: u8 = 2;
+
+/// The first byte of the bytes of a call of `MATCH_RECOGNIZE`.
+const MATCH_CALL: u8 = 3;
 
 /// A call of `impute` with a placeholder among its values, as [`ImputeCall`] holds it: its
 /// columns, and its named arguments with their expressions, which the plan that reads it binds.
@@ -405,6 +406,9 @@ pub fn encode_node(node: &dyn UserDefinedLogicalNode) -> Option<Result<Vec<u8>>>
     if let Some(call) = impute_call_bytes(node) {
         return Some(call);
     }
+    if let Some(call) = match_recognize::call_of(node) {
+        return Some(match_call_bytes(&call));
+    }
     Some((|| {
         let input = node.input.schema();
         let transform = node.transform.partition_transform(input)?;
@@ -434,6 +438,12 @@ pub fn decode_node(
         };
         return Some(impute_call_of(bytes, input));
     }
+    if let Some((&MATCH_CALL, bytes)) = bytes.split_first() {
+        let [input] = inputs else {
+            return Some(Err(invalid("a call of MATCH_RECOGNIZE has one input")));
+        };
+        return Some(match_call_of(bytes, input));
+    }
     let (&TABLE_FUNCTION, bytes) = bytes.split_first()? else {
         return None;
     };
@@ -449,7 +459,6 @@ pub fn decode_node(
         let schema = DFSchemaRef::try_from(schema).map_err(invalid)?;
         let transform: Arc<dyn PartitionTransform> = match decoded.kind.as_str() {
             IMPUTE => Arc::new(impute_of(&decoded.transform)?),
-            MATCH_RECOGNIZE => Arc::new(match_of(&decoded.transform)?),
             kind => return Err(invalid(format!("the transform {kind}"))),
         };
         let resolved = Resolved {
@@ -469,9 +478,6 @@ fn transform_bytes(transform: &dyn PartitionTransform) -> Result<(&'static str, 
     let any = transform.as_any();
     if let Some(spec) = any.downcast_ref::<Spec>() {
         return Ok((IMPUTE, impute_bytes(spec)?));
-    }
-    if let Some(matcher) = any.downcast_ref::<PartitionMatch>() {
-        return Ok((MATCH_RECOGNIZE, match_bytes(matcher)));
     }
     Err(invalid(format!("no codec of the transform {transform:?}")))
 }
@@ -624,92 +630,162 @@ fn impute_of(bytes: &[u8]) -> Result<Spec> {
     })
 }
 
-/// The matches of a partition, as [`PartitionMatch`] holds them, with the program's
-/// instructions.
+/// A call of `MATCH_RECOGNIZE`, as [`MatchRecognizeCall`] holds it.
 #[derive(Clone, PartialEq, Message)]
-struct MatchBytes {
-    #[prost(uint64, tag = "1")]
-    position: u64,
-    #[prost(uint64, repeated, tag = "2")]
-    variables: Vec<u64>,
-    #[prost(string, repeated, tag = "3")]
+struct MatchCallBytes {
+    #[prost(message, repeated, tag = "1")]
+    partition_by: Vec<protobuf::Column>,
+    #[prost(message, optional, tag = "2")]
+    position: Option<protobuf::Column>,
+    #[prost(message, repeated, tag = "3")]
+    variables: Vec<protobuf::Column>,
+    #[prost(string, repeated, tag = "4")]
     names: Vec<String>,
-    #[prost(message, repeated, tag = "4")]
-    program: Vec<InstBytes>,
-    #[prost(bool, tag = "5")]
-    skip_to_next_row: bool,
+    #[prost(message, optional, tag = "5")]
+    pattern: Option<PatternBytes>,
     #[prost(bool, tag = "6")]
+    skip_to_next_row: bool,
+    #[prost(bool, tag = "7")]
     longest: bool,
+    #[prost(string, tag = "8")]
+    match_number: String,
+    #[prost(string, tag = "9")]
+    classifier: String,
 }
 
-/// An instruction of a pattern's program: a label, a split, a jump, an anchor, or the match, by
-/// `op`, with its operands.
+/// A pattern of `MATCH_RECOGNIZE`, as [`Pattern`] holds it, by `kind`: empty, variable, start,
+/// end, concat, alternation, or repeat. A concatenation and an alternation hold their parts,
+/// and a repetition holds its body as its one part.
 #[derive(Clone, PartialEq, Message)]
-struct InstBytes {
-    #[prost(uint32, tag = "1")]
-    op: u32,
+struct PatternBytes {
+    #[prost(string, tag = "1")]
+    kind: String,
     #[prost(uint64, tag = "2")]
-    a: u64,
-    #[prost(uint64, tag = "3")]
-    b: u64,
+    variable: u64,
+    #[prost(message, repeated, tag = "3")]
+    parts: Vec<PatternBytes>,
+    #[prost(uint32, tag = "4")]
+    min: u32,
+    #[prost(uint32, optional, tag = "5")]
+    max: Option<u32>,
+    #[prost(bool, tag = "6")]
+    greedy: bool,
 }
 
-fn match_bytes(matcher: &PartitionMatch) -> Vec<u8> {
-    let program = (matcher.program.insts.iter())
-        .map(|inst| {
-            let (op, a, b) = match *inst {
-                Inst::Label(variable) => (0, variable, 0),
-                Inst::Split(first, second) => (1, first, second),
-                Inst::Jump(to) => (2, to, 0),
-                Inst::Anchor(Anchor::Start) => (3, 0, 0),
-                Inst::Anchor(Anchor::End) => (3, 1, 0),
-                Inst::Match => (4, 0, 0),
-            };
-            InstBytes {
-                op,
-                a: a as u64,
-                b: b as u64,
-            }
-        })
-        .collect();
-    MatchBytes {
-        position: matcher.position as u64,
-        variables: indices(&matcher.variables),
-        names: matcher.names.clone(),
-        program,
-        skip_to_next_row: matcher.skip == Skip::ToNextRow,
-        longest: matcher.longest,
+fn pattern_bytes(pattern: &Pattern) -> PatternBytes {
+    let of = |kind: &str| PatternBytes {
+        kind: kind.to_string(),
+        ..PatternBytes::default()
+    };
+    let parts = |parts: &[Pattern]| parts.iter().map(pattern_bytes).collect();
+    match pattern {
+        Pattern::Empty => of("empty"),
+        Pattern::Variable(variable) => PatternBytes {
+            variable: *variable as u64,
+            ..of("variable")
+        },
+        Pattern::Anchor(Anchor::Start) => of("start"),
+        Pattern::Anchor(Anchor::End) => of("end"),
+        Pattern::Concat(patterns) => PatternBytes {
+            parts: parts(patterns),
+            ..of("concat")
+        },
+        Pattern::Alternation(patterns) => PatternBytes {
+            parts: parts(patterns),
+            ..of("alternation")
+        },
+        Pattern::Repeat {
+            body,
+            min,
+            max,
+            greedy,
+        } => PatternBytes {
+            parts: vec![pattern_bytes(body)],
+            min: *min,
+            max: *max,
+            greedy: *greedy,
+            ..of("repeat")
+        },
     }
-    .encode_to_vec()
 }
 
-fn match_of(bytes: &[u8]) -> Result<PartitionMatch> {
-    let decoded = MatchBytes::decode(bytes).map_err(invalid)?;
-    let insts = (decoded.program.iter())
-        .map(|inst| {
-            let (a, b) = (inst.a as usize, inst.b as usize);
-            Ok(match (inst.op, a) {
-                (0, _) => Inst::Label(a),
-                (1, _) => Inst::Split(a, b),
-                (2, _) => Inst::Jump(a),
-                (3, 0) => Inst::Anchor(Anchor::Start),
-                (3, 1) => Inst::Anchor(Anchor::End),
-                (4, _) => Inst::Match,
-                (op, _) => return Err(invalid(format!("the instruction {op}"))),
-            })
-        })
-        .collect::<Result<_>>()?;
-    Ok(PartitionMatch {
-        position: decoded.position as usize,
-        variables: usizes(&decoded.variables),
+fn pattern_of(bytes: &PatternBytes) -> Result<Pattern> {
+    let parts = || {
+        bytes
+            .parts
+            .iter()
+            .map(pattern_of)
+            .collect::<Result<Vec<_>>>()
+    };
+    Ok(match bytes.kind.as_str() {
+        "empty" => Pattern::Empty,
+        "variable" => Pattern::Variable(bytes.variable as usize),
+        "start" => Pattern::Anchor(Anchor::Start),
+        "end" => Pattern::Anchor(Anchor::End),
+        "concat" => Pattern::Concat(parts()?),
+        "alternation" => Pattern::Alternation(parts()?),
+        "repeat" => match parts()?.pop() {
+            Some(body) => Pattern::Repeat {
+                body: Box::new(body),
+                min: bytes.min,
+                max: bytes.max,
+                greedy: bytes.greedy,
+            },
+            None => return Err(invalid("a repetition without a body")),
+        },
+        kind => return Err(invalid(format!("the pattern kind {kind}"))),
+    })
+}
+
+/// The bytes of the call `call` of `MATCH_RECOGNIZE`. A node of `MATCH_RECOGNIZE` travels as
+/// its call, and a reader plans the call again, so the reader's node is the node that the
+/// writer planned, which a streaming runtime reads the call of.
+fn match_call_bytes(call: &MatchRecognizeCall) -> Result<Vec<u8>> {
+    let bytes = MatchCallBytes {
+        partition_by: call.partition_by.iter().map(Into::into).collect(),
+        position: Some((&call.position).into()),
+        variables: call.variables.iter().map(Into::into).collect(),
+        names: call.names.clone(),
+        pattern: Some(pattern_bytes(&call.pattern)),
+        skip_to_next_row: call.skip == Skip::ToNextRow,
+        longest: call.longest,
+        match_number: call.match_number.clone(),
+        classifier: call.classifier.clone(),
+    };
+    let mut buf = vec![MATCH_CALL];
+    bytes.encode(&mut buf).map_err(invalid)?;
+    Ok(buf)
+}
+
+/// The call of `MATCH_RECOGNIZE` of `bytes`.
+fn match_call(bytes: &[u8]) -> Result<MatchRecognizeCall> {
+    let decoded = MatchCallBytes::decode(bytes).map_err(invalid)?;
+    let position = decoded.position.ok_or_else(|| invalid("no position"))?;
+    let pattern = decoded.pattern.ok_or_else(|| invalid("no pattern"))?;
+    Ok(MatchRecognizeCall {
+        partition_by: decoded.partition_by.iter().map(Column::from).collect(),
+        position: Column::from(position),
+        variables: decoded.variables.iter().map(Column::from).collect(),
         names: decoded.names,
-        program: Program { insts },
+        pattern: pattern_of(&pattern)?,
         skip: match decoded.skip_to_next_row {
             true => Skip::ToNextRow,
             false => Skip::PastLastRow,
         },
         longest: decoded.longest,
+        match_number: decoded.match_number,
+        classifier: decoded.classifier,
     })
+}
+
+/// The node of the call of `MATCH_RECOGNIZE` of `bytes` over `input`, planned as the call was.
+fn match_call_of(bytes: &[u8], input: &LogicalPlan) -> Result<Arc<dyn UserDefinedLogicalNode>> {
+    match match_recognize::plan(input.clone(), match_call(bytes)?)? {
+        LogicalPlan::Extension(extension) => Ok(extension.node),
+        plan => Err(invalid(format!(
+            "a call of MATCH_RECOGNIZE planned as {plan:?}"
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -768,26 +844,38 @@ mod tests {
             let decoded = impute_of(&impute_bytes(&spec).unwrap()).unwrap();
             assert_eq!(format!("{decoded:?}"), format!("{spec:?}"));
         }
-        let matcher = PartitionMatch {
-            position: 4,
-            variables: vec![2, 3],
+        let call = MatchRecognizeCall {
+            partition_by: vec![Column::new(Some("t"), "inside")],
+            position: Column::from_name("__position"),
+            variables: vec![Column::from_name("__up"), Column::from_name("__down")],
             names: vec!["up".into(), "down".into()],
-            program: Program {
-                insts: vec![
-                    Inst::Anchor(Anchor::Start),
-                    Inst::Split(2, 4),
-                    Inst::Label(0),
-                    Inst::Jump(1),
-                    Inst::Label(1),
-                    Inst::Anchor(Anchor::End),
-                    Inst::Match,
-                ],
-            },
+            pattern: Pattern::Concat(vec![
+                Pattern::Anchor(Anchor::Start),
+                Pattern::Repeat {
+                    body: Box::new(Pattern::Alternation(vec![
+                        Pattern::Variable(0),
+                        Pattern::Empty,
+                    ])),
+                    min: 2,
+                    max: None,
+                    greedy: false,
+                },
+                Pattern::Repeat {
+                    body: Box::new(Pattern::Variable(1)),
+                    min: 0,
+                    max: Some(3),
+                    greedy: true,
+                },
+                Pattern::Anchor(Anchor::End),
+            ]),
             skip: Skip::ToNextRow,
             longest: true,
+            match_number: "__match".into(),
+            classifier: "__classifier".into(),
         };
-        let decoded = match_of(&match_bytes(&matcher)).unwrap();
-        assert_eq!(format!("{decoded:?}"), format!("{matcher:?}"));
+        let bytes = match_call_bytes(&call).unwrap();
+        assert_eq!(bytes[0], MATCH_CALL);
+        assert_eq!(match_call(&bytes[1..]).unwrap(), call);
         let field = Field::new(
             "",
             DataType::Struct(
