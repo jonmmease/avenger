@@ -30,6 +30,7 @@ use eframe::{egui, egui_wgpu::RenderState};
 use crate::charts::Images;
 use crate::gpu::{self, Painter, Texture};
 use crate::input;
+use crate::links::Events;
 use crate::state::{chart_state, ChartState};
 
 /// A host's callback that hears the changes of a chart's gestures.
@@ -116,6 +117,10 @@ pub struct LiveChart {
     pressed: Vec<MouseButton>,
     modifiers: egui::Modifiers,
     cursor: CursorIcon,
+    /// The events of the view, which take the rows that the app captures.
+    events: Events,
+    /// Whether the app captures its events, as the chart last asked it.
+    capturing: bool,
 }
 
 impl LiveChart {
@@ -138,6 +143,7 @@ impl LiveChart {
         state: &RenderState,
         on_change: Option<OnChange>,
         on_focus: Option<OnFocus>,
+        events: &Events,
     ) -> Result<Self, String> {
         let dimensions = gpu::dimensions(egui::vec2(size[0], size[1]), ctx.pixels_per_point());
         let updates = ChartUpdates::new();
@@ -204,6 +210,8 @@ impl LiveChart {
             hovered: false,
             pressed: Vec::new(),
             modifiers: egui::Modifiers::NONE,
+            events: events.clone(),
+            capturing: false,
         })
     }
 
@@ -313,8 +321,9 @@ impl LiveChart {
     }
 
     /// Shows the chart in `rect`, sends it the input of this frame, and draws its scenes when
-    /// they change. Wheel input that the chart takes goes to the chart only. Returns whether the
-    /// chart has the focus.
+    /// they change. Wheel input that the chart takes goes to the chart only. While the view
+    /// captures the events of its charts, the rows of this frame's input go to the events of
+    /// the view. Returns whether the chart has the focus.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -339,6 +348,12 @@ impl LiveChart {
         // The chart hears keys while it has the focus, or while the pointer is over it and no
         // other widget has the focus.
         let keyboard = focused || (self.hovered && ui.memory(|memory| memory.focused().is_none()));
+        // The app starts or stops its capture at the refresh of this frame.
+        let capture = self.events.capture();
+        if capture != self.capturing {
+            self.capturing = capture;
+            self.updates.capture_events(capture);
+        }
         self.resize(ui, rect, state, runtime);
         // A press or a wheel over a widget on top of the chart, such as a cell's expand button
         // or row edge, is the widget's, not the chart's.
@@ -350,6 +365,11 @@ impl LiveChart {
         if self.refresh.swap(false, Ordering::SeqCst) {
             let changes = runtime.block_on(self.app.refresh());
             self.apply(&changes);
+        }
+        // One take in each frame, so the moves of the frame make one row.
+        let rows = self.app.state_mut().take_events();
+        if !rows.is_empty() {
+            self.events.push(rows);
         }
         if self.dirty {
             let app = &self.app;

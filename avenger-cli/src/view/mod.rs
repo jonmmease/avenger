@@ -19,6 +19,11 @@
 //! title, which follows a statement's line. A run that fails keeps the result before, and its
 //! errors show in a bar at the bottom of the window and on standard error. The window opens at
 //! once, in front, and says that the project loads until it opens.
+//!
+//! A chart whose query reads `avenger.events` follows the events of the window. While the graph
+//! of the session reads the events, the charts of the window capture them, the window sends the
+//! session the frame of each of its frames, and the session pushes the frames to the graph and
+//! runs it again.
 
 mod session;
 
@@ -37,6 +42,7 @@ use avenger_sql_project::charts::label_engine;
 use avenger_sql_project::watch::{Burst, Watch};
 use avenger_style::{Cascade, ColorScheme, Preferences, Sheet};
 use avenger_typst_label::LabelEngine;
+use datafusion::arrow::array::RecordBatch;
 use eframe::egui;
 
 pub(crate) use session::{lines, outcome};
@@ -52,6 +58,9 @@ pub(crate) enum Message {
     /// The window's title: the chart's file, with its statement's line now, its cell, and what
     /// its statement shows.
     Title(String),
+    /// Whether the charts of the window capture their events, which they do while the graph of
+    /// the session reads the events.
+    Capture(bool),
 }
 
 /// Opens a window on `chart`, a chart script, `doc.qmd#NAME`, or a statement as `FILE:LINE`, in
@@ -78,6 +87,7 @@ pub(crate) struct Sink {
     events: crossbeam_channel::Receiver<WindowEvent>,
     changes: crossbeam_channel::Receiver<ChartChange>,
     foci: crossbeam_channel::Receiver<ChartFocus>,
+    frames: crossbeam_channel::Receiver<RecordBatch>,
 }
 
 /// The focus that a live chart of the window reported: the id of the chart, and the selection
@@ -111,6 +121,12 @@ impl Sink {
     /// The foci of the live charts of the window, where the pointer rests or presses.
     pub(crate) fn foci(&self) -> &crossbeam_channel::Receiver<ChartFocus> {
         &self.foci
+    }
+
+    /// The frames of the events of the live charts of the window, one for each frame of the
+    /// window in which a chart captured events, in the order of their capture.
+    pub(crate) fn frames(&self) -> &crossbeam_channel::Receiver<RecordBatch> {
+        &self.frames
     }
 
     /// Closes the window.
@@ -224,6 +240,16 @@ impl Window {
             view.set_on_focus(on_focus.clone());
             column.set_on_focus(on_focus);
         }
+        // The charts' apps give the rows of their events, while the session asks for them, which
+        // the session pushes to the graph of its charts.
+        let (captured, frames) = crossbeam_channel::unbounded();
+        {
+            let on_events = move |frame: RecordBatch| {
+                let _ = captured.send(frame);
+            };
+            view.set_on_events(on_events.clone());
+            column.set_on_events(on_events);
+        }
         {
             let sink = Sink {
                 sender,
@@ -232,6 +258,7 @@ impl Window {
                 events: window_events,
                 changes,
                 foci,
+                frames,
             };
             std::thread::Builder::new()
                 .name("avenger-view".into())
@@ -324,6 +351,10 @@ impl Window {
             match message {
                 Message::Title(title) => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+                }
+                Message::Capture(on) => {
+                    self.view.capture_events(on);
+                    self.column.capture_events(on);
                 }
                 Message::Opened(Ok(sheet)) => {
                     self.opening = false;
@@ -539,6 +570,16 @@ fn follow(chart: String, sink: Sink) {
     {
         return;
     }
+    // The charts capture their events while the graph of the session reads them, which a
+    // change of the chart's files can start and end.
+    let mut capture = false;
+    let mut captures = |session: &Session| {
+        let on = session.reads_events();
+        std::mem::replace(&mut capture, on) == on || sink.send(Message::Capture(on))
+    };
+    if !captures(&session) {
+        return;
+    }
     let (wake, wakes) = crossbeam_channel::unbounded();
     let Ok(mut watch) = Watch::new(&session.watched_directory(), move || {
         let _ = wake.send(());
@@ -562,6 +603,9 @@ fn follow(chart: String, sink: Sink) {
                         return;
                     }
                 }
+                if !captures(&session) {
+                    return;
+                }
                 // The statement's line follows edits around it.
                 if session.title() != title {
                     title = session.title();
@@ -584,6 +628,17 @@ fn follow(chart: String, sink: Sink) {
                 let mut changes: Vec<ChartChange> = change.into_iter().collect();
                 changes.extend(sink.changes().try_iter());
                 if let Some(outcome) = runtime.block_on(session.gestured(changes)) {
+                    if !send(Message::Outcome(outcome, Layout::Hold)) {
+                        return;
+                    }
+                }
+            }
+            recv(sink.frames()) -> frame => {
+                // The frames that arrived meanwhile go to the graph in their order, and the
+                // graph runs once after them.
+                let mut frames: Vec<RecordBatch> = frame.into_iter().collect();
+                frames.extend(sink.frames().try_iter());
+                if let Some(outcome) = runtime.block_on(session.pushed(frames)) {
                     if !send(Message::Outcome(outcome, Layout::Hold)) {
                         return;
                     }

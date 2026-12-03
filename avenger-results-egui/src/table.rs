@@ -517,6 +517,7 @@ impl LiveCells {
                 env.state,
                 Some(env.links.on_change(id, ui.ctx())),
                 env.links.on_focus(id),
+                env.links.events(),
             );
             self.spent += started.elapsed();
             match built {
