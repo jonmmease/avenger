@@ -2195,7 +2195,8 @@ fn row_texts(batches: &[RecordBatch], exact: bool) -> Vec<String> {
 /// to build one, and the graph has to give the rows of the chart's own run. The charts are the
 /// examples of the guide and of the README that run in a session, and the chart scripts of the
 /// fixture project. A graph plans a mark before a run binds its variables, so the tables of a
-/// chart can say other things of nulls, and nothing else differs.
+/// chart can say other things of nulls, and nothing else differs. A script whose schedule asks
+/// for the rows of its variable builds and runs its graph, whose rows are not compared.
 #[tokio::test]
 async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
     let config = || datafusion::prelude::SessionConfig::new().with_target_partitions(1);
@@ -2267,6 +2268,11 @@ async fn every_chart_that_runs_builds_a_live_graph_of_the_rows_of_its_run() {
         };
         for error in graph.fallbacks() {
             wrong.push(format!("{name}: the graph prepares no plan: {error}"));
+        }
+        // A schedule that asks for the rows of its variable writes the row of its start to the
+        // events of a graph, and a run that happens once writes none.
+        if text.contains("events = TRUE") {
+            continue;
         }
         if row_texts(&ran, false) != row_texts(&native, false) {
             wrong.push(format!("{name}: the graph gives other rows"));
@@ -2985,6 +2991,161 @@ async fn a_scheduled_set_that_nothing_reads_still_runs() {
         assert!(tick(graph, Period::Millis(1000)).await, "{kind}");
         assert_eq!(scheduled(graph, "n"), ScalarValue::from(2_i64), "{kind}");
         assert!(first_chart(graph).await == chart, "{kind}");
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
+
+/// A counter whose `SET` asks for the rows of its new values, beside a counter that asks for
+/// none, a variable that the script computes, and the variable of a widget. `sets` counts the
+/// rows that set a variable, and `latest` is the value of the latest row of `n`.
+const ROWS: &str = "DECLARE n INT64 DEFAULT 0;\n\
+    DECLARE quiet INT64 DEFAULT 0;\n\
+    DECLARE least INT64 DEFAULT 0;\n\
+    DECLARE twice, sets, latest INT64;\n\
+    SET n = n + 1 OPTIONS (every = 1000, events = TRUE);\n\
+    SET quiet = quiet + 1 OPTIONS (every = 1000);\n\
+    SET twice = n * 2;\n\
+    SET sets = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
+    SET latest = (FROM avenger.events |> WHERE variable = 'n' |> ORDER BY seq DESC |> LIMIT 1 \
+    |> SELECT value.n);\n\
+    FROM host |> AGGREGATE slider(least, domain => [0, 5]) AS controls;\n\
+    FROM host |> WHERE v <= sets + IFNULL(latest, 0) - 1 - least + twice - quiet * 2 \
+    |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+
+/// A new value of the variable of a `SET` with a schedule that asks for its rows is a row of the
+/// events after its tick, with the name of the variable and its value, and no other variable
+/// makes a row: not that of a schedule that asks for none, not a variable that the script
+/// computes, and not the variable of a widget. The row of the start shows in the first run. The
+/// live graph, the graph baked, and the graph of the file do the same.
+#[tokio::test]
+async fn a_new_value_of_a_schedule_that_asks_is_a_row_of_the_events() {
+    use avenger_query_graph::chart_graph::Period;
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, ROWS).await.unwrap()];
+    // The chart after `rows` rows whose latest value is `latest`, with the widget at `least`.
+    // `twice` and `quiet * 2` are equal at each tick.
+    let chart = |rows: i64, latest: i64, least: i64| {
+        let values = [
+            ("sets", rows),
+            ("latest", latest),
+            ("least", least),
+            ("twice", 0),
+            ("quiet", 0),
+        ];
+        let project = &project;
+        async move { chart_with(project, ROWS, &values).await }
+    };
+    let (one, three) = (chart(1, 1, 0).await, chart(2, 2, 0).await);
+    let moved = chart(2, 2, 1).await;
+    assert!(one != three && three != moved && one != chart(0, 0, 0).await);
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        assert!(graph.reads_events(), "{kind}");
+        // The start gives `n` the value 1, whose row the first run reads.
+        for _ in 0..2 {
+            assert!(first_chart(graph).await == one, "{kind}");
+        }
+        assert!(tick(graph, Period::Millis(1000)).await, "{kind}");
+        assert!(first_chart(graph).await == three, "{kind}");
+        // A new value of the widget's variable is no row.
+        let (clauses, values) = (
+            Default::default(),
+            std::collections::BTreeMap::from([("least".to_string(), ScalarValue::from(1_i64))]),
+        );
+        for _ in 0..2 {
+            let ran = graph.run(&clauses, &values, None).await.unwrap();
+            assert!(chart_bytes(&ran[0]) == moved, "{kind}");
+        }
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+
+    // The graph's file, which the tests of avenger-query-web run, written beside its baseline.
+    // Accept it by copying the output over the baseline.
+    let encoded = encode(&queries).await;
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("rows.graph"), &encoded.bytes).unwrap();
+    // The chart after the start and one tick.
+    std::fs::write(output.join("rows-2.chart"), &three).unwrap();
+}
+
+/// A `SET` with a schedule that asks for its rows and reads them runs at its ticks only: the row
+/// that it writes runs it at no other time, and neither does a frame of other events.
+#[tokio::test]
+async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
+    use avenger_query_graph::chart_graph::Period;
+    let text = "DECLARE n INT64 DEFAULT 0;\n\
+                SET n = (FROM avenger.events |> WHERE variable = 'n' |> AGGREGATE COUNT(*)) + 1 \
+                OPTIONS (every = 500, events = TRUE);\n\
+                FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let mut charts = Vec::new();
+    for n in 1..=3 {
+        charts.push(chart_with(&project, text, &[("n", n)]).await);
+    }
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{kind}");
+        // The start counts no row, and writes the first.
+        for _ in 0..2 {
+            assert!(first_chart(graph).await == charts[0], "{kind}");
+            assert_eq!(scheduled(graph, "n"), ScalarValue::from(1_i64), "{kind}");
+        }
+        for frame in clicks(&["a"]) {
+            graph.push(frame).await.unwrap();
+            assert!(first_chart(graph).await == charts[0], "{kind}");
+        }
+        for n in 2..=3_i64 {
+            assert!(tick(graph, Period::Millis(500)).await, "{kind}");
+            assert_eq!(scheduled(graph, "n"), ScalarValue::from(n), "{kind}");
+            assert!(first_chart(graph).await == charts[n as usize - 1], "{kind}");
+        }
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
+
+/// A pattern reads the row of a variable among the clicks: a row that sets `crashed` to `TRUE` ends
+/// a match of the clicks before it. A chart reads the rows of a variable and not the variable.
+#[tokio::test]
+async fn a_row_of_a_scheduled_variable_ends_a_pattern_of_the_clicks() {
+    use avenger_query_graph::chart_graph::Period;
+    let text = "DECLARE crashed BOOL DEFAULT FALSE;\n\
+        SET crashed = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 2 \
+        OPTIONS (every = 500, events = TRUE);\n\
+        CREATE TEMP TABLE games AS (\n\
+          FROM avenger.events\n\
+          |> WHERE type = 'click' OR variable = 'crashed'\n\
+          |> MATCH_RECOGNIZE(\n\
+               ORDER BY seq\n\
+               MEASURES COUNT(flap.seq) AS flaps, MAX(seq) AS ended\n\
+               PATTERN (flap+ crash)\n\
+               DEFINE flap AS type = 'click', crash AS type = 'set' AND value.crashed\n\
+             )\n\
+        );\n\
+        FROM host\n\
+        |> WHERE v <= IFNULL((FROM games |> ORDER BY ended DESC |> LIMIT 1 |> SELECT flaps), 0)\n\
+        |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let level = |level: i64| {
+        let text = format!(
+            "FROM host |> WHERE v <= {level} |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
+        );
+        let project = &project;
+        async move { chart_with(project, &text, &[]).await }
+    };
+    let (none, three) = (level(0).await, level(3).await);
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        assert!(first_chart(graph).await == none, "{kind}");
+        // Three clicks, with no row of the variable.
+        for frame in clicks(&["a", "b"]) {
+            graph.push(frame).await.unwrap();
+        }
+        assert!(first_chart(graph).await == none, "{kind}");
+        // The tick finds the clicks, and its row ends the match.
+        assert!(tick(graph, Period::Millis(500)).await, "{kind}");
+        assert!(first_chart(graph).await == three, "{kind}");
+        // A tick whose value is the same writes no row.
+        assert!(!tick(graph, Period::Millis(500)).await, "{kind}");
         assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
     }
 }

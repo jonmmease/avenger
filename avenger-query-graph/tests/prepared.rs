@@ -389,6 +389,7 @@ async fn the_ticks_of_a_counter_prepare_its_plan_once() {
             statement: 0,
             period: Period::Millis(1000),
             first: ScalarValue::from(0_i64),
+            events: false,
         }),
     };
     let none = ParamValues::List(Vec::new());

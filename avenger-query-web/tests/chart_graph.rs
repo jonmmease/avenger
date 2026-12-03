@@ -9,7 +9,9 @@
 //! of the events. It follows the frames of events that a view gives. The file
 //! `tests/baselines/chart_graph/counter.graph` is of a document whose `SET` with a schedule
 //! counts its ticks, and `tests/baselines/chart_graph/counter-2.chart` is its chart after the
-//! start and one tick.
+//! start and one tick. The file `tests/baselines/chart_graph/rows.graph` is of a document whose
+//! counter asks for the rows of its new values, which its chart reads from the events, and
+//! `tests/baselines/chart_graph/rows-2.chart` is its chart after the start and one tick.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +42,30 @@ const COUNTER: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/counter.graph");
 const COUNTER_2: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/counter-2.chart");
+
+const ROWS: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/rows.graph");
+const ROWS_2: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/rows-2.chart");
+
+/// The graph of a document whose counter asks for the rows of its new values adds a row to its
+/// events at the start and at each tick, which the chart reads.
+async fn sets_rows() {
+    use avenger_query_graph::chart_graph::Period;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(ROWS, &session.state()).unwrap();
+    assert!(graph.reads_events());
+    let first = charts(&graph).await;
+    assert_eq!(charts(&graph).await, first);
+    assert_ne!(first[0], ROWS_2);
+    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    let second = BTreeSet::from([Period::Millis(1000)]);
+    assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+    for _ in 0..2 {
+        assert_eq!(charts(&graph).await[0], ROWS_2);
+    }
+    assert!(graph.fallbacks().is_empty());
+}
 
 /// The graph of a document with a counter on a schedule runs the counter once at its first
 /// run, and then at each tick of its period and at no run between.
@@ -212,6 +238,18 @@ async fn a_graph_s_file_counts_its_ticks_natively() {
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn a_graph_s_file_counts_its_ticks_in_a_browser() {
     counts().await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_graph_s_file_writes_the_rows_of_its_schedule_natively() {
+    sets_rows().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_graph_s_file_writes_the_rows_of_its_schedule_in_a_browser() {
+    sets_rows().await;
 }
 
 /// The session of a page takes the focus of a view and its changes as the bytes that the view
@@ -417,5 +455,12 @@ mod session {
         assert_eq!(chart(&session).await, first);
         assert!(session.tick(&[1000.0]).run().await.unwrap());
         assert_eq!(chart(&session).await, super::COUNTER_2);
+        // A session of a counter that asks for the rows of its new values: the chart reads
+        // the row of the tick.
+        let session = GraphSession::new(super::ROWS).unwrap();
+        assert!(session.reads_events());
+        assert_ne!(chart(&session).await, super::ROWS_2);
+        assert!(session.tick(&[1000.0]).run().await.unwrap());
+        assert_eq!(chart(&session).await, super::ROWS_2);
     }
 }

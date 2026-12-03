@@ -151,4 +151,7 @@ message ScheduleFile {
   // The period of the statement in milliseconds. A statement without it runs at each frame that
   // the host draws.
   optional uint64 millis = 2;
+  // Whether a new value of the value's variable is a row of the type `set` of the graph's
+  // events.
+  bool events = 3;
 }
