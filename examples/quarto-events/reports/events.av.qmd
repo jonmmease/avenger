@@ -636,7 +636,7 @@ SET crashed = phase = 'playing'
         FROM bird
         |> LEFT JOIN pipes ON edge < 29 AND edge + 8 > 21
         |> AGGREGATE logical_or(
-            height < 0 OR height > 100 OR ifnull(abs(height - middle) > 9, FALSE),
+            height < 0 OR height > 100 OR ifnull(abs(height - middle) > 11.6, FALSE),
            )
     ) OPTIONS (every = 'frame', events = TRUE);
 
@@ -676,13 +676,13 @@ FROM (
             x => x(edge, scale => scale(domain => [0, 100]), axis => FALSE),
             x2 => edge + 8,
             y => y(0, scale => scale(domain => [0, 100]), axis => FALSE),
-            y2 => middle - 13,
+            y2 => middle - 15.6,
             fill => 'seagreen',
         ),
         mark_rect(
             x => x(edge, scale => scale(domain => [0, 100]), axis => FALSE),
             x2 => edge + 8,
-            y => y(middle + 13, scale => scale(domain => [0, 100]), axis => FALSE),
+            y => y(middle + 15.6, scale => scale(domain => [0, 100]), axis => FALSE),
             y2 => 100,
             fill => 'seagreen',
         ),
