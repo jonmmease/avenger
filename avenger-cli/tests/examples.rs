@@ -580,22 +580,24 @@ fn values(chart: &Chart, column: &str) -> Vec<f64> {
         .to_vec()
 }
 
+/// The texts of the column `label` of the first table of `chart` that has it.
+fn labels(chart: &Chart) -> Vec<String> {
+    let table = (chart.tables().iter())
+        .find(|table| table.column_by_name("label").is_some())
+        .expect("a table of the chart has the column label");
+    let labels = table.column_by_name("label").unwrap();
+    (0..table.num_rows())
+        .map(|row| arrow::util::display::array_value_to_string(labels, row).unwrap())
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start() {
     use std::time::Duration;
     let (_directory, root) = project();
     let mut document = Document::open(&root).await;
     let frame = Period::Frame;
-    let words = |document: &Document| -> Vec<String> {
-        let chart = document.chart(11);
-        let table = (chart.tables().iter())
-            .find(|table| table.column_by_name("label").is_some())
-            .expect("the table of the words");
-        let labels = table.column_by_name("label").unwrap();
-        (0..table.num_rows())
-            .map(|row| arrow::util::display::array_value_to_string(labels, row).unwrap())
-            .collect()
-    };
+    let words = |document: &Document| labels(document.chart(11));
     let height = |document: &Document| values(document.chart(11), "height")[0];
     let edges = |document: &Document| values(document.chart(11), "edge");
     // A click on the sky, away from the bird, the pipes, and the words.
@@ -664,4 +666,103 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     document.tick(frame).await;
     assert_eq!(words(&document), ["0"]);
     assert!(height(&document) >= 50.0 && edges(&document).is_empty());
+}
+
+/// The graph of the page of the document, which the engine of Quarto writes to a file, plays
+/// the game of a bird as the session of a window does: the frames of a click start it, the
+/// ticks of its periods move the bird and make a pipe, and the row of the crash ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_graph_of_the_page_of_the_document_plays_the_game_of_a_bird() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::time::Duration;
+    let (_directory, root) = project();
+    let document = root.join(DOCUMENT);
+    let request = serde_json::json!({
+        "protocol": 2,
+        "document": document,
+        "text": std::fs::read_to_string(&document).unwrap(),
+        "image": {"format": "svg", "scale": 1.0},
+        "colorSchemes": ["light"],
+        "error": false,
+        "interactive": true,
+        "projectDir": root,
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_avenger"))
+        .arg("quarto2-engine")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(request.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{response}");
+    assert_eq!(response.get("warnings"), None);
+    // The cell of the game is an element of the graph of the document.
+    let html = response["cells"][10]["outputs"][0]["data"]["text/html"]
+        .as_str()
+        .expect("an element of the page");
+    let name = html
+        .split("graph=\"")
+        .nth(1)
+        .expect("an element of a graph");
+    let name = name.split('"').next().unwrap();
+    let bytes = std::fs::read(root.join("_avenger/graphs").join(name)).unwrap();
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
+    assert!(graph.reads_events());
+    let periods = [Period::Frame, Period::Millis(100), Period::Millis(1500)];
+    assert_eq!(graph.periods(), BTreeSet::from(periods));
+
+    // The chart of the bird of a run of the graph: the chart with the column `height`.
+    let (clauses, variables) = (BTreeMap::new(), BTreeMap::new());
+    let bird = || async {
+        let ran = graph.run(&clauses, &variables, None).await.unwrap();
+        let charts = ran.iter().map(|batches| {
+            let bytes = batches[0].column(0).as_binary_view().value(0).to_vec();
+            Chart::from_bytes(bytes).unwrap()
+        });
+        let found = charts.into_iter().find(|chart| {
+            let mut tables = chart.tables().iter();
+            tables.any(|table| table.column_by_name("height").is_some())
+        });
+        found.expect("the chart of the bird")
+    };
+    let tick = |period: Period| {
+        let (graph, clauses, variables) = (&graph, &clauses, &variables);
+        async move {
+            let periods = BTreeSet::from([period]);
+            graph.tick(&periods, clauses, variables).await.unwrap()
+        }
+    };
+    let start = bird().await;
+    assert_eq!(labels(&start), ["Click to start"]);
+    assert!(!tick(Period::Frame).await);
+
+    let mut pointer = Pointer::on(&start).await;
+    let position = pointer.image(100.0, 500.0);
+    for frame in pointer.tap("sky", position, types::CLICK).await {
+        graph.push(frame).await.unwrap();
+    }
+    let started = tokio::time::Instant::now();
+    assert_eq!(labels(&bird().await), ["0"]);
+    tokio::time::sleep_until(started + Duration::from_millis(200)).await;
+    assert!(tick(Period::Frame).await);
+    assert!(values(&bird().await, "height")[0] > 52.0);
+    assert!(tick(Period::Millis(1500)).await);
+    assert!(tick(Period::Frame).await);
+    assert_eq!(values(&bird().await, "edge").len(), 1);
+
+    // The bird falls out of the sky, and the tick of the collision ends the game.
+    tokio::time::sleep_until(started + Duration::from_millis(1700)).await;
+    assert!(tick(Period::Frame).await);
+    let over = bird().await;
+    assert_eq!(labels(&over), ["0", "Game over"]);
+    assert!(values(&over, "height")[0] < 0.0);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
