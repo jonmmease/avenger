@@ -1,30 +1,28 @@
 //! Queries over the events of a chart, which run frame by frame.
 //!
 //! An [`EventLog`] holds a chart's events in the order of arrival, numbered in the column `seq`,
-//! and is the table `events` of avenger-sql's catalog. [`EventQueries`] holds the queries over the
-//! log: each frame's events go to the log and to every query, and each query's result equals its
-//! batch plan over every event so far.
-//!
-//! A query that [`avenger_sql::streaming::split`] splits runs incrementally: each read of the
-//! events has its own stages and front, each frame's events pass through the stages of each read
-//! once, the rows that they keep update its front, and the rest of the query runs as a batch plan
-//! over the fronts' outputs, only on frames where an output changed. The fronts take rows that
-//! only grow, so none needs a retraction:
+//! and is the table of events of a catalog. [`split`] splits the plan of a query over that table,
+//! and [`Fronts`] runs the fronts of one plan: each frame's events pass through the stages of each
+//! read of the events once, and the rows that they keep update its front, whose output is a table
+//! that the rest of the plan reads. The fronts take rows that only grow, so none needs a
+//! retraction:
 //!
 //! - an `AGGREGATE` keeps DataFusion's accumulators of each group, which only add rows;
 //! - an `ORDER BY ... LIMIT` keeps the first rows of its order, at most its skip and its fetch;
 //! - a `MATCH_RECOGNIZE` keeps each partition's rows after its settled frontier.
 //!
-//! Another query runs as its batch plan over the log on each frame with events.
+//! A plan that doesn't split is its own rest over the table of the log. A caller runs the rest
+//! where it runs its other plans. [`EventQueries`] holds the queries over one log and runs the
+//! rest of each: each query's result equals its batch plan over every event so far.
 
 mod front;
+mod fronts;
 mod log;
 mod matching;
-mod query;
+pub mod split;
 
 use std::collections::{BTreeSet, HashMap};
 
-use avenger_sql::streaming::split;
 use datafusion::{
     arrow::array::RecordBatch,
     common::{
@@ -35,15 +33,14 @@ use datafusion::{
     prelude::SessionContext,
 };
 
-pub use avenger_sql::streaming::Rejection;
+pub use fronts::Fronts;
 pub use log::{EventLog, SEQ};
-
-use query::StreamingQuery;
+pub use split::{Rejection, reads_events, split};
 
 /// The name of a query of [`EventQueries`], such as the variable or the chart that it feeds.
 pub type QueryId = String;
 
-/// How a query of [`EventQueries`] runs.
+/// How the plan of a query over the events runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     /// Incrementally: its cost of a frame doesn't grow with the log.
@@ -65,29 +62,18 @@ pub struct EventQueries {
 
 struct Entry {
     id: QueryId,
-    mode: Mode,
     /// The names of the parameters that the query reads.
     reads: BTreeSet<String>,
-    run: Run,
-}
-
-enum Run {
-    Streaming(Box<StreamingQuery>),
-    Batch(Box<BatchQuery>),
-}
-
-/// A query that runs as its batch plan.
-struct BatchQuery {
-    plan: LogicalPlan,
-    /// The plan bound to the parameters, which each run optimizes, so a function of the clock
+    fronts: Fronts,
+    /// The rest of the query, bound to the parameters. The rest of a query that splits is
+    /// optimized, and the rest of another is optimized by each run, so a function of the clock
     /// reads the time of the run.
-    bound: LogicalPlan,
+    rest: LogicalPlan,
     result: Vec<RecordBatch>,
 }
 
 impl EventQueries {
-    /// The queries over `log`, which run in `ctx`, a session with avenger-sql's functions
-    /// (`avenger_sql::register`).
+    /// The queries over `log`, which run in `ctx`, a session with the functions of their plans.
     pub fn new(ctx: SessionContext, log: EventLog) -> EventQueries {
         EventQueries {
             ctx,
@@ -102,10 +88,10 @@ impl EventQueries {
         &self.log
     }
 
-    /// Adds the query `plan` under `id`, a plan of avenger-sql whose catalog's `events` is the
-    /// log's table. The query runs incrementally when it splits, and otherwise as its batch plan,
-    /// and its result is current over the log's events when this returns. The parameters that it
-    /// reads need values first, from [`EventQueries::set_params`].
+    /// Adds the query `plan` under `id`, a plan whose table of events is the log's table. The
+    /// query runs incrementally when it splits, and otherwise as its batch plan, and its result
+    /// is current over the log's events when this returns. The parameters that it reads need
+    /// values first, from [`EventQueries::set_params`].
     pub async fn register(&mut self, id: impl Into<QueryId>, plan: LogicalPlan) -> Result<Mode> {
         let id = id.into();
         if self.queries.iter().any(|entry| entry.id == id) {
@@ -117,30 +103,18 @@ impl EventQueries {
                 "the query `{id}` reads the parameter `{missing}`, which has no value"
             );
         }
-        let params = self.param_values(&reads);
-        let (mode, run) = match split(&plan, &self.log.table()) {
-            Ok(split) => {
-                let query =
-                    StreamingQuery::new(self.ctx.clone(), self.log.clone(), split, params).await?;
-                (Mode::Streaming, Run::Streaming(Box::new(query)))
-            }
-            Err(rejection) => {
-                let bound = self.bind(&plan, &params)?;
-                let result = run_batch(&self.ctx, &bound).await?;
-                let run = Run::Batch(Box::new(BatchQuery {
-                    plan,
-                    bound,
-                    result,
-                }));
-                (Mode::Batch(rejection), run)
-            }
-        };
-        self.queries.push(Entry {
+        let fronts = Fronts::new(self.ctx.clone(), self.log.clone(), &plan, &self.params).await?;
+        let mode = fronts.mode();
+        let mut entry = Entry {
             id,
-            mode: mode.clone(),
             reads,
-            run,
-        });
+            fronts,
+            rest: LogicalPlan::default(),
+            result: Vec::new(),
+        };
+        entry.bind(&self.ctx, &self.params)?;
+        entry.result = entry.run(&self.ctx).await?;
+        self.queries.push(entry);
         Ok(mode)
     }
 
@@ -152,16 +126,13 @@ impl EventQueries {
     }
 
     /// How the query `id` runs.
-    pub fn mode(&self, id: &str) -> Option<&Mode> {
-        self.entry(id).map(|entry| &entry.mode)
+    pub fn mode(&self, id: &str) -> Option<Mode> {
+        self.entry(id).map(|entry| entry.fronts.mode())
     }
 
     /// The current result of the query `id`: its batch plan's rows over every event so far.
     pub fn result(&self, id: &str) -> Option<&[RecordBatch]> {
-        self.entry(id).map(|entry| match &entry.run {
-            Run::Streaming(query) => query.result(),
-            Run::Batch(query) => query.result.as_slice(),
-        })
+        self.entry(id).map(|entry| entry.result.as_slice())
     }
 
     /// Appends a frame's events to the log, with the columns of [`EventLog::input_schema`], and
@@ -174,16 +145,10 @@ impl EventQueries {
         self.log.append(events).await?;
         let mut changed = Vec::new();
         for entry in &mut self.queries {
-            let differs = match &mut entry.run {
-                Run::Streaming(query) => query.catch_up().await?,
-                Run::Batch(query) => {
-                    let rows = run_batch(&self.ctx, &query.bound).await?;
-                    let differs = rows != query.result;
-                    query.result = rows;
-                    differs
-                }
-            };
-            if differs {
+            if entry.fronts.apply().await?.is_empty() {
+                continue;
+            }
+            if entry.rerun(&self.ctx).await? {
                 changed.push(entry.id.clone());
             }
         }
@@ -191,8 +156,8 @@ impl EventQueries {
     }
 
     /// Sets the values of parameters, by their names without `$`, over the values so far. Each
-    /// query that reads a parameter whose value changed rebuilds its front from the log, or runs
-    /// the rest of its plan again. Returns the queries whose result changed.
+    /// query that reads a parameter whose value changed rebuilds the fronts that read it from the
+    /// log, and runs the rest of its plan again. Returns the queries whose result changed.
     pub async fn set_params(
         &mut self,
         values: impl IntoIterator<Item = (String, ScalarValue)>,
@@ -206,31 +171,13 @@ impl EventQueries {
             }
         }
         let mut changed = Vec::new();
-        for index in 0..self.queries.len() {
-            if self.queries[index].reads.is_disjoint(&changed_names) {
+        for entry in &mut self.queries {
+            if entry.reads.is_disjoint(&changed_names) {
                 continue;
             }
-            let params = self.param_values(&self.queries[index].reads);
-            let bound = match &self.queries[index].run {
-                Run::Batch(query) => Some(self.bind(&query.plan, &params)?),
-                Run::Streaming(_) => None,
-            };
-            let entry = &mut self.queries[index];
-            let differs = match (&mut entry.run, bound) {
-                (Run::Streaming(query), _) => match params {
-                    Some(params) => query.set_params(params).await?,
-                    None => false,
-                },
-                (Run::Batch(query), Some(rebound)) => {
-                    query.bound = rebound;
-                    let rows = run_batch(&self.ctx, &query.bound).await?;
-                    let differs = rows != query.result;
-                    query.result = rows;
-                    differs
-                }
-                (Run::Batch(_), None) => unreachable!("a batch query's plan is bound"),
-            };
-            if differs {
+            entry.fronts.set_params(&self.params).await?;
+            entry.bind(&self.ctx, &self.params)?;
+            if entry.rerun(&self.ctx).await? {
                 changed.push(entry.id.clone());
             }
         }
@@ -240,36 +187,48 @@ impl EventQueries {
     fn entry(&self, id: &str) -> Option<&Entry> {
         self.queries.iter().find(|entry| entry.id == id)
     }
-
-    /// The values of the parameters `names`, or `None` without parameters.
-    fn param_values(&self, names: &BTreeSet<String>) -> Option<ParamValues> {
-        if names.is_empty() {
-            return None;
-        }
-        let values = (names.iter())
-            .filter_map(|name| {
-                let value = self.params.get(name)?;
-                Some((name.clone(), value.clone().into()))
-            })
-            .collect();
-        Some(ParamValues::Map(values))
-    }
-
-    /// `plan` bound to `params`.
-    fn bind(&self, plan: &LogicalPlan, params: &Option<ParamValues>) -> Result<LogicalPlan> {
-        match params {
-            Some(params) => plan.clone().with_param_values(params.clone()),
-            None => Ok(plan.clone()),
-        }
-    }
 }
 
-/// Optimizes and runs `plan`, a batch plan.
-async fn run_batch(ctx: &SessionContext, plan: &LogicalPlan) -> Result<Vec<RecordBatch>> {
-    ctx.execute_logical_plan(plan.clone())
-        .await?
-        .collect()
-        .await
+impl Entry {
+    /// Binds the rest of the query to `params`.
+    fn bind(&mut self, ctx: &SessionContext, params: &HashMap<String, ScalarValue>) -> Result<()> {
+        let rest = self.fronts.rest();
+        let values: HashMap<_, _> = (param_names(rest).into_iter())
+            .filter_map(|name| {
+                let value = params.get(&name)?.clone();
+                Some((name, value.into()))
+            })
+            .collect();
+        let bound = match values.is_empty() {
+            true => rest.clone(),
+            false => rest.clone().with_param_values(ParamValues::Map(values))?,
+        };
+        self.rest = match self.fronts.mode() {
+            Mode::Streaming => ctx.state().optimize(&bound)?,
+            Mode::Batch(_) => bound,
+        };
+        Ok(())
+    }
+
+    /// The rows of the rest of the query.
+    async fn run(&self, ctx: &SessionContext) -> Result<Vec<RecordBatch>> {
+        match self.fronts.mode() {
+            Mode::Streaming => execute(ctx, &self.rest).await,
+            Mode::Batch(_) => {
+                let rows = ctx.execute_logical_plan(self.rest.clone()).await?;
+                rows.collect().await
+            }
+        }
+    }
+
+    /// Runs the rest of the query, and returns whether the result changed. A rest that fails
+    /// keeps the last result.
+    async fn rerun(&mut self, ctx: &SessionContext) -> Result<bool> {
+        let rows = self.run(ctx).await?;
+        let differs = rows != self.result;
+        self.result = rows;
+        Ok(differs)
+    }
 }
 
 /// Runs the physical plan of the optimized `plan`.

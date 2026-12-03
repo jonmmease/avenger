@@ -14,7 +14,6 @@ use std::{collections::HashMap, sync::Arc};
 use avenger_datafusion_transforms::match_recognize::{
     Match, MatchRecognizeCall, Program, Tail, tail_matches,
 };
-use avenger_sql::streaming::{MatchFront, Slot};
 use datafusion::{
     arrow::{
         array::{
@@ -32,7 +31,11 @@ use datafusion::{
     prelude::SessionContext,
 };
 
-use crate::{execute, front::bind_params};
+use crate::{
+    execute,
+    front::bind_params,
+    split::{MatchFront, Slot},
+};
 
 /// The place of the column `name`, the stages' `seq`, in the output of `conditions`, which
 /// carries the stages' columns.
@@ -231,7 +234,7 @@ impl MatchState {
         partition.total += new.num_rows();
         let (base, total, frontier) = (partition.base, partition.total, partition.frontier);
         // The conditions of the tail, in the order of `seq`.
-        self.staged.set(partition.rows.columns().to_vec());
+        self.staged.set(partition.rows.columns().to_vec()).await;
         let output = execute(&self.ctx, &self.conditions).await?;
         let output = concat_batches(
             &Arc::new(self.conditions.schema().as_arrow().clone()),
@@ -330,7 +333,7 @@ impl MatchState {
         }
         columns.push(Arc::new(Int64Array::from(numbers)));
         columns.push(Arc::new(StringArray::from(classes)));
-        self.node_rows.set(columns);
+        self.node_rows.set(columns).await;
         execute(&self.ctx, &self.measures).await
     }
 

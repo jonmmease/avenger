@@ -43,7 +43,6 @@ pub mod library;
 mod parts;
 mod pipeline;
 pub mod project;
-pub mod streaming;
 pub mod types;
 
 /// The short guide to the language, `SPEC.md`, which the crate ships for the tools that print it.

@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use avenger_sql::streaming::Front;
+use crate::split::Front;
 use datafusion::{
     arrow::{
         array::{Array, ArrayRef, AsArray, RecordBatch, UInt32Array, new_empty_array},
