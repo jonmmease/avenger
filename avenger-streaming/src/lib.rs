@@ -16,6 +16,7 @@
 //! where it runs its other plans, as a chart graph of avenger-query-graph does: after the fronts
 //! applied the log's events, the rest gives the rows of the batch plan over every event so far.
 
+pub mod chain;
 mod front;
 mod fronts;
 mod log;
