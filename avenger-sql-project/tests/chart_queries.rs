@@ -2549,6 +2549,83 @@ async fn a_live_graph_follows_the_frames_of_the_events() {
     }
 }
 
+/// The file of the graph of a document whose cells read the events, through a value, through a
+/// temporary table, and in a chart, follows the frames as the live graph of the document does:
+/// after each frame, the graph of the file builds the charts of the live graph, and no plan of
+/// it reads every event again. The file holds no event, so the events before the bake are not
+/// in it.
+#[tokio::test]
+async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    let cells = [
+        format!(
+            "DECLARE picked STRING;\n\
+             SET picked = ({CLICKED} |> SELECT keys.bars.k);\n\
+             FROM host |> WHERE picked IS NULL OR k = picked \
+             |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
+        ),
+        format!(
+            "CREATE TEMP TABLE chosen (k STRING) AS ({CLICKED} |> SELECT keys.bars.k AS k);\n\
+             FROM host |> WHERE k NOT IN (FROM chosen |> SELECT k) \
+             |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
+        ),
+        "FROM avenger.events |> WHERE type = 'click' \
+         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark, 'none') AS target \
+         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart"
+            .to_string(),
+    ];
+    async fn charts(graph: &ChartGraph) -> Vec<Vec<u8>> {
+        let (clauses, values) = (Default::default(), Default::default());
+        let ran = graph.run(&clauses, &values, None).await.unwrap();
+        ran.iter().map(|batches| chart_bytes(batches)).collect()
+    }
+    let (_root, project) = one_partition().await;
+    let mut queries = Vec::new();
+    for text in &cells {
+        queries.push(project.run_chart(CHART, text).await.unwrap());
+    }
+    // Events before the bake, which the file does not hold.
+    let before = ChartQuery::chart_graph_of(&queries).unwrap();
+    let first = charts(&before).await;
+    for frame in clicks(&["c"]) {
+        before.push(frame).await.unwrap();
+    }
+    assert_ne!(charts(&before).await, first);
+    let encoded = encode(&queries).await;
+    assert!(encoded.warnings.is_empty(), "{:?}", encoded.warnings);
+    assert_eq!(encoded.plans, 3);
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let file = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
+    assert!(file.reads_events());
+    assert_eq!(file.batch_plans(), Vec::<String>::new());
+    assert_eq!(charts(&file).await, first);
+
+    // The live graph of the document in a project without an event.
+    let (_root, project) = one_partition().await;
+    let mut queries = Vec::new();
+    for text in &cells {
+        queries.push(project.run_chart(CHART, text).await.unwrap());
+    }
+    let live = ChartQuery::chart_graph_of(&queries).unwrap();
+    let mut distinct = vec![first];
+    for frame in clicks(&["a", "b", "b", "c", "a"]) {
+        let changed = live.push(frame.clone()).await.unwrap();
+        assert_eq!(file.push(frame).await.unwrap(), changed);
+        let want = charts(&live).await;
+        assert_eq!(charts(&file).await, want);
+        if distinct.last() != Some(&want) {
+            distinct.push(want);
+        }
+    }
+    assert!(distinct.len() >= 5, "{} charts", distinct.len());
+    assert_eq!(file.fallbacks(), Vec::<String>::new());
+    // The graph's file, which the tests of avenger-query-web run, written beside its baseline.
+    // Accept it by copying the output over the baseline.
+    let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("../avenger-query-graph/tests/output");
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("events.graph"), &encoded.bytes).unwrap();
+}
+
 /// A chart that reads no event computes nothing for a frame: the push changes no table, and a
 /// run after it reads the results that the store keeps.
 #[tokio::test]

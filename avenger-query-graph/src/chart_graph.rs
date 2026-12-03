@@ -46,7 +46,7 @@ use datafusion::{
         metadata::ScalarAndMetadata,
         plan_err, project_schema,
         tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion},
-        Column, DataFusionError, ParamValues, Result, ScalarValue,
+        Column, DFSchemaRef, DataFusionError, ParamValues, Result, ScalarValue,
     },
     datasource::{provider_as_source, source_as_provider},
     execution::{context::SessionContext, SessionState, TaskContext},
@@ -54,8 +54,8 @@ use datafusion::{
         expr::{Placeholder, ScalarFunction},
         expr_rewriter::NamePreserver,
         utils::merge_schema,
-        ColumnarValue, Expr, LogicalPlan, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
-        Volatility,
+        ColumnarValue, Expr, LogicalPlan, Projection, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+        Signature, Volatility,
     },
 };
 use datafusion_proto_common as protobuf;
@@ -436,9 +436,10 @@ impl Bake<'_> {
     }
 
     /// The plan of the node at `index` with the plans of the nodes below it that read a
-    /// selection or a variable in place of their cuts, and a scan of a table of `tables` at each
-    /// cut over a node that reads none. A cut is `cut_scan`'s projection over the scan of an
-    /// input, with the schema of the plan below it, so the plan below replaces the projection.
+    /// selection, a variable, or the events in place of their cuts, and a scan of a table of
+    /// `tables` at each cut over a node that reads none. A cut is `cut_scan`'s projection over
+    /// the scan of an input, so the plan below replaces the projection, with the names of the
+    /// projection's columns.
     fn assemble(&self, index: usize, tables: &mut Tables) -> Result<LogicalPlan> {
         let node = &self.nodes.nodes[index];
         node.plan
@@ -455,7 +456,7 @@ impl Bake<'_> {
                 };
                 let input = node.inputs[cut.input];
                 if self.follows[input] {
-                    let below = self.assemble(input, tables)?;
+                    let below = named_as(self.assemble(input, tables)?, &projection.schema)?;
                     return Ok(Transformed::new(below, true, TreeNodeRecursion::Jump));
                 }
                 let position = match tables.nodes.iter().position(|node| *node == input) {
@@ -481,6 +482,28 @@ impl Bake<'_> {
             })
             .data()
     }
+}
+
+/// `below` with the qualifier and the name that `schema` gives each column. Two cuts over one
+/// node, such as two scans of a table under two names, give its columns different qualifiers.
+fn named_as(below: LogicalPlan, schema: &DFSchemaRef) -> Result<LogicalPlan> {
+    let named =
+        (below.schema().iter().zip(schema.iter())).all(|((had, field), (qualifier, as_field))| {
+            had == qualifier && field.name() == as_field.name()
+        });
+    if named {
+        return Ok(below);
+    }
+    let exprs = (below.schema().columns().into_iter().zip(schema.iter()))
+        .map(|(column, (qualifier, field))| {
+            Expr::Column(column).alias_qualified(qualifier.cloned(), field.name())
+        })
+        .collect();
+    Ok(LogicalPlan::Projection(Projection::try_new_with_schema(
+        exprs,
+        Arc::new(below),
+        schema.clone(),
+    )?))
 }
 
 /// The positions among `tables` of the tables that `plan` scans, in the order of its scans.
@@ -509,6 +532,8 @@ fn tables_of(plan: &LogicalPlan, tables: &[BakedTable]) -> Result<Vec<usize>> {
 struct Travel<'a> {
     state: &'a SessionState,
     tables: &'a [BakedTable],
+    /// The table of the graph's events, which a plan that reads them scans.
+    events: Option<Arc<dyn TableProvider>>,
     fields: &'a BTreeMap<String, Option<Vec<String>>>,
     hosts: Hosts,
     context: TaskContext,
@@ -531,6 +556,10 @@ impl Travel<'_> {
             .map(|table| self.tables[*table].provider.clone())
             .collect();
         let codec = PlanCodec::new(self.hosts.clone(), providers);
+        let codec = match &self.events {
+            Some(events) => codec.with_events(events.clone()),
+            None => codec,
+        };
         let bytes = codec.encode(plan)?;
         // The reader's check: the plan decodes, optimizes, and plans in the graph's session, for
         // a state that tests the selections' columns and the first values of the variables.
@@ -812,6 +841,28 @@ fn id(placeholder: &str) -> String {
     format!("${placeholder}")
 }
 
+/// `plan` with each scan of the table `old`, in its subqueries too, as a scan of `new`, a table
+/// of the same schema.
+fn scans_replaced(
+    plan: LogicalPlan,
+    old: &Arc<dyn TableProvider>,
+    new: &Arc<dyn TableProvider>,
+) -> Result<LogicalPlan> {
+    plan.transform_up_with_subqueries(|plan| {
+        let LogicalPlan::TableScan(scan) = &plan else {
+            return Ok(Transformed::no(plan));
+        };
+        let scanned = source_as_provider(&scan.source);
+        if !scanned.is_ok_and(|provider| Arc::ptr_eq(&provider, old)) {
+            return Ok(Transformed::no(plan));
+        }
+        let mut scan = scan.clone();
+        scan.source = provider_as_source(new.clone());
+        Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
+    })
+    .data()
+}
+
 /// The names of the placeholders of the states of `selections`, without `$`.
 fn states(selections: &[ChartSelection]) -> BTreeSet<String> {
     (selections.iter())
@@ -1024,6 +1075,12 @@ impl ChartGraph {
     /// values of its parameters, and so does a value. A table holds the columns that the plans
     /// read for any state of the selections and any value of the variables, and the columns
     /// that each selection's tools test.
+    ///
+    /// A graph whose plans read the events bakes for no event: the baked graph has an empty log
+    /// of its own, its first rows and its first values are those of no event, and each chart
+    /// and each value that reads the events keeps its plan, which scans the table of that log.
+    /// So the baked graph follows the frames that its host pushes, as this graph does, and the
+    /// events of this graph's log stay here.
     pub async fn bake(&self, session: &SessionState) -> Result<ChartGraph> {
         let Source::Live {
             store,
@@ -1034,6 +1091,46 @@ impl ChartGraph {
         else {
             return Ok(self.clone());
         };
+        match (self.events.as_ref()).filter(|events| !events.plans.is_empty()) {
+            Some(events) => {
+                // This graph over a new log, whose bake reads no event.
+                let log = EventLog::new(events.log.input_schema())?;
+                let (old, new) = (events.log.table(), log.table());
+                let over = |plan: &LogicalPlan| scans_replaced(plan.clone(), &old, &new);
+                let plans = plans.iter().map(over).collect::<Result<Vec<_>>>()?;
+                let values = (self.values.iter().zip(values))
+                    .map(|(value, plan)| {
+                        Ok(ChartValue {
+                            name: value.name.clone(),
+                            placeholder: value.placeholder.clone(),
+                            plan: over(plan)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let (params, selections) = (self.params.clone(), self.selections.clone());
+                let mut graph = Self::new(store, state, plans, params, selections, Some(&log))?;
+                if !self.variables.is_empty() || !values.is_empty() {
+                    graph = graph.with_variables(self.variables.clone(), values)?;
+                }
+                graph.bake_live(session, Some(log)).await
+            }
+            None => self.bake_live(session, None).await,
+        }
+    }
+
+    /// The bake of a live graph, whose plans scan the table of `log`, an empty log, when they
+    /// read the events.
+    async fn bake_live(&self, session: &SessionState, log: Option<EventLog>) -> Result<ChartGraph> {
+        let Source::Live {
+            store,
+            state,
+            plans,
+            values,
+        } = &self.source
+        else {
+            return internal_err!("the bake of a graph that is not live");
+        };
+        let events = log.as_ref().map(EventLog::table);
         // The first state: empty selections, the first value of each variable, and the values
         // that the document computes from them.
         let inputs = self.inputs(&BTreeMap::new(), &BTreeMap::new()).await?;
@@ -1046,12 +1143,17 @@ impl ChartGraph {
         let count = nodes.nodes.len();
         let fields = fields(selections);
         let bound = self.bound();
-        // A node follows when a run can give it other rows: it reads a selection, or a variable
-        // or a value that a run binds.
+        // A node follows when a run can give it other rows: it reads a selection, a variable or
+        // a value that a run binds, or the events, whose scan is a node that follows too.
         let follows: Vec<bool> = (nodes.nodes.iter())
             .map(|node| {
+                let scanned = |events: &Arc<dyn TableProvider>| {
+                    let mut sources = node.sources.iter();
+                    sources.any(|(_, source)| Arc::ptr_eq(source, events))
+                };
                 !node.reads.selections.is_empty()
                     || node.reads.params.iter().any(|id| bound.contains(id))
+                    || events.as_ref().is_some_and(scanned)
             })
             .collect();
         // The parameters that a node reads and that no run binds, whose values its plan holds.
@@ -1182,6 +1284,7 @@ impl ChartGraph {
             self.variables.clone(),
             values,
             baked_values,
+            log,
         )
     }
 
@@ -1189,6 +1292,10 @@ impl ChartGraph {
     /// of its values `values` with their plans `value_plans`, which it compiles in `state` on a
     /// store of its own. Each chart's rows and each value for the first state go into the store,
     /// so the first run computes nothing.
+    ///
+    /// `log` is the log of the graph's events, an empty log, whose table the plans that read
+    /// the events scan. Each such plan runs as its fronts and the rest of the plan over their
+    /// tables, as a plan of a live graph does.
     #[allow(clippy::too_many_arguments)]
     fn baked(
         state: &SessionState,
@@ -1199,15 +1306,37 @@ impl ChartGraph {
         variables: Vec<ChartVariable>,
         mut values: Vec<Value>,
         value_plans: Vec<Option<LogicalPlan>>,
+        log: Option<EventLog>,
     ) -> Result<Self> {
         let store = ResultStore::new(STORE);
-        let graph = match plans.is_empty() {
-            true => None,
-            false => Some(store.compile(state, plans.clone())?),
+        let mut events = log.map(|log| Events::new(log, store.clone()));
+        let states = states(&selections);
+        // The rest of a plan that reads the events, or the plan.
+        let mut rest = |owner: Owner, plan: &LogicalPlan| -> Result<LogicalPlan> {
+            let rest = match &mut events {
+                Some(events) => events.rest(owner, plan, state, &states)?,
+                None => None,
+            };
+            Ok(rest.unwrap_or_else(|| plan.clone()))
         };
-        for (value, plan) in values.iter_mut().zip(&value_plans) {
+        let mut rests = Vec::with_capacity(plans.len());
+        for (index, plan) in plans.iter().enumerate() {
+            let chart = charts.iter().position(|chart| chart.plan == Some(index));
+            let Some(chart) = chart else {
+                return internal_err!("the plan {index} of a baked graph is of no chart");
+            };
+            rests.push(rest(Owner::Chart(chart), plan)?);
+        }
+        let graph = match rests.is_empty() {
+            true => None,
+            false => Some(store.compile(state, rests)?),
+        };
+        for (position, (value, plan)) in values.iter_mut().zip(&value_plans).enumerate() {
             value.graph = match plan {
-                Some(plan) => Some(store.compile(state, vec![plan.clone()])?),
+                Some(plan) => {
+                    let rest = rest(Owner::Value(position), plan)?;
+                    Some(store.compile(state, vec![rest])?)
+                }
                 None => None,
             };
         }
@@ -1224,7 +1353,7 @@ impl ChartGraph {
                 plans,
                 values: value_plans,
             },
-            events: None,
+            events: events.filter(|events| !events.plans.is_empty()),
         };
         graph.seed()?;
         Ok(graph)
@@ -1248,22 +1377,27 @@ impl ChartGraph {
         let fields = fields(&self.selections);
         // The tables of the file, by their positions among the graph's.
         let mut used: Vec<usize> = Vec::new();
+        let log = self.events.as_ref().map(|events| &events.log);
         let travel = Travel {
             state,
             tables,
+            events: log.map(EventLog::table),
             fields: &fields,
             hosts: Hosts::of(state.config()),
             context: TaskContext::from(state),
             bound: self.bound(),
             first: self.first_inputs()?.params,
         };
-        // What the top node of `graph` reads, as a warning names it.
-        let reads = |graph: &QueryGraph, top: usize| {
+        // What the top node of `graph`, the graph of `owner`, reads, as a warning names it.
+        let reads = |graph: &QueryGraph, top: usize, owner: Owner| {
             let inner = &graph.inner;
             let node = &inner.direct.nodes[inner.direct.tops[top]];
+            let plans = self.events.iter().flat_map(|events| &events.plans);
+            let events = plans.clone().any(|plan| plan.owner == owner);
             (node.reads.selections.keys())
                 .chain(node.reads.params.iter())
                 .cloned()
+                .chain(events.then(|| "the events".to_string()))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -1287,14 +1421,14 @@ impl ChartGraph {
                     }
                     Err(error) => warnings.push(format!(
                         "the chart {position} reads {} and does not follow it from the graph's file: {error}",
-                        reads(graph, index)
+                        reads(graph, index, Owner::Chart(position))
                     )),
                 }
             }
             charts.push(file);
         }
         let mut values = Vec::with_capacity(self.values.len());
-        for (value, plan) in self.values.iter().zip(value_plans) {
+        for (position, (value, plan)) in self.values.iter().zip(value_plans).enumerate() {
             let Some(first) = &value.first else {
                 return internal_err!(
                     "the value of `{}` of a baked graph has no value",
@@ -1316,7 +1450,7 @@ impl ChartGraph {
                     Err(error) => warnings.push(format!(
                         "the value of `{}` reads {} and does not follow it from the graph's file: {error}",
                         value.name,
-                        reads(graph, 0)
+                        reads(graph, 0, Owner::Value(position))
                     )),
                 }
             }
@@ -1356,6 +1490,11 @@ impl ChartGraph {
                 })
                 .collect::<Result<Vec<_>>>()?,
             values,
+            // The schema of the graph's log, for the plans that scan its table.
+            events: match log {
+                Some(log) => Some(schema_bytes(&log.input_schema())?),
+                None => None,
+            },
         };
         Ok(Encoded {
             plans: (file.charts.iter())
@@ -1385,6 +1524,15 @@ impl ChartGraph {
             .collect::<Result<Vec<_>>>()?;
         let providers = tables.iter().map(|table| table.provider.clone()).collect();
         let codec = PlanCodec::new(Hosts::of(state.config()), providers);
+        // The plans that read the events scan the table of a new log.
+        let log = match &file.events {
+            Some(schema) => Some(EventLog::new(schema_of(schema)?)?),
+            None => None,
+        };
+        let codec = match &log {
+            Some(log) => codec.with_events(log.table()),
+            None => codec,
+        };
         let context = TaskContext::from(state);
         let mut plans = Vec::new();
         let mut charts = Vec::with_capacity(file.charts.len());
@@ -1443,6 +1591,7 @@ impl ChartGraph {
             variables,
             values,
             value_plans,
+            log,
         )
     }
 
