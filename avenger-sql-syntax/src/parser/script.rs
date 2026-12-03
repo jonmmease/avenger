@@ -330,7 +330,7 @@ impl Parser<'_> {
         marker.complete(self, DECLARE_STMT)
     }
 
-    /// `SET name = value` or `SET (names) = value`
+    /// `SET name = value [OPTIONS (...)]` or `SET (names) = value [OPTIONS (...)]`
     fn set_variable(&mut self) -> super::CompletedMarker {
         let marker = self.start();
         self.bump_keyword();
@@ -376,6 +376,7 @@ impl Parser<'_> {
         }
         self.expect(EQ, "`=`");
         self.expr();
+        self.options();
         marker.complete(self, SET_STMT)
     }
 

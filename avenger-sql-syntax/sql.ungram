@@ -101,9 +101,11 @@ ImportStmt =
 DeclareStmt =
   'declare' (Name (',' Name)*) Type? Options? ('default' Expr)?
 
-/// `SET name = value`, or `SET (names) = value`
+/// `SET name = value [OPTIONS (...)]`, or `SET (names) = value [OPTIONS (...)]`. The options
+/// are an extension of GoogleSQL: they hold the schedule of the statement, which the analysis
+/// checks.
 SetStmt =
-  'set' (NameRef | NameList) '=' Expr
+  'set' (NameRef | NameList) '=' Expr Options?
 
 // In a script or a data script, a `CREATE` is `TEMP` or `TEMPORARY`, or has no scope, though a
 // script's table and a data script's function are `TEMP`; in a module, it is `PUBLIC` or
