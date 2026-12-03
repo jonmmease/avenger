@@ -623,7 +623,7 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     tokio::time::sleep_until(started + Duration::from_millis(200)).await;
     document.tick(frame).await;
     let risen = height(&document);
-    assert!(risen > 52.0 && risen < 60.0, "{risen}");
+    assert!(risen > 52.0 && risen < 64.0, "{risen}");
 
     // A new chance is a pipe at the right edge, which the frames move left.
     document.tick(Period::Millis(1500)).await;
@@ -633,11 +633,13 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
         made.len() == 1 && made[0] > 90.0 && made[0] <= 100.0,
         "{made:?}"
     );
-    // A flap throws the bird up: without it, the bird is under the sky 1.4 seconds after the
-    // start.
+    // A press of the space bar flaps, as a click does, and throws the bird up: without it, the
+    // bird is under the sky 1.5 seconds after the start.
     tokio::time::sleep_until(started + Duration::from_millis(600)).await;
-    click(&mut document).await;
-    tokio::time::sleep_until(started + Duration::from_millis(1450)).await;
+    let mut pointer = Pointer::on(document.chart(11)).await;
+    let frames = vec![crate::frame(&pointer.key(NamedKey::Space).await)];
+    document.push(frames).await;
+    tokio::time::sleep_until(started + Duration::from_millis(1600)).await;
     document.tick(frame).await;
     let flapped = height(&document);
     assert!(flapped > 0.0, "{flapped}");

@@ -520,9 +520,10 @@ FROM turns
 
 ## A game of a bird and pipes
 
-Click the sky to start. The bird falls, and each click throws it up. Pipes come from the right,
-each with its opening at a height of its own, and the number counts the pipes that the bird
-passed. A crash stops the game, and one more click returns to the start.
+Click the sky or press the space bar to start. The bird falls, and each click or press throws
+it up. Pipes come from the right, each with its opening at a height of its own, and the number
+counts the pipes that the bird passed. A crash stops the game, and one more click or press
+returns to the start.
 
 Three statements on a schedule drive the game. `moment` is the time of each frame of a game in
 progress, which moves the pipes and the bird. `gap` takes a new chance every second and a half
@@ -530,8 +531,8 @@ of a game, and each of its rows in the table of events is a pipe: the time of th
 the pipe was made, and its value is the height of its opening. Outside a game, each keeps its
 value, so its ticks run nothing that reads it. `crashed` is computed in each frame and writes a row when it
 changes, so the crash stays among the events after the frame of the collision. One pattern
-over the clicks and the crashes finds the game: a click that starts it, the clicks that flap,
-a crash, and a click that dismisses it. Each flap throws the bird up at one speed, so its
+over the clicks, the presses of the space bar, and the crashes finds the game: a click or a
+press that starts it, those that flap, a crash, and one that dismisses it. Each flap throws the bird up at one speed, so its
 height is a sum over the times between its flaps, with no state between frames.
 
 ```{avenger-sql}
@@ -541,8 +542,8 @@ DECLARE crashed BOOL DEFAULT FALSE;
 DECLARE phase STRING;
 DECLARE since TIMESTAMP;
 
--- The latest game: a click on the sky starts it, each later click flaps, a crash ends it, and
--- one more click dismisses it. The table declares its columns, since the chart below reads it
+-- The latest game: a click on the sky or a press of the space bar starts it, each later one
+-- flaps, a crash ends it, and one more dismisses it. The table declares its columns, since the chart below reads it
 -- and its query names the mark of the sky.
 CREATE TEMP TABLE latest_game (
     began TIMESTAMP,
@@ -552,6 +553,7 @@ CREATE TEMP TABLE latest_game (
 ) AS (
     FROM avenger.events
     |> WHERE (type = 'click' AND inverted.sky IS NOT NULL)
+        OR (type = 'key_press' AND key = 'Space')
         OR (variable = 'crashed' AND value.crashed)
     |> MATCH_RECOGNIZE(
         ORDER BY seq
@@ -563,10 +565,10 @@ CREATE TEMP TABLE latest_game (
             count(back.seq) > 0 AS dismissed,
         PATTERN (go flap* (crash back?)?)
         DEFINE
-            go AS type = 'click',
-            flap AS type = 'click',
+            go AS type != 'set',
+            flap AS type != 'set',
             crash AS type = 'set',
-            back AS type = 'click',
+            back AS type != 'set',
        )
     |> ORDER BY last_seq DESC
     |> LIMIT 1
@@ -612,7 +614,7 @@ CREATE TEMP TABLE bird AS (
     |> WHERE flapped <= clock
     |> EXTEND timestamp_diff(ifnull(lead(flapped) OVER (ORDER BY n), clock), flapped, MILLISECOND)
         / 1000 AS secs
-    |> AGGREGATE ifnull(50 + sum(40 * secs - 60 * secs * secs), 50) AS height
+    |> AGGREGATE ifnull(50 + sum(56 * secs - 60 * secs * secs), 50) AS height
 );
 
 -- The pipes: each new value of `gap` since the game began is a pipe, made at the right edge
