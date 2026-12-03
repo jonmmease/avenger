@@ -1,0 +1,27 @@
+continent,country,city,amount
+Europe,France,Paris,420
+Europe,France,Lyon,180
+Europe,France,Marseille,150
+Europe,Germany,Berlin,390
+Europe,Germany,Munich,310
+Europe,Germany,Hamburg,220
+Europe,Spain,Madrid,340
+Europe,Spain,Barcelona,330
+Asia,Japan,Tokyo,610
+Asia,Japan,Osaka,290
+Asia,India,Mumbai,450
+Asia,India,Delhi,380
+Asia,India,Bengaluru,260
+Asia,Vietnam,Hanoi,140
+Asia,Vietnam,Da Nang,90
+Americas,Brazil,Sao Paulo,480
+Americas,Brazil,Rio de Janeiro,300
+Americas,Canada,Toronto,270
+Americas,Canada,Vancouver,190
+Americas,Mexico,Mexico City,360
+Americas,Mexico,Guadalajara,160
+Africa,Kenya,Nairobi,170
+Africa,Nigeria,Lagos,280
+Africa,Nigeria,Abuja,110
+Africa,Egypt,Cairo,320
+Africa,Egypt,Alexandria,130
