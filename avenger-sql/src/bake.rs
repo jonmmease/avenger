@@ -14,20 +14,23 @@ use avenger_datafusion_if::{leaf_name, leaf_provider, IfNode};
 use avenger_datafusion_recursive::{work_table_name, work_table_provider, RecursiveNode};
 use avenger_datafusion_shared::SharedNode;
 use avenger_datafusion_transforms::codec as transforms;
+use chrono::{DateTime, Utc};
 use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::{
     catalog::TableProvider,
     common::{
+        alias::AliasGenerator,
+        config::ConfigOptions,
         exec_datafusion_err,
         tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion},
         Result, ScalarValue,
     },
-    execution::SessionState,
+    execution::{FunctionRegistry, SessionState},
     logical_expr::{
         expr::Placeholder, expr_rewriter::NamePreserver, AggregateUDF, Expr, LogicalPlan,
         ScalarUDF, UserDefinedLogicalNode, WindowUDF,
     },
-    optimizer::{simplify_expressions::SimplifyExpressions, Analyzer, Optimizer},
+    optimizer::{simplify_expressions::SimplifyExpressions, Analyzer, Optimizer, OptimizerConfig},
     prelude::{SessionConfig, SessionContext},
 };
 
@@ -251,9 +254,32 @@ pub fn bake_plan(
     let analyzed = analyzer.execute_and_check(plan, state.config_options(), |_, _| {})?;
     Optimizer::with_rules(vec![Arc::new(SimplifyExpressions::new())]).optimize(
         analyzed,
-        state,
+        &Timeless(state),
         |_, _| {},
     )
+}
+
+/// The configuration of `state` for the optimizer, without the time of a query's start. So the
+/// simplification of a baked plan keeps each read of the clock, such as `CURRENT_TIMESTAMP()`,
+/// as a call, and the plan has the time of each of its runs, and not the time of its bake.
+struct Timeless<'a>(&'a SessionState);
+
+impl OptimizerConfig for Timeless<'_> {
+    fn query_execution_start_time(&self) -> Option<DateTime<Utc>> {
+        None
+    }
+
+    fn alias_generator(&self) -> &Arc<AliasGenerator> {
+        self.0.alias_generator()
+    }
+
+    fn options(&self) -> Arc<ConfigOptions> {
+        self.0.options()
+    }
+
+    fn function_registry(&self) -> Option<&dyn FunctionRegistry> {
+        self.0.function_registry()
+    }
 }
 
 /// The session in which the baked plans that a host sent run, and in which the host checks that
