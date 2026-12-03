@@ -1,7 +1,7 @@
 //! The graph of a document's queries in a page, which builds its charts and follows the reader's
-//! selections and widgets without a server: [`ChartGraph`] reads the file of a baked graph, takes
-//! the selections and the variables of the changes that its views report, and the focus of each
-//! view, and runs the graph for them.
+//! selections, widgets, and events without a server: [`ChartGraph`] reads the file of a baked
+//! graph, takes the selections and the variables of the changes that its views report, the focus
+//! of each view, and the frames of the views' events, and runs the graph for them.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -45,6 +45,27 @@ impl ChartGraph {
     #[wasm_bindgen(getter, js_name = variableReads)]
     pub fn variable_reads(&self) -> Vec<String> {
         (self.session.borrow().variable_reads().iter().cloned()).collect()
+    }
+
+    /// Whether a query of the graph reads the events of the document. A page then creates the
+    /// graph's views with `onEvents`, and gives each frame to `push`.
+    #[wasm_bindgen(getter, js_name = readsEvents)]
+    pub fn reads_events(&self) -> bool {
+        self.session.borrow().reads_events()
+    }
+
+    /// Appends the rows of the frame `bytes`, as a view's `onEvents` gives it, to the log of the
+    /// document's events, and resolves to whether a table that the graph's queries read changed,
+    /// so the page runs the graph now. The frames of a page apply in the order of their calls. A
+    /// page waits for a push before it runs the graph, so the run reads the rows of the frame.
+    /// Rejects for bytes of no frame, and for a graph that reads no event.
+    pub fn push(&self, bytes: Vec<u8>) -> Promise {
+        let push = self.session.borrow().push(&bytes);
+        future_to_promise(async move {
+            let push = push.map_err(|error| JsError::new(&error))?;
+            let changed = push.run().await.map_err(|error| JsError::new(&error))?;
+            Ok(JsValue::from_bool(changed))
+        })
     }
 
     /// Takes the clauses of the selections that the change message `bytes`, as a view's

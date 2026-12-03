@@ -1,10 +1,14 @@
 //! The state of a document's graph in a page: the clauses of its selections and the values of its
 //! variables, as the changes of its views write them, and the latest focus of its views. The
-//! page's [`ChartGraph`](crate::ChartGraph) holds one, and the tests run one natively.
+//! graph holds the log of the document's events, which takes the frames of the views. The page's
+//! [`ChartGraph`](crate::ChartGraph) holds one, and the tests run one natively.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use arrow::array::Array;
+use arrow::{
+    array::{Array, RecordBatch},
+    ipc::reader::StreamReader,
+};
 use avenger_chart::{results::is_chart_field, ChangeMessage, FocusMessage};
 use avenger_chart_app::{ChartChange, SelectionFocus};
 use avenger_query_graph::chart_graph::ChartGraph;
@@ -34,6 +38,13 @@ pub struct RunInputs {
     focus: Option<Focus>,
 }
 
+/// The frames of a push, as [`GraphSession::push`] gives them, so a push does not hold the
+/// session while it waits.
+pub struct Push {
+    graph: ChartGraph,
+    frames: Vec<RecordBatch>,
+}
+
 impl GraphSession {
     /// Reads the file `bytes` of a baked graph, and compiles its plans in a baked graph's
     /// session. It fails for bytes of no file, or of a file whose plans name a function or a
@@ -61,6 +72,25 @@ impl GraphSession {
     /// that the document computes from them.
     pub fn variable_reads(&self) -> &BTreeSet<String> {
         &self.variable_reads
+    }
+
+    /// Whether a query of the graph reads the events of the document, so a page gives the
+    /// frames of its views to the graph.
+    pub fn reads_events(&self) -> bool {
+        self.graph.reads_events()
+    }
+
+    /// The push of the frame `bytes`, the bytes of an Arrow IPC stream of the rows of the events
+    /// that a view captured, as the view's `onEvents` gives them. It fails for bytes of no
+    /// stream.
+    pub fn push(&self, bytes: &[u8]) -> Result<Push, String> {
+        let frames = StreamReader::try_new(bytes, None)
+            .and_then(|reader| reader.collect::<Result<Vec<_>, _>>())
+            .map_err(|error| error.to_string())?;
+        Ok(Push {
+            graph: self.graph.clone(),
+            frames,
+        })
     }
 
     /// The latest focus of the views.
@@ -132,6 +162,19 @@ impl GraphSession {
             variables: self.variables.clone(),
             focus: self.focus().cloned(),
         }
+    }
+}
+
+impl Push {
+    /// Appends the rows of the frame to the log of the graph, in their order. Returns whether a
+    /// table that the graph's queries read changed, so a page runs the graph. It fails for a
+    /// graph that reads no event, and for rows without the columns of the events.
+    pub async fn run(self) -> Result<bool, String> {
+        let mut changed = false;
+        for frame in self.frames {
+            changed |= (self.graph.push(frame).await).map_err(|error| error.to_string())?;
+        }
+        Ok(changed)
     }
 }
 

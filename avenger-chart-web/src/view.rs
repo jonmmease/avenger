@@ -10,7 +10,7 @@ use std::{
 
 use arrow::array::ArrayRef;
 use avenger_app::app::{AvengerApp, Changes};
-use avenger_chart::{ChangeMessage, Chart};
+use avenger_chart::{events, ChangeMessage, Chart};
 use avenger_chart_app::{
     Carry, ChartApp, ChartAppState, ChartChange, ChartUpdate, ChartUpdates, Fit, Reports,
     ScaleIdentity, SelectionFocus, Views,
@@ -36,6 +36,7 @@ use web_sys::{
 };
 
 use crate::{
+    events::frame_bytes,
     fonts::{label_engine, read_fonts},
     input::{self, Touches, Wheel},
     styles::{cascade, load, ProjectStyles},
@@ -65,6 +66,12 @@ export interface ViewOptions {
    * the chart's queries gives it to their graph, which then answers the moves of the selection
    * from cells. */
   onFocus?: (focus: ChartFocus) => void;
+  /** Hears the events of the chart, and starts their capture: after each input of the canvas,
+   * the rows of the events that the chart captured, as the bytes of an Arrow IPC stream of one
+   * batch, with the columns of the events of a document. A page that runs the chart's queries
+   * gives each frame to their graph, when the graph reads the events. An input without a row
+   * gives no frame. */
+  onEvents?: (frame: Uint8Array) => void;
   /** Whether the page leaves the height of the canvas free. The chart then lays out at the
    * width of the canvas and at the height that it needs at that width, and `onLayout` hears the
    * size, so that the page can give the canvas that height. By default, the chart lays out at
@@ -180,6 +187,8 @@ struct ViewOptions {
     on_change: JsValue,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     on_focus: JsValue,
+    #[serde(with = "serde_wasm_bindgen::preserve")]
+    on_events: JsValue,
     reports: Option<ReportsOption>,
     free_height: Option<bool>,
     #[serde(with = "serde_wasm_bindgen::preserve")]
@@ -440,6 +449,11 @@ struct View {
     /// of the step that made them, so a press tells its focus before its brush writes a clause.
     foci: Arc<Mutex<Vec<Option<SelectionFocus>>>>,
     on_focus: Option<Function>,
+    /// The callback that hears the events of the app, and the rows that the app captured in
+    /// the driver's last step, which the driver passes to it before the foci and the changes of
+    /// the step. The app captures its events only for a view with the callback.
+    on_events: Option<Function>,
+    events: RefCell<Vec<events::Event>>,
     /// The callback that hears the content size and the smallest width of the app, and what it
     /// last heard.
     on_layout: Option<Function>,
@@ -561,6 +575,8 @@ impl ChartView {
         let dimensions = fit(size, pixel_ratio(), gpu.max_texture_dimension());
         let updates = ChartUpdates::new();
         updates.set_preferences(scheme.preferences());
+        let on_events = options.on_events.dyn_into::<Function>().ok();
+        updates.capture_events(on_events.is_some());
         let changes = Arc::new(Mutex::new(Vec::new()));
         let heard = changes.clone();
         let foci = Arc::new(Mutex::new(Vec::new()));
@@ -612,6 +628,8 @@ impl ChartView {
             on_change: options.on_change.dyn_into::<Function>().ok(),
             foci,
             on_focus: options.on_focus.dyn_into::<Function>().ok(),
+            on_events,
+            events: RefCell::default(),
             on_layout: options.on_layout.dyn_into::<Function>().ok(),
             layout: Cell::new(Layout::default()),
             state: RefCell::new(State::of(app.state())),
@@ -998,6 +1016,10 @@ async fn drive(view: Rc<View>) {
             Input::Draw => (None, true),
         };
         if let Some(changes) = changes {
+            if view.on_events.is_some() {
+                let rows = core.app.state_mut().take_events();
+                view.events.borrow_mut().extend(rows);
+            }
             let changed = install(&view, &mut core, changes);
             *view.state.borrow_mut() = State::of(core.app.state());
             // A resize that changes what the layout asks of the canvas draws in a frame of the
@@ -1105,9 +1127,38 @@ fn report_foci(view: &Rc<View>) {
     }
 }
 
-/// Passes the changes that the app reported to the page's `onChange`, after the step that made
-/// them, when the view holds its app again, so the callback can call the view.
+/// Passes the rows of the events that the app captured in the driver's last step to the page's
+/// `onEvents`, as one frame: the bytes of an Arrow IPC stream of one batch.
+fn report_events(view: &Rc<View>) {
+    let rows = std::mem::take(&mut *view.events.borrow_mut());
+    let Some(on_events) = (view.on_events.as_ref()).filter(|_| !rows.is_empty()) else {
+        return;
+    };
+    let bytes = match frame_bytes(&rows) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            log(&format!(
+                "avenger-chart-web: a frame of events has no bytes: {error}"
+            ));
+            return;
+        }
+    };
+    if let Err(error) = on_events.call1(&JsValue::NULL, &Uint8Array::from(&bytes[..])) {
+        web_sys::console::error_2(
+            &JsValue::from_str("avenger-chart-web: onEvents threw"),
+            &error,
+        );
+    }
+}
+
+/// Passes the events, the foci, and the changes that the app reported to the page's `onEvents`,
+/// `onFocus`, and `onChange`, in that order, after the step that made them, when the view holds
+/// its app again, so a callback can call the view.
 fn report(view: &Rc<View>) {
+    report_events(view);
+    if view.destroyed.get() {
+        return;
+    }
     report_foci(view);
     if view.destroyed.get() {
         return;
