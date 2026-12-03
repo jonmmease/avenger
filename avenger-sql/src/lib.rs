@@ -54,6 +54,35 @@ pub use analysis::{analyze, analyze_data};
 pub use parts::AnalyzedScript;
 pub use pipeline::{lift, lift_with_modules, sql, sql_with_modules, ScriptError};
 
+/// A new log of the events of the charts of a document, with the columns of
+/// `avenger_chart::events`, whose table it registers in `ctx` as [`analysis::EVENTS`] of the
+/// default catalog, in place of a table of that path. The plan of a script that reads the events
+/// and that a catalog of the session analyzes scans the table of the log, so a host that
+/// captures the events of the charts appends them to the log, and the fronts of a chart graph
+/// read them from it.
+pub fn register_events(ctx: &SessionContext) -> Result<avenger_streaming::EventLog> {
+    use datafusion::{catalog::MemorySchemaProvider, common::plan_err};
+    use std::sync::Arc;
+
+    let log = avenger_streaming::EventLog::new(avenger_chart::events::schema())?;
+    let [schema, table] = analysis::EVENTS;
+    let default = ctx.state().config_options().catalog.default_catalog.clone();
+    let Some(catalog) = ctx.catalog(&default) else {
+        return plan_err!("the session has no catalog `{default}`");
+    };
+    let tables = match catalog.schema(schema) {
+        Some(tables) => tables,
+        None => {
+            let tables = Arc::new(MemorySchemaProvider::new());
+            catalog.register_schema(schema, tables.clone())?;
+            tables
+        }
+    };
+    tables.deregister_table(table)?;
+    tables.register_table(table.to_string(), log.table())?;
+    Ok(log)
+}
+
 /// Registers in `ctx` what the plans of avenger-sql need to run: [`QueryPlanner`], which plans the
 /// extension nodes of avenger, so `ctx` must have DataFusion's default query planner, the rule that
 /// computes cheap shared inputs again in place of sharing them, the rule that narrows a shared

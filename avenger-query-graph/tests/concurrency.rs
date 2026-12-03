@@ -13,91 +13,16 @@ use std::{
 };
 
 use avenger_query_graph::{Inputs, QueryGraph, ResultStore};
-use common::{exact, inputs, outcomes, state};
+use common::{exact, gated, inputs, outcomes, state, until, Gate};
 use datafusion::{
     arrow::{
         array::{Float64Array, RecordBatch, StringArray},
-        datatypes::{DataType, Field, Schema, SchemaRef},
-    },
-    catalog::streaming::StreamingTable,
-    execution::TaskContext,
-    physical_plan::{
-        stream::RecordBatchStreamAdapter, streaming::PartitionStream, SendableRecordBatchStream,
+        datatypes::{DataType, Field, Schema},
     },
     prelude::SessionContext,
     scalar::ScalarValue,
 };
 use tokio::sync::{watch, Barrier};
-
-/// What holds a gated table's scans: a barrier that two scans must reach together, or tickets that
-/// the test releases.
-#[derive(Debug, Clone)]
-enum Gate {
-    Barrier(Arc<Barrier>),
-    Tickets(watch::Sender<BTreeSet<usize>>),
-}
-
-/// A table whose scans wait at a gate, and that counts its scans and the scans that stopped
-/// before they finished.
-#[derive(Debug)]
-struct Gated {
-    schema: SchemaRef,
-    batch: RecordBatch,
-    gate: Gate,
-    scans: Arc<AtomicUsize>,
-    stopped: Arc<Mutex<BTreeSet<usize>>>,
-}
-
-/// Records that a scan stopped unless it finished.
-struct Watch {
-    ticket: usize,
-    finished: bool,
-    stopped: Arc<Mutex<BTreeSet<usize>>>,
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.stopped.lock().unwrap().insert(self.ticket);
-        }
-    }
-}
-
-impl PartitionStream for Gated {
-    fn schema(&self) -> &SchemaRef {
-        &self.schema
-    }
-
-    fn execute(&self, _ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
-        let ticket = self.scans.fetch_add(1, Ordering::SeqCst) + 1;
-        let gate = self.gate.clone();
-        let batch = self.batch.clone();
-        let watch = Watch {
-            ticket,
-            finished: false,
-            stopped: self.stopped.clone(),
-        };
-        let stream = futures::stream::once(async move {
-            // The whole guard moves into the scan, so it drops when the scan stops.
-            let mut watch = watch;
-            match gate {
-                Gate::Barrier(barrier) => {
-                    barrier.wait().await;
-                }
-                Gate::Tickets(tickets) => {
-                    let mut receiver = tickets.subscribe();
-                    receiver
-                        .wait_for(|released| released.contains(&ticket))
-                        .await
-                        .unwrap();
-                }
-            }
-            watch.finished = true;
-            Ok(batch)
-        });
-        Box::pin(RecordBatchStreamAdapter::new(self.schema.clone(), stream))
-    }
-}
 
 /// A gated table of a key `k` and a number `x`, registered as `name`, with its scan count and the
 /// tickets of the scans that stopped.
@@ -118,35 +43,15 @@ fn register(
         ],
     )
     .unwrap();
-    let scans = Arc::new(AtomicUsize::new(0));
-    let stopped = Arc::new(Mutex::new(BTreeSet::new()));
-    let partition = Arc::new(Gated {
-        schema: schema.clone(),
-        batch,
-        gate,
-        scans: scans.clone(),
-        stopped: stopped.clone(),
-    });
-    let table = StreamingTable::try_new(schema, vec![partition]).unwrap();
-    ctx.register_table(name, Arc::new(table)).unwrap();
-    (scans, stopped)
+    let gated = gated(batch, gate);
+    ctx.register_table(name, gated.table).unwrap();
+    (gated.scans, gated.stopped)
 }
 
 async fn graph(ctx: &SessionContext, store: &ResultStore, sql: &str) -> QueryGraph {
     store
         .compile(&ctx.state(), vec![common::plan(ctx, sql).await])
         .unwrap()
-}
-
-/// Wait until `condition` holds, or fail after five seconds.
-async fn until(condition: impl Fn() -> bool) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !condition() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the condition holds within five seconds");
 }
 
 fn spawn(graph: &QueryGraph, inputs: Inputs) -> tokio::task::JoinHandle<avenger_query_graph::Run> {

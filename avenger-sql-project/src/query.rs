@@ -115,6 +115,8 @@ pub struct ChartQuery {
     frame: DataFrame,
     ctx: SessionContext,
     store: ResultStore,
+    /// The log of the events of the project's charts.
+    events: avenger_streaming::EventLog,
     /// The graph of the query, which the first collect compiles. A clone of the query with other
     /// clauses shares the graph, so its collects run the graph that is already cut.
     graph: Arc<OnceLock<QueryGraph>>,
@@ -133,6 +135,7 @@ impl ChartQuery {
         query: PlannedQuery,
         ctx: &SessionContext,
         store: &ResultStore,
+        events: &avenger_streaming::EventLog,
     ) -> Result<Self> {
         let frame = query.dataframe(ctx).await?;
         Ok(Self {
@@ -140,6 +143,7 @@ impl ChartQuery {
             frame,
             ctx: ctx.clone(),
             store: store.clone(),
+            events: events.clone(),
             graph: Arc::new(OnceLock::new()),
         })
     }
@@ -263,8 +267,12 @@ impl ChartQuery {
     /// variable for every query, so the widgets are those of all the queries, as the cells of a
     /// document each hold their own. The value that a `SET` or a `DEFAULT` computes from such a
     /// variable, directly or through another, is a value of the graph, which a run computes
-    /// again. Every other variable is a constant of the plans that read it, with the value that
+    /// again, and so is the value of a variable whose plan reads the events of the project's
+    /// log. Every other variable is a constant of the plans that read it, with the value that
     /// its query's run bound.
+    ///
+    /// The graph takes the log of the project's events. A query or a value that reads
+    /// `avenger.events` follows the frames that a host gives to `ChartGraph::push`.
     ///
     /// The target of a widget is no read of its variable, as [`ChartQuery::variable_reads`]
     /// tells. A query whose rows depend on the variable runs again with each value, and a widget
@@ -384,7 +392,10 @@ impl ChartQuery {
                 }
                 let plan = bake_plan(variable.plan.clone(), &bound, &state)?;
                 let reads = variable_placeholders(&plan);
-                if reads.is_empty() {
+                // A value that reads the events changes with them, as a value that reads a
+                // variable of a widget changes with the variable.
+                let events = avenger_streaming::reads_events(&plan, &first.events.table());
+                if reads.is_empty() && !events {
                     bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
                     continue;
                 }
@@ -433,6 +444,7 @@ impl ChartQuery {
             plans,
             ParamValues::Map(HashMap::new()),
             selections,
+            Some(&first.events),
         )?
         .with_variables(variables, values)
     }
