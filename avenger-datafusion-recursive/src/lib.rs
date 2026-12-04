@@ -15,13 +15,15 @@
 //! A recursion runs at most [`ITERATION_LIMIT`] iterations after its base. It runs one more to
 //! tell whether it ends there, and a row of that iteration ends the query with an error.
 //!
-//! The node blocks the pushdown of a filter into its inputs, since a filter of the rows that go
-//! out is not a filter of the rows that go to the next iteration. [`RecursiveExtensionPlanner`]
+//! No filter above the node goes into its inputs, since a filter of the rows that go out is not a
+//! filter of the rows that go to the next iteration. DataFusion's default for an extension node
+//! keeps a predicate that names a column of the node above it. It still pushes a predicate that
+//! names no column, and avenger-datafusion-shared's `GuardedPushDownFilter`, in the place of
+//! DataFusion's `push_down_filter`, keeps that one above too. [`RecursiveExtensionPlanner`]
 //! plans the node as a [`RecursiveExec`], which runs one partition and starts no task, and resets
 //! the term with DataFusion's `reset_plan_states` before each iteration, the first one too.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -210,13 +212,6 @@ impl UserDefinedLogicalNodeCore for RecursiveNode {
     }
     fn expressions(&self) -> Vec<Expr> {
         vec![]
-    }
-    // A filter of the rows that go out is not a filter of the rows that go to the next iteration,
-    // so no filter goes into the inputs.
-    fn prevent_predicate_push_down_columns(&self) -> HashSet<String> {
-        (self.schema.fields().iter())
-            .map(|field| field.name().clone())
-            .collect()
     }
     fn fmt_for_explain(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(

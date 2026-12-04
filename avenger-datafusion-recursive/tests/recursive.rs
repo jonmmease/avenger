@@ -6,7 +6,7 @@ use std::sync::Arc;
 use avenger_datafusion_recursive::{
     Depth, ITERATION_LIMIT, RecursiveExtensionPlanner, data_schema, recursive, work_table,
 };
-use avenger_datafusion_shared::{SharedExtensionPlanner, shared};
+use avenger_datafusion_shared::{GuardedPushDownFilter, SharedExtensionPlanner, shared};
 use datafusion::arrow::util::pretty::pretty_format_batches;
 use datafusion::catalog::Session;
 use datafusion::common::Result;
@@ -40,6 +40,16 @@ fn context() -> SessionContext {
     let state = SessionStateBuilder::new()
         .with_default_features()
         .with_query_planner(Arc::new(Planner))
+        .build();
+    // The guard in the place of DataFusion's pushdown of filters, as avenger-sql's sessions have it.
+    let rules = (state.optimizers().iter())
+        .map(|rule| match rule.name() {
+            "push_down_filter" => Arc::new(GuardedPushDownFilter::default()) as _,
+            _ => Arc::clone(rule),
+        })
+        .collect();
+    let state = SessionStateBuilder::new_from_existing(state)
+        .with_optimizer_rules(rules)
         .build();
     SessionContext::new_with_state(state)
 }
@@ -242,6 +252,27 @@ async fn a_filter_above_the_recursion_stays_above_it() -> Result<()> {
     // In the base, the filter would leave no row for the term.
     let filtered = query(&ctx, plan, "SELECT n FROM r WHERE n = 3").await?;
     assert_eq!(lines(&filtered), ["n", "3"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_filter_that_names_no_column_stays_above_the_recursion() -> Result<()> {
+    let ctx = context();
+    let base = "SELECT 1 AS n";
+    let term = "SELECT n + 1 AS n FROM w WHERE n < 3";
+    let plan = recursion(&ctx, "t", "w", base, term, false, None).await?;
+    ctx.register_table("r", ctx.execute_logical_plan(plan).await?.into_view())?;
+    // In the base and the term, a volatile filter would filter the rows of each iteration before
+    // they go to the next.
+    let plan = ctx
+        .sql("SELECT n FROM r WHERE random() < 0.5")
+        .await?
+        .into_unoptimized_plan();
+    let optimized = ctx.state().optimize(&plan)?;
+    let text = format!("{}", optimized.display_indent());
+    let (above, below) = text.split_once("Recursive:").expect("a recursion");
+    assert!(above.contains("random()"), "{text}");
+    assert!(!below.contains("random()"), "{text}");
     Ok(())
 }
 
