@@ -366,3 +366,56 @@ async fn a_placeholder_over_one_reader_stays_above_it_and_the_passes_settle() ->
     assert_eq!(format!("{}", again.display_indent()), text);
     Ok(())
 }
+
+/// The rows of a reader with `LIMIT 1` and of a full reader of one shared input of eight batches,
+/// each partition run to its end in turn, the limited one first, under a memory pool that holds
+/// about two batches.
+#[tokio::test]
+async fn a_reader_that_stops_early_frees_the_batches_of_the_others() -> Result<()> {
+    use datafusion::arrow::array::{Int64Array, RecordBatch};
+    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion::datasource::{MemTable, provider_as_source};
+    use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+    use datafusion::prelude::SessionConfig;
+    use futures::TryStreamExt;
+
+    let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)]));
+    let batches: Vec<RecordBatch> = (0..8)
+        .map(|n| {
+            let values: Vec<i64> = (0..8192).map(|i| n * 8192 + i).collect();
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(Int64Array::from(values))],
+            )
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    let size = batches[0].get_array_memory_size();
+    let table = MemTable::try_new(Arc::clone(&schema), vec![batches])?;
+    let runtime = RuntimeEnvBuilder::new()
+        .with_memory_limit(size * 5 / 2, 1.0)
+        .build_arc()?;
+    let state = SessionStateBuilder::new()
+        .with_default_features()
+        .with_config(SessionConfig::new().with_target_partitions(1))
+        .with_runtime_env(runtime)
+        .with_query_planner(Arc::new(Planner))
+        .build();
+    let ctx = SessionContext::new_with_state(state);
+    let scan =
+        LogicalPlanBuilder::scan("big", provider_as_source(Arc::new(table)), None)?.build()?;
+    let input = shared(scan);
+    let limited = LogicalPlanBuilder::from(input.clone())
+        .limit(0, Some(1))?
+        .build()?;
+    let plan = LogicalPlanBuilder::from(limited).union(input)?.build()?;
+    let physical = ctx.state().create_physical_plan(&plan).await?;
+    assert_eq!(physical.properties().partitioning.partition_count(), 2);
+    let mut rows = Vec::new();
+    for partition in 0..2 {
+        let stream = physical.execute(partition, ctx.task_ctx())?;
+        let batches: Vec<RecordBatch> = stream.try_collect().await?;
+        rows.push(batches.iter().map(RecordBatch::num_rows).sum::<usize>());
+    }
+    assert_eq!(rows, [1, 8 * 8192]);
+    Ok(())
+}

@@ -412,6 +412,9 @@ struct Partition {
     /// The batches from the index `first` on, with the number of readers that have read each.
     batches: VecDeque<(RecordBatch, usize)>,
     first: usize,
+    /// The number of readers that stopped before the last batch, each of which counts as a reader
+    /// of every later batch.
+    stopped: usize,
     reservation: Option<MemoryReservation>,
 }
 
@@ -424,6 +427,9 @@ struct SharedState {
     /// Whether a reader runs again, so that the state keeps every batch.
     replayed: AtomicBool,
     partitions: Vec<AsyncMutex<Partition>>,
+    /// For each partition, the index of the next batch of each reader whose stream ended before
+    /// the last batch, which the next read of the partition counts.
+    stops: Vec<Mutex<Vec<usize>>>,
 }
 
 impl SharedState {
@@ -436,6 +442,7 @@ impl SharedState {
                     done: false,
                     batches: VecDeque::new(),
                     first: 0,
+                    stopped: 0,
                     reservation: None,
                 })
             })
@@ -445,6 +452,7 @@ impl SharedState {
             input,
             readers: Mutex::new(0),
             replayed: AtomicBool::new(false),
+            stops: (0..count).map(|_| Mutex::new(Vec::new())).collect(),
             partitions,
         }
     }
@@ -463,6 +471,15 @@ impl SharedState {
     ) -> Result<Option<RecordBatch>> {
         let readers = self.readers();
         let mut p = self.partitions[partition].lock().await;
+        // A reader that stopped reads no later batch, so it counts as a reader of each.
+        let stops = std::mem::take(&mut *self.stops[partition].lock().expect("the stops"));
+        for next in stops {
+            let from = next.saturating_sub(p.first);
+            for (_, read) in p.batches.iter_mut().skip(from) {
+                *read += 1;
+            }
+            p.stopped += 1;
+        }
         if index >= p.first + p.batches.len() {
             if p.done {
                 return Ok(None);
@@ -482,7 +499,8 @@ impl SharedState {
                     (p.reservation.as_mut())
                         .expect("a reservation")
                         .try_grow(size)?;
-                    p.batches.push_back((batch, 0));
+                    let stopped = p.stopped;
+                    p.batches.push_back((batch, stopped));
                 }
                 None => {
                     p.done = true;
@@ -509,17 +527,54 @@ impl SharedState {
 }
 
 /// A reader of a shared input. Every reader of one shared node reads the rows of one run of
-/// its input.
+/// its input. A reader counts from its planning on. One that the plan drops before it runs, as
+/// the physical optimizer can, stops counting then, and one whose stream of a partition ends
+/// before the last batch, as under a `LIMIT`, counts as a reader of each later batch.
 pub struct SharedExec {
     state: Arc<SharedState>,
     properties: Arc<PlanProperties>,
+    executed: AtomicBool,
 }
 
 impl SharedExec {
     fn new(state: Arc<SharedState>) -> Self {
         *state.readers.lock().expect("the readers of a shared input") += 1;
         let properties = Arc::clone(state.input.properties());
-        Self { state, properties }
+        Self {
+            state,
+            properties,
+            executed: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Drop for SharedExec {
+    fn drop(&mut self) {
+        if !self.executed.load(AtomicOrdering::Relaxed) {
+            *self
+                .state
+                .readers
+                .lock()
+                .expect("the readers of a shared input") -= 1;
+        }
+    }
+}
+
+/// The place of a reader in a partition: the index of its next batch, and whether it read the
+/// last. A reader dropped before the last batch records its next index as a stop.
+struct Reader {
+    state: Arc<SharedState>,
+    partition: usize,
+    next: usize,
+    done: bool,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        if !self.done {
+            let mut stops = self.state.stops[self.partition].lock().expect("the stops");
+            stops.push(self.next);
+        }
     }
 }
 
@@ -583,15 +638,27 @@ impl ExecutionPlan for SharedExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        let state = Arc::clone(&self.state);
-        let stream = futures::stream::unfold(Some(0usize), move |index| {
-            let state = Arc::clone(&state);
+        self.executed.store(true, AtomicOrdering::Relaxed);
+        let reader = Reader {
+            state: Arc::clone(&self.state),
+            partition,
+            next: 0,
+            done: false,
+        };
+        let stream = futures::stream::unfold(Some(reader), move |reader| {
             let context = Arc::clone(&context);
             async move {
-                let index = index?;
-                match state.batch(partition, index, &context).await {
-                    Ok(Some(batch)) => Some((Ok(batch), Some(index + 1))),
-                    Ok(None) => None,
+                let mut reader = reader?;
+                let state = Arc::clone(&reader.state);
+                match state.batch(partition, reader.next, &context).await {
+                    Ok(Some(batch)) => {
+                        reader.next += 1;
+                        Some((Ok(batch), Some(reader)))
+                    }
+                    Ok(None) => {
+                        reader.done = true;
+                        None
+                    }
                     Err(error) => Some((Err(error), None)),
                 }
             }
