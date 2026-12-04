@@ -262,7 +262,7 @@ mod tests {
     /// The crates whose sources the runtime's build records: the library, the crates that read the
     /// graphs that this avenger writes, and the crates that evaluate and draw a chart, its
     /// widgets, its maps, and its images.
-    const TREES: [&str; 17] = [
+    const TREES: [&str; 18] = [
         "avenger-chart-web",
         "avenger-query-web",
         "avenger-query-graph",
@@ -270,6 +270,7 @@ mod tests {
         "avenger-selection-datafusion",
         "avenger-datafusion-shared",
         "avenger-datafusion-recursive",
+        "avenger-datafusion-if",
         "avenger-datafusion-transforms",
         "avenger-sql",
         "avenger-chart",

@@ -30,6 +30,9 @@ tokio = { workspace = true, features = ["rt"] }
 wasm-bindgen-futures = "0.4.80"
 
 [dev-dependencies]
+# The node of a pipe `IF`, whose branch avenger-sql's query planner chooses.
+avenger-datafusion-if = { path = "../avenger-datafusion-if" }
+avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 avenger-scales = { path = "../avenger-scales" }
 # The session of a baked graph, for the test of the file of a real chart's graph.
 avenger-sql = { path = "../avenger-sql" }

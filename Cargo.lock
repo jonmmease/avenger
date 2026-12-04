@@ -860,6 +860,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "avenger-datafusion-if"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "datafusion",
+]
+
+[[package]]
 name = "avenger-datafusion-rasterize"
 version = "0.1.0"
 dependencies = [
@@ -1219,7 +1227,9 @@ dependencies = [
  "async-trait",
  "avenger-chart-datafusion",
  "avenger-common",
+ "avenger-datafusion-if",
  "avenger-datafusion-recursive",
+ "avenger-datafusion-shared",
  "avenger-scales",
  "avenger-selection",
  "avenger-selection-datafusion",
@@ -1389,6 +1399,7 @@ dependencies = [
  "avenger-chart",
  "avenger-chart-datafusion",
  "avenger-chart-eval",
+ "avenger-datafusion-if",
  "avenger-datafusion-recursive",
  "avenger-datafusion-shared",
  "avenger-datafusion-transforms",

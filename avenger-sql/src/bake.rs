@@ -10,6 +10,7 @@ use std::{
 };
 
 use avenger_chart_datafusion::{codec::HostCodec, functions::Combine};
+use avenger_datafusion_if::{leaf_name, leaf_provider, IfNode};
 use avenger_datafusion_recursive::{work_table_name, work_table_provider, RecursiveNode};
 use avenger_datafusion_shared::SharedNode;
 use avenger_datafusion_transforms::codec as transforms;
@@ -34,6 +35,11 @@ use datafusion::{
 const SHARED: u8 = 1;
 const TRANSFORM: u8 = 2;
 const RECURSIVE: u8 = 3;
+const IF: u8 = 4;
+
+/// The kinds of the bytes of a table, the first byte of each.
+const WORK_TABLE: u8 = 1;
+const LEAF: u8 = 2;
 
 /// The host of avenger-sql's plans, which [`register`](crate::register) adds to a session.
 pub fn host() -> Arc<dyn HostCodec> {
@@ -90,6 +96,9 @@ impl HostCodec for Host {
                     .map(|node| [vec![RECURSIVE], node].concat()),
             );
         }
+        if let Some(node) = node.as_any().downcast_ref::<IfNode>() {
+            return Some(Ok([vec![IF], node.to_bytes()].concat()));
+        }
         // A table function of the transforms, such as `impute`.
         let transform = transforms::encode_node(node)?;
         Some(transform.map(|transform| {
@@ -113,6 +122,7 @@ impl HostCodec for Host {
                 base.clone(),
                 term.clone(),
             )?)),
+            (Some((&IF, bytes)), inputs) => Ok(Arc::new(IfNode::from_bytes(bytes, inputs)?)),
             (Some((&TRANSFORM, bytes)), _) => match transforms::decode_node(bytes, inputs) {
                 Some(node) => node,
                 None => Err(exec_datafusion_err!(
@@ -125,18 +135,30 @@ impl HostCodec for Host {
         }
     }
 
-    // The work table of a recursion, by the name of its recursion.
+    // The work table of a recursion and the leaf of an `IF`, by its kind and the name of its
+    // node.
     fn encode_table(&self, table: &dyn TableProvider) -> Option<Result<Vec<u8>>> {
-        work_table_name(table).map(|name| Ok(name.as_bytes().to_vec()))
+        let (kind, name) = (work_table_name(table).map(|name| (WORK_TABLE, name)))
+            .or_else(|| leaf_name(table).map(|name| (LEAF, name)))?;
+        Some(Ok([&[kind], name.as_bytes()].concat()))
     }
 
     fn decode_table(&self, bytes: &[u8], schema: SchemaRef) -> Result<Arc<dyn TableProvider>> {
-        let name = std::str::from_utf8(bytes).map_err(|_| {
-            exec_datafusion_err!(
-                "the bytes of a work table of avenger-sql: a name that is not UTF-8"
-            )
+        let Some((&kind, name)) = bytes.split_first() else {
+            return Err(exec_datafusion_err!(
+                "the bytes of a table of avenger-sql: no kind"
+            ));
+        };
+        let name = std::str::from_utf8(name).map_err(|_| {
+            exec_datafusion_err!("the bytes of a table of avenger-sql: a name that is not UTF-8")
         })?;
-        Ok(work_table_provider(name, schema))
+        match kind {
+            WORK_TABLE => Ok(work_table_provider(name, schema)),
+            LEAF => Ok(leaf_provider(name, schema)),
+            _ => Err(exec_datafusion_err!(
+                "the bytes of a table of avenger-sql: a kind that this build does not know"
+            )),
+        }
     }
 }
 

@@ -1,0 +1,11 @@
+[package]
+name = "avenger-datafusion-if"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "A choice of one branch of an Apache DataFusion plan by a one-row selector, before the plan runs"
+readme = "README.md"
+
+[dependencies]
+datafusion = { workspace = true }
+async-trait = { workspace = true }
