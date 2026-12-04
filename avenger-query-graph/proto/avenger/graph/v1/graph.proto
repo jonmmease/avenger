@@ -186,6 +186,9 @@ message ScheduledTableFile {
   // The position, among `ChartGraphFile.values`, of the plan that gives a period of the
   // statement its milliseconds, as `ScheduleFile.every` is. `millis` is then not set.
   optional uint32 every = 9;
+  // The position, among `ChartGraphFile.values`, of the plan of the condition of the
+  // statement, as `ScheduleFile.enabled` is.
+  optional uint32 enabled = 10;
 }
 
 // The schedule of a value.
@@ -213,4 +216,10 @@ message ScheduleFile {
   // plan reads by its placeholder. The graph computes it when a period starts. `millis` is
   // then not set. The values of one statement have one position.
   optional uint32 every = 7;
+  // The position, among `ChartGraphFile.values`, of the plan of the condition of the
+  // statement: a value without a schedule, of one boolean, which no plan reads by its
+  // placeholder. The graph computes it at each tick, and the statement runs only while it is
+  // true. A statement without it is enabled from the first tick. The values of one statement
+  // have one position.
+  optional uint32 enabled = 8;
 }

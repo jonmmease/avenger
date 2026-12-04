@@ -269,8 +269,15 @@ pub enum StatementPlan {
         /// Whether the schedule asks for a row of the table of events for each new value,
         /// with `events = TRUE`.
         events: bool,
-        /// Whether the schedule asks for a run at the first tick, with `immediate = TRUE`.
+        /// Whether the schedule asks for a run in the tick where the statement is enabled,
+        /// with `immediate = TRUE`.
         immediate: bool,
+        /// The plan of the condition `enabled` of the schedule, of one row and one column of
+        /// a `BOOL`, as the plan of the value is, or `None` for a statement that is always
+        /// enabled. A host computes it at each tick, at the place of the statement, and runs
+        /// the statement only while it is true. A period starts in the tick where it turns
+        /// true.
+        enabled: Option<LogicalPlan>,
     },
     /// A temporary table with a schedule, a `CREATE TEMP TABLE` with `OPTIONS (every = ...)`:
     /// the plan of its query, which a host that keeps the script open runs at each tick, and
@@ -283,8 +290,11 @@ pub enum StatementPlan {
         schema: datafusion::arrow::datatypes::SchemaRef,
         plan: LogicalPlan,
         every: Every,
-        /// Whether the schedule asks for a run at the first tick, with `immediate = TRUE`.
+        /// Whether the schedule asks for a run in the tick where the statement is enabled,
+        /// with `immediate = TRUE`.
         immediate: bool,
+        /// The plan of the condition `enabled` of the schedule, as that of a `SET` is.
+        enabled: Option<LogicalPlan>,
     },
     /// A statement that defines a name for the statements after it: a temporary table, a
     /// temporary function, or an import, which the pass inlines, or a table of files, which
@@ -296,17 +306,27 @@ impl StatementPlan {
     /// The plans of the statement: its plan, and the plan of each option of its schedule
     /// that is an expression. A statement reads what each of them reads.
     pub(crate) fn plans(&self) -> impl Iterator<Item = &LogicalPlan> {
-        let (plan, every) = match self {
-            StatementPlan::Query(plan) => (Some(plan), None),
-            StatementPlan::Variable { plan, every, .. } => (Some(plan), every.as_ref()),
-            StatementPlan::Table { plan, every, .. } => (Some(plan), Some(every)),
-            StatementPlan::Definition => (None, None),
+        let (plan, every, enabled) = match self {
+            StatementPlan::Query(plan) => (Some(plan), None, None),
+            StatementPlan::Variable {
+                plan,
+                every,
+                enabled,
+                ..
+            } => (Some(plan), every.as_ref(), enabled.as_ref()),
+            StatementPlan::Table {
+                plan,
+                every,
+                enabled,
+                ..
+            } => (Some(plan), Some(every), enabled.as_ref()),
+            StatementPlan::Definition => (None, None, None),
         };
         let every = every.and_then(|every| match every {
             Every::Plan(plan) => Some(plan),
             Every::Millis(_) | Every::Frame => None,
         });
-        plan.into_iter().chain(every)
+        plan.into_iter().chain(every).chain(enabled)
     }
 }
 
@@ -609,6 +629,7 @@ impl Analysis {
                 match table(plans.start) {
                     Some(table) => PlannedSchedule {
                         every: table.every.clone(),
+                        enabled: table.enabled.clone(),
                         immediate: table.immediate,
                         events: false,
                         variables,
@@ -619,6 +640,7 @@ impl Analysis {
                         let sets = of(&|index| plans.contains(&index));
                         PlannedSchedule {
                             every: sets[0].every.clone().expect("the SET has a schedule"),
+                            enabled: sets[0].enabled.clone(),
                             immediate: sets[0].immediate,
                             events: sets[0].events,
                             variables,
@@ -794,8 +816,9 @@ impl Analysis {
     /// placeholders of the script's own tables of files.
     ///
     /// The run is the first tick of the script, so a statement with a schedule runs only
-    /// when [`Every::runs_first`] holds for it. A `SET` that does not run gives its variable
-    /// the value that the variable has before it, and a table that does not run has no row.
+    /// when [`Every::runs_first`] holds for it and its condition `enabled` is true, with the
+    /// values and the rows above it. A `SET` that does not run gives its variable the value
+    /// that the variable has before it, and a table that does not run has no row.
     async fn bind<'a>(
         &self,
         statements: impl Iterator<Item = &'a Statement>,
@@ -812,10 +835,42 @@ impl Analysis {
         // values of one `SET` of several variables all read the values before the statement.
         let mut assigned: Vec<(String, ScalarValue)> = Vec::new();
         let mut at = None;
+        // Whether the statement at hand is enabled, which its plans share.
+        let mut on = true;
         for statement in statements {
             if at != Some(statement.range) {
                 values.extend(assigned.drain(..));
                 at = Some(statement.range);
+                on = match &statement.plan {
+                    StatementPlan::Variable {
+                        enabled: Some(enabled),
+                        ..
+                    } => {
+                        let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
+                        holds(enabled, &values, ctx).await?
+                    }
+                    StatementPlan::Table {
+                        name,
+                        schema,
+                        enabled: Some(enabled),
+                        ..
+                    } => {
+                        // The table of the statement has no row before its first run.
+                        let mut held = held.clone();
+                        held.push(PlannedTable {
+                            name: name.clone(),
+                            schema: schema.clone(),
+                            plan: enabled.clone(),
+                            every: Every::Frame,
+                            immediate: false,
+                            enabled: None,
+                            rows: Vec::new(),
+                        });
+                        let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
+                        holds(enabled, &values, ctx).await?
+                    }
+                    _ => true,
+                };
             }
             if let StatementPlan::Variable {
                 name,
@@ -824,11 +879,14 @@ impl Analysis {
                 every,
                 events,
                 immediate,
+                enabled,
             } = &statement.plan
             {
                 let plan = with_tables(plan, tables)?;
-                // The value of the variable before a `SET` that waits for its first period.
-                let waits = (every.as_ref()).is_some_and(|every| !every.runs_first(*immediate));
+                // The value of the variable before a `SET` that waits for its first period,
+                // or that is not enabled.
+                let runs = |every: &Every| on && every.runs_first(*immediate);
+                let waits = every.as_ref().is_some_and(|every| !runs(every));
                 let before = (variables.iter().rev())
                     .find_map(|bound| match bound {
                         Bound::Variable(variable) if variable.name == *name => {
@@ -863,6 +921,7 @@ impl Analysis {
                     every: every.clone(),
                     events: *events,
                     immediate: *immediate,
+                    enabled: enabled.clone(),
                 }));
             }
             if let StatementPlan::Table {
@@ -871,10 +930,11 @@ impl Analysis {
                 plan,
                 every,
                 immediate,
+                enabled,
             } = &statement.plan
             {
                 let plan = with_tables(plan, tables)?;
-                let batches = match every.runs_first(*immediate) {
+                let batches = match on && every.runs_first(*immediate) {
                     true => {
                         let bound = with_rows(&plan, &held)?;
                         let bound = bound.with_param_values(param_values(&values))?;
@@ -897,6 +957,7 @@ impl Analysis {
                     plan,
                     every: every.clone(),
                     immediate: *immediate,
+                    enabled: enabled.clone(),
                     rows,
                 };
                 held.push(table.clone());
@@ -1007,8 +1068,12 @@ pub struct PlannedVariable {
     pub every: Option<Every>,
     /// Whether the schedule asks for a row of the table of events for each new value.
     pub events: bool,
-    /// Whether the schedule asks for a run at the first tick, with `immediate = TRUE`.
+    /// Whether the schedule asks for a run in the tick where the statement is enabled, with
+    /// `immediate = TRUE`.
     pub immediate: bool,
+    /// The plan of the condition `enabled` of the schedule, as
+    /// [`StatementPlan::Variable`] holds it.
+    pub enabled: Option<LogicalPlan>,
 }
 
 /// A temporary table with a schedule above a query, or among the statements with a schedule.
@@ -1022,8 +1087,12 @@ pub struct PlannedTable {
     /// placeholders, and the rows of the tables with a schedule through [`ScheduledRows`].
     pub plan: LogicalPlan,
     pub every: Every,
-    /// Whether the schedule asks for a run at the first tick, with `immediate = TRUE`.
+    /// Whether the schedule asks for a run in the tick where the statement is enabled, with
+    /// `immediate = TRUE`.
     pub immediate: bool,
+    /// The plan of the condition `enabled` of the schedule, as
+    /// [`StatementPlan::Variable`] holds it.
+    pub enabled: Option<LogicalPlan>,
     /// The rows of one run of the plan, before which no table held a row, when the statement
     /// runs at the first tick, as [`Every::runs_first`] tells, and no row otherwise.
     pub rows: Vec<datafusion::arrow::array::RecordBatch>,
@@ -1048,6 +1117,23 @@ impl Bound {
         }
         (variables, tables)
     }
+}
+
+/// Whether the condition `plan` of a schedule, of one row and one column, is true with the
+/// values `values` of the variables, in `ctx`. A null is false.
+async fn holds(
+    plan: LogicalPlan,
+    values: &std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
+    ctx: &datafusion::prelude::SessionContext,
+) -> datafusion::common::Result<bool> {
+    use datafusion::scalar::ScalarValue;
+    let bound = plan.with_param_values(param_values(values))?;
+    let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
+    let Some(batch) = batches.iter().find(|batch| batch.num_rows() > 0) else {
+        return Ok(false);
+    };
+    let value = ScalarValue::try_from_array(batch.column(0), 0)?;
+    Ok(value == ScalarValue::Boolean(Some(true)))
 }
 
 /// `plan` with each read of the rows that a table of `tables` holds reading the rows of the
@@ -1088,13 +1174,18 @@ fn previous_id(name: &str) -> String {
 }
 
 /// A statement with a schedule, a `SET` or a temporary table, which a host that keeps the
-/// script open runs at each period of `every`, with the values that the variables have then,
-/// its own among them. With `immediate`, or with a period of each frame, the host also runs
-/// it at the first tick, and a run that happens once runs it. Otherwise it first runs one
-/// period after the first tick.
+/// script open runs at each period of `every` while its condition `enabled` is true, with
+/// the values that the variables have then, its own among them. A statement without a
+/// condition is enabled at the first tick. With `immediate`, or with a period of each frame,
+/// the host also runs the statement in the tick where it is enabled, and a run that happens
+/// once, which is the first tick, runs it. Otherwise it first runs one period after that
+/// tick.
 #[derive(Clone, Debug)]
 pub struct PlannedSchedule {
     pub every: Every,
+    /// The plan of `enabled`, as [`StatementPlan::Variable`] holds it, bound as the plans
+    /// of the statement are.
+    pub enabled: Option<LogicalPlan>,
     pub immediate: bool,
     /// Whether a host that keeps the events of the script adds a row of
     /// [`avenger_chart::events::types::SET`] to them for each new value of a variable of the

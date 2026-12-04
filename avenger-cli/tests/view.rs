@@ -1315,6 +1315,47 @@ async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
     assert_eq!(rows(&outcomes[0]).await, 1);
 }
 
+/// A statement that a condition enabled stays enabled through an edit of the chart's text:
+/// the graph after the edit does not run the statement again for its `immediate`, and the
+/// period goes on from its start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_stays_enabled_through_an_edit() {
+    let text = "DECLARE beat INT64 DEFAULT 0;\n\
+                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                CREATE TEMP TABLE steps (n INT64)\n\
+                OPTIONS (every = 1000, immediate = TRUE, enabled = beat >= 2) AS (\n\
+                    FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
+                    |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
+                );\n\
+                FROM steps |> AGGREGATE mark_symbol(x => n, y => n) AS chart\n";
+    let (_directory, root) = project();
+    let path = root.join("charts/enabled.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let at = |millis| Some(Duration::from_millis(millis));
+    // The first tick of the graph: the condition is false, and the table has no row.
+    assert_eq!(rows(&first).await, 0);
+    // The condition turns true, and the statement runs in that tick for its `immediate`.
+    let ran = session.ticked(Vec::new(), at(0)).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 1);
+    assert!(session.ticked(Vec::new(), at(16)).await.is_none());
+    // The graph after an edit keeps the statement enabled: it does not run it again.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/enabled.av.sql",
+        &format!("{text}\n"),
+    )
+    .await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(rows(&outcomes[0]).await, 1);
+    assert!(session.ticked(Vec::new(), at(32)).await.is_none());
+    // The period goes on from its start, at the tick of 0.
+    assert!(session.ticked(Vec::new(), at(999)).await.is_none());
+    let ran = session.ticked(Vec::new(), at(1000)).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 2);
+}
+
 /// A session of a chart that does not read the events asks for no capture, and frames do
 /// nothing to it.
 #[tokio::test]

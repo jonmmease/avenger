@@ -301,9 +301,17 @@ pub enum NextTick {
 /// `statement` and one period, and stand side by side among the values of the graph: a run of
 /// the statement computes each of them from the values before it, and then holds them all.
 ///
-/// `immediate` is whether the statement also runs at the first tick of the graph, where each
-/// statement of each frame runs. A statement with a period of milliseconds and without it
-/// first runs when its first period ends.
+/// `enabled` is the plan of the condition of the schedule, of one row and one column of a
+/// boolean, which reads what the plan of a [`Period::Plan`] reads. The graph computes it at
+/// each tick, at the place of the statement, and a null counts as false. While it is false,
+/// the statement does not run, and keeps its value. In the tick where it turns true, a period
+/// starts, and the time that passed before is not kept. A statement without it is enabled at
+/// the first tick of the graph. A plan that fails ends the tick as a statement that fails
+/// does.
+///
+/// `immediate` is whether the statement also runs in the tick where it is enabled, where a
+/// statement of each frame runs too. A statement with a period of milliseconds and without
+/// it first runs when its first period ends.
 ///
 /// With `events`, a graph whose plans read the events adds a row of the type `set` to its log
 /// for each new value that a run of the statement gives the variable, with the name of the
@@ -320,6 +328,7 @@ pub enum NextTick {
 pub struct ChartSchedule {
     pub statement: usize,
     pub period: Period,
+    pub enabled: Option<LogicalPlan>,
     pub immediate: bool,
     pub first: ScalarValue,
     pub events: bool,
@@ -339,7 +348,8 @@ pub struct ChartSchedule {
 /// number of the graph's values that stand before the statement: a run computes them, then
 /// the statement runs when it is due, and the values after it read its rows.
 ///
-/// `immediate` is whether the statement also runs at the first tick of the graph, as
+/// `enabled` is the plan of the condition of the schedule, as [`ChartSchedule::enabled`] is,
+/// and `immediate` is whether the statement also runs in the tick where it is enabled, as
 /// [`ChartSchedule::immediate`] is. `new_events` is the events since the last tick of the
 /// statement, as [`ChartSchedule::new_events`] is.
 #[derive(Clone, Debug)]
@@ -349,6 +359,7 @@ pub struct ChartTable {
     pub plan: LogicalPlan,
     pub statement: usize,
     pub period: Period,
+    pub enabled: Option<LogicalPlan>,
     pub immediate: bool,
     pub values: usize,
     pub new_events: Option<NewEvents>,
@@ -735,12 +746,14 @@ struct Table {
 }
 
 /// The schedule of a statement: the position of the statement among the statements on a
-/// schedule, its period, whether the statement also runs in the tick where it is enabled, and
-/// whether a new value of its variable is a row of the events.
+/// schedule, its period, the position among the graph's values of the plan of its condition
+/// `enabled`, when it has one, whether the statement also runs in the tick where it is
+/// enabled, and whether a new value of its variable is a row of the events.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Schedule {
     statement: usize,
     every: Every,
+    enabled: Option<usize>,
     immediate: bool,
     events: bool,
 }
@@ -755,7 +768,8 @@ enum Every {
 }
 
 /// What a graph holds of its statements on a schedule: whether the graph started, as its
-/// first tick does, the positions of the statements that are enabled, the time where the
+/// first tick does, the number of the log's events when the latest tick ended, before the
+/// rows that the tick wrote, the positions of the statements that are enabled, the time where the
 /// period of each statement with a period of milliseconds started, by the position of the
 /// statement, once a tick gave the graph a time, the length of the period in progress of
 /// each statement whose plan gives it, the value of each statement that ran, by its
@@ -765,6 +779,7 @@ enum Every {
 #[derive(Default)]
 struct Held {
     started: bool,
+    log: usize,
     enabled: BTreeSet<usize>,
     starts: HashMap<usize, Duration>,
     lengths: HashMap<usize, Duration>,
@@ -1234,7 +1249,17 @@ impl ChartGraph {
         // statement: its position among the statements, the name of its first variable, and
         // the plan.
         let after = self.values.len() + values.len();
-        let mut options: Vec<(usize, String, LogicalPlan)> = Vec::new();
+        let mut options: Vec<(usize, &'static str, String, LogicalPlan)> = Vec::new();
+        // The position among the values of the plan `plan` of the option `option` of the
+        // statement at `statement`, whose first variable is `name`.
+        let mut option_at = |statement: usize, option, name: &str, plan| {
+            let known = |known: &(usize, &str, _, _)| known.0 == statement && known.1 == option;
+            let position = options.iter().position(known).unwrap_or_else(|| {
+                options.push((statement, option, name.to_string(), plan));
+                options.len() - 1
+            });
+            after + position
+        };
         for value in values {
             let reads = value
                 .schedule
@@ -1255,17 +1280,15 @@ impl ChartGraph {
                     Period::Millis(millis) => Every::Millis(millis),
                     Period::Frame => Every::Frame,
                     Period::Plan(plan) => {
-                        let known = options.iter().position(|option| option.0 == of.statement);
-                        let position = known.unwrap_or_else(|| {
-                            options.push((of.statement, value.name.clone(), plan));
-                            options.len() - 1
-                        });
-                        Every::Value(after + position)
+                        Every::Value(option_at(of.statement, "every", &value.name, plan))
                     }
                 };
+                let enabled =
+                    (of.enabled).map(|plan| option_at(of.statement, "enabled", &value.name, plan));
                 schedule = Some(Schedule {
                     statement: of.statement,
                     every,
+                    enabled,
                     immediate: of.immediate,
                     events: of.events,
                 });
@@ -1285,18 +1308,18 @@ impl ChartGraph {
             });
             plans.push(plan);
         }
-        for (statement, name, plan) in options {
+        for (statement, option, name, plan) in options {
             let owner = Owner::Value(self.values.len());
             let (graph, plan) = compiled(&mut self.events, store, state, &states, owner, plan)?;
             self.values.push(Value {
                 name,
-                placeholder: format!("__every_{statement}"),
+                placeholder: format!("__{option}_{statement}"),
                 first: None,
                 graph: Some(graph),
                 schedule: None,
                 previous: None,
                 new_events: None,
-                option: Some("every"),
+                option: Some(option),
             });
             plans.push(plan);
         }
@@ -1374,28 +1397,32 @@ impl ChartGraph {
             let owner = Owner::Table(self.tables.len());
             let (graph, plan) =
                 compiled(&mut self.events, store, state, &states, owner, table.plan)?;
+            // The plan of an option stands after the values: its position among them.
+            let mut option = |option: &'static str, plan: LogicalPlan| -> Result<usize> {
+                let position = self.values.len();
+                let owner = Owner::Value(position);
+                let (graph, plan) = compiled(&mut self.events, store, state, &states, owner, plan)?;
+                self.values.push(Value {
+                    name: table.name.clone(),
+                    placeholder: format!("__{option}_{}", table.statement),
+                    first: None,
+                    graph: Some(graph),
+                    schedule: None,
+                    previous: None,
+                    new_events: None,
+                    option: Some(option),
+                });
+                options.push(plan);
+                Ok(position)
+            };
             let every = match table.period {
                 Period::Millis(millis) => Every::Millis(millis),
                 Period::Frame => Every::Frame,
-                // The plan of the option stands after the values.
-                Period::Plan(plan) => {
-                    let position = self.values.len();
-                    let owner = Owner::Value(position);
-                    let (graph, plan) =
-                        compiled(&mut self.events, store, state, &states, owner, plan)?;
-                    self.values.push(Value {
-                        name: table.name.clone(),
-                        placeholder: format!("__every_{}", table.statement),
-                        first: None,
-                        graph: Some(graph),
-                        schedule: None,
-                        previous: None,
-                        new_events: None,
-                        option: Some("every"),
-                    });
-                    options.push(plan);
-                    Every::Value(position)
-                }
+                Period::Plan(plan) => Every::Value(option("every", plan)?),
+            };
+            let enabled = match table.enabled {
+                Some(plan) => Some(option("enabled", plan)?),
+                None => None,
             };
             self.tables.push(Table {
                 name: table.name,
@@ -1404,6 +1431,7 @@ impl ChartGraph {
                 schedule: Schedule {
                     statement: table.statement,
                     every,
+                    enabled,
                     immediate: table.immediate,
                     events: false,
                 },
@@ -1606,6 +1634,9 @@ impl ChartGraph {
                 Every::Value(position) => Period::Plan(over(&values[position])?),
             })
         };
+        let enabled = |position: Option<usize>| -> Result<Option<LogicalPlan>> {
+            position.map(|position| over(&values[position])).transpose()
+        };
         // The values as a caller gives them: the new graph takes the plans of the options
         // from the schedules.
         let given = (self.values.iter().zip(values)).filter(|(value, _)| value.option.is_none());
@@ -1615,6 +1646,7 @@ impl ChartGraph {
                     (Some(schedule), Some(first)) => Some(ChartSchedule {
                         statement: schedule.statement,
                         period: period(schedule.every)?,
+                        enabled: enabled(schedule.enabled)?,
                         immediate: schedule.immediate,
                         first: first.clone(),
                         events: schedule.events,
@@ -1645,6 +1677,7 @@ impl ChartGraph {
                     plan: over(plan)?,
                     statement: table.schedule.statement,
                     period: period(table.schedule.every)?,
+                    enabled: enabled(table.schedule.enabled)?,
                     immediate: table.schedule.immediate,
                     values: table.values,
                     new_events: renewed(&table.new_events),
@@ -2068,6 +2101,7 @@ impl ChartGraph {
                     new_events: events_at(&value.new_events),
                     immediate: schedule.immediate,
                     every: every(schedule.every),
+                    enabled: schedule.enabled.map(|position| position as u32),
                 }),
             };
             if let (Some(plan), Some(graph)) = (plan, &value.graph) {
@@ -2097,6 +2131,7 @@ impl ChartGraph {
                 new_events: events_at(&table.new_events),
                 immediate: table.schedule.immediate,
                 every: every(table.schedule.every),
+                enabled: table.schedule.enabled.map(|position| position as u32),
             };
             if let Some(plan) = plan {
                 match travel.of(plan, &used).await {
@@ -2267,6 +2302,7 @@ impl ChartGraph {
                 schedule: schedule.map(|schedule| Schedule {
                     statement: schedule.statement as usize,
                     every: period(schedule.millis, schedule.every),
+                    enabled: schedule.enabled.map(|position| position as usize),
                     immediate: schedule.immediate,
                     events: schedule.events,
                 }),
@@ -2294,6 +2330,7 @@ impl ChartGraph {
                 schedule: Schedule {
                     statement: table.statement as usize,
                     every: period(table.millis, table.every),
+                    enabled: table.enabled.map(|position| position as usize),
                     immediate: table.immediate,
                     events: false,
                 },
@@ -2310,12 +2347,16 @@ impl ChartGraph {
             .chain(scheduled.iter().map(|table| table.schedule))
             .collect::<Vec<_>>();
         for schedule in schedules {
-            let Every::Value(position) = schedule.every else {
-                continue;
+            let every = match schedule.every {
+                Every::Value(position) => Some(("every", position)),
+                Every::Millis(_) | Every::Frame => None,
             };
-            match values.get_mut(position) {
-                Some(value) if value.schedule.is_none() => value.option = Some("every"),
-                _ => return Err(invalid("no plan of the period at the position")),
+            let enabled = schedule.enabled.map(|position| ("enabled", position));
+            for (option, position) in every.into_iter().chain(enabled) {
+                match values.get_mut(position) {
+                    Some(value) if value.schedule.is_none() => value.option = Some(option),
+                    _ => return Err(invalid("no plan of an option at the position")),
+                }
             }
         }
         Self::baked(
@@ -2494,7 +2535,8 @@ impl ChartGraph {
                 let Pass::Tick(at) = pass else {
                     continue;
                 };
-                if self.turn(table.schedule, at, &params, &selections).await? {
+                let events = table.new_events.as_ref();
+                if (self.turn(table.schedule, events, at, &params, &selections)).await? {
                     done.changed |= self.step(index, &params, &selections).await?;
                     (self.renew(table.schedule, at, &params, &selections)).await?;
                 }
@@ -2526,14 +2568,15 @@ impl ChartGraph {
                 };
                 params.insert(value.placeholder.clone(), current.clone().into());
             }
+            let events = group.iter().find_map(|value| value.new_events.as_ref());
             let turn = match pass {
                 Pass::Tick(at) => {
-                    (self.turn(schedule, at, &params, &selections).await?).then_some(at)
+                    let turn = self.turn(schedule, events, at, &params, &selections);
+                    turn.await?.then_some(at)
                 }
                 Pass::First | Pass::Hold => None,
             };
             if let Some(at) = turn {
-                let events = group.iter().find_map(|value| value.new_events.as_ref());
                 let read = match events {
                     Some(events) => Some(self.fill(events).await),
                     None => None,
@@ -2570,10 +2613,16 @@ impl ChartGraph {
 
     /// Whether the statement of `schedule` runs in a tick at the time `at`, which the start
     /// of a run does not have, at the place of the statement, with the parameters `params`
-    /// and the states `selections` of the selections.
+    /// and the states `selections` of the selections. `events` is the events since the last
+    /// tick of the statement, when its plans read them.
     ///
-    /// A statement that the tick finds enabled for the first time runs when it has
-    /// `immediate`, and its period starts after that run. Otherwise its period starts in the
+    /// The tick computes the condition of the statement, when it has one. While the condition
+    /// is not true, the statement does not run, and has no period. A statement without a
+    /// condition is enabled from the first tick that reaches it.
+    ///
+    /// A statement that the tick finds enabled, and that was not, reads the events since the
+    /// latest tick ended, and none from before. It runs when it has `immediate`, and its
+    /// period starts after that run. Otherwise its period starts in the
     /// tick: at `at`, or at the first tick with a time. A statement of each frame runs. A
     /// statement with a period in progress runs when `at` reaches the start of the period plus
     /// its length, and the period then starts again at the latest time where a run was due,
@@ -2586,13 +2635,35 @@ impl ChartGraph {
     async fn turn(
         &self,
         schedule: Schedule,
+        events: Option<&NewEvents>,
         at: Option<Duration>,
         params: &HashMap<String, ScalarAndMetadata>,
         selections: &BTreeMap<String, SelectionState>,
     ) -> Result<bool> {
         let statement = schedule.statement;
-        let enabled = self.held().enabled.insert(statement);
-        if schedule.every == Every::Frame || (enabled && schedule.immediate) {
+        let on = match schedule.enabled {
+            Some(position) => {
+                let condition = self.computed(position, params, selections).await?;
+                condition == ScalarValue::Boolean(Some(true))
+            }
+            None => true,
+        };
+        if !on {
+            let mut held = self.held();
+            held.enabled.remove(&statement);
+            held.starts.remove(&statement);
+            held.lengths.remove(&statement);
+            return Ok(false);
+        }
+        let turned = {
+            let mut held = self.held();
+            let turned = held.enabled.insert(statement);
+            if let (true, Some(events)) = (turned, events) {
+                events.set_read(events.read().max(held.log));
+            }
+            turned
+        };
+        if schedule.every == Every::Frame || (turned && schedule.immediate) {
             return Ok(true);
         }
         let Some(length) = self.length(schedule, params, selections).await? else {
@@ -2889,8 +2960,10 @@ impl ChartGraph {
 
     /// When the graph next wants a tick, or `None` for a graph without a statement on a
     /// schedule. With a statement of each frame, the graph wants a tick at each frame, and
-    /// the periods of milliseconds end at those ticks. It also wants one at each frame while a
-    /// period has no length, as before the first tick, and while its plan gives a null.
+    /// the periods of milliseconds end at those ticks. It also wants one at each frame with a
+    /// statement that has a condition, which each tick computes, also while the statement is
+    /// not enabled, and while a period has no length, as before the first tick, and while
+    /// its plan gives a null.
     /// Otherwise it wants one at the earliest time where a period ends, and at once while a
     /// period has no start, which the first tick with a time gives it. The answer changes
     /// with the ticks, so a host asks again after each tick.
@@ -2898,6 +2971,9 @@ impl ChartGraph {
         let held = self.held();
         let mut next: Option<Duration> = None;
         for schedule in self.schedules() {
+            if schedule.enabled.is_some() {
+                return Some(NextTick::Frame);
+            }
             let length = match schedule.every {
                 Every::Frame => return Some(NextTick::Frame),
                 Every::Millis(millis) => period_of(millis),
@@ -2913,9 +2989,9 @@ impl ChartGraph {
         next.map(NextTick::At)
     }
 
-    /// Whether a tick at the time `at` has nothing to do: each statement on a schedule is
-    /// enabled and has a period in progress, which has not ended. Such a tick is no tick of
-    /// the graph.
+    /// Whether a tick at the time `at` has nothing to do: each statement on a schedule has no
+    /// condition, is enabled, and has a period in progress, which has not ended. Such a tick
+    /// is no tick of the graph.
     fn idle(&self, at: Duration) -> bool {
         let held = self.held();
         self.schedules().all(|schedule| {
@@ -2928,7 +3004,8 @@ impl ChartGraph {
             let (Some(length), Some(start)) = (length, start) else {
                 return false;
             };
-            held.enabled.contains(&schedule.statement)
+            schedule.enabled.is_none()
+                && held.enabled.contains(&schedule.statement)
                 && at.checked_sub(*start).is_none_or(|passed| passed < length)
         })
     }
@@ -2950,6 +3027,9 @@ impl ChartGraph {
         let read = self.begin().await;
         let mut done = Walked::default();
         let walked = (self.walk(clauses, variables, Pass::Tick(at), &mut done)).await;
+        // A statement that the next tick enables reads the events from here.
+        let log = self.events.as_ref().map(|events| events.log.len());
+        self.held().log = log.unwrap_or_default();
         let wrote = self.write_rows(done.rows).await?;
         walked?;
         Ok(read || wrote || done.changed)
@@ -3065,14 +3145,20 @@ impl ChartGraph {
     /// with the number of the log's events that the runs of its statement have read, and
     /// with the start of the period of its statement.
     pub async fn scheduled(&self) -> Scheduled {
-        let read = |events: &Option<NewEvents>| events.as_ref().map_or(0, NewEvents::read);
-        let (enabled, starts, lengths) = {
+        let (enabled, starts, lengths, log) = {
             let held = self.held();
             (
                 held.enabled.clone(),
                 held.starts.clone(),
                 held.lengths.clone(),
+                held.log,
             )
+        };
+        // A statement that is not enabled reads no event from before the latest tick ended.
+        let read = |events: &Option<NewEvents>, statement: usize| match events {
+            Some(events) if enabled.contains(&statement) => events.read(),
+            Some(events) => events.read().max(log),
+            None => 0,
         };
         let mut kept = Scheduled::default();
         let values = self.scheduled_values();
@@ -3082,7 +3168,7 @@ impl ChartGraph {
             };
             let held = KeptStatement {
                 held: current.clone(),
-                read: read(&value.new_events),
+                read: read(&value.new_events, schedule.statement),
                 enabled: enabled.contains(&schedule.statement),
                 start: starts.get(&schedule.statement).copied(),
                 period: lengths.get(&schedule.statement).copied(),
@@ -3093,7 +3179,7 @@ impl ChartGraph {
             let statement = table.schedule.statement;
             let held = KeptStatement {
                 held: table.rows.rows().await,
-                read: read(&table.new_events),
+                read: read(&table.new_events, statement),
                 enabled: enabled.contains(&statement),
                 start: starts.get(&statement).copied(),
                 period: lengths.get(&statement).copied(),

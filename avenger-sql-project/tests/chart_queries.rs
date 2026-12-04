@@ -3447,7 +3447,11 @@ const FIRST_SETS: &str = "DECLARE ticks INT64 DEFAULT 0;\n\
     DECLARE soon INT64 DEFAULT 0;\n\
     DECLARE heard INT64 DEFAULT 0;\n\
     DECLARE both, sets INT64;\n\
+    DECLARE off, armed, paced INT64 DEFAULT 0;\n\
     SET ticks = ticks + 1 OPTIONS (every = 'frame');\n\
+    SET off = off + 1 OPTIONS (every = 'frame', enabled = ticks > 5);\n\
+    SET armed = armed + 1 OPTIONS (every = 1000, immediate = TRUE, enabled = ticks = 1);\n\
+    SET paced = paced + 1 OPTIONS (every = 500 + 500 * ticks);\n\
     SET slow = slow + 1 OPTIONS (every = 1000);\n\
     SET soon = soon + 1 OPTIONS (every = 1000, immediate = TRUE);\n\
     SET heard = heard + 1 OPTIONS (every = 1000, events = TRUE);\n\
@@ -3462,10 +3466,14 @@ const FIRST_SETS: &str = "DECLARE ticks INT64 DEFAULT 0;\n\
         both,\n\
         sets,\n\
         avenger.previous.slow AS slow_was,\n\
-        avenger.previous.soon AS soon_was";
+        avenger.previous.soon AS soon_was,\n\
+        off,\n\
+        armed,\n\
+        paced";
 
-/// Tables of each kind of first run: of each frame, of a period, and of a period with
-/// `immediate`.
+/// Tables of each kind of first run: of each frame, of a period, of a period with
+/// `immediate`, of each frame with a condition that is false, and of a period with
+/// `immediate` and a condition that is true.
 const FIRST_TABLES: &str = "CREATE TEMP TABLE ticks (n INT64) OPTIONS (every = 'frame') AS (\n\
         FROM one_row |> SELECT 1 AS n\n\
     );\n\
@@ -3475,26 +3483,43 @@ const FIRST_TABLES: &str = "CREATE TEMP TABLE ticks (n INT64) OPTIONS (every = '
     CREATE TEMP TABLE soon (n INT64) OPTIONS (every = 1000, immediate = TRUE) AS (\n\
         FROM one_row |> SELECT 3 AS n\n\
     );\n\
-    FROM ticks |> UNION ALL (FROM slow) |> UNION ALL (FROM soon) |> ORDER BY n";
+    CREATE TEMP TABLE off (n INT64)\n\
+    OPTIONS (every = 'frame', enabled = (FROM ticks |> AGGREGATE count(*)) > 5) AS (\n\
+        FROM one_row |> SELECT 4 AS n\n\
+    );\n\
+    CREATE TEMP TABLE armed (n INT64)\n\
+    OPTIONS (\n\
+        every = 1000,\n\
+        immediate = TRUE,\n\
+        enabled = (FROM ticks |> AGGREGATE count(*)) = 1\n\
+    ) AS (\n\
+        FROM one_row |> SELECT 5 AS n\n\
+    );\n\
+    FROM ticks\n\
+    |> UNION ALL (FROM slow)\n\
+    |> UNION ALL (FROM soon)\n\
+    |> UNION ALL (FROM off)\n\
+    |> UNION ALL (FROM armed)\n\
+    |> ORDER BY n";
 
 /// A run that happens once is the first tick of a graph: it runs the statements of each frame
 /// and those with `immediate`, and a statement of a period waits, so its variable keeps the
-/// value before it, its table has no row, and it writes no row of the events. The first run
+/// value before it, its table has no row, and it writes no row of the events. A statement
+/// whose condition is false does not run, and a period of an expression waits as a period of
+/// a literal does. The first run
 /// of a graph gives the same rows, and so does its first tick, for the live graph, the graph
 /// baked, and the graph of the file. The statement of a period then first runs one period
 /// after the first tick.
 #[tokio::test]
 async fn a_run_that_happens_once_is_the_first_tick_of_a_graph() {
     let (_root, project) = one_partition().await;
-    let sets = table(
-        "ticks,slow,soon,heard,both,sets,slow_was,soon_was",
-        &["1,0,1,0,1,0,0,0"],
+    let header = "ticks,slow,soon,heard,both,sets,slow_was,soon_was,off,armed,paced";
+    let sets = table(header, &["1,0,1,0,1,0,0,0,0,1,0"]);
+    let later = table(header, &["3,1,2,1,12,1,0,1,0,1,1"]);
+    let tables = (
+        table("n", &["1", "3", "5"]),
+        table("n", &["1", "2", "3", "5"]),
     );
-    let later = table(
-        "ticks,slow,soon,heard,both,sets,slow_was,soon_was",
-        &["3,1,2,1,12,1,0,1"],
-    );
-    let tables = (table("n", &["1", "3"]), table("n", &["1", "2", "3"]));
     for (text, first, later) in [
         (FIRST_SETS, &sets, &later),
         (FIRST_TABLES, &tables.0, &tables.1),
@@ -3887,5 +3912,351 @@ async fn the_period_of_a_table_reads_the_rows_of_its_run() {
         assert!(tick(graph, 300).await, "{kind}");
         assert_eq!(first_rows(graph).await, table("n", &["3"]), "{kind}");
         assert_eq!(next_at(graph), Some(600), "{kind}");
+    }
+}
+
+/// A statement runs only while its condition `enabled` is true, which each tick computes at
+/// the place of the statement. While the condition is false, the variable keeps its value, and
+/// its plain name and `avenger.previous` give the same. A period starts in the tick where the
+/// condition turns true, and starts again after it was false: the time that passed before is
+/// not kept. The graph wants a tick at each frame.
+#[tokio::test]
+async fn a_statement_runs_while_its_condition_holds_and_its_period_starts_when_it_turns_true() {
+    let text = "DECLARE beat INT64 DEFAULT 0;\n\
+                DECLARE n INT64 DEFAULT 0;\n\
+                SET beat = beat + 1 OPTIONS (every = 100);\n\
+                SET n = n + 1 OPTIONS (every = 30, enabled = beat IN (2, 3) OR beat >= 6);\n\
+                FROM one_row |> SELECT beat, n, avenger.previous.n AS was";
+    let header = "beat,n,was";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        let steps: &[(u64, &str)] = &[
+            (0, "0,0,0"),
+            (100, "1,0,0"),
+            // The condition turns true: the period starts here, and the statement waits.
+            (200, "2,0,0"),
+            (229, "2,0,0"),
+            (230, "2,1,0"),
+            (260, "2,2,1"),
+            // A tick that comes late: the next period starts where the run was due, at 290.
+            (300, "3,3,2"),
+            (319, "3,3,3"),
+            (320, "3,4,3"),
+            // The condition is false: the variable keeps its value, under both names.
+            (400, "4,4,4"),
+            (450, "4,4,4"),
+            (500, "5,4,4"),
+            // True again: a period starts again, and the time before 400 is not kept.
+            (600, "6,4,4"),
+            (629, "6,4,4"),
+            (630, "6,5,4"),
+        ];
+        for (at, row) in steps {
+            let (clauses, values) = (Default::default(), Default::default());
+            let at = Duration::from_millis(*at);
+            graph.tick(at, &clauses, &values).await.unwrap();
+            assert_eq!(
+                first_rows(graph).await,
+                table(header, &[row]),
+                "{kind} {at:?}"
+            );
+            assert_eq!(next_at(graph), None, "{kind}");
+        }
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
+
+/// The place of a statement decides how new its condition is. A statement below the `SET` of
+/// a state reads the value of this tick, so it runs in the tick where the state changes. A
+/// statement above it reads the value of the tick before, as `avenger.previous`, and runs one
+/// tick later. With `immediate`, each runs in the tick that enables it.
+#[tokio::test]
+async fn a_statement_below_the_set_of_a_state_runs_in_the_tick_where_the_state_changes() {
+    let text = "DECLARE state, above, below INT64 DEFAULT 0;\n\
+                SET above = above + 1\n\
+                OPTIONS (every = 1000, immediate = TRUE, enabled = avenger.previous.state = 1);\n\
+                SET state = state + 1 OPTIONS (every = 100);\n\
+                SET below = below + 1 OPTIONS (every = 1000, immediate = TRUE, enabled = state = 1);\n\
+                FROM one_row |> SELECT state, above, below";
+    let header = "state,above,below";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        for (at, row) in [
+            (0, "0,0,0"),
+            (100, "1,0,1"),
+            (116, "1,1,1"),
+            (200, "2,1,1"),
+            (216, "2,1,1"),
+        ] {
+            tick(graph, at).await;
+            assert_eq!(
+                first_rows(graph).await,
+                table(header, &[row]),
+                "{kind} {at}"
+            );
+        }
+    }
+}
+
+/// A condition that reads the variable of its own statement reads the value that the
+/// variable holds, so `enabled = NOT done` on the `SET` of `done` is a statement that runs
+/// once, one period after the first tick.
+#[tokio::test]
+async fn a_statement_that_ends_its_own_condition_runs_once() {
+    let text = "DECLARE done BOOL DEFAULT FALSE;\n\
+                DECLARE runs INT64 DEFAULT 0;\n\
+                SET (done, runs) = (TRUE, runs + 1) OPTIONS (every = 100, enabled = NOT done);\n\
+                FROM one_row |> SELECT IF(done, 1, 0) AS done, runs";
+    let header = "done,runs";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        for (at, row) in [
+            (0, "0,0"),
+            (99, "0,0"),
+            (100, "1,1"),
+            (200, "1,1"),
+            (1000, "1,1"),
+        ] {
+            tick(graph, at).await;
+            assert_eq!(
+                first_rows(graph).await,
+                table(header, &[row]),
+                "{kind} {at}"
+            );
+        }
+    }
+}
+
+/// A period that must change before it ends is two statements, each with its period, which
+/// one state enables in turn: the fall of a piece is slow, and fast from the moment where
+/// the state changes. The fast timer first runs one period after that moment, and does not
+/// wait for the end of the slow period.
+#[tokio::test]
+async fn two_timers_that_a_state_enables_in_turn_change_the_period_at_once() {
+    let text = "DECLARE fast BOOL DEFAULT FALSE;\n\
+                DECLARE slow_falls, fast_falls INT64 DEFAULT 0;\n\
+                SET fast = NOT fast OPTIONS (every = 2500);\n\
+                SET slow_falls = slow_falls + 1 OPTIONS (every = 1000, enabled = NOT fast);\n\
+                SET fast_falls = fast_falls + 1 OPTIONS (every = 10, enabled = fast);\n\
+                FROM one_row\n\
+                |> SELECT\n\
+                    slow_falls,\n\
+                    fast_falls,\n\
+                    IF(\n\
+                        slow_falls != avenger.previous.slow_falls\n\
+                        OR fast_falls != avenger.previous.fast_falls,\n\
+                        1,\n\
+                        0\n\
+                    ) AS fell";
+    let header = "slow_falls,fast_falls,fell";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        for (at, row) in [
+            (0, "0,0,0"),
+            (1000, "1,0,1"),
+            (1016, "1,0,0"),
+            (2000, "2,0,1"),
+            // The state changes: the slow timer stops, and the fast period starts here.
+            (2500, "2,0,0"),
+            (2509, "2,0,0"),
+            (2510, "2,1,1"),
+            (2520, "2,2,1"),
+            // The state changes back: the slow period starts again, at 5000.
+            (5000, "2,2,0"),
+            (5999, "2,2,0"),
+            (6000, "3,2,1"),
+        ] {
+            tick(graph, at).await;
+            assert_eq!(
+                first_rows(graph).await,
+                table(header, &[row]),
+                "{kind} {at}"
+            );
+        }
+    }
+}
+
+/// A statement does not get the events that arrived while it was not enabled. In the tick
+/// that enables it, a statement with `immediate` reads the events that its host pushed for
+/// that tick, as the click that enables it, and none from before.
+#[tokio::test]
+async fn a_statement_that_a_click_enables_reads_that_click_and_none_from_before() {
+    let text = "DECLARE seen INT64 DEFAULT 0;\n\
+                SET seen = seen\n\
+                    + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*))\n\
+                OPTIONS (\n\
+                    every = 1000,\n\
+                    immediate = TRUE,\n\
+                    enabled = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) >= 3\n\
+                );\n\
+                FROM one_row |> SELECT seen";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        // Two clicks, before the statement is enabled.
+        for frame in clicks(&["a"]) {
+            graph.push(frame).await.unwrap();
+        }
+        tick(graph, 0).await;
+        tick(graph, 16).await;
+        assert_eq!(first_rows(graph).await, table("seen", &["0"]), "{kind}");
+        // The third click enables the statement, which reads it in this tick.
+        graph.push(clicks(&[]).remove(0)).await.unwrap();
+        assert!(tick(graph, 32).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table("seen", &["1"]), "{kind}");
+        // The statement then reads the events since its last run, at the end of its period.
+        graph.push(clicks(&[]).remove(0)).await.unwrap();
+        tick(graph, 48).await;
+        assert_eq!(first_rows(graph).await, table("seen", &["1"]), "{kind}");
+        graph.push(clicks(&[]).remove(0)).await.unwrap();
+        assert!(tick(graph, 1032).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table("seen", &["3"]), "{kind}");
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
+
+/// A variable and a table that only a condition reads are parts of the script of each query:
+/// a run that happens once computes them, and so does a graph, of one query and of the cells
+/// of a document.
+#[tokio::test]
+async fn a_condition_reads_a_variable_and_a_table_that_nothing_else_reads() {
+    let shared = "DECLARE beat INT64 DEFAULT 0;\n\
+                  DECLARE half INT64;\n\
+                  DECLARE n INT64 DEFAULT 0;\n\
+                  SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                  SET half = DIV(beat, 2);\n\
+                  CREATE TEMP TABLE gate (x INT64) OPTIONS (every = 'frame') AS (\n\
+                      FROM one_row |> SELECT 1 AS x\n\
+                  );\n\
+                  SET n = n + 1\n\
+                  OPTIONS (\n\
+                      every = 'frame',\n\
+                      enabled = half >= 1 AND (FROM gate |> AGGREGATE COUNT(*)) > 0\n\
+                  );\n";
+    let texts = [
+        format!("{shared}FROM one_row |> SELECT n"),
+        format!("{shared}FROM one_row |> SELECT n * 10 AS n"),
+    ];
+    let (_root, project) = one_partition().await;
+    let mut queries = Vec::new();
+    for text in &texts {
+        queries.push(project.run_chart(CHART, text).await.unwrap());
+    }
+    // The first tick: `half` is 0, so the statement is not enabled.
+    let once = queries[0].collect().await.unwrap();
+    let once = pretty_format_batches(&once).unwrap().to_string();
+    assert_eq!(once, table("n", &["0"]));
+    let rows = |graph: avenger_query_graph::chart_graph::ChartGraph| async move {
+        let (clauses, values) = (Default::default(), Default::default());
+        let batches = graph.run(&clauses, &values, None).await.unwrap();
+        (batches.iter())
+            .map(|batches| pretty_format_batches(batches).unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    for (kind, graph) in three_graphs(&queries[..1]).await.iter().enumerate() {
+        for (at, row) in [(0, "0"), (16, "1"), (32, "2")] {
+            tick(graph, at).await;
+            assert_eq!(first_rows(graph).await, table("n", &[row]), "{kind} {at}");
+        }
+    }
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        for (at, row) in [(0, ["0", "0"]), (16, ["1", "10"]), (32, ["2", "20"])] {
+            tick(graph, at).await;
+            let expected = row.map(|row| table("n", &[row]));
+            assert_eq!(rows(graph.clone()).await, expected, "{kind} {at}");
+        }
+    }
+}
+
+/// A statement with `immediate` runs in each tick where its condition turns true: at the
+/// first time, and again after the condition was false.
+#[tokio::test]
+async fn an_immediate_statement_runs_each_time_its_condition_turns_true() {
+    let text = "DECLARE beat, moves INT64 DEFAULT 0;\n\
+                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                SET moves = moves + 1\n\
+                OPTIONS (every = 100, immediate = TRUE, enabled = MOD(DIV(beat, 2), 2) = 1);\n\
+                FROM one_row |> SELECT beat, moves";
+    let header = "beat,moves";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        for (at, row) in [
+            (0, "1,0"),
+            // True at the beats 2 and 3: a run at the first of them, and none 16 ms later.
+            (16, "2,1"),
+            (32, "3,1"),
+            (48, "4,1"),
+            (64, "5,1"),
+            // True again at the beats 6 and 7: a run at once, though the period of the
+            // first time would end at 116.
+            (80, "6,2"),
+            (96, "7,2"),
+        ] {
+            tick(graph, at).await;
+            assert_eq!(
+                first_rows(graph).await,
+                table(header, &[row]),
+                "{kind} {at}"
+            );
+        }
+    }
+}
+
+/// A condition that gives a null counts as false, in a tick and in a run that happens once.
+#[tokio::test]
+async fn a_null_condition_counts_as_false() {
+    let text = "DECLARE beat, n INT64 DEFAULT 0;\n\
+                DECLARE gate BOOL;\n\
+                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                SET gate = IF(beat >= 3, TRUE, NULL);\n\
+                SET n = n + 1 OPTIONS (every = 'frame', enabled = gate);\n\
+                FROM one_row |> SELECT beat, n";
+    let header = "beat,n";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let once = queries[0].collect().await.unwrap();
+    let once = pretty_format_batches(&once).unwrap().to_string();
+    assert_eq!(once, table(header, &["1,0"]));
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        for (at, row) in [(0, "1,0"), (16, "2,0"), (32, "3,1"), (48, "4,2")] {
+            tick(graph, at).await;
+            assert_eq!(
+                first_rows(graph).await,
+                table(header, &[row]),
+                "{kind} {at}"
+            );
+        }
+    }
+}
+
+/// A condition that fails is a statement that fails: the tick ends there with the error, the
+/// statement keeps its value, the statements above it keep their new values, and the
+/// statements below it do not run. The next tick computes the condition again.
+#[tokio::test]
+async fn a_condition_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
+    let text = "DECLARE a, n, b INT64 DEFAULT 0;\n\
+                SET a = a + 1 OPTIONS (every = 'frame');\n\
+                SET n = n + 1 OPTIONS (every = 'frame', enabled = DIV(12, 3 - a) != 0);\n\
+                SET b = b + 1 OPTIONS (every = 'frame');\n\
+                FROM one_row |> SELECT a, n, b";
+    let header = "a,n,b";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        tick(graph, 0).await;
+        tick(graph, 16).await;
+        assert_eq!(first_rows(graph).await, table(header, &["2,2,2"]), "{kind}");
+        // The condition divides by zero.
+        let (clauses, values) = (Default::default(), Default::default());
+        let failed = (graph.tick(Duration::from_millis(32), &clauses, &values)).await;
+        assert!(failed.is_err(), "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["3,2,2"]), "{kind}");
+        assert!(tick(graph, 48).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["4,3,3"]), "{kind}");
     }
 }

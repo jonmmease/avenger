@@ -485,6 +485,14 @@ impl ChartQuery {
                     Period::Plan(held(plan, None)?)
                 }
             };
+            let enabled = match &schedule.enabled {
+                Some(plan) => {
+                    let plan = bake_plan(plan.clone(), &bound, &state)?;
+                    read.extend(variable_placeholders(&plan));
+                    Some(held(plan, None)?)
+                }
+                None => None,
+            };
             // The events since the last tick of the statement, which its plans share.
             let mut new_events: Option<NewEvents> = None;
             let mut since = |plan: &LogicalPlan| -> Result<Option<NewEvents>> {
@@ -514,6 +522,7 @@ impl ChartQuery {
                     schedule: Some(ChartSchedule {
                         statement: position,
                         period: period.clone(),
+                        enabled: enabled.clone(),
                         immediate: schedule.immediate,
                         first,
                         events: schedule.events,
@@ -558,6 +567,7 @@ impl ChartQuery {
                     plan,
                     statement: position,
                     period,
+                    enabled,
                     immediate: schedule.immediate,
                     values: values.len(),
                     new_events,
