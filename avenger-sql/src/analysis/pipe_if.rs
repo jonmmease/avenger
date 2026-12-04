@@ -11,6 +11,14 @@
 //! outside a subquery. The conditions of a scalar `IF` become the selector of the node, a query of
 //! one row whose value is the number of the selected branch, and the result keeps the order of the
 //! selected branch, by the number of each row in that order.
+//!
+//! The first condition that is not scalar, and every condition after it, are per-row: each row goes
+//! to the branch of the first that holds, and a per-row condition holds no `IN` or `EXISTS` of a
+//! subquery. A shared input numbers each row with its branch, and each branch runs over the arm of
+//! its rows. The result is the `UNION ALL` of the branches, with no order. A branch that can give
+//! rows from no rows, such as an aggregate without groups, has a guard, so a branch that no row
+//! reaches gives no rows. When scalar conditions come before the first per-row one, the per-row
+//! part is the last branch of the node, over its leaf.
 
 use std::sync::Arc;
 
@@ -32,21 +40,25 @@ use datafusion::{
     },
 };
 
+use avenger_datafusion_shared::shared;
+
 use super::{
     build::{cast, window},
     expr::Scope,
     model::PlaceKind,
     rows::{Col, RangeVar, Rows},
-    Pass,
+    Diagnostic, Pass,
 };
 use crate::library::{form::supertype, Ty};
 
 /// The clause of a condition, as GoogleSQL's errors name it.
 const CONDITION: &str = "Pipe IF condition expression";
 
-/// The error of a condition that reads the rows, which a later phase runs.
-const PER_ROW_NOT_YET: &str =
-    "avenger-sql runs no pipe IF with a condition that reads its rows yet";
+/// The error of a per-row `IF` over the reference of a recursive term.
+const PER_ROW_REFERENCE: &str = "A per-row IF takes no input that reads the recursive reference";
+
+/// The error of an `IN` or `EXISTS` of a subquery in a per-row condition.
+const PER_ROW_PREDICATE: &str = "A per-row condition of IF takes no IN or EXISTS of a subquery";
 
 /// The error of a subquery of a condition that reads a column of the input.
 const CORRELATED: &str = "IF runs no condition with a subquery that reads a column of its input";
@@ -106,9 +118,11 @@ impl Pass<'_> {
                 );
         }
 
-        // The conditions, each scalar or not.
+        // The conditions, each scalar or not. The first per-row condition and those after it
+        // are per-row, and the conditions before it select a branch for the whole input.
         let mut conditions = Vec::new();
-        for case in &cases {
+        let mut first_per_row = None;
+        for (index, case) in cases.iter().enumerate() {
             let Some(condition) = &case.condition else {
                 continue;
             };
@@ -120,43 +134,105 @@ impl Pass<'_> {
                 .as_ref()
                 .and_then(|planned| self.scalar(planned, condition_range, rows.schema()));
             match (planned, scalar) {
-                (Some(planned), Some(true)) => conditions.push(planned),
-                (Some(_), Some(false)) => {
-                    self.error(condition_range, PER_ROW_NOT_YET);
-                    ok = false;
+                (Some(planned), Some(scalar)) => {
+                    if !scalar && first_per_row.is_none() {
+                        first_per_row = Some((index, condition_range));
+                    }
+                    conditions.push(planned);
                 }
-                _ => ok = false,
+                _ => {
+                    ok = false;
+                    conditions.push(lit(false));
+                }
+            }
+        }
+        let reference = self.reference(&rows);
+        if let (Some((_, at)), Some(_)) = (first_per_row, reference) {
+            self.report(at, PER_ROW_REFERENCE)
+                .help("write the choice with CASE or WHERE");
+            ok = false;
+        }
+        // The cases before the first per-row condition are the branches of the node.
+        let split = first_per_row.map_or(cases.len(), |(index, _)| index);
+        // A per-row condition holds no `IN` or `EXISTS` of a subquery: DataFusion plans those only
+        // in a filter, so the number of each row's branch could not hold them.
+        for (case, condition) in cases.iter().zip(&conditions).skip(split) {
+            let predicate = (condition
+                .exists(|expr| Ok(matches!(expr, Expr::Exists(_) | Expr::InSubquery(_)))))
+            .unwrap_or(false);
+            if let (true, Some(at)) = (predicate, &case.condition) {
+                self.report(at.syntax().text_range(), PER_ROW_PREDICATE)
+                    .help(
+                    "join the rows of the subquery before the IF, and test a column of the join",
+                );
+                ok = false;
             }
         }
 
-        // The leaf, and the rows of the input through it.
+        // The leaf, and the rows of the input through it, for the branches of the node.
         let name = self.qualifiers.fresh(&format!("if_{}", self.script));
         let name = name.table().to_string();
-        let leaf = match &rows.plan {
-            Some(plan) => match leaf_rows(&name, plan, &rows) {
+        let qualifier = TableReference::bare(name.clone());
+        let leaf = match (&rows.plan, split) {
+            (_, 0) | (None, _) => None,
+            (Some(plan), _) => match leaf_rows(&name, plan, &rows) {
                 Ok(leaf) => Some(leaf),
                 Err(error) => {
                     self.datafusion_error(range, error);
                     None
                 }
             },
-            None => None,
         };
-        let branch_input = leaf.unwrap_or_else(|| rows.clone().fail());
-        let reference = self.reference(&rows);
+        let leaf_input = leaf.unwrap_or_else(|| rows.clone().fail());
+        // The arms of the per-row cases, over the input, or over the leaf after scalar cases.
+        let base = match split {
+            0 => rows.clone(),
+            _ => leaf_input.clone(),
+        };
+        let arms = match (&base.plan, first_per_row, ok) {
+            (Some(plan), Some(_), true) => {
+                let per_row = &conditions[split..];
+                let arms = (per_row.iter())
+                    .map(|condition| match split {
+                        0 => Ok(condition.clone()),
+                        _ => on_leaf(condition, &name, &rows),
+                    })
+                    .collect::<Result<Vec<_>>>()
+                    .and_then(|per_row| arms(plan, &per_row, cases.len() - split, &qualifier));
+                match arms {
+                    Ok(arms) => Some(arms),
+                    Err(error) => {
+                        self.datafusion_error(range, error);
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         if let Some(read) = reference {
             self.if_references.push((name.clone(), read));
         }
         let mut branches = Vec::new();
-        for case in &cases {
+        for (index, case) in cases.iter().enumerate() {
+            let input = match (index < split, &arms) {
+                (true, _) => leaf_input.clone(),
+                (false, Some(arms)) => Rows {
+                    plan: Some(arms[index - split].clone()),
+                    ..base.clone()
+                },
+                (false, None) => base.clone().fail(),
+            };
             let output = match &case.subpipeline {
                 Some(subpipeline) => {
                     let with_names = self.with_names.len();
-                    let output = self.operators(branch_input.clone(), subpipeline.pipe_operators());
+                    let output = self.operators(input, subpipeline.pipe_operators());
                     self.with_names.truncate(with_names);
+                    if index >= split {
+                        self.per_row_order(subpipeline);
+                    }
                     output
                 }
-                None => branch_input.clone().fail(),
+                None => input.fail(),
             };
             let at =
                 (case.subpipeline.as_ref()).map_or(range, |branch| branch.syntax().text_range());
@@ -187,22 +263,20 @@ impl Pass<'_> {
         let Some(types) = self.common_types(&branches, at) else {
             return failed();
         };
-        let ordered = branches.iter().any(|(branch, _)| !branch.order.is_empty());
-        let qualifier = TableReference::bare(name.clone());
-        let mut plans = Vec::new();
-        for (branch, _) in &branches {
-            match self.conformed(branch, &types, ordered, &qualifier) {
-                Ok(plan) => plans.push(plan),
-                Err(error) => {
-                    self.datafusion_error(range, error);
-                    return failed();
-                }
-            }
-        }
-        let node = selector(&conditions)
-            .and_then(|selector| avenger_datafusion_if::if_node(&name, input, selector, plans));
-        let node = match node {
-            Ok(node) => node,
+        // The rows keep the order of a scalar branch, and a per-row branch gives none.
+        let ordered = (branches[..split].iter()).any(|(branch, _)| !branch.order.is_empty());
+        let parts = Parts {
+            name: &name,
+            scalar: &conditions[..split.min(conditions.len())],
+            branches: &branches,
+            cases: &cases,
+            split,
+            arms: arms.as_deref(),
+            types: &types,
+            ordered,
+        };
+        let plan = match self.built_if(input, parts) {
+            Ok(plan) => plan,
             Err(error) => {
                 self.datafusion_error(range, error);
                 return failed();
@@ -228,10 +302,71 @@ impl Pass<'_> {
             self.ended_vars.push((name, names));
         }
         Rows {
-            plan: Some(node),
+            plan: Some(plan),
             columns,
             vars: Vec::new(),
             order,
+        }
+    }
+
+    /// The plan of an `IF` over `input` of the parts `parts`: the node of the scalar conditions
+    /// and the branches before the split, whose last branch is the per-row part, or the per-row
+    /// part alone when no condition comes before the first per-row one. The per-row part is the
+    /// `UNION ALL` of the branches from the split on, each over its arm, and guarded unless its
+    /// operators give no rows from no rows.
+    fn built_if(&self, input: LogicalPlan, parts: Parts) -> Result<LogicalPlan> {
+        let qualifier = TableReference::bare(parts.name);
+        let mut per_row: Option<LogicalPlanBuilder> = None;
+        if let Some(arms) = parts.arms {
+            let branches = parts.branches.iter().enumerate().skip(parts.split);
+            for (index, (branch, _)) in branches {
+                let mut branch = branch.clone().unordered();
+                let subpipeline = parts.cases[index].subpipeline.as_ref();
+                if subpipeline.is_none_or(|branch| !no_rows_from_none(branch)) {
+                    let plan = branch.plan.take().expect("the plan of the branch");
+                    let arm = &arms[index - parts.split];
+                    branch.plan = Some(guard(plan, arm, &qualifier, index)?);
+                }
+                let plan = self.conformed(&branch, parts.types, parts.ordered, &qualifier)?;
+                per_row = Some(match per_row {
+                    Some(builder) => builder.union(plan)?,
+                    None => LogicalPlanBuilder::from(plan),
+                });
+            }
+        }
+        // The union names its columns without the qualifiers of its inputs.
+        let per_row = match per_row {
+            Some(builder) => {
+                let union = builder.build()?;
+                let exprs: Vec<Expr> = (union.schema().columns().into_iter())
+                    .map(|column| {
+                        let name = column.name.clone();
+                        Expr::Column(column).alias_qualified(Some(qualifier.clone()), name)
+                    })
+                    .collect();
+                Some(LogicalPlanBuilder::from(union).project(exprs)?.build()?)
+            }
+            None => None,
+        };
+        if parts.split == 0 {
+            return Ok(per_row.expect("the per-row part"));
+        }
+        let mut plans = Vec::new();
+        for (branch, _) in &parts.branches[..parts.split] {
+            plans.push(self.conformed(branch, parts.types, parts.ordered, &qualifier)?);
+        }
+        plans.extend(per_row);
+        let selector = selector(parts.scalar)?;
+        avenger_datafusion_if::if_node(parts.name, input, selector, plans)
+    }
+
+    /// The warning at an `ORDER BY` that ends the branch `subpipeline` of a per-row `IF`.
+    fn per_row_order(&mut self, subpipeline: &ast::Subpipeline) {
+        if let Some(ast::PipeOperator::PipeOrderBy(op)) = subpipeline.pipe_operators().last() {
+            self.warnings.push(Diagnostic::new(
+                op.syntax().text_range(),
+                "The rows of a branch of a per-row IF have no order after the IF",
+            ));
         }
     }
 
@@ -527,4 +662,116 @@ fn selector(conditions: &[Expr]) -> Result<LogicalPlan> {
     builder
         .aggregate(Vec::<Expr>::new(), vec![min(branch).alias(BRANCH)])?
         .build()
+}
+
+/// The parts of an `IF` after its analysis: its name, the scalar conditions, the branches and
+/// their cases, the index of the first per-row case, the arms of the per-row cases, the types of
+/// the columns, and whether the rows have an order.
+struct Parts<'a> {
+    name: &'a str,
+    scalar: &'a [Expr],
+    branches: &'a [(Rows, TextRange)],
+    cases: &'a [Case],
+    split: usize,
+    arms: Option<&'a [LogicalPlan]>,
+    types: &'a [Ty],
+    ordered: bool,
+}
+
+/// The condition `condition` over the input `rows` read through the leaf `name`: each column at
+/// the leaf's column of its place in the input's plan.
+fn on_leaf(condition: &Expr, name: &str, rows: &Rows) -> Result<Expr> {
+    let plan = rows.plan.as_ref().expect("the plan of the input");
+    let schema = plan.schema();
+    let qualifier = TableReference::bare(name);
+    let expr = condition.clone().transform(|expr| match expr {
+        Expr::Column(column) => {
+            let index = schema.index_of_column(&column)?;
+            let column = Column::new(Some(qualifier.clone()), format!("$i{}", index + 1));
+            Ok(Transformed::yes(Expr::Column(column)))
+        }
+        expr => Ok(Transformed::no(expr)),
+    })?;
+    Ok(expr.data)
+}
+
+/// The arms of the `count` per-row branches over `plan`: a shared input of the rows with the
+/// number of each row's branch, the first whose condition of `conditions` holds, or the last, and
+/// for each branch, its rows, with the columns of `plan`.
+fn arms(
+    plan: &LogicalPlan,
+    conditions: &[Expr],
+    count: usize,
+    qualifier: &TableReference,
+) -> Result<Vec<LogicalPlan>> {
+    let columns: Vec<Expr> = (plan.schema().columns().into_iter())
+        .map(Expr::Column)
+        .collect();
+    let when = (conditions.iter().enumerate())
+        .map(|(index, condition)| (Box::new(condition.clone()), Box::new(lit(index as i64 + 1))))
+        .collect();
+    let number = Expr::Case(datafusion::logical_expr::Case::new(
+        None,
+        when,
+        Some(Box::new(lit(count as i64))),
+    ));
+    let branch = Column::new(Some(qualifier.clone()), BRANCH);
+    let mut exprs = columns.clone();
+    exprs.push(number.alias_qualified(Some(qualifier.clone()), BRANCH));
+    let numbered = shared(
+        LogicalPlanBuilder::from(plan.clone())
+            .project(exprs)?
+            .build()?,
+    );
+    (1..=count)
+        .map(|k| {
+            LogicalPlanBuilder::from(numbered.clone())
+                .filter(Expr::Column(branch.clone()).eq(lit(k as i64)))?
+                .project(columns.clone())?
+                .build()
+        })
+        .collect()
+}
+
+/// `plan`, the rows of the branch at `index`, with no rows when its arm `arm` has none: a cross
+/// join with the first row of the arm, without its columns.
+fn guard(
+    plan: LogicalPlan,
+    arm: &LogicalPlan,
+    qualifier: &TableReference,
+    index: usize,
+) -> Result<LogicalPlan> {
+    let first = LogicalPlanBuilder::from(arm.clone())
+        .limit(0, Some(1))?
+        .project(vec![lit(true).alias_qualified(
+            Some(qualifier.clone()),
+            format!("$guard{}", index + 1),
+        )])?
+        .build()?;
+    // A cross join holds its left input in memory, so the one row goes on the left.
+    LogicalPlanBuilder::from(first).cross_join(plan)?.build()
+}
+
+/// Whether each operator of `subpipeline` gives no rows from no rows, so its branch needs no
+/// guard: an aggregate needs keys of groups, and a join keeps no rows of its right side alone.
+fn no_rows_from_none(subpipeline: &ast::Subpipeline) -> bool {
+    subpipeline.pipe_operators().all(|operator| match operator {
+        ast::PipeOperator::PipeWhere(_)
+        | ast::PipeOperator::PipeSelect(_)
+        | ast::PipeOperator::PipeExtend(_)
+        | ast::PipeOperator::PipeSet(_)
+        | ast::PipeOperator::PipeDrop(_)
+        | ast::PipeOperator::PipeRename(_)
+        | ast::PipeOperator::PipeAs(_)
+        | ast::PipeOperator::PipeDistinct(_)
+        | ast::PipeOperator::PipeOrderBy(_)
+        | ast::PipeOperator::PipeLimit(_) => true,
+        ast::PipeOperator::PipeAggregate(op) => op.group_by().is_some_and(|groups| {
+            (groups.grouping_items()).all(|item| matches!(item, ast::GroupingItem::GroupItem(_)))
+        }),
+        ast::PipeOperator::PipeJoin(op) => op
+            .join_op()
+            .is_some_and(|join| join.right_kw().is_none() && join.full_kw().is_none()),
+        _ => false,
+    })
 }
