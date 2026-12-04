@@ -72,10 +72,13 @@
 // the events of its view and gives their frames to the graph, which appends them to its log. The
 // frames apply in their order, and wait while the graph runs. After the frames that change a
 // table that the queries read, the graph runs again, as for a change.
-// When the document has statements on a schedule, the elements of its graph tick them while one
-// of them is in the page. With a statement of each frame, each frame that the page draws has one
-// pass, which runs after the frame and nowhere else: the frames of events that waited, the
-// statements that are due, and one run of the graph, whose charts the next frame draws.
+// When the document has statements on a schedule, the elements of its graph tick it while one
+// of them is in the page: each tick gives the graph the time of the page, and the graph runs the
+// statements that are due at that time. While the graph wants a tick at each frame, as for a
+// statement of each frame, each frame that the page draws has one pass, which runs after the
+// frame and nowhere else: the frames of events that waited, the tick, and one run of the graph,
+// whose charts the next frame draws. Otherwise the page ticks the graph at the time that the
+// graph names.
 // Graphs run in avenger-query-web's library, whose module holds this library's exports too. With
 // avenger-chart-web's own library, an element of a graph draws nothing, and the page warns once.
 //
@@ -190,9 +193,9 @@ function frame() {
  * holds its elements, the last change of each selection, and the last change of each variable. A
  * graph's group also holds its decoded graph and the charts of its last run once it loads,
  * whether a run or a push is in progress or a run is due again, the frames of events that wait
- * for the graph, the periods of its schedules whose ticks wait for it, what stops the timers of
- * those schedules while they run, and whether the page runs one pass in each of its frames, as
- * it does for a schedule of each frame.
+ * for the graph, whether a tick waits for it, the time of its latest tick, what stops the ticks
+ * of its schedules while they run, and whether the page runs one pass in each of its frames, as
+ * it does while the graph wants a tick at each frame.
  */
 const groups = new Map();
 
@@ -210,8 +213,9 @@ function join(key, element) {
       again: false,
       warm: false,
       frames: [],
-      due: new Set(),
-      timers: undefined,
+      tick: false,
+      ticked: undefined,
+      stop: undefined,
       framed: false,
     };
     groups.set(key, group);
@@ -239,95 +243,89 @@ function graphOf(element) {
 }
 
 /**
- * Starts the ticks of the schedules of `group`'s graph, the `SET`s of its script with
- * `OPTIONS (every = ...)`, unless they run or no element shows the graph.
+ * Starts the ticks of `group`'s graph, or sets its next tick, as the graph wants its ticks now,
+ * for its statements with `OPTIONS (every = ...)`, unless no element shows the graph. A tick
+ * gives the graph the time of the page, `performance.now()`, and the graph runs the statements
+ * that are due at that time. What the graph wants can change with a tick, so this runs again
+ * after each one.
  *
- * With a schedule of each frame, the period 0, each frame that the page draws has one pass, and
+ * While the graph wants a tick at each frame, each frame that the page draws has one pass, and
  * nothing else gives the graph an event or a tick: the frames of events wait for the pass, and a
- * period of milliseconds is due at the first frame at or after its time. A period keeps its
- * times, so a pass that runs late does not delay the ticks after it, and a tick that the page
- * missed is not made up. The pass runs in a task of its own after the frame, and not in the
- * frame: the views draw the charts of a pass in the next frame, so each frame draws one chart,
- * where a pass in the frame draws its chart in that frame or in none, by turns.
+ * period of milliseconds ends at the first frame at or after its time. The pass runs in a task
+ * of its own after the frame, and not in the frame: the views draw the charts of a pass in the
+ * next frame, so each frame draws one chart, where a pass in the frame draws its chart in that
+ * frame or in none, by turns.
  *
- * Without such a schedule, a timer ticks each period of milliseconds. A period shorter than a
- * frame ticks once in about each frame.
+ * Otherwise a timer ticks the graph at the time that it names, the earliest end of a period,
+ * and about a frame after the tick before at the earliest, as for a period shorter than a frame
+ * and for a tick that failed. The graph keeps the times of its periods, so a tick that runs
+ * late does not delay the ticks after it, and a tick that the page missed is not made up.
  */
 function schedule(group) {
-  if (!group.graph || group.timers || !group.elements.size) return;
-  const periods = [...group.graph.periods];
-  if (!periods.length) return;
-  group.timers = [];
-  if (!periods.includes(0)) {
-    for (const period of periods) {
-      const timer = setInterval(() => ticked(group, period), Math.max(period, 16));
-      group.timers.push(() => clearInterval(timer));
-    }
-    return;
-  }
-  group.framed = true;
-  const start = performance.now();
-  // The next time of each period of milliseconds.
-  const times = new Map(periods.filter((period) => period > 0).map((period) => [period, start + period]));
-  let request;
-  let task;
-  const pass = () => {
-    const now = performance.now();
-    group.due.add(0);
-    for (const [period, at] of times) {
-      if (at > now) continue;
-      group.due.add(period);
-      times.set(period, at + period * (Math.floor((now - at) / period) + 1));
-    }
+  if (!group.graph || !group.elements.size) return;
+  const framed = group.graph.ticksEachFrame;
+  // The passes of the frames go on.
+  if (framed && group.framed && group.stop) return;
+  group.stop?.();
+  group.stop = undefined;
+  group.framed = framed;
+  const tick = () => {
+    group.tick = true;
     drain(group);
   };
-  const step = () => {
+  if (framed) {
+    let request;
+    let task;
+    const step = () => {
+      request = requestAnimationFrame(step);
+      clearTimeout(task);
+      task = setTimeout(tick, 0);
+    };
     request = requestAnimationFrame(step);
-    clearTimeout(task);
-    task = setTimeout(pass, 0);
-  };
-  request = requestAnimationFrame(step);
-  group.timers.push(() => {
-    cancelAnimationFrame(request);
-    clearTimeout(task);
-  });
+    group.stop = () => {
+      cancelAnimationFrame(request);
+      clearTimeout(task);
+    };
+    return;
+  }
+  const next = group.graph.nextTick;
+  if (next === undefined) return;
+  const now = performance.now();
+  const floor = group.ticked === undefined ? now : group.ticked + 16;
+  // A timer of a part of a millisecond can end before its time, where no period has ended.
+  const timer = setTimeout(tick, Math.ceil(Math.max(next, floor) - now));
+  group.stop = () => clearTimeout(timer);
 }
 
 /**
- * Stops the ticks of the schedules of `group`'s graph, as when its last element leaves the page,
- * and drops the frames of events and the ticks that waited for a pass.
+ * Stops the ticks of `group`'s graph, as when its last element leaves the page, and drops the
+ * frames of events and the tick that waited for a pass.
  */
 function unschedule(group) {
-  for (const stop of group.timers ?? []) stop();
-  group.timers = undefined;
-  group.due.clear();
+  group.stop?.();
+  group.stop = undefined;
+  group.tick = false;
   if (group.framed) group.frames.length = 0;
   group.framed = false;
 }
 
 /**
- * A tick of the period `period` of `group`'s schedules, from its timer. A period waits once: a
- * tick that arrives while the tick before it waits for the graph adds nothing.
- */
-function ticked(group, period) {
-  group.due.add(period);
-  drain(group);
-}
-
-/**
- * Runs the statements of the periods that wait in `group`, after the frames of events that
- * waited, and tells whether one gave its variable another value. The caller holds the group's
- * run.
+ * Gives `group`'s graph the tick that waits, at the time of the page, after the frames of events
+ * that waited, and tells whether a statement gave its variable another value or its table other
+ * rows. The caller holds the group's run. The next tick follows what the graph wants after
+ * this one, also after a tick that failed.
  */
 async function takeTicks(group) {
-  if (!group.due.size) return false;
-  const periods = [...group.due];
-  group.due.clear();
+  if (!group.tick) return false;
+  group.tick = false;
+  group.ticked = performance.now();
   try {
-    return await group.graph.tick(periods);
+    return await group.graph.tick(group.ticked);
   } catch (error) {
     console.warn("avenger-chart: the graph did not run its schedules", error);
     return false;
+  } finally {
+    schedule(group);
   }
 }
 
@@ -419,7 +417,7 @@ async function takeFrames(group) {
  * that pass.
  */
 async function drain(group) {
-  if (group.running || (!group.frames.length && !group.due.size)) return;
+  if (group.running || (!group.frames.length && !group.tick)) return;
   group.running = true;
   let changed = false;
   try {
@@ -429,9 +427,14 @@ async function drain(group) {
     group.running = false;
   }
   if (changed || group.again) rerun(group);
-  else if (group.warm) {
-    group.warm = false;
-    warm(group);
+  else {
+    if (group.warm) {
+      group.warm = false;
+      warm(group);
+    }
+    // What arrived meanwhile, in a group without a pass in each frame, which has no later pass
+    // to wait for.
+    if (!group.framed && (group.frames.length || group.tick)) drain(group);
   }
 }
 
@@ -498,6 +501,9 @@ async function rerun(group) {
     group.warm = false;
     warm(group);
   }
+  // What arrived during a run that failed, in a group without a pass in each frame: the tick
+  // of the graph's one timer, which sets the next one, must not wait for an event.
+  if (!group.framed && (group.frames.length || group.tick)) drain(group);
 }
 
 /** Whether the byte arrays `a` and `b` hold the same bytes. */
