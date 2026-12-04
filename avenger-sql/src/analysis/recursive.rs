@@ -30,11 +30,15 @@ use super::{
     rows::{Col, Item, RangeVar, Rows},
     Pass, WithName,
 };
-use crate::library::{form::coercion, Ty};
+use crate::{
+    catalog::same_path,
+    library::{form::coercion, Ty},
+};
 
 /// The name of the column of the depth in the node, which no column of a query has.
 const DEPTH: &str = "$depth";
 
+const FORM: &str = "Recursive query does not have the form <non-recursive-term> UNION [ALL|DISTINCT] <recursive-term> or the pipe form <non-recursive-term> |> UNION [ALL|DISTINCT] <recursive-term>";
 const AGGREGATE: &str = "A subquery containing a recursive reference must not use DISTINCT, GROUP BY, or any aggregate function";
 const ANALYTIC: &str =
     "A subquery containing a recursive reference must not use an analytic function";
@@ -126,6 +130,76 @@ impl Pass<'_> {
             alias: alias_name(op.alias()),
         };
         self.recursion(rows, union)
+    }
+
+    /// The rows of `query`, a query of a pipe `WITH RECURSIVE` or of a recursive view that reads
+    /// its own name `path`, defined at `definition`. Its last operator is a `UNION` with one argument, the term, which
+    /// reads the name, and the source and the operators before the `UNION` are the base, which
+    /// doesn't. Each other form is an error, and gives failed rows.
+    pub(super) fn recursive_query(
+        &mut self,
+        query: &ast::Query,
+        path: &[String],
+        definition: TextRange,
+        depth: Option<ast::WithDepth>,
+    ) -> Rows {
+        let failed = Rows::failed(Vec::new(), Vec::new());
+        // A query in parentheses, alone, has the form of the query inside them.
+        let mut query = query.clone();
+        while query.pipe_operators().next().is_none() && query.alias().is_none() {
+            let Some(inner) = query.paren_query().and_then(|paren| paren.query()) else {
+                break;
+            };
+            query = inner;
+        }
+        let query = &query;
+        let operators: Vec<ast::PipeOperator> = query.pipe_operators().collect();
+        let union = match operators.last() {
+            Some(ast::PipeOperator::PipeSetOperation(op)) if op.union_kw().is_some() => op,
+            _ => {
+                self.error(query.syntax().text_range(), FORM);
+                return failed;
+            }
+        };
+        let mut terms = union.paren_queries();
+        let term = terms.next();
+        if let Some(second) = terms.next() {
+            self.error(
+                second.syntax().text_range(),
+                "The final UNION in a recursive query is the recursive term and must have only one query argument",
+            );
+            return failed;
+        }
+        let union_range = union.syntax().text_range();
+        if let Some(read) =
+            table_reads(query.syntax(), path).find(|read| read.end() <= union_range.start())
+        {
+            self.error(
+                read,
+                "Recursive reference is not allowed in non-recursive UNION term",
+            );
+            return failed;
+        }
+        let with_names = self.with_names.len();
+        let base = self.query_source(query);
+        let base = self.operators(base, operators[..operators.len() - 1].iter().cloned());
+        let input = base.clone();
+        let union = Union {
+            range: union_range,
+            keyword: definition,
+            union: union.union_kw().map(|keyword| keyword.text_range()),
+            mode: union.set_op_mode(),
+            by_name: union.by_name(),
+            corresponding: union.corresponding(),
+            distinct: union.distinct_kw().is_some(),
+            depth,
+            term: term.map(Term::Query),
+            alias: Some((path.join("."), definition)),
+        };
+        let rows = self.recursion(base, union);
+        self.record_operator(union_range, Some(&input), &rows);
+        self.with_names.truncate(with_names);
+        rows
     }
 
     /// The rows of the recursion of the base `rows` and the term of `union`.
@@ -655,6 +729,17 @@ fn named(mut rows: Rows, alias: Option<&(String, TextRange)>) -> Rows {
 /// The names of the columns of the work table, by place: `$r1`, `$r2` and so on, which no column
 /// of a query has, so the node's columns, which have no qualifier, never share the name of a
 /// column with one.
+/// The ranges of the paths of the tables that `node` reads in `FROM` and joins as `path`.
+pub(super) fn table_reads<'a>(
+    node: &SyntaxNode,
+    path: &'a [String],
+) -> impl Iterator<Item = TextRange> + 'a {
+    (node.descendants().filter_map(ast::TableSource::cast)).filter_map(|source| {
+        let read = source.path()?;
+        same_path(&read.names()?, path).then(|| read.range())
+    })
+}
+
 fn field_names(columns: &[Col]) -> Vec<String> {
     (1..=columns.len()).map(|n| format!("$r{n}")).collect()
 }

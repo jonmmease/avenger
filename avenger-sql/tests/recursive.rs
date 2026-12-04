@@ -548,33 +548,115 @@ fn a_recursion_reads_no_column_of_an_enclosing_query() {
     }
 }
 
-#[test]
-fn the_recursive_forms_of_a_pipe_with_are_not_run_yet() {
-    for (text, at) in [
+#[tokio::test]
+async fn a_pipe_with_recursive_gives_the_rows_of_googlesql() {
+    let base = "FROM one |> SELECT 1 AS z |> WITH RECURSIVE";
+    let term = "UNION ALL (FROM t |> WHERE key <= 3 |> SELECT key + 1)";
+    for (with, after, want) in [
         (
-            "FROM t |> WITH RECURSIVE r AS (FROM u |> UNION ALL (FROM r)) |> JOIN r ON TRUE",
-            "RECURSIVE",
+            format!("t AS (FROM one |> SELECT 2 AS key |> {term})"),
+            "JOIN t ON TRUE",
+            vec!["| z | key |", "| 1 | 2 |", "| 1 | 3 |", "| 1 | 4 |"],
         ),
         (
-            "FROM t |> WITH r AS (FROM u) WITH DEPTH |> JOIN r ON TRUE",
-            "WITH DEPTH",
+            "t AS (FROM one |> SELECT 2 AS key |> UNION DISTINCT (FROM t |> SELECT 3 AS key))"
+                .to_string(),
+            "JOIN t ON TRUE",
+            vec!["| z | key |", "| 1 | 2 |", "| 1 | 3 |"],
+        ),
+        // A base in parentheses, and a query that reads a recursive query before it.
+        (
+            format!("t AS ((FROM one |> SELECT 2 AS key) |> {term}), u AS (FROM t |> SELECT key * 10 AS key)"),
+            "JOIN u ON TRUE",
+            vec!["| z | key |", "| 1 | 20 |", "| 1 | 30 |", "| 1 | 40 |"],
+        ),
+        // With `RECURSIVE`, a query reads a name after it.
+        (
+            "a AS (FROM b), b AS (FROM one |> SELECT 5 AS x)".to_string(),
+            "JOIN a ON TRUE",
+            vec!["| z | x |", "| 1 | 5 |"],
+        ),
+        (
+            format!("t AS (FROM one |> SELECT 2 AS key |> {term}) WITH DEPTH AS d MAX 1"),
+            "JOIN t ON TRUE",
+            vec!["| z | key | d |", "| 1 | 2 | 0 |", "| 1 | 3 | 1 |"],
         ),
     ] {
-        let errors = pass::errors(text);
-        assert_eq!(
-            errors,
-            [(
-                "avenger-sql runs no recursive queries yet".to_string(),
-                at.to_string()
-            )],
-            "{text}"
-        );
+        check(&format!("{base} {with} |> {after}"), &want).await;
     }
+    // Without `RECURSIVE`, a recursive union reads its own alias.
+    check(
+        "FROM one |> SELECT 1 AS z |> WITH t AS (FROM one |> SELECT 2 AS key |> RECURSIVE UNION ALL (FROM t |> WHERE key <= 3 |> SELECT key + 1) AS t) |> JOIN t ON TRUE",
+        &["| z | key |", "| 1 | 2 |", "| 1 | 3 |", "| 1 | 4 |"],
+    )
+    .await;
 }
 
 #[test]
-fn a_recursive_view_is_not_run_yet() {
-    let text = "CREATE RECURSIVE VIEW r AS FROM t |> UNION ALL (FROM r)";
+fn the_forms_of_a_pipe_with_recursive_are_errors_where_googlesql_reports_them() {
+    let base = "FROM one |> SELECT 2 AS key";
+    let term = "(FROM t |> WHERE key <= 3 |> SELECT key + 1)";
+    let form = "Recursive query does not have the form <non-recursive-term> UNION [ALL|DISTINCT] <recursive-term> or the pipe form <non-recursive-term> |> UNION [ALL|DISTINCT] <recursive-term>";
+    for (with, want) in [
+        (
+            format!("RECURSIVE t AS ({base} |> UNION ALL {term} |> WHERE key > 0)"),
+            (form, format!("{base} |> UNION ALL {term} |> WHERE key > 0")),
+        ),
+        (
+            format!("RECURSIVE t AS ({base} |> INTERSECT ALL {term})"),
+            (form, format!("{base} |> INTERSECT ALL {term}")),
+        ),
+        (
+            format!("RECURSIVE t AS ({base} |> UNION ALL {term}, (FROM one |> SELECT 9))"),
+            (
+                "The final UNION in a recursive query is the recursive term and must have only one query argument",
+                "(FROM one |> SELECT 9)".to_string(),
+            ),
+        ),
+        (
+            format!("RECURSIVE t AS ({base} |> UNION ALL {term} |> UNION ALL (FROM one |> SELECT 5))"),
+            ("Recursive reference is not allowed in non-recursive UNION term", "t".to_string()),
+        ),
+        (
+            "RECURSIVE a AS (FROM b), b AS (FROM c), c AS (FROM b)".to_string(),
+            ("Unsupported WITH entry dependency cycle: c => b => c", "WITH".to_string()),
+        ),
+        (
+            "RECURSIVE a AS (FROM b), b AS (FROM a)".to_string(),
+            ("Unsupported WITH entry dependency cycle: b => a => b", "WITH".to_string()),
+        ),
+        (
+            format!("RECURSIVE t AS ({base}) WITH DEPTH"),
+            ("Recursion depth modifier is not allowed for non-recursive CTE named t", "WITH DEPTH".to_string()),
+        ),
+        (
+            format!("t AS ({base}) WITH DEPTH"),
+            ("Recursion depth modifier is not allowed for non-recursive CTE named t", "WITH DEPTH".to_string()),
+        ),
+        (
+            format!("RECURSIVE t AS ({base} |> UNION ALL {term}) WITH DEPTH AS key"),
+            (
+                "WITH DEPTH modifier depth column is named 'key' which collides with one of the existing names.",
+                "WITH DEPTH AS key".to_string(),
+            ),
+        ),
+        // Without `RECURSIVE`, the query reads a table of its name.
+        (
+            "r AS (FROM r)".to_string(),
+            (
+                "Table not found: r, and a query of WITH reads its own name r only after WITH RECURSIVE",
+                "r".to_string(),
+            ),
+        ),
+    ] {
+        let text = format!("FROM one |> WITH {with} |> SELECT 1 AS z");
+        let (message, at) = error(&text);
+        assert_eq!((message.as_str(), at), (want.0, want.1), "{text}");
+    }
+}
+
+/// The view `v` of the data script `text`, and the messages of its diagnostics.
+fn view(text: &str) -> (Option<datafusion::logical_expr::LogicalPlan>, Vec<String>) {
     let parse = parse_data(text);
     assert!(parse.ok(), "{:?}", parse.diagnostics());
     let analysis = analyze_data(
@@ -583,11 +665,50 @@ fn a_recursive_view_is_not_run_yet() {
         &Library::new(),
         &Options::default(),
     );
-    let errors: Vec<(&str, &str)> = (analysis.diagnostics.iter())
-        .map(|diagnostic| (&text[diagnostic.range], diagnostic.message.as_str()))
+    let errors = (analysis.diagnostics.iter())
+        .map(|diagnostic| diagnostic.message.clone())
         .collect();
-    assert_eq!(
-        errors,
-        [("RECURSIVE", "avenger-sql runs no recursive queries yet")]
+    let plan = (analysis.definitions.into_iter()).find_map(|definition| match definition.kind {
+        avenger_sql::data::DefinitionKind::View { plan } => plan,
+        _ => None,
+    });
+    (plan, errors)
+}
+
+#[tokio::test]
+async fn a_recursive_view_reads_its_own_path() {
+    // The path of a view in a schema.
+    let (plan, errors) = view("CREATE SCHEMA s;\nCREATE RECURSIVE VIEW s.v AS FROM one |> SELECT 2 AS key |> UNION ALL (FROM s.v |> WHERE key <= 3 |> SELECT key + 1)");
+    assert!(plan.is_some() && errors.is_empty(), "{errors:?}");
+    let text = "CREATE RECURSIVE VIEW v AS FROM one |> SELECT 2 AS key |> UNION ALL (FROM v |> WHERE key <= 3 |> SELECT key + 1)";
+    let (plan, errors) = view(text);
+    assert!(errors.is_empty(), "{errors:?}");
+    let batches = pass::session()
+        .execute_logical_plan(plan.expect("the plan of the view"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let text = datafusion::arrow::util::pretty::pretty_format_batches(&batches)
+        .unwrap()
+        .to_string();
+    let mut lines: Vec<String> = (text.lines())
+        .filter(|line| !line.starts_with('+'))
+        .map(cells)
+        .collect();
+    lines.sort();
+    assert_eq!(lines, ["2", "3", "4", "key"]);
+    // A recursive view that doesn't read its path is a view, and the rule of the form holds.
+    assert!(
+        view("CREATE RECURSIVE VIEW v AS FROM one |> SELECT 2 AS key")
+            .1
+            .is_empty()
+    );
+    let (_, errors) = view("CREATE RECURSIVE VIEW v AS FROM one |> SELECT 2 AS key |> UNION ALL (FROM v) |> WHERE key > 2");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].starts_with("Recursive query does not have the form"),
+        "{errors:?}"
     );
 }

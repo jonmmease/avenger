@@ -47,10 +47,6 @@ enum Kind {
     Cross,
 }
 
-/// The error of the recursive forms of a pipe `WITH` and a view, which the syntax reads and the
-/// analysis does not run yet.
-pub(super) const RECURSIVE_NOT_YET: &str = "avenger-sql runs no recursive queries yet";
-
 impl Kind {
     fn join_type(self) -> JoinType {
         match self {
@@ -116,7 +112,13 @@ impl Pass<'_> {
     }
 
     fn query_rows(&mut self, query: &ast::Query) -> Rows {
-        let rows = match (query.from_clause(), query.paren_query()) {
+        let rows = self.query_source(query);
+        self.operators(rows, query.pipe_operators())
+    }
+
+    /// The rows of the `FROM` clause or the query in parentheses that `query` starts with.
+    pub(super) fn query_source(&mut self, query: &ast::Query) -> Rows {
+        match (query.from_clause(), query.paren_query()) {
             (Some(from), _) => {
                 let rows = self.source_of(from.source());
                 self.record_operator(from.syntax().text_range(), None, &rows);
@@ -128,8 +130,7 @@ impl Pass<'_> {
                 rows
             }
             _ => Rows::failed(Vec::new(), Vec::new()),
-        };
-        self.operators(rows, query.pipe_operators())
+        }
     }
 
     /// The rows of `rows` after the pipe operators `operators`.
@@ -474,28 +475,31 @@ impl Pass<'_> {
         }
         let (name, definition) = alias_name(source.alias())
             .unwrap_or_else(|| (names.last().cloned().unwrap_or_default(), path_range));
-        if let [single] = names.as_slice() {
-            let found = (self.with_names.iter().rev())
-                .find(|with| with.name.eq_ignore_ascii_case(single))
-                .cloned();
-            if let Some(with) = found {
-                self.use_name(
-                    path_range,
-                    Definition::Query {
-                        name: with.name.clone(),
-                        definition: Some(with.definition),
-                    },
-                );
-                let read = match with.recursion {
-                    Some(index) => self.read_recursion(index, path_range),
-                    None => true,
-                };
-                let rows = self.close(with.rows, Some((name, definition)), false, path_range);
-                return match read {
-                    true => rows,
-                    false => rows.fail(),
-                };
-            }
+        // A name of a pipe `WITH` is one name, and the name of a recursive view, in its own
+        // query, is the path of the view.
+        let found = (self.with_names.iter().rev())
+            .find(|with| match names.as_slice() {
+                [single] => with.name.eq_ignore_ascii_case(single),
+                _ => with.recursion.is_some() && with.name.eq_ignore_ascii_case(&names.join(".")),
+            })
+            .cloned();
+        if let Some(with) = found {
+            self.use_name(
+                path_range,
+                Definition::Query {
+                    name: with.name.clone(),
+                    definition: Some(with.definition),
+                },
+            );
+            let read = match with.recursion {
+                Some(index) => self.read_recursion(index, path_range),
+                None => true,
+            };
+            let rows = self.close(with.rows, Some((name, definition)), false, path_range);
+            return match read {
+                true => rows,
+                false => rows.fail(),
+            };
         }
         if let Some(table) = self.temp_table(&names, path_range) {
             return self.close(table.rows, Some((name, definition)), false, path_range);

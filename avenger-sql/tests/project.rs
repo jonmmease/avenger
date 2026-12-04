@@ -622,6 +622,23 @@ fn a_with_name_hides_the_reads_after_it_in_its_query() {
 }
 
 #[test]
+fn the_names_of_a_recursion_read_no_table() {
+    let term = "(FROM sales |> WHERE month < 3 |> SELECT month + 1)";
+    for text in [
+        // The alias of a recursive union, in its term.
+        format!("CREATE VIEW v AS (FROM host |> SELECT month |> RECURSIVE UNION ALL {term} AS sales)"),
+        // A name of a pipe `WITH RECURSIVE`, in its own query and in a query before it.
+        format!("CREATE VIEW v AS (FROM host |> WITH RECURSIVE totals AS (FROM sales), sales AS (FROM host |> SELECT month |> UNION ALL {term}) |> JOIN totals USING (month))"),
+        // The path of a recursive view, in its query.
+        format!("CREATE RECURSIVE VIEW sales AS (FROM host |> SELECT month |> UNION ALL {term})"),
+    ] {
+        let reads = table_reads(&text);
+        assert!(!reads.is_empty(), "{text}");
+        assert!(reads.iter().all(|(read, _)| *read == names("host")), "{text}: {reads:?}");
+    }
+}
+
+#[test]
 fn a_read_of_a_host_table_adds_no_dependency() {
     let scripts = [
         (

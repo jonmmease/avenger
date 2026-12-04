@@ -18,7 +18,10 @@ use datafusion::{
     logical_expr::{LogicalPlan, TableType},
 };
 
-use super::{rows, Diagnostic, DiagnosticCode, Options, Pass};
+use super::{
+    rows::{self, Rows},
+    Diagnostic, DiagnosticCode, Options, Pass,
+};
 use crate::{
     catalog::{same_path, Catalog, Table},
     data::{
@@ -263,16 +266,29 @@ impl DataScript {
             ast::Stmt::CreateExternalTableStmt(create) => self.external_table(pass, create),
             ast::Stmt::LoadDataStmt(load) => self.load_data(pass, load),
             ast::Stmt::CreateViewStmt(create) => {
-                if let Some(keyword) = create.recursive_kw() {
-                    pass.error(keyword.text_range(), super::query::RECURSIVE_NOT_YET);
-                    return;
-                }
                 let Some(target) = self.create_target(pass, create, false) else {
                     return;
                 };
                 let description = table_options(create.options(), "a view", &mut pass.diagnostics);
+                // The query of a recursive view that reads the view's path is recursive.
+                let path = (create.recursive_kw())
+                    .and_then(|_| create.path())
+                    .and_then(|path| Some((path.names()?, path.range())));
                 let (plan, columns) = (create.query())
-                    .map(|query| self.query(pass, &query, None, "a view"))
+                    .map(|query| {
+                        let own = path.as_ref().filter(|(names, _)| {
+                            super::recursive::table_reads(query.syntax(), names)
+                                .next()
+                                .is_some()
+                        });
+                        let rows = |pass: &mut Pass| match own {
+                            Some((names, range)) => {
+                                pass.recursive_query(&query, names, *range, None)
+                            }
+                            None => pass.query(&query),
+                        };
+                        self.query(pass, rows, &query, None, "a view")
+                    })
                     .unwrap_or_default();
                 let schema = plan.as_ref().map(plan_schema);
                 let kind = DefinitionKind::View { plan };
@@ -285,7 +301,10 @@ impl DataScript {
                 };
                 let description = table_options(create.options(), "a table", &mut pass.diagnostics);
                 let (plan, columns) = (create.query())
-                    .map(|query| self.query(pass, &query, create.column_list(), "a table"))
+                    .map(|query| {
+                        let rows = |pass: &mut Pass| pass.query(&query);
+                        self.query(pass, rows, &query, create.column_list(), "a table")
+                    })
                     .unwrap_or_default();
                 let schema = plan.as_ref().map(plan_schema);
                 let kind = DefinitionKind::TableAs { plan };
@@ -448,18 +467,20 @@ impl DataScript {
         self.define(pass, definition, columns);
     }
 
-    /// The plan of the query of a view or a table, `what`, with the names and the types of
-    /// `columns`, or `None` after an error, and the names of its columns.
+    /// The plan of `query`, the query of a view or a table, `what`, whose analysis `rows` gives,
+    /// with the names and the types of `columns`, or `None` after an error, and the names of its
+    /// columns.
     fn query(
         &mut self,
         pass: &mut Pass,
+        rows: impl FnOnce(&mut Pass) -> Rows,
         query: &ast::Query,
         columns: Option<ast::ColumnList>,
         what: &str,
     ) -> (Option<LogicalPlan>, Vec<String>) {
         let errors = pass.diagnostics.len();
         let range = query.syntax().text_range();
-        let mut rows = pass.query(query);
+        let mut rows = rows(pass);
         if let Some(list) = columns {
             let columns: Vec<_> = column_list(&list, pass.type_options, &mut pass.diagnostics)
                 .into_iter()

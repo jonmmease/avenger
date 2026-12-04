@@ -675,35 +675,142 @@ impl Pass<'_> {
 
     /// The rows of a pipe `WITH`: its input, as it is, with each name in the scope of the
     /// operators after it. The query of a name doesn't read the input, and reads the names before
-    /// it. A recursive `WITH`, which the pass does not run yet, gives its names failed rows, so
-    /// the operators after it report nothing more.
+    /// it. With `RECURSIVE`, a query reads each name of the clause, and a query that reads its own
+    /// name is recursive. The pass then plans the queries in the order of what they read, and two
+    /// names that read each other are an error, which gives each name failed rows.
     pub(super) fn pipe_with(&mut self, rows: Rows, op: &ast::PipeWith) -> Rows {
-        let depth = (op.named_queries()).find_map(|named| named.with_depth());
-        let recursive = (op.recursive_kw().map(|keyword| keyword.text_range()))
-            .or_else(|| depth.map(|depth| depth.syntax().text_range()));
-        if let Some(at) = recursive {
-            self.error(at, super::query::RECURSIVE_NOT_YET);
-        }
-        for named in op.named_queries() {
-            let (Some(name), Some(query)) = (
-                named
-                    .name()
-                    .and_then(|name| Some((name.text()?, name.syntax().text_range()))),
-                named.paren_query().and_then(|paren| paren.query()),
-            ) else {
-                continue;
+        let recursive = op.recursive_kw().is_some();
+        let entries: Vec<(String, TextRange, ast::NamedQuery, ast::Query)> = (op.named_queries())
+            .filter_map(|named| {
+                let name = named.name()?;
+                let query = named.paren_query()?.query()?;
+                Some((name.text()?, name.syntax().text_range(), named, query))
+            })
+            .collect();
+        let order = match recursive {
+            true => self.with_order(op, &entries),
+            false => Some((0..entries.len()).collect()),
+        };
+        let Some(order) = order else {
+            for (name, definition, _, _) in entries {
+                self.with_names.push(WithName {
+                    name,
+                    definition,
+                    rows: Rows::failed(Vec::new(), Vec::new()),
+                    recursion: None,
+                });
+            }
+            return rows;
+        };
+        for index in order {
+            let (name, definition, named, query) = &entries[index];
+            let path = std::slice::from_ref(name);
+            let own = recursive
+                && super::recursive::table_reads(query.syntax(), path)
+                    .next()
+                    .is_some();
+            let errors = self.diagnostics.len();
+            let query_rows = match (own, named.with_depth()) {
+                (true, depth) => self.recursive_query(query, path, *definition, depth),
+                (false, Some(depth)) => {
+                    self.error(
+                        depth.syntax().text_range(),
+                        format!("Recursion depth modifier is not allowed for non-recursive CTE named {name}"),
+                    );
+                    self.query(query).fail()
+                }
+                (false, None) => self.query(query),
             };
-            let query_rows = match recursive {
-                Some(_) => Rows::failed(Vec::new(), Vec::new()),
-                None => self.query(&query),
-            };
+            // A query that reads its own name without `RECURSIVE` reads a table of that name.
+            if !recursive {
+                let missing = format!("Table not found: {name}");
+                for diagnostic in &mut self.diagnostics[errors..] {
+                    if diagnostic.message.eq_ignore_ascii_case(&missing) {
+                        diagnostic.message.push_str(&format!(
+                            ", and a query of WITH reads its own name {name} only after WITH RECURSIVE"
+                        ));
+                    }
+                }
+            }
             self.with_names.push(WithName {
-                name: name.0,
-                definition: name.1,
+                name: name.clone(),
+                definition: *definition,
                 rows: query_rows,
                 recursion: None,
             });
         }
         rows
+    }
+
+    /// The order in which the pass plans the queries `entries` of `op`, a pipe `WITH RECURSIVE`:
+    /// each query after the queries of the names that it reads. Two names that read each other
+    /// are an error, and give `None`.
+    fn with_order(
+        &mut self,
+        op: &ast::PipeWith,
+        entries: &[(String, TextRange, ast::NamedQuery, ast::Query)],
+    ) -> Option<Vec<usize>> {
+        let reads: Vec<Vec<usize>> = (entries.iter().enumerate())
+            .map(|(index, (_, _, _, query))| {
+                (entries.iter().enumerate())
+                    .filter(|(other, (name, ..))| {
+                        *other != index
+                            && super::recursive::table_reads(
+                                query.syntax(),
+                                std::slice::from_ref(name),
+                            )
+                            .next()
+                            .is_some()
+                    })
+                    .map(|(other, _)| other)
+                    .collect()
+            })
+            .collect();
+        // A depth-first walk in the order of the text, which gives each query after what it
+        // reads, and names a cycle from the query that closes it, as GoogleSQL does.
+        fn visit(
+            index: usize,
+            reads: &[Vec<usize>],
+            open: &mut Vec<usize>,
+            done: &mut Vec<usize>,
+        ) -> Result<(), Vec<usize>> {
+            open.push(index);
+            for &read in &reads[index] {
+                if let Some(at) = open.iter().position(|&other| other == read) {
+                    return Err(std::iter::once(index)
+                        .chain(open[at..].iter().copied())
+                        .collect());
+                }
+                if !done.contains(&read) {
+                    visit(read, reads, open, done)?;
+                }
+            }
+            open.pop();
+            done.push(index);
+            Ok(())
+        }
+        let mut done = Vec::new();
+        for index in 0..entries.len() {
+            if done.contains(&index) {
+                continue;
+            }
+            if let Err(cycle) = visit(index, &reads, &mut Vec::new(), &mut done) {
+                let names: Vec<&str> = cycle
+                    .iter()
+                    .map(|&index| entries[index].0.as_str())
+                    .collect();
+                let at =
+                    (op.with_kw()).map_or(op.syntax().text_range(), |keyword| keyword.text_range());
+                self.error(
+                    at,
+                    format!(
+                        "Unsupported WITH entry dependency cycle: {}",
+                        names.join(" => ")
+                    ),
+                );
+                return None;
+            }
+        }
+        Some(done)
     }
 }
