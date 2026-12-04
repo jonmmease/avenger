@@ -1,6 +1,7 @@
 //! A recursion gives its base, then runs its term over the rows of the iteration before until an
 //! iteration gives no row, with the depth of its rows, their bounds, and a limit of iterations.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use avenger_datafusion_recursive::{
@@ -10,9 +11,10 @@ use avenger_datafusion_shared::{GuardedPushDownFilter, SharedExtensionPlanner, s
 use datafusion::arrow::util::pretty::pretty_format_batches;
 use datafusion::catalog::Session;
 use datafusion::common::Result;
+use datafusion::common::{ParamValues, ScalarValue};
 use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::context::QueryPlanner;
-use datafusion::logical_expr::LogicalPlan;
+use datafusion::logical_expr::{LogicalPlan, lit, placeholder};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
 use datafusion::prelude::SessionContext;
@@ -103,11 +105,11 @@ fn lines(table: &str) -> Vec<String> {
         .collect()
 }
 
-fn depth(lower: u64, upper: Option<u64>) -> Option<Depth> {
+fn depth(lower: i64, upper: Option<i64>) -> Option<Depth> {
     Some(Depth {
         column: "depth".to_string(),
-        lower,
-        upper,
+        lower: lit(lower),
+        upper: upper.map(lit),
     })
 }
 
@@ -186,14 +188,39 @@ async fn the_bounds_of_the_depth_give_the_iterations_whose_rows_go_out() -> Resu
         lines(&rows(&ctx, plan).await?),
         ["n depth", "2 2", "3 3", "4 4"]
     );
-    // A lower bound above the upper bound.
-    let error = recursion(&ctx, "t", "w", base, term, false, depth(3, Some(2)))
-        .await
-        .unwrap_err();
+    // A lower bound above the upper bound, which the planner finds.
+    let plan = recursion(&ctx, "t", "w", base, term, false, depth(3, Some(2))).await?;
+    let error = rows(&ctx, plan).await.unwrap_err();
     assert!(
-        error.to_string().contains("above its upper bound"),
+        error.to_string().contains("no larger than upper bound"),
         "{error}"
     );
+    Ok(())
+}
+
+/// A bound of a placeholder takes the value of its parameter before the node is planned.
+#[tokio::test]
+async fn a_bound_of_a_placeholder_takes_its_parameter() -> Result<()> {
+    let ctx = context();
+    let base = "SELECT 0 AS n";
+    let term = "SELECT n + 1 AS n FROM w";
+    let bounded = Some(Depth {
+        column: "depth".to_string(),
+        lower: lit(0i64),
+        upper: Some(placeholder("$max")),
+    });
+    let plan = recursion(&ctx, "t", "w", base, term, false, bounded).await?;
+    for (max, want) in [
+        (1, vec!["n depth", "0 0", "1 1"]),
+        (0, vec!["n depth", "0 0"]),
+    ] {
+        let params = ParamValues::Map(HashMap::from([(
+            "max".to_string(),
+            ScalarValue::Int64(Some(max)).into(),
+        )]));
+        let bound = plan.clone().with_param_values(params)?;
+        assert_eq!(lines(&rows(&ctx, bound).await?), want);
+    }
     Ok(())
 }
 

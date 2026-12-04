@@ -65,7 +65,7 @@ fn a_bad_operator_of_a_subpipeline_leaves_the_alias_and_the_next_operator() {
 fn an_error_before_a_recursive_term_leaves_the_next_operator() {
     for text in [
         "FROM t |> RECURSIVE (FROM u) AS u |> SELECT a",
-        "FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX n (FROM u) AS u |> SELECT a",
+        "FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX (FROM u) AS u |> SELECT a",
         "FROM t |> RECURSIVE UNION ALL WITH DEPTH BETWEEN 1 (FROM u) AS u |> SELECT a",
         "FROM t |> RECURSIVE UNION ALL WITH DEPTH d (FROM u) AS u |> SELECT a",
     ] {

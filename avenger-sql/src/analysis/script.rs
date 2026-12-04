@@ -201,7 +201,7 @@ impl Pass<'_> {
     }
 
     /// `expr` as a value of the type `ty`, or `None` with GoogleSQL's error at `range`.
-    fn value_of_type(
+    pub(super) fn value_of_type(
         &mut self,
         expr: Expr,
         ty: &DataType,

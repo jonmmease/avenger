@@ -6,16 +6,25 @@ mod pass;
 use avenger_sql::{analysis::Options, analyze_data, library::Library};
 use avenger_sql_syntax::parse_data;
 
+/// A line of a table of rows, with its cells trimmed and joined by a space.
+fn cells(line: &str) -> String {
+    let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+    cells.join(" ")
+}
+
 /// The rows of `text`, sorted, without the lines of the table's borders.
 async fn rows(text: &str) -> Vec<String> {
-    (pass::rows(text).await.into_iter())
+    let mut lines: Vec<String> = (pass::rows(text).await.into_iter())
         .filter(|line| !line.starts_with('+'))
-        .collect()
+        .map(|line| cells(&line))
+        .collect();
+    lines.sort();
+    lines
 }
 
 /// The rows of `text`, sorted, as `rows` gives them, beside the header and the rows `want`.
 async fn check(text: &str, want: &[&str]) {
-    let mut want: Vec<String> = want.iter().map(|line| line.to_string()).collect();
+    let mut want: Vec<String> = want.iter().map(|line| cells(line)).collect();
     want.sort();
     assert_eq!(rows(text).await, want, "{text}");
 }
@@ -184,6 +193,64 @@ async fn a_recursive_union_gives_the_rows_of_googlesql() {
 }
 
 #[tokio::test]
+async fn with_depth_gives_the_number_of_the_run_of_each_row() {
+    let base = "FROM one |> SELECT 1 AS n |> RECURSIVE UNION ";
+    for (term, want) in [
+        (
+            "ALL WITH DEPTH (|> WHERE n < 3 |> SELECT n * 10)",
+            vec!["n depth", "1 0", "10 1"],
+        ),
+        (
+            "ALL WITH DEPTH AS d MAX 2 (|> SELECT n + 1 AS n)",
+            vec!["n d", "1 0", "2 1", "3 2"],
+        ),
+        // The rows of the runs before the lower bound go to the next run, and not out.
+        (
+            "ALL WITH DEPTH AS d BETWEEN 1 AND 3 (|> SELECT n + 1 AS n)",
+            vec!["n d", "2 1", "3 2", "4 3"],
+        ),
+        (
+            "ALL WITH DEPTH AS d BETWEEN 2 AND UNBOUNDED (|> WHERE n < 5 |> SELECT n + 1 AS n)",
+            vec!["n d", "3 2", "4 3", "5 4"],
+        ),
+        (
+            "ALL WITH DEPTH MAX 0 (|> SELECT n + 1 AS n)",
+            vec!["n depth", "1 0"],
+        ),
+        // A row of an arm without the reference has the depth of its run.
+        (
+            "ALL WITH DEPTH MAX 2 (FROM t |> WHERE n < 3 |> SELECT n + 1 |> UNION ALL (FROM one |> SELECT 99)) AS t",
+            vec!["n depth", "1 0", "2 1", "99 1", "3 2", "99 2"],
+        ),
+    ] {
+        check(&format!("{base}{term}"), &want).await;
+    }
+    for (text, want) in [
+        // `DISTINCT` doesn't compare the depth.
+        (
+            "FROM one |> SELECT 0 AS n |> RECURSIVE UNION DISTINCT WITH DEPTH (|> SELECT MOD(n + 1, 3))",
+            vec!["n depth", "0 0", "1 1", "2 2"],
+        ),
+        // Beyond GoogleSQL, a variable is a bound, which a widget can set.
+        (
+            "DECLARE k INT64 DEFAULT 2; FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL WITH DEPTH MAX k (|> SELECT n + 1 AS n)",
+            vec!["n depth", "1 0", "2 1", "3 2"],
+        ),
+    ] {
+        check(text, &want).await;
+    }
+    // A query parameter is a bound.
+    let text =
+        "FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL WITH DEPTH MAX ? (|> SELECT n + 1 AS n)";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+}
+
+#[tokio::test]
 async fn a_recursion_that_does_not_end_stops_at_the_limit() {
     let text = "FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL ()";
     let errors = pass::run(text).await.expect_err(text);
@@ -334,9 +401,19 @@ fn the_rules_of_the_term_are_errors_at_the_reference() {
             "(|> WHERE n < 3 |> SELECT n, n)",
         ),
         (
-            "RECURSIVE UNION ALL WITH DEPTH (|> WHERE n < 3 |> SELECT n + 1 AS n)",
-            "avenger-sql runs no WITH DEPTH yet",
-            "WITH DEPTH",
+            "RECURSIVE UNION ALL WITH DEPTH BETWEEN 3 AND 2 (|> WHERE n < 3)",
+            "WITH DEPTH expects lower bound (3) no larger than upper bound (2)",
+            "WITH DEPTH BETWEEN 3 AND 2",
+        ),
+        (
+            "RECURSIVE UNION ALL WITH DEPTH AS n (|> WHERE n < 3)",
+            "WITH DEPTH modifier depth column is named 'n' which collides with one of the existing names.",
+            "WITH DEPTH AS n",
+        ),
+        (
+            "RECURSIVE UNION ALL WITH DEPTH AS d (|> WHERE d < 3 |> SELECT n + 1 AS n)",
+            "Unrecognized name: d",
+            "d",
         ),
     ] {
         let text = format!("{base}{term}");

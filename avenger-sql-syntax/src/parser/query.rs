@@ -1,6 +1,6 @@
 //! Queries, the items of `FROM`, and the pipe operators.
 
-use super::{expr::BIT_OR_LEVEL, CompletedMarker, Parser};
+use super::{expr::BIT_OR_LEVEL, is_reserved, CompletedMarker, Parser};
 use crate::{
     diagnostic::{DiagnosticCode, TextEdit},
     Expected, FunctionRole, NameRole,
@@ -1483,14 +1483,20 @@ impl Parser<'_> {
     }
 
     /// A bound of `WITH DEPTH`, when one is at the current token: an integer, a query parameter,
-    /// or `UNBOUNDED`, and no other expression, as in GoogleSQL.
+    /// or `UNBOUNDED`, as in GoogleSQL, or the name of a variable, which a widget sets, beyond
+    /// GoogleSQL. A name is not a call, since the term's parenthesis can follow it.
     fn depth_bound(&mut self) -> bool {
         let marker = self.start();
         if matches!(self.current(), INTEGER | PARAM | POSITIONAL) {
             self.primary();
-        } else if !self.eat_keyword("UNBOUNDED") {
+        } else if self.eat_keyword("UNBOUNDED") {
+        } else if matches!(self.current(), WORD | QUOTED_IDENT) && !is_reserved(self.nth_text(0)) {
+            if let Some((path, _)) = self.path(NameRole::Column) {
+                path.precede(self).complete(self, PATH_EXPR);
+            }
+        } else {
             marker.abandon(self);
-            self.error_expected("an integer, a query parameter or `UNBOUNDED`");
+            self.error_expected("an integer, a query parameter, a variable or `UNBOUNDED`");
             return false;
         }
         marker.complete(self, DEPTH_BOUND);

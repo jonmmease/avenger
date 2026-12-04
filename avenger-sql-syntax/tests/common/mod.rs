@@ -823,14 +823,10 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ("FROM t |> RECURSIVE UNION ALL WITH DEPTH d (FROM u) AS u", "expected `(`", "d"),
     ("FROM t |> RECURSIVE UNION ALL WITH DEPTH BY NAME (FROM u) AS u", "expected `(`", "BY"),
     ("FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX 1 + 1 (FROM u) AS u", "expected `(`", "+"),
-    (
-        "FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX n (FROM u) AS u",
-        "expected an integer, a query parameter or `UNBOUNDED`",
-        "n",
-    ),
+    // A variable is a bound beyond GoogleSQL, which rejects `MAX n`.
     (
         "FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX 1.5 (FROM u) AS u",
-        "expected an integer, a query parameter or `UNBOUNDED`",
+        "expected an integer, a query parameter, a variable or `UNBOUNDED`",
         "1.5",
     ),
     ("FROM t |> RECURSIVE UNION ALL WITH DEPTH BETWEEN 1 (FROM u) AS u", "expected `AND`", "("),

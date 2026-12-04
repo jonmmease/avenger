@@ -12,14 +12,15 @@
 //! or sample it. Each rule is an error at the reference, where GoogleSQL reports it, and the rows
 //! of the operator fail, so a term gets one error of the rules.
 
-use avenger_datafusion_recursive::{data_schema, recursive, work_table};
+use avenger_datafusion_recursive::{data_schema, recursive, work_table, Depth};
 use avenger_sql_syntax::{
     ast::{self, AstNode},
     SyntaxNode, TextRange,
 };
 use datafusion::{
-    common::{tree_node::TreeNodeRecursion, Column},
-    logical_expr::{Expr, ExprSchemable, LogicalPlan, LogicalPlanBuilder},
+    arrow::datatypes::DataType,
+    common::{tree_node::TreeNodeRecursion, Column, DFSchema, ScalarValue},
+    logical_expr::{lit, Expr, ExprSchemable, LogicalPlan, LogicalPlanBuilder},
 };
 
 use super::{
@@ -31,8 +32,8 @@ use super::{
 };
 use crate::library::{form::coercion, Ty};
 
-/// The error of `WITH DEPTH`, which the syntax reads and the analysis does not run yet.
-pub(super) const DEPTH_NOT_YET: &str = "avenger-sql runs no WITH DEPTH yet";
+/// The name of the column of the depth in the node, which no column of a query has.
+const DEPTH: &str = "$depth";
 
 const AGGREGATE: &str = "A subquery containing a recursive reference must not use DISTINCT, GROUP BY, or any aggregate function";
 const ANALYTIC: &str =
@@ -53,6 +54,14 @@ pub(super) const EXCEPT: &str =
     "A subquery containing a recursive reference must not be used as the right operand of EXCEPT";
 pub(super) const DISTINCT: &str = "A subquery containing a recursive reference must not use INTERSECT, UNION, or EXCEPT with the DISTINCT modifier";
 
+/// The depth of a recursion: the name of its column, where the name is defined, and its bounds.
+struct DepthOf {
+    name: String,
+    definition: TextRange,
+    lower: Expr,
+    upper: Option<Expr>,
+}
+
 /// A recursion whose term the pass plans.
 #[derive(Debug)]
 pub(super) struct Recursion {
@@ -67,6 +76,30 @@ pub(super) struct Recursion {
     subqueries: usize,
 }
 
+/// The term of a recursion: a subpipeline, or a query in parentheses.
+pub(super) enum Term {
+    Subpipeline(ast::Subpipeline),
+    Query(ast::ParenQuery),
+}
+
+/// The parts of a recursive union: of the operator, or of the last `UNION` of a recursive query
+/// of a pipe `WITH` or of a view, whose name is the alias.
+pub(super) struct Union {
+    /// The range of the operator, where an error of DataFusion goes.
+    pub range: TextRange,
+    /// Where an error of the whole recursion goes: `RECURSIVE`, or the name of a recursive query.
+    pub keyword: TextRange,
+    /// The `UNION` keyword, where an error of the modifiers goes.
+    pub union: Option<TextRange>,
+    pub mode: Option<ast::SetOpMode>,
+    pub by_name: Option<ast::ByName>,
+    pub corresponding: Option<ast::Corresponding>,
+    pub distinct: bool,
+    pub depth: Option<ast::WithDepth>,
+    pub term: Option<Term>,
+    pub alias: Option<(String, TextRange)>,
+}
+
 impl Pass<'_> {
     pub(super) fn recursive_union(
         &mut self,
@@ -78,14 +111,37 @@ impl Pass<'_> {
         if op.intersect_kw().is_some() || op.except_kw().is_some() {
             return rows.fail();
         }
-        let mut ok = true;
-        if let Some(depth) = op.with_depth() {
-            self.error(depth.syntax().text_range(), DEPTH_NOT_YET);
-            ok = false;
-        }
-        ok &= self.recursive_modifiers(op);
-        let by_name = op.by_name().is_some() || op.corresponding().is_some();
-        let alias = alias_name(op.alias());
+        let term =
+            (op.subpipeline().map(Term::Subpipeline)).or_else(|| op.paren_query().map(Term::Query));
+        let union = Union {
+            range,
+            keyword: (op.recursive_kw()).map_or(range, |keyword| keyword.text_range()),
+            union: op.union_kw().map(|keyword| keyword.text_range()),
+            mode: op.set_op_mode(),
+            by_name: op.by_name(),
+            corresponding: op.corresponding(),
+            distinct: op.distinct_kw().is_some(),
+            depth: op.with_depth(),
+            term,
+            alias: alias_name(op.alias()),
+        };
+        self.recursion(rows, union)
+    }
+
+    /// The rows of the recursion of the base `rows` and the term of `union`.
+    pub(super) fn recursion(&mut self, rows: Rows, union: Union) -> Rows {
+        let range = union.range;
+        let mut ok = self.recursive_modifiers(&union);
+        let depth = match &union.depth {
+            Some(clause) => {
+                let depth = self.depth(clause, &rows.columns);
+                ok &= depth.is_some();
+                depth
+            }
+            None => None,
+        };
+        let by_name = union.by_name.is_some() || union.corresponding.is_some();
+        let alias = union.alias.clone();
         let base = rows.unordered();
         let fields = field_names(&base.columns);
         let work = self.qualifiers.fresh("recursion");
@@ -130,8 +186,8 @@ impl Pass<'_> {
             read: None,
             subqueries: self.subqueries,
         });
-        let (term, term_range) = match (op.subpipeline(), op.paren_query()) {
-            (Some(subpipeline), _) => {
+        let (term, term_range) = match &union.term {
+            Some(Term::Subpipeline(subpipeline)) => {
                 let term_range = subpipeline.syntax().text_range();
                 let at = (subpipeline.l_paren()).map_or(term_range, |paren| paren.text_range());
                 self.recursions.last_mut().expect("the recursion").read = Some(at);
@@ -141,7 +197,7 @@ impl Pass<'_> {
                 self.with_names.truncate(with_names);
                 (term, term_range)
             }
-            (None, Some(paren)) => {
+            Some(Term::Query(paren)) => {
                 let term_range = paren.syntax().text_range();
                 let with_names = self.with_names.len();
                 match &alias {
@@ -166,11 +222,11 @@ impl Pass<'_> {
                 self.with_names.truncate(with_names);
                 (term, term_range)
             }
-            _ => (Rows::failed(Vec::new(), Vec::new()), range),
+            None => (Rows::failed(Vec::new(), Vec::new()), range),
         };
         let recursion = self.recursions.pop().expect("the recursion");
         if let (Some(alias), None) = (&recursion.alias, recursion.read) {
-            if op.paren_query().is_some() {
+            if matches!(union.term, Some(Term::Query(_))) {
                 self.error(
                     term_range,
                     format!("Recursive union subquery must contain a reference to the recursive input table {alias}"),
@@ -192,14 +248,13 @@ impl Pass<'_> {
         // DataFusion decorrelates no subquery through the node, so a recursion in an expression
         // subquery reads no column of the query around it.
         if !base_plan.all_out_ref_exprs().is_empty() || !term_plan.all_out_ref_exprs().is_empty() {
-            let at = (op.recursive_kw()).map_or(range, |keyword| keyword.text_range());
             self.error(
-                at,
+                union.keyword,
                 "avenger-sql runs no recursive union that reads a column of an enclosing query",
             );
             return failed();
         }
-        let Some(order) = self.term_order(&base, &term, by_name, op, term_range) else {
+        let Some(order) = self.term_order(&base, &term, &union, term_range) else {
             return failed();
         };
         // The term's columns in the types of the base's, under the names of the work table.
@@ -236,11 +291,15 @@ impl Pass<'_> {
             };
             exprs.push(value.alias(field));
         }
-        let distinct = op.distinct_kw().is_some();
+        let node_depth = (depth.as_ref()).map(|depth| Depth {
+            column: DEPTH.to_string(),
+            lower: depth.lower.clone(),
+            upper: depth.upper.clone(),
+        });
         let plan = LogicalPlanBuilder::from(term_plan)
             .project(exprs)
             .and_then(|b| b.build())
-            .and_then(|term| recursive(work.table(), base_plan, term, distinct, None));
+            .and_then(|term| recursive(work.table(), base_plan, term, union.distinct, node_depth));
         let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
@@ -248,13 +307,20 @@ impl Pass<'_> {
                 return failed();
             }
         };
-        let items = (output.iter())
+        let mut items: Vec<Item> = (output.iter())
             .map(|col| Item::Compute {
                 name: col.name.clone(),
                 expr: Expr::Column(col.column.clone()),
                 definition: col.definition,
             })
             .collect();
+        if let Some(depth) = &depth {
+            items.push(Item::Compute {
+                name: depth.name.clone(),
+                expr: Expr::Column(Column::from_name(DEPTH)),
+                definition: Some(depth.definition),
+            });
+        }
         let rows = self.projected(
             Rows::new(plan, Vec::new(), Vec::new()),
             items,
@@ -262,20 +328,91 @@ impl Pass<'_> {
             false,
             range,
         );
-        let rows = match value {
+        let rows = match value && depth.is_none() {
             true => self.value_rows(rows, range),
             false => rows,
         };
         named(rows, alias.as_ref())
     }
 
-    /// Whether the modifiers of `op` are those of a recursive union: `BY NAME` without a list,
+    /// The depth of `clause`, whose column comes after `columns`, or `None` with an error.
+    fn depth(&mut self, clause: &ast::WithDepth, columns: &[Col]) -> Option<DepthOf> {
+        let at = clause.syntax().text_range();
+        let (name, definition) = match alias_name(clause.alias()) {
+            Some(alias) => alias,
+            None => (
+                "depth".to_string(),
+                (clause.depth_kw()).map_or(at, |keyword| keyword.text_range()),
+            ),
+        };
+        if (columns.iter()).any(|col| col.name.eq_ignore_ascii_case(&name)) {
+            self.error(
+                at,
+                format!("WITH DEPTH modifier depth column is named '{name}' which collides with one of the existing names."),
+            );
+            return None;
+        }
+        let (lower, upper) = match (clause.depth_max(), clause.depth_between()) {
+            (Some(max), _) => (Some(lit(0i64)), self.depth_bound(max.depth_bound())?),
+            (_, Some(between)) => {
+                let Some(lower) = self.depth_bound(between.lower())? else {
+                    self.error(
+                        at,
+                        "The lower bound of WITH DEPTH is a number, not UNBOUNDED",
+                    );
+                    return None;
+                };
+                (Some(lower), self.depth_bound(between.upper())?)
+            }
+            _ => (Some(lit(0i64)), None),
+        };
+        let lower = lower.expect("a lower bound");
+        if let (
+            Expr::Literal(ScalarValue::Int64(Some(lower)), _),
+            Some(Expr::Literal(ScalarValue::Int64(Some(upper)), _)),
+        ) = (&lower, &upper)
+        {
+            if upper < lower {
+                self.error(
+                    at,
+                    format!("WITH DEPTH expects lower bound ({lower}) no larger than upper bound ({upper})"),
+                );
+                return None;
+            }
+        }
+        Some(DepthOf {
+            name,
+            definition,
+            lower,
+            upper,
+        })
+    }
+
+    /// The value of a bound of a depth, an `INT64`, or `None` for `UNBOUNDED`, or `None` outside
+    /// with an error.
+    fn depth_bound(&mut self, bound: Option<ast::DepthBound>) -> Option<Option<Expr>> {
+        let bound = bound?;
+        let Some(expr) = bound.expr() else {
+            return Some(None);
+        };
+        let at = expr.syntax().text_range();
+        let empty = DFSchema::empty();
+        let scope = Scope::constant(&empty, "WITH DEPTH");
+        let value = self.expr(&expr, scope)?;
+        // A query parameter takes its type from its place.
+        let value = match value {
+            Expr::Placeholder(_) => cast(value, DataType::Int64),
+            value => self.value_of_type(value, &DataType::Int64, at, scope)?,
+        };
+        Some(Some(value))
+    }
+
+    /// Whether the modifiers of `union` are those of a recursive union: `BY NAME` without a list,
     /// or `STRICT CORRESPONDING` without one, and no mode. Reports the others.
-    fn recursive_modifiers(&mut self, op: &ast::PipeRecursiveUnion) -> bool {
-        let mode = op.set_op_mode();
-        let at = (mode.as_ref().map(|mode| mode.syntax().text_range()))
-            .or_else(|| op.union_kw().map(|keyword| keyword.text_range()));
-        let message = match (op.by_name(), op.corresponding()) {
+    fn recursive_modifiers(&mut self, union: &Union) -> bool {
+        let mode = union.mode.as_ref();
+        let at = (mode.map(|mode| mode.syntax().text_range())).or(union.union);
+        let message = match (&union.by_name, &union.corresponding) {
             (_, Some(corresponding))
                 if corresponding.strict_kw().is_none()
                     || corresponding.name_list().is_some()
@@ -290,7 +427,7 @@ impl Pass<'_> {
             (None, None) if mode.is_some() => return false,
             _ => return true,
         };
-        self.error(at.unwrap_or_else(|| op.syntax().text_range()), message);
+        self.error(at.unwrap_or(union.range), message);
         false
     }
 
@@ -300,13 +437,13 @@ impl Pass<'_> {
         &mut self,
         base: &Rows,
         term: &Rows,
-        by_name: bool,
-        op: &ast::PipeRecursiveUnion,
+        union: &Union,
         term_range: TextRange,
     ) -> Option<Vec<usize>> {
-        let text = match op.distinct_kw() {
-            Some(_) => "UNION DISTINCT",
-            None => "UNION ALL",
+        let by_name = union.by_name.is_some() || union.corresponding.is_some();
+        let text = match union.distinct {
+            true => "UNION DISTINCT",
+            false => "UNION ALL",
         };
         if !by_name {
             if term.columns.len() != base.columns.len() {
@@ -326,7 +463,7 @@ impl Pass<'_> {
             }
             return Some((0..base.columns.len()).collect());
         }
-        let at = (op.union_kw().map(|keyword| keyword.text_range())).unwrap_or(term_range);
+        let at = union.union.unwrap_or(term_range);
         let lower = |rows: &Rows| -> Vec<String> {
             (rows.columns.iter())
                 .map(|col| col.name.to_ascii_lowercase())

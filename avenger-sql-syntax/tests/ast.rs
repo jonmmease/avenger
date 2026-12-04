@@ -108,6 +108,20 @@ fn a_recursive_union_has_its_term_and_its_depth() {
         .and_then(|max| max.depth_bound())
         .and_then(|bound| bound.expr());
     assert!(matches!(max, Some(ast::Expr::ParamExpr(_))));
+
+    // Beyond GoogleSQL, a bound is the name of a variable, and the term's parenthesis after it
+    // starts the term, not a call.
+    let root = accepts("FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX levels (|> WHERE x)");
+    let union = root
+        .descendants()
+        .find_map(ast::PipeRecursiveUnion::cast)
+        .expect("a recursive union");
+    let max = (union.with_depth())
+        .and_then(|depth| depth.depth_max())
+        .and_then(|max| max.depth_bound())
+        .and_then(|bound| bound.expr());
+    assert!(matches!(max, Some(ast::Expr::PathExpr(_))));
+    assert!(union.subpipeline().is_some());
 }
 
 #[test]

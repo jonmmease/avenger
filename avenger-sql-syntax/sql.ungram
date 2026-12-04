@@ -595,7 +595,8 @@ DepthMax =
 DepthBetween =
   'between' lower:DepthBound 'and' upper:DepthBound
 
-/// A bound of the depth: an `INT64` literal, a query parameter, or `UNBOUNDED`.
+/// A bound of the depth: an `INT64` literal, a query parameter, or `UNBOUNDED`, as in GoogleSQL, or
+/// the name of a variable, beyond GoogleSQL.
 DepthBound =
   Expr
 | 'unbounded'
