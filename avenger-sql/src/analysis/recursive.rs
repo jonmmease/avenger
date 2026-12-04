@@ -648,6 +648,13 @@ impl Pass<'_> {
                     found = recursion.read;
                     return Ok(TreeNodeRecursion::Stop);
                 }
+                // The leaf of a pipe `IF` whose input holds the reference.
+                let leaf = (self.if_references.iter().rev())
+                    .find(|(leaf, _)| scan.table_name.table() == leaf);
+                if let Some((_, read)) = leaf {
+                    found = Some(*read);
+                    return Ok(TreeNodeRecursion::Stop);
+                }
             }
             Ok(TreeNodeRecursion::Continue)
         });

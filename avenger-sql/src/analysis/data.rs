@@ -53,7 +53,7 @@ pub fn analyze_data(
     library: &Library,
     options: &Options,
 ) -> DataAnalysis {
-    let mut pass = Pass::new(catalog, library, options);
+    let mut pass = Pass::new(root, catalog, library, options);
     let mut script = DataScript::default();
     match ast::Script::cast(root.clone()) {
         Some(root) => {

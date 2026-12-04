@@ -20,6 +20,7 @@ mod lifting;
 mod match_recognize;
 mod model;
 mod nested;
+mod pipe_if;
 mod print;
 mod query;
 mod recursive;
@@ -771,7 +772,7 @@ pub fn analyze(
     library: &Library,
     options: &Options,
 ) -> Analysis {
-    let mut pass = Pass::new(catalog, library, options);
+    let mut pass = Pass::new(root, catalog, library, options);
     let mut plan = None;
     let mut statements = Vec::new();
     let mut data = DataScript::default();
@@ -915,6 +916,16 @@ pub(crate) struct Pass<'a> {
     recursions: Vec<recursive::Recursion>,
     /// The depth of the expression subqueries that the pass plans.
     subqueries: usize,
+    /// A hash of the text of the script, which the names of its pipe `IF`s hold: the plan of a
+    /// view of another script can meet a plan of this one, and the names of their `IF`s differ.
+    script: String,
+    /// The pipe `IF`s whose branches the pass plans over an input that holds the reference of a
+    /// recursion, innermost last: the names of their leaves, and where the term reads the
+    /// reference.
+    if_references: Vec<(String, TextRange)>,
+    /// The pipe `IF`s whose results the pass planned: the qualifier of the columns of each result,
+    /// and the names of the range variables of its input, which a read after the `IF` lacks.
+    ended_vars: Vec<(String, Vec<String>)>,
 }
 
 /// A name of a pipe `WITH`, and the rows of its query.
@@ -929,8 +940,18 @@ struct WithName {
 }
 
 impl<'a> Pass<'a> {
-    fn new(catalog: &'a dyn Catalog, library: &'a Library, options: &'a Options) -> Self {
+    /// The pass of the script `root`.
+    fn new(
+        root: &SyntaxNode,
+        catalog: &'a dyn Catalog,
+        library: &'a Library,
+        options: &'a Options,
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        root.text().to_string().hash(&mut hasher);
         Pass {
+            script: format!("{:08x}", hasher.finish() as u32),
             catalog,
             library,
             options,
@@ -967,6 +988,8 @@ impl<'a> Pass<'a> {
             reads: Vec::new(),
             recursions: Vec::new(),
             subqueries: 0,
+            if_references: Vec::new(),
+            ended_vars: Vec::new(),
         }
     }
 }
