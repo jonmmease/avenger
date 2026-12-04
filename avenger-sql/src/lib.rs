@@ -58,12 +58,13 @@ pub use pipeline::{lift, lift_with_modules, sql, sql_with_modules, ScriptError};
 /// Registers in `ctx` what the plans of avenger-sql need to run: [`QueryPlanner`], which plans the
 /// extension nodes of avenger, so `ctx` must have DataFusion's default query planner, the rule that
 /// computes cheap shared inputs again in place of sharing them, the rule that narrows a shared
-/// input to the columns that its readers read, the rule that groups by the
+/// input to the columns that its readers read, DataFusion's pushdown of filters with the guard
+/// that keeps a predicate that names no column above an extension node, the rule that groups by the
 /// fields of a struct, such as a bin, the rule that plans an aggregate grouped by a lump
 /// without joining the lump to its rows, and `selected`, which reads a selection. Registering two
 /// times adds the rules once.
 pub fn register(ctx: &SessionContext) -> Result<()> {
-    use avenger_datafusion_shared::{InlineShared, PruneShared};
+    use avenger_datafusion_shared::{GuardedPushDownFilter, InlineShared, PruneShared};
     use avenger_datafusion_transforms::{lump::LumpAggregateFusion, StructGroupSplit};
     use datafusion::{
         common::plan_err,
@@ -82,6 +83,11 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
         );
     }
     let mut rules = state.optimizers().to_vec();
+    if let Some(at) = (rules.iter()).position(|rule| rule.name() == "push_down_filter") {
+        // A predicate that names no column stays above an extension node, such as a shared input
+        // or a recursion, whose result it would change.
+        rules[at] = Arc::new(GuardedPushDownFilter::default());
+    }
     if !rules.iter().any(|rule| rule.name() == InlineShared.name()) {
         // Before the rules that push filters and projections, which then reach an inlined input.
         rules.insert(0, Arc::new(InlineShared));

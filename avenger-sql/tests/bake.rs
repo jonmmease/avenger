@@ -230,3 +230,18 @@ FROM penguins |> AGGREGATE hconcat(
     let display = baked.display_indent().to_string();
     assert!(bound.iter().all(|call| display.contains(call)), "{display}");
 }
+
+#[test]
+fn the_session_pushes_filters_with_the_guard_of_extension_nodes() {
+    // A predicate that names no column stays above a shared input or a recursion, whose result
+    // it would change. Registering again keeps one rule.
+    let ctx = baked_session().unwrap();
+    avenger_sql::register(&ctx).unwrap();
+    let state = ctx.state();
+    let names: Vec<&str> = state.optimizers().iter().map(|rule| rule.name()).collect();
+    assert!(!names.contains(&"push_down_filter"), "{names:?}");
+    let guards = names
+        .iter()
+        .filter(|name| **name == "guarded_push_down_filter");
+    assert_eq!(guards.count(), 1, "{names:?}");
+}

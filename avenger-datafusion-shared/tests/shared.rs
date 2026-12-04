@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use avenger_datafusion_shared::{InlineShared, PruneShared, SharedExtensionPlanner, shared};
+use avenger_datafusion_shared::{
+    GuardedPushDownFilter, InlineShared, PruneShared, SharedExtensionPlanner, shared,
+};
 use datafusion::arrow::util::pretty::pretty_format_batches;
 use datafusion::catalog::Session;
 use datafusion::common::Result;
@@ -35,6 +37,16 @@ async fn context() -> Result<SessionContext> {
     let state = SessionStateBuilder::new()
         .with_default_features()
         .with_query_planner(Arc::new(Planner))
+        .build();
+    // The guard in the place of DataFusion's pushdown of filters, as avenger-sql's sessions have it.
+    let rules = (state.optimizers().iter())
+        .map(|rule| match rule.name() {
+            "push_down_filter" => Arc::new(GuardedPushDownFilter::default()) as _,
+            _ => Arc::clone(rule),
+        })
+        .collect();
+    let state = SessionStateBuilder::new_from_existing(state)
+        .with_optimizer_rules(rules)
         .build();
     let ctx = SessionContext::new_with_state(state);
     ctx.add_optimizer_rule(Arc::new(InlineShared));
@@ -313,5 +325,44 @@ async fn a_reader_in_the_base_and_one_in_the_term_read_one_run() -> Result<()> {
                SELECT count(*) AS n, count(DISTINCT r) AS runs FROM w";
     let rows = recursion_over_a_shared_input(sql).await?;
     assert!(rows.contains("| 40 | 3    |"), "{rows}");
+    Ok(())
+}
+
+/// A context with the shared volatile input `s` of the rows of `t`, with its column `x` and a
+/// random `r`.
+async fn context_with_s() -> Result<SessionContext> {
+    let ctx = context().await?;
+    let input = shared(
+        ctx.sql("SELECT column1 AS x, random() AS r FROM t")
+            .await?
+            .into_unoptimized_plan(),
+    );
+    ctx.register_table("s", ctx.execute_logical_plan(input).await?.into_view())?;
+    Ok(ctx)
+}
+
+#[tokio::test]
+async fn a_filter_that_names_no_column_stays_above_its_reader() -> Result<()> {
+    let ctx = context_with_s().await?;
+    // In the shared input, the filter would leave both readers without rows, or neither.
+    let sql = "SELECT x, r FROM s WHERE random() < 0.0 UNION ALL SELECT x, r FROM s";
+    let rows = ctx.sql(sql).await?.collect().await?;
+    assert_eq!(rows.iter().map(|batch| batch.num_rows()).sum::<usize>(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_placeholder_over_one_reader_stays_above_it_and_the_passes_settle() -> Result<()> {
+    let ctx = context_with_s().await?;
+    let sql = "SELECT x, r FROM s WHERE $show = 1 UNION ALL SELECT x, r FROM s";
+    let plan = ctx.sql(sql).await?.into_unoptimized_plan();
+    let optimized = ctx.state().optimize(&plan)?;
+    let text = format!("{}", optimized.display_indent());
+    // The filtered reader comes first, so nothing after its shared node reads the placeholder.
+    let (above, below) = text.split_once("Shared:").expect("a shared node");
+    assert!(above.contains("$show"), "{text}");
+    assert!(!below.contains("$show"), "{text}");
+    let again = ctx.state().optimize(&optimized)?;
+    assert_eq!(format!("{}", again.display_indent()), text);
     Ok(())
 }

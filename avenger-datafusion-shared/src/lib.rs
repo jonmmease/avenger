@@ -3,7 +3,9 @@
 //! [`shared`] wraps an input in a [`SharedNode`], and every reference to that node in a plan reads
 //! the same rows. The optimizer still optimizes the input below the node, but the node blocks the
 //! pushdown of filters and projections from its readers into its input, because each reader can
-//! need different rows and columns.
+//! need different rows and columns. DataFusion still pushes a predicate that names no column into
+//! the input, and [`GuardedPushDownFilter`], in the place of DataFusion's `push_down_filter`, keeps
+//! it above the node.
 //!
 //! [`InlineShared`] replaces a node with its input when the input is cheap to compute again: a
 //! `VALUES` list, an empty relation, or a scan of an in-memory table, under any number of
@@ -52,6 +54,10 @@ use datafusion::physical_plan::{
 use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
 use futures::StreamExt;
 use futures::lock::Mutex as AsyncMutex;
+
+mod filter;
+
+pub use filter::GuardedPushDownFilter;
 
 // ---------------------------------------------------------------------------------------
 // The logical node
