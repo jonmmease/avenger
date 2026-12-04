@@ -71,15 +71,18 @@ fn names_drop_their_quotes() {
     );
 }
 
+/// The recursive union of the query `text`.
+fn recursive_union(text: &str) -> ast::PipeRecursiveUnion {
+    (accepts(text).descendants())
+        .find_map(ast::PipeRecursiveUnion::cast)
+        .expect("a recursive union")
+}
+
 #[test]
 fn a_recursive_union_has_its_term_and_its_depth() {
-    let root = accepts(
+    let union = recursive_union(
         "FROM t |> RECURSIVE UNION ALL WITH DEPTH AS d BETWEEN 2 AND UNBOUNDED (|> WHERE x) AS r",
     );
-    let union = root
-        .descendants()
-        .find_map(ast::PipeRecursiveUnion::cast)
-        .expect("a recursive union");
     assert!(union.union_kw().is_some() && union.all_kw().is_some());
     assert!(union.paren_query().is_none());
     let term = union.subpipeline().expect("a subpipeline");
@@ -96,11 +99,8 @@ fn a_recursive_union_has_its_term_and_its_depth() {
     let upper = bounds.upper().expect("an upper bound");
     assert!(upper.unbounded_kw().is_some() && upper.expr().is_none());
 
-    let root = accepts("FROM t |> RECURSIVE UNION DISTINCT WITH DEPTH MAX @n (FROM r) AS r");
-    let union = root
-        .descendants()
-        .find_map(ast::PipeRecursiveUnion::cast)
-        .expect("a recursive union");
+    let union =
+        recursive_union("FROM t |> RECURSIVE UNION DISTINCT WITH DEPTH MAX @n (FROM r) AS r");
     assert!(union.distinct_kw().is_some());
     assert!(union.paren_query().is_some() && union.subpipeline().is_none());
     let max = (union.with_depth())
@@ -111,11 +111,7 @@ fn a_recursive_union_has_its_term_and_its_depth() {
 
     // Beyond GoogleSQL, a bound is the name of a variable, and the term's parenthesis after it
     // starts the term, not a call.
-    let root = accepts("FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX levels (|> WHERE x)");
-    let union = root
-        .descendants()
-        .find_map(ast::PipeRecursiveUnion::cast)
-        .expect("a recursive union");
+    let union = recursive_union("FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX levels (|> WHERE x)");
     let max = (union.with_depth())
         .and_then(|depth| depth.depth_max())
         .and_then(|max| max.depth_bound())

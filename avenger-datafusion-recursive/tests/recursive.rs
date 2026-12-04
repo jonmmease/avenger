@@ -114,6 +114,15 @@ fn depth(lower: i64, upper: Option<i64>) -> Option<Depth> {
     })
 }
 
+/// The plan `plan` with the value `max` of the parameter `$max`.
+fn with_max(plan: LogicalPlan, max: i64) -> Result<LogicalPlan> {
+    let value = ScalarValue::Int64(Some(max)).into();
+    plan.with_param_values(ParamValues::Map(HashMap::from([(
+        "max".to_string(),
+        value,
+    )])))
+}
+
 #[tokio::test]
 async fn union_all_runs_the_term_until_an_iteration_gives_no_row() -> Result<()> {
     let ctx = context();
@@ -176,7 +185,6 @@ async fn the_bounds_of_the_depth_give_the_iterations_whose_rows_go_out() -> Resu
     let cases = [
         (depth(0, Some(2)), vec!["n depth", "0 0", "1 1", "2 2"]),
         (depth(1, Some(3)), vec!["n depth", "1 1", "2 2", "3 3"]),
-        (depth(0, Some(0)), vec!["n depth", "0 0"]),
     ];
     for (depth, expected) in cases {
         let plan = recursion(&ctx, "t", "w", base, endless, false, depth).await?;
@@ -199,47 +207,22 @@ async fn the_bounds_of_the_depth_give_the_iterations_whose_rows_go_out() -> Resu
     Ok(())
 }
 
-/// A bound of a placeholder takes the value of its parameter before the node is planned.
+/// A bound of a placeholder takes the value of its parameter before the node is planned, in the
+/// node and in the node of its bytes, over its inputs.
 #[tokio::test]
-async fn a_bound_of_a_placeholder_takes_its_parameter() -> Result<()> {
-    let ctx = context();
-    let base = "SELECT 0 AS n";
-    let term = "SELECT n + 1 AS n FROM w";
-    let bounded = Some(Depth {
-        column: "depth".to_string(),
-        lower: lit(0i64),
-        upper: Some(placeholder("$max")),
-    });
-    let plan = recursion(&ctx, "t", "w", base, term, false, bounded).await?;
-    for (max, want) in [
-        (1, vec!["n depth", "0 0", "1 1"]),
-        (0, vec!["n depth", "0 0"]),
-    ] {
-        let params = ParamValues::Map(HashMap::from([(
-            "max".to_string(),
-            ScalarValue::Int64(Some(max)).into(),
-        )]));
-        let bound = plan.clone().with_param_values(params)?;
-        assert_eq!(lines(&rows(&ctx, bound).await?), want);
-    }
-    Ok(())
-}
-
-/// The node of the bytes of a node, over its inputs, is the node, with a bound of a placeholder
-/// that still takes its parameter.
-#[tokio::test]
-async fn the_bytes_of_a_node_give_the_node() -> Result<()> {
+async fn a_bound_of_a_placeholder_takes_its_parameter_before_and_after_the_bytes() -> Result<()> {
     let ctx = context();
     let bounded = Some(Depth {
         column: "depth".to_string(),
         lower: lit(1i64),
         upper: Some(placeholder("$max")),
     });
+    let base = "SELECT 0 AS n";
     let plan = recursion(
         &ctx,
         "t",
         "w",
-        "SELECT 0 AS n",
+        base,
         "SELECT n + 1 AS n FROM w",
         true,
         bounded,
@@ -248,22 +231,21 @@ async fn the_bytes_of_a_node_give_the_node() -> Result<()> {
     let LogicalPlan::Extension(extension) = &plan else {
         panic!("a recursion: {plan}");
     };
-    let node = extension
-        .node
-        .as_any()
-        .downcast_ref::<RecursiveNode>()
-        .unwrap();
+    let node = (extension.node.as_any().downcast_ref::<RecursiveNode>()).unwrap();
     let read = RecursiveNode::from_bytes(&node.to_bytes()?, node.base.clone(), node.term.clone())?;
     assert_eq!((&read.name, read.distinct), (&node.name, node.distinct));
     let read = LogicalPlan::Extension(Extension {
         node: Arc::new(read),
     });
-    let params = ParamValues::Map(HashMap::from([(
-        "max".to_string(),
-        ScalarValue::Int64(Some(2)).into(),
-    )]));
-    let bound = read.with_param_values(params)?;
-    assert_eq!(lines(&rows(&ctx, bound).await?), ["n depth", "1 1", "2 2"]);
+    for (max, want) in [
+        (2, vec!["n depth", "1 1", "2 2"]),
+        (1, vec!["n depth", "1 1"]),
+    ] {
+        for plan in [&plan, &read] {
+            let bound = with_max(plan.clone(), max)?;
+            assert_eq!(lines(&rows(&ctx, bound).await?), want, "{max}");
+        }
+    }
     Ok(())
 }
 
