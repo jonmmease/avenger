@@ -382,11 +382,11 @@ impl Document {
                 .map(|diagnostic| Diagnostic {
                     range: diagnostic.range,
                     message: diagnostic.message.clone(),
-                    help: None,
+                    help: diagnostic.help.clone(),
                     severity: Severity::Error,
                     source: Source::Analysis,
                     code: None,
-                    fixes: Vec::new(),
+                    fixes: diagnostic.fixes.clone(),
                 }),
         );
         if let Analyzed::Script(analysis) = &self.analysis {

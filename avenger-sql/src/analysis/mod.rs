@@ -31,7 +31,7 @@ mod selection_checks;
 mod set;
 mod transforms;
 
-use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode, TextRange};
+use avenger_sql_syntax::{ast, ast::AstNode, Fix, SyntaxNode, TextEdit, TextRange};
 use datafusion::{
     common::{DFSchema, DataFusionError, ExprSchema},
     logical_expr::{Expr, LogicalPlan},
@@ -73,14 +73,45 @@ impl Default for Options {
     }
 }
 
-/// An error of the analysis of a script, at the range of its text.
+/// An error of the analysis of a script, at the range of its text, with help and the edits that
+/// fix it, as an error of the parse has them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub range: TextRange,
     pub message: String,
+    pub help: Option<String>,
+    pub fixes: Vec<Fix>,
     /// The kind of the error, for a host that handles errors of a kind itself, or `None` for an
     /// error of no such kind.
     pub code: Option<DiagnosticCode>,
+}
+
+impl Diagnostic {
+    /// The error `message` at `range`, with no help, no fix, and no kind.
+    pub fn new(range: TextRange, message: impl Into<String>) -> Self {
+        Self {
+            range,
+            message: message.into(),
+            help: None,
+            fixes: Vec::new(),
+            code: None,
+        }
+    }
+
+    /// Sets the help of the diagnostic.
+    pub fn help(&mut self, help: impl Into<String>) -> &mut Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// Adds a fix: its label and its edits.
+    pub fn fix(&mut self, label: impl Into<String>, edits: Vec<TextEdit>) -> &mut Self {
+        self.fixes.push(Fix {
+            label: label.into(),
+            edits,
+        });
+        self
+    }
 }
 
 /// A kind of error of an analysis that a host can tell apart from the others.
@@ -995,11 +1026,17 @@ impl Pass<'_> {
     }
 
     pub(crate) fn error(&mut self, range: TextRange, message: impl Into<String>) {
-        self.diagnostics.push(Diagnostic {
-            range,
-            message: message.into(),
-            code: None,
-        });
+        self.report(range, message);
+    }
+
+    /// Reports the error `message` at `range`, and gives it, for its help and its fixes.
+    pub(crate) fn report(
+        &mut self,
+        range: TextRange,
+        message: impl Into<String>,
+    ) -> &mut Diagnostic {
+        self.diagnostics.push(Diagnostic::new(range, message));
+        self.diagnostics.last_mut().expect("the diagnostic")
     }
 
     /// Reports an error of DataFusion at `range`, which it shouldn't give for a query that the pass

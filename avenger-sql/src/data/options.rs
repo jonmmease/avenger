@@ -576,11 +576,7 @@ impl<'a> Reader<'a> {
     }
 
     fn error(&mut self, range: TextRange, message: impl Into<String>) {
-        self.diagnostics.push(Diagnostic {
-            range,
-            message: message.into(),
-            code: None,
-        });
+        self.diagnostics.push(Diagnostic::new(range, message));
     }
 
     /// Reads the entries of the list of options `list`, which takes the options of its places,
@@ -772,20 +768,15 @@ pub(crate) fn column_list(
         let ty = match types::arrow_type(&ty, types) {
             Ok(ty) => ty,
             Err(error) => {
-                diagnostics.push(Diagnostic {
-                    range: error.range,
-                    message: error.message,
-                    code: None,
-                });
+                diagnostics.push(Diagnostic::new(error.range, error.message));
                 continue;
             }
         };
         if (columns.iter()).any(|column| column.field.name().eq_ignore_ascii_case(&text)) {
-            diagnostics.push(Diagnostic {
-                range: name.range(),
-                message: format!("Column {text} is named twice"),
-                code: None,
-            });
+            diagnostics.push(Diagnostic::new(
+                name.range(),
+                format!("Column {text} is named twice"),
+            ));
             continue;
         }
         let nullable = column.not_kw().is_none();
@@ -918,11 +909,9 @@ pub(crate) fn file_options(
                     formats.join(" and "),
                     format.name()
                 );
-                reader.diagnostics.push(Diagnostic {
-                    range: entry.name,
-                    message,
-                    code: None,
-                });
+                reader
+                    .diagnostics
+                    .push(Diagnostic::new(entry.name, message));
             }
         }
     }

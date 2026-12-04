@@ -689,10 +689,11 @@ fn files_schema(pass: &mut Pass, files: &Files, at: TextRange) -> Option<SchemaR
         }
         None => {
             pass.diagnostics.push(Diagnostic {
-                range: at,
-                message: "The catalog of this analysis reads no files, so the files have no schema"
-                    .to_string(),
                 code: Some(DiagnosticCode::NoFiles),
+                ..Diagnostic::new(
+                    at,
+                    "The catalog of this analysis reads no files, so the files have no schema",
+                )
             });
             None
         }

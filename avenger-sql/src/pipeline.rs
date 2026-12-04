@@ -46,7 +46,11 @@ impl fmt::Display for ScriptError {
                 writeln!(f)?;
             }
             let (line, column) = line_column(&self.text, diagnostic.range.start());
-            write!(f, "{} [at {line}:{column}]", diagnostic.message)?;
+            write!(f, "{}", diagnostic.message)?;
+            if let Some(help) = &diagnostic.help {
+                write!(f, " (help: {help})")?;
+            }
+            write!(f, " [at {line}:{column}]")?;
         }
         Ok(())
     }
@@ -96,9 +100,9 @@ fn script_tree(text: &str) -> Result<SyntaxNode> {
     if !errors.is_empty() {
         let diagnostics = (errors.into_iter())
             .map(|diagnostic| Diagnostic {
-                range: diagnostic.range,
-                message: diagnostic.message.clone(),
-                code: None,
+                help: diagnostic.help.clone(),
+                fixes: diagnostic.fixes.clone(),
+                ..Diagnostic::new(diagnostic.range, diagnostic.message.clone())
             })
             .collect();
         return Err(script_error(text, diagnostics));
@@ -169,10 +173,9 @@ fn outside_project(root: &SyntaxNode) -> Vec<Diagnostic> {
             external
                 || ast::LoadDataStmt::cast(node.clone()).is_some_and(|load| load.scope().is_some())
         })
-        .map(|node| Diagnostic {
-            range: node.text_range(),
-            message: "A chart's own table of files reads URIs relative to the root of a project, so a project runs the chart, as avenger-sql-project's loader does".to_string(),
-            code: None,
-        })
+        .map(|node| Diagnostic::new(
+            node.text_range(),
+            "A chart's own table of files reads URIs relative to the root of a project, so a project runs the chart, as avenger-sql-project's loader does",
+        ))
         .collect()
 }

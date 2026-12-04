@@ -536,11 +536,7 @@ impl Pass<'_> {
                          widget a `domain`, which does not follow its rows"
                     ),
                 };
-                self.warnings.push(Diagnostic {
-                    range: read.range,
-                    message,
-                    code: None,
-                });
+                self.warnings.push(Diagnostic::new(read.range, message));
             }
         }
     }
