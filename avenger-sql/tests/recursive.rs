@@ -153,6 +153,26 @@ async fn a_recursive_union_gives_the_rows_of_googlesql() {
             "FROM u |> WHERE x IN (FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> SELECT n + 1 AS n)) |> SELECT x",
             vec!["| x |", "| 2 |", "| 3 |"],
         ),
+        // A subquery of the term that reads the columns of the last run.
+        (
+            "FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE EXISTS (FROM u |> WHERE u.x = n + 1) |> SELECT n + 1 AS n)",
+            vec!["| n |", "| 1 |", "| 2 |", "| 3 |", "| 4 |"],
+        ),
+        // The reference on the right of a `RIGHT JOIN`, whose rows the join keeps.
+        (
+            "FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (FROM one |> SELECT 1 AS k |> RIGHT JOIN r ON k = r.n |> WHERE n < 3 |> SELECT n + 1 AS n) AS r",
+            vec!["| n |", "| 1 |", "| 2 |", "| 3 |"],
+        ),
+        // `UNPIVOT` over the reference has no rule.
+        (
+            "FROM one |> SELECT 1 AS n, 2 AS m |> RECURSIVE UNION DISTINCT (|> WHERE n < 3 |> UNPIVOT (v FOR k IN (n, m)) |> SELECT v + 1 AS n, v AS m)",
+            vec!["| n | m |", "| 1 | 2 |", "| 2 | 1 |", "| 3 | 2 |"],
+        ),
+        // A recursive union in the body of a table function, over its argument.
+        (
+            "CREATE TEMP TABLE FUNCTION upto(k INT64) AS (FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE n < k |> SELECT n + 1 AS n)); FROM upto(3)",
+            vec!["| n |", "| 1 |", "| 2 |", "| 3 |"],
+        ),
         // A variable in the term.
         (
             "DECLARE k INT64 DEFAULT 4; FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE n < k |> SELECT n + 1 AS n)",
@@ -381,6 +401,8 @@ fn the_rules_reach_a_table_function_and_the_alias_of_the_input() {
     // table after it.
     let text = "FROM (FROM one |> SELECT 1 AS n) AS q |> RECURSIVE UNION ALL (|> WHERE q.n < 3)";
     assert_eq!(error(text).1, "q");
+    let text = "FROM (FROM one |> SELECT 1 AS n) AS q |> RECURSIVE UNION ALL (|> WHERE n < 3 |> SELECT n + 1 AS n) |> SELECT q.n";
+    assert_eq!(error(text).1, "q");
     let text = "FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> SELECT n + 1 AS n) AS r |> JOIN r AS u USING (n)";
     assert_eq!(
         pass::errors(text)[0],
@@ -396,6 +418,22 @@ fn the_rules_reach_a_table_function_and_the_alias_of_the_input() {
         "{:?}",
         pass::errors(text)
     );
+}
+
+/// A query parameter in the term stays a placeholder of the plan.
+#[test]
+fn a_parameter_in_the_term_is_a_placeholder() {
+    let text =
+        "FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE n < ? |> SELECT n + 1 AS n)";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let plan = analysis.plan.expect("a plan");
+    let shown = plan.display_indent().to_string();
+    assert!(shown.contains("$1"), "{shown}");
 }
 
 /// The work tables of a plan have names of their own, the same for the same script, since the
