@@ -8,7 +8,8 @@
 //! [`ChartValue`], which a run computes in their order before the charts.
 //! A value with a [`ChartSchedule`] is that of a statement on a schedule: the graph holds it
 //! between the ticks of its period, a run computes it at no other time, and [`ChartGraph::tick`]
-//! runs the statements that a host says are due.
+//! runs the statements whose periods ended at the time of the tick, which a host gives.
+//! [`ChartGraph::next_tick`] tells a host when the graph next wants a tick.
 //! [`ChartGraph::with_tables`] names the temporary tables with a schedule of the document, each
 //! a [`ChartTable`]: the graph holds the rows of each between the ticks, in a [`TableRows`] that
 //! the plans scan, and a tick gives a table the rows of the plan of its statement.
@@ -26,9 +27,10 @@
 //! graph. The messages of a file are those of [`crate::proto`].
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
     io::Cursor,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use avenger_chart::events::{frame, types, Event};
@@ -69,7 +71,7 @@ use datafusion::{
 use datafusion_proto_common as protobuf;
 use prost::Message;
 
-pub use crate::scheduled::{NewEvents, Scheduled, TableRows};
+pub use crate::scheduled::{KeptStatement, NewEvents, Scheduled, TableRows};
 use crate::{
     cut::{cut_requests, cut_schema, kept_table, scan_under, CutSource, Kept},
     graph::{Nodes, QueryGraph, QueryNode},
@@ -272,6 +274,15 @@ pub struct ChartValue {
 pub enum Period {
     Millis(u64),
     Frame,
+}
+
+/// When a graph next wants a tick of its statements on a schedule: at each frame that the host
+/// draws, or at a time on the clock of the host, which is the time that the host gives
+/// [`ChartGraph::tick`]. A time that passed asks for a tick at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextTick {
+    Frame,
+    At(Duration),
 }
 
 /// The schedule of a value: the position `statement` of its statement among the document's
@@ -701,12 +712,15 @@ struct Schedule {
 }
 
 /// What a graph holds of its statements on a schedule: whether each ran once, as the start of
-/// the graph does, the value of each that ran, by its placeholder without `$`, the value that
-/// each variable held when the latest tick began, by the placeholder of that value, and the
-/// positions of the tables whose rows changed since the latest tick began.
+/// the graph does, the time where the period of each statement with a period of milliseconds
+/// started, by the position of the statement, once a tick gave the graph a time, the value of
+/// each that ran, by its placeholder without `$`, the value that each variable held when the
+/// latest tick began, by the placeholder of that value, and the positions of the tables whose
+/// rows changed since the latest tick began.
 #[derive(Default)]
 struct Held {
     started: bool,
+    starts: HashMap<usize, Duration>,
     values: HashMap<String, ScalarValue>,
     previous: HashMap<String, ScalarValue>,
     moved: BTreeSet<usize>,
@@ -742,22 +756,27 @@ impl Value {
     }
 }
 
+/// A period of `millis` milliseconds as a time: 1 millisecond at least.
+fn period_of(millis: u64) -> Duration {
+    Duration::from_millis(millis.max(1))
+}
+
 /// The statements on a schedule that a computation of a run's inputs runs.
 #[derive(Clone, Copy)]
 enum Due<'a> {
     /// None: each holds its value.
     Nothing,
-    /// Those of the periods.
-    Periods(&'a BTreeSet<Period>),
+    /// Those at the positions, among the statements on a schedule.
+    Statements(&'a BTreeSet<usize>),
     /// Each one, as the start of a graph runs them.
     Every,
 }
 
 impl Due<'_> {
-    fn holds(&self, period: Period) -> bool {
+    fn holds(&self, schedule: Schedule) -> bool {
         match self {
             Due::Nothing => false,
-            Due::Periods(periods) => periods.contains(&period),
+            Due::Statements(statements) => statements.contains(&schedule.statement),
             Due::Every => true,
         }
     }
@@ -2337,7 +2356,7 @@ impl ChartGraph {
         loop {
             // The tables whose statements stand before the value at the position.
             while let Some((index, table)) = tables.next_if(|(_, table)| table.values <= position) {
-                if !first && due.holds(table.schedule.period) {
+                if !first && due.holds(table.schedule) {
                     done.changed |= self.step(index, &params, &selections).await?;
                 }
             }
@@ -2363,7 +2382,7 @@ impl ChartGraph {
                 };
                 params.insert(value.placeholder.clone(), current.clone().into());
             }
-            if !first && due.holds(schedule.period) {
+            if !first && due.holds(schedule) {
                 let events = group.iter().find_map(|value| value.new_events.as_ref());
                 let read = match events {
                     Some(events) => Some(self.fill(events).await),
@@ -2568,12 +2587,63 @@ impl ChartGraph {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The periods of the graph's statements on a schedule, so a host keeps a timer for each
-    /// period of milliseconds, and counts its frames for [`Period::Frame`].
-    pub fn periods(&self) -> BTreeSet<Period> {
-        let schedules = (self.values.iter().filter_map(|value| value.schedule))
-            .chain(self.tables.iter().map(|table| table.schedule));
-        schedules.map(|schedule| schedule.period).collect()
+    /// The schedules of the graph's statements on a schedule. A statement of several
+    /// variables gives its schedule once for each of them.
+    fn schedules(&self) -> impl Iterator<Item = Schedule> + '_ {
+        (self.values.iter().filter_map(|value| value.schedule))
+            .chain(self.tables.iter().map(|table| table.schedule))
+    }
+
+    /// When the graph next wants a tick, or `None` for a graph without a statement on a
+    /// schedule. With a statement of each frame, the graph wants a tick at each frame, and
+    /// the periods of milliseconds end at those ticks. Otherwise it wants one at the earliest
+    /// time where a period ends, and at once while a period has no start, which the first
+    /// tick with a time gives it. A host asks again after each tick.
+    pub fn next_tick(&self) -> Option<NextTick> {
+        let held = self.held();
+        let mut next: Option<Duration> = None;
+        for schedule in self.schedules() {
+            let Period::Millis(millis) = schedule.period else {
+                return Some(NextTick::Frame);
+            };
+            let ends = (held.starts.get(&schedule.statement))
+                .map_or(Duration::ZERO, |start| *start + period_of(millis));
+            next = Some(next.map_or(ends, |next| next.min(ends)));
+        }
+        next.map(NextTick::At)
+    }
+
+    /// The positions of the statements that are due at the time `at` of a tick: each one of
+    /// each frame, and each one whose period of milliseconds ended. The period of such a
+    /// statement then starts again at the latest time where a run of it was due, so a tick
+    /// that comes late does not delay the runs after it, and the periods that passed without
+    /// a run are left out. A period without a start starts at `at`.
+    fn due_at(&self, at: Duration) -> BTreeSet<usize> {
+        let mut held = self.held();
+        let mut due = BTreeSet::new();
+        for schedule in self.schedules() {
+            let Period::Millis(millis) = schedule.period else {
+                due.insert(schedule.statement);
+                continue;
+            };
+            let period = period_of(millis);
+            let start = match held.starts.entry(schedule.statement) {
+                Entry::Occupied(start) => start.into_mut(),
+                Entry::Vacant(start) => {
+                    start.insert(at);
+                    continue;
+                }
+            };
+            // A statement of several variables comes once for each: after the first, the
+            // period that started again has not ended.
+            let Some(passed) = at.checked_sub(*start).filter(|passed| *passed >= period) else {
+                continue;
+            };
+            let into = passed.as_nanos() % period.as_nanos();
+            *start = at.saturating_sub(Duration::from_nanos(into as u64));
+            due.insert(schedule.statement);
+        }
+        due
     }
 
     /// A tick of the statements on a schedule that are `due`, with the clauses `clauses` of
@@ -2599,7 +2669,8 @@ impl ChartGraph {
 
     /// Runs each statement on a schedule once, when the graph has not done so: the start of
     /// the graph, which its first run or its first tick does, and which is a tick of every
-    /// statement. Returns `None` after the start, or whether the rows of a chart can differ.
+    /// statement. The start has no time: the periods start at the first tick with a time.
+    /// Returns `None` after the start, or whether the rows of a chart can differ.
     async fn start(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
@@ -2614,14 +2685,28 @@ impl ChartGraph {
         Ok(Some(self.ticked(clauses, variables, Due::Every).await?))
     }
 
-    /// Runs the statements on a schedule whose periods are `periods`, in the order of the
-    /// document, with the clauses `clauses` of the selections and the values `variables` of
-    /// the variables, as [`ChartGraph::run`] takes them. Each statement reads the values and
-    /// the rows of that time, those of its own variable or table among them, and the graph
-    /// holds its new value or its new rows. Returns whether the rows of a chart can differ, so
-    /// the host runs the graph again: a statement gave its variable another value or its table
-    /// other rows, or a plan without a schedule reads a value or rows of the tick before,
-    /// which changed.
+    /// A tick of the graph at the time `at`: runs the statements on a schedule that are due,
+    /// in the order of the document, with the clauses `clauses` of the selections and the
+    /// values `variables` of the variables, as [`ChartGraph::run`] takes them. Each statement
+    /// reads the values and the rows of that time, those of its own variable or table among
+    /// them, and the graph holds its new value or its new rows. Returns whether the rows of a
+    /// chart can differ, so the host runs the graph again: a statement gave its variable
+    /// another value or its table other rows, or a plan without a schedule reads a value or
+    /// rows of the tick before, which changed.
+    ///
+    /// `at` is a time on a clock of the host that does not go back, from any origin, as the
+    /// time since the host started is. Each tick is a frame of the host, so each statement of
+    /// each frame is due. A statement with a period of milliseconds is due when `at` reaches
+    /// the start of its period plus the period. Its next period then starts at the time where
+    /// the run was due, and not at `at`, so a period of 1000 milliseconds gives a run each
+    /// 1000 milliseconds on average. A tick later than a whole period runs the statement
+    /// once, and the periods that passed without a run are left out. A statement runs once in
+    /// a tick at most, so a period shorter than a frame gives a run at each tick. The first
+    /// tick of a graph starts each period at `at`. [`ChartGraph::next_tick`] tells the host
+    /// when the graph wants its next tick.
+    ///
+    /// A tick where no statement is due does nothing: it is no tick of the graph, and the
+    /// values and the rows of the tick before stay as they are.
     ///
     /// The tick begins with what the graph holds: the rows of each table and the value of
     /// each variable with a schedule are, until the next tick begins, those of the tick
@@ -2629,7 +2714,9 @@ impl ChartGraph {
     ///
     /// A statement that fails ends the tick with its error. Its variables keep their values
     /// and its table keeps its rows, the statements after it do not run, and the statements
-    /// before it keep their new values and rows.
+    /// before it keep their new values and rows. The period of each statement that was due
+    /// started again before the statements ran, so a statement that fails, and one after it,
+    /// is due again when that period ends.
     ///
     /// A host pushes the frames of events that it holds before a tick. A statement that reads
     /// the events reads what its fronts keep of the events so far, and no push runs it. The
@@ -2641,14 +2728,18 @@ impl ChartGraph {
     /// its next tick.
     pub async fn tick(
         &self,
-        periods: &BTreeSet<Period>,
+        at: Duration,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<bool> {
+        let due = self.due_at(at);
         if let Some(changed) = self.start(clauses, variables).await? {
             return Ok(changed);
         }
-        self.ticked(clauses, variables, Due::Periods(periods)).await
+        if due.is_empty() {
+            return Ok(false);
+        }
+        (self.ticked(clauses, variables, Due::Statements(&due))).await
     }
 
     /// The values that the graph holds of its statements on a schedule, by the names of their
@@ -2669,19 +2760,30 @@ impl ChartGraph {
 
     /// What the graph holds of its statements on a schedule: the value of each variable of a
     /// `SET`, as [`ChartGraph::scheduled_values`] gives it, and the rows of each table, each
-    /// with the number of the log's events that the runs of its statement have read.
+    /// with the number of the log's events that the runs of its statement have read, and
+    /// with the start of the period of its statement.
     pub async fn scheduled(&self) -> Scheduled {
         let read = |events: &Option<NewEvents>| events.as_ref().map_or(0, NewEvents::read);
+        let starts = self.held().starts.clone();
         let mut kept = Scheduled::default();
         let values = self.scheduled_values();
-        for value in self.values.iter().filter(|value| value.schedule.is_some()) {
-            if let Some(current) = values.get(&value.name) {
-                let held = (current.clone(), read(&value.new_events));
-                kept.values.insert(value.name.clone(), held);
-            }
+        for value in &self.values {
+            let (Some(schedule), Some(current)) = (value.schedule, values.get(&value.name)) else {
+                continue;
+            };
+            let held = KeptStatement {
+                held: current.clone(),
+                read: read(&value.new_events),
+                start: starts.get(&schedule.statement).copied(),
+            };
+            kept.values.insert(value.name.clone(), held);
         }
         for table in &self.tables {
-            let held = (table.rows.rows().await, read(&table.new_events));
+            let held = KeptStatement {
+                held: table.rows.rows().await,
+                read: read(&table.new_events),
+                start: starts.get(&table.schedule.statement).copied(),
+            };
             kept.rows.insert(table.name.clone(), held);
         }
         kept
@@ -2691,35 +2793,42 @@ impl ChartGraph {
     /// variables and of their tables, as a host does that kept it from the graph of the
     /// document before a reload. A value of another type than its variable's is left out, and
     /// so are the rows of other columns than their table's: such a statement starts as the
-    /// document writes it, and its first run reads every event so far. The start of the graph
-    /// then runs each statement once from what it holds.
+    /// document writes it, its first run reads every event so far, and its period starts at
+    /// the next tick. The start of the graph then runs each statement once from what it
+    /// holds. The period of a statement that takes what `kept` holds goes on from its start,
+    /// on the clock of the ticks of the graph before, which is the clock of this graph's.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
-        for value in self.values.iter().filter(|value| value.schedule.is_some()) {
-            let (Some((kept, read)), Some(first)) = (kept.values.get(&value.name), &value.first)
+        for value in &self.values {
+            let (Some(schedule), Some(kept), Some(first)) =
+                (value.schedule, kept.values.get(&value.name), &value.first)
             else {
                 continue;
             };
-            if kept.data_type() == first.data_type() {
-                let held = (value.placeholder.clone(), kept.clone());
-                self.held().values.extend([held]);
+            if kept.held.data_type() == first.data_type() {
+                let mut held = self.held();
+                (held.values).insert(value.placeholder.clone(), kept.held.clone());
+                held.starts
+                    .extend(kept.start.map(|start| (schedule.statement, start)));
                 if let Some(events) = &value.new_events {
-                    events.set_read(*read);
+                    events.set_read(kept.read);
                 }
             }
         }
         for (index, table) in self.tables.iter().enumerate() {
-            let Some((rows, read)) = kept.rows.get(&table.name) else {
+            let Some(kept) = kept.rows.get(&table.name) else {
                 continue;
             };
-            if !table.rows.fits(rows) {
+            if !table.rows.fits(&kept.held) {
                 continue;
             }
-            if let Ok(true) = table.rows.set(rows).await {
+            if let Ok(true) = table.rows.set(&kept.held).await {
                 self.store.provider_changed(&table.rows.now());
                 self.held().moved.insert(index);
             }
+            let start = kept.start.map(|start| (table.schedule.statement, start));
+            self.held().starts.extend(start);
             if let Some(events) = &table.new_events {
-                events.set_read(*read);
+                events.set_read(kept.read);
             }
         }
     }

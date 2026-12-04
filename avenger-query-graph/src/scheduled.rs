@@ -9,6 +9,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use avenger_streaming::EventLog;
@@ -183,16 +184,28 @@ impl NewEvents {
 
 /// What a graph holds of its statements on a schedule between their ticks, as a host keeps it
 /// across a reload of its document, for the graph of the document after the reload: the
-/// counter of a document goes on, and its tables keep their rows, through an edit of its file.
+/// counter of a document goes on, its tables keep their rows, and each period goes on from
+/// its start, through an edit of its file.
 #[derive(Clone, Debug, Default)]
 pub struct Scheduled {
-    /// The value of each variable of a `SET` with a schedule, by the name of the variable,
-    /// with the number of the log's events that the runs of its statement have read, which is
-    /// 0 for a statement that does not read the events since its last tick.
-    pub values: BTreeMap<String, (ScalarValue, usize)>,
-    /// The rows of each temporary table with a schedule, by the name of the table, with the
-    /// number of the log's events that the runs of its statement have read, likewise.
-    pub rows: BTreeMap<String, (Vec<RecordBatch>, usize)>,
+    /// What the graph holds of each variable of a `SET` with a schedule, by the name of the
+    /// variable, with its value.
+    pub values: BTreeMap<String, KeptStatement<ScalarValue>>,
+    /// What the graph holds of each temporary table with a schedule, by the name of the
+    /// table, with its rows.
+    pub rows: BTreeMap<String, KeptStatement<Vec<RecordBatch>>>,
+}
+
+/// What a graph holds of one statement on a schedule: the value of its variable or the rows of
+/// its table, `held`, the number `read` of the log's events that the runs of the statement
+/// have read, which is 0 for a statement that does not read the events since its last tick,
+/// and the time `start` where its period of milliseconds started, on the clock of the host's
+/// ticks, once a tick gave the graph a time.
+#[derive(Clone, Debug)]
+pub struct KeptStatement<T> {
+    pub held: T,
+    pub read: usize,
+    pub start: Option<Duration>,
 }
 
 impl Scheduled {

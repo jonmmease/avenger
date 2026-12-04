@@ -25,12 +25,14 @@
 //!
 //! A window follows the statements with a schedule of its script, the `SET`s and the temporary
 //! tables, through the same graph, which holds the value or the rows of each one between its
-//! ticks. The window tells the session the periods that are due, the session gives the graph
-//! the frames of events that the window held and then the tick, and it runs the graph again
-//! when a statement gave its variable another value or its table other rows. A run that gives
+//! ticks. The window tells the session the time of a tick, the session gives the graph the
+//! frames of events that the window held and then the tick, in which the graph runs the
+//! statements that are due at that time, and it runs the graph again when a statement gave
+//! its variable another value or its table other rows. A run that gives
 //! the rows of the run before shows nothing. The values and the rows hold through the edits of
-//! the chart's files and through a project that opens again: the graph of the next run starts
-//! from them, and runs each statement once, as every graph does at its start. A table whose
+//! the chart's files and through a project that opens again, and so does the start of each
+//! period: the graph of the next run starts from them, and runs each statement once, as every
+//! graph does at its start. A table whose
 //! columns an edit changed starts without a row. A table without charts follows no schedule.
 //!
 //! A window shows a query with the queries of its file that change it and that it changes, as
@@ -50,9 +52,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use avenger_chart::results::QueryResult;
-use avenger_query_graph::chart_graph::{ChartGraph, Period, Scheduled};
+use avenger_query_graph::chart_graph::{ChartGraph, NextTick, Scheduled};
 use avenger_sql_project::{
     charts_to_run, connected_queries,
     qmd::{OutlineItem, Qmd},
@@ -358,11 +361,12 @@ impl Session {
         self.graph().is_some_and(ChartGraph::reads_events)
     }
 
-    /// The periods of the statements with a schedule of the graph of the last run, so the
-    /// window keeps a timer for each period of milliseconds, and tells the session its frames
-    /// for the period of each frame. A table without charts has no graph, so it has no schedule.
-    pub fn periods(&self) -> BTreeSet<Period> {
-        self.graph().map(ChartGraph::periods).unwrap_or_default()
+    /// When the graph of the last run next wants a tick of its statements with a schedule: at
+    /// each frame of the window, or at a time on the clock of the window's ticks. A graph
+    /// without such a statement wants none, and a table without charts has no graph. The
+    /// window asks again after each tick and after each change of the chart's files.
+    pub fn next_tick(&self) -> Option<NextTick> {
+        self.graph().and_then(ChartGraph::next_tick)
     }
 
     /// What the frames `frames` of the events of the window's charts do to the chart, in the
@@ -372,19 +376,21 @@ impl Session {
     /// without a graph. The log holds through the edits of the chart's files, and through a
     /// project that opens again.
     pub async fn pushed(&mut self, frames: Vec<RecordBatch>) -> Option<Outcome> {
-        self.ticked(frames, &BTreeSet::new()).await
+        self.ticked(frames, None).await
     }
 
-    /// What a tick of the statements with a schedule whose periods are `periods` does to the
-    /// chart, after the frames `frames` of the events that the window held, which go to the
-    /// graph first, as [`Session::pushed`] gives them. The graph runs the statements that are
-    /// due, and when one gave its variable another value or its table other rows, or a frame
-    /// changed a table that the graph reads, the graph runs again, once. A run that gives the
-    /// rows of the run before shows nothing, as a tick whose values come out the same does.
+    /// What a tick of the statements with a schedule at the time `at` does to the chart,
+    /// after the frames `frames` of the events that the window held, which go to the graph
+    /// first, as [`Session::pushed`] gives them. `at` is a time on the clock of the window's
+    /// ticks, and without one the frames go to the graph and no statement runs. The graph
+    /// runs the statements that are due at the time, and when one gave its variable another
+    /// value or its table other rows, or a frame changed a table that the graph reads, the
+    /// graph runs again, once. A run that gives the rows of the run before shows nothing, as
+    /// a tick whose values come out the same does.
     pub async fn ticked(
         &mut self,
         frames: Vec<RecordBatch>,
-        periods: &BTreeSet<Period>,
+        at: Option<Duration>,
     ) -> Option<Outcome> {
         let graph = self.graph()?;
         let mut changed = false;
@@ -395,8 +401,8 @@ impl Session {
                 Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
             }
         }
-        if !periods.is_empty() {
-            let ticked = graph.tick(periods, &self.selections, &self.variables);
+        if let Some(at) = at {
+            let ticked = graph.tick(at, &self.selections, &self.variables);
             match ticked.await {
                 Ok(ticked) => changed |= ticked,
                 Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
