@@ -10,6 +10,7 @@ readme = "README.md"
 async-trait = { workspace = true }
 avenger-chart-datafusion = { path = "../avenger-chart-datafusion" }
 avenger-common = { path = "../avenger-common" }
+avenger-datafusion-recursive = { path = "../avenger-datafusion-recursive" }
 avenger-selection = { path = "../avenger-selection" }
 avenger-selection-datafusion = { path = "../avenger-selection-datafusion" }
 datafusion = { workspace = true }

@@ -164,7 +164,7 @@ A cut goes below each operator that reads an input that the operators below it d
 Some subplans are never cut:
 
 - A subplan that calls a volatile or stable function stays with the operator that reads it, and its node is computed on every run.
-- Nothing inside a recursive query is cut, and inside a subquery expression only a table scan is cut, since the subquery's other operators can read the columns of the query outside it.
-- A table scan is a node of its own only when its source's scans are materialized, as every scan of a graph that bakes is, inside a subquery expression too, so the extent of a `bin` over the rows of a selection reads a node, not a file.
+- Inside a recursive query, of DataFusion or of avenger-datafusion-recursive, and inside a subquery expression, only a table scan is cut. The term of a recursion reads the work table that its execution fills, so no subplan that holds the scan of the work table is a node, and the work table is no source. A subquery's other operators can read the columns of the query outside it.
+- A table scan is a node of its own only when its source's scans are materialized, as every scan of a graph that bakes is, inside a subquery expression and a recursive query too, so the extent of a `bin` over the rows of a selection reads a node, not a file.
 
 Each node is bound and optimized apart from the others, so a filter that reads an input never moves through a cut. A cut that the optimizer removes, such as one below a filter that is false, does not run. The optimizer removes a cut only for a value that it sees (see [Prepared plans](#prepared-plans)): the node below `LIMIT $rows` runs when the value of `$rows` is 0, and the node below `WHERE $shown` runs when the value of `$shown` is false. A cached result keeps the order of its rows, so a sort below a cut and a limit above it select the same rows as the plan without the cut.

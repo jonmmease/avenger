@@ -1202,6 +1202,45 @@ async fn a_document_follows_the_variable_of_its_widget() {
     }
 }
 
+/// A chart whose recursive union reads the variable of a widget, as the depth's bound and in a
+/// filter of a term that scans the table `events`, follows the variable in the live graph, the
+/// graph baked, and the graph of the baked graph's file.
+#[tokio::test]
+async fn a_recursion_follows_the_variable_of_its_widget() {
+    let (_root, project) = one_partition().await;
+    let texts = [
+        "DECLARE most INT64 DEFAULT 2;\n\
+         FROM events |> AGGREGATE slider(most, domain => [0, 5], step => 1, id => 'most') AS controls",
+        "DECLARE most INT64 DEFAULT 2;\n\
+         FROM events |> WHERE v = 1 |> SELECT v \
+         |> RECURSIVE UNION ALL WITH DEPTH MAX most \
+         (FROM r |> JOIN events AS e ON e.v = r.v + 1 |> WHERE e.v < most + 3 |> SELECT e.v) AS r \
+         |> AGGREGATE mark_bar(x => v, y => COUNT(*)) AS chart",
+    ];
+    let mut queries = Vec::new();
+    for text in texts {
+        queries.push(project.run_chart(CHART, text).await.unwrap());
+    }
+    let most =
+        |value: i64| Overrides::from([("most".to_string(), ScalarValue::Int64(Some(value)))]);
+    for graph in three_graphs(&queries).await {
+        let mut seen = Vec::new();
+        for value in [2, 4, 1, 2] {
+            let ran = (graph
+                .run(&Default::default(), &graph_values(&most(value)), None)
+                .await)
+                .unwrap();
+            let native = project.run_chart_with(CHART, texts[1], &most(value)).await;
+            let native = chart_bytes(&native.unwrap().collect().await.unwrap());
+            assert_eq!(chart_bytes(&ran[1]), native, "most = {value}");
+            seen.push(chart_bytes(&ran[1]));
+        }
+        assert_ne!(seen[0], seen[1]);
+        assert_ne!(seen[1], seen[2]);
+        assert_eq!(seen[0], seen[3]);
+    }
+}
+
 /// The file of the graph of [`FOLLOWING`] holds the plans of the charts that read the variable,
 /// and not the plan of the widget's own chart, the variable with its first value, and the plan
 /// of each value that a `SET` computes from it.

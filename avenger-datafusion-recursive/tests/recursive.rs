@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use avenger_datafusion_recursive::{
-    Depth, ITERATION_LIMIT, RecursiveExtensionPlanner, data_schema, recursive, work_table,
+    Depth, ITERATION_LIMIT, RecursiveExtensionPlanner, RecursiveNode, data_schema, recursive,
+    work_table,
 };
 use avenger_datafusion_shared::{GuardedPushDownFilter, SharedExtensionPlanner, shared};
 use datafusion::arrow::util::pretty::pretty_format_batches;
@@ -14,7 +15,7 @@ use datafusion::common::Result;
 use datafusion::common::{ParamValues, ScalarValue};
 use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::context::QueryPlanner;
-use datafusion::logical_expr::{LogicalPlan, lit, placeholder};
+use datafusion::logical_expr::{Extension, LogicalPlan, lit, placeholder};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
 use datafusion::prelude::SessionContext;
@@ -221,6 +222,48 @@ async fn a_bound_of_a_placeholder_takes_its_parameter() -> Result<()> {
         let bound = plan.clone().with_param_values(params)?;
         assert_eq!(lines(&rows(&ctx, bound).await?), want);
     }
+    Ok(())
+}
+
+/// The node of the bytes of a node, over its inputs, is the node, with a bound of a placeholder
+/// that still takes its parameter.
+#[tokio::test]
+async fn the_bytes_of_a_node_give_the_node() -> Result<()> {
+    let ctx = context();
+    let bounded = Some(Depth {
+        column: "depth".to_string(),
+        lower: lit(1i64),
+        upper: Some(placeholder("$max")),
+    });
+    let plan = recursion(
+        &ctx,
+        "t",
+        "w",
+        "SELECT 0 AS n",
+        "SELECT n + 1 AS n FROM w",
+        true,
+        bounded,
+    )
+    .await?;
+    let LogicalPlan::Extension(extension) = &plan else {
+        panic!("a recursion: {plan}");
+    };
+    let node = extension
+        .node
+        .as_any()
+        .downcast_ref::<RecursiveNode>()
+        .unwrap();
+    let read = RecursiveNode::from_bytes(&node.to_bytes()?, node.base.clone(), node.term.clone())?;
+    assert_eq!((&read.name, read.distinct), (&node.name, node.distinct));
+    let read = LogicalPlan::Extension(Extension {
+        node: Arc::new(read),
+    });
+    let params = ParamValues::Map(HashMap::from([(
+        "max".to_string(),
+        ScalarValue::Int64(Some(2)).into(),
+    )]));
+    let bound = read.with_param_values(params)?;
+    assert_eq!(lines(&rows(&ctx, bound).await?), ["n depth", "1 1", "2 2"]);
     Ok(())
 }
 

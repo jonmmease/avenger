@@ -92,6 +92,17 @@ pub trait HostCodec: Debug + Send + Sync {
     ) -> Result<Arc<dyn UserDefinedLogicalNode>> {
         not_impl_err!("the host {} has no extension nodes", self.name())
     }
+
+    /// The bytes of `table`, when it is one of the host's tables that a plan scans and that hold
+    /// no rows of a source, such as the work table of a recursion.
+    fn encode_table(&self, _table: &dyn TableProvider) -> Option<Result<Vec<u8>>> {
+        None
+    }
+
+    /// The table of `bytes`, which the host wrote, with the schema `schema`.
+    fn decode_table(&self, _bytes: &[u8], _schema: SchemaRef) -> Result<Arc<dyn TableProvider>> {
+        not_impl_err!("the host {} has no tables", self.name())
+    }
 }
 
 /// The hosts whose functions and nodes a session's plans hold. A session holds them as an
@@ -319,13 +330,25 @@ impl LogicalExtensionCodec for PlanCodec {
         HostNode { host, bytes }.encode(buf).map_err(invalid)
     }
 
+    // A table travels as the four bytes of its position, or as `HOST` and the bytes that its
+    // host wrote, which are more.
     fn try_decode_table_provider(
         &self,
         buf: &[u8],
         table_ref: &TableReference,
-        _schema: SchemaRef,
+        schema: SchemaRef,
         _ctx: &TaskContext,
     ) -> Result<Arc<dyn TableProvider>> {
+        if let Some((&HOST, bytes)) = buf.split_first().filter(|_| buf.len() != 4) {
+            let decoded = HostNode::decode(bytes).map_err(invalid)?;
+            let Some(host) = (self.hosts.0.iter()).find(|host| host.name() == decoded.host) else {
+                return not_impl_err!(
+                    "a table of the host {}, which the reader lacks",
+                    decoded.host
+                );
+            };
+            return host.decode_table(&decoded.bytes, schema);
+        }
         let position = <[u8; 4]>::try_from(buf).map(u32::from_le_bytes);
         match position.ok().and_then(|at| self.tables.get(at as usize)) {
             Some(table) => Ok(table.clone()),
@@ -339,14 +362,24 @@ impl LogicalExtensionCodec for PlanCodec {
         node: Arc<dyn TableProvider>,
         buf: &mut Vec<u8>,
     ) -> Result<()> {
-        let position = (self.tables.iter()).position(|table| Arc::ptr_eq(table, &node));
-        match position {
-            Some(position) => {
-                buf.extend((position as u32).to_le_bytes());
-                Ok(())
-            }
-            None => not_impl_err!("the plan scans {table_ref}, which is not one of its tables"),
+        if let Some(position) = (self.tables.iter()).position(|table| Arc::ptr_eq(table, &node)) {
+            buf.extend((position as u32).to_le_bytes());
+            return Ok(());
         }
+        let encoded = (self.hosts.0.iter()).find_map(|host| {
+            let bytes = host.encode_table(node.as_ref())?;
+            Some((host.name().to_string(), bytes))
+        });
+        let Some((host, bytes)) = encoded else {
+            return not_impl_err!("the plan scans {table_ref}, which is not one of its tables");
+        };
+        buf.push(HOST);
+        HostNode {
+            host,
+            bytes: bytes?,
+        }
+        .encode(buf)
+        .map_err(invalid)
     }
 
     fn try_decode_udf(&self, name: &str, buf: &[u8]) -> Result<Arc<ScalarUDF>> {

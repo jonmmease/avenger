@@ -33,9 +33,10 @@ use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::{DFSchema, DFSchemaRef, Result, ScalarValue, plan_err};
 use datafusion::datasource::{TableType, provider_as_source};
+use datafusion::logical_expr::expr::Placeholder;
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::{
-    Expr, Extension, LogicalPlan, LogicalPlanBuilder, UserDefinedLogicalNode,
+    Expr, ExprSchemable, Extension, LogicalPlan, LogicalPlanBuilder, UserDefinedLogicalNode,
     UserDefinedLogicalNodeCore, lit,
 };
 use datafusion::physical_plan::ExecutionPlan;
@@ -159,11 +160,29 @@ pub fn data_schema(base: &LogicalPlan) -> SchemaRef {
 /// A scan of the work table of the recursion `name`, whose rows have the schema `data`, as
 /// [`data_schema`] gives it, and the qualifier `name`.
 pub fn work_table(name: &str, data: SchemaRef) -> Result<LogicalPlan> {
-    let provider = Arc::new(WorkTable {
+    LogicalPlanBuilder::scan(
+        name,
+        provider_as_source(work_table_provider(name, data)),
+        None,
+    )?
+    .build()
+}
+
+/// The provider of the work table of the recursion `name`, whose rows have the schema `data`: what
+/// a codec reads of a scan of it.
+pub fn work_table_provider(name: &str, data: SchemaRef) -> Arc<dyn TableProvider> {
+    Arc::new(WorkTable {
         name: name.to_string(),
         data,
-    });
-    LogicalPlanBuilder::scan(name, provider_as_source(provider), None)?.build()
+    })
+}
+
+/// The name of the recursion whose work table `provider` is, when it is one: what a codec writes
+/// of a scan of it. A work table is no source, so a plan that runs away from the session that
+/// planned it takes the name in place of the rows of a table.
+pub fn work_table_name(provider: &dyn TableProvider) -> Option<&str> {
+    let table = (provider as &dyn std::any::Any).downcast_ref::<WorkTable>()?;
+    Some(&table.name)
 }
 
 /// The recursion of `base` and `term`, whose term reads the rows of the iteration before it
@@ -176,44 +195,57 @@ pub fn recursive(
     distinct: bool,
     depth: Option<Depth>,
 ) -> Result<LogicalPlan> {
-    let data = data_schema(&base);
-    let term_fields = term.schema().fields();
-    if term_fields.len() != data.fields().len() {
-        return plan_err!(
-            "the term of the recursion {name} has {} columns, and its base has {}",
-            term_fields.len(),
-            data.fields().len()
-        );
-    }
-    for (index, (field, term_field)) in data.fields().iter().zip(term_fields).enumerate() {
-        if field.data_type() != term_field.data_type() {
-            return plan_err!(
-                "the column {} of the term of the recursion {name} is {}, and of its base {}",
-                index + 1,
-                term_field.data_type(),
-                field.data_type()
-            );
-        }
-    }
-    let mut fields: Vec<Field> = (data.fields().iter())
-        .map(|field| field.as_ref().clone())
-        .collect();
-    if let Some(depth) = &depth {
-        if data
-            .fields()
-            .iter()
-            .any(|field| *field.name() == depth.column)
-        {
-            return plan_err!(
-                "the depth of the recursion {name} is named {}, as a column of its base",
-                depth.column
-            );
-        }
-        fields.push(Field::new(&depth.column, DataType::Int64, false));
-    }
-    let schema = Arc::new(DFSchema::try_from(Schema::new(fields))?);
+    let node = RecursiveNode::try_new(name, base, term, distinct, depth)?;
     Ok(LogicalPlan::Extension(Extension {
-        node: Arc::new(RecursiveNode {
+        node: Arc::new(node),
+    }))
+}
+
+impl RecursiveNode {
+    fn try_new(
+        name: &str,
+        base: LogicalPlan,
+        term: LogicalPlan,
+        distinct: bool,
+        depth: Option<Depth>,
+    ) -> Result<RecursiveNode> {
+        let data = data_schema(&base);
+        let term_fields = term.schema().fields();
+        if term_fields.len() != data.fields().len() {
+            return plan_err!(
+                "the term of the recursion {name} has {} columns, and its base has {}",
+                term_fields.len(),
+                data.fields().len()
+            );
+        }
+        for (index, (field, term_field)) in data.fields().iter().zip(term_fields).enumerate() {
+            if field.data_type() != term_field.data_type() {
+                return plan_err!(
+                    "the column {} of the term of the recursion {name} is {}, and of its base {}",
+                    index + 1,
+                    term_field.data_type(),
+                    field.data_type()
+                );
+            }
+        }
+        let mut fields: Vec<Field> = (data.fields().iter())
+            .map(|field| field.as_ref().clone())
+            .collect();
+        if let Some(depth) = &depth {
+            if data
+                .fields()
+                .iter()
+                .any(|field| *field.name() == depth.column)
+            {
+                return plan_err!(
+                    "the depth of the recursion {name} is named {}, as a column of its base",
+                    depth.column
+                );
+            }
+            fields.push(Field::new(&depth.column, DataType::Int64, false));
+        }
+        let schema = Arc::new(DFSchema::try_from(Schema::new(fields))?);
+        Ok(RecursiveNode {
             name: name.to_string(),
             base,
             term,
@@ -221,8 +253,121 @@ pub fn recursive(
             depth,
             data,
             schema,
-        }),
-    }))
+        })
+    }
+
+    /// The bytes of the node without its inputs, which [`RecursiveNode::from_bytes`] reads: its
+    /// name, `DISTINCT`, and its depth. A bound travels as its value, or as the id of its
+    /// placeholder, which a run binds.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        put_text(&mut bytes, &self.name);
+        bytes.push(self.distinct as u8);
+        if let Some(depth) = &self.depth {
+            bytes.push(1);
+            put_text(&mut bytes, &depth.column);
+            put_bound(&mut bytes, &depth.lower)?;
+            match &depth.upper {
+                Some(upper) => {
+                    bytes.push(1);
+                    put_bound(&mut bytes, upper)?;
+                }
+                None => bytes.push(0),
+            }
+        } else {
+            bytes.push(0);
+        }
+        Ok(bytes)
+    }
+
+    /// The node of `bytes`, which [`RecursiveNode::to_bytes`] wrote, over `base` and `term`.
+    pub fn from_bytes(bytes: &[u8], base: LogicalPlan, term: LogicalPlan) -> Result<RecursiveNode> {
+        let mut bytes = Bytes(bytes);
+        let name = bytes.text()?;
+        let distinct = bytes.byte()? == 1;
+        let depth = match bytes.byte()? {
+            1 => Some(Depth {
+                column: bytes.text()?,
+                lower: bytes.bound()?,
+                upper: match bytes.byte()? {
+                    1 => Some(bytes.bound()?),
+                    _ => None,
+                },
+            }),
+            _ => None,
+        };
+        RecursiveNode::try_new(&name, base, term, distinct, depth)
+    }
+}
+
+fn put_text(bytes: &mut Vec<u8>, text: &str) {
+    bytes.extend((text.len() as u32).to_le_bytes());
+    bytes.extend(text.as_bytes());
+}
+
+/// The bytes of a bound: `0` and its value, or `1` and the id of its placeholder.
+fn put_bound(bytes: &mut Vec<u8>, bound: &Expr) -> Result<()> {
+    if let Some(id) = placeholder(bound) {
+        bytes.push(1);
+        put_text(bytes, id);
+        return Ok(());
+    }
+    match constant(bound)?.cast_to(&DataType::Int64)? {
+        ScalarValue::Int64(Some(value)) => {
+            bytes.push(0);
+            bytes.extend(value.to_le_bytes());
+            Ok(())
+        }
+        _ => plan_err!("a bound of WITH DEPTH is not NULL"),
+    }
+}
+
+/// The id of the placeholder that `expr` is, under aliases and casts.
+fn placeholder(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Placeholder(placeholder) => Some(&placeholder.id),
+        Expr::Alias(alias) => placeholder(&alias.expr),
+        Expr::Cast(cast) => placeholder(&cast.expr),
+        _ => None,
+    }
+}
+
+/// The bytes of a node that [`RecursiveNode::from_bytes`] reads, from the start.
+struct Bytes<'a>(&'a [u8]);
+
+impl Bytes<'_> {
+    fn take(&mut self, count: usize) -> Result<&[u8]> {
+        if self.0.len() < count {
+            return plan_err!("the bytes of a recursion end before the node");
+        }
+        let (taken, rest) = self.0.split_at(count);
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn text(&mut self) -> Result<String> {
+        let length = u32::from_le_bytes(self.take(4)?.try_into().expect("four bytes"));
+        match String::from_utf8(self.take(length as usize)?.to_vec()) {
+            Ok(text) => Ok(text),
+            Err(_) => plan_err!("the bytes of a recursion hold a name that is not UTF-8"),
+        }
+    }
+
+    fn bound(&mut self) -> Result<Expr> {
+        match self.byte()? {
+            1 => Ok(
+                Expr::Placeholder(Placeholder::new_with_field(self.text()?, None))
+                    .cast_to(&DataType::Int64, &DFSchema::empty())?,
+            ),
+            _ => Ok(lit(i64::from_le_bytes(
+                self.take(8)?.try_into().expect("eight bytes"),
+            ))),
+        }
+    }
 }
 
 impl PartialOrd for RecursiveNode {
