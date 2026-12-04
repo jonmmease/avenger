@@ -619,6 +619,27 @@ fn a_with_name_hides_the_reads_after_it_in_its_query() {
             (names("sales"), "sales".to_string()),
         ]
     );
+
+    // A name of a pipe `WITH` in a branch of an `IF` reads it in the branch alone, so a read after
+    // the `IF` reads the table.
+    const BRANCH: &str = "CREATE VIEW v AS (
+  FROM host
+  |> IF TRUE THEN (|> WITH sales AS (FROM host) |> JOIN sales USING (region)) ELSE ()
+  |> JOIN sales USING (region)
+)";
+    let branch = graph(&[("a.sql", BRANCH), z]);
+    assert_eq!(branch.dependencies("a.sql"), ["z.sql"]);
+    let last = *offsets(BRANCH, "sales").last().unwrap();
+    let host = offsets(BRANCH, "host");
+    assert_eq!(read_offsets(&branch, "a.sql"), [host[0], host[1], last]);
+    assert_eq!(
+        table_reads(BRANCH),
+        [
+            (names("host"), "host".to_string()),
+            (names("host"), "host".to_string()),
+            (names("sales"), "sales".to_string()),
+        ]
+    );
 }
 
 #[test]

@@ -217,16 +217,20 @@ fn with_scopes(root: &SyntaxNode) -> Vec<(Vec<String>, TextRange)> {
 }
 
 /// The names of the pipe `WITH`s in `root`, with the range of each scope. The name of each query
-/// of a pipe `WITH` reads it from the end of its query to the end of the query that holds the
-/// `WITH`, which holds the later queries of the `WITH` and the pipe operators after it, and from
-/// the start of the `WITH` with `RECURSIVE`.
+/// of a pipe `WITH` reads it from the end of its query to the end of the query or the subpipeline
+/// that holds the `WITH`, such as a branch of an `IF` or the term of a recursive union, which
+/// holds the later queries of the `WITH` and the pipe operators after it, and from the start of
+/// the `WITH` with `RECURSIVE`.
 pub(crate) fn pipe_with_scopes(root: &SyntaxNode) -> Vec<(Vec<String>, TextRange)> {
     let mut scopes = Vec::new();
     for with in root.descendants().filter_map(ast::PipeWith::cast) {
-        let Some(query) = with.syntax().ancestors().find_map(ast::Query::cast) else {
+        let holder = with.syntax().ancestors().find(|node| {
+            ast::Query::can_cast(node.kind()) || ast::Subpipeline::can_cast(node.kind())
+        });
+        let Some(holder) = holder else {
             continue;
         };
-        let end = query.syntax().text_range().end();
+        let end = holder.text_range().end();
         for named in with.named_queries() {
             let Some(name) = named.name().and_then(|name| name.text()) else {
                 continue;
