@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use avenger_datafusion_if::{leaf_name, IfNode};
 use avenger_datafusion_recursive::{work_table_name, RecursiveNode};
 use avenger_selection_datafusion::{
     preaggregate::{prepare, Focus, Strategy},
@@ -546,7 +547,9 @@ impl<'a> Builder<'a> {
     /// them replaced by a scan of the cut's node. Inside a recursive query, of DataFusion or of
     /// avenger-datafusion-recursive, only the scans of sources are cut, as inside a subquery
     /// expression: its term reads the work table that the query's execution fills, so no subplan
-    /// that holds the scan of the work table is a node.
+    /// that holds the scan of the work table is a node. The branches of an `IF` are cut as a term
+    /// is, since they read the leaf that the choice of the branch fills, and only the chosen branch
+    /// runs. Its input and its selector are cut as any input is.
     fn cut_below(
         &mut self,
         op: &LogicalPlan,
@@ -564,14 +567,18 @@ impl<'a> Builder<'a> {
                 return cut_scan(op, inputs.len() - 1);
             }
         }
-        let recursive = recursive
-            || match op {
-                LogicalPlan::RecursiveQuery(_) => true,
-                LogicalPlan::Extension(extension) => extension.node.as_any().is::<RecursiveNode>(),
-                _ => false,
-            };
+        let (term, branches) = match op {
+            LogicalPlan::RecursiveQuery(_) => (true, false),
+            LogicalPlan::Extension(extension) => {
+                let node = extension.node.as_any();
+                (node.is::<RecursiveNode>(), node.is::<IfNode>())
+            }
+            _ => (false, false),
+        };
         let mut children = Vec::new();
-        for child in op.inputs() {
+        for (index, child) in op.inputs().into_iter().enumerate() {
+            // The inputs of an `IF` are its input, its selector, and its branches.
+            let recursive = recursive || term || (branches && index >= 2);
             if !recursive && self.cuts(op, child)? {
                 let node = self.node(child)?;
                 inputs.push(node);
@@ -599,11 +606,13 @@ impl<'a> Builder<'a> {
     /// Whether a cut reads the scan `scan` alone as a node, inside a subquery expression or a
     /// recursive query: the scan of a source, with no filter and no fetch, of a graph that bakes
     /// or of a table that the store materializes. The work table of a recursion, avenger's or
-    /// DataFusion's, is no source.
+    /// DataFusion's, and the leaf of an `IF` are no sources.
     fn cuts_scan(&self, scan: &TableScan) -> bool {
         let source = |provider: Arc<dyn TableProvider>| {
             let any = provider.as_ref() as &dyn std::any::Any;
-            work_table_name(provider.as_ref()).is_none() && !any.is::<CteWorkTable>()
+            work_table_name(provider.as_ref()).is_none()
+                && leaf_name(provider.as_ref()).is_none()
+                && !any.is::<CteWorkTable>()
         };
         scan.source.as_ref().downcast_ref::<CutSource>().is_none()
             && scan.filters.is_empty()
