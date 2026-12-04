@@ -870,6 +870,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "avenger-datafusion-recursive"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "avenger-datafusion-shared",
+ "datafusion",
+ "futures",
+ "tokio",
+]
+
+[[package]]
 name = "avenger-datafusion-shared"
 version = "0.1.0"
 dependencies = [
@@ -1377,6 +1388,7 @@ dependencies = [
  "avenger-chart",
  "avenger-chart-datafusion",
  "avenger-chart-eval",
+ "avenger-datafusion-recursive",
  "avenger-datafusion-shared",
  "avenger-datafusion-transforms",
  "avenger-format",

@@ -19,8 +19,8 @@
 //! diagnostics, each at its range.
 //!
 //! [`register`] adds what the plans of the transforms need to run to a session: [`QueryPlanner`],
-//! which plans `impute` and the inputs that a plan shares, and the optimizer rules of shared inputs
-//! and of groups by a struct.
+//! which plans `impute`, the inputs that a plan shares, and recursions, and the optimizer rules
+//! of shared inputs and of groups by a struct.
 //!
 //! The parts of planning GoogleSQL with [`avenger_sql_syntax`]: [`library`] maps GoogleSQL's
 //! functions and avenger's onto DataFusion, [`types`] maps GoogleSQL's types to Arrow types, and
@@ -129,8 +129,8 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
 }
 
 /// The query planner of avenger's extension nodes: DataFusion's default planner, with the
-/// extension planners of `impute` and of shared inputs. A session has one query planner, so it
-/// plans every extension node of avenger.
+/// extension planners of `impute`, of shared inputs, and of recursions. A session has one query
+/// planner, so it plans every extension node of avenger.
 #[derive(Debug)]
 pub struct QueryPlanner;
 
@@ -141,6 +141,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         plan: &datafusion::logical_expr::LogicalPlan,
         session: &dyn datafusion::catalog::Session,
     ) -> Result<std::sync::Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+        use avenger_datafusion_recursive::RecursiveExtensionPlanner;
         use avenger_datafusion_shared::SharedExtensionPlanner;
         use avenger_datafusion_transforms::table_function::TableFunctionExtensionPlanner;
         use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
@@ -149,6 +150,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         DefaultPhysicalPlanner::with_extension_planners(vec![
             Arc::new(TableFunctionExtensionPlanner),
             Arc::new(SharedExtensionPlanner::default()),
+            Arc::new(RecursiveExtensionPlanner),
         ])
         .create_physical_plan(plan, session)
         .await
