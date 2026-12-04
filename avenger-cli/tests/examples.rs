@@ -5,7 +5,7 @@
 //! chart, as a window holds one, captures the events of each step, and each chart of each run
 //! evaluates.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,7 +23,7 @@ use avenger_eventstream::window::{
     ElementState, Key, MouseButton, NamedKey, WindowCursorMoved, WindowEvent, WindowKeyboardInput,
     WindowMouseInput,
 };
-use avenger_query_graph::chart_graph::Period;
+use avenger_query_graph::chart_graph::NextTick;
 
 const DOCUMENT: &str = "reports/events.av.qmd";
 
@@ -59,7 +59,13 @@ struct Document {
     session: Session,
     keys: Vec<String>,
     charts: BTreeMap<String, Chart>,
+    /// The time of the latest tick, on the clock of the ticks of the document.
+    clock: std::time::Duration,
 }
+
+/// About the time of a frame, in milliseconds: the time from a tick to the next one at which
+/// no period of the document ends.
+const FRAME: u64 = 16;
 
 impl Document {
     /// The session of the example's document, whose every cell runs and evaluates.
@@ -74,6 +80,7 @@ impl Document {
             session,
             keys: column.sections.iter().map(|(key, _)| key.clone()).collect(),
             charts: BTreeMap::new(),
+            clock: std::time::Duration::ZERO,
         };
         document.take(column.sections);
         assert_eq!(document.charts.len(), document.keys.len());
@@ -138,11 +145,13 @@ impl Document {
         }
     }
 
-    /// A tick of the schedules of the period `period`, as a timer of a window gives it, and
-    /// keeps the charts of the sections that the run changed.
-    async fn tick(&mut self, period: Period) {
-        let periods = BTreeSet::from([period]);
-        let outcome = self.session.ticked(Vec::new(), &periods).await;
+    /// A tick of the schedules `after` milliseconds after the tick before it, on the clock of
+    /// the ticks of the document, as a window gives it, and keeps the charts of the sections
+    /// that the run changed. Each tick is a frame, so the statements of each frame run, and a
+    /// statement of a period runs when its period ended.
+    async fn tick(&mut self, after: u64) {
+        self.clock += std::time::Duration::from_millis(after);
+        let outcome = self.session.ticked(Vec::new(), Some(self.clock)).await;
         self.keep(outcome);
     }
 
@@ -555,11 +564,13 @@ async fn the_game_of_pairs_keeps_a_pair_and_turns_two_other_cards_back() {
         document.push(frames).await;
         assert_eq!(faces(&document), up);
     }
-    document.tick(Period::Millis(100)).await;
+    // The period of the clock starts at the first tick with a time, and ends at the second.
+    document.tick(100).await;
+    document.tick(100).await;
     assert_eq!(faces(&document), ["A", "A", "B", "C"]);
     // After the second, a tick of the clock turns them back, and the pair stays.
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    document.tick(Period::Millis(100)).await;
+    document.tick(100).await;
     assert_eq!(
         (faces(&document), found(&document)),
         (vec!["A".to_string(); 2], 2)
@@ -596,7 +607,7 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     use std::time::Duration;
     let (_directory, root) = project();
     let mut document = Document::open(&root).await;
-    let frame = Period::Frame;
+    let frame = FRAME;
     let words = |document: &Document| labels(document.chart(11));
     // The bottom of the bird, which is 2.7 under its height: 47.3 at the start.
     let foot = |document: &Document| values(document.chart(11), "foot")[0];
@@ -613,7 +624,7 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     // The start: the bird waits in the middle, and the frames and the chances change nothing.
     assert_eq!(words(&document), ["Click to start"]);
     document.tick(frame).await;
-    document.tick(Period::Millis(1500)).await;
+    document.tick(1500).await;
     document.tick(frame).await;
     assert_eq!(words(&document), ["Click to start"]);
     assert!(waits(&document) && edges(&document).is_empty());
@@ -628,7 +639,7 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     assert!(risen > 49.3 && risen < 61.3, "{risen}");
 
     // A new chance is a pipe at the right edge, which the frames move left.
-    document.tick(Period::Millis(1500)).await;
+    document.tick(1500).await;
     document.tick(frame).await;
     let made = edges(&document);
     assert!(
@@ -657,7 +668,7 @@ async fn the_game_of_a_bird_runs_from_a_click_to_a_crash_and_back_to_the_start()
     assert!(fallen < 0.0, "{fallen}");
     tokio::time::sleep(Duration::from_millis(50)).await;
     document.tick(frame).await;
-    document.tick(Period::Millis(1500)).await;
+    document.tick(1500).await;
     document.tick(frame).await;
     assert_eq!(words(&document), ["0", "Game over"]);
     assert!(foot(&document) == fallen && edges(&document) == stopped);
@@ -720,8 +731,7 @@ async fn the_graph_of_the_page_of_the_document_plays_the_game_of_a_bird() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(&bytes, &session.state()).unwrap();
     assert!(graph.reads_events());
-    let periods = [Period::Frame, Period::Millis(100), Period::Millis(1500)];
-    assert_eq!(graph.periods(), BTreeSet::from(periods));
+    assert_eq!(graph.next_tick(), Some(NextTick::Frame));
 
     // The chart of the bird of a run of the graph: the chart with the column `foot`, the bottom
     // of the bird.
@@ -738,16 +748,18 @@ async fn the_graph_of_the_page_of_the_document_plays_the_game_of_a_bird() {
         });
         found.expect("the chart of the bird")
     };
-    let tick = |period: Period| {
+    // A tick at the time `at`, in milliseconds on the clock of the ticks: each is a frame, and
+    // the chance of a pipe, of a period of 1500 milliseconds, runs when its period ended.
+    let tick = |at: u64| {
         let (graph, clauses, variables) = (&graph, &clauses, &variables);
         async move {
-            let periods = BTreeSet::from([period]);
-            graph.tick(&periods, clauses, variables).await.unwrap()
+            let at = Duration::from_millis(at);
+            graph.tick(at, clauses, variables).await.unwrap()
         }
     };
     let start = bird().await;
     assert_eq!(labels(&start), ["Click to start"]);
-    assert!(!tick(Period::Frame).await);
+    assert!(!tick(16).await);
 
     let mut pointer = Pointer::on(&start).await;
     let position = pointer.image(100.0, 500.0);
@@ -757,15 +769,15 @@ async fn the_graph_of_the_page_of_the_document_plays_the_game_of_a_bird() {
     let started = tokio::time::Instant::now();
     assert_eq!(labels(&bird().await), ["0"]);
     tokio::time::sleep_until(started + Duration::from_millis(200)).await;
-    assert!(tick(Period::Frame).await);
+    assert!(tick(32).await);
     assert!(values(&bird().await, "foot")[0] > 49.3);
-    assert!(tick(Period::Millis(1500)).await);
-    assert!(tick(Period::Frame).await);
+    assert!(tick(1532).await);
+    assert!(tick(1548).await);
     assert_eq!(values(&bird().await, "edge").len(), 1);
 
     // The bird falls to the bottom of the sky, and the tick of the collision ends the game.
     tokio::time::sleep_until(started + Duration::from_millis(1700)).await;
-    assert!(tick(Period::Frame).await);
+    assert!(tick(1564).await);
     let over = bird().await;
     assert_eq!(labels(&over), ["0", "Game over"]);
     assert!(values(&over, "foot")[0] < 0.0);
