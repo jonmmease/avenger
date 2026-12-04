@@ -15,10 +15,7 @@
 //! file `tests/baselines/chart_graph/steps.graph` is of a document whose temporary table with a
 //! schedule adds a row at each tick, up to three.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use arrow::array::{AsArray, Int64Array, RecordBatch};
 use avenger_query_graph::chart_graph::ChartGraph;
@@ -57,11 +54,12 @@ const STEPS: &[u8] =
 /// none before its first run, which runs the statement of the table once, and those of the
 /// table's query at each tick of its period, which reads the rows of the tick before.
 async fn steps() {
-    use avenger_query_graph::chart_graph::Period;
+    use avenger_query_graph::chart_graph::NextTick;
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(STEPS, &session.state()).unwrap();
-    let second = BTreeSet::from([Period::Millis(1000)]);
-    assert_eq!(graph.periods(), second);
+    let second = Duration::from_secs;
+    // The period has no start before the first tick, so the graph wants a tick at once.
+    assert_eq!(graph.next_tick(), Some(NextTick::At(second(0))));
     let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
     let rows = |graph: &ChartGraph| {
         let graph = graph.clone();
@@ -80,20 +78,20 @@ async fn steps() {
     for _ in 0..2 {
         assert_eq!(rows(&graph).await, [0]);
     }
-    let frame = BTreeSet::from([Period::Frame]);
-    assert!(!graph.tick(&frame, &clauses, &values).await.unwrap());
-    assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+    // The period starts at the first tick, which runs nothing after the start.
+    assert!(!graph.tick(second(0), &clauses, &values).await.unwrap());
+    assert_eq!(graph.next_tick(), Some(NextTick::At(second(1))));
+    assert!(graph.tick(second(1), &clauses, &values).await.unwrap());
     assert_eq!(rows(&graph).await, [0, 1]);
-    assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+    assert!(graph.tick(second(2), &clauses, &values).await.unwrap());
     assert_eq!(rows(&graph).await, [0, 1, 2]);
-    assert!(!graph.tick(&second, &clauses, &values).await.unwrap());
+    assert!(!graph.tick(second(3), &clauses, &values).await.unwrap());
     assert!(graph.fallbacks().is_empty());
 }
 
 /// The graph of a document whose counter asks for the rows of its new values adds a row to its
 /// events at the start and at each tick, which the chart reads.
 async fn sets_rows() {
-    use avenger_query_graph::chart_graph::Period;
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(ROWS, &session.state()).unwrap();
     assert!(graph.reads_events());
@@ -101,8 +99,9 @@ async fn sets_rows() {
     assert_eq!(charts(&graph).await, first);
     assert_ne!(first[0], ROWS_2);
     let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
-    let second = BTreeSet::from([Period::Millis(1000)]);
-    assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+    assert!(!graph.tick(Duration::ZERO, &clauses, &values).await.unwrap());
+    let second = Duration::from_secs(1);
+    assert!(graph.tick(second, &clauses, &values).await.unwrap());
     for _ in 0..2 {
         assert_eq!(charts(&graph).await[0], ROWS_2);
     }
@@ -112,11 +111,8 @@ async fn sets_rows() {
 /// The graph of a document with a counter on a schedule runs the counter once at its first
 /// run, and then at each tick of its period and at no run between.
 async fn counts() {
-    use avenger_query_graph::chart_graph::Period;
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(COUNTER, &session.state()).unwrap();
-    let second = BTreeSet::from([Period::Millis(1000)]);
-    assert_eq!(graph.periods(), second);
     let value = |graph: &ChartGraph| graph.scheduled_values()["n"].clone();
     assert_eq!(value(&graph), ScalarValue::from(0_i64));
     let first = charts(&graph).await;
@@ -124,9 +120,13 @@ async fn counts() {
     assert_eq!(charts(&graph).await, first);
     assert_ne!(first[0], COUNTER_2);
     let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
-    let frame = BTreeSet::from([Period::Frame]);
-    assert!(!graph.tick(&frame, &clauses, &values).await.unwrap());
-    assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+    // The period starts at the first tick, and a tick before its end runs nothing.
+    for early in [0, 999] {
+        let early = Duration::from_millis(early);
+        assert!(!graph.tick(early, &clauses, &values).await.unwrap());
+    }
+    let second = Duration::from_secs(1);
+    assert!(graph.tick(second, &clauses, &values).await.unwrap());
     for _ in 0..2 {
         assert_eq!(charts(&graph).await[0], COUNTER_2);
         assert_eq!(value(&graph), ScalarValue::from(2_i64));
@@ -503,31 +503,44 @@ mod session {
         assert!(plain.push([&bytes[..]]).unwrap().run().await.is_err());
     }
 
-    /// The session of a page gives the periods of the statements on a schedule of its graph,
-    /// and its ticks run them: a counter adds one at a tick of its period, and at no tick of
-    /// another period.
+    /// The session of a page tells when its graph next wants a tick, and its ticks, each at a
+    /// time of the page, run the statements on a schedule that are due: a counter adds one
+    /// at the tick where its period ends, and at no tick before.
     #[tokio::test]
     async fn a_session_runs_the_ticks_of_its_schedules() {
         let session = GraphSession::new(super::COUNTER).unwrap();
-        assert_eq!(session.periods(), [1000.0]);
-        assert!(GraphSession::new(FILE).unwrap().periods().is_empty());
+        // The period has no start before the first tick, so the graph wants a tick at once.
+        assert!(!session.ticks_each_frame());
+        assert_eq!(session.next_tick(), Some(0.0));
+        let plain = GraphSession::new(FILE).unwrap();
+        assert!(!plain.ticks_each_frame());
+        assert_eq!(plain.next_tick(), None);
         let chart = |session: &GraphSession| {
             let inputs = session.inputs();
             async move { inputs.run().await.unwrap().remove(0).unwrap() }
         };
         let first = chart(&session).await;
         assert_ne!(first, super::COUNTER_2);
-        // A tick of each frame, which the graph has no statement of.
-        assert!(!session.tick(&[0.0]).run().await.unwrap());
-        assert_eq!(chart(&session).await, first);
-        assert!(session.tick(&[1000.0]).run().await.unwrap());
+        // The first tick, at a time of the page as `performance.now()` gives it, starts the
+        // period, and runs nothing after the start.
+        assert!(!session.tick(5000.0).run().await.unwrap());
+        assert_eq!(session.next_tick(), Some(6000.0));
+        // A tick before the end of the period, and a time that is no number, which counts
+        // as 0.
+        for early in [5999.5, f64::NAN, -1.0] {
+            assert!(!session.tick(early).run().await.unwrap());
+            assert_eq!(chart(&session).await, first);
+        }
+        assert!(session.tick(6000.0).run().await.unwrap());
         assert_eq!(chart(&session).await, super::COUNTER_2);
+        assert_eq!(session.next_tick(), Some(7000.0));
         // A session of a counter that asks for the rows of its new values: the chart reads
         // the row of the tick.
         let session = GraphSession::new(super::ROWS).unwrap();
         assert!(session.reads_events());
         assert_ne!(chart(&session).await, super::ROWS_2);
-        assert!(session.tick(&[1000.0]).run().await.unwrap());
+        assert!(!session.tick(0.0).run().await.unwrap());
+        assert!(session.tick(1000.0).run().await.unwrap());
         assert_eq!(chart(&session).await, super::ROWS_2);
     }
 }

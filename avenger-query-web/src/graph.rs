@@ -72,23 +72,37 @@ impl ChartGraph {
         })
     }
 
-    /// The periods of the document's statements on a schedule, each a `SET` with
-    /// `OPTIONS (every = ...)`, in milliseconds, with 0 for the period of each frame that the
-    /// page draws. A page keeps a timer for each period, or takes the periods at its frames, and
-    /// gives `tick` the periods that are due. A graph without such a statement has none.
-    #[wasm_bindgen(getter)]
-    pub fn periods(&self) -> Vec<f64> {
-        self.session.borrow().periods()
+    /// Whether the graph wants a tick at each frame that the page draws, as it does for a
+    /// statement on a schedule, a `SET` or a temporary table with `OPTIONS (every = ...)`, of
+    /// each frame. A page asks again after each tick.
+    #[wasm_bindgen(getter, js_name = ticksEachFrame)]
+    pub fn ticks_each_frame(&self) -> bool {
+        self.session.borrow().ticks_each_frame()
     }
 
-    /// Runs the statements on a schedule whose periods are `periods`, in the order of the
-    /// document, each with the values of that time, and resolves to whether one gave its
-    /// variable another value, so the page runs the graph now. A page gives the graph the
-    /// frames of events that it holds before a tick, and waits for a tick before the next one.
-    /// The first run or the first tick of a graph runs each statement once, and a run for
-    /// another reason runs none.
-    pub fn tick(&self, periods: Vec<f64>) -> Promise {
-        let tick = self.session.borrow().tick(&periods);
+    /// The time where the graph next wants a tick, in milliseconds on the clock of the times
+    /// that the page gives `tick`, for a graph that wants no tick at each frame: the earliest
+    /// end of a period of its statements on a schedule. A time that passed, as 0 is before
+    /// the first tick, asks for a tick at once. `undefined` for a graph that wants a tick at
+    /// each frame, and for one without a statement on a schedule. A page asks again after
+    /// each tick.
+    #[wasm_bindgen(getter, js_name = nextTick)]
+    pub fn next_tick(&self) -> Option<f64> {
+        self.session.borrow().next_tick()
+    }
+
+    /// A tick of the graph at the time `at`, in milliseconds on a clock of the page that does
+    /// not go back, as `performance.now()` is: runs the statements on a schedule that are due
+    /// at that time, in the order of the document, each with the values of that time, and
+    /// resolves to whether one gave its variable another value or its table other rows, so
+    /// the page runs the graph now. Each tick is a frame, so each statement of each frame is
+    /// due, and a statement with a period of milliseconds is due when the time reaches the
+    /// start of its period plus the period. A page gives the graph the frames of events that
+    /// it holds before a tick, and waits for a tick before the next one. The first run or
+    /// the first tick of a graph runs each statement once, and a run for another reason runs
+    /// none.
+    pub fn tick(&self, at: f64) -> Promise {
+        let tick = self.session.borrow().tick(at);
         future_to_promise(async move {
             let changed = tick.run().await.map_err(|error| JsError::new(&error))?;
             Ok(JsValue::from_bool(changed))
