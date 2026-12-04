@@ -47,6 +47,9 @@ enum Kind {
     Cross,
 }
 
+/// The error of a pipe `IF`, which the syntax reads and the analysis does not run yet.
+const IF_NOT_YET: &str = "avenger-sql runs no pipe IF yet";
+
 impl Kind {
     fn join_type(self) -> JoinType {
         match self {
@@ -233,6 +236,11 @@ impl Pass<'_> {
             },
             ast::PipeOperator::PipeCall(op) => self.pipe_call(rows, op, range),
             ast::PipeOperator::PipeRecursiveUnion(op) => self.recursive_union(rows, op, range),
+            ast::PipeOperator::PipeIf(op) => {
+                let at = op.if_kw().map_or(range, |keyword| keyword.text_range());
+                self.error(at, IF_NOT_YET);
+                rows.fail()
+            }
         }
     }
 

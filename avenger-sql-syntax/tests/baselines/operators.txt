@@ -1,6 +1,6 @@
-SCRIPT@0..1174
+SCRIPT@0..1301
   WHITESPACE@0..1 "\n"
-  QUERY@1..1173
+  QUERY@1..1300
     FROM_CLAUSE@1..36
       FROM_KW@1..5 "FROM"
       WHITESPACE@5..6 " "
@@ -818,4 +818,103 @@ SCRIPT@0..1174
           WHITESPACE@1166..1167 " "
           DEPTH_KW@1167..1172 "DEPTH"
       COMMA@1172..1173 ","
-  WHITESPACE@1173..1174 "\n"
+    WHITESPACE@1173..1174 "\n"
+    PIPE_IF@1174..1300
+      PIPE@1174..1176 "|>"
+      WHITESPACE@1176..1177 " "
+      IF_KW@1177..1179 "IF"
+      WHITESPACE@1179..1180 " "
+      PARAM_EXPR@1180..1187
+        PARAM@1180..1187 "@detail"
+      WHITESPACE@1187..1188 " "
+      THEN_KW@1188..1192 "THEN"
+      WHITESPACE@1192..1193 " "
+      SUBPIPELINE@1193..1232
+        L_PAREN@1193..1194 "("
+        PIPE_WHERE@1194..1212
+          PIPE@1194..1196 "|>"
+          WHITESPACE@1196..1197 " "
+          WHERE_KW@1197..1202 "WHERE"
+          WHITESPACE@1202..1203 " "
+          BIN_EXPR@1203..1212
+            PATH_EXPR@1203..1208
+              PATH@1203..1208
+                NAME_REF@1203..1208
+                  WORD@1203..1208 "total"
+            WHITESPACE@1208..1209 " "
+            GT@1209..1210 ">"
+            WHITESPACE@1210..1211 " "
+            LITERAL@1211..1212
+              INTEGER@1211..1212 "0"
+        WHITESPACE@1212..1213 " "
+        PIPE_SELECT@1213..1231
+          PIPE@1213..1215 "|>"
+          WHITESPACE@1215..1216 " "
+          SELECT_KW@1216..1222 "SELECT"
+          WHITESPACE@1222..1223 " "
+          SELECT_ITEM@1223..1224
+            PATH_EXPR@1223..1224
+              PATH@1223..1224
+                NAME_REF@1223..1224
+                  WORD@1223..1224 "a"
+          COMMA@1224..1225 ","
+          WHITESPACE@1225..1226 " "
+          SELECT_ITEM@1226..1231
+            PATH_EXPR@1226..1231
+              PATH@1226..1231
+                NAME_REF@1226..1231
+                  WORD@1226..1231 "total"
+        R_PAREN@1231..1232 ")"
+      WHITESPACE@1232..1236 "\n   "
+      IF_ELSE_IF@1236..1289
+        ELSEIF_KW@1236..1242 "ELSEIF"
+        WHITESPACE@1242..1243 " "
+        EXISTS_EXPR@1243..1258
+          EXISTS_KW@1243..1249 "EXISTS"
+          WHITESPACE@1249..1250 " "
+          PAREN_QUERY@1250..1258
+            L_PAREN@1250..1251 "("
+            QUERY@1251..1257
+              FROM_CLAUSE@1251..1257
+                FROM_KW@1251..1255 "FROM"
+                WHITESPACE@1255..1256 " "
+                TABLE_SOURCE@1256..1257
+                  PATH@1256..1257
+                    NAME_REF@1256..1257
+                      WORD@1256..1257 "u"
+            R_PAREN@1257..1258 ")"
+        WHITESPACE@1258..1259 " "
+        THEN_KW@1259..1263 "THEN"
+        WHITESPACE@1263..1264 " "
+        SUBPIPELINE@1264..1289
+          L_PAREN@1264..1265 "("
+          PIPE_SELECT@1265..1288
+            PIPE@1265..1267 "|>"
+            WHITESPACE@1267..1268 " "
+            SELECT_KW@1268..1274 "SELECT"
+            WHITESPACE@1274..1275 " "
+            SELECT_ITEM@1275..1276
+              PATH_EXPR@1275..1276
+                PATH@1275..1276
+                  NAME_REF@1275..1276
+                    WORD@1275..1276 "a"
+            COMMA@1276..1277 ","
+            WHITESPACE@1277..1278 " "
+            SELECT_ITEM@1278..1288
+              LITERAL@1278..1279
+                INTEGER@1278..1279 "0"
+              WHITESPACE@1279..1280 " "
+              ALIAS@1280..1288
+                AS_KW@1280..1282 "AS"
+                WHITESPACE@1282..1283 " "
+                NAME@1283..1288
+                  WORD@1283..1288 "total"
+          R_PAREN@1288..1289 ")"
+      WHITESPACE@1289..1293 "\n   "
+      IF_ELSE@1293..1300
+        ELSE_KW@1293..1297 "ELSE"
+        WHITESPACE@1297..1298 " "
+        SUBPIPELINE@1298..1300
+          L_PAREN@1298..1299 "("
+          R_PAREN@1299..1300 ")"
+  WHITESPACE@1300..1301 "\n"

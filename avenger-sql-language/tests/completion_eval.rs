@@ -432,6 +432,8 @@ fn soft(message: &str) -> Option<&'static str> {
         "is not a column of its queries",
         "Unrecognized window alias",
         "Duplicate table alias",
+        // A pipe `IF`, which the analysis does not run yet.
+        "runs no pipe IF yet",
     ]
     .into_iter()
     .find(|pattern| message.contains(pattern))

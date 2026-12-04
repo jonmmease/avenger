@@ -225,6 +225,9 @@ FROM `my-project`.sales.orders AS o
 |> RECURSIVE LEFT UNION DISTINCT BY NAME WITH DEPTH BETWEEN @least AND UNBOUNDED
    (FROM r |> WHERE total < 100) AS r
 |> WITH RECURSIVE c AS (FROM t3 |> UNION ALL (FROM c)) WITH DEPTH,
+|> IF @detail THEN (|> WHERE total > 0 |> SELECT a, total)
+   ELSEIF EXISTS (FROM u) THEN (|> SELECT a, 0 AS total)
+   ELSE ()
 ";
 
 /// A script that holds every statement.
@@ -431,6 +434,14 @@ pub const QUERIES: &[&str] = &[
     "FROM t\n|> RECURSIVE UNION ALL\n  -- the term\n  (|> WHERE a) AS t",
     "FROM t\n|> JOIN\n  -- the table\n  (FROM u) USING (a)",
     "FROM t\n|> CALL f\n  -- the arguments\n  (1)",
+    // Pipe IFs: without ELSE, which the analysis rejects, with ELSEIFs and empty branches, nested,
+    // and in a recursive term, the keyword ELSEIF as a name, and comments before its parts.
+    "FROM t |> IF x = y THEN (|> WHERE true)",
+    "FROM t |> IF x = 1 THEN () ELSEIF x = 2 THEN () ELSEIF x = 3 THEN () ELSE ()",
+    "FROM t |> IF a THEN (|> IF b THEN (|> SELECT 1 AS n) ELSE (|> SELECT 2 AS n)) ELSE (|> SELECT 3 AS n) |> WHERE n > 1",
+    "FROM t |> RECURSIVE UNION ALL (|> IF n < 10 THEN (|> SELECT n + 1 AS n) ELSE (|> WHERE false))",
+    "FROM t |> SELECT elseif, t.elseif AS e",
+    "FROM t\n|> IF a THEN (|> WHERE b)\n  -- the second\n  ELSEIF c THEN (|> WHERE d)\n  -- the rest\n  ELSE ()",
 ];
 
 /// Texts with a trailing comma in each kind of list, which avenger-sql takes and GoogleSQL takes
@@ -808,6 +819,25 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "take no constraints, such as PRIMARY KEY",
         "CONSTRAINT",
     ),
+    // Pipe IFs, with GoogleSQL's errors at its places.
+    ("FROM t |> IF", "expected an expression", ""),
+    ("FROM t |> IF true", "expected `THEN`", ""),
+    ("FROM t |> IF true THEN", "expected `(`", ""),
+    ("FROM t |> IF true ( |> WHERE true )", "expected `THEN`", "("),
+    ("FROM t |> IF true THEN ( |> WHERE true", "expected `)`", ""),
+    ("FROM t |> IF true THEN ( |> WHERE true ) ( |> WHERE false )", "expected `|>`, `;` or the end of the query", "("),
+    ("FROM t |> IF true THEN ( |> WHERE true ) ELSE", "expected `(`", ""),
+    ("FROM t |> IF true THEN ( |> WHERE true ) ELSEIF", "expected an expression", ""),
+    ("FROM t |> IF true THEN ( |> WHERE true ) ELSEIF ()", "expected an expression", ")"),
+    ("FROM t |> IF true THEN ( |> WHERE true ) ELSEIF ( |> WHERE true )", "expected an expression", "|>"),
+    ("FROM t |> IF true THEN ( |> WHERE true ) ELSEIF true", "expected `THEN`", ""),
+    ("FROM t |> IF true THEN () ELSE IF true THEN ()", "a pipe IF takes ELSEIF, not ELSE IF", "ELSE IF"),
+    ("FROM t |> IF true THEN () |> ELSEIF true THEN ()", "ELSEIF is a part of a pipe IF", "ELSEIF"),
+    ("FROM t |> IF true THEN () |> ELSE ()", "ELSE is a part of a pipe IF", "ELSE"),
+    ("FROM t |> IF true THEN (SELECT 1)", "a branch of a pipe IF is a subpipeline", "SELECT"),
+    ("FROM t |> IF true THEN () ELSE (FROM t2)", "a branch of a pipe IF is a subpipeline", "FROM"),
+    ("FROM t |> IF true THEN () ELSEIF true THEN ((FROM t2))", "a branch of a pipe IF is a subpipeline", "("),
+    ("FROM t |> IF @{hint = 1} x = y THEN () ELSE ()", "avenger-sql has no hints", "@{hint = 1}"),
     // Recursive unions.
     ("FROM t |> RECURSIVE (FROM u) AS u", "expected `UNION`, `INTERSECT` or `EXCEPT`", "("),
     ("FROM t |> RECURSIVE UNION (FROM u) AS u", "expected `ALL` or `DISTINCT`", "("),

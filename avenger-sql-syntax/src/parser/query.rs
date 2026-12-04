@@ -35,6 +35,7 @@ pub const PIPE_OPERATORS: &[&str] = &[
     "INNER UNION ALL BY NAME",
     "RECURSIVE UNION ALL",
     "RECURSIVE UNION DISTINCT",
+    "IF",
     "JOIN",
     "INNER JOIN",
     "LEFT JOIN",
@@ -61,7 +62,6 @@ const UNSUPPORTED_OPERATORS: &[&str] = &[
     "STATIC_DESCRIBE",
     "ASSERT",
     "LOG",
-    "IF",
     "FORK",
     "TEE",
     "EXPORT",
@@ -1081,6 +1081,20 @@ impl Parser<'_> {
                 self.recursive_union();
                 PIPE_RECURSIVE_UNION
             }
+            "IF" => {
+                self.pipe_if();
+                PIPE_IF
+            }
+            "ELSEIF" | "ELSE" => {
+                let range = self.range();
+                self.error(
+                    DiagnosticCode::Expected,
+                    range,
+                    format!("{word} is a part of a pipe IF, without `|>` before it"),
+                );
+                self.skip_until(|p| p.at_sync());
+                return None;
+            }
             "JOIN" | "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS" | "NATURAL" | "HASH"
             | "LOOKUP" => {
                 self.join_op();
@@ -1440,7 +1454,86 @@ impl Parser<'_> {
         self.alias(NameRole::Alias);
     }
 
-    /// `(|> operator ...)`, the pipe operators of a recursive term on the rows of its last run.
+    /// `IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline)]...
+    /// [ELSE (subpipeline)]`. As in GoogleSQL, `ELSE` is optional here, and the analysis requires
+    /// it. After an error, the rest of the operator is skipped, since its errors would follow
+    /// from the first.
+    fn pipe_if(&mut self) {
+        self.bump_keyword();
+        if !self.if_case() {
+            self.skip_until(|p| p.at_sync());
+            return;
+        }
+        while self.at_keyword("ELSEIF") {
+            let marker = self.start();
+            self.bump_keyword();
+            let read = self.if_case();
+            marker.complete(self, IF_ELSE_IF);
+            if !read {
+                self.skip_until(|p| p.at_sync());
+                return;
+            }
+        }
+        if !self.at_keyword("ELSE") {
+            return;
+        }
+        if self.keyword_at(1, "IF") {
+            let range = self.range().cover(self.nth_range(1));
+            self.error(
+                DiagnosticCode::Expected,
+                range,
+                "a pipe IF takes ELSEIF, not ELSE IF",
+            )
+            .fix(
+                "Write ELSEIF",
+                vec![TextEdit {
+                    range,
+                    replacement: "ELSEIF".to_string(),
+                }],
+            );
+            self.skip_until(|p| p.at_sync());
+            return;
+        }
+        let marker = self.start();
+        self.bump_keyword();
+        let read = self.if_branch();
+        marker.complete(self, IF_ELSE);
+        if !read {
+            self.skip_until(|p| p.at_sync());
+        }
+    }
+
+    /// `condition THEN (subpipeline)`, after `IF` or `ELSEIF`, and whether it has no error.
+    fn if_case(&mut self) -> bool {
+        if self.expr().is_none() {
+            return false;
+        }
+        self.expect_keyword("THEN") && self.if_branch()
+    }
+
+    /// `(subpipeline)`, a branch of a pipe IF, and whether it has no error. As in GoogleSQL, a
+    /// query in the parentheses is an error at its first token.
+    fn if_branch(&mut self) -> bool {
+        if self.current() != L_PAREN {
+            self.error_expected("`(`");
+            return false;
+        }
+        if !matches!(self.nth(1), PIPE | R_PAREN) {
+            let range = self.nth_range(1);
+            self.error(
+                DiagnosticCode::Expected,
+                range,
+                "a branch of a pipe IF is a subpipeline, which starts with `|>`",
+            )
+            .help("write `(|> WHERE x > 0)`; a branch reads the rows of the IF's input");
+            return false;
+        }
+        self.subpipeline();
+        true
+    }
+
+    /// `(|> operator ...)`, the pipe operators of a recursive term on the rows of its last run,
+    /// or of a branch of a pipe IF on the rows of its input.
     fn subpipeline(&mut self) {
         let marker = self.start();
         if self.enter() {

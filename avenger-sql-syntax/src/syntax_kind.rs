@@ -221,6 +221,7 @@ node_kinds! { syntax_kinds! {
         DECLARE_KW = "DECLARE",
         DEPTH_KW = "DEPTH",
         DROP_KW = "DROP",
+        ELSEIF_KW = "ELSEIF",
         EXTEND_KW = "EXTEND",
         EXTERNAL_KW = "EXTERNAL",
         FILES_KW = "FILES",

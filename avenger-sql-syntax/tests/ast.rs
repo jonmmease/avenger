@@ -121,6 +121,36 @@ fn a_recursive_union_has_its_term_and_its_depth() {
 }
 
 #[test]
+fn a_pipe_if_has_its_conditions_and_its_branches() {
+    let root = accepts(
+        "FROM t |> IF a THEN (|> WHERE x |> SELECT y) ELSEIF b THEN () ELSEIF c THEN (|> LIMIT 1) ELSE (|> WHERE z)",
+    );
+    let pipe_if = (root.descendants())
+        .find_map(ast::PipeIf::cast)
+        .expect("a pipe IF");
+    assert!(matches!(pipe_if.condition(), Some(ast::Expr::PathExpr(_))));
+    let first = pipe_if.subpipeline().expect("the first branch");
+    assert_eq!(first.pipe_operators().count(), 2);
+    let counts: Vec<usize> = (pipe_if.if_else_ifs())
+        .map(|part| {
+            assert!(part.condition().is_some());
+            (part.subpipeline().expect("a branch").pipe_operators()).count()
+        })
+        .collect();
+    assert_eq!(counts, [0, 1]);
+    let otherwise = (pipe_if.if_else())
+        .and_then(|part| part.subpipeline())
+        .expect("the ELSE branch");
+    assert_eq!(otherwise.pipe_operators().count(), 1);
+
+    let root = accepts("FROM t |> IF a THEN ()");
+    let pipe_if = (root.descendants())
+        .find_map(ast::PipeIf::cast)
+        .expect("a pipe IF");
+    assert!(pipe_if.if_else_ifs().next().is_none() && pipe_if.if_else().is_none());
+}
+
+#[test]
 fn a_recursive_with_and_a_recursive_view_have_their_keyword() {
     let root = accepts("FROM t |> WITH RECURSIVE a AS (FROM b) WITH DEPTH, c AS (FROM d)");
     let with = root

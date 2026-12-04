@@ -665,10 +665,25 @@ impl Formatter {
             | K::PIPE_AGGREGATE
             | K::PIPE_WITH
             | K::PIPE_SET_OPERATION => self.keyword_list(rest),
+            K::PIPE_IF => self.pipe_if(rest),
             _ => self.row(rest),
         };
         self.top.set(top);
         Doc::concat([self.element(pipe), Doc::text(" "), Doc::nest(PIPE, body)])
+    }
+
+    /// A pipe `IF`, after its `|>`: on one line when it fits, and otherwise with each `ELSEIF` and
+    /// the `ELSE` on a line of its own at the depth of `IF`. A branch breaks as a subpipeline
+    /// does.
+    fn pipe_if(&self, children: &[SyntaxElement]) -> Doc {
+        let start = (children.iter())
+            .position(|c| matches!(c.kind(), K::IF_ELSE_IF | K::IF_ELSE))
+            .unwrap_or(children.len());
+        let mut docs = vec![self.row(&children[..start])];
+        for part in &children[start..] {
+            docs.extend([Doc::Line, self.element(part)]);
+        }
+        Doc::group(Doc::Concat(docs))
     }
 
     /// A keyword and its list of items, then its clauses, such as a pipe `AGGREGATE` and its
@@ -1132,6 +1147,7 @@ fn is_pipe_operator(kind: SyntaxKind) -> bool {
             | K::PIPE_LIMIT
             | K::PIPE_SET_OPERATION
             | K::PIPE_RECURSIVE_UNION
+            | K::PIPE_IF
             | K::PIPE_JOIN
             | K::PIPE_CALL
             | K::PIPE_SAMPLE

@@ -29,6 +29,18 @@ FROM numbers
    )
 |> ORDER BY level;
 FROM t
+|> IF @detail THEN (|> WHERE x > 0) ELSE ()
+|> LIMIT 5;
+FROM flights
+|> IF @by_name THEN (|> AGGREGATE avg(delay) AS delay GROUP BY name AS label)
+   ELSEIF @by_month THEN (
+    |> AGGREGATE avg(delay) AS delay GROUP BY month AS label
+    |> ORDER BY label
+   )
+   ELSE (|> AGGREGATE avg(delay) AS delay GROUP BY carrier AS label);
+FROM t
+|> IF a THEN (|> IF b THEN (|> SELECT 1 AS n) ELSE (|> SELECT 2 AS n)) ELSE (|> SELECT 3 AS n);
+FROM t
 |> RECURSIVE UNION DISTINCT (|> SELECT mod(n + 1, 5) AS n)
 |> RECURSIVE UNION DISTINCT ();
 FROM employees
