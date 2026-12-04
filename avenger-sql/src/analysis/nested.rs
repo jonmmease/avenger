@@ -701,6 +701,7 @@ impl Pass<'_> {
                 name: name.0,
                 definition: name.1,
                 rows: query_rows,
+                recursion: None,
             });
         }
         rows

@@ -22,6 +22,7 @@ mod model;
 mod nested;
 mod print;
 mod query;
+mod recursive;
 mod reshape;
 mod rows;
 mod script;
@@ -879,6 +880,10 @@ pub(crate) struct Pass<'a> {
     /// The reads of tables that are not pipe `WITH` names, temporary tables, or tables of a data
     /// script, in the order of the text: the reads of the catalog.
     reads: Vec<crate::catalog::Reference>,
+    /// The recursions whose terms the pass plans, innermost last.
+    recursions: Vec<recursive::Recursion>,
+    /// The depth of the expression subqueries that the pass plans.
+    subqueries: usize,
 }
 
 /// A name of a pipe `WITH`, and the rows of its query.
@@ -887,6 +892,9 @@ struct WithName {
     name: String,
     definition: TextRange,
     rows: Rows,
+    /// For the alias of a recursive union in its term, the index of its recursion: the name reads
+    /// the rows of the recursion's last run.
+    recursion: Option<usize>,
 }
 
 impl<'a> Pass<'a> {
@@ -926,6 +934,8 @@ impl<'a> Pass<'a> {
             data_tables: Vec::new(),
             later_tables: Vec::new(),
             reads: Vec::new(),
+            recursions: Vec::new(),
+            subqueries: 0,
         }
     }
 }

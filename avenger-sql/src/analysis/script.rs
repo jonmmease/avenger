@@ -583,6 +583,7 @@ impl Pass<'_> {
             name,
             definition: path_range,
             rows,
+            recursion: None,
         });
     }
 
@@ -1283,6 +1284,7 @@ impl Pass<'_> {
                     name: param.name.clone(),
                     definition: at,
                     rows,
+                    recursion: None,
                 }),
                 (Value::Expr(expr), ParamTy::Value(want)) => {
                     let empty = DFSchema::empty();
