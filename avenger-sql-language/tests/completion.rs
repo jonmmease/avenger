@@ -427,6 +427,25 @@ fn completion_offers_the_words_that_the_parser_expects() {
 }
 
 #[test]
+fn a_pipe_if_completes_its_keywords() {
+    let keywords = |text: &str| {
+        let (completions, _) = complete(text);
+        (labels(&completions, CompletionKind::Keyword).into_iter())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert!(keywords("FROM penguins |> $0").contains(&"IF".to_string()));
+    assert!(keywords("FROM penguins |> IF bill_length_mm > 40 $0").contains(&"THEN".to_string()));
+    // A branch takes another condition or the `ELSE` that an `IF` requires, and nothing else.
+    for text in [
+        "FROM penguins |> IF bill_length_mm > 40 THEN () $0",
+        "FROM penguins |> IF bill_length_mm > 40 THEN () ELSEIF bill_length_mm > 30 THEN () $0",
+    ] {
+        assert_eq!(keywords(text), ["ELSE", "ELSEIF"], "{text}");
+    }
+}
+
+#[test]
 fn a_dot_after_an_expression_completes_the_fields_of_its_struct() {
     let (completions, _) = complete("FROM penguins |> SELECT STRUCT(species AS a, island AS b).$0");
     assert_eq!(labels(&completions, CompletionKind::Field), ["a", "b"]);

@@ -267,6 +267,11 @@ fn each_error_is_at_its_place() {
             "COUNT(*)",
         ),
         (
+            "FROM t |> IF ROW_NUMBER() OVER () = 1 THEN () ELSE ()",
+            "Analytic function ROW_NUMBER not allowed in Pipe IF condition expression",
+            "ROW_NUMBER() OVER ()",
+        ),
+        (
             "FROM t |> IF TRUE THEN () ELSEIF EXISTS (FROM u |> WHERE u.x = t.x) THEN () ELSE ()",
             "IF runs no condition with a subquery that reads a column of its input",
             "EXISTS (FROM u |> WHERE u.x = t.x)",
