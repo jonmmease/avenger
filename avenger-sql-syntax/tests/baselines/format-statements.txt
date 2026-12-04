@@ -13,6 +13,22 @@ SET (lo, hi) = (
         |> AGGREGATE min(x)
     ),
 ) OPTIONS (every = 'frame');
+SET falls = falls + 1 OPTIONS (every = 1000, enabled = falling AND NOT paused);
+SET falls = falls + 1 OPTIONS (
+    every = greatest(50, 1000 - 50 * level),
+    enabled = falling AND NOT paused AND level < 20,
+    immediate = TRUE,
+    events = TRUE,
+);
+CREATE TEMP TABLE steps (n INT64, at_time_ms INT64)
+OPTIONS (
+    every = greatest(50, 1000 - 50 * level),
+    enabled = falling AND NOT paused,
+    immediate = TRUE,
+) AS (
+    FROM avenger.previous.steps
+    |> SELECT n + 1 AS n, at_time_ms
+);
 CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
 CREATE TEMP TABLE FUNCTION evens(k INT64) AS (
     FROM t

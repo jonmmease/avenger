@@ -251,7 +251,7 @@ FROM penguins
 A `SET` with `OPTIONS (every = ...)` runs again on a schedule while a host keeps the script open, as a window of `avenger view` and a page do. Each query and each variable that reads its variable is computed again when the value changed.
 
 ```sql
-DECLARE beat TIMESTAMP;
+DECLARE beat TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
 DECLARE n INT64 DEFAULT 0;
 
 SET beat = CURRENT_TIMESTAMP() OPTIONS (every = 100);
@@ -262,17 +262,54 @@ FROM one_row
 |> AGGREGATE mark_text(text => label) AS chart
 ```
 
-`beat` is a clock, which has the time of its latest run, ten times a second. `n` counts the seconds: its `DEFAULT` is where it starts, and each run sets it to one more.
+`beat` is a clock, which has the time of its latest run, ten times a second, and the time of its `DEFAULT` before the first one. `n` counts the seconds: its `DEFAULT` is where it starts, and each run sets it to one more.
 
-- `every` is a whole number of milliseconds, more than 0, or `'frame'`, once for each frame that the host draws. A period shorter than a frame runs once in about each frame. `OPTIONS` after a `SET` is an extension of GoogleSQL, with the options `every` and `events`.
-- The statement runs once when the host opens the script, and then at each period, and at no other time, whatever its value reads: the time, a chance of `RAND()`, a query of a table, or the events. So a `SET` with a schedule that reads `avenger.events` reads the events so far at each of its runs, and no event runs it.
+- `every` is `'frame'`, once for each frame that the host draws, or a whole number of milliseconds: a literal more than 0, or an expression, as "Timers" below describes. A period shorter than a frame runs once in about each frame. `OPTIONS` after a `SET` is an extension of GoogleSQL, with the options `every`, `enabled`, `immediate`, and `events`.
+- The statement first runs when its first period ends, and then at each period, and at no other time, whatever its value reads: the time, a chance of `RAND()`, a query of a table, or the events. So a `SET` with a schedule that reads `avenger.events` reads the events so far at each of its runs, and no event runs it. A statement of `'frame'` runs at each frame from the first, and `immediate = TRUE` also runs a statement of a period at the first tick.
+- Before its first run, the variable has its `DEFAULT`. So a variable that a `SET` keeps fresh takes its first value there, as `beat` above, and a counter holds its `DEFAULT` for its first period.
 - The variable keeps its value between the runs. A run reads the values of that time, the value of its own variable among them, so `SET n = n + 1` counts from the `DEFAULT` of `n`, and `SET (height, speed) = (height + speed, speed - 1) OPTIONS (every = 'frame')` steps two variables as one: each value reads the values before the run.
-- A value that comes out the same runs nothing that reads it. A script pauses a schedule so: `SET beat = IF(playing, CURRENT_TIMESTAMP(), beat) OPTIONS (every = 'frame')`.
+- A value that comes out the same runs nothing that reads it. A statement that is not enabled, as `SET beat = CURRENT_TIMESTAMP() OPTIONS (every = 'frame', enabled = playing)` while `playing` is false, does not run, and its variable keeps its value.
 - A variable has one `SET` with a schedule and no other `SET`. The `SET` stands above every read of its variable, so a read above it is an error. A `SET` with a schedule of a selection, and of a variable that a widget sets, are errors.
 - A variable without a schedule that reads the variable of a `SET` with one is computed again when that value changes, and when anything else that it reads does, as the events.
-- A run that happens once, as `avenger render` and `avenger query` do, runs the statement once, as it runs any `SET`.
-- A host runs the schedules through the graph of its charts, as `ChartQuery::chart_graph_of` builds it from `PlannedQuery::schedules`, which holds every statement with a schedule of the script, whether a query reads its variable or its table or not. The graph holds the value of each one and the start of its period, a host gives it the time of each tick with `ChartGraph::tick`, in which the graph runs the statements that are due, and the file of a baked graph holds the statements, so a page runs them.
+- A run that happens once, as `avenger render` and `avenger query` do, is the first tick of the script: it runs each enabled statement of `'frame'` and each enabled statement with `immediate = TRUE`, and no other. So an image shows what a page shows at its first frame, and a variable whose statement waits for its period has its `DEFAULT` there.
+- A host runs the schedules through the graph of its charts, as `ChartQuery::chart_graph_of` builds it from `PlannedQuery::schedules`, which holds every statement with a schedule of the script, whether a query reads its variable or its table or not. `PlannedSchedule::every` is an `Every`, a number of milliseconds, each frame, or the plan of an expression, and `PlannedSchedule::enabled` is the plan of a condition. The graph holds the value of each statement, the plans of its options, whether it is enabled, and the start and the length of its period. A host gives it the time of each tick with `ChartGraph::tick`, in which the graph runs the statements that are due, and the file of a baked graph holds the statements, so a page runs them.
 - `CURRENT_TIMESTAMP()`, `CURRENT_DATE()`, and `CURRENT_DATETIME()` in a query without a schedule are the time of each run of a live graph. In the file of a baked graph, a query that reads the time and nothing that the page changes keeps the rows of the bake, so a page reads the time through a `SET` with a schedule.
+
+### Timers
+
+The options `every`, `enabled`, and `immediate` make a schedule a timer: one that repeats while a condition holds, starts again when the condition turns true, and takes a new period at each run. A temporary table with a schedule takes the same three options.
+
+```sql
+DECLARE fast BOOL DEFAULT FALSE;
+DECLARE slow_falls, fast_falls, moves INT64 DEFAULT 0;
+
+SET fast = NOT fast OPTIONS (every = 2500);
+SET slow_falls = slow_falls + 1 OPTIONS (every = 1000, enabled = NOT fast);
+SET fast_falls = fast_falls + 1 OPTIONS (every = 10, enabled = fast);
+SET moves = moves + 1 OPTIONS (every = 100, immediate = TRUE, enabled = fast);
+
+FROM one_row
+|> SELECT
+     slow_falls + fast_falls AS falls,
+     moves,
+     slow_falls != avenger.previous.slow_falls
+       OR fast_falls != avenger.previous.fast_falls AS fell
+```
+
+A piece falls each second, and each 10 milliseconds while `fast` holds. `moves` counts at the tick where `fast` turns true, and then each 100 milliseconds. `fell` is true in the ticks where a timer ran.
+
+- `every` is an expression of an `INT64`, a number of milliseconds, or the literal `'frame'`. A period is computed when it starts, and keeps its length until it ends. A period starts in the tick that enables the statement, and after each run, with the values of that run. So a change of what the expression reads takes effect at the next run, `RAND()` in the expression gives one length for each period, as `every = CAST(1000 + RAND() * 4000 AS INT64)` does, and a statement sets the length of its next period with the value that it gives its variable.
+- The statement is due when the time of a tick reaches the start of its period plus the period. The next period starts where the run was due, and not at the time of the frame that ran it, so a period of 1000 milliseconds gives a run each 1000 milliseconds on average. A statement runs once in a tick at most: a tick that comes later than a whole period runs it once, and the periods that passed are left out.
+- A period of zero or less is an error of the tick that computes it, which ends there. After a run, the run stands and no period starts, and each tick computes `every` again until it gives a length. A constant that is not a literal, as `every = 2 - 2`, is an expression, so its error comes at the tick. A null period starts no period: the statement does not run, and each tick computes `every` again until it gives a number.
+- A period that must change before it ends is two statements, each with its period, which a state enables in turn, as the two falls above. `every = IF(fast, 10, 1000)` on one statement makes the fast fall wait for the end of the slow period.
+- `enabled` is an expression of a `BOOL`, `TRUE` by default, and a null counts as false. Each tick computes it, so `RAND()` in it has a new value at each tick. While the condition is not true, the statement does not run: the variable keeps its value, and its plain name and `avenger.previous` give the same.
+- A period starts in the tick where the condition turns true. When the condition turns false and then true again, a period starts again, and the time that passed before is not kept.
+- A statement first runs one period after the tick that enabled it. A statement without `enabled` is enabled at the first tick of its script. `immediate = TRUE` also runs the statement in the tick that enabled it, as a move at the press of a key and then at each period while the key is down. `immediate` takes `TRUE` or `FALSE`, and no other expression.
+- An option is computed at the place of its statement in the tick, as the value of the statement is, and its reads follow the rules of that value. A read of a variable or a table whose statement stands above gives the value or the rows of this tick, so a statement that a state enables runs in the tick where the state changes when the `SET` of the state stands above it. A read of the variable of its own statement gives the value that the variable holds: `enabled = NOT done` on the `SET` of `done` is a statement that runs once. A read of a statement on a schedule that stands below is `avenger.previous.name`.
+- An option is any expression of its type, a subquery over a table among them, as `enabled = (FROM pieces |> AGGREGATE COUNT(*)) > 0`. It does not read `avenger.new_events`. An option that fails is a statement that fails: the tick ends there with the error, the statement keeps its value, and the statements above it keep theirs.
+- A statement that must know that a timer ran stands below the timer and compares its variable with the value of the tick before, as `fell` above.
+- A statement that is not enabled keeps its value, and goes on from it when it is enabled again. A script that starts a state from new writes that in its values, as an `IF` on `state = 'play' AND avenger.previous.state != 'play'` below the `SET` of the state.
+- The time is that of the ticks of the host: a condition that turns true between two frames starts its period at the next frame. A host ticks at each frame while the script has a statement with `enabled`, or a period that waits for a number, since the test of a condition is in a tick.
 
 ### The rows of a variable
 
@@ -323,18 +360,18 @@ FROM balls
 
 A click adds a ball at the pointer. Each frame moves every ball by its speed and adds `gravity` to the speed, and a ball that passes 400 pixels leaves the table.
 
-- The statement is `CREATE TEMP TABLE name (columns) OPTIONS (every = ...) AS (query)`. `every` is that of a `SET` with a schedule, and it is the one option: the rows of a table are no rows of the events, so `events` is an error. The column list is the type of the table for a read above the statement, so the statement takes it, with `AS` and a query, whose rows take the names and the types of the list as those of any `CREATE TEMP TABLE` with columns do.
+- The statement is `CREATE TEMP TABLE name (columns) OPTIONS (every = ...) AS (query)`. `every`, `enabled`, and `immediate` are those of a `SET` with a schedule, as "Timers" above describes them. The rows of a table are no rows of the events, so `events` is an error. The column list is the type of the table for a read above the statement, so the statement takes it, with `AS` and a query, whose rows take the names and the types of the list as those of any `CREATE TEMP TABLE` with columns do.
 - The table is the one table of its name: the statement takes no `OR REPLACE` and no `IF NOT EXISTS`, and no other statement creates a table of the name.
-- The plain name of the table is its rows of now. A read of it stands below the statement, and a read above the statement, and in the statement's own query, is an error.
+- The plain name of the table is its rows of now. A read of it stands below the statement, and a read above the statement, and in the statement's own query, is an error. An option of the statement reads the plain name: the rows that the table holds, which after a run are those of that run.
 - `avenger.previous.name` in a `FROM` is the rows that the table `name` with a schedule held when the latest tick began. Any statement reads it, above the table or below it, and the table's own query. In an expression, `avenger.previous.name` is the value that the variable `name` of a `SET` with a schedule had when the latest tick began, which is the first value of the variable before the first tick. The path ignores case, and a name without a schedule there is an error.
-- The table has no row before its first run, and `avenger.previous.name` has no row in that run. A branch of the query gives the table its first rows, beside the step: a branch that an event guards, as the clicks above, or that a variable guards, as `FROM one_row |> WHERE NOT avenger.previous.started |> SELECT ...` with `SET started = TRUE OPTIONS (every = 'frame')`. The variable keeps the branch to the first run, where a test of the table for no row would give the first rows again when the table loses its last row.
+- The table has no row before its first run, and `avenger.previous.name` has no row in that run. A table with a period of milliseconds and without `immediate` has no row for its first period, in a page and in an image. While its statement is not enabled, the table keeps its rows. A branch of the query gives the table its first rows, beside the step: a branch that an event guards, as the clicks above, or that a variable guards, as `FROM one_row |> WHERE NOT avenger.previous.started |> SELECT ...` with `SET started = TRUE OPTIONS (every = 'frame')`. The variable keeps the branch to the first run, where a test of the table for no row would give the first rows again when the table loses its last row.
 - A tick runs the statements with a schedule that are due, tables and `SET`s, in the order of the script. Before the first one, the host keeps the rows of each table and the value of each variable as those of before the tick. A statement then reads the new rows and the new values of the statements above it by their plain names, and the kept ones through `avenger.previous`. So two tables that read each other through `avenger.previous` step from the same state, whichever stands first.
-- `avenger.new_events` has the columns of `avenger.events`, the fields of the marks among them, and holds the events since the latest run of the statement that reads it. The first run reads every event so far, and each event reaches the statement in one run. Only the query of a table with a schedule, or the value of a `SET` with one, reads it: a read in another statement is an error, as is a read in a temporary table that such a statement reads.
+- `avenger.new_events` has the columns of `avenger.events`, the fields of the marks among them, and holds the events since the latest run of the statement that reads it. The first run of a statement without `enabled` reads every event so far, and each event reaches the statement in one run. A statement gets no event that arrived while it was not enabled: in the tick that enables it, it reads the events that the host pushed for that tick, and none from before. So a statement that a click enables, with `immediate = TRUE`, reads that click, and a statement that must read each event has no `enabled`. Only the query of a table with a schedule, or the value of a `SET` with one, reads it: a read in another statement is an error, as is a read in a temporary table that such a statement reads.
 - What reads the table runs again when a run changed its rows, and a run that gives the rows that the table holds runs nothing. A query without a schedule that reads `avenger.previous` runs again when the kept rows or values changed.
 - A run that fails ends its tick with its error. The table keeps the rows that it held, the statements below it do not run in that tick, and the statements above it keep their new rows and values.
-- A run that happens once, as `avenger render` and `avenger query` do, runs each statement once, in the order of the script: `PlannedQuery::run_plan` gives the plan of the query over the rows of that run of each table. The rows of before are none there, and the events are those of the log, which has none.
+- A run that happens once, as `avenger render` and `avenger query` do, is the first tick: it runs each enabled statement of `'frame'` or with `immediate = TRUE`, in the order of the script, and a table whose statement does not run there has no row. `PlannedQuery::run_plan` gives the plan of the query over the rows of that run of each table. The rows of before are none there, and the events are those of the log, which has none.
 - The plans of an analysis scan stand-ins: `ScheduledRows` for the rows of a table, with its name and its `Tick`, now or before, and `NewEvents` for the events since the last tick. `scheduled_reads` and `reads_new_events` give those that a plan scans, and a host puts its own tables in their place with `replace_held`. `StatementPlan::Table` holds the plan of a table's statement, and `PlannedSchedule::table` holds it for a host, among the `SET`s of `PlannedQuery::schedules`, in the order of the script.
-- `ChartQuery::chart_graph_of` builds the graph that holds the rows, and `ChartGraph::tick` steps them. The file of a baked graph holds the statements, and its tables start without a row, so a page steps them from its first run. A window of `avenger view` keeps the rows of a table through an edit of its script while the columns of the table stay the same.
+- `ChartQuery::chart_graph_of` builds the graph that holds the rows, and `ChartGraph::tick` steps them. The file of a baked graph holds the statements, and its tables start without a row, so a page steps them from its first run. A window of `avenger view` keeps the rows of a table through an edit of its script while the columns of the table stay the same, with whether its statement was enabled and the period in progress.
 
 ## Compositions
 

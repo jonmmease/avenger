@@ -101,6 +101,53 @@ FROM steps |> WHERE n > avenger.previous.most";
     assert_eq!(edited(&document, &edits), text.replace("most", "top"));
 }
 
+/// The expression of an option of a schedule reads its names as the value of a `SET` does: a
+/// variable, a function, and a table there go to their definitions, are references of them,
+/// and take a rename.
+#[test]
+fn a_name_in_an_option_of_a_schedule_goes_to_its_definition() {
+    let text = "DECLARE pace INT64 DEFAULT 500;
+DECLARE falling BOOL DEFAULT TRUE;
+DECLARE falls INT64 DEFAULT 0;
+CREATE TEMP FUNCTION slower(v INT64) AS (v * 2);
+CREATE TEMP TABLE steps (n INT64)
+OPTIONS (every = slower(pace), enabled = falling AND (FROM steps |> AGGREGATE COUNT(*)) < 9) AS (
+  FROM avenger.previous.steps |> SELECT n + 1 AS n
+);
+SET falls = falls + 1 OPTIONS (every = slower(pace), enabled = falling AND falls < 9);
+FROM steps |> WHERE n > falls";
+    let document = document(text);
+    let offset = |needle: &str, n: usize| usize::from(find(&document, needle, n));
+    for (needle, uses) in [("pace", 2), ("falling", 2), ("slower", 2), ("falls", 4)] {
+        for n in 1..=uses {
+            assert_eq!(
+                target(&document, needle, n),
+                Some((needle, offset(needle, 0))),
+                "{needle} {n}"
+            );
+        }
+        let found = document.references(find(&document, needle, 0));
+        let found = (found.iter())
+            .map(|reference| usize::from(reference.range.start()))
+            .collect::<Vec<_>>();
+        let all = (0..=uses).map(|n| offset(needle, n)).collect::<Vec<_>>();
+        assert_eq!(found, all, "{needle}");
+        // A rename from a use in an option edits the definition and each use.
+        let name = format!("{needle}_2");
+        let edits = document.rename(find(&document, needle, 1), &name).unwrap();
+        assert_eq!(edited(&document, &edits), text.replace(needle, &name));
+    }
+    // The plain name of the table of the statement, in an option of the statement.
+    assert_eq!(
+        target(&document, "steps", 1),
+        Some(("steps", offset("steps", 0)))
+    );
+    let edits = document
+        .rename(find(&document, "steps", 1), "walk")
+        .unwrap();
+    assert_eq!(edited(&document, &edits), text.replace("steps", "walk"));
+}
+
 #[test]
 fn references_of_a_column_alias_stop_at_a_new_column_of_its_name() {
     let text = "FROM penguins
