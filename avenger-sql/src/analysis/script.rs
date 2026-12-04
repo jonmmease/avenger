@@ -26,7 +26,7 @@ use avenger_sql_syntax::{
 use datafusion::{
     arrow::datatypes::{DataType, Field},
     common::{Column, DFSchema, ScalarValue},
-    logical_expr::{expr::Placeholder, Expr, LogicalPlanBuilder},
+    logical_expr::{expr::Placeholder, Expr, LogicalPlan, LogicalPlanBuilder},
 };
 use std::sync::Arc;
 
@@ -77,13 +77,20 @@ pub struct WidgetVariable {
     pub data_type: DataType,
 }
 
-/// When a `SET` with a schedule runs again: the `every` of its `OPTIONS`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// When a statement with a schedule runs again: the `every` of its `OPTIONS`.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Every {
-    /// After each period of this many milliseconds.
+    /// After each period of this many milliseconds, a literal.
     Millis(u64),
     /// Once for each frame that the host draws.
     Frame,
+    /// After each period of the milliseconds that this plan gives: the plan of an expression
+    /// of an `INT64`, of one row and one column, as the plan of the value of a `SET` is. A
+    /// host computes it when a period starts: in the tick where the statement is enabled,
+    /// and after each run of the statement. It reads the variables and the tables as the
+    /// value of a `SET` with a schedule does, and the variable of its own statement as the
+    /// value that the variable holds.
+    Plan(LogicalPlan),
 }
 
 impl Every {
@@ -91,14 +98,14 @@ impl Every {
     /// the one tick of a run that happens once: a statement of each frame does, and so does
     /// a statement whose `OPTIONS` hold `immediate = TRUE`. Another statement first runs
     /// one period after the first tick.
-    pub fn runs_first(self, immediate: bool) -> bool {
-        immediate || self == Every::Frame
+    pub fn runs_first(&self, immediate: bool) -> bool {
+        immediate || matches!(self, Every::Frame)
     }
 }
 
 /// The schedule of a statement, as its `OPTIONS` write it: its period, whether a `SET` asks for
 /// a row of the events for each new value, and whether the statement runs at the first tick.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Schedule {
     every: Every,
     events: bool,
@@ -471,7 +478,7 @@ impl Pass<'_> {
                     name: variable.name,
                     id: variable.id,
                     plan,
-                    every,
+                    every: every.clone(),
                     events,
                     immediate,
                 });
@@ -480,12 +487,41 @@ impl Pass<'_> {
         plans
     }
 
+    /// The plan of the option `name` of a schedule, whose value is the expression `expr` of
+    /// the type `ty`: one row of one column, as the plan of the value of a `SET` is. The
+    /// expression reads the variables and the tables as that value does. It does not read the
+    /// events since the last tick, which are those of a run of the statement.
+    fn option(&mut self, name: &str, expr: &ast::Expr, ty: &DataType) -> Option<LogicalPlan> {
+        let at = expr.syntax().text_range();
+        let empty = DFSchema::empty();
+        let scope = Scope::constant(&empty, "OPTIONS");
+        self.place(at, PlaceKind::Variable, &scope, Some(ty.clone()));
+        let reads = self.statement_new_events.len();
+        self.option = true;
+        let value = self.expr(expr, scope);
+        self.option = false;
+        let new_events = self.statement_new_events[reads..].to_vec();
+        for read in &new_events {
+            self.error(
+                *read,
+                format!(
+                    "`{name}` does not read avenger.new_events, the events since the last tick                      of the statement, which the query of the statement reads: read                      avenger.events, the table of every event"
+                ),
+            );
+        }
+        let value = self.value_of_type(value?, ty, at, scope)?;
+        match new_events.is_empty() {
+            true => self.value_plan(value, at),
+            false => None,
+        }
+    }
+
     /// The schedule of a statement, from its `OPTIONS` clause `options`: `every`, a whole
-    /// number of milliseconds or `'frame'`, whether `immediate` asks for a run at the first
-    /// tick, and, for a `SET` of `variables`, whether `events` asks for a row of the table of
-    /// events for each new value. A temporary table has no `variables`, and takes no
-    /// `events`. `OPTIONS` that give no schedule are an error, and the statement then has
-    /// none.
+    /// number of milliseconds, `'frame'`, or an expression of an `INT64`, whether `immediate`
+    /// asks for a run at the first tick, and, for a `SET` of `variables`, whether `events`
+    /// asks for a row of the table of events for each new value. A temporary table has no
+    /// `variables`, and takes no `events`. `OPTIONS` that give no schedule are an error, and
+    /// the statement then has none.
     fn schedule(
         &mut self,
         options: &avenger_sql_syntax::SyntaxNode,
@@ -577,28 +613,33 @@ impl Pass<'_> {
                 continue;
             }
             named = true;
-            let found = match entry.expr() {
+            every = match entry.expr() {
                 Some(ast::Expr::Literal(literal)) => {
-                    match (literal.int_value(), literal.string_value()) {
+                    let found = match (literal.int_value(), literal.string_value()) {
                         (Some(millis), _) if millis > 0 => Some(Every::Millis(millis)),
                         (None, Some(text)) if text.eq_ignore_ascii_case("frame") => {
                             Some(Every::Frame)
                         }
                         _ => None,
+                    };
+                    if found.is_none() {
+                        self.error(
+                            literal.syntax().text_range(),
+                            "`every` is a whole number of milliseconds, more than 0, or 'frame'",
+                        );
                     }
+                    found
                 }
-                _ => None,
-            };
-            match found {
-                Some(found) => every = Some(found),
+                // An expression, which a host computes when a period starts.
+                Some(expr) => (self.option("every", &expr, &DataType::Int64)).map(Every::Plan),
                 None => {
-                    let at = (entry.expr()).map_or(at, |expr| expr.syntax().text_range());
                     self.error(
                         at,
                         "`every` is a whole number of milliseconds, more than 0, or 'frame'",
                     );
+                    None
                 }
-            }
+            };
         }
         if !named {
             self.error(

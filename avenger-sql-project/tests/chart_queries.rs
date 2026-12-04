@@ -2806,7 +2806,9 @@ async fn a_counter_adds_one_at_each_tick_and_at_no_run_between() {
                     let kept = avenger_query_graph::chart_graph::KeptStatement {
                         held: value.clone(),
                         read: 0,
+                        enabled: true,
                         start: start.map(Duration::from_millis),
+                        period: None,
                     };
                     (name.to_string(), kept)
                 })
@@ -3678,5 +3680,212 @@ async fn a_statement_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
             table(header, &["-12,4,3"]),
             "{kind}"
         );
+    }
+}
+
+/// The time where `graph` next wants a tick, in milliseconds, or `None` for a tick at each
+/// frame.
+fn next_at(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Option<u64> {
+    use avenger_query_graph::chart_graph::NextTick;
+    match graph.next_tick().expect("a statement on a schedule") {
+        NextTick::Frame => None,
+        NextTick::At(at) => Some(at.as_millis() as u64),
+    }
+}
+
+/// A period whose `every` is an expression takes its length when it starts, and keeps it
+/// until it ends: in the tick where the statement is enabled, at the place of the statement,
+/// and after each run, with the value of that run. So a statement sets the length of its own
+/// next period, and a change of what the expression reads takes effect at the next run. The
+/// live graph, the graph baked, and the graph of the file do the same.
+#[tokio::test]
+async fn a_period_of_an_expression_takes_its_length_when_it_starts() {
+    let text = "DECLARE wait INT64 DEFAULT 100;\n\
+                DECLARE n INT64 DEFAULT 0;\n\
+                SET wait = wait + 100 OPTIONS (every = wait);\n\
+                SET n = n + 1 OPTIONS (every = wait * 2);\n\
+                FROM one_row |> SELECT wait, n";
+    let header = "wait,n";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    // A run that happens once is the first tick, where both statements wait.
+    let once = queries[0].collect().await.unwrap();
+    let once = pretty_format_batches(&once).unwrap().to_string();
+    assert_eq!(once, table(header, &["100,0"]));
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        // No period has a length before the first tick.
+        assert_eq!(next_at(graph), None, "{kind}");
+        // The start, which a run is, has no time: each period takes its length, and starts
+        // at the first tick with a time.
+        assert_eq!(first_rows(graph).await, table(header, &["100,0"]), "{kind}");
+        assert_eq!(next_at(graph), Some(0), "{kind}");
+        assert!(!tick(graph, 0).await, "{kind}");
+        assert_eq!(next_at(graph), Some(100), "{kind}");
+        assert!(!tick(graph, 99).await, "{kind}");
+        // `wait` runs, and its next period has the length of its new value. The period of
+        // `n` keeps the length of its start, 200.
+        assert!(tick(graph, 100).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["200,0"]), "{kind}");
+        assert_eq!(next_at(graph), Some(200), "{kind}");
+        // `n` runs, and its next period reads the value of `wait` of this tick: 400.
+        assert!(tick(graph, 200).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["200,1"]), "{kind}");
+        assert_eq!(next_at(graph), Some(300), "{kind}");
+        assert!(tick(graph, 300).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["300,1"]), "{kind}");
+        assert_eq!(next_at(graph), Some(600), "{kind}");
+        assert!(!tick(graph, 599).await, "{kind}");
+        // Both run: `wait` first, so the next period of `n` reads its new value.
+        assert!(tick(graph, 600).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["400,2"]), "{kind}");
+        assert_eq!(next_at(graph), Some(1000), "{kind}");
+        assert!(tick(graph, 1000).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["500,2"]), "{kind}");
+        assert!(tick(graph, 1400).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["500,3"]), "{kind}");
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
+
+/// A chance in `every` gives one length for each period: the graph computes the expression
+/// once when the period starts, and again after the run that ends it.
+#[tokio::test]
+async fn a_chance_in_a_period_gives_one_length_for_each_period() {
+    let text = "DECLARE n INT64 DEFAULT 0;\n\
+                SET n = n + 1 OPTIONS (every = CAST(100 + rand() * 900 AS INT64));\n\
+                FROM one_row |> SELECT n";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        assert!(!tick(graph, 0).await, "{kind}");
+        let mut start = 0;
+        let mut lengths = Vec::new();
+        for n in 1..=6_i64 {
+            let ends = next_at(graph).expect("a period with a length");
+            let length = ends - start;
+            assert!((100..=1000).contains(&length), "{kind}: {length}");
+            // The period keeps its length through the ticks before its end.
+            assert!(!tick(graph, ends - 1).await, "{kind}");
+            assert_eq!(next_at(graph), Some(ends), "{kind}");
+            assert!(tick(graph, ends).await, "{kind}");
+            assert_eq!(scheduled(graph, "n"), ScalarValue::from(n), "{kind}");
+            lengths.push(length);
+            start = ends;
+        }
+        lengths.dedup();
+        assert!(lengths.len() > 1, "{kind}: one length for six periods");
+    }
+}
+
+/// A null period starts no period: the statement does not run, the graph wants a tick at each
+/// frame, and each tick computes `every` again. The period starts in the tick where `every`
+/// gives a number, and the graph then wants its tick at the end of a period.
+#[tokio::test]
+async fn a_null_period_starts_no_period_until_it_gives_a_number() {
+    let text = "DECLARE go INT64 DEFAULT 0;\n\
+                DECLARE n INT64 DEFAULT 0;\n\
+                SET go = go + 1 OPTIONS (every = 50);\n\
+                SET n = n + 1 OPTIONS (every = IF(go >= 2, 100, NULL));\n\
+                FROM one_row |> SELECT go, n";
+    let header = "go,n";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        assert!(!tick(graph, 0).await, "{kind}");
+        assert_eq!(next_at(graph), None, "{kind}");
+        // A tick between two runs of `go` computes `every` again, and runs nothing.
+        assert!(!tick(graph, 10).await, "{kind}");
+        assert!(tick(graph, 50).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["1,0"]), "{kind}");
+        assert_eq!(next_at(graph), None, "{kind}");
+        // `go` is 2: the period of `n` starts here, at 100.
+        assert!(tick(graph, 100).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["2,0"]), "{kind}");
+        assert_eq!(next_at(graph), Some(150), "{kind}");
+        assert!(tick(graph, 150).await, "{kind}");
+        assert!(!tick(graph, 199).await, "{kind}");
+        assert!(tick(graph, 200).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["4,1"]), "{kind}");
+        assert_eq!(next_at(graph), Some(250), "{kind}");
+        assert!(tick(graph, 300).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["5,2"]), "{kind}");
+    }
+}
+
+/// A period of zero or less is an error, which ends its tick as a statement that fails does:
+/// the statement keeps what its run gave it, the statements above it keep their results,
+/// and the statements below it do not run. No period starts, so the graph wants a tick at
+/// each frame and computes `every` again at each, and the statement goes on when `every`
+/// gives a number more than 0.
+#[tokio::test]
+async fn a_period_of_zero_ends_its_tick_with_an_error_until_it_gives_a_length() {
+    let text = "DECLARE a INT64 DEFAULT 0;\n\
+                DECLARE n INT64 DEFAULT 0;\n\
+                DECLARE b INT64 DEFAULT 0;\n\
+                SET a = a + 1 OPTIONS (every = 100, immediate = TRUE);\n\
+                SET n = n + 1 OPTIONS (every = IF(a = 3, 0, 200));\n\
+                SET b = b + 1 OPTIONS (every = 100, immediate = TRUE);\n\
+                FROM one_row |> SELECT a, n, b";
+    let header = "a,n,b";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        let (clauses, values) = (Default::default(), Default::default());
+        let failed = |at: u64| graph.tick(Duration::from_millis(at), &clauses, &values);
+        assert!(tick(graph, 0).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["1,0,1"]), "{kind}");
+        assert!(tick(graph, 100).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["2,0,2"]), "{kind}");
+        // `n` runs, and its next period has no length.
+        let error = failed(200).await.unwrap_err().to_string();
+        assert!(
+            error.contains("`every` of the statement of `n` gave 0"),
+            "{kind}: {error}"
+        );
+        assert_eq!(first_rows(graph).await, table(header, &["3,1,2"]), "{kind}");
+        assert_eq!(next_at(graph), None, "{kind}");
+        // The next tick computes `every` again, at the place of the statement.
+        assert!(failed(250).await.is_err(), "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["3,1,2"]), "{kind}");
+        // `a` is 4: the period of `n` starts here, and `b` runs, which was due.
+        assert!(tick(graph, 300).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["4,1,3"]), "{kind}");
+        assert_eq!(next_at(graph), Some(400), "{kind}");
+        assert!(tick(graph, 400).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["5,1,4"]), "{kind}");
+        assert!(tick(graph, 500).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table(header, &["6,2,5"]), "{kind}");
+    }
+}
+
+/// The period of a table is an expression too, which reads the rows that the table holds:
+/// after a run, those of that run.
+#[tokio::test]
+async fn the_period_of_a_table_reads_the_rows_of_its_run() {
+    let text = "CREATE TEMP TABLE steps (n INT64)\n\
+                OPTIONS (every = (FROM steps |> AGGREGATE 100 * count(*)), immediate = TRUE) AS (\n\
+                    FROM avenger.previous.steps\n\
+                    |> SELECT n + 1 AS n\n\
+                    |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
+                    |> WHERE n < 5\n\
+                );\n\
+                FROM steps |> AGGREGATE count(*) AS n";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    // A run that happens once runs the statement for its `immediate`.
+    let once = queries[0].collect().await.unwrap();
+    let once = pretty_format_batches(&once).unwrap().to_string();
+    assert_eq!(once, table("n", &["1"]));
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        assert!(tick(graph, 0).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table("n", &["1"]), "{kind}");
+        assert_eq!(next_at(graph), Some(100), "{kind}");
+        assert!(tick(graph, 100).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table("n", &["2"]), "{kind}");
+        assert_eq!(next_at(graph), Some(300), "{kind}");
+        assert!(!tick(graph, 299).await, "{kind}");
+        assert!(tick(graph, 300).await, "{kind}");
+        assert_eq!(first_rows(graph).await, table("n", &["3"]), "{kind}");
+        assert_eq!(next_at(graph), Some(600), "{kind}");
     }
 }

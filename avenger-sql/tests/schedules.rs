@@ -17,7 +17,7 @@ fn schedules(text: &str) -> Vec<Option<Every>> {
     );
     (analysis.statements.iter())
         .filter_map(|statement| match &statement.plan {
-            StatementPlan::Variable { every, .. } => Some(*every),
+            StatementPlan::Variable { every, .. } => Some(every.clone()),
             _ => None,
         })
         .collect()
@@ -353,7 +353,7 @@ fn tables(text: &str) -> Vec<(String, Every, Vec<String>)> {
                 ..
             } => {
                 let columns = schema.fields().iter().map(|field| field.name().clone());
-                Some((name.clone(), *every, columns.collect()))
+                Some((name.clone(), every.clone(), columns.collect()))
             }
             _ => None,
         })
@@ -700,4 +700,130 @@ async fn a_run_that_happens_once_runs_the_tables_of_the_first_tick() {
             "{immediate}"
         );
     }
+}
+
+/// The period of a schedule is a literal, or an expression of an `INT64`, whose plan has one
+/// row and one column: a host computes it when a period starts. The expression reads the
+/// variables as the value of a `SET` with a schedule does, the variable of its own statement
+/// among them, and the rows of the tables, those of its own table by the plain name.
+#[test]
+fn a_period_is_a_literal_or_an_expression_of_whole_milliseconds() {
+    use datafusion::arrow::datatypes::DataType;
+    // Whether the period of each statement with a schedule of `text` is a plan.
+    let plans = |text: &str| -> Vec<bool> {
+        let analysis = pass::analysis_in(&pass::catalog(), text);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{text}: {:?}",
+            analysis.diagnostics
+        );
+        (analysis.statements.iter())
+            .filter_map(|statement| match &statement.plan {
+                StatementPlan::Variable { every, .. } => every.as_ref(),
+                StatementPlan::Table { every, .. } => Some(every),
+                _ => None,
+            })
+            .map(|every| match every {
+                Every::Plan(plan) => {
+                    let fields = plan.schema().fields();
+                    assert_eq!(fields.len(), 1, "{text}");
+                    assert_eq!(fields[0].data_type(), &DataType::Int64, "{text}");
+                    true
+                }
+                Every::Millis(_) | Every::Frame => false,
+            })
+            .collect()
+    };
+    // A literal is no plan, and a host tests no expression for it.
+    assert_eq!(
+        plans(
+            "DECLARE n INT64 DEFAULT 0;\nSET n = n + 1 OPTIONS (every = 1000);\n\
+             FROM one_row |> SELECT n"
+        ),
+        [false]
+    );
+    // A variable above the statement, the variable of the statement, and a chance.
+    assert_eq!(
+        plans(
+            "DECLARE wait INT64 DEFAULT 500;\nDECLARE n, m INT64 DEFAULT 0;\n\
+             SET wait = wait + 100 OPTIONS (every = wait);\n\
+             SET n = n + 1 OPTIONS (every = wait * 2);\n\
+             SET m = m + 1 OPTIONS (every = CAST(1000 + rand() * 4000 AS INT64));\n\
+             FROM one_row |> SELECT n, m, wait"
+        ),
+        [true, true, true]
+    );
+    // The values of one `SET` of several variables have its one period.
+    assert_eq!(
+        plans(
+            "DECLARE a, b INT64 DEFAULT 1;\n\
+             SET (a, b) = (b, a + b) OPTIONS (every = a + b);\nFROM one_row |> SELECT a, b"
+        ),
+        [true, true]
+    );
+    // A variable with a schedule below the statement, by its value of the tick before, and
+    // the rows of a table: of one above, and of the table of the statement.
+    assert_eq!(
+        plans(
+            "DECLARE n, m INT64 DEFAULT 0;\n\
+             CREATE TEMP TABLE above (x INT64) OPTIONS (every = 'frame') AS (FROM t |> SELECT x);\n\
+             SET n = n + 1 OPTIONS (every = 100 + avenger.previous.m);\n\
+             SET m = m + 1 OPTIONS (every = (FROM above |> AGGREGATE 100 + count(*)));\n\
+             CREATE TEMP TABLE own (x INT64)\n\
+             OPTIONS (every = (FROM own |> AGGREGATE 100 + count(*))) AS (FROM t |> SELECT x);\n\
+             FROM own |> AGGREGATE count(*) + any_value(n) + any_value(m)"
+        ),
+        [false, true, true, true]
+    );
+    let cases = [
+        // The type of the expression.
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = CONCAT('1', '0'));\n\
+             FROM one_row |> SELECT n",
+            "Expected type INT64; found STRING",
+            "CONCAT('1', '0')",
+        ),
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = 1000 * rand());\n\
+             FROM one_row |> SELECT n",
+            "Expected type INT64; found FLOAT64",
+            "1000 * rand()",
+        ),
+        // A read of a variable with a schedule above its statement.
+        (
+            "DECLARE n, m INT64 DEFAULT 0;\nSET n = n + 1 OPTIONS (every = 100 + m);\n\
+             SET m = m + 1 OPTIONS (every = 50);\nFROM one_row |> SELECT n, m",
+            "`m` is read above its SET with a schedule",
+            "m",
+        ),
+        // The events since the last tick are those of a run of the statement.
+        (
+            "DECLARE n INT64;\n\
+             SET n = 1 OPTIONS (every = (FROM avenger.new_events |> AGGREGATE 100 + count(*)));\n\
+             FROM one_row |> SELECT n",
+            "`every` does not read avenger.new_events",
+            "avenger.new_events",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(text);
+        assert!(
+            (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
+            "{text}: {errors:?}"
+        );
+        assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+    }
+}
+
+/// A statement whose period is an expression waits in a run that happens once, as a
+/// statement with a period of a literal does, and runs with `immediate`.
+#[tokio::test]
+async fn a_period_of_an_expression_waits_in_a_run_that_happens_once() {
+    let waits = "DECLARE wait INT64 DEFAULT 500;\nDECLARE n INT64 DEFAULT 0;\n\
+                 SET n = n + 1 OPTIONS (every = wait);\nFROM one_row |> SELECT n";
+    assert!(pass::rows(waits).await.contains(&"| 0 |".to_string()));
+    let runs = "DECLARE wait INT64 DEFAULT 500;\nDECLARE n INT64 DEFAULT 0;\n\
+                SET n = n + 1 OPTIONS (every = wait, immediate = TRUE);\n\
+                FROM one_row |> SELECT n";
+    assert!(pass::rows(runs).await.contains(&"| 1 |".to_string()));
 }
