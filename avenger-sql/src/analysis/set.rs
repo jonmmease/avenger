@@ -18,6 +18,7 @@ use datafusion::{
 use super::{
     expr::Scope,
     model::PlaceKind,
+    recursive,
     rows::{Col, Item, Rows},
     Pass,
 };
@@ -108,6 +109,20 @@ impl Pass<'_> {
                 format!("pipe argument query {}", index + 1),
                 paren.syntax().text_range(),
             ));
+        }
+        // The rules of the term of a recursion: a set operation over the reference keeps every
+        // copy of a row, and an `EXCEPT` doesn't take it on its right.
+        let references: Vec<Option<TextRange>> = (inputs.iter())
+            .map(|(rows, _, _)| self.reference(rows))
+            .collect();
+        let rule = (references.iter().enumerate()).find_map(|(index, at)| match (at, kind) {
+            (Some(at), Kind::Except) if index > 0 => Some((*at, recursive::EXCEPT)),
+            (Some(at), _) if !all => Some((*at, recursive::DISTINCT)),
+            _ => None,
+        });
+        if let Some((at, message)) = rule {
+            self.error(at, message);
+            return Rows::failed(inputs[0].0.columns.clone(), Vec::new());
         }
         let Some(layout) = self.layout(&inputs, names, list.as_deref(), &text, range) else {
             return Rows::failed(Vec::new(), Vec::new());

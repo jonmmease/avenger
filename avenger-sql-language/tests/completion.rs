@@ -737,3 +737,22 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         );
     }
 }
+
+#[test]
+fn a_subpipeline_completes_the_columns_of_the_input() {
+    let (completions, _) = complete(
+        "FROM penguins |> SELECT species, body_mass_g |> RECURSIVE UNION ALL (|> WHERE $0)",
+    );
+    assert_eq!(
+        labels(&completions, CompletionKind::Column),
+        ["body_mass_g", "species"]
+    );
+    // The alias of a query term is a table of the term.
+    let (completions, _) =
+        complete("FROM penguins |> SELECT species |> RECURSIVE UNION ALL (FROM $0) AS r");
+    assert!(
+        labels(&completions, CompletionKind::Query).contains(&"r"),
+        "{:?}",
+        completions.items
+    );
+}

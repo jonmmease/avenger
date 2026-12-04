@@ -1,6 +1,6 @@
-SCRIPT@0..890
+SCRIPT@0..1174
   WHITESPACE@0..1 "\n"
-  QUERY@1..889
+  QUERY@1..1173
     FROM_CLAUSE@1..36
       FROM_KW@1..5 "FROM"
       WHITESPACE@5..6 " "
@@ -632,4 +632,190 @@ SCRIPT@0..890
                 NAME_REF@887..888
                   WORD@887..888 "y"
         R_PAREN@888..889 ")"
-  WHITESPACE@889..890 "\n"
+    WHITESPACE@889..890 "\n"
+    PIPE_RECURSIVE_UNION@890..987
+      PIPE@890..892 "|>"
+      WHITESPACE@892..893 " "
+      RECURSIVE_KW@893..902 "RECURSIVE"
+      WHITESPACE@902..903 " "
+      UNION_KW@903..908 "UNION"
+      WHITESPACE@908..909 " "
+      ALL_KW@909..912 "ALL"
+      WHITESPACE@912..913 " "
+      WITH_DEPTH@913..939
+        WITH_KW@913..917 "WITH"
+        WHITESPACE@917..918 " "
+        DEPTH_KW@918..923 "DEPTH"
+        WHITESPACE@923..924 " "
+        ALIAS@924..932
+          AS_KW@924..926 "AS"
+          WHITESPACE@926..927 " "
+          NAME@927..932
+            WORD@927..932 "level"
+        WHITESPACE@932..933 " "
+        DEPTH_MAX@933..939
+          MAX_KW@933..936 "MAX"
+          WHITESPACE@936..937 " "
+          DEPTH_BOUND@937..939
+            LITERAL@937..939
+              INTEGER@937..939 "10"
+      WHITESPACE@939..940 " "
+      SUBPIPELINE@940..987
+        L_PAREN@940..941 "("
+        PIPE_WHERE@941..961
+          PIPE@941..943 "|>"
+          WHITESPACE@943..944 " "
+          WHERE_KW@944..949 "WHERE"
+          WHITESPACE@949..950 " "
+          BIN_EXPR@950..961
+            PATH_EXPR@950..955
+              PATH@950..955
+                NAME_REF@950..955
+                  WORD@950..955 "total"
+            WHITESPACE@955..956 " "
+            LT@956..957 "<"
+            WHITESPACE@957..958 " "
+            LITERAL@958..961
+              INTEGER@958..961 "100"
+        WHITESPACE@961..962 " "
+        PIPE_SET@962..986
+          PIPE@962..964 "|>"
+          WHITESPACE@964..965 " "
+          SET_KW@965..968 "SET"
+          WHITESPACE@968..969 " "
+          ASSIGNMENT@969..986
+            NAME_REF@969..974
+              WORD@969..974 "total"
+            WHITESPACE@974..975 " "
+            EQ@975..976 "="
+            WHITESPACE@976..977 " "
+            BIN_EXPR@977..986
+              PATH_EXPR@977..982
+                PATH@977..982
+                  NAME_REF@977..982
+                    WORD@977..982 "total"
+              WHITESPACE@982..983 " "
+              STAR@983..984 "*"
+              WHITESPACE@984..985 " "
+              LITERAL@985..986
+                INTEGER@985..986 "2"
+        R_PAREN@986..987 ")"
+    WHITESPACE@987..988 "\n"
+    PIPE_RECURSIVE_UNION@988..1106
+      PIPE@988..990 "|>"
+      WHITESPACE@990..991 " "
+      RECURSIVE_KW@991..1000 "RECURSIVE"
+      WHITESPACE@1000..1001 " "
+      SET_OP_MODE@1001..1005
+        LEFT_KW@1001..1005 "LEFT"
+      WHITESPACE@1005..1006 " "
+      UNION_KW@1006..1011 "UNION"
+      WHITESPACE@1011..1012 " "
+      DISTINCT_KW@1012..1020 "DISTINCT"
+      WHITESPACE@1020..1021 " "
+      BY_NAME@1021..1028
+        BY_KW@1021..1023 "BY"
+        WHITESPACE@1023..1024 " "
+        NAME_KW@1024..1028 "NAME"
+      WHITESPACE@1028..1029 " "
+      WITH_DEPTH@1029..1068
+        WITH_KW@1029..1033 "WITH"
+        WHITESPACE@1033..1034 " "
+        DEPTH_KW@1034..1039 "DEPTH"
+        WHITESPACE@1039..1040 " "
+        DEPTH_BETWEEN@1040..1068
+          BETWEEN_KW@1040..1047 "BETWEEN"
+          WHITESPACE@1047..1048 " "
+          DEPTH_BOUND@1048..1054
+            PARAM_EXPR@1048..1054
+              PARAM@1048..1054 "@least"
+          WHITESPACE@1054..1055 " "
+          AND_KW@1055..1058 "AND"
+          WHITESPACE@1058..1059 " "
+          DEPTH_BOUND@1059..1068
+            UNBOUNDED_KW@1059..1068 "UNBOUNDED"
+      WHITESPACE@1068..1072 "\n   "
+      PAREN_QUERY@1072..1101
+        L_PAREN@1072..1073 "("
+        QUERY@1073..1100
+          FROM_CLAUSE@1073..1079
+            FROM_KW@1073..1077 "FROM"
+            WHITESPACE@1077..1078 " "
+            TABLE_SOURCE@1078..1079
+              PATH@1078..1079
+                NAME_REF@1078..1079
+                  WORD@1078..1079 "r"
+          WHITESPACE@1079..1080 " "
+          PIPE_WHERE@1080..1100
+            PIPE@1080..1082 "|>"
+            WHITESPACE@1082..1083 " "
+            WHERE_KW@1083..1088 "WHERE"
+            WHITESPACE@1088..1089 " "
+            BIN_EXPR@1089..1100
+              PATH_EXPR@1089..1094
+                PATH@1089..1094
+                  NAME_REF@1089..1094
+                    WORD@1089..1094 "total"
+              WHITESPACE@1094..1095 " "
+              LT@1095..1096 "<"
+              WHITESPACE@1096..1097 " "
+              LITERAL@1097..1100
+                INTEGER@1097..1100 "100"
+        R_PAREN@1100..1101 ")"
+      WHITESPACE@1101..1102 " "
+      ALIAS@1102..1106
+        AS_KW@1102..1104 "AS"
+        WHITESPACE@1104..1105 " "
+        NAME@1105..1106
+          WORD@1105..1106 "r"
+    WHITESPACE@1106..1107 "\n"
+    PIPE_WITH@1107..1173
+      PIPE@1107..1109 "|>"
+      WHITESPACE@1109..1110 " "
+      WITH_KW@1110..1114 "WITH"
+      WHITESPACE@1114..1115 " "
+      RECURSIVE_KW@1115..1124 "RECURSIVE"
+      WHITESPACE@1124..1125 " "
+      NAMED_QUERY@1125..1172
+        NAME@1125..1126
+          WORD@1125..1126 "c"
+        WHITESPACE@1126..1127 " "
+        AS_KW@1127..1129 "AS"
+        WHITESPACE@1129..1130 " "
+        PAREN_QUERY@1130..1161
+          L_PAREN@1130..1131 "("
+          QUERY@1131..1160
+            FROM_CLAUSE@1131..1138
+              FROM_KW@1131..1135 "FROM"
+              WHITESPACE@1135..1136 " "
+              TABLE_SOURCE@1136..1138
+                PATH@1136..1138
+                  NAME_REF@1136..1138
+                    WORD@1136..1138 "t3"
+            WHITESPACE@1138..1139 " "
+            PIPE_SET_OPERATION@1139..1160
+              PIPE@1139..1141 "|>"
+              WHITESPACE@1141..1142 " "
+              UNION_KW@1142..1147 "UNION"
+              WHITESPACE@1147..1148 " "
+              ALL_KW@1148..1151 "ALL"
+              WHITESPACE@1151..1152 " "
+              PAREN_QUERY@1152..1160
+                L_PAREN@1152..1153 "("
+                QUERY@1153..1159
+                  FROM_CLAUSE@1153..1159
+                    FROM_KW@1153..1157 "FROM"
+                    WHITESPACE@1157..1158 " "
+                    TABLE_SOURCE@1158..1159
+                      PATH@1158..1159
+                        NAME_REF@1158..1159
+                          WORD@1158..1159 "c"
+                R_PAREN@1159..1160 ")"
+          R_PAREN@1160..1161 ")"
+        WHITESPACE@1161..1162 " "
+        WITH_DEPTH@1162..1172
+          WITH_KW@1162..1166 "WITH"
+          WHITESPACE@1166..1167 " "
+          DEPTH_KW@1167..1172 "DEPTH"
+      COMMA@1172..1173 ","
+  WHITESPACE@1173..1174 "\n"

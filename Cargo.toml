@@ -53,6 +53,7 @@ members = [
     "avenger-datafusion-rasterize",
     "avenger-datafusion-aggregate-state",
     "avenger-datafusion-shared",
+    "avenger-datafusion-recursive",
     "avenger-datafusion-transforms",
     "avenger-streaming",
     "avenger-winit-wgpu",

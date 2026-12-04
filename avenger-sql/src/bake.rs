@@ -10,9 +10,12 @@ use std::{
 };
 
 use avenger_chart_datafusion::{codec::HostCodec, functions::Combine};
+use avenger_datafusion_recursive::{work_table_name, work_table_provider, RecursiveNode};
 use avenger_datafusion_shared::SharedNode;
 use avenger_datafusion_transforms::codec as transforms;
+use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::{
+    catalog::TableProvider,
     common::{
         exec_datafusion_err,
         tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion},
@@ -30,6 +33,7 @@ use datafusion::{
 /// The kinds of the bytes of an extension node, the first byte of each.
 const SHARED: u8 = 1;
 const TRANSFORM: u8 = 2;
+const RECURSIVE: u8 = 3;
 
 /// The host of avenger-sql's plans, which [`register`](crate::register) adds to a session.
 pub fn host() -> Arc<dyn HostCodec> {
@@ -79,6 +83,13 @@ impl HostCodec for Host {
             bytes.extend(shared.to_bytes());
             return Some(Ok(bytes));
         }
+        if let Some(recursive) = node.as_any().downcast_ref::<RecursiveNode>() {
+            return Some(
+                recursive
+                    .to_bytes()
+                    .map(|node| [vec![RECURSIVE], node].concat()),
+            );
+        }
         // A table function of the transforms, such as `impute`.
         let transform = transforms::encode_node(node)?;
         Some(transform.map(|transform| {
@@ -97,6 +108,11 @@ impl HostCodec for Host {
             (Some((&SHARED, bytes)), [input]) => {
                 Ok(Arc::new(SharedNode::from_bytes(bytes, input.clone())?))
             }
+            (Some((&RECURSIVE, bytes)), [base, term]) => Ok(Arc::new(RecursiveNode::from_bytes(
+                bytes,
+                base.clone(),
+                term.clone(),
+            )?)),
             (Some((&TRANSFORM, bytes)), _) => match transforms::decode_node(bytes, inputs) {
                 Some(node) => node,
                 None => Err(exec_datafusion_err!(
@@ -107,6 +123,20 @@ impl HostCodec for Host {
                 "the bytes of a node of avenger-sql: a kind that this build does not know"
             )),
         }
+    }
+
+    // The work table of a recursion, by the name of its recursion.
+    fn encode_table(&self, table: &dyn TableProvider) -> Option<Result<Vec<u8>>> {
+        work_table_name(table).map(|name| Ok(name.as_bytes().to_vec()))
+    }
+
+    fn decode_table(&self, bytes: &[u8], schema: SchemaRef) -> Result<Arc<dyn TableProvider>> {
+        let name = std::str::from_utf8(bytes).map_err(|_| {
+            exec_datafusion_err!(
+                "the bytes of a work table of avenger-sql: a name that is not UTF-8"
+            )
+        })?;
+        Ok(work_table_provider(name, schema))
     }
 }
 

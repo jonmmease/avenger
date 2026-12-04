@@ -37,6 +37,7 @@ pub fn format(text: &str, role: Role) -> String {
         comments: Comments::new(&root),
         errors: parse.diagnostics().iter().map(|d| d.range).collect(),
         top: Cell::new(false),
+        written: Cell::new(None),
     };
     let mut out = formatter.script(&root).render(0);
     if text.ends_with('\n') && !out.is_empty() && !out.ends_with('\n') {
@@ -220,7 +221,12 @@ fn is_list_clause(kind: SyntaxKind) -> bool {
 }
 
 fn parent_kind(token: &SyntaxToken) -> Option<SyntaxKind> {
-    token.parent().map(|parent| parent.kind())
+    parent_kind_of(token, 1)
+}
+
+/// The kind of the ancestor of `token` at `level`, where its parent is at level 1.
+fn parent_kind_of(token: &SyntaxToken, level: usize) -> Option<SyntaxKind> {
+    (token.parent_ancestors().nth(level - 1)).map(|ancestor| ancestor.kind())
 }
 
 /// Whether a space goes between the tokens `prev` and `next`, which follow each other on a line.
@@ -264,6 +270,8 @@ fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     match n {
         // The columns of a table follow its name after a space, unlike a call's arguments.
         K::L_PAREN if np == Some(K::COLUMN_LIST) => true,
+        // The term of a recursive union follows the alias of its depth after a space.
+        K::L_PAREN if parent_kind_of(next, 2) == Some(K::PIPE_RECURSIVE_UNION) => true,
         K::L_PAREN => !(matches!(p, K::WORD | K::QUOTED_IDENT) || CALL_LIKE.contains(&p)),
         K::L_BRACK => !(np == Some(K::SUBSCRIPT_EXPR) || p == K::ARRAY_KW),
         _ => true,
@@ -312,6 +320,9 @@ struct Formatter {
     /// operator's line, where a part that breaks goes [`PIPE_STEP`] deeper than the keyword, and
     /// so [`INDENT`] deeper than the `|>`.
     top: Cell<bool>,
+    /// The token whose comments on lines of their own the layout wrote before the group of the
+    /// part that the token starts, so that the token itself doesn't write them.
+    written: Cell<Option<TextRange>>,
 }
 
 impl Formatter {
@@ -347,6 +358,9 @@ impl Formatter {
 
     /// The comments of `token` on lines of their own before it, each followed by a line break.
     fn leading(&self, token: &SyntaxToken) -> Option<Doc> {
+        if self.written.get() == Some(token.text_range()) {
+            return None;
+        }
         let trivia = self.comments.of(token)?;
         if trivia.leading.is_empty() {
             return None;
@@ -421,13 +435,44 @@ impl Formatter {
         }
     }
 
-    /// `elements` in a row.
+    /// `elements` in a row. Comments on lines of their own before an element after the first keep
+    /// their lines, and that element and the rest of the row go on the comments' lines, as a part
+    /// that breaks does.
     fn row(&self, elements: &[SyntaxElement]) -> Doc {
         let mut row = Row::new();
-        for element in elements {
-            if let (Some(first), Some(last)) = (first_token(element), last_token(element)) {
-                row.push(self.element(element), &first, last);
+        for (index, element) in elements.iter().enumerate() {
+            let (Some(first), Some(last)) = (first_token(element), last_token(element)) else {
+                continue;
+            };
+            if row.last.is_some() && self.commented(element) {
+                let rest = self.nested(|| self.commented_row(&elements[index..]));
+                row.docs.push(Doc::nest(self.step(), rest));
+                break;
             }
+            row.push(self.element(element), &first, last);
+        }
+        row.doc()
+    }
+
+    /// `elements` in a row that starts on a line of its own, and where each element with comments
+    /// on lines of their own before it starts a line too. The comments go before the element, out
+    /// of its group, so that a part in brackets, such as the arguments of `CALL`, still fits on
+    /// its line.
+    fn commented_row(&self, elements: &[SyntaxElement]) -> Doc {
+        let mut row = Row::new();
+        for element in elements {
+            let (Some(first), Some(last)) = (first_token(element), last_token(element)) else {
+                continue;
+            };
+            if row.last.is_none() || self.commented(element) {
+                row.docs.push(Doc::HardLine);
+                row.docs.extend(self.leading(&first));
+                row.last = None;
+            }
+            let written = self.written.replace(Some(first.text_range()));
+            let doc = self.element(element);
+            self.written.set(written);
+            row.push(doc, &first, last);
         }
         row.doc()
     }
@@ -498,6 +543,7 @@ impl Formatter {
         match node.kind() {
             K::QUERY => self.query(node),
             K::PAREN_QUERY => self.parenthesized(node),
+            K::SUBPIPELINE => self.subpipeline(node),
             K::ARG_LIST => self.arguments(node),
             K::ARRAY_EXPR
             | K::STRUCT_EXPR
@@ -872,6 +918,39 @@ impl Formatter {
         ]))
     }
 
+    /// A subpipeline: one operator on the line of the parentheses when it fits, and otherwise
+    /// each operator on a line of its own, as the operators of a query in parentheses are.
+    fn subpipeline(&self, node: &SyntaxNode) -> Doc {
+        let children = solid_children(node);
+        let [open, operators @ .., close] = children.as_slice() else {
+            return self.row(&children);
+        };
+        if operators.is_empty() {
+            return self.row(&children);
+        }
+        let step = self.step();
+        let operators = self.nested(|| {
+            let mut docs = Vec::new();
+            for (index, operator) in operators.iter().enumerate() {
+                docs.push(match index {
+                    0 => Doc::SoftLine,
+                    _ => Doc::HardLine,
+                });
+                if index > 0 && self.blank(operator) {
+                    docs.push(Doc::HardLine);
+                }
+                docs.push(self.pipe(operator));
+            }
+            docs
+        });
+        Doc::group(Doc::concat([
+            self.element(open),
+            Doc::nest(step, Doc::Concat(operators)),
+            Doc::SoftLine,
+            self.element(close),
+        ]))
+    }
+
     /// A chain of binary operators of one precedence: on one line when it fits, and otherwise
     /// with each operator at the start of a line, [`INDENT`] deeper than the line of the chain.
     fn binary(&self, node: &SyntaxNode) -> Doc {
@@ -1052,6 +1131,7 @@ fn is_pipe_operator(kind: SyntaxKind) -> bool {
             | K::PIPE_ORDER_BY
             | K::PIPE_LIMIT
             | K::PIPE_SET_OPERATION
+            | K::PIPE_RECURSIVE_UNION
             | K::PIPE_JOIN
             | K::PIPE_CALL
             | K::PIPE_SAMPLE

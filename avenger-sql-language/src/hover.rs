@@ -223,12 +223,23 @@ impl Document {
     }
 
     /// The output columns of the query that the pipe `WITH` name or the temporary table at
-    /// `definition` names: those of its last operator.
+    /// `definition` names: those of its last operator. The alias of a recursive union names the
+    /// rows of a run, which have the columns of the operator's input.
     fn query_columns(&self, root: &SyntaxNode, definition: TextRange) -> Option<&[Column]> {
         let query = match node_at(root, definition, SyntaxKind::NAME) {
-            Some(name) => ast::NamedQuery::cast(name.parent()?)?
-                .paren_query()?
-                .query()?,
+            Some(name) => {
+                let parent = name.parent()?;
+                let union = (parent.parent())
+                    .filter(|_| ast::Alias::can_cast(parent.kind()))
+                    .and_then(ast::PipeRecursiveUnion::cast);
+                if let Some(union) = union {
+                    let range = union.syntax().text_range();
+                    return (self.model().operators.iter())
+                        .rfind(|scope| scope.range == range)
+                        .map(|scope| scope.input.as_slice());
+                }
+                ast::NamedQuery::cast(parent)?.paren_query()?.query()?
+            }
             None => {
                 let path = node_at(root, definition, SyntaxKind::PATH)?;
                 ast::CreateTableStmt::cast(path.parent()?)?.query()?

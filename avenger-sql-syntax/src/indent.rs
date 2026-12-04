@@ -11,8 +11,9 @@
 //! its items [`INDENT`] deeper than the depth of its line, and its closer the depth of its line;
 //! `|>` takes the depth of its query; `GROUP BY`, `WINDOW`, and a join's `ON` and `USING` take the
 //! depth of the operator's keyword; the items of a pipe operator's list go [`INDENT`] deeper than
-//! its `|>`; and a line that starts with a binary operator, or that follows a line that ends with
-//! one, continues the chain of the line before it. A line's depth is the column of its first
+//! its `|>`; a line that starts with a binary operator, or that follows a line that ends with
+//! one, continues the chain of the line before it; and any other line that continues a pipe
+//! operator's line goes under it. A line's depth is the column of its first
 //! token, and of a pipe operator's line the column of its keyword, after `|> `, so that what breaks
 //! under a pipe operator's line, or under its clause's line, goes [`PIPE_STEP`] deeper than the
 //! depth of the line, and so [`INDENT`] deeper than the `|>`.
@@ -336,6 +337,18 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
     // The items of a pipe operator's list, or of its clause's, [`INDENT`] deeper than the `|>`.
     if prev.kind == K::COMMA || head() {
         return Some(base + INDENT);
+    }
+    // A line that continues a pipe operator's line, as the table of a join or the arguments of
+    // `CALL` after comments on lines of their own, goes under it. A line without a first token
+    // takes the depth of the next pipe operator.
+    let continues = || {
+        let start = opening_line(usize::from(prev.range.start()));
+        text[start..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with("|>")
+    };
+    if first.is_some() && continues() {
+        return Some(under_previous());
     }
     Some(base)
 }

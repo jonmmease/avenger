@@ -65,6 +65,15 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
      ) AS o ON o.id = penguins.owner
   ```
 
+- A subpipeline, the term of a `RECURSIVE UNION`, stays on one line when it holds one pipe operator and fits. Otherwise, it breaks as a parenthesized query does, and each `|>` starts a line of its own.
+
+  ```sql
+  |> RECURSIVE UNION ALL (
+      |> WHERE n < 10
+      |> SELECT n + 1 AS n
+     )
+  ```
+
 ## Calls and lists in brackets
 
 The width and a comma after the last item decide the layout of a call, an array, a struct, and the other lists in brackets:
@@ -110,6 +119,7 @@ The width and a comma after the last item decide the layout of a call, an array,
 - A list that holds a comment stays broken, since nothing can follow a line comment on its line.
 - A comment on a line of its own takes the depth of the line after it, so a comment above an argument stays above it at the argument's depth. A comment after the last argument takes the depth of the arguments.
 - A comment at the end of a line stays at the end of its line, one space after its tokens.
+- A comment on a line of its own inside a pipe operator, before a part of the operator such as the table of a join or the term of a recursive union, keeps its line. The part and the rest of the operator go on the line after the comment, as a part that breaks does.
 
 ```sql
 |> AGGREGATE mark_bar(
@@ -118,6 +128,12 @@ The width and a comma after the last item decide the layout of a call, an array,
     -- the aggregation
     y => count(*),
    )
+```
+
+```sql
+|> JOIN
+    -- the table of the species
+    (FROM species) USING (id)
 ```
 
 ## What stays as written

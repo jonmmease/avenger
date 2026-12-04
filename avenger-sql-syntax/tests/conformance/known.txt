@@ -1,7 +1,11 @@
 # Differences from GoogleSQL's parser that the conformance check explains: a label of the corpus, or a
 # prefix of labels ending in `*`, a tab, and the reason. The first line that matches a label explains it.
 
-# Pipe operators outside the subset.
+# Checks of the recursive union that avenger makes as it parses and GoogleSQL as it analyzes.
+pipe_recursive_union.test:2:2	a recursive set operation is a UNION, which avenger checks as it parses and GoogleSQL as it analyzes
+pipe_recursive_union.test:2:3	a recursive set operation is a UNION, which avenger checks as it parses and GoogleSQL as it analyzes
+pipe_recursive_union.test:2:4	a recursive set operation is a UNION, which avenger checks as it parses and GoogleSQL as it analyzes
+pipe_recursive_union.test:2:5	a recursive set operation is a UNION, which avenger checks as it parses and GoogleSQL as it analyzes
 pipe_recursive_union.test:5:*	an outer mode of a set operation takes BY NAME or CORRESPONDING, which avenger checks as it parses and GoogleSQL as it analyzes
 
 # Expressions and clauses outside the subset.

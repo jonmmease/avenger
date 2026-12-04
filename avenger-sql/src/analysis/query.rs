@@ -26,7 +26,7 @@ use super::{
     expr::{direction, inferred_name, Scope, AGGREGATE_ITEMS},
     lifting::{self, Lifting},
     model::{Definition, PlaceKind},
-    print,
+    print, recursive,
     rows::{self, plan_name, Col, Item, RangeVar, Rows},
     Pass,
 };
@@ -112,7 +112,13 @@ impl Pass<'_> {
     }
 
     fn query_rows(&mut self, query: &ast::Query) -> Rows {
-        let mut rows = match (query.from_clause(), query.paren_query()) {
+        let rows = self.query_source(query);
+        self.operators(rows, query.pipe_operators())
+    }
+
+    /// The rows of the `FROM` clause or the query in parentheses that `query` starts with.
+    pub(super) fn query_source(&mut self, query: &ast::Query) -> Rows {
+        match (query.from_clause(), query.paren_query()) {
             (Some(from), _) => {
                 let rows = self.source_of(from.source());
                 self.record_operator(from.syntax().text_range(), None, &rows);
@@ -124,8 +130,16 @@ impl Pass<'_> {
                 rows
             }
             _ => Rows::failed(Vec::new(), Vec::new()),
-        };
-        for operator in query.pipe_operators() {
+        }
+    }
+
+    /// The rows of `rows` after the pipe operators `operators`.
+    pub(super) fn operators(
+        &mut self,
+        mut rows: Rows,
+        operators: impl Iterator<Item = ast::PipeOperator>,
+    ) -> Rows {
+        for operator in operators {
             let input = rows.clone();
             rows = self.pipe(rows, &operator);
             self.record_operator(operator.syntax().text_range(), Some(&input), &rows);
@@ -133,8 +147,18 @@ impl Pass<'_> {
         rows
     }
 
-    /// The rows of `rows` after the pipe operator `operator`.
+    /// The rows of `rows` after the pipe operator `operator`, and the rule of the term of a
+    /// recursion when the rows hold its reference.
     fn pipe(&mut self, rows: Rows, operator: &ast::PipeOperator) -> Rows {
+        let reference = self.reference(&rows);
+        let output = self.pipe_operator(rows, operator);
+        match reference {
+            Some(at) => self.term_rule(at, operator, output),
+            None => output,
+        }
+    }
+
+    fn pipe_operator(&mut self, rows: Rows, operator: &ast::PipeOperator) -> Rows {
         let range = operator.syntax().text_range();
         match operator {
             ast::PipeOperator::PipeWhere(op) => self.pipe_where(rows, op),
@@ -208,6 +232,7 @@ impl Pass<'_> {
                 None => rows.fail(),
             },
             ast::PipeOperator::PipeCall(op) => self.pipe_call(rows, op, range),
+            ast::PipeOperator::PipeRecursiveUnion(op) => self.recursive_union(rows, op, range),
         }
     }
 
@@ -272,7 +297,7 @@ impl Pass<'_> {
 
     /// `rows`, whose first column is a value, with a hidden column for each field of the value
     /// when it is a struct, and those columns.
-    fn with_value_fields(&mut self, rows: Rows, range: TextRange) -> (Rows, Vec<Col>) {
+    pub(super) fn with_value_fields(&mut self, rows: Rows, range: TextRange) -> (Rows, Vec<Col>) {
         let value = rows.columns[0].clone();
         let fields = match rows
             .schema()
@@ -409,9 +434,18 @@ impl Pass<'_> {
             }
             ast::Source::SampleSource(source) => {
                 let rows = self.source_of(source.source());
-                match source.sample_clause() {
+                let reference = self.reference(&rows);
+                let sampled = match source.sample_clause() {
                     Some(clause) => self.sample(rows, &clause, range),
                     None => rows.fail(),
+                };
+                // The rule of the term of a recursion: a sample doesn't take its reference.
+                match reference {
+                    Some(at) => {
+                        self.error(at, recursive::SAMPLE);
+                        sampled.fail()
+                    }
+                    None => sampled,
                 }
             }
             ast::Source::UnnestSource(unnest) => {
@@ -445,20 +479,31 @@ impl Pass<'_> {
         }
         let (name, definition) = alias_name(source.alias())
             .unwrap_or_else(|| (names.last().cloned().unwrap_or_default(), path_range));
-        if let [single] = names.as_slice() {
-            let found = (self.with_names.iter().rev())
-                .find(|with| with.name.eq_ignore_ascii_case(single))
-                .cloned();
-            if let Some(with) = found {
-                self.use_name(
-                    path_range,
-                    Definition::Query {
-                        name: with.name.clone(),
-                        definition: Some(with.definition),
-                    },
-                );
-                return self.close(with.rows, Some((name, definition)), false, path_range);
-            }
+        // A name of a pipe `WITH` is one name, and the name of a recursive view, in its own
+        // query, is the path of the view.
+        let found = (self.with_names.iter().rev())
+            .find(|with| match names.as_slice() {
+                [single] => with.name.eq_ignore_ascii_case(single),
+                _ => with.recursion.is_some() && with.name.eq_ignore_ascii_case(&names.join(".")),
+            })
+            .cloned();
+        if let Some(with) = found {
+            self.use_name(
+                path_range,
+                Definition::Query {
+                    name: with.name.clone(),
+                    definition: Some(with.definition),
+                },
+            );
+            let read = match with.recursion {
+                Some(index) => self.read_recursion(index, path_range),
+                None => true,
+            };
+            let rows = self.close(with.rows, Some((name, definition)), false, path_range);
+            return match read {
+                true => rows,
+                false => rows.fail(),
+            };
         }
         if let Some(table) = self.temp_table(&names, path_range) {
             return self.close(table.rows, Some((name, definition)), false, path_range);
@@ -707,6 +752,19 @@ impl Pass<'_> {
         columns.extend(right.columns.iter().cloned());
         let mut vars = left.vars.clone();
         let mut ok = true;
+        // The rules of the term of a recursion: the reference stays on the side whose rows the
+        // join keeps.
+        let rule = match kind {
+            Kind::Left => self.reference(&right).map(|at| (at, recursive::LEFT_JOIN)),
+            Kind::Right => self.reference(&left).map(|at| (at, recursive::RIGHT_JOIN)),
+            Kind::Full => (self.reference(&left).or_else(|| self.reference(&right)))
+                .map(|at| (at, recursive::FULL_JOIN)),
+            Kind::Inner | Kind::Cross => None,
+        };
+        if let Some((at, message)) = rule {
+            self.error(at, message);
+            ok = false;
+        }
         for var in &right.vars {
             if vars.iter().any(|v| v.name.eq_ignore_ascii_case(&var.name)) {
                 self.error(

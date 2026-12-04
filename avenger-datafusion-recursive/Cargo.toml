@@ -1,0 +1,17 @@
+[package]
+name = "avenger-datafusion-recursive"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Recursive queries for Apache DataFusion with the depth of each row, its bounds, and a limit of iterations"
+readme = "README.md"
+
+[dependencies]
+datafusion = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+
+[dev-dependencies]
+avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
+datafusion = { workspace = true, features = ["sql"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

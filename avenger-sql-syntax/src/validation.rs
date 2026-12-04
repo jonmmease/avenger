@@ -228,7 +228,15 @@ impl Validator {
                 let join = cast::<ast::PipeJoin>(node);
                 self.join_condition(join.join_op(), join.join_condition());
             }
-            PIPE_SET_OPERATION => self.set_operation(cast::<ast::PipeSetOperation>(node)),
+            PIPE_SET_OPERATION => {
+                let operation = cast::<ast::PipeSetOperation>(node);
+                self.set_op_mode(
+                    operation.set_op_mode(),
+                    operation.by_name(),
+                    operation.corresponding(),
+                );
+            }
+            PIPE_RECURSIVE_UNION => self.recursive_union(cast::<ast::PipeRecursiveUnion>(node)),
             ARG_LIST => self.arguments(cast::<ast::ArgList>(node)),
             LITERAL | TYPED_LITERAL => self.literal(node),
             _ => {}
@@ -575,11 +583,36 @@ impl Validator {
         }
     }
 
-    fn set_operation(&mut self, operation: ast::PipeSetOperation) {
-        let Some(mode) = operation.set_op_mode() else {
+    /// As in GoogleSQL, a recursive set operation is a `UNION`, which the grammar reads with
+    /// `INTERSECT` and `EXCEPT`.
+    fn recursive_union(&mut self, operation: ast::PipeRecursiveUnion) {
+        if let Some(operator) = operation.intersect_kw().or_else(|| operation.except_kw()) {
+            self.error(
+                DiagnosticCode::Expected,
+                operator.text_range(),
+                "a recursive set operation is a UNION",
+            )
+            .help("write `|> RECURSIVE UNION ALL` or `|> RECURSIVE UNION DISTINCT`");
+        }
+        self.set_op_mode(
+            operation.set_op_mode(),
+            operation.by_name(),
+            operation.corresponding(),
+        );
+    }
+
+    /// The mode of a set operation, which goes with `BY NAME` or `CORRESPONDING` and not with
+    /// `STRICT`.
+    fn set_op_mode(
+        &mut self,
+        mode: Option<ast::SetOpMode>,
+        by_name: Option<ast::ByName>,
+        corresponding: Option<ast::Corresponding>,
+    ) {
+        let Some(mode) = mode else {
             return;
         };
-        match (operation.by_name(), operation.corresponding()) {
+        match (by_name, corresponding) {
             (None, None) => {
                 self.error(
                     DiagnosticCode::Expected,

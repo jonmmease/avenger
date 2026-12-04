@@ -39,8 +39,8 @@
 //   join hints `HASH` and `LOOKUP`.
 // - The pipe operators `WINDOW`, `ASSERT`, `LOG`, `IF`, `FORK`, `TEE`,
 //   `DESCRIBE`, `STATIC_DESCRIBE`, `FINISH`, `EXPORT DATA`, `CREATE TABLE`, `INSERT` and
-//   `ALIGN`, recursive set operations and `WITH RECURSIVE`, the pipe `CALL`'s `PARTITION BY`
-//   and `ORDER BY`, and `LIMIT ALL`.
+//   `ALIGN`, subpipelines but for the term of a recursive union, the pipe `CALL`'s
+//   `PARTITION BY` and `ORDER BY`, and `LIMIT ALL`.
 // - `COLLATE` in order keys and after types, dot-star after an expression that isn't a path,
 //   and dot-star in `AGGREGATE`.
 // - Chained calls, quantified comparisons, lambdas, `WITH(...)` expressions, `::` casts, `@@`
@@ -136,10 +136,11 @@ CreateExternalTableStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
   'external' 'table' ('if' 'not' 'exists')? Path ColumnList? PartitionColumns? Options
 
-/// `CREATE [OR REPLACE] [TEMP] VIEW [IF NOT EXISTS] name [OPTIONS (...)] AS query`
+// The query of a recursive view reads the view's name.
+/// `CREATE [OR REPLACE] [TEMP] [RECURSIVE] VIEW [IF NOT EXISTS] name [OPTIONS (...)] AS query`
 CreateViewStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
-  'view' ('if' 'not' 'exists')? Path Options? 'as' Query
+  'recursive'? 'view' ('if' 'not' 'exists')? Path Options? 'as' Query
 
 // As in GoogleSQL, a schema takes no scope, which the parser reports at `SCHEMA`.
 /// `CREATE [OR REPLACE] SCHEMA [IF NOT EXISTS] name [OPTIONS (...)]`
@@ -500,6 +501,7 @@ PipeOperator =
 | PipeOrderBy
 | PipeLimit
 | PipeSetOperation
+| PipeRecursiveUnion
 | PipeJoin
 | PipeCall
 | PipeSample
@@ -564,6 +566,41 @@ PipeSetOperation =
   '|>' SetOpMode? ('union' | 'intersect' | 'except') ('all' | 'distinct')
   (ByName | Corresponding)? ParenQuery (',' ParenQuery)* ','?
 
+// The rows of the input are the base, and the query or the subpipeline is the recursive term,
+// which runs again on the rows of its last run until it gives none. A query reads those rows by
+// the alias, and a subpipeline as its input. As in GoogleSQL's grammar, the operator takes
+// `INTERSECT` and `EXCEPT`, which the validation pass rejects, and one term.
+/// `|> RECURSIVE [mode] UNION {ALL | DISTINCT} [BY NAME | CORRESPONDING] [WITH DEPTH ...]
+/// {(query) | (subpipeline)} [AS alias]`
+PipeRecursiveUnion =
+  '|>' 'recursive' SetOpMode? ('union' | 'intersect' | 'except') ('all' | 'distinct')
+  (ByName | Corresponding)? WithDepth? (ParenQuery | Subpipeline) Alias?
+
+/// `(|> operator ...)`: pipe operators without a source, on the rows of the operator that holds
+/// them
+Subpipeline =
+  '(' PipeOperator* ')'
+
+// As in GoogleSQL, the alias takes `AS`.
+/// `WITH DEPTH [AS alias] [MAX bound | BETWEEN bound AND bound]`: a column of the number of the
+/// run that gave each row, and the runs that the result holds
+WithDepth =
+  'with' 'depth' Alias? (DepthMax | DepthBetween)?
+
+/// `MAX bound`
+DepthMax =
+  'max' DepthBound
+
+/// `BETWEEN bound AND bound`
+DepthBetween =
+  'between' lower:DepthBound 'and' upper:DepthBound
+
+/// A bound of the depth: an `INT64` literal, a query parameter, or `UNBOUNDED`, as in GoogleSQL, or
+/// the name of a variable, beyond GoogleSQL.
+DepthBound =
+  Expr
+| 'unbounded'
+
 /// `|> join_op source [condition]`
 PipeJoin =
   '|>' JoinOp Source JoinCondition?
@@ -576,9 +613,10 @@ PipeCall =
 PipeSample =
   '|>' SampleClause
 
-/// `|> WITH name AS (query), ...`
+// With `RECURSIVE`, a query reads the names of the list, its own included.
+/// `|> WITH [RECURSIVE] name AS (query) [WITH DEPTH ...], ...`
 PipeWith =
-  '|>' 'with' NamedQuery (',' NamedQuery)* ','?
+  '|>' 'with' 'recursive'? NamedQuery (',' NamedQuery)* ','?
 
 /// `|> PIVOT (...)`
 PipePivot =
@@ -704,9 +742,9 @@ ByName =
 Corresponding =
   'strict'? 'corresponding' ('by' NameList)?
 
-/// `name AS (query)`
+/// `name AS (query) [WITH DEPTH ...]`
 NamedQuery =
-  Name 'as' ParenQuery
+  Name 'as' ParenQuery WithDepth?
 
 // --- Expressions ---
 

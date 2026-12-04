@@ -1,6 +1,6 @@
 //! Queries, the items of `FROM`, and the pipe operators.
 
-use super::{expr::BIT_OR_LEVEL, CompletedMarker, Parser};
+use super::{expr::BIT_OR_LEVEL, is_reserved, CompletedMarker, Parser};
 use crate::{
     diagnostic::{DiagnosticCode, TextEdit},
     Expected, FunctionRole, NameRole,
@@ -33,6 +33,8 @@ pub const PIPE_OPERATORS: &[&str] = &[
     "FULL UNION ALL BY NAME",
     "LEFT UNION ALL BY NAME",
     "INNER UNION ALL BY NAME",
+    "RECURSIVE UNION ALL",
+    "RECURSIVE UNION DISTINCT",
     "JOIN",
     "INNER JOIN",
     "LEFT JOIN",
@@ -53,7 +55,6 @@ const SAMPLE_METHODS: &[&str] = &["BERNOULLI", "SYSTEM", "RESERVOIR"];
 
 /// The pipe operators of GoogleSQL that avenger-sql does not read.
 const UNSUPPORTED_OPERATORS: &[&str] = &[
-    "RECURSIVE",
     "WINDOW",
     "FINISH",
     "DESCRIBE",
@@ -1072,14 +1073,13 @@ impl Parser<'_> {
                     || self.keyword_at(1, "LOOKUP")
                     || self.keyword_at(1, "OUTER") && self.keyword_at(2, "JOIN")) =>
             {
-                let mode = self.start();
-                self.bump_keyword();
-                if word != "INNER" && word != "OUTER" {
-                    self.eat_keyword("OUTER");
-                }
-                mode.complete(self, SET_OP_MODE);
+                self.set_op_mode();
                 self.set_operation(true);
                 PIPE_SET_OPERATION
+            }
+            "RECURSIVE" => {
+                self.recursive_union();
+                PIPE_RECURSIVE_UNION
             }
             "JOIN" | "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS" | "NATURAL" | "HASH"
             | "LOOKUP" => {
@@ -1102,22 +1102,14 @@ impl Parser<'_> {
             }
             "WITH" => {
                 self.bump_keyword();
-                if self.at_keyword("RECURSIVE") {
-                    let range = self.range();
-                    self.error(
-                        DiagnosticCode::Unsupported,
-                        range,
-                        "avenger-sql has no recursive pipe WITH",
-                    );
-                    self.skip_until(|p| p.at_sync());
-                    return Some(PIPE_WITH);
-                }
+                self.eat_keyword("RECURSIVE");
                 self.comma_list_until(
                     |p| {
                         let marker = p.start();
                         p.name(NameRole::Query);
                         p.expect_keyword("AS");
                         p.parenthesized_query();
+                        p.with_depth();
                         marker.complete(p, NAMED_QUERY);
                     },
                     Self::at_operator_end,
@@ -1375,8 +1367,144 @@ impl Parser<'_> {
         marker.complete(self, ORDER_SUFFIX);
     }
 
+    /// `INNER`, `OUTER`, or `{FULL | LEFT} [OUTER]`, the mode of a set operation, when one is at
+    /// the current word.
+    fn set_op_mode(&mut self) -> bool {
+        let word = match self.current() {
+            WORD => self.nth_text(0).to_ascii_uppercase(),
+            _ => return false,
+        };
+        if !matches!(word.as_str(), "INNER" | "LEFT" | "FULL" | "OUTER") {
+            return false;
+        }
+        let mode = self.start();
+        self.bump_keyword();
+        if word != "INNER" && word != "OUTER" {
+            self.eat_keyword("OUTER");
+        }
+        mode.complete(self, SET_OP_MODE);
+        true
+    }
+
     /// `set_operator [BY NAME | CORRESPONDING] (query), ...`, after the mode.
     fn set_operation(&mut self, mode: bool) {
+        self.set_operator(mode);
+        self.comma_list_until(Self::parenthesized_query, Self::at_operator_end);
+    }
+
+    /// `RECURSIVE [mode] set_operator [BY NAME | CORRESPONDING] [WITH DEPTH ...]
+    /// {(query) | (subpipeline)} [AS alias]`. As in GoogleSQL, the operator takes one term, so a
+    /// comma after it is an error of the operator's end. After an error before the term, the
+    /// rest of the operator is skipped, since its errors would follow from the first.
+    fn recursive_union(&mut self) {
+        self.bump_keyword();
+        let mode = self.set_op_mode();
+        let operator = ["UNION", "INTERSECT", "EXCEPT"]
+            .iter()
+            .any(|word| self.keyword_at(0, word));
+        if !operator {
+            self.error_expected("`UNION`, `INTERSECT` or `EXCEPT`");
+            self.skip_until(|p| p.at_sync());
+            return;
+        }
+        self.set_operator(mode);
+        let depth = self.with_depth();
+        if depth && self.current() != L_PAREN {
+            self.error_expected("`(`");
+        }
+        if !depth || self.current() != L_PAREN {
+            self.skip_until(|p| p.at_sync());
+            return;
+        }
+        if matches!(self.nth(1), PIPE | R_PAREN) {
+            self.subpipeline();
+        } else {
+            self.parenthesized_query();
+        }
+        // As in GoogleSQL, the alias takes `AS`, an error at a name without one.
+        if !self.at_keyword("AS") && self.at_ident() {
+            let range = self.range();
+            self.error(
+                DiagnosticCode::Expected,
+                range,
+                "the alias of a RECURSIVE UNION takes AS before it",
+            )
+            .fix(
+                "Write AS before the alias",
+                vec![TextEdit {
+                    range: rowan::TextRange::empty(range.start()),
+                    replacement: "AS ".to_string(),
+                }],
+            );
+        }
+        self.alias(NameRole::Alias);
+    }
+
+    /// `(|> operator ...)`, the pipe operators of a recursive term on the rows of its last run.
+    fn subpipeline(&mut self) {
+        let marker = self.start();
+        if self.enter() {
+            self.parens(|p| {
+                while p.at(PIPE) {
+                    p.pipe_operator();
+                }
+            });
+            self.leave();
+        }
+        marker.complete(self, SUBPIPELINE);
+    }
+
+    /// `[WITH DEPTH [AS alias] [MAX bound | BETWEEN bound AND bound]]`, after the modifiers of a
+    /// recursive union or after a named query, and whether it has no error. As in GoogleSQL, the
+    /// alias takes `AS`.
+    fn with_depth(&mut self) -> bool {
+        if !self.at_keyword("WITH") {
+            return true;
+        }
+        let marker = self.start();
+        self.bump_keyword();
+        let mut read = self.expect_keyword("DEPTH");
+        if read && self.at_keyword("AS") {
+            self.alias(NameRole::Alias);
+        }
+        if read && self.at_keyword("MAX") {
+            let max = self.start();
+            self.bump_keyword();
+            read = self.depth_bound();
+            max.complete(self, DEPTH_MAX);
+        } else if read && self.at_keyword("BETWEEN") {
+            let between = self.start();
+            self.bump_keyword();
+            read = self.depth_bound() && self.expect_keyword("AND") && self.depth_bound();
+            between.complete(self, DEPTH_BETWEEN);
+        }
+        marker.complete(self, WITH_DEPTH);
+        read
+    }
+
+    /// A bound of `WITH DEPTH`, when one is at the current token: an integer, a query parameter,
+    /// or `UNBOUNDED`, as in GoogleSQL, or the name of a variable, which a widget sets, beyond
+    /// GoogleSQL. A name is not a call, since the term's parenthesis can follow it.
+    fn depth_bound(&mut self) -> bool {
+        let marker = self.start();
+        if matches!(self.current(), INTEGER | PARAM | POSITIONAL) {
+            self.primary();
+        } else if self.eat_keyword("UNBOUNDED") {
+        } else if matches!(self.current(), WORD | QUOTED_IDENT) && !is_reserved(self.nth_text(0)) {
+            if let Some((path, _)) = self.path(NameRole::Column) {
+                path.precede(self).complete(self, PATH_EXPR);
+            }
+        } else {
+            marker.abandon(self);
+            self.error_expected("an integer, a query parameter, a variable or `UNBOUNDED`");
+            return false;
+        }
+        marker.complete(self, DEPTH_BOUND);
+        true
+    }
+
+    /// `set_operator {ALL | DISTINCT} [BY NAME | CORRESPONDING]`, after the mode.
+    fn set_operator(&mut self, mode: bool) {
         let operator = self.nth_text(0).to_ascii_uppercase();
         if !matches!(operator.as_str(), "UNION" | "INTERSECT" | "EXCEPT") {
             self.error_expected("`UNION`, `INTERSECT` or `EXCEPT`");
@@ -1435,7 +1563,6 @@ impl Parser<'_> {
             }
             marker.complete(self, CORRESPONDING);
         }
-        self.comma_list_until(Self::parenthesized_query, Self::at_operator_end);
     }
 
     /// `TABLESAMPLE method (size {ROWS | PERCENT} [PARTITION BY exprs]) [REPEATABLE (seed)]

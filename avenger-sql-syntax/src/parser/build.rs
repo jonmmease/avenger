@@ -39,6 +39,7 @@ fn holds_comments(kind: SyntaxKind) -> bool {
             | PIPE_ORDER_BY
             | PIPE_LIMIT
             | PIPE_SET_OPERATION
+            | PIPE_RECURSIVE_UNION
             | PIPE_JOIN
             | PIPE_CALL
             | PIPE_SAMPLE

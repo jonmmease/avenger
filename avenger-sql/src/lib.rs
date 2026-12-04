@@ -19,8 +19,8 @@
 //! diagnostics, each at its range.
 //!
 //! [`register`] adds what the plans of the transforms need to run to a session: [`QueryPlanner`],
-//! which plans `impute` and the inputs that a plan shares, and the optimizer rules of shared inputs
-//! and of groups by a struct.
+//! which plans `impute`, the inputs that a plan shares, and recursions, and the optimizer rules
+//! of shared inputs and of groups by a struct.
 //!
 //! The parts of planning GoogleSQL with [`avenger_sql_syntax`]: [`library`] maps GoogleSQL's
 //! functions and avenger's onto DataFusion, [`types`] maps GoogleSQL's types to Arrow types, and
@@ -58,12 +58,13 @@ pub use pipeline::{lift, lift_with_modules, sql, sql_with_modules, ScriptError};
 /// Registers in `ctx` what the plans of avenger-sql need to run: [`QueryPlanner`], which plans the
 /// extension nodes of avenger, so `ctx` must have DataFusion's default query planner, the rule that
 /// computes cheap shared inputs again in place of sharing them, the rule that narrows a shared
-/// input to the columns that its readers read, the rule that groups by the
+/// input to the columns that its readers read, DataFusion's pushdown of filters with the guard
+/// that keeps a predicate that names no column above an extension node, the rule that groups by the
 /// fields of a struct, such as a bin, the rule that plans an aggregate grouped by a lump
 /// without joining the lump to its rows, and `selected`, which reads a selection. Registering two
 /// times adds the rules once.
 pub fn register(ctx: &SessionContext) -> Result<()> {
-    use avenger_datafusion_shared::{InlineShared, PruneShared};
+    use avenger_datafusion_shared::{GuardedPushDownFilter, InlineShared, PruneShared};
     use avenger_datafusion_transforms::{lump::LumpAggregateFusion, StructGroupSplit};
     use datafusion::{
         common::plan_err,
@@ -82,6 +83,11 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
         );
     }
     let mut rules = state.optimizers().to_vec();
+    if let Some(at) = (rules.iter()).position(|rule| rule.name() == "push_down_filter") {
+        // A predicate that names no column stays above an extension node, such as a shared input
+        // or a recursion, whose result it would change.
+        rules[at] = Arc::new(GuardedPushDownFilter::default());
+    }
     if !rules.iter().any(|rule| rule.name() == InlineShared.name()) {
         // Before the rules that push filters and projections, which then reach an inlined input.
         rules.insert(0, Arc::new(InlineShared));
@@ -129,8 +135,8 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
 }
 
 /// The query planner of avenger's extension nodes: DataFusion's default planner, with the
-/// extension planners of `impute` and of shared inputs. A session has one query planner, so it
-/// plans every extension node of avenger.
+/// extension planners of `impute`, of shared inputs, and of recursions. A session has one query
+/// planner, so it plans every extension node of avenger.
 #[derive(Debug)]
 pub struct QueryPlanner;
 
@@ -141,6 +147,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         plan: &datafusion::logical_expr::LogicalPlan,
         session: &dyn datafusion::catalog::Session,
     ) -> Result<std::sync::Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+        use avenger_datafusion_recursive::RecursiveExtensionPlanner;
         use avenger_datafusion_shared::SharedExtensionPlanner;
         use avenger_datafusion_transforms::table_function::TableFunctionExtensionPlanner;
         use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
@@ -149,6 +156,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         DefaultPhysicalPlanner::with_extension_planners(vec![
             Arc::new(TableFunctionExtensionPlanner),
             Arc::new(SharedExtensionPlanner::default()),
+            Arc::new(RecursiveExtensionPlanner),
         ])
         .create_physical_plan(plan, session)
         .await

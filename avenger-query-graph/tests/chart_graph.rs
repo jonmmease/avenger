@@ -802,3 +802,38 @@ async fn a_plan_that_reads_only_the_rows_of_a_table_follows_its_variable() {
         }
     }
 }
+
+/// A recursive query of DataFusion whose term scans a source and reads a variable: the graph
+/// cuts the scan of the source and leaves the scan of the work table in the recursion, and it
+/// follows the variable live, baked, and from its file.
+#[tokio::test]
+async fn a_recursive_query_whose_term_scans_a_source_follows_its_variable() {
+    let ctx = context();
+    let sql = "WITH RECURSIVE w(n, c) AS (SELECT 0 AS n, CAST(0 AS BIGINT) AS c UNION ALL \
+               SELECT w.n + 1, f.c FROM w CROSS JOIN \
+               (SELECT count(*) AS c FROM flights WHERE delay >= $least) AS f WHERE w.n < 2) \
+               SELECT n, c FROM w ORDER BY n";
+    let plans = vec![plan(&ctx, sql).await];
+    let variables = vec![variable("least", ScalarValue::from(0.0_f64))];
+    let graphs = graphs_of(&ctx, plans, &[], variables, Vec::new()).await;
+    assert_eq!(graphs.encoded.warnings, Vec::<String>::new());
+    let file = ChartGraphFile::from_bytes(&graphs.encoded.bytes).unwrap();
+    assert!(file.charts[0].plan.is_some());
+    let decoded = graphs.decoded();
+    for (kind, graph) in [
+        ("live", &graphs.live),
+        ("baked", &graphs.baked),
+        ("file", &decoded),
+    ] {
+        for least in [0.0, 40.0, 0.0] {
+            let params = [("least", ScalarValue::from(least))];
+            let expected = uncut(&ctx, &graphs.plans[0], &inputs(&params, &[])).await;
+            let ran = graph
+                .run(&BTreeMap::new(), &values(&params), None)
+                .await
+                .unwrap();
+            assert_eq!(rows(&ran[0]), expected, "{kind} for {least}");
+        }
+        assert!(graph.fallbacks().is_empty(), "{kind}");
+    }
+}

@@ -597,7 +597,9 @@ impl Pass<'_> {
         let mut outer = Outer::of(scope);
         outer.match_recognize = self.mr_correlated_clause();
         self.outers.push(outer);
+        self.subqueries += 1;
         let rows = self.query(&query);
+        self.subqueries -= 1;
         self.outers.pop();
         Some(rows)
     }

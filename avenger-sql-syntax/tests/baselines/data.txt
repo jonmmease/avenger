@@ -1,4 +1,4 @@
-SCRIPT@0..1626
+SCRIPT@0..1740
   WHITESPACE@0..1 "\n"
   IMPORT_STMT@1..34
     IMPORT_KW@1..7 "IMPORT"
@@ -670,144 +670,210 @@ SCRIPT@0..1626
                   WORD@1397..1401 "kind"
   SEMICOLON@1401..1402 ";"
   WHITESPACE@1402..1403 "\n"
-  CREATE_TABLE_STMT@1403..1498
+  CREATE_VIEW_STMT@1403..1515
     CREATE_KW@1403..1409 "CREATE"
     WHITESPACE@1409..1410 " "
-    TABLE_KW@1410..1415 "TABLE"
-    WHITESPACE@1415..1416 " "
-    PATH@1416..1422
-      NAME_REF@1416..1422
-        WORD@1416..1422 "events"
-    WHITESPACE@1422..1423 " "
-    AS_KW@1423..1425 "AS"
-    WHITESPACE@1425..1426 " "
-    QUERY@1426..1498
-      PAREN_QUERY@1426..1498
-        L_PAREN@1426..1427 "("
-        QUERY@1427..1497
-          FROM_CLAUSE@1427..1442
-            FROM_KW@1427..1431 "FROM"
-            WHITESPACE@1431..1432 " "
-            TABLE_SOURCE@1432..1442
-              PATH@1432..1442
-                NAME_REF@1432..1442
-                  WORD@1432..1442 "raw_events"
-          WHITESPACE@1442..1443 " "
-          PIPE_WHERE@1443..1468
-            PIPE@1443..1445 "|>"
-            WHITESPACE@1445..1446 " "
-            WHERE_KW@1446..1451 "WHERE"
-            WHITESPACE@1451..1452 " "
-            IS_EXPR@1452..1468
-              PATH_EXPR@1452..1456
-                PATH@1452..1456
-                  NAME_REF@1452..1456
-                    WORD@1452..1456 "kind"
-              WHITESPACE@1456..1457 " "
-              IS_KW@1457..1459 "IS"
-              WHITESPACE@1459..1460 " "
-              NOT_KW@1460..1463 "NOT"
-              WHITESPACE@1463..1464 " "
-              NULL_KW@1464..1468 "NULL"
-          WHITESPACE@1468..1469 " "
-          PIPE_EXTEND@1469..1497
-            PIPE@1469..1471 "|>"
-            WHITESPACE@1471..1472 " "
-            EXTEND_KW@1472..1478 "EXTEND"
-            WHITESPACE@1478..1479 " "
-            SELECT_ITEM@1479..1497
-              CALL_EXPR@1479..1492
-                PATH@1479..1486
-                  NAME_REF@1479..1486
-                    WORD@1479..1486 "cleaned"
-                ARG_LIST@1486..1492
-                  L_PAREN@1486..1487 "("
-                  ARG@1487..1491
-                    PATH_EXPR@1487..1491
-                      PATH@1487..1491
-                        NAME_REF@1487..1491
-                          WORD@1487..1491 "kind"
-                  R_PAREN@1491..1492 ")"
-              WHITESPACE@1492..1493 " "
-              ALIAS@1493..1497
-                AS_KW@1493..1495 "AS"
-                WHITESPACE@1495..1496 " "
-                NAME@1496..1497
-                  WORD@1496..1497 "k"
-        R_PAREN@1497..1498 ")"
-  SEMICOLON@1498..1499 ";"
-  WHITESPACE@1499..1500 "\n"
-  CREATE_TABLE_STMT@1500..1624
-    CREATE_KW@1500..1506 "CREATE"
-    WHITESPACE@1506..1507 " "
-    OR_KW@1507..1509 "OR"
-    WHITESPACE@1509..1510 " "
-    REPLACE_KW@1510..1517 "REPLACE"
-    WHITESPACE@1517..1518 " "
-    TEMP_KW@1518..1522 "TEMP"
-    WHITESPACE@1522..1523 " "
-    TABLE_KW@1523..1528 "TABLE"
-    WHITESPACE@1528..1529 " "
-    PATH@1529..1535
-      NAME_REF@1529..1535
-        WORD@1529..1535 "totals"
-    WHITESPACE@1535..1536 " "
-    COLUMN_LIST@1536..1545
-      L_PAREN@1536..1537 "("
-      COLUMN_DEF@1537..1544
-        NAME@1537..1538
-          WORD@1537..1538 "n"
-        WHITESPACE@1538..1539 " "
-        NAMED_TYPE@1539..1544
-          NAME_REF@1539..1544
-            WORD@1539..1544 "INT64"
-      R_PAREN@1544..1545 ")"
-    WHITESPACE@1545..1546 " "
-    OPTIONS@1546..1578
-      OPTIONS_KW@1546..1553 "OPTIONS"
-      WHITESPACE@1553..1554 " "
-      L_PAREN@1554..1555 "("
-      OPTION_ENTRY@1555..1577
-        NAME@1555..1566
-          WORD@1555..1566 "description"
-        WHITESPACE@1566..1567 " "
-        EQ@1567..1568 "="
-        WHITESPACE@1568..1569 " "
-        LITERAL@1569..1577
-          STRING@1569..1577 "'counts'"
-      R_PAREN@1577..1578 ")"
-    WHITESPACE@1578..1583 "\n    "
-    AS_KW@1583..1585 "AS"
-    WHITESPACE@1585..1586 " "
-    QUERY@1586..1624
-      FROM_CLAUSE@1586..1597
-        FROM_KW@1586..1590 "FROM"
-        WHITESPACE@1590..1591 " "
-        TABLE_SOURCE@1591..1597
-          PATH@1591..1597
-            NAME_REF@1591..1597
-              WORD@1591..1597 "events"
-      WHITESPACE@1597..1598 " "
-      PIPE_AGGREGATE@1598..1624
-        PIPE@1598..1600 "|>"
-        WHITESPACE@1600..1601 " "
-        AGGREGATE_KW@1601..1610 "AGGREGATE"
-        WHITESPACE@1610..1611 " "
-        AGGREGATE_ITEM@1611..1624
-          CALL_EXPR@1611..1619
-            PATH@1611..1616
-              NAME_REF@1611..1616
-                WORD@1611..1616 "COUNT"
-            ARG_LIST@1616..1619
-              L_PAREN@1616..1617 "("
-              STAR_ARG@1617..1618
-                STAR@1617..1618 "*"
-              R_PAREN@1618..1619 ")"
-          WHITESPACE@1619..1620 " "
-          ALIAS@1620..1624
-            AS_KW@1620..1622 "AS"
-            WHITESPACE@1622..1623 " "
-            NAME@1623..1624
-              WORD@1623..1624 "n"
-  SEMICOLON@1624..1625 ";"
-  WHITESPACE@1625..1626 "\n"
+    TEMP_KW@1410..1414 "TEMP"
+    WHITESPACE@1414..1415 " "
+    RECURSIVE_KW@1415..1424 "RECURSIVE"
+    WHITESPACE@1424..1425 " "
+    VIEW_KW@1425..1429 "VIEW"
+    WHITESPACE@1429..1430 " "
+    IF_KW@1430..1432 "IF"
+    WHITESPACE@1432..1433 " "
+    NOT_KW@1433..1436 "NOT"
+    WHITESPACE@1436..1437 " "
+    EXISTS_KW@1437..1443 "EXISTS"
+    WHITESPACE@1443..1444 " "
+    PATH@1444..1449
+      NAME_REF@1444..1449
+        WORD@1444..1449 "reach"
+    WHITESPACE@1449..1454 "\n    "
+    AS_KW@1454..1456 "AS"
+    WHITESPACE@1456..1457 " "
+    QUERY@1457..1515
+      FROM_CLAUSE@1457..1472
+        FROM_KW@1457..1461 "FROM"
+        WHITESPACE@1461..1462 " "
+        TABLE_SOURCE@1462..1472
+          PATH@1462..1472
+            NAME_REF@1462..1472
+              WORD@1462..1472 "raw_events"
+      WHITESPACE@1472..1473 " "
+      PIPE_SET_OPERATION@1473..1515
+        PIPE@1473..1475 "|>"
+        WHITESPACE@1475..1476 " "
+        UNION_KW@1476..1481 "UNION"
+        WHITESPACE@1481..1482 " "
+        ALL_KW@1482..1485 "ALL"
+        WHITESPACE@1485..1486 " "
+        PAREN_QUERY@1486..1515
+          L_PAREN@1486..1487 "("
+          QUERY@1487..1514
+            FROM_CLAUSE@1487..1497
+              FROM_KW@1487..1491 "FROM"
+              WHITESPACE@1491..1492 " "
+              TABLE_SOURCE@1492..1497
+                PATH@1492..1497
+                  NAME_REF@1492..1497
+                    WORD@1492..1497 "reach"
+            WHITESPACE@1497..1498 " "
+            PIPE_WHERE@1498..1514
+              PIPE@1498..1500 "|>"
+              WHITESPACE@1500..1501 " "
+              WHERE_KW@1501..1506 "WHERE"
+              WHITESPACE@1506..1507 " "
+              BIN_EXPR@1507..1514
+                PATH_EXPR@1507..1509
+                  PATH@1507..1509
+                    NAME_REF@1507..1509
+                      WORD@1507..1509 "id"
+                WHITESPACE@1509..1510 " "
+                LT@1510..1511 "<"
+                WHITESPACE@1511..1512 " "
+                LITERAL@1512..1514
+                  INTEGER@1512..1514 "10"
+          R_PAREN@1514..1515 ")"
+  SEMICOLON@1515..1516 ";"
+  WHITESPACE@1516..1517 "\n"
+  CREATE_TABLE_STMT@1517..1612
+    CREATE_KW@1517..1523 "CREATE"
+    WHITESPACE@1523..1524 " "
+    TABLE_KW@1524..1529 "TABLE"
+    WHITESPACE@1529..1530 " "
+    PATH@1530..1536
+      NAME_REF@1530..1536
+        WORD@1530..1536 "events"
+    WHITESPACE@1536..1537 " "
+    AS_KW@1537..1539 "AS"
+    WHITESPACE@1539..1540 " "
+    QUERY@1540..1612
+      PAREN_QUERY@1540..1612
+        L_PAREN@1540..1541 "("
+        QUERY@1541..1611
+          FROM_CLAUSE@1541..1556
+            FROM_KW@1541..1545 "FROM"
+            WHITESPACE@1545..1546 " "
+            TABLE_SOURCE@1546..1556
+              PATH@1546..1556
+                NAME_REF@1546..1556
+                  WORD@1546..1556 "raw_events"
+          WHITESPACE@1556..1557 " "
+          PIPE_WHERE@1557..1582
+            PIPE@1557..1559 "|>"
+            WHITESPACE@1559..1560 " "
+            WHERE_KW@1560..1565 "WHERE"
+            WHITESPACE@1565..1566 " "
+            IS_EXPR@1566..1582
+              PATH_EXPR@1566..1570
+                PATH@1566..1570
+                  NAME_REF@1566..1570
+                    WORD@1566..1570 "kind"
+              WHITESPACE@1570..1571 " "
+              IS_KW@1571..1573 "IS"
+              WHITESPACE@1573..1574 " "
+              NOT_KW@1574..1577 "NOT"
+              WHITESPACE@1577..1578 " "
+              NULL_KW@1578..1582 "NULL"
+          WHITESPACE@1582..1583 " "
+          PIPE_EXTEND@1583..1611
+            PIPE@1583..1585 "|>"
+            WHITESPACE@1585..1586 " "
+            EXTEND_KW@1586..1592 "EXTEND"
+            WHITESPACE@1592..1593 " "
+            SELECT_ITEM@1593..1611
+              CALL_EXPR@1593..1606
+                PATH@1593..1600
+                  NAME_REF@1593..1600
+                    WORD@1593..1600 "cleaned"
+                ARG_LIST@1600..1606
+                  L_PAREN@1600..1601 "("
+                  ARG@1601..1605
+                    PATH_EXPR@1601..1605
+                      PATH@1601..1605
+                        NAME_REF@1601..1605
+                          WORD@1601..1605 "kind"
+                  R_PAREN@1605..1606 ")"
+              WHITESPACE@1606..1607 " "
+              ALIAS@1607..1611
+                AS_KW@1607..1609 "AS"
+                WHITESPACE@1609..1610 " "
+                NAME@1610..1611
+                  WORD@1610..1611 "k"
+        R_PAREN@1611..1612 ")"
+  SEMICOLON@1612..1613 ";"
+  WHITESPACE@1613..1614 "\n"
+  CREATE_TABLE_STMT@1614..1738
+    CREATE_KW@1614..1620 "CREATE"
+    WHITESPACE@1620..1621 " "
+    OR_KW@1621..1623 "OR"
+    WHITESPACE@1623..1624 " "
+    REPLACE_KW@1624..1631 "REPLACE"
+    WHITESPACE@1631..1632 " "
+    TEMP_KW@1632..1636 "TEMP"
+    WHITESPACE@1636..1637 " "
+    TABLE_KW@1637..1642 "TABLE"
+    WHITESPACE@1642..1643 " "
+    PATH@1643..1649
+      NAME_REF@1643..1649
+        WORD@1643..1649 "totals"
+    WHITESPACE@1649..1650 " "
+    COLUMN_LIST@1650..1659
+      L_PAREN@1650..1651 "("
+      COLUMN_DEF@1651..1658
+        NAME@1651..1652
+          WORD@1651..1652 "n"
+        WHITESPACE@1652..1653 " "
+        NAMED_TYPE@1653..1658
+          NAME_REF@1653..1658
+            WORD@1653..1658 "INT64"
+      R_PAREN@1658..1659 ")"
+    WHITESPACE@1659..1660 " "
+    OPTIONS@1660..1692
+      OPTIONS_KW@1660..1667 "OPTIONS"
+      WHITESPACE@1667..1668 " "
+      L_PAREN@1668..1669 "("
+      OPTION_ENTRY@1669..1691
+        NAME@1669..1680
+          WORD@1669..1680 "description"
+        WHITESPACE@1680..1681 " "
+        EQ@1681..1682 "="
+        WHITESPACE@1682..1683 " "
+        LITERAL@1683..1691
+          STRING@1683..1691 "'counts'"
+      R_PAREN@1691..1692 ")"
+    WHITESPACE@1692..1697 "\n    "
+    AS_KW@1697..1699 "AS"
+    WHITESPACE@1699..1700 " "
+    QUERY@1700..1738
+      FROM_CLAUSE@1700..1711
+        FROM_KW@1700..1704 "FROM"
+        WHITESPACE@1704..1705 " "
+        TABLE_SOURCE@1705..1711
+          PATH@1705..1711
+            NAME_REF@1705..1711
+              WORD@1705..1711 "events"
+      WHITESPACE@1711..1712 " "
+      PIPE_AGGREGATE@1712..1738
+        PIPE@1712..1714 "|>"
+        WHITESPACE@1714..1715 " "
+        AGGREGATE_KW@1715..1724 "AGGREGATE"
+        WHITESPACE@1724..1725 " "
+        AGGREGATE_ITEM@1725..1738
+          CALL_EXPR@1725..1733
+            PATH@1725..1730
+              NAME_REF@1725..1730
+                WORD@1725..1730 "COUNT"
+            ARG_LIST@1730..1733
+              L_PAREN@1730..1731 "("
+              STAR_ARG@1731..1732
+                STAR@1731..1732 "*"
+              R_PAREN@1732..1733 ")"
+          WHITESPACE@1733..1734 " "
+          ALIAS@1734..1738
+            AS_KW@1734..1736 "AS"
+            WHITESPACE@1736..1737 " "
+            NAME@1737..1738
+              WORD@1737..1738 "n"
+  SEMICOLON@1738..1739 ";"
+  WHITESPACE@1739..1740 "\n"

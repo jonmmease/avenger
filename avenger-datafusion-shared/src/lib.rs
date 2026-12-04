@@ -3,7 +3,9 @@
 //! [`shared`] wraps an input in a [`SharedNode`], and every reference to that node in a plan reads
 //! the same rows. The optimizer still optimizes the input below the node, but the node blocks the
 //! pushdown of filters and projections from its readers into its input, because each reader can
-//! need different rows and columns.
+//! need different rows and columns. DataFusion still pushes a predicate that names no column into
+//! the input, and [`GuardedPushDownFilter`], in the place of DataFusion's `push_down_filter`, keeps
+//! it above the node.
 //!
 //! [`InlineShared`] replaces a node with its input when the input is cheap to compute again: a
 //! `VALUES` list, an empty relation, or a scan of an in-memory table, under any number of
@@ -18,12 +20,17 @@
 //! state, which holds the input, optimized once. The first reader of an output partition to run
 //! drives the input partition, and the state buffers its batches, under a memory reservation, for
 //! the other readers. A batch is freed when every reader has read it.
+//!
+//! A reader that runs again, as one inside the term of a recursive query does in each iteration,
+//! reads the same rows again: the input still runs once for the query. DataFusion resets such a
+//! reader with [`ExecutionPlan::reset_state`] before it runs again, and from then on the state
+//! keeps every batch of its input until the query ends.
 
 use std::any::Any;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -47,6 +54,10 @@ use datafusion::physical_plan::{
 use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
 use futures::StreamExt;
 use futures::lock::Mutex as AsyncMutex;
+
+mod filter;
+
+pub use filter::GuardedPushDownFilter;
 
 // ---------------------------------------------------------------------------------------
 // The logical node
@@ -410,6 +421,8 @@ struct SharedState {
     input: Arc<dyn ExecutionPlan>,
     /// The number of readers, each a [`SharedExec`].
     readers: Mutex<usize>,
+    /// Whether a reader runs again, so that the state keeps every batch.
+    replayed: AtomicBool,
     partitions: Vec<AsyncMutex<Partition>>,
 }
 
@@ -431,6 +444,7 @@ impl SharedState {
             id,
             input,
             readers: Mutex::new(0),
+            replayed: AtomicBool::new(false),
             partitions,
         }
     }
@@ -481,8 +495,9 @@ impl SharedState {
         let (batch, read) = &mut p.batches[at];
         let batch = batch.clone();
         *read += 1;
-        // Frees the batches at the front that every reader has read.
-        while p.batches.front().is_some_and(|(_, read)| *read >= readers) {
+        // Frees the batches at the front that every reader has read, unless a reader runs again.
+        let replayed = self.replayed.load(AtomicOrdering::Relaxed);
+        while !replayed && p.batches.front().is_some_and(|(_, read)| *read >= readers) {
             let (freed, _) = p.batches.pop_front().expect("a batch at the front");
             p.first += 1;
             if let Some(reservation) = p.reservation.as_mut() {
@@ -554,6 +569,13 @@ impl ExecutionPlan for SharedExec {
         _children: Vec<Arc<dyn ExecutionPlan>>,
         _options: ReplaceChildrenOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        Ok(self)
+    }
+    // The reader runs again, as one inside the term of a recursive query does, and reads the
+    // same rows again, so the state keeps every batch from now on. A recursion resets its term
+    // before the first iteration too, so no batch that the reader needs is freed before.
+    fn reset_state(self: Arc<Self>) -> Result<Arc<dyn ExecutionPlan>> {
+        self.state.replayed.store(true, AtomicOrdering::Relaxed);
         Ok(self)
     }
     fn execute(

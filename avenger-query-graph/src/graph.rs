@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use avenger_datafusion_recursive::{work_table_name, RecursiveNode};
 use avenger_selection_datafusion::{
     preaggregate::{prepare, Focus, Strategy},
     SelectionRead,
@@ -16,9 +17,9 @@ use datafusion::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
         Result, TableReference,
     },
-    datasource::source_as_provider,
+    datasource::{cte_worktable::CteWorkTable, source_as_provider},
     execution::SessionState,
-    logical_expr::{LogicalPlan, TableScanBuilder},
+    logical_expr::{LogicalPlan, TableScan, TableScanBuilder},
 };
 
 use crate::{
@@ -542,8 +543,10 @@ impl<'a> Builder<'a> {
     }
 
     /// The operator `op` and the operators below it that are in its node, with each cut below
-    /// them replaced by a scan of the cut's node. Nothing inside a recursive query is cut, because
-    /// its recursive term reads the work table that the query's execution fills.
+    /// them replaced by a scan of the cut's node. Inside a recursive query, of DataFusion or of
+    /// avenger-datafusion-recursive, only the scans of sources are cut, as inside a subquery
+    /// expression: its term reads the work table that the query's execution fills, so no subplan
+    /// that holds the scan of the work table is a node.
     fn cut_below(
         &mut self,
         op: &LogicalPlan,
@@ -554,7 +557,19 @@ impl<'a> Builder<'a> {
         if let Some(substitution) = self.rollup_of(op)? {
             replaces.push(substitution.replaced.clone());
         }
-        let recursive = recursive || matches!(op, LogicalPlan::RecursiveQuery(_));
+        if let LogicalPlan::TableScan(scan) = op {
+            if recursive && self.cuts_scan(scan) {
+                let index = self.node(op)?;
+                inputs.push(index);
+                return cut_scan(op, inputs.len() - 1);
+            }
+        }
+        let recursive = recursive
+            || match op {
+                LogicalPlan::RecursiveQuery(_) => true,
+                LogicalPlan::Extension(extension) => extension.node.as_any().is::<RecursiveNode>(),
+                _ => false,
+            };
         let mut children = Vec::new();
         for child in op.inputs() {
             if !recursive && self.cuts(op, child)? {
@@ -578,10 +593,23 @@ impl<'a> Builder<'a> {
                     .data
             }
         };
-        match recursive {
-            true => Ok(op),
-            false => self.cut_subquery_scans(op, inputs),
-        }
+        self.cut_subquery_scans(op, inputs)
+    }
+
+    /// Whether a cut reads the scan `scan` alone as a node, inside a subquery expression or a
+    /// recursive query: the scan of a source, with no filter and no fetch, of a graph that bakes
+    /// or of a table that the store materializes. The work table of a recursion, avenger's or
+    /// DataFusion's, is no source.
+    fn cuts_scan(&self, scan: &TableScan) -> bool {
+        let source = |provider: Arc<dyn TableProvider>| {
+            let any = provider.as_ref() as &dyn std::any::Any;
+            work_table_name(provider.as_ref()).is_none() && !any.is::<CteWorkTable>()
+        };
+        scan.source.as_ref().downcast_ref::<CutSource>().is_none()
+            && scan.filters.is_empty()
+            && scan.fetch.is_none()
+            && source_as_provider(&scan.source).is_ok_and(source)
+            && (self.cut_scans || self.store.materialized(&scan.table_name, self.session))
     }
 
     /// `op` with each scan inside its subquery expressions that a cut reads as a node replaced by a
@@ -601,12 +629,7 @@ impl<'a> Builder<'a> {
                     let LogicalPlan::TableScan(scan) = &node else {
                         return Ok(Transformed::no(node));
                     };
-                    let cut = scan.source.as_ref().downcast_ref::<CutSource>().is_none()
-                        && scan.filters.is_empty()
-                        && scan.fetch.is_none()
-                        && (self.cut_scans
-                            || self.store.materialized(&scan.table_name, self.session));
-                    if !cut {
+                    if !self.cuts_scan(scan) {
                         return Ok(Transformed::no(node));
                     }
                     let index = self.node(&node)?;

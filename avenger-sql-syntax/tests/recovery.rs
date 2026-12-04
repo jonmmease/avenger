@@ -42,6 +42,39 @@ fn a_bad_item_leaves_the_other_items() {
 }
 
 #[test]
+fn a_term_that_is_not_closed_keeps_its_operators() {
+    let root = recovered("FROM t |> RECURSIVE UNION ALL (|> WHERE x |> SELECT y", 1);
+    assert_eq!(nodes(&root, SUBPIPELINE).len(), 1);
+    assert_eq!(text_of(&root, PIPE_SELECT), "|> SELECT y");
+    let root = recovered("FROM t |> RECURSIVE UNION ALL (FROM u |> WHERE x", 1);
+    assert_eq!(text_of(&root, PIPE_WHERE), "|> WHERE x");
+}
+
+#[test]
+fn a_bad_operator_of_a_subpipeline_leaves_the_alias_and_the_next_operator() {
+    let root = recovered(
+        "FROM t |> RECURSIVE UNION ALL (|> WHERE x |> ) AS r |> SELECT a",
+        1,
+    );
+    let union = nodes(&root, PIPE_RECURSIVE_UNION).remove(0);
+    assert_eq!(text_of(&union, ALIAS), "AS r");
+    assert_eq!(text_of(&root, PIPE_SELECT), "|> SELECT a");
+}
+
+#[test]
+fn an_error_before_a_recursive_term_leaves_the_next_operator() {
+    for text in [
+        "FROM t |> RECURSIVE (FROM u) AS u |> SELECT a",
+        "FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX (FROM u) AS u |> SELECT a",
+        "FROM t |> RECURSIVE UNION ALL WITH DEPTH BETWEEN 1 (FROM u) AS u |> SELECT a",
+        "FROM t |> RECURSIVE UNION ALL WITH DEPTH d (FROM u) AS u |> SELECT a",
+    ] {
+        let root = recovered(text, 1);
+        assert_eq!(text_of(&root, PIPE_SELECT), "|> SELECT a");
+    }
+}
+
+#[test]
 fn an_unknown_operator_leaves_the_next_operator() {
     let root = recovered("FROM t |> FOO x y |> SELECT a", 1);
     assert_eq!(text_of(&root, PIPE_SELECT), "|> SELECT a");
@@ -170,6 +203,10 @@ fn fixes_repair_the_text() {
             "FROM t |> WHERE x IN (FROM u |> SELECT DISTINCT y)",
         ),
         ("SELECT * FROM t;", "FROM t |> SELECT *;"),
+        (
+            "FROM t |> RECURSIVE UNION ALL (FROM u) u",
+            "FROM t |> RECURSIVE UNION ALL (FROM u) AS u",
+        ),
     ] {
         let parse = parse(text);
         let fix = &parse.diagnostics()[0].fixes[0];

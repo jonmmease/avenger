@@ -94,7 +94,7 @@ FROM orders AS o JOIN customers AS c USING (customer_id)
 |> LIMIT 10
 ```
 
-- Pipe operators: `WHERE`, `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `AGGREGATE ... [GROUP [AND ORDER] BY ...]` (with `GROUPING SETS`, `ROLLUP`, `CUBE`), `ORDER BY`, `LIMIT ... [OFFSET ...]`, `DISTINCT`, `JOIN` and its kinds, `UNION`/`INTERSECT`/`EXCEPT` (with `BY NAME` or `CORRESPONDING`), `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, `WITH`, and `CALL` of a table function.
+- Pipe operators: `WHERE`, `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `AGGREGATE ... [GROUP [AND ORDER] BY ...]` (with `GROUPING SETS`, `ROLLUP`, `CUBE`), `ORDER BY`, `LIMIT ... [OFFSET ...]`, `DISTINCT`, `JOIN` and its kinds, `UNION`/`INTERSECT`/`EXCEPT` (with `BY NAME` or `CORRESPONDING`), `RECURSIVE UNION`, `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, `WITH` and `WITH RECURSIVE`, and `CALL` of a table function.
 - In `FROM`: tables, `(query)`, joins in parentheses, `UNNEST(...)`, table function calls such as `f(TABLE t, 3)`, `LATERAL`, and `WITH OFFSET`.
 - Expressions are GoogleSQL's: subqueries, `EXISTS`, `IN`, `CASE`, `CAST` and `SAFE_CAST`, `EXTRACT`, intervals, `ARRAY` and `STRUCT` literals, typed literals, window functions with named windows and a `WINDOW` clause, and `SAFE.` calls.
 - Names are case-insensitive. Quote a name that is a reserved word, or has dashes outside a table path, in backticks.
@@ -310,6 +310,25 @@ FROM prices
     DEFINE dn AS price < prev(price), up AS price > prev(price)
    )
 ```
+
+## Recursive queries
+
+`|> RECURSIVE UNION {ALL | DISTINCT}` runs a term on the rows of its input, and again on the rows of its last run, until a run gives no row. The term is a subpipeline, whose operators run on the rows of the last run, or a query in parentheses that reads them by the alias, as `(FROM reached |> ...) AS reached`. The rows after the operator have the names and the types of the input. With `DISTINCT`, a row that the result holds already is left out, and doesn't run again. The open cells that steps from the cell (0, 0) reach:
+
+```sql
+FROM cells
+|> WHERE x = 0 AND y = 0 AND open
+|> SELECT x, y
+|> RECURSIVE UNION DISTINCT WITH DEPTH AS steps (
+     |> JOIN cells AS n ON ABS(n.x - reached.x) + ABS(n.y - reached.y) = 1 AND n.open
+     |> SELECT n.x, n.y
+   ) AS reached
+```
+
+- `WITH DEPTH [AS name] [MAX n | BETWEEN lo AND hi]` adds a column, `depth` without a name, of the number of the run of each row, 0 for the rows of the input. The term doesn't see it, and `DISTINCT` doesn't compare it. `MAX n` stops after the run `n`, and `BETWEEN lo AND hi` also leaves out the rows of the runs before `lo`, which still run. A bound is an integer, a query parameter, or a declared variable, so a slider can set it.
+- The term reads the rows of the last run once, and not in an expression subquery. An operator over them doesn't aggregate, sort, limit, or sample them, or call a window function or a table function on them. They aren't on the side of an outer join that the join fills with `NULL`s, in a set operation with `DISTINCT`, or on the right of `EXCEPT`. `BY NAME` and `STRICT CORRESPONDING` match the columns of the term to those of the input by name.
+- `|> WITH RECURSIVE name AS (query)` lets each query of the clause read each name of the clause. A query that reads its own name is recursive: its last operator is `|> UNION {ALL | DISTINCT} (term)` with one argument, the term, which reads the name, and the operators before it don't. `WITH DEPTH` follows the query, as in `name AS (query) WITH DEPTH MAX 10`. `CREATE RECURSIVE VIEW` in a data script takes the same form, and its query reads the view's name.
+- A recursion runs at most 500 runs after its input, and a row of one more run is an error. A recursion doesn't read a column of the query around it.
 
 ## Where to look
 
