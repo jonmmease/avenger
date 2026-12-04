@@ -31,8 +31,8 @@
 //! its variable another value or its table other rows. A run that gives
 //! the rows of the run before shows nothing. The values and the rows hold through the edits of
 //! the chart's files and through a project that opens again, and so does the start of each
-//! period: the graph of the next run starts from them, and runs each statement once, as every
-//! graph does at its start. A table whose
+//! period: the graph of the next run starts from them, and its start runs each statement of
+//! each frame and each statement with `immediate`, as every graph's does. A table whose
 //! columns an edit changed starts without a row. A table without charts follows no schedule.
 //!
 //! A window shows a query with the queries of its file that change it and that it changes, as

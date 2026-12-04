@@ -8,12 +8,12 @@
 //! whose three cells read the events: through a value, through a temporary table, and in a chart
 //! of the events. It follows the frames of events that a view gives. The file
 //! `tests/baselines/chart_graph/counter.graph` is of a document whose `SET` with a schedule
-//! counts its ticks, and `tests/baselines/chart_graph/counter-2.chart` is its chart after the
-//! start and one tick. The file `tests/baselines/chart_graph/rows.graph` is of a document whose
+//! counts the runs of its period, and `tests/baselines/chart_graph/counter-2.chart` is its chart
+//! after two runs. The file `tests/baselines/chart_graph/rows.graph` is of a document whose
 //! counter asks for the rows of its new values, which its chart reads from the events, and
-//! `tests/baselines/chart_graph/rows-2.chart` is its chart after the start and one tick. The
-//! file `tests/baselines/chart_graph/steps.graph` is of a document whose temporary table with a
-//! schedule adds a row at each tick, up to three.
+//! `tests/baselines/chart_graph/rows-2.chart` is its chart after two runs. The file
+//! `tests/baselines/chart_graph/steps.graph` is of a document whose temporary table with a
+//! schedule adds a row at each run of its period, up to three.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -51,8 +51,8 @@ const STEPS: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/steps.graph");
 
 /// The graph of a document with a temporary table with a schedule holds the rows of the table:
-/// none before its first run, which runs the statement of the table once, and those of the
-/// table's query at each tick of its period, which reads the rows of the tick before.
+/// none until its first period ends, which starts at the first tick, and those of the table's
+/// query at each tick where its period ends, which reads the rows of the tick before.
 async fn steps() {
     use avenger_query_graph::chart_graph::NextTick;
     let session = avenger_sql::bake::baked_session().unwrap();
@@ -75,22 +75,26 @@ async fn steps() {
             cells.collect::<Vec<i64>>()
         }
     };
+    // The start runs no statement of a period.
     for _ in 0..2 {
-        assert_eq!(rows(&graph).await, [0]);
+        assert_eq!(rows(&graph).await, [0_i64; 0]);
     }
-    // The period starts at the first tick, which runs nothing after the start.
+    // The period starts at the first tick, which runs nothing.
     assert!(!graph.tick(second(0), &clauses, &values).await.unwrap());
+    assert_eq!(rows(&graph).await, [0_i64; 0]);
     assert_eq!(graph.next_tick(), Some(NextTick::At(second(1))));
     assert!(graph.tick(second(1), &clauses, &values).await.unwrap());
-    assert_eq!(rows(&graph).await, [0, 1]);
+    assert_eq!(rows(&graph).await, [0]);
     assert!(graph.tick(second(2), &clauses, &values).await.unwrap());
+    assert_eq!(rows(&graph).await, [0, 1]);
+    assert!(graph.tick(second(3), &clauses, &values).await.unwrap());
     assert_eq!(rows(&graph).await, [0, 1, 2]);
-    assert!(!graph.tick(second(3), &clauses, &values).await.unwrap());
+    assert!(!graph.tick(second(4), &clauses, &values).await.unwrap());
     assert!(graph.fallbacks().is_empty());
 }
 
 /// The graph of a document whose counter asks for the rows of its new values adds a row to its
-/// events at the start and at each tick, which the chart reads.
+/// events at each tick where the period of the counter ends, which the chart reads.
 async fn sets_rows() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(ROWS, &session.state()).unwrap();
@@ -100,23 +104,25 @@ async fn sets_rows() {
     assert_ne!(first[0], ROWS_2);
     let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
     assert!(!graph.tick(Duration::ZERO, &clauses, &values).await.unwrap());
-    let second = Duration::from_secs(1);
-    assert!(graph.tick(second, &clauses, &values).await.unwrap());
-    for _ in 0..2 {
-        assert_eq!(charts(&graph).await[0], ROWS_2);
+    assert_eq!(charts(&graph).await, first);
+    for period in 1..=2 {
+        let at = Duration::from_secs(period);
+        assert!(graph.tick(at, &clauses, &values).await.unwrap());
+        assert_eq!(charts(&graph).await[0] == ROWS_2, period == 2);
     }
+    assert_eq!(charts(&graph).await[0], ROWS_2);
     assert!(graph.fallbacks().is_empty());
 }
 
-/// The graph of a document with a counter on a schedule runs the counter once at its first
-/// run, and then at each tick of its period and at no run between.
+/// The graph of a document with a counter of a period first runs the counter when its first
+/// period ends, and then at each tick where its period ends and at no run between.
 async fn counts() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let graph = ChartGraph::decode(COUNTER, &session.state()).unwrap();
     let value = |graph: &ChartGraph| graph.scheduled_values()["n"].clone();
     assert_eq!(value(&graph), ScalarValue::from(0_i64));
     let first = charts(&graph).await;
-    assert_eq!(value(&graph), ScalarValue::from(1_i64));
+    assert_eq!(value(&graph), ScalarValue::from(0_i64));
     assert_eq!(charts(&graph).await, first);
     assert_ne!(first[0], COUNTER_2);
     let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
@@ -124,9 +130,12 @@ async fn counts() {
     for early in [0, 999] {
         let early = Duration::from_millis(early);
         assert!(!graph.tick(early, &clauses, &values).await.unwrap());
+        assert_eq!(value(&graph), ScalarValue::from(0_i64));
     }
-    let second = Duration::from_secs(1);
-    assert!(graph.tick(second, &clauses, &values).await.unwrap());
+    for period in 1..=2 {
+        let at = Duration::from_secs(period);
+        assert!(graph.tick(at, &clauses, &values).await.unwrap());
+    }
     for _ in 0..2 {
         assert_eq!(charts(&graph).await[0], COUNTER_2);
         assert_eq!(value(&graph), ScalarValue::from(2_i64));
@@ -505,7 +514,8 @@ mod session {
 
     /// The session of a page tells when its graph next wants a tick, and its ticks, each at a
     /// time of the page, run the statements on a schedule that are due: a counter adds one
-    /// at the tick where its period ends, and at no tick before.
+    /// at each tick where its period ends, the first of which starts at the first tick, and at
+    /// no tick before.
     #[tokio::test]
     async fn a_session_runs_the_ticks_of_its_schedules() {
         let session = GraphSession::new(super::COUNTER).unwrap();
@@ -522,7 +532,7 @@ mod session {
         let first = chart(&session).await;
         assert_ne!(first, super::COUNTER_2);
         // The first tick, at a time of the page as `performance.now()` gives it, starts the
-        // period, and runs nothing after the start.
+        // period, and runs nothing.
         assert!(!session.tick(5000.0).run().await.unwrap());
         assert_eq!(session.next_tick(), Some(6000.0));
         // A tick before the end of the period, and a time that is no number, which counts
@@ -532,8 +542,11 @@ mod session {
             assert_eq!(chart(&session).await, first);
         }
         assert!(session.tick(6000.0).run().await.unwrap());
-        assert_eq!(chart(&session).await, super::COUNTER_2);
+        assert_ne!(chart(&session).await, first);
         assert_eq!(session.next_tick(), Some(7000.0));
+        assert!(session.tick(7000.0).run().await.unwrap());
+        assert_eq!(chart(&session).await, super::COUNTER_2);
+        assert_eq!(session.next_tick(), Some(8000.0));
         // A session of a counter that asks for the rows of its new values: the chart reads
         // the row of the tick.
         let session = GraphSession::new(super::ROWS).unwrap();
@@ -541,6 +554,8 @@ mod session {
         assert_ne!(chart(&session).await, super::ROWS_2);
         assert!(!session.tick(0.0).run().await.unwrap());
         assert!(session.tick(1000.0).run().await.unwrap());
+        assert_ne!(chart(&session).await, super::ROWS_2);
+        assert!(session.tick(2000.0).run().await.unwrap());
         assert_eq!(chart(&session).await, super::ROWS_2);
     }
 }

@@ -99,8 +99,9 @@ impl ChartGraph {
     /// due, and a statement with a period of milliseconds is due when the time reaches the
     /// start of its period plus the period. A page gives the graph the frames of events that
     /// it holds before a tick, and waits for a tick before the next one. The first run or
-    /// the first tick of a graph runs each statement once, and a run for another reason runs
-    /// none.
+    /// the first tick of a graph runs each statement of each frame and each statement with
+    /// `immediate`, a statement of a period without it first runs when its first period ends,
+    /// and a run for another reason runs none.
     pub fn tick(&self, at: f64) -> Promise {
         let tick = self.session.borrow().tick(at);
         future_to_promise(async move {

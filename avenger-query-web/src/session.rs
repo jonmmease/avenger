@@ -227,8 +227,8 @@ impl Push {
 impl Tick {
     /// Runs the statements that are due at the time of the tick, in the order of the
     /// document. Returns whether one gave its variable another value or its table other rows,
-    /// so a page runs the graph. The first tick of a graph that has not run runs each
-    /// statement once.
+    /// so a page runs the graph. The first tick of a graph that has not run also runs each
+    /// statement with `immediate`, and starts the periods.
     pub async fn run(self) -> Result<bool, String> {
         (self.graph)
             .tick(self.at, &self.clauses, &self.variables)
