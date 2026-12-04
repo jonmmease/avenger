@@ -150,10 +150,10 @@ impl Pass<'_> {
     /// The rows of `rows` after the pipe operator `operator`, and the rule of the term of a
     /// recursion when the rows hold its reference.
     fn pipe(&mut self, rows: Rows, operator: &ast::PipeOperator) -> Rows {
-        let input = (!self.recursions.is_empty()).then(|| rows.clone());
+        let reference = self.reference(&rows);
         let output = self.pipe_operator(rows, operator);
-        match input {
-            Some(input) => self.term_rule(&input, operator, output),
+        match reference {
+            Some(at) => self.term_rule(at, operator, output),
             None => output,
         }
     }
@@ -434,13 +434,17 @@ impl Pass<'_> {
             }
             ast::Source::SampleSource(source) => {
                 let rows = self.source_of(source.source());
-                let input = (!self.recursions.is_empty()).then(|| rows.clone());
+                let reference = self.reference(&rows);
                 let sampled = match source.sample_clause() {
                     Some(clause) => self.sample(rows, &clause, range),
                     None => rows.fail(),
                 };
-                match input {
-                    Some(input) => self.sample_rule(&input, sampled),
+                // The rule of the term of a recursion: a sample doesn't take its reference.
+                match reference {
+                    Some(at) => {
+                        self.error(at, recursive::SAMPLE);
+                        sampled.fail()
+                    }
                     None => sampled,
                 }
             }

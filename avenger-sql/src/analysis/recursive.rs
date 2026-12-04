@@ -45,7 +45,7 @@ const ANALYTIC: &str =
 const LIMIT: &str = "A query containing a recursive reference must not use a LIMIT clause";
 const ORDER_BY: &str =
     "A subquery containing a recursive reference must not contain an ORDER BY clause";
-const SAMPLE: &str =
+pub(super) const SAMPLE: &str =
     "A subquery containing a recursive reference must not use the TABLESAMPLE operator";
 const CALL: &str = "A query containing a recursive reference must not be used as an argument to a table-valued function";
 pub(super) const LEFT_JOIN: &str =
@@ -81,27 +81,27 @@ pub(super) struct Recursion {
 }
 
 /// The term of a recursion: a subpipeline, or a query in parentheses.
-pub(super) enum Term {
+enum Term {
     Subpipeline(ast::Subpipeline),
     Query(ast::ParenQuery),
 }
 
 /// The parts of a recursive union: of the operator, or of the last `UNION` of a recursive query
 /// of a pipe `WITH` or of a view, whose name is the alias.
-pub(super) struct Union {
+struct Union {
     /// The range of the operator, where an error of DataFusion goes.
-    pub range: TextRange,
+    range: TextRange,
     /// Where an error of the whole recursion goes: `RECURSIVE`, or the name of a recursive query.
-    pub keyword: TextRange,
+    keyword: TextRange,
     /// The `UNION` keyword, where an error of the modifiers goes.
-    pub union: Option<TextRange>,
-    pub mode: Option<ast::SetOpMode>,
-    pub by_name: Option<ast::ByName>,
-    pub corresponding: Option<ast::Corresponding>,
-    pub distinct: bool,
-    pub depth: Option<ast::WithDepth>,
-    pub term: Option<Term>,
-    pub alias: Option<(String, TextRange)>,
+    union: Option<TextRange>,
+    mode: Option<ast::SetOpMode>,
+    by_name: Option<ast::ByName>,
+    corresponding: Option<ast::Corresponding>,
+    distinct: bool,
+    depth: Option<ast::WithDepth>,
+    term: Option<Term>,
+    alias: Option<(String, TextRange)>,
 }
 
 impl Pass<'_> {
@@ -133,9 +133,9 @@ impl Pass<'_> {
     }
 
     /// The rows of `query`, a query of a pipe `WITH RECURSIVE` or of a recursive view that reads
-    /// its own name `path`, defined at `definition`. Its last operator is a `UNION` with one argument, the term, which
-    /// reads the name, and the source and the operators before the `UNION` are the base, which
-    /// doesn't. Each other form is an error, and gives failed rows.
+    /// its own name `path`, defined at `definition`. Its last operator is a `UNION` with one
+    /// argument, the term, which reads the name, and the source and the operators before the
+    /// `UNION` are the base, which doesn't. Each other form is an error, and gives failed rows.
     pub(super) fn recursive_query(
         &mut self,
         query: &ast::Query,
@@ -203,7 +203,7 @@ impl Pass<'_> {
     }
 
     /// The rows of the recursion of the base `rows` and the term of `union`.
-    pub(super) fn recursion(&mut self, rows: Rows, union: Union) -> Rows {
+    fn recursion(&mut self, rows: Rows, union: Union) -> Rows {
         let range = union.range;
         let mut ok = self.recursive_modifiers(&union);
         let depth = match &union.depth {
@@ -427,7 +427,7 @@ impl Pass<'_> {
             return None;
         }
         let (lower, upper) = match (clause.depth_max(), clause.depth_between()) {
-            (Some(max), _) => (Some(lit(0i64)), self.depth_bound(max.depth_bound())?),
+            (Some(max), _) => (lit(0i64), self.depth_bound(max.depth_bound())?),
             (_, Some(between)) => {
                 let Some(lower) = self.depth_bound(between.lower())? else {
                     self.error(
@@ -436,11 +436,10 @@ impl Pass<'_> {
                     );
                     return None;
                 };
-                (Some(lower), self.depth_bound(between.upper())?)
+                (lower, self.depth_bound(between.upper())?)
             }
-            _ => (Some(lit(0i64)), None),
+            _ => (lit(0i64), None),
         };
-        let lower = lower.expect("a lower bound");
         if let (
             Expr::Literal(ScalarValue::Int64(Some(lower)), _),
             Some(Expr::Literal(ScalarValue::Int64(Some(upper)), _)),
@@ -543,8 +542,11 @@ impl Pass<'_> {
                 .map(|col| col.name.to_ascii_lowercase())
                 .collect()
         };
-        for (rows, what) in [(base, "pipe input table"), (term, "pipe recursive term")] {
-            let names = lower(rows);
+        let (base_names, term_names) = (lower(base), lower(term));
+        for (rows, names, what) in [
+            (base, &base_names, "pipe input table"),
+            (term, &term_names, "pipe recursive term"),
+        ] {
             if let Some(index) =
                 (0..names.len()).find(|&index| names[..index].contains(&names[index]))
             {
@@ -558,7 +560,7 @@ impl Pass<'_> {
                 return None;
             }
         }
-        let (mut want, mut found) = (lower(base), lower(term));
+        let (mut want, mut found) = (base_names.clone(), term_names.clone());
         want.sort();
         found.sort();
         if want != found {
@@ -576,12 +578,10 @@ impl Pass<'_> {
             );
             return None;
         }
-        let names = lower(term);
         Some(
-            (lower(base).iter())
+            (base_names.iter())
                 .map(|name| {
-                    names
-                        .iter()
+                    (term_names.iter())
                         .position(|n| n == name)
                         .expect("a name of the term")
                 })
@@ -652,18 +652,15 @@ impl Pass<'_> {
         found
     }
 
-    /// The rows after the rule of the term of `operator` over `rows`, which reports where the
-    /// rows hold the reference and the operator aggregates, sorts, limits, or samples them, or
-    /// calls a window function or a table function on them.
+    /// The rows after the rule of the term of `operator`, whose input holds the reference at
+    /// `at`, over its rows `rows`: an error where the operator aggregates, sorts, limits, or
+    /// samples the reference, or calls a window function or a table function on it.
     pub(super) fn term_rule(
         &mut self,
-        input: &Rows,
+        at: TextRange,
         operator: &ast::PipeOperator,
         rows: Rows,
     ) -> Rows {
-        let Some(at) = self.reference(input) else {
-            return rows;
-        };
         let message = match operator {
             ast::PipeOperator::PipeAggregate(_) | ast::PipeOperator::PipeDistinct(_) => AGGREGATE,
             ast::PipeOperator::PipeSelect(op) if op.distinct_kw().is_some() => AGGREGATE,
@@ -676,17 +673,6 @@ impl Pass<'_> {
         };
         self.error(at, message);
         rows.fail()
-    }
-
-    /// The rows of a sample of the source `input`, after the rule of the term.
-    pub(super) fn sample_rule(&mut self, input: &Rows, rows: Rows) -> Rows {
-        match self.reference(input) {
-            Some(at) => {
-                self.error(at, SAMPLE);
-                rows.fail()
-            }
-            None => rows,
-        }
     }
 }
 
@@ -726,9 +712,6 @@ fn named(mut rows: Rows, alias: Option<&(String, TextRange)>) -> Rows {
     rows
 }
 
-/// The names of the columns of the work table, by place: `$r1`, `$r2` and so on, which no column
-/// of a query has, so the node's columns, which have no qualifier, never share the name of a
-/// column with one.
 /// The ranges of the paths of the tables that `node` reads in `FROM` and joins as `path`.
 pub(super) fn table_reads<'a>(
     node: &SyntaxNode,
@@ -740,6 +723,9 @@ pub(super) fn table_reads<'a>(
     })
 }
 
+/// The names of the columns of the work table, by place: `$r1`, `$r2` and so on, which no column
+/// of a query has, so the node's columns, which have no qualifier, never share the name of a
+/// column with one.
 fn field_names(columns: &[Col]) -> Vec<String> {
     (1..=columns.len()).map(|n| format!("$r{n}")).collect()
 }
