@@ -364,3 +364,28 @@ fn hover_shows_a_widget_its_target_and_its_options() {
         "{markdown}"
     );
 }
+
+#[test]
+fn hover_shows_the_alias_of_a_recursion_and_its_depth() {
+    let text = "FROM penguins
+|> SELECT body_mass_g AS n
+|> RECURSIVE UNION ALL WITH DEPTH AS level MAX 3 (FROM r |> SELECT n + 1000) AS r
+|> SELECT r.n, level";
+    let document = document(text);
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (range, markdown) = hover(&document, "r", 0).unwrap();
+    assert_eq!(range, "r");
+    assert_eq!(
+        markdown,
+        "```googlesql\nr\n```\n\nA query of the columns:\n\n- `n`: INT64"
+    );
+    let (_, markdown) = hover(&document, "level", 1).unwrap();
+    assert_eq!(
+        markdown,
+        "```googlesql\nlevel: INT64\n```\n\nDefined by `level`"
+    );
+}

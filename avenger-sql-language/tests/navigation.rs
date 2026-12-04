@@ -227,3 +227,44 @@ FROM penguins |> AGGREGATE mark_bar(x => bin(body_mass_g, maxbins => bins), y =>
         text.replace("bins", "count").replace("maxcount", "maxbins")
     );
 }
+
+/// The alias of a recursive union in its term and after it, and a name of a pipe `WITH
+/// RECURSIVE` in its own query.
+#[test]
+fn the_names_of_a_recursion_go_to_their_definitions() {
+    let text = "FROM penguins
+|> SELECT body_mass_g AS n
+|> RECURSIVE UNION ALL (FROM r |> WHERE n < 6000 |> SELECT n + 1000) AS r
+|> WITH RECURSIVE t AS (FROM penguins |> SELECT body_mass_g AS n |> UNION ALL (FROM t |> WHERE n < 7000 |> SELECT n + 1))
+|> SELECT r.n";
+    let document = document(text);
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let offset = |needle: &str, n: usize| usize::from(find(&document, needle, n));
+    let alias = offset("AS r", 0) + 3;
+    let r = |n: usize| {
+        document
+            .definition(find(&document, "r", n))
+            .map(|link| usize::from(link.target.start()))
+    };
+    // `FROM r` in the term, and `r.n` after the operator.
+    assert_eq!(r(0), Some(alias));
+    assert_eq!(r(2), Some(alias));
+    assert_eq!(target(&document, "t", 1), Some(("t", offset("t AS", 0))));
+    let references: Vec<usize> = (document.references(find(&document, "t", 1)).iter())
+        .map(|reference| usize::from(reference.range.start()))
+        .collect();
+    assert_eq!(references, [offset("t AS", 0), offset("FROM t", 0) + 5]);
+    let renamed = edited(
+        &document,
+        &document.rename(find(&document, "t", 1), "chain").unwrap(),
+    );
+    assert_eq!(
+        renamed,
+        text.replace("t AS", "chain AS")
+            .replace("FROM t", "FROM chain")
+    );
+}

@@ -86,6 +86,14 @@ pub fn session(ctx: SessionContext) -> SessionContext {
                 column("units", DataType::Int64),
             ],
         ),
+        (
+            "cells",
+            vec![
+                column("x", DataType::Int64),
+                column("y", DataType::Int64),
+                column("open", DataType::Boolean),
+            ],
+        ),
     ];
     for (name, columns) in tables {
         let table = MemTable::try_new(Arc::new(Schema::new(columns)), vec![vec![]]).unwrap();

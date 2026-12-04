@@ -230,3 +230,28 @@ fn quote_writes_a_name_as_a_script_writes_it() {
     assert_eq!(avenger_sql_language::quote("order"), "`order`");
     assert_eq!(avenger_sql_language::quote("a`b\\c"), "`a\\`b\\\\c`");
 }
+
+#[test]
+fn the_outline_holds_the_names_of_a_recursive_with_and_a_recursive_union() {
+    let text = "FROM penguins
+|> SELECT body_mass_g AS n
+|> RECURSIVE UNION ALL (FROM r |> WHERE n < 6000 |> SELECT n + 1000) AS r
+|> WITH RECURSIVE t AS (FROM penguins |> SELECT body_mass_g AS n |> UNION ALL (FROM t |> WHERE n < 7000 |> SELECT n + 1))
+|> SELECT n";
+    let document = document(text);
+    let children: Vec<String> = (document.symbols()[0].children.iter())
+        .map(|child| {
+            let names: Vec<&str> = child.children.iter().map(|g| g.name.as_str()).collect();
+            format!("{} {names:?}", child.name)
+        })
+        .collect();
+    assert_eq!(
+        children,
+        [
+            "|> SELECT []",
+            "|> RECURSIVE UNION ALL []",
+            "|> WITH RECURSIVE [\"t\"]",
+            "|> SELECT []"
+        ]
+    );
+}
