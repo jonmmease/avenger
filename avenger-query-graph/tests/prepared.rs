@@ -388,6 +388,7 @@ async fn the_ticks_of_a_counter_prepare_its_plan_once() {
         schedule: Some(ChartSchedule {
             statement: 0,
             period: Period::Millis(1000),
+            enabled: None,
             immediate: true,
             first: ScalarValue::from(0_i64),
             events: false,

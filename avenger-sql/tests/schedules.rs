@@ -68,7 +68,7 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
     let cases = [
         (
             "DECLARE n INT64;\nSET n = 1 OPTIONS (period = 5);\nFROM one_row |> SELECT n".into(),
-            "a SET takes the options `every`, `immediate`, and `events`, not `period`",
+            "a SET takes the options `every`, `enabled`, `immediate`, and `events`, not `period`",
             "period",
         ),
         (
@@ -505,7 +505,7 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
         ),
         (
             "CREATE TEMP TABLE steps (n INT64) OPTIONS (period = 5) AS (FROM one_row |> SELECT 1 AS n);\nFROM steps".into(),
-            "a temporary table takes the options `every` and `immediate`, not `period`",
+            "a temporary table takes the options `every`, `enabled`, and `immediate`, not `period`",
             "period",
         ),
         (
@@ -826,4 +826,167 @@ async fn a_period_of_an_expression_waits_in_a_run_that_happens_once() {
                 SET n = n + 1 OPTIONS (every = wait, immediate = TRUE);\n\
                 FROM one_row |> SELECT n";
     assert!(pass::rows(runs).await.contains(&"| 1 |".to_string()));
+}
+
+/// The condition of a schedule, `enabled`, is an expression of a `BOOL`, whose plan has one
+/// row and one column: a host computes it at each tick. It reads what the period of the
+/// statement reads. `TRUE` is the default, and gives no plan.
+#[test]
+fn a_schedule_takes_a_condition() {
+    use datafusion::arrow::datatypes::DataType;
+    // Whether each statement with a schedule of `text` has a plan of its condition.
+    let conditions = |text: &str| -> Vec<bool> {
+        let analysis = pass::analysis_in(&pass::catalog(), text);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{text}: {:?}",
+            analysis.diagnostics
+        );
+        (analysis.statements.iter())
+            .filter_map(|statement| match &statement.plan {
+                StatementPlan::Variable {
+                    every: Some(_),
+                    enabled,
+                    ..
+                } => Some(enabled),
+                StatementPlan::Table { enabled, .. } => Some(enabled),
+                _ => None,
+            })
+            .map(|enabled| match enabled {
+                Some(plan) => {
+                    let fields = plan.schema().fields();
+                    assert_eq!(fields.len(), 1, "{text}");
+                    assert_eq!(fields[0].data_type(), &DataType::Boolean, "{text}");
+                    true
+                }
+                None => false,
+            })
+            .collect()
+    };
+    // No condition, `TRUE`, the variable of the statement, a variable above, and a chance.
+    assert_eq!(
+        conditions(
+            "DECLARE playing BOOL DEFAULT TRUE;\nDECLARE done BOOL DEFAULT FALSE;\n\
+             DECLARE a, b, c, d INT64 DEFAULT 0;\n\
+             SET a = a + 1 OPTIONS (every = 100);\n\
+             SET b = b + 1 OPTIONS (every = 100, enabled = TRUE);\n\
+             SET done = TRUE OPTIONS (every = 100, enabled = NOT done);\n\
+             SET c = c + 1 OPTIONS (every = 'frame', enabled = playing AND c < 3);\n\
+             SET d = d + 1 OPTIONS (enabled = rand() < 0.5, every = 100, immediate = TRUE);\n\
+             FROM one_row |> SELECT a, b, c, d, done"
+        ),
+        [false, false, true, true, true]
+    );
+    // The values of one `SET` of several variables have its one condition.
+    assert_eq!(
+        conditions(
+            "DECLARE a, b INT64 DEFAULT 1;\n\
+             SET (a, b) = (b, a + b) OPTIONS (every = 100, enabled = a < 100);\n\
+             FROM one_row |> SELECT a, b"
+        ),
+        [true, true]
+    );
+    // A variable with a schedule below the statement, by its value of the tick before, the
+    // rows of a table above, and the rows of the table of the statement.
+    assert_eq!(
+        conditions(
+            "DECLARE n, m INT64 DEFAULT 0;\n\
+             CREATE TEMP TABLE above (x INT64) OPTIONS (every = 'frame') AS (FROM t |> SELECT x);\n\
+             SET n = n + 1 OPTIONS (every = 100, enabled = avenger.previous.m > 2);\n\
+             SET m = m + 1\n\
+             OPTIONS (every = 100, enabled = (FROM above |> AGGREGATE count(*)) > 0);\n\
+             CREATE TEMP TABLE own (x INT64)\n\
+             OPTIONS (every = 100, enabled = (FROM own |> AGGREGATE count(*)) = 0) AS (\n\
+                 FROM t |> SELECT x\n\
+             );\n\
+             FROM own |> AGGREGATE count(*) + any_value(n) + any_value(m)"
+        ),
+        [false, true, true, true]
+    );
+    let cases = [
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = 100, enabled = n);\n\
+             FROM one_row |> SELECT n",
+            "Expected type BOOL; found INT64",
+            "n",
+        ),
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = 100, enabled = TRUE, enabled = n > 1);\n\
+             FROM one_row |> SELECT n",
+            "a SET sets `enabled` once",
+            "enabled",
+        ),
+        (
+            "CREATE TEMP TABLE steps (n INT64)\n\
+             OPTIONS (every = 100, enabled = TRUE, enabled = FALSE) AS (FROM one_row |> SELECT 1);\n\
+             FROM steps",
+            "a table sets `enabled` once",
+            "enabled",
+        ),
+        // A condition is of a schedule.
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (enabled = n > 1);\nFROM one_row |> SELECT n",
+            "the OPTIONS of a SET hold its schedule: give them `every`",
+            "OPTIONS (enabled = n > 1)",
+        ),
+        // A read of a variable with a schedule above its statement.
+        (
+            "DECLARE n, m INT64 DEFAULT 0;\nSET n = n + 1 OPTIONS (every = 100, enabled = m > 2);\n\
+             SET m = m + 1 OPTIONS (every = 50);\nFROM one_row |> SELECT n, m",
+            "`m` is read above its SET with a schedule",
+            "m",
+        ),
+        // The events since the last tick are those of a run of the statement.
+        (
+            "DECLARE n INT64;\n\
+             SET n = 1 OPTIONS (\n\
+                 every = 100,\n\
+                 enabled = (FROM avenger.new_events |> AGGREGATE count(*)) > 0\n\
+             );\n\
+             FROM one_row |> SELECT n",
+            "`enabled` does not read avenger.new_events",
+            "avenger.new_events",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(text);
+        assert!(
+            (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
+            "{text}: {errors:?}"
+        );
+        assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+    }
+}
+
+/// A run that happens once computes the condition of each statement, with the values and
+/// the rows above the statement, and runs no statement that is not enabled: its variable
+/// keeps its value, and its table has no row.
+#[tokio::test]
+async fn a_run_that_happens_once_runs_no_statement_that_is_not_enabled() {
+    let text = "DECLARE ready BOOL DEFAULT TRUE;\n\
+                DECLARE a, b, c, d INT64 DEFAULT 0;\n\
+                SET a = a + 1 OPTIONS (every = 'frame', enabled = NOT ready);\n\
+                SET b = b + 1 OPTIONS (every = 'frame', enabled = ready AND a = 0);\n\
+                SET c = c + 1 OPTIONS (every = 100, immediate = TRUE, enabled = b = 1);\n\
+                SET d = d + 1 OPTIONS (every = 100, immediate = TRUE, enabled = NULL);\n\
+                CREATE TEMP TABLE off (n INT64) OPTIONS (every = 'frame', enabled = c = 0) AS (\n\
+                    FROM one_row |> SELECT 7 AS n\n\
+                );\n\
+                CREATE TEMP TABLE once (n INT64)\n\
+                OPTIONS (every = 'frame', enabled = (FROM once |> AGGREGATE count(*)) = 0) AS (\n\
+                    FROM one_row |> SELECT 8 AS n\n\
+                );\n\
+                FROM one_row\n\
+                |> SELECT\n\
+                    a,\n\
+                    b,\n\
+                    c,\n\
+                    d,\n\
+                    (FROM off |> AGGREGATE count(*)) AS off,\n\
+                    (FROM once |> AGGREGATE sum(n)) AS once";
+    let rows = pass::rows(text).await;
+    assert!(
+        rows.contains(&"| 0 | 1 | 1 | 0 | 0   | 8    |".to_string()),
+        "{rows:?}"
+    );
 }
