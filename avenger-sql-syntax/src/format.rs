@@ -37,6 +37,7 @@ pub fn format(text: &str, role: Role) -> String {
         comments: Comments::new(&root),
         errors: parse.diagnostics().iter().map(|d| d.range).collect(),
         top: Cell::new(false),
+        written: Cell::new(None),
     };
     let mut out = formatter.script(&root).render(0);
     if text.ends_with('\n') && !out.is_empty() && !out.ends_with('\n') {
@@ -319,6 +320,9 @@ struct Formatter {
     /// operator's line, where a part that breaks goes [`PIPE_STEP`] deeper than the keyword, and
     /// so [`INDENT`] deeper than the `|>`.
     top: Cell<bool>,
+    /// The token whose comments on lines of their own the layout wrote before the group of the
+    /// part that the token starts, so that the token itself doesn't write them.
+    written: Cell<Option<TextRange>>,
 }
 
 impl Formatter {
@@ -354,6 +358,9 @@ impl Formatter {
 
     /// The comments of `token` on lines of their own before it, each followed by a line break.
     fn leading(&self, token: &SyntaxToken) -> Option<Doc> {
+        if self.written.get() == Some(token.text_range()) {
+            return None;
+        }
         let trivia = self.comments.of(token)?;
         if trivia.leading.is_empty() {
             return None;
@@ -428,13 +435,44 @@ impl Formatter {
         }
     }
 
-    /// `elements` in a row.
+    /// `elements` in a row. Comments on lines of their own before an element after the first keep
+    /// their lines, and that element and the rest of the row go on the comments' lines, as a part
+    /// that breaks does.
     fn row(&self, elements: &[SyntaxElement]) -> Doc {
         let mut row = Row::new();
-        for element in elements {
-            if let (Some(first), Some(last)) = (first_token(element), last_token(element)) {
-                row.push(self.element(element), &first, last);
+        for (index, element) in elements.iter().enumerate() {
+            let (Some(first), Some(last)) = (first_token(element), last_token(element)) else {
+                continue;
+            };
+            if row.last.is_some() && self.commented(element) {
+                let rest = self.nested(|| self.commented_row(&elements[index..]));
+                row.docs.push(Doc::nest(self.step(), rest));
+                break;
             }
+            row.push(self.element(element), &first, last);
+        }
+        row.doc()
+    }
+
+    /// `elements` in a row that starts on a line of its own, and where each element with comments
+    /// on lines of their own before it starts a line too. The comments go before the element, out
+    /// of its group, so that a part in brackets, such as the arguments of `CALL`, still fits on
+    /// its line.
+    fn commented_row(&self, elements: &[SyntaxElement]) -> Doc {
+        let mut row = Row::new();
+        for element in elements {
+            let (Some(first), Some(last)) = (first_token(element), last_token(element)) else {
+                continue;
+            };
+            if row.last.is_none() || self.commented(element) {
+                row.docs.push(Doc::HardLine);
+                row.docs.extend(self.leading(&first));
+                row.last = None;
+            }
+            let written = self.written.replace(Some(first.text_range()));
+            let doc = self.element(element);
+            self.written.set(written);
+            row.push(doc, &first, last);
         }
         row.doc()
     }

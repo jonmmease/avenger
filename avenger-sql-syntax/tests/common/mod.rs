@@ -426,6 +426,11 @@ pub const QUERIES: &[&str] = &[
     "FROM t |> SELECT depth, max, t.recursive",
     // Comments between the operators of a subpipeline, and a blank line between two.
     "FROM t\n|> RECURSIVE UNION ALL (\n  -- first\n  |> WHERE a -- trailing\n\n  -- second\n  |> SELECT b\n  ) AS t",
+    // A comment on a line of its own inside an operator, before its term, its table, or its
+    // arguments.
+    "FROM t\n|> RECURSIVE UNION ALL\n  -- the term\n  (|> WHERE a) AS t",
+    "FROM t\n|> JOIN\n  -- the table\n  (FROM u) USING (a)",
+    "FROM t\n|> CALL f\n  -- the arguments\n  (1)",
 ];
 
 /// Texts with a trailing comma in each kind of list, which avenger-sql takes and GoogleSQL takes
