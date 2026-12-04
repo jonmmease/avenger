@@ -220,7 +220,12 @@ fn is_list_clause(kind: SyntaxKind) -> bool {
 }
 
 fn parent_kind(token: &SyntaxToken) -> Option<SyntaxKind> {
-    token.parent().map(|parent| parent.kind())
+    parent_kind_of(token, 1)
+}
+
+/// The kind of the ancestor of `token` at `level`, where its parent is at level 1.
+fn parent_kind_of(token: &SyntaxToken, level: usize) -> Option<SyntaxKind> {
+    (token.parent_ancestors().nth(level - 1)).map(|ancestor| ancestor.kind())
 }
 
 /// Whether a space goes between the tokens `prev` and `next`, which follow each other on a line.
@@ -264,6 +269,8 @@ fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     match n {
         // The columns of a table follow its name after a space, unlike a call's arguments.
         K::L_PAREN if np == Some(K::COLUMN_LIST) => true,
+        // The term of a recursive union follows the alias of its depth after a space.
+        K::L_PAREN if parent_kind_of(next, 2) == Some(K::PIPE_RECURSIVE_UNION) => true,
         K::L_PAREN => !(matches!(p, K::WORD | K::QUOTED_IDENT) || CALL_LIKE.contains(&p)),
         K::L_BRACK => !(np == Some(K::SUBSCRIPT_EXPR) || p == K::ARRAY_KW),
         _ => true,
@@ -498,6 +505,7 @@ impl Formatter {
         match node.kind() {
             K::QUERY => self.query(node),
             K::PAREN_QUERY => self.parenthesized(node),
+            K::SUBPIPELINE => self.subpipeline(node),
             K::ARG_LIST => self.arguments(node),
             K::ARRAY_EXPR
             | K::STRUCT_EXPR
@@ -872,6 +880,39 @@ impl Formatter {
         ]))
     }
 
+    /// A subpipeline: one operator on the line of the parentheses when it fits, and otherwise
+    /// each operator on a line of its own, as the operators of a query in parentheses are.
+    fn subpipeline(&self, node: &SyntaxNode) -> Doc {
+        let children = solid_children(node);
+        let [open, operators @ .., close] = children.as_slice() else {
+            return self.row(&children);
+        };
+        if operators.is_empty() {
+            return self.row(&children);
+        }
+        let step = self.step();
+        let operators = self.nested(|| {
+            let mut docs = Vec::new();
+            for (index, operator) in operators.iter().enumerate() {
+                docs.push(match index {
+                    0 => Doc::SoftLine,
+                    _ => Doc::HardLine,
+                });
+                if index > 0 && self.blank(operator) {
+                    docs.push(Doc::HardLine);
+                }
+                docs.push(self.pipe(operator));
+            }
+            docs
+        });
+        Doc::group(Doc::concat([
+            self.element(open),
+            Doc::nest(step, Doc::Concat(operators)),
+            Doc::SoftLine,
+            self.element(close),
+        ]))
+    }
+
     /// A chain of binary operators of one precedence: on one line when it fits, and otherwise
     /// with each operator at the start of a line, [`INDENT`] deeper than the line of the chain.
     fn binary(&self, node: &SyntaxNode) -> Doc {
@@ -1052,6 +1093,7 @@ fn is_pipe_operator(kind: SyntaxKind) -> bool {
             | K::PIPE_ORDER_BY
             | K::PIPE_LIMIT
             | K::PIPE_SET_OPERATION
+            | K::PIPE_RECURSIVE_UNION
             | K::PIPE_JOIN
             | K::PIPE_CALL
             | K::PIPE_SAMPLE

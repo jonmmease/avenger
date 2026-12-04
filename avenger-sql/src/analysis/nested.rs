@@ -675,8 +675,15 @@ impl Pass<'_> {
 
     /// The rows of a pipe `WITH`: its input, as it is, with each name in the scope of the
     /// operators after it. The query of a name doesn't read the input, and reads the names before
-    /// it.
+    /// it. A recursive `WITH`, which the pass does not run yet, gives its names failed rows, so
+    /// the operators after it report nothing more.
     pub(super) fn pipe_with(&mut self, rows: Rows, op: &ast::PipeWith) -> Rows {
+        let depth = (op.named_queries()).find_map(|named| named.with_depth());
+        let recursive = (op.recursive_kw().map(|keyword| keyword.text_range()))
+            .or_else(|| depth.map(|depth| depth.syntax().text_range()));
+        if let Some(at) = recursive {
+            self.error(at, super::query::RECURSIVE_NOT_YET);
+        }
         for named in op.named_queries() {
             let (Some(name), Some(query)) = (
                 named
@@ -686,7 +693,10 @@ impl Pass<'_> {
             ) else {
                 continue;
             };
-            let query_rows = self.query(&query);
+            let query_rows = match recursive {
+                Some(_) => Rows::failed(Vec::new(), Vec::new()),
+                None => self.query(&query),
+            };
             self.with_names.push(WithName {
                 name: name.0,
                 definition: name.1,

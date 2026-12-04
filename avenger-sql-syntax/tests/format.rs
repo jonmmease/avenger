@@ -206,6 +206,10 @@ CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
 CREATE TEMP TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
 FROM evens(2) AS e |> JOIN (FROM u |> WHERE b > 0) AS u ON e.x = u.x |> CALL impute(x, [g], y, value => 0)
 |> UNION ALL (FROM v), (FROM w |> WHERE c);
+FROM numbers |> RECURSIVE UNION ALL WITH DEPTH AS level MAX 10 (|> WHERE n < 100 |> SELECT n * 2 AS n) |> ORDER BY level;
+from t |> recursive union distinct (|> select mod(n + 1, 5) as n) |> recursive union distinct ();
+FROM employees |> WHERE manager_id IS NULL |> RECURSIVE UNION ALL BY NAME WITH DEPTH BETWEEN 1 AND @levels (FROM employees AS e |> JOIN boss ON e.manager_id = boss.id |> SELECT e.*) AS boss;
+FROM t |> WITH RECURSIVE reach AS (FROM edges |> UNION DISTINCT (FROM reach |> JOIN edges USING (id))) WITH DEPTH AS hops |> JOIN reach USING (id);
 FROM t |> WHERE (;
 FROM t   |>   LIMIT 3",
     ),
@@ -230,6 +234,7 @@ LOAD DATA INTO TEMP TABLE staging.rates (day DATE, rate FLOAT64)
 load data overwrite sales from files (format = 'CSV', uris = ['data/files/sales.csv']);
 CREATE VIEW finance.recent OPTIONS (description = 'the orders of the last week') AS (FROM finance.orders |> WHERE day > DATE '2025-01-01');
 CREATE TEMP VIEW kinds AS FROM raw_events |> AGGREGATE COUNT(*) GROUP BY kind;
+create recursive view reach as from edges |> union all (from reach |> join edges using (id));
 CREATE TABLE events
 -- Only the events with a kind.
 AS (FROM raw_events |> WHERE kind IS NOT NULL);

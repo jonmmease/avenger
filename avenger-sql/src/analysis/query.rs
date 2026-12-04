@@ -47,6 +47,9 @@ enum Kind {
     Cross,
 }
 
+/// The error of the recursive forms, which the syntax reads and the analysis does not run yet.
+pub(super) const RECURSIVE_NOT_YET: &str = "avenger-sql runs no recursive queries yet";
+
 impl Kind {
     fn join_type(self) -> JoinType {
         match self {
@@ -208,6 +211,13 @@ impl Pass<'_> {
                 None => rows.fail(),
             },
             ast::PipeOperator::PipeCall(op) => self.pipe_call(rows, op, range),
+            ast::PipeOperator::PipeRecursiveUnion(op) => {
+                let at = op
+                    .recursive_kw()
+                    .map_or(range, |keyword| keyword.text_range());
+                self.error(at, RECURSIVE_NOT_YET);
+                rows.fail()
+            }
         }
     }
 

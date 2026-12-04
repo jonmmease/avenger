@@ -72,6 +72,74 @@ fn names_drop_their_quotes() {
 }
 
 #[test]
+fn a_recursive_union_has_its_term_and_its_depth() {
+    let root = accepts(
+        "FROM t |> RECURSIVE UNION ALL WITH DEPTH AS d BETWEEN 2 AND UNBOUNDED (|> WHERE x) AS r",
+    );
+    let union = root
+        .descendants()
+        .find_map(ast::PipeRecursiveUnion::cast)
+        .expect("a recursive union");
+    assert!(union.union_kw().is_some() && union.all_kw().is_some());
+    assert!(union.paren_query().is_none());
+    let term = union.subpipeline().expect("a subpipeline");
+    assert_eq!(term.pipe_operators().count(), 1);
+    let alias = union.alias().and_then(|alias| alias.name());
+    assert_eq!(alias.and_then(|name| name.text()).as_deref(), Some("r"));
+    let depth = union.with_depth().expect("a depth");
+    let alias = depth.alias().and_then(|alias| alias.name());
+    assert_eq!(alias.and_then(|name| name.text()).as_deref(), Some("d"));
+    assert!(depth.depth_max().is_none());
+    let bounds = depth.depth_between().expect("the bounds");
+    let lower = bounds.lower().and_then(|bound| bound.expr());
+    assert!(matches!(lower, Some(ast::Expr::Literal(literal)) if literal.int_value() == Some(2)));
+    let upper = bounds.upper().expect("an upper bound");
+    assert!(upper.unbounded_kw().is_some() && upper.expr().is_none());
+
+    let root = accepts("FROM t |> RECURSIVE UNION DISTINCT WITH DEPTH MAX @n (FROM r) AS r");
+    let union = root
+        .descendants()
+        .find_map(ast::PipeRecursiveUnion::cast)
+        .expect("a recursive union");
+    assert!(union.distinct_kw().is_some());
+    assert!(union.paren_query().is_some() && union.subpipeline().is_none());
+    let max = (union.with_depth())
+        .and_then(|depth| depth.depth_max())
+        .and_then(|max| max.depth_bound())
+        .and_then(|bound| bound.expr());
+    assert!(matches!(max, Some(ast::Expr::ParamExpr(_))));
+}
+
+#[test]
+fn a_recursive_with_and_a_recursive_view_have_their_keyword() {
+    let root = accepts("FROM t |> WITH RECURSIVE a AS (FROM b) WITH DEPTH, c AS (FROM d)");
+    let with = root
+        .descendants()
+        .find_map(ast::PipeWith::cast)
+        .expect("a pipe WITH");
+    assert!(with.recursive_kw().is_some());
+    let depths: Vec<bool> = with
+        .named_queries()
+        .map(|query| query.with_depth().is_some())
+        .collect();
+    assert_eq!(depths, [true, false]);
+    for (text, recursive) in [
+        (
+            "CREATE TEMP RECURSIVE VIEW v AS FROM t |> UNION ALL (FROM v)",
+            true,
+        ),
+        ("CREATE VIEW v AS FROM t", false),
+    ] {
+        let root = accepts_data(text);
+        let view = root
+            .descendants()
+            .find_map(ast::CreateViewStmt::cast)
+            .expect("a view");
+        assert_eq!(view.recursive_kw().is_some(), recursive);
+    }
+}
+
+#[test]
 fn operators_read_their_tokens() {
     let ops = [
         ("a <> b", BinaryOp::NotEq),

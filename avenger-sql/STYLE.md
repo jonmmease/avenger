@@ -65,6 +65,15 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
      ) AS o ON o.id = penguins.owner
   ```
 
+- A subpipeline, the term of a `RECURSIVE UNION`, stays on one line when it holds one pipe operator and fits. Otherwise, it breaks as a parenthesized query does, and each `|>` starts a line of its own.
+
+  ```sql
+  |> RECURSIVE UNION ALL (
+      |> WHERE n < 10
+      |> SELECT n + 1 AS n
+     )
+  ```
+
 ## Calls and lists in brackets
 
 The width and a comma after the last item decide the layout of a call, an array, a struct, and the other lists in brackets:

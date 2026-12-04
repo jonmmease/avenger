@@ -221,6 +221,10 @@ FROM `my-project`.sales.orders AS o
 |> UNPIVOT INCLUDE NULLS (sales FOR quarter IN (q1 AS 'Q1', q2))
 |> FULL OUTER UNION ALL BY NAME (FROM x)
 |> INTERSECT DISTINCT STRICT CORRESPONDING (FROM y)
+|> RECURSIVE UNION ALL WITH DEPTH AS level MAX 10 (|> WHERE total < 100 |> SET total = total * 2)
+|> RECURSIVE LEFT UNION DISTINCT BY NAME WITH DEPTH BETWEEN @least AND UNBOUNDED
+   (FROM r |> WHERE total < 100) AS r
+|> WITH RECURSIVE c AS (FROM t3 |> UNION ALL (FROM c)) WITH DEPTH,
 ";
 
 /// A script that holds every statement.
@@ -275,6 +279,8 @@ LOAD DATA INTO temp FROM FILES (format = 'CSV', uris = ['temp.csv']);
 CREATE VIEW finance.recent OPTIONS (description = 'the last week')
     AS (FROM finance.orders |> WHERE day > DATE '2025-01-01');
 CREATE TEMP VIEW IF NOT EXISTS kinds AS FROM raw_events |> AGGREGATE COUNT(*) GROUP BY kind;
+CREATE TEMP RECURSIVE VIEW IF NOT EXISTS reach
+    AS FROM raw_events |> UNION ALL (FROM reach |> WHERE id < 10);
 CREATE TABLE events AS (FROM raw_events |> WHERE kind IS NOT NULL |> EXTEND cleaned(kind) AS k);
 CREATE OR REPLACE TEMP TABLE totals (n INT64) OPTIONS (description = 'counts')
     AS FROM events |> AGGREGATE COUNT(*) AS n;
@@ -410,6 +416,14 @@ pub const QUERIES: &[&str] = &[
     "FROM t |> SELECT `match_recognize`, measures, pattern, `define` AS skip, past, after",
     // A sort key that starts with a column named `measures` and goes on with an operator.
     "FROM t |> MATCH_RECOGNIZE (ORDER BY x, measures + 1 MEASURES COUNT(*) AS n PATTERN (a) DEFINE a AS TRUE)",
+    // Recursive unions: an empty subpipeline, a recursive union in a subpipeline, the bounds of
+    // the depth, and a depth without `RECURSIVE`.
+    "FROM t |> RECURSIVE UNION DISTINCT ()",
+    "FROM t |> RECURSIVE UNION ALL (|> RECURSIVE UNION ALL ((FROM u) |> WHERE x) AS u |> WHERE y) AS t |> WHERE t.x",
+    "FROM t |> RECURSIVE INNER UNION ALL CORRESPONDING BY (a) WITH DEPTH BETWEEN UNBOUNDED AND ? (|> EXTEND 1)",
+    "FROM t |> RECURSIVE UNION ALL BY NAME ON (a) WITH DEPTH MAX UNBOUNDED (FROM t) AS `a b`",
+    "FROM t |> WITH a AS (FROM b) WITH DEPTH AS d MAX 3 |> JOIN a USING (x)",
+    "FROM t |> SELECT depth, max, t.recursive",
 ];
 
 /// Texts with a trailing comma in each kind of list, which avenger-sql takes and GoogleSQL takes
@@ -787,6 +801,44 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "take no constraints, such as PRIMARY KEY",
         "CONSTRAINT",
     ),
+    // Recursive unions.
+    ("FROM t |> RECURSIVE (FROM u) AS u", "expected `UNION`, `INTERSECT` or `EXCEPT`", "("),
+    ("FROM t |> RECURSIVE UNION (FROM u) AS u", "expected `ALL` or `DISTINCT`", "("),
+    ("FROM t |> RECURSIVE UNION ALL FROM u", "expected `(`", "FROM"),
+    ("FROM t |> RECURSIVE UNION ALL (|> )", "expected a pipe operator", ")"),
+    ("FROM t |> RECURSIVE UNION ALL (FROM u) u", "takes AS before it", "u"),
+    (
+        "FROM t |> RECURSIVE UNION ALL (FROM u) AS u, (FROM v)",
+        "expected `|>`, `;` or the end of the query",
+        ",",
+    ),
+    ("FROM t |> RECURSIVE UNION ALL WITH (FROM u) AS u", "expected `DEPTH`", "("),
+    ("FROM t |> RECURSIVE UNION ALL WITH DEPTH d (FROM u) AS u", "expected `(`", "d"),
+    ("FROM t |> RECURSIVE UNION ALL WITH DEPTH BY NAME (FROM u) AS u", "expected `(`", "BY"),
+    ("FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX 1 + 1 (FROM u) AS u", "expected `(`", "+"),
+    (
+        "FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX n (FROM u) AS u",
+        "expected an integer, a query parameter or `UNBOUNDED`",
+        "n",
+    ),
+    (
+        "FROM t |> RECURSIVE UNION ALL WITH DEPTH MAX 1.5 (FROM u) AS u",
+        "expected an integer, a query parameter or `UNBOUNDED`",
+        "1.5",
+    ),
+    ("FROM t |> RECURSIVE UNION ALL WITH DEPTH BETWEEN 1 (FROM u) AS u", "expected `AND`", "("),
+    (
+        "FROM t |> RECURSIVE UNION ALL WITH DEPTH BETWEEN 1 AND 2 AS d (FROM u) AS u",
+        "expected `(`",
+        "AS",
+    ),
+    ("FROM t |> RECURSIVE UNION ALL STRICT BY NAME (FROM u) AS u", "STRICT takes CORRESPONDING", "STRICT"),
+    ("FROM t |> WITH RECURSIVE |> WHERE x", "expected a name", "|>"),
+    (
+        "FROM t |> WITH a AS (FROM b) WITH DEPTH d |> JOIN a USING (x)",
+        "expected `|>`, `;` or the end of the query",
+        "d",
+    ),
 ];
 
 /// Modules that GoogleSQL rejects, as [`REJECTED`].
@@ -885,9 +937,19 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "MATERIALIZED",
     ),
     (
-        "CREATE RECURSIVE VIEW v AS FROM t",
-        "create no RECURSIVE VIEW",
-        "RECURSIVE",
+        "CREATE RECURSIVE TEMP VIEW v AS FROM t",
+        "expected `VIEW`",
+        "TEMP",
+    ),
+    (
+        "CREATE RECURSIVE TABLE v AS FROM t",
+        "expected `VIEW`",
+        "TABLE",
+    ),
+    (
+        "CREATE RECURSIVE VIEW v AS (FROM t) WITH DEPTH",
+        "expected `;` or the end of the script",
+        "WITH",
     ),
     (
         "LOAD DATA t FROM FILES (format = 'CSV')",
@@ -1075,6 +1137,27 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "CREATE TABLE t AS FROM u",
         "a table without TEMP belongs to a data script",
         "TABLE",
+    ),
+    // As in GoogleSQL, a recursive set operation is a UNION.
+    (
+        "FROM t |> RECURSIVE INTERSECT ALL (FROM u) AS u",
+        "a recursive set operation is a UNION",
+        "INTERSECT",
+    ),
+    (
+        "FROM t |> RECURSIVE EXCEPT DISTINCT (|> WHERE x)",
+        "a recursive set operation is a UNION",
+        "EXCEPT",
+    ),
+    (
+        "FROM t |> RECURSIVE FULL UNION ALL (FROM u) AS u",
+        "the mode of a set operation goes with BY NAME or CORRESPONDING",
+        "FULL",
+    ),
+    (
+        "FROM t |> RECURSIVE LEFT UNION ALL STRICT CORRESPONDING (FROM u) AS u",
+        "STRICT can't go with the mode of a set operation",
+        "STRICT",
     ),
 ];
 

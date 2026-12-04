@@ -423,8 +423,15 @@ impl Parser<'_> {
             && self.eat_data_keywords(&["EXTERNAL", "TABLE"], temp)
         {
             Some(Object::ExternalTable)
-        } else if self.eat_data_keywords(&["VIEW"], false) {
+        } else if self.eat_data_keywords(&["RECURSIVE", "VIEW"], false)
+            || self.eat_data_keywords(&["VIEW"], false)
+        {
             Some(Object::View)
+        } else if self.keyword_at(0, "RECURSIVE") {
+            // As in GoogleSQL, only a view is recursive, an error at the word after `RECURSIVE`.
+            self.bump_keyword();
+            self.error_expected("`VIEW`");
+            None
         } else if (scope.is_none() && self.at_data_keywords(&["SCHEMA"], false))
             || self.keyword_at(0, "SCHEMA")
         {
@@ -459,7 +466,6 @@ impl Parser<'_> {
                     words[0].as_str(),
                     "MATERIALIZED"
                         | "EXTERNAL"
-                        | "RECURSIVE"
                         | "ROW"
                         | "SEARCH"
                         | "VECTOR"

@@ -55,3 +55,13 @@
 792..794 "q2" Name(Column)
 835..836 "x" Name(Table)
 887..888 "y" Name(Table)
+927..932 "level" Name(Alias) definition
+950..955 "total" Name(Column)
+969..974 "total" Name(Column)
+977..982 "total" Name(Column)
+1078..1079 "r" Name(Table)
+1089..1094 "total" Name(Column)
+1105..1106 "r" Name(Alias) definition
+1125..1126 "c" Name(Query) definition
+1136..1138 "t3" Name(Table)
+1158..1159 "c" Name(Table)

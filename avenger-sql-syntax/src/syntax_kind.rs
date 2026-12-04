@@ -219,6 +219,7 @@ node_kinds! { syntax_kinds! {
         DATETIME_KW = "DATETIME",
         DECIMAL_KW = "DECIMAL",
         DECLARE_KW = "DECLARE",
+        DEPTH_KW = "DEPTH",
         DROP_KW = "DROP",
         EXTEND_KW = "EXTEND",
         EXTERNAL_KW = "EXTERNAL",

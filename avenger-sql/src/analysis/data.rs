@@ -263,6 +263,10 @@ impl DataScript {
             ast::Stmt::CreateExternalTableStmt(create) => self.external_table(pass, create),
             ast::Stmt::LoadDataStmt(load) => self.load_data(pass, load),
             ast::Stmt::CreateViewStmt(create) => {
+                if let Some(keyword) = create.recursive_kw() {
+                    pass.error(keyword.text_range(), super::query::RECURSIVE_NOT_YET);
+                    return;
+                }
                 let Some(target) = self.create_target(pass, create, false) else {
                     return;
                 };

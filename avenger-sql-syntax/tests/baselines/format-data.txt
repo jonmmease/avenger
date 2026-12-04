@@ -39,6 +39,11 @@ CREATE VIEW finance.recent OPTIONS (description = 'the orders of the last week')
 );
 CREATE TEMP VIEW kinds AS FROM raw_events
 |> AGGREGATE count(*) GROUP BY kind;
+CREATE RECURSIVE VIEW reach AS FROM edges
+|> UNION ALL (
+    FROM reach
+    |> JOIN edges USING (id)
+   );
 CREATE TABLE events
 -- Only the events with a kind.
 AS (
