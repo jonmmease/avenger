@@ -17,7 +17,7 @@ use datafusion::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
         Result, TableReference,
     },
-    datasource::source_as_provider,
+    datasource::{cte_worktable::CteWorkTable, source_as_provider},
     execution::SessionState,
     logical_expr::{LogicalPlan, TableScan, TableScanBuilder},
 };
@@ -598,13 +598,17 @@ impl<'a> Builder<'a> {
 
     /// Whether a cut reads the scan `scan` alone as a node, inside a subquery expression or a
     /// recursive query: the scan of a source, with no filter and no fetch, of a graph that bakes
-    /// or of a table that the store materializes. The work table of a recursion is no source.
+    /// or of a table that the store materializes. The work table of a recursion, avenger's or
+    /// DataFusion's, is no source.
     fn cuts_scan(&self, scan: &TableScan) -> bool {
+        let source = |provider: Arc<dyn TableProvider>| {
+            let any = provider.as_ref() as &dyn std::any::Any;
+            work_table_name(provider.as_ref()).is_none() && !any.is::<CteWorkTable>()
+        };
         scan.source.as_ref().downcast_ref::<CutSource>().is_none()
             && scan.filters.is_empty()
             && scan.fetch.is_none()
-            && source_as_provider(&scan.source)
-                .is_ok_and(|provider| work_table_name(provider.as_ref()).is_none())
+            && source_as_provider(&scan.source).is_ok_and(source)
             && (self.cut_scans || self.store.materialized(&scan.table_name, self.session))
     }
 
