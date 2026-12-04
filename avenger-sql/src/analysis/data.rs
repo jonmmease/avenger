@@ -277,9 +277,7 @@ impl DataScript {
                 let (plan, columns) = (create.query())
                     .map(|query| {
                         let own = path.as_ref().filter(|(names, _)| {
-                            super::recursive::table_reads(query.syntax(), names)
-                                .next()
-                                .is_some()
+                            !super::recursive::table_reads(query.syntax(), names).is_empty()
                         });
                         let rows = |pass: &mut Pass| match own {
                             Some((names, range)) => {

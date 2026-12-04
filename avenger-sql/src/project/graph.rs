@@ -192,30 +192,14 @@ pub fn table_paths(root: &SyntaxNode) -> Vec<Reference> {
     paths
 }
 
-/// The names in `root` that read a query and not a table, with the range of each scope. The
-/// name of each query of a pipe `WITH` reads it from the end of its query to the end of the query
-/// that holds the `WITH`, which holds the later queries of the `WITH` and the pipe operators after
-/// it, and from the start of the `WITH` with `RECURSIVE`. The alias of a recursive union reads
-/// the last run in its term, and the path of a recursive view reads the view in its query.
+/// The names in `root` that read a query and not a table, with the range of each scope: the
+/// names of the pipe `WITH`s, as [`pipe_with_scopes`] gives them, the alias of a recursive union,
+/// which reads the last run in its term, and the path of a recursive view, which reads the view
+/// in its query.
 fn with_scopes(root: &SyntaxNode) -> Vec<(Vec<String>, TextRange)> {
-    let mut scopes = Vec::new();
+    let mut scopes = pipe_with_scopes(root);
     for node in root.descendants() {
-        if let Some(with) = ast::PipeWith::cast(node.clone()) {
-            let Some(query) = with.syntax().ancestors().find_map(ast::Query::cast) else {
-                continue;
-            };
-            let end = query.syntax().text_range().end();
-            for named in with.named_queries() {
-                let Some(name) = named.name().and_then(|name| name.text()) else {
-                    continue;
-                };
-                let start = match with.recursive_kw() {
-                    Some(_) => with.syntax().text_range().start(),
-                    None => named.syntax().text_range().end(),
-                };
-                scopes.push((vec![name], TextRange::new(start, end)));
-            }
-        } else if let Some(union) = ast::PipeRecursiveUnion::cast(node.clone()) {
+        if let Some(union) = ast::PipeRecursiveUnion::cast(node.clone()) {
             let alias = union.alias().and_then(|alias| alias.name()?.text());
             if let (Some(alias), Some(term)) = (alias, union.paren_query()) {
                 scopes.push((vec![alias], term.syntax().text_range()));
@@ -227,6 +211,31 @@ fn with_scopes(root: &SyntaxNode) -> Vec<(Vec<String>, TextRange)> {
             {
                 scopes.push((path, query.syntax().text_range()));
             }
+        }
+    }
+    scopes
+}
+
+/// The names of the pipe `WITH`s in `root`, with the range of each scope. The name of each query
+/// of a pipe `WITH` reads it from the end of its query to the end of the query that holds the
+/// `WITH`, which holds the later queries of the `WITH` and the pipe operators after it, and from
+/// the start of the `WITH` with `RECURSIVE`.
+pub(crate) fn pipe_with_scopes(root: &SyntaxNode) -> Vec<(Vec<String>, TextRange)> {
+    let mut scopes = Vec::new();
+    for with in root.descendants().filter_map(ast::PipeWith::cast) {
+        let Some(query) = with.syntax().ancestors().find_map(ast::Query::cast) else {
+            continue;
+        };
+        let end = query.syntax().text_range().end();
+        for named in with.named_queries() {
+            let Some(name) = named.name().and_then(|name| name.text()) else {
+                continue;
+            };
+            let start = match with.recursive_kw() {
+                Some(_) => with.syntax().text_range().start(),
+                None => named.syntax().text_range().end(),
+            };
+            scopes.push((vec![name], TextRange::new(start, end)));
         }
     }
     scopes

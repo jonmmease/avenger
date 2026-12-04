@@ -33,6 +33,7 @@ use super::{
 use crate::{
     catalog::same_path,
     library::{form::coercion, Ty},
+    project::pipe_with_scopes,
 };
 
 /// The name of the column of the depth in the node, which no column of a query has.
@@ -171,8 +172,9 @@ impl Pass<'_> {
             return failed;
         }
         let union_range = union.syntax().text_range();
-        if let Some(read) =
-            table_reads(query.syntax(), path).find(|read| read.end() <= union_range.start())
+        if let Some(read) = table_reads(query.syntax(), path)
+            .into_iter()
+            .find(|read| read.end() <= union_range.start())
         {
             self.error(
                 read,
@@ -712,15 +714,22 @@ fn named(mut rows: Rows, alias: Option<&(String, TextRange)>) -> Rows {
     rows
 }
 
-/// The ranges of the paths of the tables that `node` reads in `FROM` and joins as `path`.
-pub(super) fn table_reads<'a>(
-    node: &SyntaxNode,
-    path: &'a [String],
-) -> impl Iterator<Item = TextRange> + 'a {
-    (node.descendants().filter_map(ast::TableSource::cast)).filter_map(|source| {
-        let read = source.path()?;
-        same_path(&read.names()?, path).then(|| read.range())
-    })
+/// The ranges of the paths of the tables that `node` reads in `FROM` and joins as `path`, without
+/// the reads of a name of a pipe `WITH` inside `node` that hides `path`, as in GoogleSQL. The
+/// alias of a recursive union hides no name here, as GoogleSQL takes a read of a name in the term
+/// of a query of that name as a read of the query.
+pub(super) fn table_reads(node: &SyntaxNode, path: &[String]) -> Vec<TextRange> {
+    let hidden: Vec<TextRange> = (pipe_with_scopes(node).into_iter())
+        .filter(|(names, _)| same_path(names, path))
+        .map(|(_, scope)| scope)
+        .collect();
+    (node.descendants().filter_map(ast::TableSource::cast))
+        .filter_map(|source| {
+            let read = source.path()?;
+            same_path(&read.names()?, path).then(|| read.range())
+        })
+        .filter(|read| !hidden.iter().any(|scope| scope.contains_range(*read)))
+        .collect()
 }
 
 /// The names of the columns of the work table, by place: `$r1`, `$r2` and so on, which no column

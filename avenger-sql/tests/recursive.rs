@@ -581,6 +581,17 @@ async fn a_pipe_with_recursive_gives_the_rows_of_googlesql() {
             "JOIN t ON TRUE",
             vec!["| z | key | d |", "| 1 | 2 | 0 |", "| 1 | 3 | 1 |"],
         ),
+        // A pipe `WITH` inside a query hides the names of the queries around it.
+        (
+            "t AS (FROM one |> SELECT 1 AS k |> WITH t AS (FROM one |> SELECT 2 AS k) |> JOIN t ON TRUE)".to_string(),
+            "JOIN t ON TRUE",
+            vec!["| z | k | k |", "| 1 | 1 | 2 |"],
+        ),
+        (
+            "a AS (FROM one |> SELECT 1 AS k |> WITH b AS (FROM one |> SELECT 2 AS k) |> JOIN b ON TRUE), b AS (FROM a)".to_string(),
+            "JOIN b ON TRUE",
+            vec!["| z | k | k |", "| 1 | 1 | 2 |"],
+        ),
     ] {
         check(&format!("{base} {with} |> {after}"), &want).await;
     }
@@ -616,6 +627,11 @@ fn the_forms_of_a_pipe_with_recursive_are_errors_where_googlesql_reports_them() 
         (
             format!("RECURSIVE t AS ({base} |> UNION ALL {term} |> UNION ALL (FROM one |> SELECT 5))"),
             ("Recursive reference is not allowed in non-recursive UNION term", "t".to_string()),
+        ),
+        // The alias of a recursive union hides no name of a query around it.
+        (
+            format!("RECURSIVE t AS ({base} |> RECURSIVE UNION ALL {term} AS t)"),
+            (form, format!("{base} |> RECURSIVE UNION ALL {term} AS t")),
         ),
         (
             "RECURSIVE a AS (FROM b), b AS (FROM c), c AS (FROM b)".to_string(),

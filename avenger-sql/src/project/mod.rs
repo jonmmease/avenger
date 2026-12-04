@@ -13,6 +13,7 @@ mod catalog;
 mod graph;
 
 pub use catalog::ProjectCatalog;
+pub(crate) use graph::pipe_with_scopes;
 pub use graph::{
     duplicate_message, script_names, table_paths, table_reads, unavailable_read, Edge, Graph,
     GraphError, Name, NameKind, Place, ScriptNames, Unloaded,
