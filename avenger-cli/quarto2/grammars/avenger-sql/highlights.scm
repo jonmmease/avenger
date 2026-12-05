@@ -335,6 +335,7 @@
   (create_constant_stmt (path_expr (path . (name_ref) @variable)))
   (cube (path_expr (path . (name_ref) @variable)))
   (declare_stmt (path_expr (path . (name_ref) @variable)))
+  (depth_bound (path_expr (path . (name_ref) @variable)))
   (else_clause (path_expr (path . (name_ref) @variable)))
   (format_clause (path_expr (path . (name_ref) @variable)))
   (frame_bound (path_expr (path . (name_ref) @variable)))
@@ -342,6 +343,7 @@
   (group_item (path_expr (path . (name_ref) @variable)))
   (grouping_sets (path_expr (path . (name_ref) @variable)))
   (having_clause (path_expr (path . (name_ref) @variable)))
+  (if_else_if (path_expr (path . (name_ref) @variable)))
   (in_expr (path_expr (path . (name_ref) @variable)))
   (in_list (path_expr (path . (name_ref) @variable)))
   (in_unnest (path_expr (path . (name_ref) @variable)))
@@ -358,6 +360,7 @@
   (paren_expr (path_expr (path . (name_ref) @variable)))
   (partition_by (path_expr (path . (name_ref) @variable)))
   (pattern_definition (path_expr (path . (name_ref) @variable)))
+  (pipe_if (path_expr (path . (name_ref) @variable)))
   (pipe_limit (path_expr (path . (name_ref) @variable)))
   (pipe_where (path_expr (path . (name_ref) @variable)))
   (pivot_clause (path_expr (path . (name_ref) @variable)))
@@ -428,10 +431,12 @@
   "DECLARE"
   "DEFAULT"
   "DEFINE"
+  "DEPTH"
   "DESC"
   "DISTINCT"
   "DROP"
   "ELSE"
+  "ELSEIF"
   "END"
   "EXCEPT"
   "EXCLUDE"
@@ -497,6 +502,7 @@
   "PRIVATE"
   "PUBLIC"
   "RANGE"
+  "RECURSIVE"
   "RENAME"
   "REPEATABLE"
   "REPLACE"
