@@ -6,6 +6,9 @@
 //! [`ChartGraph::with_variables`] names the variables that the document's widgets set, each a
 //! [`ChartVariable`], and the values that the document computes from them, each a
 //! [`ChartValue`], which a run computes in their order before the charts.
+//! A live graph can take the log of the events of its document: each plan that scans the log's
+//! table runs as the fronts of avenger-streaming and the rest of the plan over their tables, and
+//! [`ChartGraph::push`] gives the graph the events of a frame.
 //! [`ChartGraph::bake`] runs a live graph once for empty selections and the first values of the
 //! variables, and keeps what the plans read below their selections and their variables, so the
 //! baked graph reads no source, and runs where the sources are not, such as a page, without a
@@ -29,6 +32,7 @@ use avenger_chart_datafusion::{
 use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
 use avenger_selection_datafusion::preaggregate;
+use avenger_streaming::{reads_events, EventLog, Fronts, Mode};
 use datafusion::{
     arrow::{
         array::RecordBatch,
@@ -45,7 +49,7 @@ use datafusion::{
         Column, DataFusionError, ParamValues, Result, ScalarValue,
     },
     datasource::{provider_as_source, source_as_provider},
-    execution::{SessionState, TaskContext},
+    execution::{context::SessionContext, SessionState, TaskContext},
     logical_expr::{
         expr::{Placeholder, ScalarFunction},
         expr_rewriter::NamePreserver,
@@ -66,6 +70,7 @@ use crate::{
     },
     run::{node_key, projected, resolve, versions, Inputs},
     store::{ResultStore, StoreConfig},
+    task,
 };
 
 /// The version of a graph's file, which a reader checks before it reads the rest.
@@ -581,6 +586,158 @@ enum Source {
     },
 }
 
+/// The plan that a set of fronts is of: the plan of the chart at a position, or of the value at
+/// a position.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Chart(usize),
+    Value(usize),
+}
+
+/// The plans whose fronts a step of a run gives their parameters: those of the charts, or the
+/// plan of the value at a position.
+#[derive(Clone, Copy)]
+enum Of {
+    Charts,
+    Value(usize),
+}
+
+impl Of {
+    fn holds(&self, owner: Owner) -> bool {
+        match (self, owner) {
+            (Of::Charts, Owner::Chart(_)) => true,
+            (Of::Value(of), Owner::Value(value)) => *of == value,
+            _ => false,
+        }
+    }
+}
+
+/// What a graph knows, without a wait, of a plan that reads the events: how the plan runs, and
+/// the parameters that its fronts read, without `$`.
+#[derive(Clone)]
+struct EventPlan {
+    owner: Owner,
+    mode: Mode,
+    reads: BTreeSet<String>,
+}
+
+/// The events of a live graph: the log of its document, and the fronts of each plan that scans
+/// the log's table, whose rest the graph runs over the tables of the fronts.
+///
+/// A step changes the log and the fronts: a push of a frame, and the values of the parameters
+/// of a run. A step holds the lock of the fronts from its start to its end, so two steps do not
+/// interleave, and it runs as a task of its own, which goes to its end when its caller is
+/// dropped. A step gives a table its new rows before it gives the table's source a new version
+/// in the store: a run between the two keeps the new rows under the old version, which no later
+/// run reads. A run that planned its scan before the step reads the old rows, and the store
+/// refuses its result.
+#[derive(Clone)]
+struct Events {
+    log: EventLog,
+    store: ResultStore,
+    fronts: Arc<futures::lock::Mutex<Vec<(Owner, Fronts)>>>,
+    plans: Vec<EventPlan>,
+}
+
+impl Events {
+    fn new(log: EventLog, store: ResultStore) -> Self {
+        Self {
+            log,
+            store,
+            fronts: Arc::default(),
+            plans: Vec::new(),
+        }
+    }
+
+    /// The rest of `plan`, the plan of `owner`, over the tables of its fronts, when the plan
+    /// scans the log's table: the fronts run in `state`, and a front that reads a placeholder
+    /// of `states`, the states of the selections, makes the plan its own rest.
+    fn rest(
+        &mut self,
+        owner: Owner,
+        plan: &LogicalPlan,
+        state: &SessionState,
+        states: &BTreeSet<String>,
+    ) -> Result<Option<LogicalPlan>> {
+        if !reads_events(plan, &self.log.table()) {
+            return Ok(None);
+        }
+        let ctx = SessionContext::new_with_state(state.clone());
+        let fronts = Fronts::new(&ctx, self.log.clone(), plan, states)?;
+        let rest = fronts.rest().clone();
+        self.plans.push(EventPlan {
+            owner,
+            mode: fronts.mode(),
+            reads: fronts.reads(),
+        });
+        match self.fronts.try_lock() {
+            Some(mut held) => held.push((owner, fronts)),
+            None => return plan_err!("a graph takes no plan during a step of its events"),
+        }
+        Ok(Some(rest))
+    }
+
+    /// Gives each table at `tables` of `fronts` a new version in the store.
+    fn changed(&self, fronts: &Fronts, tables: &[usize]) {
+        for table in tables {
+            self.store.provider_changed(&fronts.tables()[*table]);
+        }
+    }
+
+    /// The step of a push: appends the events of `frame` to the log and applies them to the
+    /// fronts, in the order of the plans. Returns whether a table that a rest reads changed. A
+    /// front that fails on an event counts as a change, and the run after it has the error, as
+    /// the batch plan of its query has over the log.
+    async fn push(self, frame: RecordBatch) -> Result<bool> {
+        let mut fronts = self.fronts.lock().await;
+        if frame.num_rows() == 0 {
+            return Ok(false);
+        }
+        self.log.append(frame).await?;
+        // A graph of the store that scans the log itself, as the collect of one query does,
+        // reads the new rows.
+        self.store.provider_changed(&self.log.table());
+        let mut changed = false;
+        for (_, fronts) in fronts.iter_mut() {
+            match fronts.apply().await {
+                Ok(tables) => {
+                    self.changed(fronts, &tables);
+                    changed |= !tables.is_empty();
+                }
+                Err(_) => changed = true,
+            }
+        }
+        Ok(changed)
+    }
+
+    /// The step of the parameters of a run: gives the fronts of the plans `of` the values
+    /// `params` of their parameters, and applies the log's events to them. A front that reads a
+    /// parameter whose value changed builds again from the log.
+    async fn bind(self, of: Of, params: HashMap<String, ScalarValue>) -> Result<()> {
+        let mut fronts = self.fronts.lock().await;
+        for (owner, fronts) in fronts.iter_mut() {
+            if of.holds(*owner) {
+                let tables = fronts.set_params(&params).await?;
+                self.changed(fronts, &tables);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The values of `params` by the names of their placeholders without `$`: the names of a map,
+/// and the positions of a list, from 1.
+fn scalars(params: &ParamValues) -> HashMap<String, ScalarValue> {
+    match params {
+        ParamValues::Map(map) => (map.iter())
+            .map(|(name, value)| (name.clone(), value.value.clone()))
+            .collect(),
+        ParamValues::List(list) => (list.iter().enumerate())
+            .map(|(position, value)| ((position + 1).to_string(), value.value.clone()))
+            .collect(),
+    }
+}
+
 /// The charts of one document as one graph, which returns the rows of each chart for the clauses
 /// of the document's selections and the values of the variables that its widgets set. A live
 /// graph reads the sources of its plans. A baked graph reads its own tables, so it runs where
@@ -594,6 +751,8 @@ pub struct ChartGraph {
     values: Vec<Value>,
     params: ParamValues,
     source: Source,
+    /// The events of a live graph that took a log.
+    events: Option<Events>,
 }
 
 /// `plan` with its subqueries as joins, by the rules of DataFusion's optimizer that rewrite them
@@ -653,6 +812,13 @@ fn id(placeholder: &str) -> String {
     format!("${placeholder}")
 }
 
+/// The names of the placeholders of the states of `selections`, without `$`.
+fn states(selections: &[ChartSelection]) -> BTreeSet<String> {
+    (selections.iter())
+        .map(|selection| selection.placeholder.clone())
+        .collect()
+}
+
 impl ChartGraph {
     /// The live graph of `plans`, the unoptimized plans of one document's charts, whose
     /// parameters and selection states are placeholders, with the values `params` of the
@@ -660,26 +826,50 @@ impl ChartGraph {
     /// with `state`'s settings, as [`ResultStore::compile`] does, and runs nothing. Its plans
     /// plan in the session that bakes the graph, so the graph bakes: they hold the aggregates of
     /// their charts, or the declarations that the session's hosts write.
+    ///
+    /// `events` is the log of the document's events, whose table the plans that read the events
+    /// scan. Each such plan, of a chart or of a value, runs as its fronts, which keep what the
+    /// events so far give, and as the rest of the plan over the tables of the fronts, which the
+    /// graph compiles in place of the plan. So a run after [`ChartGraph::push`] computes the
+    /// rest, and reads no event again. A plan that doesn't split, which
+    /// [`ChartGraph::batch_plans`] reports, is its own rest over the log's table. The fronts
+    /// read the parameters, the variables, and the values of a run, and a front that reads the
+    /// state of a selection makes its plan its own rest.
     pub fn new(
         store: &ResultStore,
         state: &SessionState,
         plans: Vec<LogicalPlan>,
         params: ParamValues,
         selections: Vec<ChartSelection>,
+        events: Option<&EventLog>,
     ) -> Result<Self> {
-        let plans = (plans.into_iter())
-            .map(subqueries_as_joins)
-            .collect::<Result<Vec<_>>>()?;
-        let charts = (plans.iter().enumerate())
+        let mut events = events.map(|log| Events::new(log.clone(), store.clone()));
+        let states = states(&selections);
+        // The fronts take the plan as its query wrote it, before its subqueries are joins.
+        let mut rests = Vec::with_capacity(plans.len());
+        let mut joined = Vec::with_capacity(plans.len());
+        for (position, plan) in plans.into_iter().enumerate() {
+            let rest = match &mut events {
+                Some(events) => events.rest(Owner::Chart(position), &plan, state, &states)?,
+                None => None,
+            };
+            let plan = subqueries_as_joins(plan)?;
+            rests.push(match rest {
+                Some(rest) => subqueries_as_joins(rest)?,
+                None => plan.clone(),
+            });
+            joined.push(plan);
+        }
+        let charts = (rests.iter().enumerate())
             .map(|(position, plan)| Chart {
                 schema: Arc::new(plan.schema().as_arrow().clone()),
                 first: None,
                 plan: Some(position),
             })
             .collect();
-        let graph = match plans.is_empty() {
+        let graph = match rests.is_empty() {
             true => None,
-            false => Some(store.compile(state, plans.clone())?),
+            false => Some(store.compile(state, rests)?),
         };
         Ok(Self {
             graph,
@@ -691,9 +881,10 @@ impl ChartGraph {
             source: Source::Live {
                 store: store.clone(),
                 state: state.clone(),
-                plans,
+                plans: joined,
                 values: Vec::new(),
             },
+            events,
         })
     }
 
@@ -724,18 +915,83 @@ impl ChartGraph {
             ParamValues::List(_) => self.params = ParamValues::Map(HashMap::new()),
             ParamValues::Map(_) => {}
         }
+        let states = states(&self.selections);
         for value in values {
+            let owner = Owner::Value(self.values.len());
+            let rest = match &mut self.events {
+                Some(events) => events.rest(owner, &value.plan, state, &states)?,
+                None => None,
+            };
             let plan = subqueries_as_joins(value.plan)?;
+            let rest = match rest {
+                Some(rest) => subqueries_as_joins(rest)?,
+                None => plan.clone(),
+            };
             self.values.push(Value {
                 name: value.name,
                 placeholder: value.placeholder,
                 first: None,
-                graph: Some(store.compile(state, vec![plan.clone()])?),
+                graph: Some(store.compile(state, vec![rest])?),
             });
             plans.push(plan);
         }
         self.variables = variables;
         Ok(self)
+    }
+
+    /// Whether a plan of a chart or of a value reads the events of the graph's log, so a host
+    /// captures the events of its charts and pushes them.
+    pub fn reads_events(&self) -> bool {
+        (self.events.as_ref()).is_some_and(|events| !events.plans.is_empty())
+    }
+
+    /// The reason of each plan that reads the events and doesn't split, with its chart or its
+    /// value: such a plan runs over every event of the log after each frame, where the fronts of
+    /// a plan that splits read the events of the frame.
+    pub fn batch_plans(&self) -> Vec<String> {
+        let plans = self.events.iter().flat_map(|events| &events.plans);
+        plans
+            .filter_map(|plan| {
+                let Mode::Batch(rejection) = &plan.mode else {
+                    return None;
+                };
+                let owner = match plan.owner {
+                    Owner::Chart(position) => format!("the chart {position}"),
+                    Owner::Value(position) => {
+                        format!("the value of `{}`", self.values[position].name)
+                    }
+                };
+                Some(format!("{owner}: {}", rejection.message))
+            })
+            .collect()
+    }
+
+    /// Appends the events of `frame`, with the columns of the log's events, to the log of the
+    /// graph, and applies them to the fronts of the plans that read the events. Returns whether
+    /// a table that the plans read changed, so the rows of a chart can differ, and the host
+    /// runs the graph again.
+    ///
+    /// A push is a step of its own: it goes to its end when its caller drops it, no run stops
+    /// it, and two pushes apply their frames one after the other. A run that computes during a
+    /// push returns the rows of the events before the frame or after it, and the store keeps no
+    /// result that read the tables before the push.
+    pub async fn push(&self, frame: RecordBatch) -> Result<bool> {
+        let Some(events) = &self.events else {
+            return plan_err!("a graph without a log of events takes no frame");
+        };
+        task::detached(events.clone().push(frame)).await?
+    }
+
+    /// Gives the fronts of the plans `of` the values `params` of a run, before the run computes
+    /// the rests of those plans.
+    async fn bind(&self, of: Of, params: &ParamValues) -> Result<()> {
+        let Some(events) = &self.events else {
+            return Ok(());
+        };
+        if !events.plans.iter().any(|plan| of.holds(plan.owner)) {
+            return Ok(());
+        }
+        task::detached(events.clone().bind(of, scalars(params))).await?
     }
 
     /// Whether the graph is baked, so its plans read no source and it encodes.
@@ -960,6 +1216,7 @@ impl ChartGraph {
                 plans,
                 values: value_plans,
             },
+            events: None,
         };
         graph.seed()?;
         Ok(graph)
@@ -1270,7 +1527,7 @@ impl ChartGraph {
             });
         }
         let mut params = self.named(variables)?;
-        for value in &self.values {
+        for (position, value) in self.values.iter().enumerate() {
             let computed = match (&value.graph, &value.first) {
                 (Some(graph), _) => {
                     let inputs = Inputs {
@@ -1278,6 +1535,7 @@ impl ChartGraph {
                         selections: selections.clone(),
                         ..Inputs::default()
                     };
+                    self.bind(Of::Value(position), &inputs.params).await?;
                     let run = graph.run(&inputs).await?;
                     let schema = graph.inner.plans[0].schema();
                     first_value(&run.batches[0], schema.as_arrow())?
@@ -1377,11 +1635,20 @@ impl ChartGraph {
                 .map(|id| id.trim_start_matches('$').to_string())
                 .collect()
         };
+        // The fronts of a plan read parameters that the rest of the plan can leave out.
+        let fronts = |of: Of| {
+            let plans = self.events.iter().flat_map(|events| &events.plans);
+            plans
+                .filter(move |plan| of.holds(plan.owner))
+                .flat_map(|plan| plan.reads.iter().cloned())
+        };
         let mut read = self.graph.as_ref().map(params).unwrap_or_default();
+        read.extend(fronts(Of::Charts));
         // A value reads the variables and the values before it.
-        for value in self.values.iter().rev() {
+        for (position, value) in self.values.iter().enumerate().rev() {
             if let (true, Some(graph)) = (read.contains(&value.placeholder), &value.graph) {
                 read.extend(params(graph));
+                read.extend(fronts(Of::Value(position)));
             }
         }
         (self.variables.iter())
@@ -1437,6 +1704,7 @@ impl ChartGraph {
                     }
                     None => self.inputs(clauses, variables).await?,
                 };
+                self.bind(Of::Charts, &inputs.params).await?;
                 graph.run(&inputs).await?.batches
             }
             None => Vec::new(),

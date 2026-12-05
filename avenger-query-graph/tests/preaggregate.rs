@@ -428,6 +428,7 @@ mod marks {
             vec![query.plan.clone()],
             query.params.clone(),
             selections,
+            None,
         )
         .unwrap();
         (graph, query)
@@ -752,8 +753,15 @@ FROM flights
                     ttl: None,
                 },
             );
-            let graph =
-                ChartGraph::new(&store, &ctx.state(), plans, params.unwrap(), selections).unwrap();
+            let graph = ChartGraph::new(
+                &store,
+                &ctx.state(),
+                plans,
+                params.unwrap(),
+                selections,
+                None,
+            )
+            .unwrap();
             // A plot of the delays 600 pixels wide, with a box of cells of one pixel.
             let scale = avenger_scales::scales::linear::LinearScale::configured(
                 (-30.0, 110.0),

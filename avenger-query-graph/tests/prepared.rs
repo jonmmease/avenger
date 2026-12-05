@@ -350,6 +350,7 @@ async fn a_value_of_a_document_prepares_its_plan() {
         vec![chart.clone()],
         none,
         Vec::new(),
+        None,
     )
     .unwrap()
     .with_variables(vec![variable], vec![value])
@@ -382,10 +383,17 @@ async fn a_node_of_a_baked_graph_prepares_its_plan() {
         value: ScalarValue::from(0.0_f64),
     };
     let none = ParamValues::List(Vec::new());
-    let live = ChartGraph::new(&store(), &ctx.state(), vec![plan.clone()], none, Vec::new())
-        .unwrap()
-        .with_variables(vec![variable], Vec::new())
-        .unwrap();
+    let live = ChartGraph::new(
+        &store(),
+        &ctx.state(),
+        vec![plan.clone()],
+        none,
+        Vec::new(),
+        None,
+    )
+    .unwrap()
+    .with_variables(vec![variable], Vec::new())
+    .unwrap();
     let config = datafusion::prelude::SessionConfig::new().with_target_partitions(1);
     let (baked_ctx, counted) = counting(SessionContext::new_with_config(config));
     let baked = live.bake(&baked_ctx.state()).await.unwrap();
