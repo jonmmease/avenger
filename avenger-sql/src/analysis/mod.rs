@@ -789,45 +789,45 @@ pub fn analyze(
     library: &Library,
     options: &Options,
 ) -> Analysis {
-    let mut pass = Pass::new(root, catalog, library, options);
-    let mut plan = None;
-    let mut statements = Vec::new();
-    let mut data = DataScript::default();
-    match ast::Script::cast(root.clone()) {
-        Some(script) => {
-            let stmts: Vec<ast::Stmt> = script.stmts().collect();
-            data = DataScript::new(&stmts);
-            pass.written_ids = events::written_ids(&stmts, library);
-            for (index, stmt) in stmts.iter().enumerate() {
-                let range = stmt.syntax().text_range();
-                let errors = pass.diagnostics.len();
-                pass.statement = index;
-                pass.named = events::named_parts(stmt.syntax());
-                data.later(&mut pass, index);
-                let planned = pass.script_statement(stmt, &mut data);
-                pass.event_field_errors(errors);
-                if pass.diagnostics.len() != errors {
-                    if matches!(stmt, ast::Stmt::Query(_)) {
-                        plan = None;
-                    }
-                    continue;
-                }
-                for planned in planned {
-                    if let StatementPlan::Query(query) = &planned {
-                        plan = Some(query.clone());
-                    }
-                    statements.push(Statement {
-                        range,
-                        plan: planned,
-                    });
-                }
-            }
+    let stmts: Option<Vec<ast::Stmt>> =
+        ast::Script::cast(root.clone()).map(|script| script.stmts().collect());
+    let limit = stmts.as_ref().map_or(0, Vec::len) + 1;
+    // The pass runs over the script in rounds, so a read of the events holds the fields of a mark
+    // that a statement below it defines: a statement that names such a mark waits for the record
+    // of the mark, which a round gives the next. The result is the first round in which no
+    // statement waits, so a script that names no mark below a read has one round. Where the
+    // records stop and a statement still waits, the result is a round in which a missing record
+    // is an error.
+    let mut records = Vec::new();
+    let mut strict = false;
+    let mut rounds = 0;
+    let round = loop {
+        rounds += 1;
+        let round = Round::run(
+            stmts.as_deref(),
+            root,
+            catalog,
+            library,
+            options,
+            &records,
+            strict,
+        );
+        let settled = round.waits == 0 && (!round.pass.used_known || round.records == records);
+        if strict || settled {
+            break round;
         }
-        None => pass.error(
-            root.text_range(),
-            "avenger-sql analyzes scripts, not modules: a module is read by an IMPORT MODULE",
-        ),
-    }
+        let grew =
+            (round.records.iter()).any(|mark| !records.iter().any(|known| known.call == mark.call));
+        strict = (round.waits > 0 && !grew) || rounds > limit;
+        records = round.records;
+    };
+    let Round {
+        mut pass,
+        statements,
+        plan,
+        data,
+        ..
+    } = round;
     pass.check_event_queries(&statements);
     // The uses of the names that the parts share, before the checks take them.
     let writes = (pass.selection_writes.iter()).map(|write| SharedUse {
@@ -863,6 +863,91 @@ pub fn analyze(
         shared,
         event_reads: (pass.event_reads.iter()).map(|(_, range)| *range).collect(),
         event_marks: pass.marks,
+    }
+}
+
+/// A round of the pass over the statements of a script.
+struct Round<'a> {
+    pass: Pass<'a>,
+    statements: Vec<Statement>,
+    plan: Option<LogicalPlan>,
+    data: DataScript,
+    /// The number of the statements that wait for the record of a mark below them, or for a name
+    /// that such a statement defines.
+    waits: usize,
+    /// The marks of the statements that the round analyzed without an error.
+    records: Vec<EventMark>,
+}
+
+impl<'a> Round<'a> {
+    /// A round over `stmts`, the statements of the script `root`, which holds the records `known`
+    /// of the round before it. In a round that is not `strict`, a statement that names a mark
+    /// below it without a record waits. In a `strict` round, the missing record is an error.
+    fn run(
+        stmts: Option<&[ast::Stmt]>,
+        root: &SyntaxNode,
+        catalog: &'a dyn Catalog,
+        library: &'a Library,
+        options: &'a Options,
+        known: &[EventMark],
+        strict: bool,
+    ) -> Self {
+        let mut pass = Pass::new(root, catalog, library, options);
+        pass.known = known.to_vec();
+        pass.strict = strict;
+        let mut round = Round {
+            pass,
+            statements: Vec::new(),
+            plan: None,
+            data: DataScript::default(),
+            waits: 0,
+            records: Vec::new(),
+        };
+        let Some(stmts) = stmts else {
+            round.pass.error(
+                root.text_range(),
+                "avenger-sql analyzes scripts, not modules: a module is read by an IMPORT MODULE",
+            );
+            return round;
+        };
+        let pass = &mut round.pass;
+        round.data = DataScript::new(stmts);
+        pass.written_ids = events::written_ids(stmts, library);
+        if strict {
+            pass.shapes = events::shapes(stmts);
+        }
+        for (index, stmt) in stmts.iter().enumerate() {
+            let range = stmt.syntax().text_range();
+            let errors = pass.diagnostics.len();
+            pass.statement = index;
+            pass.named = events::named_parts(stmt.syntax());
+            round.data.later(pass, index);
+            let planned = pass.script_statement(stmt, &mut round.data);
+            if std::mem::take(&mut pass.waited) {
+                pass.wait(stmt);
+                round.waits += 1;
+                continue;
+            }
+            pass.event_field_errors(errors);
+            if pass.diagnostics.len() != errors {
+                if matches!(stmt, ast::Stmt::Query(_)) {
+                    round.plan = None;
+                }
+                continue;
+            }
+            let marks = pass.marks.iter().filter(|mark| mark.statement == index);
+            round.records.extend(marks.cloned());
+            for planned in planned {
+                if let StatementPlan::Query(query) = &planned {
+                    round.plan = Some(query.clone());
+                }
+                round.statements.push(Statement {
+                    range,
+                    plan: planned,
+                });
+            }
+        }
+        round
     }
 }
 
@@ -911,6 +996,22 @@ pub(crate) struct Pass<'a> {
     marks: Vec<EventMark>,
     /// The ids that the mark calls of the script write, each with the index of its statement.
     written_ids: Vec<(String, usize)>,
+    /// The marks that the round before this one recorded, of which a read holds those of the
+    /// statements below it, and whether a read of this round holds one.
+    known: Vec<EventMark>,
+    used_known: bool,
+    /// Whether a missing record of a mark below a read is an error, and not a wait.
+    strict: bool,
+    /// Whether the statement that the pass plans waits: it names a mark below it whose record
+    /// the pass does not hold, or reads a name that a statement that waits does not define.
+    waited: bool,
+    /// The variables without a type and the temporary tables without columns of the statements
+    /// that wait, which define no name in this round.
+    waiting_variables: Vec<String>,
+    waiting_tables: Vec<String>,
+    /// What each statement of the script defines without a type and the names that it holds,
+    /// for the errors of a strict round.
+    shapes: Vec<events::Shape>,
     /// The names after the struct columns of the events in the paths of the statement that the
     /// pass plans, and those of them that gave a read no field, each with the reason.
     named: Vec<events::Named>,
@@ -1010,6 +1111,13 @@ impl<'a> Pass<'a> {
             event_reads: Vec::new(),
             marks: Vec::new(),
             written_ids: Vec::new(),
+            known: Vec::new(),
+            used_known: false,
+            strict: false,
+            waited: false,
+            waiting_variables: Vec::new(),
+            waiting_tables: Vec::new(),
+            shapes: Vec::new(),
             named: Vec::new(),
             missing: Vec::new(),
             temp_tables: Vec::new(),

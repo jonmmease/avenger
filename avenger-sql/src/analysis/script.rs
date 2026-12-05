@@ -387,7 +387,13 @@ impl Pass<'_> {
     fn use_variable(&mut self, name: &str, range: TextRange) -> Option<Variable> {
         let variable = (self.variables.iter())
             .find(|v| v.name.eq_ignore_ascii_case(name))
-            .cloned()?;
+            .cloned();
+        let Some(variable) = variable else {
+            // The variable of a statement that waits has no type in this round.
+            let waits = &self.waiting_variables;
+            self.waited |= waits.iter().any(|known| known.eq_ignore_ascii_case(name));
+            return None;
+        };
         self.use_name(
             range,
             Definition::Variable {
@@ -544,30 +550,10 @@ impl Pass<'_> {
                     Some(columns) => self.typed_columns(rows, &columns, range),
                 }
             }
-            (None, Some(columns)) => {
-                let exprs: Vec<Expr> = (columns.iter())
-                    .map(|(name, ty, _)| {
-                        cast(Expr::Literal(ScalarValue::Null, None), ty.clone()).alias(name)
-                    })
-                    .collect();
-                let plan = LogicalPlanBuilder::empty(false)
-                    .project(exprs)
-                    .and_then(|b| b.build());
-                let cols = (columns.iter())
-                    .map(|(name, _, at)| Col {
-                        name: name.clone(),
-                        column: Column::from_name(name),
-                        definition: Some(*at),
-                    })
-                    .collect();
-                match plan {
-                    Ok(plan) => Rows::new(plan, cols, Vec::new()),
-                    Err(error) => {
-                        self.datafusion_error(range, error);
-                        return;
-                    }
-                }
-            }
+            (None, Some(columns)) => match self.empty_table(&columns, range) {
+                Some(rows) => rows,
+                None => return,
+            },
             (None, None) => {
                 self.error(range, "CREATE TEMP TABLE takes columns or AS and a query");
                 return;
@@ -585,6 +571,98 @@ impl Pass<'_> {
             rows,
             recursion: None,
         });
+    }
+
+    /// The rows of the empty table of `columns`, or `None` with an error at `range`.
+    fn empty_table(
+        &mut self,
+        columns: &[(String, DataType, TextRange)],
+        range: TextRange,
+    ) -> Option<Rows> {
+        let exprs: Vec<Expr> = (columns.iter())
+            .map(|(name, ty, _)| {
+                cast(Expr::Literal(ScalarValue::Null, None), ty.clone()).alias(name)
+            })
+            .collect();
+        let plan = LogicalPlanBuilder::empty(false)
+            .project(exprs)
+            .and_then(|b| b.build());
+        let cols = (columns.iter())
+            .map(|(name, _, at)| Col {
+                name: name.clone(),
+                column: Column::from_name(name),
+                definition: Some(*at),
+            })
+            .collect();
+        match plan {
+            Ok(plan) => Some(Rows::new(plan, cols, Vec::new())),
+            Err(error) => {
+                self.datafusion_error(range, error);
+                None
+            }
+        }
+    }
+
+    /// What the statement `stmt` defines in a round in which it waits for the record of a mark
+    /// below it. A variable whose `DECLARE` has a type is of the type, and a temporary table
+    /// with a column list is the empty table of its columns, by which the statements below read
+    /// them. A variable without a type and a table without columns define no name, so their
+    /// readers wait too. The statement records no mark.
+    pub(super) fn wait(&mut self, stmt: &ast::Stmt) {
+        let statement = self.statement;
+        self.marks.retain(|mark| mark.statement != statement);
+        self.missing.clear();
+        match stmt {
+            ast::Stmt::DeclareStmt(declare) if !super::selection::declares_selection(declare) => {
+                let declared = (declare.ty()).and_then(|ty| types::arrow_type(&ty).ok());
+                for name in declare.names() {
+                    let (Some(text), definition) = (name.text(), name.syntax().text_range()) else {
+                        continue;
+                    };
+                    if self.declared(&text) {
+                        continue;
+                    }
+                    match &declared {
+                        Some(ty) => self.variables.push(Variable {
+                            id: format!("${}", variable_placeholder(&text)),
+                            name: text,
+                            ty: ty.clone(),
+                            definition,
+                            default: declare.expr().is_some(),
+                        }),
+                        None => self.waiting_variables.push(text),
+                    }
+                }
+            }
+            ast::Stmt::CreateTableStmt(create) => {
+                let Some(path) = create.name_path() else {
+                    return;
+                };
+                let Some(names) = path.names() else {
+                    return;
+                };
+                let name = names.join(".");
+                if (self.temp_tables.iter()).any(|table| table.name.eq_ignore_ascii_case(&name)) {
+                    return;
+                }
+                let Some(list) = create.column_list() else {
+                    self.waiting_tables.push(name);
+                    return;
+                };
+                let columns: Vec<_> = (column_list(&list, &mut self.diagnostics).into_iter())
+                    .map(|column| column.typed())
+                    .collect();
+                if let Some(rows) = self.empty_table(&columns, create.syntax().text_range()) {
+                    self.temp_tables.push(WithName {
+                        name,
+                        definition: path.syntax().text_range(),
+                        rows,
+                        recursion: None,
+                    });
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `rows` with the names and the types of `columns`, by place.
@@ -620,7 +698,13 @@ impl Pass<'_> {
         let name = names.join(".");
         let found = (self.temp_tables.iter().rev())
             .find(|table| table.name.eq_ignore_ascii_case(&name))
-            .cloned()?;
+            .cloned();
+        let Some(found) = found else {
+            // The table of a statement that waits has no rows in this round.
+            let waits = &self.waiting_tables;
+            self.waited |= waits.iter().any(|table| table.eq_ignore_ascii_case(&name));
+            return None;
+        };
         self.use_name(
             range,
             Definition::Query {

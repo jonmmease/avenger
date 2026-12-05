@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use avenger_chart::{events, layer::CoordKind, lump, span};
 use avenger_sql_syntax::{
-    ast::{self, AstNode},
+    ast::{self, AstNode, CreateStmt},
     SyntaxNode, TextRange,
 };
 use datafusion::{
@@ -142,6 +142,56 @@ pub(super) fn written_ids(statements: &[ast::Stmt], library: &Library) -> Vec<(S
     found
 }
 
+/// A name that a statement defines with no declared type, so the statement's value gives it one.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Untyped {
+    /// A variable of a `DECLARE` without a type.
+    Variable(String),
+    /// A temporary table without a column list.
+    Table(String),
+}
+
+impl Untyped {
+    fn name(&self) -> &str {
+        match self {
+            Untyped::Variable(name) | Untyped::Table(name) => name,
+        }
+    }
+}
+
+/// What a statement defines without a type, and the names that it holds, in lower case.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Shape {
+    untyped: Vec<Untyped>,
+    names: HashSet<String>,
+}
+
+/// The shape of each of `statements`.
+pub(super) fn shapes(statements: &[ast::Stmt]) -> Vec<Shape> {
+    (statements.iter())
+        .map(|statement| {
+            let untyped = match statement {
+                ast::Stmt::DeclareStmt(declare) if declare.ty().is_none() => (declare.names())
+                    .filter_map(|name| name.text().map(Untyped::Variable))
+                    .collect(),
+                ast::Stmt::CreateTableStmt(create) if create.column_list().is_none() => (create
+                    .name_path())
+                .and_then(|path| path.names())
+                .map(|names| Untyped::Table(names.join(".")))
+                .into_iter()
+                .collect(),
+                _ => Vec::new(),
+            };
+            let names = (statement.syntax().descendants())
+                .filter_map(ast::NameRef::cast)
+                .filter_map(|name| name.text())
+                .map(|name| name.to_lowercase())
+                .collect();
+            Shape { untyped, names }
+        })
+        .collect()
+}
+
 /// The type of a field of `inverted` for a channel whose column has the type `column`: a
 /// floating-point number for a numeric column, also behind a bin, a timestamp for a date, and
 /// the type of the column for another. A channel that its mark does not write has `None`.
@@ -183,10 +233,10 @@ fn listed(marks: &[EventMark]) -> String {
         }
     }
     match ids.as_slice() {
-        [] => "the statements above it define no mark with an `id`".to_string(),
-        [only] => format!("the mark with an `id` above it is {only}"),
+        [] => "the script defines no mark with an `id`".to_string(),
+        [only] => format!("the mark of the script with an `id` is {only}"),
         [rest @ .., last] => format!(
-            "the marks with an `id` above it are {} and {last}",
+            "the marks of the script with an `id` are {} and {last}",
             rest.join(", ")
         ),
     }
@@ -305,25 +355,40 @@ impl Pass<'_> {
         name: &Named,
         qualifier: &TableReference,
     ) -> Option<(String, Expr)> {
-        let marks: Vec<EventMark> = (self.marks.iter())
+        // The records of the statements above the read are of this round, and those of the
+        // statements below it are of the round before. A statement holds no record of its own
+        // marks.
+        let statement = self.statement;
+        let above = (self.marks.iter()).filter(|mark| mark.statement < statement);
+        let below = (self.known.iter()).filter(|mark| mark.statement > statement);
+        let marks: Vec<EventMark> = (above.chain(below))
             .filter(|mark| mark.id.eq_ignore_ascii_case(&name.id))
             .cloned()
             .collect();
+        self.used_known |= marks.iter().any(|mark| mark.statement > statement);
         let Some(first) = marks.first() else {
-            let below = (self.written_ids.iter()).find(|(id, statement)| {
-                id.eq_ignore_ascii_case(&name.id) && *statement >= self.statement
-            });
-            let message = match below {
-                Some((id, _)) => format!(
-                    "The mark `{id}` is not above this read of its events: a read holds the \
-                     fields of the marks of the statements above it"
-                ),
-                None => format!(
-                    "No mark has the id `{}`, which this path names in `{}`: {}",
-                    name.id,
-                    column.name(),
-                    listed(&self.marks)
-                ),
+            let written = (self.written_ids.iter())
+                .find(|(id, at)| id.eq_ignore_ascii_case(&name.id) && *at >= statement)
+                .cloned();
+            let message = match written {
+                // The statement waits for the record of the mark, which a next round holds.
+                Some(_) if !self.strict => {
+                    self.waited = true;
+                    return None;
+                }
+                Some((id, at)) => self.cycle(&id, at),
+                None => {
+                    let held: Vec<EventMark> = (self.marks.iter())
+                        .chain(self.known.iter().filter(|mark| mark.statement >= statement))
+                        .cloned()
+                        .collect();
+                    format!(
+                        "No mark has the id `{}`, which this path names in `{}`: {}",
+                        name.id,
+                        column.name(),
+                        listed(&held)
+                    )
+                }
             };
             self.missing.push((name.clone(), message));
             return None;
@@ -404,6 +469,66 @@ impl Pass<'_> {
         };
         let field = when(set, core::named_struct(fields)).end().ok()?;
         Some((first.id.clone(), field))
+    }
+
+    /// The reason that the statement that the pass plans holds no record of the mark `id` of
+    /// the statement `mark`, which is not above it, after the rounds: the statement of the mark
+    /// waits for a name whose type this statement gives, so the two wait for each other. The
+    /// reason names the declaration that ends the wait.
+    fn cycle(&self, id: &str, mark: usize) -> String {
+        if mark == self.statement {
+            return format!(
+                "The statement of the mark `{id}` reads the events of the mark, and a statement \
+                 can't wait for its own marks: read the events in a statement above it, in the \
+                 `SET` of a variable whose `DECLARE` has a type or in a temporary table that \
+                 declares its columns"
+            );
+        }
+        match self.waited_for(mark) {
+            Some(Untyped::Variable(name)) => format!(
+                "The statement of the mark `{id}` reads the variable `{name}`, and `{name}` \
+                 takes its type from this read of the events of the mark: give the `DECLARE` of \
+                 `{name}` a type, as `DECLARE {name} STRING DEFAULT ...`"
+            ),
+            Some(Untyped::Table(name)) => format!(
+                "The statement of the mark `{id}` reads the table `{name}`, and the columns of \
+                 `{name}` take their types from this read of the events of the mark: declare \
+                 the columns of `{name}`, as `CREATE TEMP TABLE {name} (column TYPE, ...) AS ...`"
+            ),
+            None => format!(
+                "The mark `{id}` is of a statement below this read that has an error, so the \
+                 read has no field of the mark"
+            ),
+        }
+    }
+
+    /// The name without a type that the statement `mark` reads and that takes its type from the
+    /// statement that the pass plans, directly or through other names without a type.
+    fn waited_for(&self, mark: usize) -> Option<Untyped> {
+        let reads = |reader: usize| -> Vec<(usize, Untyped)> {
+            let Some(shape) = self.shapes.get(reader) else {
+                return Vec::new();
+            };
+            (self.shapes.iter().enumerate())
+                .take(reader)
+                .flat_map(|(index, shape)| shape.untyped.iter().map(move |name| (index, name)))
+                .filter(|(_, name)| shape.names.contains(&name.name().to_lowercase()))
+                .map(|(index, name)| (index, name.clone()))
+                .collect()
+        };
+        (reads(mark).into_iter()).find_map(|(first, name)| {
+            let mut seen = HashSet::new();
+            let mut next = vec![first];
+            while let Some(index) = next.pop() {
+                if index == self.statement {
+                    return Some(name);
+                }
+                if seen.insert(index) {
+                    next.extend(reads(index).into_iter().map(|(index, _)| index));
+                }
+            }
+            None
+        })
     }
 
     /// Reports `message` at `range`, once for the two.
