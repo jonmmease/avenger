@@ -13,9 +13,13 @@ use datafusion::{
         Column, DFSchema, ExprSchema, JoinType, NullEquality, Result, ScalarValue,
     },
     datasource::provider_as_source,
-    functions::core::expr_fn::{get_field, named_struct},
+    functions::{
+        core::expr_fn::{get_field, named_struct},
+        string::expr_fn::lower,
+    },
     functions_aggregate::count::count_all,
     logical_expr::{
+        lit,
         utils::{find_aggregate_exprs, find_window_exprs, grouping_set_to_exprlist},
         Aggregate, Expr, ExprSchemable, GroupingSet, LogicalPlan, LogicalPlanBuilder, SortExpr,
     },
@@ -33,7 +37,7 @@ use super::{
 use avenger_datafusion_shared::shared;
 
 use crate::{
-    catalog::{same_path, Reference, Table},
+    catalog::{in_catalog, same_path, Reference, Table, INFORMATION_SCHEMA},
     library::{form::supertype, Ty},
 };
 
@@ -515,7 +519,9 @@ impl Pass<'_> {
     /// The rows of the stored table at `names`, with the range variable `name`: a table that an
     /// earlier statement of a data script defines, a table of the catalog, or the built-in table
     /// [`super::ONE_ROW`], which none of them names. A table that a later statement of a data
-    /// script defines, or another table that the catalog doesn't hold, is an error.
+    /// script defines, or another table that the catalog doesn't hold, is an error. A path of
+    /// three names whose first name is the project's catalog names the table of its other two
+    /// names, and a path of three names with another first name in a project is an error.
     pub(super) fn stored_table(
         &mut self,
         names: &[String],
@@ -523,6 +529,26 @@ impl Pass<'_> {
         name: String,
         definition: TextRange,
     ) -> Rows {
+        let catalog = self.catalog.catalog_name();
+        let names = in_catalog(names, catalog.as_deref());
+        if let [.., schema, _] = names {
+            if schema.eq_ignore_ascii_case(INFORMATION_SCHEMA) {
+                return self.information_schema(
+                    names,
+                    catalog.as_deref(),
+                    path_range,
+                    name,
+                    definition,
+                );
+            }
+        }
+        if let (Some(catalog), [_, schema, table]) = (&catalog, names) {
+            self.report(path_range, format!("Table not found: {}", names.join(".")))
+                .help(format!(
+                    "The project's catalog is `{catalog}`, the name of the project: a path of three names starts with it, and a path of two names, {schema}.{table}, leaves it out"
+                ));
+            return Rows::failed(Vec::new(), Vec::new());
+        }
         let defined = (self.data_tables.iter_mut().rev())
             .find(|table| same_path(&table.names, names))
             .map(|table| {
@@ -551,7 +577,7 @@ impl Pass<'_> {
                 return Rows::failed(columns, vars);
             };
             let descriptions = defined.column_descriptions;
-            return self.scan_table(table, &descriptions, path_range, name, definition);
+            return self.scan_table(table, &descriptions, None, path_range, name, definition);
         }
         if (self.later_tables.iter()).any(|later| same_path(later, names)) {
             self.error(
@@ -572,7 +598,7 @@ impl Pass<'_> {
                 let descriptions = (self.catalog.definition(names))
                     .map(|definition| definition.column_descriptions)
                     .unwrap_or_default();
-                self.scan_table(table, &descriptions, path_range, name, definition)
+                self.scan_table(table, &descriptions, None, path_range, name, definition)
             }
             // The built-in table of one row and no columns, which every other table of its
             // name comes before.
@@ -593,12 +619,69 @@ impl Pass<'_> {
         }
     }
 
+    /// The rows of the table of `INFORMATION_SCHEMA` at `names`, a path whose name before the
+    /// last is the schema's, with the range variable `name`: of the whole project for
+    /// `INFORMATION_SCHEMA.X`, and of one schema for `schema.INFORMATION_SCHEMA.X`, each with
+    /// the project's catalog `catalog` first or not. Only a catalog of `avenger query` holds the
+    /// tables, and every other script reads none.
+    fn information_schema(
+        &mut self,
+        names: &[String],
+        catalog: Option<&str>,
+        path_range: TextRange,
+        name: String,
+        definition: TextRange,
+    ) -> Rows {
+        let scope = match names {
+            [_, _] => Some(None),
+            [schema, _, _] => Some(Some(schema.clone())),
+            [first, schema, _, _] if catalog.is_some_and(|c| first.eq_ignore_ascii_case(c)) => {
+                Some(Some(schema.clone()))
+            }
+            _ => None,
+        };
+        let tables = self.catalog.information_schema();
+        let path = names.join(".");
+        if tables.is_empty() {
+            self.report(
+                path_range,
+                format!("{path} is a table of the definitions of the project, which only a query of `avenger query` reads"),
+            )
+            .help(format!(
+                "Run `avenger query \"FROM {path}\"` to read it. A chart script, a data script, a module, a cell, and `avenger query -f` read the project's tables, and not its definitions"
+            ));
+            return Rows::failed(Vec::new(), Vec::new());
+        }
+        let view = &names[names.len() - 1];
+        let table = (tables.into_iter()).find(|table| {
+            table
+                .names
+                .last()
+                .is_some_and(|last| last.eq_ignore_ascii_case(view))
+        });
+        let (Some(scope), Some(table)) = (scope, table) else {
+            let views: Vec<String> = (self.catalog.information_schema().iter())
+                .filter_map(|table| table.names.last().cloned())
+                .collect();
+            self.report(path_range, format!("Table not found: {path}"))
+                .help(format!(
+                    "The tables of INFORMATION_SCHEMA are {}, at INFORMATION_SCHEMA.TABLE for the whole project, or at schema.INFORMATION_SCHEMA.TABLE for one schema",
+                    views.join(", ")
+                ));
+            return Rows::failed(Vec::new(), Vec::new());
+        };
+        self.scan_table(table, &[], scope.as_deref(), path_range, name, definition)
+    }
+
     /// The rows of a scan of `table`, read at `path_range`, with the range variable `name`, whose
-    /// columns have the descriptions `descriptions`.
+    /// columns have the descriptions `descriptions`. With a `scope`, the rows are those whose
+    /// second column is that name, without regard to case, as the rows of one schema of a table
+    /// of `INFORMATION_SCHEMA`.
     fn scan_table(
         &mut self,
         table: Table,
         descriptions: &[(String, String)],
+        scope: Option<&str>,
         path_range: TextRange,
         name: String,
         definition: TextRange,
@@ -610,11 +693,19 @@ impl Pass<'_> {
             },
         );
         let qualifier = self.qualifiers.fresh(&name);
+        let schema = table.schema();
         let plan = LogicalPlanBuilder::scan(
             qualifier.clone(),
             provider_as_source(table.provider.clone()),
             None,
         )
+        .and_then(|builder| match (scope, schema.fields().get(1)) {
+            (Some(scope), Some(field)) => {
+                let column = Expr::Column(Column::new(Some(qualifier.clone()), field.name()));
+                builder.filter(lower(column).eq(lit(scope.to_lowercase())))
+            }
+            _ => Ok(builder),
+        })
         .and_then(|builder| builder.build());
         let plan = match plan {
             Ok(plan) => plan,

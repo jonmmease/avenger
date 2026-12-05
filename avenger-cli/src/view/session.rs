@@ -770,7 +770,8 @@ impl Session {
         if !changes.is_empty() || !reading.is_empty() {
             let schema = target.loader.default_schema().await;
             let chart = [(target.path.as_str(), target.text.as_str())];
-            run |= !charts_to_run(chart, &changes, &reading, &schema).is_empty();
+            let catalog = &target.files.manifest().project.name;
+            run |= !charts_to_run(chart, &changes, &reading, &schema, catalog).is_empty();
         }
         let mut outcomes = Vec::new();
         if restyle {

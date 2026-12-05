@@ -3,7 +3,7 @@
 
 use avenger_sql::{
     analysis::{Definition, Model},
-    catalog::same_table,
+    catalog::{in_catalog, same_table},
     data::DefinitionKind,
     project::{table_paths, table_reads},
 };
@@ -327,18 +327,22 @@ impl Document {
     /// the tables that this script defines, as [`Document::own_table`] finds them, and of the
     /// catalog's, as [`table_reads`] finds them. A read of a chart script's temporary table, a
     /// name of a pipe `WITH`, and an `IMPORT MODULE`, where the analysis reads the tables of the
-    /// module's functions, are not reads of tables.
+    /// module's functions, are not reads of tables. A path of three names whose first name is
+    /// the project's catalog is the path of its other two names.
     pub(crate) fn table_reads(&self) -> impl Iterator<Item = (Vec<String>, TextRange)> + '_ {
         let root = self.root();
         let catalog: Vec<TextRange> = (table_reads(&root).into_iter())
             .map(|read| read.range)
             .collect();
+        let name = self.catalog.catalog_name();
         (table_paths(&root).into_iter())
-            .filter(move |read| {
-                catalog.contains(&read.range)
-                    || self.own_table(&read.names, read.range.start()).is_some()
+            .map(move |read| {
+                let names = in_catalog(&read.names, name.as_deref()).to_vec();
+                (names, read.range)
             })
-            .map(|read| (read.names, read.range))
+            .filter(move |(names, range)| {
+                catalog.contains(range) || self.own_table(names, range.start()).is_some()
+            })
     }
 
     /// Whether the paths `a` and `b` name the same table, without regard to case, with a path of

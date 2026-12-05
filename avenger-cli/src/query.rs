@@ -15,13 +15,13 @@
 //! off says so on standard error, or with `--json`, in the object's `more`.
 
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use avenger_chart::results::is_chart_field;
 use avenger_sql::types::googlesql_name;
 use avenger_sql_language::FileRole;
-use avenger_sql_project::{find_root, qmd::is_document, ProjectFiles, Role};
+use avenger_sql_project::{find_root, information_schema, qmd::is_document, ProjectFiles, Role};
 use datafusion::arrow::{
     array::{Array, ArrayRef, StringArray},
     datatypes::{DataType, Field, Schema, SchemaRef},
@@ -30,7 +30,7 @@ use datafusion::arrow::{
 use serde_json::json;
 
 use crate::{
-    project::open,
+    project::{open, Opened},
     render::{load, plan_target, Failure, Target},
     report::Output,
     Status,
@@ -153,21 +153,46 @@ fn print(options: &Options, output: &Output) -> Result<Print, String> {
 
 /// Runs the query of `source` and prints its rows.
 pub async fn run(source: Source, options: &Options, output: &Output) -> Result<Status, String> {
-    let print = print(options, output)?;
-    if let Print::Rows(format @ (Format::Parquet | Format::Arrow)) = print {
+    check(options, output)?;
+    let target = match source {
+        Source::Text(text) => {
+            let opened = open(options.project.as_deref()).await?;
+            query_target(opened, text, PathBuf::from(QUERY_PATH), true).await?
+        }
+        Source::File(file) => file_target(&file).await?,
+    };
+    run_target(target, options, output, serde_json::Map::new()).await
+}
+
+/// The error of the options `options` with `--json` or without, before anything loads: a
+/// format that does not exist, two options that both choose what prints, or binary rows that
+/// would print to a terminal.
+pub(crate) fn check(options: &Options, output: &Output) -> Result<(), String> {
+    if let Print::Rows(format @ (Format::Parquet | Format::Arrow)) = print(options, output)? {
         if options.out.is_none() && std::io::stdout().is_terminal() {
             return Err(format!(
                 "{format:?} is binary: write it to a file with `-o`, or pipe it to a program"
             ));
         }
     }
-    let target = match source {
-        Source::Text(text) => {
-            let project = options.project.as_deref();
-            query_target(project, text, PathBuf::from(QUERY_PATH)).await?
-        }
-        Source::File(file) => file_target(&file).await?,
-    };
+    Ok(())
+}
+
+/// The query of the text `text` of the command line in the project `opened`, which reads the
+/// tables of `INFORMATION_SCHEMA`.
+pub(crate) async fn definitions_target(opened: Opened, text: String) -> Result<Target, String> {
+    query_target(opened, text, PathBuf::from(QUERY_PATH), true).await
+}
+
+/// Runs the query of `target` and prints its rows, as `options` says, with `fields` in the
+/// object of `--json`.
+pub(crate) async fn run_target(
+    target: Target,
+    options: &Options,
+    output: &Output,
+    fields: serde_json::Map<String, serde_json::Value>,
+) -> Result<Status, String> {
+    let print = print(options, output)?;
     // The rows read through the frame, so a limit reads no more of them than it keeps.
     let frame = match plan_target(&target).await {
         Ok(planned) => planned.into_frame(),
@@ -218,7 +243,7 @@ pub async fn run(source: Source, options: &Options, output: &Output) -> Result<S
                 .collect();
             let (_, batches) = chart_text(&schema, &batches)?;
             let rows = json_rows(&batches)?;
-            let mut fields = serde_json::Map::new();
+            let mut fields = fields;
             fields.insert("columns".into(), json!(columns));
             fields.insert("more".into(), json!(more));
             output.object_with("rows", &rows, fields);
@@ -231,19 +256,28 @@ pub async fn run(source: Source, options: &Options, output: &Output) -> Result<S
     Ok(Status::Ok)
 }
 
-/// The query of the text `text` in the project of `project`, or of the current directory, as a
-/// chart script at [`QUERY_PATH`], whose reports are of the file `file`.
+/// The query of the text `text` in the project `opened`, as a chart script at [`QUERY_PATH`],
+/// whose reports are of the file `file`. A query of the command line, whose `definitions` is
+/// true, reads the tables of `INFORMATION_SCHEMA` too.
 async fn query_target(
-    project: Option<&Path>,
+    mut opened: Opened,
     text: String,
     file: PathBuf,
+    definitions: bool,
 ) -> Result<Target, String> {
-    let mut opened = open(project).await?;
     let stylesheet = opened
         .files
         .load_stylesheet()
         .await
         .map_err(|e| e.to_string())?;
+    if definitions {
+        let name = opened.files.manifest().project.name.clone();
+        let schema = opened.loader.default_schema().await;
+        let tables =
+            information_schema::tables(&mut opened.analysis, &opened.state, &name, &schema);
+        (opened.analysis.project_mut()).set_information_schema(tables.clone());
+        opened.loader.set_information_schema(tables).await;
+    }
     opened
         .analysis
         .project_mut()
@@ -292,7 +326,7 @@ async fn file_target(file: &str) -> Result<Target, String> {
             ) {
                 let text = (std::fs::read_to_string(&canonical))
                     .map_err(|error| format!("{file}: {error}"))?;
-                return query_target(Some(&root), text, canonical).await;
+                return query_target(open(Some(&root)).await?, text, canonical, false).await;
             }
         }
     }
