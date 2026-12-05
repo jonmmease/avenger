@@ -341,6 +341,8 @@ pub(crate) struct ScheduledTable {
     /// Whether the statement gives the columns of the table. A read of a table without them
     /// has an error at the statement, and none of its own.
     typed: bool,
+    /// The descriptions of the columns of its column list.
+    descriptions: Vec<(String, String)>,
     now: Arc<dyn datafusion::catalog::TableProvider>,
     previous: Arc<dyn datafusion::catalog::TableProvider>,
 }
@@ -374,9 +376,13 @@ fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
         // The pass reports the errors of the columns where it plans the statement, and the
         // error of a statement without its columns, whose reads have no columns to check.
         let list = create.column_list();
-        let mut ignored = Vec::new();
-        let fields: Vec<_> = (list.iter())
-            .flat_map(|list| crate::data::column_list(list, &mut ignored))
+        let columns: Vec<_> = (list.iter())
+            .flat_map(|list| crate::data::column_list(list, &mut Vec::new()))
+            .collect();
+        let descriptions = (columns.iter())
+            .filter_map(|column| Some((column.field.name().clone(), column.description.clone()?)))
+            .collect();
+        let fields: Vec<_> = (columns.into_iter())
             .map(|column| column.field.with_nullable(true))
             .collect();
         let schema = Arc::new(datafusion::arrow::datatypes::Schema::new(fields));
@@ -387,6 +393,7 @@ fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
             statement,
             definition: path.syntax().text_range(),
             typed: list.is_some(),
+            descriptions,
             now: rows(Tick::Now),
             previous: rows(Tick::Previous),
             name,

@@ -719,6 +719,19 @@ FROM c |> WHERE y > 1",
             "y",
             Some("The y".to_string()),
         ),
+        // A table with a schedule, read below its statement and as the rows of its tick before.
+        (
+            "CREATE TEMP TABLE c (y INT64 OPTIONS (description = 'The y')) OPTIONS (every = 'frame') AS (FROM avenger.previous.c);
+FROM c |> WHERE y > 1",
+            "y",
+            Some("The y".to_string()),
+        ),
+        (
+            "CREATE TEMP TABLE c (y INT64 OPTIONS (description = 'The y')) OPTIONS (every = 'frame') AS (FROM avenger.previous.c |> WHERE y > 1);
+FROM c",
+            "y",
+            Some("The y".to_string()),
+        ),
     ];
     for (text, name, expected) in cases {
         assert_eq!(&column_description(text, name), expected, "{text}");

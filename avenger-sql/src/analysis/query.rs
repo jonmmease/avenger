@@ -569,7 +569,13 @@ impl Pass<'_> {
         if !table.typed {
             return Some(Rows::failed(Vec::new(), Vec::new()));
         }
-        Some(self.scan_rows(table.previous, name, definition, path_range))
+        Some(self.scan_rows(
+            table.previous,
+            &table.descriptions,
+            name,
+            definition,
+            path_range,
+        ))
     }
 
     /// The rows of the stored table at `names`, with the range variable `name`: a table that an
@@ -607,7 +613,13 @@ impl Pass<'_> {
                         definition: Some(table.definition),
                     },
                 );
-                return self.scan_rows(table.now, name, definition, path_range);
+                return self.scan_rows(
+                    table.now,
+                    &table.descriptions,
+                    name,
+                    definition,
+                    path_range,
+                );
             }
             let message = match table.statement.cmp(&here) {
                 // The statement of the table has an error already.
@@ -631,7 +643,7 @@ impl Pass<'_> {
             if let Some(message) = message {
                 self.error(path_range, message);
             }
-            let rows = self.scan_rows(table.now, name, definition, path_range);
+            let rows = self.scan_rows(table.now, &table.descriptions, name, definition, path_range);
             return Rows::failed(rows.columns, rows.vars);
         }
         let defined = (self.data_tables.iter_mut().rev())
@@ -802,21 +814,15 @@ impl Pass<'_> {
                 names: table.names.clone(),
             },
         );
-        let mut rows = self.scan_rows(table.provider, name, definition, path_range);
-        if !descriptions.is_empty() {
-            let vars = rows.vars.iter_mut().flat_map(|var| var.columns.iter_mut());
-            for col in rows.columns.iter_mut().chain(vars) {
-                col.description = described(descriptions, &col.name);
-            }
-        }
-        rows
+        self.scan_rows(table.provider, descriptions, name, definition, path_range)
     }
 
     /// The rows of a scan of the table `provider`, read at `path_range`, with the range
-    /// variable `name`.
+    /// variable `name`, whose columns have the descriptions `descriptions`.
     pub(super) fn scan_rows(
         &mut self,
         provider: std::sync::Arc<dyn datafusion::catalog::TableProvider>,
+        descriptions: &[(String, String)],
         name: String,
         definition: TextRange,
         path_range: TextRange,
@@ -837,7 +843,7 @@ impl Pass<'_> {
                 name: field.name().clone(),
                 column: Column::new(Some(qualifier.clone()), field.name()),
                 definition: Some(path_range),
-                description: None,
+                description: described(descriptions, field.name()),
             })
             .collect();
         let vars = vec![RangeVar {

@@ -1036,7 +1036,13 @@ impl Pass<'_> {
         };
         // The statements after this one read the rows that the table holds, whether its query
         // has an error or not.
-        let held = self.scan_rows(table.now.clone(), name.clone(), path_range, path_range);
+        let held = self.scan_rows(
+            table.now.clone(),
+            &table.descriptions,
+            name.clone(),
+            path_range,
+            path_range,
+        );
         self.temp_tables.push(WithName {
             name: name.clone(),
             definition: path_range,
