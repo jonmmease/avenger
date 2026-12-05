@@ -1,7 +1,8 @@
 //! The built-in table `avenger.events`: its columns, the state before any event, the warning of
 //! a query that doesn't run incrementally, and the fields of the marks that a statement names in
-//! the struct columns `keys` and `inverted`, over a log whose rows a test writes, also of a mark
-//! that a statement below the read defines.
+//! the struct columns `keys` and `inverted` and of the facets that it names in `facet`, over a
+//! log whose rows a test writes, also of a mark or a facet that a statement below the read
+//! defines.
 
 mod pass;
 
@@ -659,6 +660,40 @@ fn a_chart_reads_a_table_with_columns_whose_query_names_the_mark_of_the_chart() 
 }
 
 #[test]
+fn a_read_waits_for_a_mark_above_it_whose_statement_waits() {
+    // The dots read the events of the bars below them, a table with columns reads the events
+    // of the dots, and the bars read the table.
+    let script = "\
+FROM penguins
+|> WHERE species = (FROM avenger.events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.species)
+|> AGGREGATE mark_symbol(
+     x => bill_length_mm, y => bill_depth_mm, id => 'dots', keys => ['body_mass_g']
+   ) AS chart;
+CREATE TEMP TABLE picked (mass FLOAT64) AS (
+  FROM avenger.events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.dots.body_mass_g
+);
+FROM penguins
+|> WHERE body_mass_g > (FROM picked |> SELECT mass)
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart";
+    assert_eq!(pass::errors(script), []);
+    // A mark above the read whose statement has an error.
+    let errors = pass::errors(
+        "FROM penguins
+         |> AGGREGATE mark_symbol(
+              x => bill_length_mm, y => depth, id => 'dots', keys => ['species']
+            ) AS chart;
+         FROM avenger.events |> SELECT keys.dots.species",
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].1, "depth");
+    assert_eq!(errors[1].1, "dots");
+    assert_eq!(
+        errors[1].0,
+        "The mark `dots` is of a statement above this read that has an error, so the read has no field of the mark"
+    );
+}
+
+#[test]
 fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
     // A `DECLARE` without a type whose `DEFAULT` names a mark below it, which reads the
     // variable.
@@ -721,4 +756,191 @@ fn the_generated_ids_of_a_script_of_several_rounds_are_those_of_one_round() {
         .map(|mark| mark.id.as_str())
         .collect();
     assert_eq!(marks, ["mark_symbol_1", "bars", "mark_symbol_2"]);
+}
+
+/// Dots of the penguins in the panels of a row facet `by_sex` around a column facet `by_island`.
+const PANELS: &str = "\
+FROM penguins
+|> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, id => 'dots') AS chart
+   GROUP BY island, sex
+|> AGGREGATE facet_column(chart, island, id => 'by_island') AS chart GROUP BY sex
+|> AGGREGATE facet_row(chart, sex, id => 'by_sex') AS chart";
+
+#[test]
+fn a_read_holds_the_key_of_each_facet_that_its_statement_names() {
+    // A row facet around a column facet, each with the name and the type of its key.
+    let found = columns(&format!(
+        "{PANELS};
+         FROM avenger.events |> SELECT facet.by_sex, facet.by_island.island, facet"
+    ));
+    assert_eq!(
+        found,
+        [
+            "by_sex {sex: Utf8}",
+            "island Utf8",
+            "facet {by_sex: {sex: Utf8}, by_island: {island: Utf8}}",
+        ]
+    );
+    // A wrap, whose key is of another type, over the charts of a temporary table.
+    let found = columns(
+        "CREATE TEMP TABLE charts AS (
+           FROM penguins
+           |> EXTEND body_mass_g > 4000 AS heavy
+           |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
+              GROUP BY heavy
+         );
+         FROM charts |> AGGREGATE facet_wrap(chart, heavy, id => 'weights') AS chart;
+         FROM avenger.events |> SELECT facet.weights",
+    );
+    assert_eq!(found, ["weights {heavy: Boolean}"]);
+    // A facet below the read.
+    let found = columns(&format!(
+        "CREATE TEMP TABLE panels AS (FROM avenger.events |> SELECT facet.by_island.island);
+         {PANELS};
+         FROM panels"
+    ));
+    assert_eq!(found, ["island Utf8"]);
+    // A statement that names no facet does not have the column, and a facet without an `id`
+    // has no field.
+    let analysis = pass::analysis(
+        "FROM penguins
+         |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
+            GROUP BY island
+         |> AGGREGATE facet_column(chart, island) AS chart;
+         FROM avenger.events |> SELECT *",
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert!(analysis.event_facets.is_empty());
+    let plan = analysis.plan.unwrap();
+    assert!(plan.schema().field_with_unqualified_name("facet").is_err());
+}
+
+#[tokio::test]
+async fn a_field_of_a_facet_is_set_in_the_rows_of_its_panels() {
+    let texts = |values: &[&str]| values.iter().map(|value| Some(value.to_string())).collect();
+    let panel = |facets: &[&str], keys: &[&str]| Event {
+        ty: "click".to_string(),
+        plot_facets: texts(facets),
+        facet_texts: texts(keys),
+        ..Event::default()
+    };
+    let catalog = logged(&[
+        panel(&["by_sex", "by_island"], &["female", "Biscoe"]),
+        // A plot under one of the facets, and a plot under none.
+        panel(&["by_island"], &["Dream"]),
+        panel(&[], &[]),
+    ])
+    .await;
+    let rows = table_in(
+        &catalog,
+        &format!(
+            "{PANELS};
+             FROM avenger.events
+             |> SELECT
+                  seq, facet.by_sex.sex, facet.by_island.island, facet.by_sex IS NULL AS outside
+             |> ORDER BY seq"
+        ),
+    )
+    .await;
+    assert_eq!(pass_values(&rows, 1), ["female", "", ""], "{rows}");
+    assert_eq!(pass_values(&rows, 2), ["Biscoe", "Dream", ""], "{rows}");
+    assert_eq!(pass_values(&rows, 3), ["false", "true", "true"], "{rows}");
+}
+
+#[test]
+fn a_faceted_chart_reads_a_typed_variable_whose_set_names_its_facet() {
+    let script = "DECLARE picked STRING;
+         SET picked = (
+           FROM avenger.events
+           |> WHERE type = 'click'
+           |> ORDER BY seq DESC
+           |> LIMIT 1
+           |> SELECT facet.by_island.island
+         );
+         FROM penguins
+         |> WHERE picked IS NULL OR island != picked
+         |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
+            GROUP BY island
+         |> AGGREGATE facet_column(chart, island, id => 'by_island') AS chart";
+    let analysis = pass::analysis(script);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert!(analysis.warnings.is_empty(), "{:?}", analysis.warnings);
+    let facets: Vec<(&str, String)> = (analysis.event_facets.iter())
+        .map(|facet| (facet.id.as_str(), shape(&facet.field_type())))
+        .collect();
+    assert_eq!(facets, [("by_island", "{island: Utf8}".to_string())]);
+    // Without the type of the variable, the read and the facet wait for each other.
+    let errors = pass::errors(
+        &script
+            .replace("DECLARE picked STRING;", "")
+            .replace("SET picked = (", "DECLARE picked DEFAULT ("),
+    );
+    assert_eq!(errors[0].1, "by_island", "{errors:?}");
+    assert_eq!(
+        errors[0].0,
+        "The statement of the facet `by_island` reads the variable `picked`, and `picked` takes its type from this read of the events of the facet: give the `DECLARE` of `picked` a type, as `DECLARE picked STRING DEFAULT ...`"
+    );
+}
+
+#[test]
+fn a_path_that_names_no_facet_has_the_reason_at_the_name() {
+    // A name that is the id of no facet.
+    let (at, message) = error(&format!(
+        "{PANELS};
+         FROM avenger.events |> SELECT facet.by_species"
+    ));
+    assert_eq!(at, "by_species");
+    assert_eq!(
+        message,
+        "No facet has the id `by_species`, which this path names in `facet`: the facets of the script with an `id` are `by_island` and `by_sex`"
+    );
+    // The id of a mark.
+    let (at, message) = error(&format!(
+        "{PANELS};
+         FROM avenger.events |> SELECT facet.dots"
+    ));
+    assert_eq!(at, "dots");
+    assert!(
+        message
+            .ends_with(". `dots` is the `id` of a mark, whose fields are in `keys` and `inverted`"),
+        "{message}"
+    );
+    // Two facets of one id whose keys differ.
+    let facet = |key: &str| {
+        format!(
+            "FROM penguins
+             |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart
+                GROUP BY {key}
+             |> AGGREGATE facet_column(chart, {key}, id => 'panels') AS chart;"
+        )
+    };
+    let read = "FROM avenger.events |> SELECT facet.panels";
+    let (at, message) = error(&format!("{}{}{read}", facet("island"), facet("sex")));
+    assert_eq!(at, "panels");
+    assert_eq!(
+        message,
+        "Two facets have the id `panels`, and their keys differ in name or in type, so the field has no one type: give one of the facets another `id`"
+    );
+    assert_eq!(
+        columns(&format!("{}{}{read}", facet("island"), facet("island"))),
+        ["panels {island: Utf8}"]
+    );
+    // The whole struct behind an alias has the help of the rule.
+    let (at, message) = error(&format!(
+        "{PANELS};
+         FROM avenger.events |> EXTEND facet AS f |> SELECT f.by_island"
+    ));
+    assert_eq!(at, "facet");
+    assert_eq!(
+        message,
+        "Unrecognized name: facet: a read of avenger.events has the column `facet` in a statement that names a facet in it, as `facet.panels`, so the statement that reads avenger.events names the facet"
+    );
 }

@@ -661,9 +661,9 @@ impl Document {
     }
 
     /// After a struct column of `avenger.events`, `keys.` or `inverted.`, in a script that reads
-    /// the events: the marks of the script that have a field there, each with the type of its
-    /// field. The column of a statement holds only the marks that the statement names, so the
-    /// marks are those of the script and not the fields of the column.
+    /// the events: the marks of the script that have a field there, or its facets after `facet`,
+    /// each with the type of its field. The column of a statement holds only the parts that the
+    /// statement names, so they are those of the script and not the fields of the column.
     fn event_marks(&self, dot: &SyntaxToken) -> Option<Vec<(String, String)>> {
         let analysis = self
             .analysis()
@@ -671,12 +671,21 @@ impl Document {
         let column = dot.prev_token().filter(|token| !token.kind().is_trivia())?;
         let column = unquote(column.text());
         let mut marks: Vec<(String, String)> = Vec::new();
-        for mark in &analysis.event_marks {
+        let mut field = |id: &str, ty: Option<DataType>| {
             let known = marks
                 .iter()
-                .any(|(id, _)| id.eq_ignore_ascii_case(&mark.id));
-            if let (false, Some(ty)) = (known, mark.field_type(&column)) {
-                marks.push((mark.id.clone(), googlesql_name(&ty)));
+                .any(|(known, _)| known.eq_ignore_ascii_case(id));
+            if let (false, Some(ty)) = (known, ty) {
+                marks.push((id.to_string(), googlesql_name(&ty)));
+            }
+        };
+        for mark in &analysis.event_marks {
+            field(&mark.id, mark.field_type(&column));
+        }
+        // The facets of the script that have an `id`, after `facet`.
+        if column.eq_ignore_ascii_case("facet") {
+            for facet in &analysis.event_facets {
+                field(&facet.id, Some(facet.field_type()));
             }
         }
         (!marks.is_empty()).then_some(marks)
