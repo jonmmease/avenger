@@ -71,6 +71,13 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
             "a SET takes the options `every`, `enabled`, `immediate`, and `events`, not `period`",
             "period",
         ),
+        // An option that a schedule does not take leaves `every` its own.
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (period = 5, every = 6);\nFROM one_row |> SELECT n"
+                .into(),
+            "a SET takes the options `every`, `enabled`, `immediate`, and `events`, not `period`",
+            "period",
+        ),
         (
             "DECLARE n INT64;\nSET n = 1 OPTIONS ();\nFROM one_row |> SELECT n".into(),
             "the OPTIONS of a SET hold its schedule: give them `every`",

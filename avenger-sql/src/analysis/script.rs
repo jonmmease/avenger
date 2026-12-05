@@ -544,7 +544,10 @@ impl Pass<'_> {
         let mut immediate = None;
         // The plan of `enabled`, or `None` for `TRUE` and after an error.
         let mut enabled: Option<Option<LogicalPlan>> = None;
+        // Whether the options name `every`, and whether they name an option that a schedule
+        // does not take, whose error stands for the missing `every`.
         let mut named = false;
+        let mut unknown = false;
         for entry in (options.children()).filter_map(ast::OptionEntry::cast) {
             let Some(name) = entry.name() else {
                 continue;
@@ -637,7 +640,7 @@ impl Pass<'_> {
                     ),
                 };
                 self.error(at, message);
-                named = true;
+                unknown = true;
                 continue;
             }
             if named {
@@ -673,7 +676,7 @@ impl Pass<'_> {
                 }
             };
         }
-        if !named {
+        if !named && !unknown {
             self.error(
                 options.text_range(),
                 format!(
