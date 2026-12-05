@@ -18,6 +18,7 @@ use avenger_sql::{
     catalog::{references, same_table, FilesTable, MemoryCatalog},
     data::{Files, Registration},
     library::Library,
+    types::TypeOptions,
 };
 use avenger_sql_language::{Diagnostic, FileRole, Project, Severity, Source};
 use datafusion::{
@@ -301,8 +302,9 @@ impl Analysis {
     /// Analyzes the files of `files`, the data scripts, the chart scripts, the modules, and the
     /// cells of the documents, with their texts from its file source, before any load: a set of
     /// files has no table, so it has an unknown schema until [`Analysis::apply`] takes a
-    /// [`LoadState`].
-    pub async fn new(files: &ProjectFiles) -> Result<Analysis, ProjectError> {
+    /// [`LoadState`]. The types are those of `ctx`, the session of the loader, so that the sets
+    /// of files of the analysis are those that the loader reads.
+    pub async fn new(files: &ProjectFiles, ctx: &SessionContext) -> Result<Analysis, ProjectError> {
         let source = files.source();
         let roles = (files.data_scripts().iter())
             .map(|path| (path, FileRole::Data))
@@ -323,8 +325,9 @@ impl Analysis {
             texts.push((path.clone(), role(&document), document.script.text.clone()));
             documents.insert(path.clone(), document);
         }
+        let types = TypeOptions::of(ctx.state().config_options());
         let project = Project::new(
-            Arc::new(MemoryCatalog::new()),
+            Arc::new(MemoryCatalog::new().with_type_options(types)),
             Arc::new(Library::new()),
             Options::default(),
         )

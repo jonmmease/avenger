@@ -235,9 +235,7 @@ impl SessionCatalog {
         let options = state.config().options();
         let default_catalog = options.catalog.default_catalog.clone();
         let default_schema = options.catalog.default_schema.clone();
-        let type_options = TypeOptions {
-            utf8_view: options.sql_parser.map_string_types_to_utf8view,
-        };
+        let type_options = TypeOptions::of(options);
         let mut catalog = SessionCatalog {
             tables: Vec::new(),
             modules: Vec::new(),
@@ -343,7 +341,7 @@ fn in_schema(tables: &[Table], names: &[String]) -> bool {
 }
 
 /// A catalog of tables, modules, schemas, tables of files, and definitions that a test or a
-/// host adds.
+/// host adds, with the type options of the session that runs the scripts.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryCatalog {
     tables: Vec<Table>,
@@ -351,6 +349,7 @@ pub struct MemoryCatalog {
     schemas: Vec<Vec<String>>,
     files: Vec<(Files, FilesTable)>,
     definitions: Vec<(Vec<String>, TableDefinition)>,
+    type_options: TypeOptions,
 }
 
 fn path(names: &[&str]) -> Vec<String> {
@@ -380,6 +379,14 @@ impl MemoryCatalog {
     /// Adds the module of the text `text` at the path `names`.
     pub fn with_module(mut self, names: &[&str], text: &str) -> Self {
         self.modules.push((path(names), text.to_string()));
+        self
+    }
+
+    /// The catalog with `options` as its type options, those of the session that runs the
+    /// scripts, so that the column lists of the reads of files have the types of the loader's
+    /// [`Files`].
+    pub fn with_type_options(mut self, options: TypeOptions) -> Self {
+        self.type_options = options;
         self
     }
 
@@ -427,6 +434,10 @@ impl Catalog for MemoryCatalog {
         (self.modules.iter())
             .find(|(path, _)| same_path(path, names))
             .map(|(_, text)| text.clone())
+    }
+
+    fn type_options(&self) -> TypeOptions {
+        self.type_options
     }
 
     /// The table of `files` that the catalog holds. A catalog that holds no tables of files
