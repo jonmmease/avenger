@@ -179,6 +179,90 @@ fn rows_where(table: &RecordBatch, column: &str, value: i64) -> RecordBatch {
     arrow::compute::filter_record_batch(table, &mask).unwrap()
 }
 
+/// The grid of the origins and the cylinder counts, whose column of origins has the `id`
+/// `origins` and whose rows of counts have the `id` `counts`, each when it has one.
+fn facet_grid(origins: Option<&str>, counts: Option<&str>) -> Chart {
+    let rows = Node::partitions(
+        &cars_dataset(),
+        "origin",
+        PartitionOrder::Ascending,
+        |origin| {
+            let cells = [4_i64, 6].map(|count| {
+                let cell = rows_where(&origin, "cylinders", count);
+                let node: NodeBuilder = match cell.num_rows() {
+                    0 => Empty::builder().into(),
+                    _ => Plot::cartesian([CartesianLayer::symbol(
+                        cell,
+                        SymbolMark::builder().x("weight").y("mpg"),
+                    )])
+                    .into(),
+                };
+                node.partition([PartitionValue::new(
+                    "cylinders",
+                    Value::scalar(Arc::new(Int64Array::from(vec![count])) as ArrayRef),
+                )])
+            });
+            let row = Concat::new(Direction::Row)
+                .facet("cylinders")
+                .children(cells);
+            Ok(match counts {
+                Some(id) => row.id(id),
+                None => row,
+            })
+        },
+    )
+    .unwrap();
+    let column = Concat::new(Direction::Column)
+        .facet("origin")
+        .children(rows);
+    let column = match origins {
+        Some(id) => column.id(id),
+        None => column,
+    };
+    Chart::builder(column).build().unwrap()
+}
+
+#[test]
+fn a_plot_holds_the_facets_around_it_that_have_ids() {
+    use arrow::array::AsArray;
+    use arrow::datatypes::Int64Type;
+    use avenger_chart::resolve::PlotFacet;
+
+    let facet = |id: &str, column: &str| PlotFacet {
+        id: id.to_string(),
+        column: column.to_string(),
+    };
+    // Two facets, from the root, and the partition of the plot holds the value of each.
+    let evaluated = evaluate(&facet_grid(Some("origins"), Some("counts")), [720.0, 520.0]);
+    assert!(evaluated.plots.len() > 2);
+    for plot in &evaluated.plots {
+        assert_eq!(
+            plot.facets,
+            [facet("origins", "origin"), facet("counts", "cylinders")]
+        );
+        let partition = &plot.identity.partition;
+        let origin = partition["origin"].as_string::<i32>().value(0);
+        assert!(["Europe", "Japan", "USA"].contains(&origin));
+        let count = partition["cylinders"].as_primitive::<Int64Type>().value(0);
+        assert!([4, 6].contains(&count));
+    }
+    // A facet without an `id` is not among them.
+    let evaluated = evaluate(&facet_grid(None, Some("counts")), [720.0, 520.0]);
+    for plot in &evaluated.plots {
+        assert_eq!(plot.facets, [facet("counts", "cylinders")]);
+    }
+    let evaluated = evaluate(&facet_grid(None, None), [720.0, 520.0]);
+    assert!(evaluated.plots.iter().all(|plot| plot.facets.is_empty()));
+    // A concat with an `id` and no facet is no facet.
+    let layer =
+        || CartesianLayer::symbol(cars_dataset(), SymbolMark::builder().x("weight").y("mpg"));
+    let row = Concat::new(Direction::Row)
+        .id("row")
+        .children([Plot::cartesian([layer()]), Plot::cartesian([layer()])]);
+    let evaluated = evaluate(&Chart::builder(row).build().unwrap(), [720.0, 320.0]);
+    assert!(evaluated.plots.iter().all(|plot| plot.facets.is_empty()));
+}
+
 #[test]
 fn a_wrapped_facet_labels_each_panel() {
     let panels = Node::partitions(

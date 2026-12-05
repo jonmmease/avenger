@@ -139,6 +139,8 @@ enum Command {
     /// A refit of the layout.
     RefitLayout,
     Preferences(Preferences),
+    /// Whether the app captures the events of its inputs.
+    CaptureEvents(bool),
 }
 
 /// What the app applies at a build: a prepared chart, new style inputs, a mode on or off, the
@@ -156,6 +158,7 @@ pub(crate) enum Applied {
     ResetViews,
     RefitLayout,
     Preferences(Preferences),
+    CaptureEvents(bool),
 }
 
 /// A chart whose preparation waits for an app to bind the handle.
@@ -319,6 +322,15 @@ impl ChartUpdates {
         self.command(Command::Preferences(preferences));
     }
 
+    /// Starts or stops the capture of the events of the app: a row of the events of a document
+    /// for each input of the app's window, which the host takes with
+    /// [`ChartAppState::take_events`](crate::ChartAppState::take_events). A host starts the
+    /// capture while a query of its document reads the events. The app captures nothing by
+    /// default, and reports no change.
+    pub fn capture_events(&self, on: bool) {
+        self.command(Command::CaptureEvents(on));
+    }
+
     /// The error of the last chart that failed to prepare, until a newer chart.
     pub fn error(&self) -> Option<Arc<BoxError>> {
         self.task.error()
@@ -402,6 +414,7 @@ impl ChartUpdates {
                 Command::Preferences(preferences) => {
                     applied.push(Applied::Preferences(preferences))
                 }
+                Command::CaptureEvents(on) => applied.push(Applied::CaptureEvents(on)),
                 Command::Update { chart, styles } => {
                     if let Some(styles) = styles {
                         applied.push(Applied::Styles(styles));

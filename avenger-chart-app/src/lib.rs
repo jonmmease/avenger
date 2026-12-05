@@ -24,6 +24,7 @@
 //! modes that one gesture changed, so a host can load the data of the next chart.
 
 mod app;
+mod events;
 mod scene;
 mod selections;
 mod state;

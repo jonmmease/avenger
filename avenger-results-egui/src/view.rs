@@ -4,6 +4,7 @@
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
+use arrow::array::RecordBatch;
 use avenger_chart::results::{QueryResult, Shape};
 use avenger_chart::Chart;
 use avenger_style::{Cascade, Preferences};
@@ -12,7 +13,7 @@ use eframe::{egui, egui_wgpu::RenderState};
 
 use crate::charts::Images;
 use crate::exec::Exec;
-use crate::links::Links;
+use crate::links::{Events, Links, OnEvents};
 use crate::live::{LiveChart, OnChange, Place};
 use crate::paged::{PagedTable, RowSource};
 use crate::state::ChartState;
@@ -55,6 +56,8 @@ pub struct ResultView {
     pub interactive: bool,
     /// The host's callback of the changes of the live charts.
     on_change: Option<OnChange>,
+    /// The host's callback of the events of the live charts.
+    on_events: Option<OnEvents>,
     /// The selections that the live charts share.
     links: Links,
 }
@@ -72,6 +75,7 @@ impl Default for ResultView {
             scenes: channel(),
             interactive: false,
             on_change: None,
+            on_events: None,
             links: Links::default(),
         }
     }
@@ -123,6 +127,28 @@ impl ResultView {
         on_focus: impl Fn(egui::Id, Option<avenger_selection::Focus>) + Send + Sync + 'static,
     ) {
         self.links.set_on_focus(Arc::new(on_focus));
+    }
+
+    /// Has `on_events` hear the events of the view's live charts while
+    /// [`ResultView::capture_events`] asks for them: once in each frame of the window with
+    /// events, a frame of `avenger_chart::events` with the rows of the charts' inputs, which
+    /// the log of a document takes. The callback runs on the thread of the window, so it
+    /// returns quickly.
+    pub fn set_on_events(&mut self, on_events: impl Fn(RecordBatch) + Send + Sync + 'static) {
+        self.on_events = Some(Arc::new(on_events));
+    }
+
+    /// Has the live charts of the view capture the events of their inputs, or stop. A host
+    /// asks for them while a query of its document reads the events. The charts capture none
+    /// by default.
+    pub fn capture_events(&mut self, on: bool) {
+        self.links.events().set_capture(on);
+    }
+
+    /// Has the live charts of the view that build from now on write their events to `events`,
+    /// the events of the column around the view.
+    pub(crate) fn join_events(&mut self, events: &Events) {
+        self.links.set_events(events);
     }
 
     /// The state of the chart that fills the view, once it builds: its selections, widgets,
@@ -239,6 +265,15 @@ impl ResultView {
     /// Shows the view in the rest of `ui`, and returns the error of a live chart that fails to
     /// build, for the host to show.
     pub fn show(&mut self, ui: &mut egui::Ui, shared: &Shared<'_>) -> Option<String> {
+        let error = self.show_result(ui, shared);
+        // The events of the frame, after every chart took its input.
+        if let Some(on_events) = &self.on_events {
+            self.links.events().give(on_events);
+        }
+        error
+    }
+
+    fn show_result(&mut self, ui: &mut egui::Ui, shared: &Shared<'_>) -> Option<String> {
         while let Ok(scene) = self.scenes.1.try_recv() {
             self.cells.receive(scene);
         }
@@ -357,6 +392,7 @@ impl Pane {
                 env.state,
                 Some(env.links.on_change(id, ui.ctx())),
                 env.links.on_focus(id),
+                env.links.events(),
             );
             match built {
                 Ok(chart) => {

@@ -18,7 +18,9 @@ concat or a wrap collapses the ticks and the labels of axes and the labels and t
 where they line up, and merges axis titles, legends, colorbars, and attributions into one. A facet
 labels the children of its concat, or each child of its wrap, with the values of its column in their
 partitions, beside the facet's title. The titles of concats and wraps run along their side,
-outermost.
+outermost. Each `EvaluatedPlot` holds the facets around its plot that have an `id`, from the root:
+the `id` of the concat or the wrap of each and the facet's column, whose value for the plot is in
+the partition of the plot's identity.
 
 ## Polar plots
 

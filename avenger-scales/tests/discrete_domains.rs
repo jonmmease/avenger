@@ -82,3 +82,83 @@ fn point_scales_map_64_bit_and_temporal_domains() {
         assert_positions(scale, &values, [200.0, 0.0]);
     }
 }
+
+/// The category at `position` of `scale`, as a string, or `None` for no category.
+fn category(scale: &ConfiguredScale, position: f64) -> Option<String> {
+    use arrow::array::AsArray;
+    let found = scale.invert_category(position).unwrap()?;
+    assert_eq!(found.len(), 1);
+    Some(found.as_string::<i32>().value(0).to_string())
+}
+
+/// Bands of the categories `a`, `b`, and `c` over `range`, at 10 to 90, 110 to 190, and 210 to
+/// 290 of a range from 0 to 300.
+fn bands(range: (f64, f64)) -> ConfiguredScale {
+    let domain = Arc::new(arrow::array::StringArray::from(vec!["a", "b", "c"]));
+    BandScale::configured(domain, range)
+        .with_option("padding_inner", 0.2)
+        .with_option("padding_outer", 0.1)
+}
+
+#[test]
+fn a_band_scale_gives_the_category_whose_band_holds_a_position() {
+    let scale = bands((0.0, 300.0));
+    assert_eq!(category(&scale, 10.0).as_deref(), Some("a"));
+    assert_eq!(category(&scale, 50.0).as_deref(), Some("a"));
+    assert_eq!(category(&scale, 150.0).as_deref(), Some("b"));
+    assert_eq!(category(&scale, 290.0).as_deref(), Some("c"));
+    // The padding between two bands, before the first band, and after the last.
+    assert_eq!(category(&scale, 100.0), None);
+    assert_eq!(category(&scale, 5.0), None);
+    assert_eq!(category(&scale, 295.0), None);
+    assert_eq!(category(&scale, -40.0), None);
+    assert_eq!(category(&scale, 340.0), None);
+    assert_eq!(category(&scale, f64::NAN), None);
+}
+
+#[test]
+fn a_band_scale_of_a_reversed_range_gives_the_categories_from_its_far_end() {
+    let scale = bands((300.0, 0.0));
+    assert_eq!(category(&scale, 250.0).as_deref(), Some("a"));
+    assert_eq!(category(&scale, 150.0).as_deref(), Some("b"));
+    assert_eq!(category(&scale, 50.0).as_deref(), Some("c"));
+    assert_eq!(category(&scale, 200.0), None);
+}
+
+/// A scale that places its marks at the middle of each band, or at an offset, has the bands of
+/// the scale that places them at the start.
+#[test]
+fn the_place_of_a_mark_in_its_band_moves_no_band() {
+    for scale in [
+        bands((0.0, 300.0)).with_option("band", 0.5),
+        bands((0.0, 300.0)).with_option("range_offset", 30.0),
+    ] {
+        assert_eq!(category(&scale, 12.0).as_deref(), Some("a"));
+        assert_eq!(category(&scale, 88.0).as_deref(), Some("a"));
+        assert_eq!(category(&scale, 100.0), None);
+        assert_eq!(category(&scale, 112.0).as_deref(), Some("b"));
+    }
+}
+
+#[test]
+fn a_point_scale_gives_the_category_of_the_nearest_point_inside_its_range() {
+    let domain = Arc::new(arrow::array::StringArray::from(vec!["a", "b", "c"]));
+    // Points at 0, 150, and 300.
+    let scale = PointScale::configured(domain.clone(), (0.0, 300.0));
+    assert_eq!(category(&scale, 0.0).as_deref(), Some("a"));
+    assert_eq!(category(&scale, 70.0).as_deref(), Some("a"));
+    assert_eq!(category(&scale, 80.0).as_deref(), Some("b"));
+    assert_eq!(category(&scale, 300.0).as_deref(), Some("c"));
+    assert_eq!(category(&scale, -1.0), None);
+    assert_eq!(category(&scale, 301.0), None);
+    let reversed = PointScale::configured(domain, (300.0, 0.0));
+    assert_eq!(category(&reversed, 290.0).as_deref(), Some("a"));
+    assert_eq!(category(&reversed, 10.0).as_deref(), Some("c"));
+}
+
+/// A scale whose range does not place categories along positions has no category at a position.
+#[test]
+fn another_scale_has_no_category_at_a_position() {
+    let linear = avenger_scales::scales::linear::LinearScale::configured((0.0, 1.0), (0.0, 300.0));
+    assert!(linear.invert_category(150.0).unwrap().is_none());
+}

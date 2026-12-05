@@ -61,6 +61,49 @@ impl PlotCoords {
         self.dimension(dimension).value(position)
     }
 
+    /// The data at `position` along `dimension`, as an array of one value of the type of the
+    /// dimension's data: a floating-point number through a numeric scale, a timestamp in
+    /// microseconds of UTC through a time scale, which holds the time of day in a domain of
+    /// dates, the category at the position through a band or a point scale, as
+    /// [`ConfiguredScale::invert_category`] gives it, and the position as a number without a
+    /// scale. `None` where the dimension has no data at the position: in the padding of a band
+    /// scale, outside the range of a point scale, through a scale without an inverse, and at a
+    /// position that is not finite.
+    pub fn datum(&self, dimension: usize, position: f64) -> Option<ArrayRef> {
+        use arrow::array::{Float64Array, TimestampMicrosecondArray};
+        use avenger_scales::scales::DomainKind;
+
+        if !position.is_finite() {
+            return None;
+        }
+        let number = |value: f64| -> ArrayRef { Arc::new(Float64Array::from(vec![value])) };
+        let Some(scale) = &self.scales[dimension] else {
+            return Some(number(position));
+        };
+        // The number that the scale holds at the position: the value of a numeric scale, and
+        // the milliseconds since the epoch of a time scale.
+        let inverted = || {
+            let values = scale.invert_from_numeric(&number(position)).ok()?;
+            let value = *values.as_vec(1, None).first()?;
+            value.is_finite().then_some(value)
+        };
+        match scale.scale_impl.domain_kind() {
+            DomainKind::Numeric => Some(number(inverted()?)),
+            DomainKind::Temporal => {
+                let micros = (inverted()? * 1000.0).round() as i64;
+                // The offset names UTC, since Arrow reads the name of a zone only with its
+                // table of zones.
+                let time = TimestampMicrosecondArray::from(vec![micros]).with_timezone("+00:00");
+                Some(Arc::new(time))
+            }
+            DomainKind::Categorical => {
+                let category = scale.invert_category(position).ok()??;
+                (category.len() == 1 && category.is_valid(0)).then_some(category)
+            }
+            _ => None,
+        }
+    }
+
     /// The position of the data `value` along `dimension`.
     pub fn position(&self, dimension: usize, value: f64) -> Result<f64, AvengerScaleError> {
         self.dimension(dimension).position(value)

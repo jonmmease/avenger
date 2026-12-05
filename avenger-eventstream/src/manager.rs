@@ -80,6 +80,34 @@ pub trait EventStreamHandler<State: Send + Sync + 'static>: Send + Sync {
     ) -> Rebuild;
 }
 
+/// What the dispatch of one window event did: the scenes that its handlers ask to rebuild, and
+/// the inputs that the manager offered to the scenes.
+#[derive(Clone, Debug, Default)]
+pub struct Dispatch {
+    pub rebuild: Rebuild,
+    /// The inputs, in the order of their dispatch: the event of the window's input, and before
+    /// the event of a release, the click or the double click that the release makes.
+    pub inputs: Vec<Input>,
+}
+
+/// An input that the manager offered to the scenes from the top: the event of an input of the
+/// window, or a click or a double click. The events that the manager sends to one scene, as the
+/// enter and the leave of a mark, are no inputs.
+#[derive(Clone, Debug)]
+pub struct Input {
+    /// The event, without the mark of a scene.
+    pub event: SceneGraphEvent,
+    /// The interactive mark of each scene under the pointer, from the bottom scene.
+    pub marks: Vec<Option<MarkInstance>>,
+    /// Whether each scene hears the input when it reaches the scene: every scene, and for a
+    /// click or a double click, the scenes whose press and release have one target.
+    pub hears: Vec<bool>,
+    /// The lowest scene that the input reached.
+    pub lowest: usize,
+    /// Whether a stream consumed the input.
+    pub consumed: bool,
+}
+
 /// A stream that [`EventStreamManager::register_handler`] registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamId(usize);
@@ -200,7 +228,8 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
             .collect()
     }
 
-    /// Dispatch `event` using `trees` in bottom-to-top order and merge handler rebuild requests.
+    /// Dispatch `event` using `trees` in bottom-to-top order. Return the merged rebuild requests
+    /// of the handlers, and the inputs that the scenes were offered.
     ///
     /// Focus loss during a press sends `MouseCancel` to the owner and scenes above it.
     ///
@@ -213,8 +242,8 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
         state: &mut State,
         trees: &[SceneGraphRTree],
         instant: Instant,
-    ) -> Rebuild {
-        let mut rebuild = Rebuild::none();
+    ) -> Dispatch {
+        let mut dispatch = Dispatch::default();
         // Update modifier state based on keyboard events
         if let WindowEvent::KeyboardInput(input) = event {
             self.update_modifiers(input);
@@ -233,7 +262,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
         let scene_event = match event {
             WindowEvent::MouseInput(input) => {
                 let Some(position) = position else {
-                    return rebuild;
+                    return dispatch;
                 };
                 match input.state {
                     ElementState::Pressed => {
@@ -255,7 +284,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                                 state,
                                 trees,
                                 instant,
-                                &mut rebuild,
+                                &mut dispatch,
                             )
                             .await;
                         // The scenes below the press's owner hear that a scene above took it.
@@ -268,7 +297,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                                 state,
                                 trees,
                                 instant,
-                                &mut rebuild,
+                                &mut dispatch.rebuild,
                             )
                             .await;
                         }
@@ -300,7 +329,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                                     state,
                                     trees,
                                     instant,
-                                    &mut rebuild,
+                                    &mut dispatch,
                                 )
                                 .await;
                             }
@@ -322,7 +351,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                     state,
                     trees,
                     instant,
-                    &mut rebuild,
+                    &mut dispatch.rebuild,
                 )
                 .await;
                 Some(SceneGraphEvent::CursorMoved(SceneCursorMovedEvent {
@@ -365,7 +394,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                     state,
                     trees,
                     instant,
-                    &mut rebuild,
+                    &mut dispatch.rebuild,
                 )
                 .await;
                 None
@@ -373,7 +402,8 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
             WindowEvent::CursorLeft => {
                 let position = position.unwrap_or_default();
                 let none = vec![None; trees.len()];
-                self.track_marks(position, &none, owner, state, trees, instant, &mut rebuild)
+                let rebuild = &mut dispatch.rebuild;
+                self.track_marks(position, &none, owner, state, trees, instant, rebuild)
                     .await;
                 Some(SceneGraphEvent::CursorLeft)
             }
@@ -392,7 +422,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                         state,
                         trees,
                         instant,
-                        &mut rebuild,
+                        &mut dispatch,
                     )
                     .await;
                 }
@@ -431,11 +461,11 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                 state,
                 trees,
                 instant,
-                &mut rebuild,
+                &mut dispatch,
             )
             .await;
         }
-        rebuild
+        dispatch
     }
 
     /// When the earliest wake is due: the earliest time that a debounced stream's burst settles,
@@ -493,7 +523,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
 
     /// Dispatch from top to bottom with each scene's target mark and return the lowest
     /// scene reached. `only` filters delivery, but excluded scenes can still block pointer
-    /// events with an interactive hit.
+    /// events with an interactive hit. The event joins the inputs of `dispatch`.
     ///
     /// Consumption stops delivery. Without a press, an interactive hit also stops pointer
     /// events. With `owner`, pointer events are offered down to that scene, which receives
@@ -508,12 +538,15 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
         state: &mut State,
         trees: &[SceneGraphRTree],
         instant: Instant,
-        rebuild: &mut Rebuild,
+        dispatch: &mut Dispatch,
     ) -> usize {
+        let input = event;
+        let rebuild = &mut dispatch.rebuild;
         let owner = owner.filter(|_| event.is_pointer());
         let blocks = owner.is_none() && event.is_pointer();
         let hears = |scene: usize| only.is_none_or(|only| only[scene]);
         let mut lowest = trees.len().saturating_sub(1);
+        let mut consumed = false;
         for scene in (owner.unwrap_or(0)..trees.len()).rev() {
             lowest = scene;
             let event = event.with_mark(marks[scene].clone());
@@ -522,6 +555,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                     .dispatch_in_scene(scene, &event, state, trees, instant, rebuild)
                     .await
             {
+                consumed = true;
                 // A stream above the owner that consumes the event keeps it from the scenes
                 // between them, but the owner still hears it, so its gesture goes on.
                 if let Some(owner) = owner.filter(|owner| *owner < scene && hears(*owner)) {
@@ -536,6 +570,13 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
                 break;
             }
         }
+        dispatch.inputs.push(Input {
+            event: input.clone(),
+            marks: marks.to_vec(),
+            hears: (0..trees.len()).map(hears).collect(),
+            lowest,
+            consumed,
+        });
         lowest
     }
 
@@ -641,7 +682,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
         state: &mut State,
         trees: &[SceneGraphRTree],
         instant: Instant,
-        rebuild: &mut Rebuild,
+        dispatch: &mut Dispatch,
     ) {
         let modifiers = self.modifiers;
         let event = if button == MouseButton::Left && count == 2 {
@@ -666,7 +707,7 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
             state,
             trees,
             instant,
-            rebuild,
+            dispatch,
         )
         .await;
     }

@@ -2567,3 +2567,54 @@ async fn a_chart_that_reads_no_event_runs_nothing_for_a_frame() {
     assert_eq!(scans.load(Ordering::SeqCst), scanned);
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
+
+/// The table of the events of a session is the table of the project's log after a reload of a
+/// script and after a reload of every script, so a graph that a run builds after them reads the
+/// events before them. A project that takes the log of another has its events.
+#[tokio::test]
+async fn the_log_of_a_project_holds_through_its_reloads() {
+    let (root, mut project) = one_partition().await;
+    let text = "FROM avenger.events |> WHERE type = 'click' \
+                |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark, 'none') AS target \
+                |> AGGREGATE mark_bar(x => target, y => clicks) AS chart";
+    async fn registered(project: &LoadedProject) -> bool {
+        let table = project.session().table_provider("avenger.events").await;
+        Arc::ptr_eq(&table.unwrap(), &project.events().table())
+    }
+    assert!(registered(&project).await);
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    for frame in clicks(&["a", "b"]) {
+        graph.push(frame).await.unwrap();
+    }
+    let before = first_chart(&graph).await;
+    let events = project.events().len();
+    assert_eq!(events, 9);
+
+    let script = "CREATE EXTERNAL TABLE regions OPTIONS (format = 'CSV', uris = ['data/files/regions.csv']);\n";
+    project
+        .reload("data/regions.av.sql", script.to_string())
+        .await
+        .unwrap();
+    assert!(registered(&project).await);
+    project.reload_all().await.unwrap();
+    assert!(registered(&project).await);
+    assert_eq!(project.events().len(), events);
+    // A graph of a run after the reloads reads the events before them.
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert_eq!(first_chart(&graph).await, before);
+
+    // A project that opens again takes the log, and its charts have the events.
+    let files = ProjectFiles::open(FileSource::directory(root.path()).unwrap())
+        .await
+        .unwrap();
+    let config = datafusion::prelude::SessionConfig::new().with_target_partitions(1);
+    let ctx = SessionContext::new_with_config(config);
+    let mut again = LoadedProject::load(files, ctx).await.unwrap();
+    assert_eq!(again.events().len(), 0);
+    again.set_events(project.events().clone()).unwrap();
+    assert!(registered(&again).await);
+    let query = again.run_chart(CHART, text).await.unwrap();
+    assert_eq!(chart_bytes(&query.collect().await.unwrap()), before);
+}

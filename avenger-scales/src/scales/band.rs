@@ -255,6 +255,29 @@ impl ScaleImpl for BandScale {
         let domain_values = take::take(&config.domain, &indices, None)?;
         Ok(domain_values)
     }
+
+    fn invert_category(
+        &self,
+        config: &ScaleConfig,
+        position: f64,
+    ) -> Result<Option<ArrayRef>, AvengerScaleError> {
+        if !position.is_finite() || config.domain.is_empty() {
+            return Ok(None);
+        }
+        let width = bandwidth(config)?;
+        let band = (band_starts(config)?.iter())
+            .position(|start| (*start..=*start + width).contains(&position));
+        Ok(band.map(|band| config.domain.slice(band, 1)))
+    }
+}
+
+/// The start of the band of each category of the domain, in the order of the domain: the low
+/// edge of the band, whatever place in the band the scale's positions take.
+pub(crate) fn band_starts(config: &ScaleConfig) -> Result<Vec<f64>, AvengerScaleError> {
+    let mut edges = config.clone();
+    edges.options.insert("band".to_string(), 0.0.into());
+    edges.options.insert("range_offset".to_string(), 0.0.into());
+    build_range_values(&edges)
 }
 
 pub(crate) fn build_range_values(config: &ScaleConfig) -> Result<Vec<f64>, AvengerScaleError> {

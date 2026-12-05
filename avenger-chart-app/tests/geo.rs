@@ -105,3 +105,27 @@ async fn a_box_on_a_geo_plot_selects_ranges_of_longitude_and_latitude() {
         .collect();
     assert_eq!(columns, ["lon", "lat"]);
 }
+
+/// A row of the events holds the longitude and the latitude under the pointer, and no value
+/// for a pointer off the globe.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_of_the_events_holds_the_place_under_the_pointer() {
+    let (mut app, updates, _) = app(world(Vec::new())).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    let [x, y, ..] = app.state().plots()[0].rect;
+    let [at_x, at_y] = origin(&app);
+    send(&mut app, [moved([x + at_x, y + at_y])]).await;
+    let rows = app.state_mut().take_events();
+    let place: Vec<f64> = (rows[0].inverted_texts.iter())
+        .map(|text| text.as_ref().unwrap().parse().unwrap())
+        .collect();
+    assert!(place[0].abs() < 1.0 && place[1].abs() < 1.0, "{place:?}");
+    assert_eq!(rows[0].plot_marks, [None]);
+
+    // The corner of the plot is off the globe, and the row keeps the two places of its layer.
+    send(&mut app, [moved([x + 1.0, y + 1.0])]).await;
+    let rows = app.state_mut().take_events();
+    assert_eq!(rows[0].inverted_texts, [None, None]);
+    assert_eq!(rows[0].plot_marks, [None]);
+}

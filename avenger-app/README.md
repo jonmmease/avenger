@@ -96,6 +96,13 @@ let app = AvengerApp::builder(state, Chart, engine)
 - `update` and `refresh` return `Changes`, containing changed scene indices, a redraw flag, and
   the cursor and copy text when they change. `AvengerApp::scenes` returns the current graphs in
   ascending z-order.
+- `AppBuild::dispatched` hears the inputs of each window event, as avenger-eventstream's
+  `Dispatch` reports them, after their handlers ran and before the scenes that the handlers
+  requested rebuild. Its `Inputs` give the index and the tree of a scene by its name, so an app
+  reads the mark that an input met and the rows of that mark, and the time of the event in
+  microseconds since the Unix epoch. An app that keeps a record of its inputs writes it there.
+  The time comes from the clock of the system, or from the clock of `AvengerApp::with_clock`,
+  which a test sets to known times.
 
 ## Wakeups
 

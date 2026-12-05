@@ -16,6 +16,13 @@
 //! reads the variable again. A result without a chart is a table, which holds no brush and no
 //! widget: it builds no graph, and alone in its window it follows no change.
 //!
+//! A window follows the events of its charts through the same graph. While the graph reads
+//! `avenger.events`, the window captures the events of its charts and gives the session their
+//! frames. The session pushes each frame to the graph, which appends it to the log of the
+//! project, and runs the graph again when the push changed a table that the graph reads. The
+//! log holds through the edits of the chart's files and through a project that opens again, so
+//! a chart keeps the events of its window. A table without charts follows no event.
+//!
 //! A window shows a query with the queries of its file that change it and that it changes, as
 //! avenger-sql-project's `connected_queries` tells them. The units of a file are the cells of a
 //! document that have values, or the queries of a chart script. A run plans every unit, takes
@@ -48,6 +55,7 @@ use avenger_chart_app::ChartChange;
 use avenger_results_egui::{ColumnItem, ColumnSection, RowSource, RowStream};
 use avenger_selection::{Clause, Focus};
 use avenger_sql::analysis::{variable_value, Overrides};
+use avenger_streaming::EventLog;
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
     common::ScalarValue,
@@ -189,24 +197,26 @@ impl Session {
     /// alone, a chart script or a document without a cell and without a line, runs every unit
     /// of the file.
     pub async fn open(chart: &str) -> Result<(Session, Outcome), String> {
-        Self::open_with(chart, false, BTreeMap::new(), BTreeMap::new()).await
+        Self::open_with(chart, false, BTreeMap::new(), BTreeMap::new(), None).await
     }
 
     /// Opens the project of `chart`, as [`Session::open`] does, for a session that runs its
     /// target alone, as a debugger's does. A document alone is a target when it has one cell
     /// with a value.
     pub async fn open_single(chart: &str) -> Result<(Session, Outcome), String> {
-        Self::open_with(chart, true, BTreeMap::new(), BTreeMap::new()).await
+        Self::open_with(chart, true, BTreeMap::new(), BTreeMap::new(), None).await
     }
 
     /// Opens the project of `chart`, as [`Session::open`] does, or as [`Session::open_single`]
-    /// for `single`, with the clauses `selections` of its selections and the values `variables`
-    /// of its variables.
+    /// for `single`, with the clauses `selections` of its selections, the values `variables`
+    /// of its variables, and `events`, the log of the events of a session before it, which the
+    /// project reads in place of a new log.
     async fn open_with(
         chart: &str,
         single: bool,
         selections: BTreeMap<String, Vec<Clause>>,
         variables: BTreeMap<String, ScalarValue>,
+        events: Option<EventLog>,
     ) -> Result<(Session, Outcome), String> {
         let loaded = match single {
             true => load(chart).await.map(|target| (target, false)),
@@ -216,6 +226,10 @@ impl Session {
             Failure::Usage(error) => error,
             Failure::Reports(reports) => lines(&reports).join("\n"),
         })?;
+        if let Some(events) = events {
+            let set = target.loader.set_events(events).await;
+            set.map_err(|error| error.to_string())?;
+        }
         let mut session = Session {
             chart: chart.to_string(),
             target,
@@ -296,7 +310,7 @@ impl Session {
             }
         }
         if self.column.is_some() {
-            return self.column_gestured(&selections, &variables).await;
+            return self.column_gestured(&selections, &variables, false).await;
         }
         let (live, schema) = self.live.as_ref()?;
         match live.follows(&selections, &variables) {
@@ -305,17 +319,62 @@ impl Session {
         }
     }
 
-    /// What new clauses of the selections `selections` and new values of the variables
-    /// `variables` do to the column: the sections with charts whose rows a run of the graph
-    /// changed, and the sections of tables that read one of the names, planned again.
+    /// The live graph of the last run: of its column, or of its one result.
+    fn graph(&self) -> Option<&ChartGraph> {
+        let live = match &self.column {
+            Some(shown) => shown.live.as_ref(),
+            None => self.live.as_ref().map(|(live, _)| live),
+        };
+        live.map(|live| &live.graph)
+    }
+
+    /// Whether the graph of the last run reads the events of its charts, so the window captures
+    /// them and gives their frames to [`Session::pushed`]. A table without charts has no graph,
+    /// so it follows no event.
+    pub fn reads_events(&self) -> bool {
+        self.graph().is_some_and(ChartGraph::reads_events)
+    }
+
+    /// What the frames `frames` of the events of the window's charts do to the chart, in the
+    /// order of their capture: each goes to the log of the project through the graph, and
+    /// when one changed a table that the graph reads, the graph runs again, once, as after a
+    /// gesture. Frames that change no such table do nothing, and so do the frames of a session
+    /// without a graph. The log holds through the edits of the chart's files, and through a
+    /// project that opens again.
+    pub async fn pushed(&mut self, frames: Vec<RecordBatch>) -> Option<Outcome> {
+        let graph = self.graph()?;
+        let mut changed = false;
+        for frame in frames {
+            match graph.push(frame).await {
+                Ok(pushed) => changed |= pushed,
+                Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
+            }
+        }
+        if !changed {
+            return None;
+        }
+        if self.column.is_some() {
+            let none = BTreeSet::new();
+            return self.column_gestured(&none, &none, true).await;
+        }
+        let (live, schema) = self.live.as_ref()?;
+        Some(self.run_graph(live, schema).await)
+    }
+
+    /// What new clauses of the selections `selections`, new values of the variables
+    /// `variables`, and for `pushed`, new events in a table of the graph, do to the column: the
+    /// sections with charts whose rows a run of the graph changed, and the sections of tables
+    /// that read one of the names, planned again.
     async fn column_gestured(
         &mut self,
         selections: &BTreeSet<String>,
         variables: &BTreeSet<String>,
+        pushed: bool,
     ) -> Option<Outcome> {
         let mut shown = self.column.take()?;
         let mut sections = Vec::new();
-        if let Some(live) = (shown.live.as_ref()).filter(|live| live.follows(selections, variables))
+        if let Some(live) =
+            (shown.live.as_ref()).filter(|live| pushed || live.follows(selections, variables))
         {
             let ran = match live
                 .graph
@@ -671,7 +730,9 @@ impl Session {
             self.chart = format!("{file}:{line}");
         }
         let (selections, variables) = (self.selections.clone(), self.variables.clone());
-        match Session::open_with(&self.chart, self.single, selections, variables).await {
+        // The project that opens reads the log of this one, so its charts keep their events.
+        let events = Some(self.target.loader.events().await);
+        match Session::open_with(&self.chart, self.single, selections, variables, events).await {
             Ok((session, outcome)) => {
                 let restyled = Outcome::Restyled(session.target.stylesheet.clone());
                 *self = session;
