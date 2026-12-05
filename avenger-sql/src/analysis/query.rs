@@ -523,6 +523,9 @@ impl Pass<'_> {
         name: String,
         definition: TextRange,
     ) -> Rows {
+        if same_path(names, &super::EVENTS.map(String::from)) {
+            return self.events_table(names, path_range, name, definition);
+        }
         let defined = (self.data_tables.iter().rev())
             .find(|table| same_path(&table.names, names))
             .cloned();
@@ -581,6 +584,67 @@ impl Pass<'_> {
                 Rows::failed(Vec::new(), Vec::new())
             }
         }
+    }
+
+    /// The rows of a read of the built-in table [`super::EVENTS`] at `path_range`, with the range
+    /// variable `name`: the columns that every script has, over a scan of the log of the events.
+    /// The log is the catalog's table of that path, which a host that captures events gives it,
+    /// and otherwise a log without events.
+    fn events_table(
+        &mut self,
+        names: &[String],
+        path_range: TextRange,
+        name: String,
+        definition: TextRange,
+    ) -> Rows {
+        use avenger_chart::events;
+        let provider = match &self.events {
+            Some(provider) => provider.clone(),
+            None => {
+                let provider = match self.catalog.table(names) {
+                    Some(table) => table.provider,
+                    None => avenger_streaming::EventLog::new(events::schema())
+                        .expect("the columns of an event hold no `seq`")
+                        .table(),
+                };
+                self.events.insert(provider).clone()
+            }
+        };
+        self.use_name(
+            path_range,
+            Definition::Table {
+                names: super::EVENTS.map(String::from).to_vec(),
+            },
+        );
+        let qualifier = self.qualifiers.fresh(&name);
+        let names = std::iter::once(events::SEQ).chain(events::SCRIPT_COLUMNS);
+        let columns: Vec<Col> = names
+            .map(|column| Col {
+                name: column.to_string(),
+                column: Column::new(Some(qualifier.clone()), column),
+                definition: Some(path_range),
+            })
+            .collect();
+        let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
+            .and_then(|builder| {
+                builder.project(columns.iter().map(|col| Expr::Column(col.column.clone())))
+            })
+            .and_then(|builder| builder.build());
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.datafusion_error(path_range, error);
+                return Rows::failed(Vec::new(), Vec::new());
+            }
+        };
+        self.event_reads.push((qualifier, path_range));
+        let vars = vec![RangeVar {
+            name,
+            definition: Some(definition),
+            columns: columns.clone(),
+            value: None,
+        }];
+        Rows::new(plan, columns, vars)
     }
 
     /// The rows of a scan of `table`, read at `path_range`, with the range variable `name`.

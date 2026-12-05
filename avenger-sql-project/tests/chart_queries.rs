@@ -261,6 +261,28 @@ async fn an_unchanged_chart_runs_again_from_its_kept_result() {
     }
 }
 
+/// A scalar subquery over no row is `NULL`, also where its expression is never `NULL`, in the
+/// plans that the graph cuts as in a run of the frame.
+#[tokio::test]
+async fn a_scalar_subquery_over_no_row_is_null_through_the_store() {
+    let (_root, project, _) = project().await;
+    let texts = [
+        // As the value of a variable, which keeps the rows of the key `b`.
+        "DECLARE found STRING;\n\
+         SET found = IFNULL((FROM host |> WHERE v > 1000 |> SELECT 'a'), 'b');\n\
+         FROM host |> WHERE k = found |> SELECT k AS f, v |> ORDER BY v",
+        // As a column of a table.
+        "FROM host |> SELECT IFNULL((FROM host |> WHERE v > 1000 |> SELECT 'a'), 'b') AS f, v \
+         |> ORDER BY v",
+    ];
+    for text in texts {
+        let rows = collected(&project, text, &Overrides::new()).await;
+        assert_eq!(rows, direct(&project, text).await, "{text}");
+        assert!(rows.contains("| b "), "{rows}");
+        assert!(!rows.contains("| a "), "{rows}");
+    }
+}
+
 #[tokio::test]
 async fn a_new_value_of_a_variable_reruns_what_reads_it() {
     let (_root, project, scans) = project().await;

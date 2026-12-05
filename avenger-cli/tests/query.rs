@@ -224,6 +224,27 @@ fn query_prints_rows_as_a_table_csv_json_or_the_object_of_json() {
 }
 
 #[test]
+fn a_query_of_the_events_gives_the_state_before_any_event() {
+    let (_directory, root) = project();
+    // A table has no row.
+    let rows = "FROM avenger.events |> SELECT seq, type, px";
+    let (status, csv, stderr) = text(&root, &["query", "--output", "csv", rows]);
+    assert_eq!(
+        (status, csv.as_str(), stderr.as_str()),
+        (0, "seq,type,px\n", "")
+    );
+    // A value is NULL, and an aggregate has its value over no row.
+    let value = "DECLARE latest STRING;\n\
+                 DECLARE clicks INT64;\n\
+                 SET latest = (FROM avenger.events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT type);\n\
+                 SET clicks = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
+                 FROM one_row |> SELECT latest, IFNULL(latest, 'none') AS shown, clicks";
+    let (status, json, stderr) = text(&root, &["query", "--output", "json", value]);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    assert_eq!(json, r#"[{"latest":null,"shown":"none","clicks":0}]"#);
+}
+
+#[test]
 fn query_keeps_the_first_10_rows_unless_its_limit_says_otherwise() {
     let (_directory, root) = project();
     let sql = "FROM wet_days |> SELECT date";

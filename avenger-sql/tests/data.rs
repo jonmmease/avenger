@@ -541,6 +541,13 @@ CREATE SCHEMA finance",
 
     let (at, message) = error("CREATE SCHEMA a.b");
     assert_eq!((at, message.as_str()), ("a.b", "A schema has one name"));
+    // The schema of the built-in tables.
+    let (at, message) = error("CREATE SCHEMA avenger");
+    assert_eq!(at, "avenger");
+    assert_eq!(
+        message,
+        "The schema avenger holds the built-in tables of avenger-sql, such as avenger.events, so a script can't create it"
+    );
     let (at, _) = error("CREATE VIEW a.b.c AS (FROM t)");
     assert_eq!(at, "a.b.c");
 }

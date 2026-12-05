@@ -348,7 +348,15 @@ impl Pass<'_> {
                     return None;
                 }
                 let subquery = self.subquery_of(rows, range, false)?;
-                Some(Expr::ScalarSubquery(subquery))
+                // A query over no row gives NULL, and DataFusion takes the nullability of a
+                // subquery from its column, so the subquery of a column that is never NULL, such
+                // as a literal, is declared as a value that can be NULL.
+                let nullable = subquery.subquery.schema().field(0).is_nullable();
+                let value = Expr::ScalarSubquery(subquery);
+                match nullable {
+                    true => Some(value),
+                    false => Some(crate::library::subquery::nullable(value)),
+                }
             }
             ast::Expr::ExistsExpr(exists) => {
                 let rows = self.subquery_rows(exists.paren_query()?, scope)?;

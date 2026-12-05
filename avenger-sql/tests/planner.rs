@@ -1316,3 +1316,33 @@ async fn trailing_commas_plan_as_their_lists_without_them() {
         );
     }
 }
+
+/// The values of the one column of the rows of `text`, in their order.
+async fn one_column(text: &str) -> Vec<String> {
+    (table_text(text).await.lines().skip(3))
+        .filter(|line| line.starts_with('|'))
+        .map(|line| line.trim_matches(|c| c == '|' || c == ' ').to_string())
+        .collect()
+}
+
+/// A query over no row gives `NULL`, and DataFusion declares a scalar subquery as never `NULL`
+/// when its column is, so its run over no row fails without the nullable value of the analysis.
+#[tokio::test]
+async fn a_scalar_subquery_over_no_row_is_null_also_of_an_expression_that_is_never_null() {
+    // As a value.
+    let script = "DECLARE v STRING;\n\
+                  SET v = IFNULL((FROM t |> WHERE x > 100 |> SELECT 'a'), 'b');\n\
+                  FROM one_row |> SELECT v";
+    assert_eq!(one_column(script).await, ["b"]);
+    let script = "DECLARE v STRING;\n\
+                  SET v = (FROM t |> WHERE x > 100 |> SELECT 'a');\n\
+                  FROM one_row |> SELECT v IS NULL AS none";
+    assert_eq!(one_column(script).await, ["true"]);
+    // As a column of a table.
+    let query = "FROM t |> SELECT x, IFNULL((FROM u |> WHERE x > 100 |> SELECT 'a'), 'b') AS v";
+    let text = table_text(query).await;
+    assert_eq!(text.matches("| b ").count(), 3, "{text}");
+    // Over a row, the value is the row's.
+    let query = "FROM one_row |> SELECT IFNULL((FROM t |> WHERE x = 1 |> SELECT 'a'), 'b') AS v";
+    assert_eq!(one_column(query).await, ["a"]);
+}

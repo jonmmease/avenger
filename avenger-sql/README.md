@@ -170,6 +170,37 @@ FROM penguins
 - A host follows a widget of a variable by a run of the graph of its charts with the widget's value, as avenger-sql-project's `ChartQuery::chart_graph_of` builds the graph: a window keeps the live graph, and a page runs the baked one. The value takes the place of the variable's `DEFAULT`, so each later `SET` and `DEFAULT` that reads the variable is computed from it. A graph takes no value of a variable that no widget of the script sets, and no value of another type than its variable, which no run casts: `analysis::variable_value` is that rule, and `analysis::widget_value` reads the value of a widget from a chart's change. `PlannedQuery::variable_reads` names the variables that the rows of a query depend on, directly or through a `SET` or a `DEFAULT`, where the target of a widget is no read, so a host runs a query again only when a widget sets one of them. The overrides of `Analysis::planned_query` give a variable a value as a debugger does, in place of its `DECLARE` and of each of its `SET`s.
 - The chart of a widget has a widget leaf at its root. `hconcat` and `vconcat` place it in a cell, and `layer` moves it into the guide area of the plot of its marks.
 
+## The table of events
+
+The built-in table `avenger.events` holds the events of the pointer and of the keyboard on the charts of a script, one row for each event, in the order of the events. A script reads it as it reads any table, and the path ignores case.
+
+```sql
+DECLARE clicks INT64;
+
+SET clicks = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));
+
+FROM one_row
+|> AGGREGATE mark_text(text => FORMAT('%d clicks', clicks)) AS chart
+```
+
+| Column | Type | Value |
+| --- | --- | --- |
+| `seq` | `INT64` | The place of the event among the events, from 1 |
+| `ts` | `TIMESTAMP` | The time of the event |
+| `type` | `STRING` | `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, or `double_click` |
+| `button` | `STRING` | The button of a press, a release, or a click |
+| `key` | `STRING` | The key of a key event |
+| `shift`, `alt`, `ctrl`, `meta` | `BOOL` | Whether the modifier key is down |
+| `consumed` | `BOOL` | Whether a tool of the chart consumed the input |
+| `px`, `py` | `FLOAT64` | The position of the pointer, in pixels from the top-left corner of the chart |
+| `mark` | `STRING` | The `id` of the mark under the pointer |
+| `instance` | `INT64` | The index of the instance under the pointer among the instances of its mark |
+
+- The table has no row before the first event, so a query of it gives no row and a scalar subquery of it gives `NULL`. A `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`.
+- The catalog's table at the path `avenger.events` is the log of the events, which a host gives. Without one, the analysis plans a read over an empty log of `avenger_chart::events::schema`, as it plans `one_row`. The log holds columns of text that no script reads, so the plan of a read is a projection of the columns above.
+- The schema `avenger` holds the built-in tables, so a `CREATE SCHEMA avenger` of a data script is an error.
+- A query of the events can run incrementally, frame by frame of events. avenger-streaming's `split` finds the part of its plan that folds the new events into a kept state: an aggregate, an `ORDER BY ... LIMIT`, or a `MATCH_RECOGNIZE` over stages that read one event at a time. A plan without such a part, such as one with a window function or a join over the events, reads every event again for each frame. The analysis gives it a warning at its read, in `Analysis::warnings`, with the reason of the split. A temporary table is part of the plans of the statements that read it, so the warning is of those statements.
+
 ## Compositions
 
 The composition aggregates of avenger-chart's `functions` feature compose the charts of the rows of a group, so the data gives the structure, one chart for each row:

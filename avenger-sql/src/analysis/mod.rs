@@ -13,6 +13,7 @@
 
 mod build;
 mod data;
+mod events;
 mod expr;
 mod formats;
 mod highlight;
@@ -31,6 +32,8 @@ mod selection;
 mod selection_checks;
 mod set;
 mod transforms;
+
+use std::sync::Arc;
 
 use avenger_sql_syntax::{ast, ast::AstNode, Fix, SyntaxNode, TextEdit, TextRange};
 use datafusion::{
@@ -187,6 +190,13 @@ pub enum SharedUseKind {
 /// temporary table, no table of a data script, and no table of the catalog has the name. The
 /// table reads no source, so a query over it runs where no table is at hand.
 pub const ONE_ROW: &str = "one_row";
+
+/// The path of the built-in table of the events of a document's charts, in the reserved schema
+/// `avenger`: a row for each event that the apps of the charts capture, in the order of arrival.
+/// A read of it has the columns of [`avenger_chart::events::SCRIPT_COLUMNS`] after `seq`. A host
+/// that captures events gives the catalog the table of its log under this path, and without one
+/// the table has no row.
+pub const EVENTS: [&str; 2] = ["avenger", "events"];
 
 /// Values of a script's variables, by name, that take the place of their own values.
 pub type Overrides = std::collections::HashMap<String, datafusion::scalar::ScalarValue>;
@@ -808,6 +818,7 @@ pub fn analyze(
             "avenger-sql analyzes scripts, not modules: a module is read by an IMPORT MODULE",
         ),
     }
+    pass.check_event_queries(&statements);
     // The uses of the names that the parts share, before the checks take them.
     let writes = (pass.selection_writes.iter()).map(|write| SharedUse {
         name: write.selection.clone(),
@@ -881,6 +892,10 @@ pub(crate) struct Pass<'a> {
     /// The index of the statement that the pass plans.
     statement: usize,
     warnings: Vec<Diagnostic>,
+    /// The table of the log of the events, once a statement reads [`EVENTS`], and the name of the
+    /// scan and the range of each read.
+    events: Option<Arc<dyn datafusion::catalog::TableProvider>>,
+    event_reads: Vec<(datafusion::common::TableReference, TextRange)>,
     /// The temporary tables, and the table arguments of a table function's body.
     temp_tables: Vec<WithName>,
     /// The temporary functions, and the functions of the imported modules under their paths.
@@ -973,6 +988,8 @@ impl<'a> Pass<'a> {
             owner_ids: Vec::new(),
             statement: 0,
             warnings: Vec::new(),
+            events: None,
+            event_reads: Vec::new(),
             temp_tables: Vec::new(),
             functions: Vec::new(),
             constants: Vec::new(),
