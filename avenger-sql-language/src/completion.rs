@@ -661,9 +661,10 @@ impl Document {
     }
 
     /// After a struct column of `avenger.events`, `keys.` or `inverted.`, in a script that reads
-    /// the events: the marks of the script that have a field there, or its facets after `facet`,
-    /// each with the type of its field. The column of a statement holds only the parts that the
-    /// statement names, so they are those of the script and not the fields of the column.
+    /// the events: the marks of the script that have a field there, its facets after `facet`,
+    /// or its variables that make rows after `value`, each with the type of its field. The
+    /// column of a statement holds only the parts that the statement names, so they are those
+    /// of the script and not the fields of the column.
     fn event_marks(&self, dot: &SyntaxToken) -> Option<Vec<(String, String)>> {
         let analysis = self
             .analysis()
@@ -686,6 +687,12 @@ impl Document {
         if column.eq_ignore_ascii_case("facet") {
             for facet in &analysis.event_facets {
                 field(&facet.id, Some(facet.field_type()));
+            }
+        }
+        // The variables whose `SET`s ask for their rows, after `value`.
+        if column.eq_ignore_ascii_case("value") {
+            for (name, ty) in &analysis.event_variables {
+                field(name, Some(ty.clone()));
             }
         }
         (!marks.is_empty()).then_some(marks)

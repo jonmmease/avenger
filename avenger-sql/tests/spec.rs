@@ -147,7 +147,7 @@ async fn the_examples_of_the_guide_run() {
 
 #[tokio::test]
 async fn the_examples_of_the_readme_run() {
-    check(include_str!("../README.md"), 13).await;
+    check(include_str!("../README.md"), 14).await;
 }
 
 #[tokio::test]

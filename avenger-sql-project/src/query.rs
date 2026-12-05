@@ -452,6 +452,7 @@ impl ChartQuery {
                         statement: position,
                         period,
                         first,
+                        events: schedule.events,
                     }),
                 });
             }
