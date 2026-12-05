@@ -1089,3 +1089,38 @@ fn a_change_returns_the_files_that_it_reaches() {
     assert!(project.set_texts([("charts/none.av.sql", "")]).is_empty());
     assert!(project.remove("charts/none.av.sql").is_empty());
 }
+
+#[test]
+fn a_path_of_three_names_takes_the_projects_name_as_its_catalog() {
+    const CATALOG: &str = "charts/catalog.av.sql";
+    let host = Schema::new(vec![Field::new("amount", DataType::Float64, true)]);
+    let base = MemoryCatalog::new().with_schema(&["host_sales"], Arc::new(host));
+    let texts: Vec<&str> = files().iter().map(|(_, _, text)| *text).collect();
+    let mut chart = files();
+    chart.push((
+        CATALOG,
+        FileRole::Chart,
+        "FROM `Vega`.vega_datasets.seattle_weather |> SELECT weather",
+    ));
+    let project = Project::new(Arc::new(base), Arc::new(Library::new()), Options::default())
+        .with_name("vega")
+        .with_file_tables(tables(&texts))
+        .with_paths(paths())
+        .with_files(chart);
+    assert_eq!(diagnostics(&project, CATALOG), []);
+    // The hover of the path is the hover of the table, and the path is a reference of the
+    // table's definition.
+    let at = find(&project, CATALOG, "seattle_weather", 0, 2);
+    let hover = project.hover(CATALOG, at).unwrap();
+    assert!(
+        hover.markdown.contains("vega_datasets.seattle_weather"),
+        "{}",
+        hover.markdown
+    );
+    let paths: Vec<String> = (project
+        .references(DATASETS, find(&project, DATASETS, "seattle_weather", 0, 2)))
+    .into_iter()
+    .map(|reference| reference.path)
+    .collect();
+    assert!(paths.iter().any(|path| path == CATALOG), "{paths:?}");
+}

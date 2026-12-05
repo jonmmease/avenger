@@ -10,7 +10,7 @@ use std::{
 use avenger_sql::{
     analysis::Options,
     analyze_data,
-    catalog::{references, Catalog, FilesTable, SessionCatalog},
+    catalog::{in_catalog, references, Catalog, FilesTable, SessionCatalog},
     data::{
         file_reads, file_table, file_urls, lower, DataAnalysis, Files, Registered, Registration,
         ScriptTables,
@@ -649,12 +649,13 @@ impl LoadedProject {
         root: &avenger_sql_syntax::SyntaxNode,
         kept: &[(Files, FilesTable)],
     ) -> Result<(ProjectCatalog, Vec<(Files, FilesTable)>), DataFusionError> {
-        let references = references(root);
+        let name = &self.files.manifest().project.name;
+        let references = references(root).in_catalog(Some(name));
         let module = |names: &[String]| module_text(&self.files, &self.modules, names);
         let base = (SessionCatalog::load(&self.ctx, &references).await?)
             .with_modules(&references, &module);
         let types = base.type_options();
-        let mut catalog = ProjectCatalog::new(Arc::new(base));
+        let mut catalog = ProjectCatalog::new(Arc::new(base)).with_name(name);
         let state = self.ctx.state();
         let base_url = self.files.source().base().as_str();
         let mut files: Vec<(Files, FilesTable)> = Vec::new();
@@ -1079,6 +1080,7 @@ impl LoadedProject {
     /// script did not load, with the kind and the path of the name that it defines. A table of
     /// one name is in the session's default schema.
     fn unloaded_definer(&self, names: &[String]) -> Option<(String, NameKind, Vec<String>)> {
+        let names = in_catalog(names, Some(&self.files.manifest().project.name));
         let default_schema = default_schema(&self.ctx);
         let definer = |kind: NameKind, names: &[String]| {
             (self.graph.paths()).find(|path| {
@@ -1210,7 +1212,8 @@ fn graph(
     let scripts = (texts.iter())
         .map(|(path, text)| (path.clone(), avenger_sql_syntax::parse_data(text).syntax()));
     let module = |names: &[String]| module_text(files, modules, names);
-    Graph::new(scripts, &module, default_schema)
+    let catalog = &files.manifest().project.name;
+    Graph::new(scripts, &module, default_schema, Some(catalog))
 }
 
 /// The default schema of the session `ctx`, which holds a table of one name.

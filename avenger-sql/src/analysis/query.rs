@@ -33,7 +33,7 @@ use super::{
 use avenger_datafusion_shared::shared;
 
 use crate::{
-    catalog::{same_path, Reference, Table},
+    catalog::{in_catalog, same_path, Reference, Table},
     library::{form::supertype, Ty},
 };
 
@@ -515,7 +515,9 @@ impl Pass<'_> {
     /// The rows of the stored table at `names`, with the range variable `name`: a table that an
     /// earlier statement of a data script defines, a table of the catalog, or the built-in table
     /// [`super::ONE_ROW`], which none of them names. A table that a later statement of a data
-    /// script defines, or another table that the catalog doesn't hold, is an error.
+    /// script defines, or another table that the catalog doesn't hold, is an error. A path of
+    /// three names whose first name is the project's catalog names the table of its other two
+    /// names, and a path of three names with another first name in a project is an error.
     pub(super) fn stored_table(
         &mut self,
         names: &[String],
@@ -523,6 +525,15 @@ impl Pass<'_> {
         name: String,
         definition: TextRange,
     ) -> Rows {
+        let catalog = self.catalog.catalog_name();
+        let names = in_catalog(names, catalog.as_deref());
+        if let (Some(catalog), [_, schema, table]) = (&catalog, names) {
+            self.report(path_range, format!("Table not found: {}", names.join(".")))
+                .help(format!(
+                    "The project's catalog is `{catalog}`, the name of the project: a path of three names starts with it, and a path of two names, {schema}.{table}, leaves it out"
+                ));
+            return Rows::failed(Vec::new(), Vec::new());
+        }
         let defined = (self.data_tables.iter_mut().rev())
             .find(|table| same_path(&table.names, names))
             .map(|table| {

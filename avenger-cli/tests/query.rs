@@ -662,3 +662,54 @@ fn a_data_script_s_target_names_its_tables_and_its_errors() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_path_of_three_names_takes_the_projects_name_as_its_catalog() {
+    let (_directory, root) = project();
+    let manifest = std::fs::read_to_string(root.join("avenger.toml")).unwrap();
+    let manifest = manifest.replace("name = \"vega\"", "name = \"my-vega\"");
+    std::fs::write(root.join("avenger.toml"), manifest).unwrap();
+    let rows = |sql: &str| {
+        let (status, stdout, stderr) = text(&root, &["query", sql, "--output", "csv"]);
+        assert_eq!((status, stderr.as_str()), (0, ""), "{sql}");
+        stdout
+    };
+    let two = rows("FROM vega_datasets.regions |> ORDER BY Origin");
+    for path in [
+        "`my-vega`.vega_datasets.regions",
+        "my-vega.vega_datasets.regions",
+        "`MY-VEGA`.VEGA_DATASETS.regions",
+    ] {
+        assert_eq!(
+            rows(&format!("FROM {path} |> ORDER BY Origin")),
+            two,
+            "{path}"
+        );
+    }
+    let one = rows("FROM wet_days |> AGGREGATE COUNT(*) AS days");
+    assert_eq!(
+        rows("FROM `my-vega`.public.wet_days |> AGGREGATE COUNT(*) AS days"),
+        one
+    );
+    // A data script reads a table by its catalog path, and loads after the script that defines
+    // it.
+    std::fs::write(
+        root.join("data/zz_by_catalog.av.sql"),
+        "CREATE VIEW by_catalog AS (FROM `my-vega`.vega_datasets.regions)",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("data/aa_by_catalog.av.sql"),
+        "CREATE VIEW first_by_catalog AS (FROM `my-vega`.public.by_catalog)",
+    )
+    .unwrap();
+    assert_eq!(rows("FROM first_by_catalog |> ORDER BY Origin"), two);
+    // Another catalog is an error whose help names the project's.
+    let (status, _, stderr) = text(&root, &["query", "FROM vega.vega_datasets.regions"]);
+    assert_eq!(status, 1);
+    assert!(
+        stderr.contains("Table not found: vega.vega_datasets.regions"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("`my-vega`"), "{stderr}");
+}

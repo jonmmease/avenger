@@ -5,14 +5,14 @@ use std::sync::{Arc, OnceLock};
 
 use avenger_sql::{
     analysis::Options,
-    analyze_data,
+    analyze as analyze_chart, analyze_data,
     catalog::{Catalog, MemoryCatalog},
     data::{file_reads, DataAnalysis},
     library::Library,
     project::{script_names, Graph, GraphError, NameKind, ProjectCatalog},
     types::TypeOptions,
 };
-use avenger_sql_syntax::parse_data;
+use avenger_sql_syntax::{parse, parse_data};
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema, SchemaRef},
     datasource::empty::EmptyTable,
@@ -55,7 +55,7 @@ fn graph_with_modules(scripts: &[(&str, &str)], modules: &[(&str, &str)]) -> Gra
             .find(|(names, _)| names.eq_ignore_ascii_case(&path.join(".")))
             .map(|(_, text)| text.to_string())
     };
-    Graph::new(roots, &module, "public")
+    Graph::new(roots, &module, "public", None)
 }
 
 /// The text of `scripts` at the path `path`.
@@ -1127,4 +1127,119 @@ CREATE VIEW totals AS (FROM orders |> AGGREGATE SUM(amount) AS total GROUP BY re
         panic!("{:?}", region.definition);
     };
     assert_eq!(column.description.as_deref(), Some("The region"));
+}
+
+/// The project catalog of [`project_catalog`], whose project has the name `my-finance`.
+fn named_catalog() -> ProjectCatalog {
+    project_catalog().with_name("my-finance")
+}
+
+/// The plan of the chart script `text`, which has no errors, over `catalog`, as text.
+fn chart_plan(text: &str, catalog: &dyn Catalog) -> String {
+    let analysis = analyze_chart(
+        &parse(text).syntax(),
+        catalog,
+        library(),
+        &Options::default(),
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    analysis.plan.unwrap().display_indent().to_string()
+}
+
+#[test]
+fn a_path_of_three_names_takes_the_projects_name_as_its_catalog() {
+    let catalog = named_catalog();
+    // The name matches without regard to case, and the plan is the plan of the path of two
+    // names, which holds no catalog.
+    let two = chart_plan("FROM finance.orders |> SELECT region", &catalog);
+    for path in ["`my-finance`.finance.orders", "`MY-Finance`.FINANCE.orders"] {
+        let text = format!("FROM {path} |> SELECT region");
+        assert_eq!(chart_plan(&text, &catalog), two);
+    }
+    assert!(!two.contains("my-finance"));
+    // A table of the base, and a data script's read, which reads the path of two names.
+    chart_plan("FROM `my-finance`.finance.base_only", &catalog);
+    let text = "CREATE VIEW big AS (FROM `my-finance`.finance.orders |> WHERE amount > 100)";
+    let analysis = analyze(text, &catalog);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let reads: Vec<String> = analysis.reads.iter().map(|r| r.names.join(".")).collect();
+    assert_eq!(reads, ["finance.orders"]);
+}
+
+#[test]
+fn a_path_of_another_catalog_is_an_error_that_names_the_projects() {
+    let text = "FROM datafusion.finance.orders";
+    let analysis = analyze_chart(
+        &parse(text).syntax(),
+        &named_catalog(),
+        library(),
+        &Options::default(),
+    );
+    let [error] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(error.message, "Table not found: datafusion.finance.orders");
+    let help = error.help.as_deref().unwrap();
+    assert!(help.contains("`my-finance`"), "{help}");
+    assert!(help.contains("finance.orders"), "{help}");
+
+    // A catalog without the project's name takes no path of three names.
+    let text = "FROM `my-finance`.finance.orders";
+    let analysis = analyze_chart(
+        &parse(text).syntax(),
+        &project_catalog(),
+        library(),
+        &Options::default(),
+    );
+    let [error] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(error.message, "Table not found: my-finance.finance.orders");
+    assert!(error.help.is_none());
+}
+
+#[test]
+fn a_definition_takes_no_catalog() {
+    let text = "CREATE VIEW `my-finance`.finance.big AS (FROM finance.orders)";
+    let parse = parse_data(text);
+    let analysis = analyze_data(
+        &parse.syntax(),
+        &named_catalog(),
+        library(),
+        &Options::default(),
+    );
+    let messages: Vec<&str> = (analysis.diagnostics.iter())
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["A data script names a table by its name, or by its schema and its name"]
+    );
+}
+
+#[test]
+fn a_read_of_the_projects_catalog_depends_on_the_script_that_defines_the_table() {
+    let scripts = [
+        (
+            "data/derived.sql",
+            "CREATE VIEW revenue AS (FROM `Shop`.public.sales)",
+        ),
+        ("data/sales.sql", SALES),
+    ];
+    let roots = scripts.map(|(path, text)| (path, parse_data(text).syntax()));
+    let graph = Graph::new(roots.clone(), &|_| None, "public", Some("shop"));
+    assert!(graph.errors().is_empty(), "{:?}", graph.errors());
+    assert_eq!(graph.order(), ["data/sales.sql", "data/derived.sql"]);
+    assert_eq!(graph.dependencies("data/derived.sql"), ["data/sales.sql"]);
+    // Another catalog reads no table of the project.
+    let graph = Graph::new(roots, &|_| None, "public", Some("other"));
+    assert!(graph.dependencies("data/derived.sql").is_empty());
 }

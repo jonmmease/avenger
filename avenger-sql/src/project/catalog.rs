@@ -6,7 +6,7 @@ use datafusion::{catalog::TableProvider, datasource::empty::EmptyTable};
 
 use super::NameKind;
 use crate::{
-    catalog::{same_path, Catalog, FilesTable, Table, TableDefinition},
+    catalog::{in_catalog, same_path, Catalog, FilesTable, Table, TableDefinition},
     data::{DataAnalysis, Definition, DefinitionKind, Files},
     types::TypeOptions,
 };
@@ -22,9 +22,15 @@ use crate::{
 /// table, after an error. A name that two data scripts define, which the project's
 /// [`super::Graph`] reports, finds the one added first. A path of one name that is both a table
 /// and a schema finds the table's definition.
+///
+/// A catalog with the project's name, as [`ProjectCatalog::with_name`] gives it, takes a path of
+/// three names whose first name is the project's as the path of its other two names, and finds
+/// no table at a path of three names with another first name.
 #[derive(Clone)]
 pub struct ProjectCatalog {
     base: Arc<dyn Catalog + Send + Sync>,
+    /// The project's name, the name of its catalog.
+    name: Option<String>,
     /// Each table, view, and schema of the data scripts, in the order that they were added.
     definitions: Vec<ScriptName>,
     files: Vec<(Files, FilesTable)>,
@@ -36,9 +42,26 @@ impl ProjectCatalog {
     pub fn new(base: Arc<dyn Catalog + Send + Sync>) -> ProjectCatalog {
         ProjectCatalog {
             base,
+            name: None,
             definitions: Vec::new(),
             files: Vec::new(),
             modules: Vec::new(),
+        }
+    }
+
+    /// The catalog with the name `name`, the name of the project, as its catalog's name.
+    pub fn with_name(mut self, name: impl Into<String>) -> ProjectCatalog {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// The path `names` without the project's catalog, or `None` for a path of three names whose
+    /// first name is another, which names no table of the project.
+    fn local<'a>(&self, names: &'a [String]) -> Option<&'a [String]> {
+        let names = in_catalog(names, self.name.as_deref());
+        match (&self.name, names.len()) {
+            (Some(_), 3) => None,
+            _ => Some(names),
         }
     }
 
@@ -133,6 +156,7 @@ impl fmt::Debug for ProjectCatalog {
     /// The catalog without its base, whose catalog need not be `Debug`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProjectCatalog")
+            .field("name", &self.name)
             .field("definitions", &self.definitions)
             .field("files", &self.files)
             .field("modules", &self.modules)
@@ -144,6 +168,7 @@ impl Catalog for ProjectCatalog {
     /// The table of the first definition of a table or a view of the data scripts at `names`,
     /// which has none after an error, or else the base's.
     fn table(&self, names: &[String]) -> Option<Table> {
+        let names = self.local(names)?;
         match self.script_name(NameKind::Table, names) {
             Some(name) => name.table.clone(),
             None => self.base.table(names),
@@ -186,6 +211,9 @@ impl Catalog for ProjectCatalog {
     /// Whether a data script creates the schema `names`, or holds a table in it, or the base
     /// holds it.
     fn has_schema(&self, names: &[String]) -> bool {
+        let Some(names) = self.local(names) else {
+            return false;
+        };
         self.script_name(NameKind::Schema, names).is_some()
             || self.script_tables().any(|table| {
                 table.names.len() == names.len() + 1
@@ -197,9 +225,14 @@ impl Catalog for ProjectCatalog {
     /// The definition of a table or a view of the data scripts, then of a schema of the data
     /// scripts, then of the base.
     fn definition(&self, names: &[String]) -> Option<TableDefinition> {
+        let names = self.local(names)?;
         (self.script_name(NameKind::Table, names))
             .or_else(|| self.script_name(NameKind::Schema, names))
             .map(|name| name.place.clone())
             .or_else(|| self.base.definition(names))
+    }
+
+    fn catalog_name(&self) -> Option<String> {
+        self.name.clone().or_else(|| self.base.catalog_name())
     }
 }

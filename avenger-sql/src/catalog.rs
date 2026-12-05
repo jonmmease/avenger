@@ -45,6 +45,27 @@ pub struct References {
     pub modules: Vec<Reference>,
 }
 
+impl References {
+    /// The references, with each path of a table in the project's catalog `catalog` as
+    /// [`in_catalog`] gives it.
+    pub fn in_catalog(mut self, catalog: Option<&str>) -> References {
+        for table in &mut self.tables {
+            table.names = in_catalog(&table.names, catalog).to_vec();
+        }
+        self
+    }
+}
+
+/// The path `names` of a table without the project's catalog `catalog`: a path of three names
+/// whose first name is `catalog`, without regard to case, is the path of its other two names.
+/// Any other path, and any path without a catalog, is itself.
+pub fn in_catalog<'a>(names: &'a [String], catalog: Option<&str>) -> &'a [String] {
+    match (names, catalog) {
+        ([first, rest @ ..], Some(catalog)) if rest.len() == 2 && same_name(first, catalog) => rest,
+        _ => names,
+    }
+}
+
 /// The tables and modules that the tree `root` names. When `root` is a script, a read of a table
 /// that an earlier statement defines reads that statement's table, and is not a reference.
 pub fn references(root: &SyntaxNode) -> References {
@@ -167,6 +188,12 @@ pub trait Catalog {
     /// The place that defines the table, the view, or the schema at the path `names`, and its
     /// description.
     fn definition(&self, _names: &[String]) -> Option<TableDefinition> {
+        None
+    }
+
+    /// The name of the project's catalog, which a path of three names takes as its first name,
+    /// or `None` when the catalog is not a project's.
+    fn catalog_name(&self) -> Option<String> {
         None
     }
 }
