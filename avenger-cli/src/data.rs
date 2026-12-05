@@ -9,7 +9,7 @@ use std::path::Path;
 
 use avenger_sql::types::googlesql_name;
 use avenger_sql_project::{Status as LoadStatus, Table};
-use datafusion::arrow::datatypes::DataType;
+use datafusion::arrow::datatypes::Schema;
 use serde_json::json;
 
 use crate::{
@@ -125,7 +125,7 @@ pub async fn schema(
         };
         let script = output.display(&opened.root.join(script));
         println!("{} ({rows}, {script})", table.names.join("."));
-        for line in column_lines(&table.columns) {
+        for line in column_lines(&table.schema) {
             println!("  {line}");
         }
     }
@@ -156,8 +156,8 @@ fn missing(opened: &Opened, output: &Output, error: String) -> String {
 /// The JSON of `table`, of the data script `script`: its name, its path, its script, and its
 /// columns.
 fn table_value(opened: &Opened, output: &Output, script: &str, table: &Table) -> serde_json::Value {
-    let columns: Vec<serde_json::Value> = (table.columns.iter())
-        .map(|(name, data_type)| json!({"name": name, "type": googlesql_name(data_type)}))
+    let columns: Vec<serde_json::Value> = (table.schema.fields().iter())
+        .map(|field| json!({"name": field.name(), "type": googlesql_name(field.data_type())}))
         .collect();
     json!({
         "name": table.names.join("."),
@@ -168,12 +168,19 @@ fn table_value(opened: &Opened, output: &Output, script: &str, table: &Table) ->
 }
 
 /// The lines of `columns`: each name, padded to the longest, and its type.
-fn column_lines(columns: &[(String, DataType)]) -> Vec<String> {
-    let width = (columns.iter()).map(|(name, _)| name.chars().count()).max();
-    (columns.iter())
-        .map(|(name, data_type)| {
+fn column_lines(schema: &Schema) -> Vec<String> {
+    let width = (schema.fields().iter())
+        .map(|field| field.name().chars().count())
+        .max();
+    (schema.fields().iter())
+        .map(|field| {
+            let name = field.name();
             let pad = width.unwrap_or(0) - name.chars().count();
-            format!("{name}{}  {}", " ".repeat(pad), googlesql_name(data_type))
+            format!(
+                "{name}{}  {}",
+                " ".repeat(pad),
+                googlesql_name(field.data_type())
+            )
         })
         .collect()
 }

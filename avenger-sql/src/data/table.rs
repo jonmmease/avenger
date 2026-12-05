@@ -250,6 +250,18 @@ pub async fn file_table(session: &dyn Session, files: &Files, base: &str) -> Fil
     }
 }
 
+/// The names of the partition columns of `table`, a table of files that [`file_table`] gives:
+/// the keys of its Hive layout, after the columns of its files. Another table has none.
+pub fn partition_keys(table: &dyn TableProvider) -> Vec<String> {
+    let table: &dyn std::any::Any = table;
+    match table.downcast_ref::<HiveTable>() {
+        Some(hive) => (hive.listing.options().table_partition_cols.iter())
+            .map(|(name, _)| name.clone())
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
 /// The table of a Hive layout: a `ListingTable` whose scans read every folder whose values match
 /// the filters, however a folder spells them.
 ///

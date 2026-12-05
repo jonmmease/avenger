@@ -21,7 +21,7 @@ use avenger_sql::{
 };
 use avenger_sql_language::{Diagnostic, FileRole, Project, Severity, Source};
 use datafusion::{
-    arrow::datatypes::DataType, common::DataFusionError, dataframe::DataFrame,
+    arrow::datatypes::SchemaRef, common::DataFusionError, dataframe::DataFrame,
     prelude::SessionContext,
 };
 use tokio::sync::RwLock;
@@ -75,11 +75,11 @@ pub enum Status {
     Blocked,
 }
 
-/// A table of the session: its path and its columns.
+/// A table of the session: its path and its schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     pub names: Vec<String>,
-    pub columns: Vec<(String, DataType)>,
+    pub schema: SchemaRef,
 }
 
 impl LoadState {
@@ -114,9 +114,7 @@ impl LoadState {
                             names: loaded.analysis.definitions[registered.definition]
                                 .names
                                 .clone(),
-                            columns: (table.schema().fields().iter())
-                                .map(|field| (field.name().clone(), field.data_type().clone()))
-                                .collect(),
+                            schema: table.schema(),
                         }),
                         Registration::Schema(_) => None,
                     })
