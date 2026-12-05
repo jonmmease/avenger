@@ -6,9 +6,15 @@
 //! with `tests/baselines/chart_graph/bins-8.chart`, the chart of the graph's second output for
 //! the variable `bins` at 8. The file `tests/baselines/chart_graph/events.graph` is of a document
 //! whose three cells read the events: through a value, through a temporary table, and in a chart
-//! of the events. It follows the frames of events that a view gives.
+//! of the events. It follows the frames of events that a view gives. The file
+//! `tests/baselines/chart_graph/counter.graph` is of a document whose `SET` with a schedule
+//! counts its ticks, and `tests/baselines/chart_graph/counter-2.chart` is its chart after the
+//! start and one tick.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use arrow::array::{AsArray, Int64Array, RecordBatch};
 use avenger_query_graph::chart_graph::ChartGraph;
@@ -29,6 +35,35 @@ const BINS_8: &[u8] =
 
 const EVENTS: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/events.graph");
+
+const COUNTER: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/counter.graph");
+const COUNTER_2: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/counter-2.chart");
+
+/// The graph of a document with a counter on a schedule runs the counter once at its first
+/// run, and then at each tick of its period and at no run between.
+async fn counts() {
+    use avenger_query_graph::chart_graph::Period;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(COUNTER, &session.state()).unwrap();
+    let second = BTreeSet::from([Period::Millis(1000)]);
+    assert_eq!(graph.periods(), second);
+    let value = |graph: &ChartGraph| graph.scheduled_values()["n"].clone();
+    assert_eq!(value(&graph), ScalarValue::from(0_i64));
+    let first = charts(&graph).await;
+    assert_eq!(value(&graph), ScalarValue::from(1_i64));
+    assert_eq!(charts(&graph).await, first);
+    assert_ne!(first[0], COUNTER_2);
+    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    let frame = BTreeSet::from([Period::Frame]);
+    assert!(!graph.tick(&frame, &clauses, &values).await.unwrap());
+    assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+    for _ in 0..2 {
+        assert_eq!(charts(&graph).await[0], COUNTER_2);
+        assert_eq!(value(&graph), ScalarValue::from(2_i64));
+    }
+}
 
 /// The rows of the events of clicks on the bars of the keys `keys`, each after a move, as a view
 /// captures them: a frame of the move, then a frame of the press, the release, and the click.
@@ -165,6 +200,18 @@ async fn a_graph_s_file_follows_the_events_natively() {
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn a_graph_s_file_follows_the_events_in_a_browser() {
     follows_events().await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_graph_s_file_counts_its_ticks_natively() {
+    counts().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_graph_s_file_counts_its_ticks_in_a_browser() {
+    counts().await;
 }
 
 /// The session of a page takes the focus of a view and its changes as the bytes that the view
@@ -349,5 +396,26 @@ mod session {
         assert!(!plain.reads_events());
         let bytes = frame_bytes(&super::clicks(&["a"])[0]).unwrap();
         assert!(plain.push(&bytes).unwrap().run().await.is_err());
+    }
+
+    /// The session of a page gives the periods of the statements on a schedule of its graph,
+    /// and its ticks run them: a counter adds one at a tick of its period, and at no tick of
+    /// another period.
+    #[tokio::test]
+    async fn a_session_runs_the_ticks_of_its_schedules() {
+        let session = GraphSession::new(super::COUNTER).unwrap();
+        assert_eq!(session.periods(), [1000.0]);
+        assert!(GraphSession::new(FILE).unwrap().periods().is_empty());
+        let chart = |session: &GraphSession| {
+            let inputs = session.inputs();
+            async move { inputs.run().await.unwrap().remove(0).unwrap() }
+        };
+        let first = chart(&session).await;
+        assert_ne!(first, super::COUNTER_2);
+        // A tick of each frame, which the graph has no statement of.
+        assert!(!session.tick(&[0.0]).run().await.unwrap());
+        assert_eq!(chart(&session).await, first);
+        assert!(session.tick(&[1000.0]).run().await.unwrap());
+        assert_eq!(chart(&session).await, super::COUNTER_2);
     }
 }

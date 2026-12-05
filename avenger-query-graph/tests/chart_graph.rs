@@ -571,6 +571,7 @@ async fn varied() -> Graphs {
         name: "far".to_string(),
         placeholder: "far".to_string(),
         plan: plan(&ctx, "SELECT CAST($least AS DOUBLE) * 20.0 + 500.0 AS far").await,
+        schedule: None,
     };
     let variables = vec![
         variable("least", ScalarValue::from(0.0_f64)),

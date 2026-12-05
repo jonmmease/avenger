@@ -1,7 +1,8 @@
 //! The state of a document's graph in a page: the clauses of its selections and the values of its
 //! variables, as the changes of its views write them, and the latest focus of its views. The
-//! graph holds the log of the document's events, which takes the frames of the views. The page's
-//! [`ChartGraph`](crate::ChartGraph) holds one, and the tests run one natively.
+//! graph holds the log of the document's events, which takes the frames of the views, and the
+//! values of the document's statements on a schedule, which it runs at the ticks of a page. The
+//! page's [`ChartGraph`](crate::ChartGraph) holds one, and the tests run one natively.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,7 +12,7 @@ use arrow::{
 };
 use avenger_chart::{results::is_chart_field, ChangeMessage, FocusMessage};
 use avenger_chart_app::{ChartChange, SelectionFocus};
-use avenger_query_graph::chart_graph::ChartGraph;
+use avenger_query_graph::chart_graph::{ChartGraph, Period};
 use avenger_selection::{Clause, Condition, Focus};
 use datafusion_common::ScalarValue;
 
@@ -43,6 +44,15 @@ pub struct RunInputs {
 pub struct Push {
     graph: ChartGraph,
     frames: Vec<RecordBatch>,
+}
+
+/// The statements of a tick, as [`GraphSession::tick`] gives them, so a tick does not hold the
+/// session while it waits.
+pub struct Tick {
+    graph: ChartGraph,
+    periods: BTreeSet<Period>,
+    clauses: BTreeMap<String, Vec<Clause>>,
+    variables: BTreeMap<String, ScalarValue>,
 }
 
 impl GraphSession {
@@ -91,6 +101,33 @@ impl GraphSession {
             graph: self.graph.clone(),
             frames,
         })
+    }
+
+    /// The periods of the graph's statements on a schedule, in milliseconds, with 0 for the
+    /// period of each frame that the page draws: a page keeps a timer for each one.
+    pub fn periods(&self) -> Vec<f64> {
+        let periods = self.graph.periods().into_iter().map(|period| match period {
+            Period::Millis(millis) => millis as f64,
+            Period::Frame => 0.0,
+        });
+        let mut periods: Vec<f64> = periods.collect();
+        periods.sort_by(f64::total_cmp);
+        periods
+    }
+
+    /// The tick of the statements whose periods are `periods`, as [`GraphSession::periods`]
+    /// gives them, with the clauses and the values that the session holds.
+    pub fn tick(&self, periods: &[f64]) -> Tick {
+        let periods = periods.iter().map(|period| match *period {
+            millis if millis > 0.0 => Period::Millis(millis as u64),
+            _ => Period::Frame,
+        });
+        Tick {
+            graph: self.graph.clone(),
+            periods: periods.collect(),
+            clauses: self.clauses.clone(),
+            variables: self.variables.clone(),
+        }
     }
 
     /// The latest focus of the views.
@@ -175,6 +212,18 @@ impl Push {
             changed |= (self.graph.push(frame).await).map_err(|error| error.to_string())?;
         }
         Ok(changed)
+    }
+}
+
+impl Tick {
+    /// Runs the statements of the tick, in the order of the document. Returns whether one gave
+    /// its variable another value, so a page runs the graph. The first tick of a graph that has
+    /// not run runs each statement once.
+    pub async fn run(self) -> Result<bool, String> {
+        (self.graph)
+            .tick(&self.periods, &self.clauses, &self.variables)
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 

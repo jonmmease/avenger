@@ -342,6 +342,7 @@ async fn a_value_of_a_document_prepares_its_plan() {
         name: "far".to_string(),
         placeholder: "far".to_string(),
         plan: plan(&ctx, "SELECT CAST($least AS DOUBLE) * 20.0 + 500.0 AS far").await,
+        schedule: None,
     };
     let none = ParamValues::List(Vec::new());
     let graph = ChartGraph::new(
@@ -367,6 +368,60 @@ async fn a_value_of_a_document_prepares_its_plan() {
     }
     assert!(passes[0] > 0);
     assert_eq!(passes[1..], [0, 0]);
+    assert!(graph.fallbacks().is_empty());
+}
+
+/// A value on a schedule that reads its own value, as a counter does, prepares its plan once:
+/// the start of the graph plans it and the chart that reads it, and each tick binds the value
+/// that the graph holds. A run between two ticks computes nothing of the value.
+#[tokio::test]
+async fn the_ticks_of_a_counter_prepare_its_plan_once() {
+    use avenger_query_graph::chart_graph::{ChartSchedule, Period};
+    let (ctx, counted) = counting(context());
+    let sql = "SELECT carrier, count(*) AS n FROM flights WHERE distance >= $far * 100 \
+               GROUP BY carrier ORDER BY carrier";
+    let chart = plan(&ctx, sql).await;
+    let value = ChartValue {
+        name: "far".to_string(),
+        placeholder: "far".to_string(),
+        plan: plan(&ctx, "SELECT $far + 1 AS far").await,
+        schedule: Some(ChartSchedule {
+            statement: 0,
+            period: Period::Millis(1000),
+            first: ScalarValue::from(0_i64),
+        }),
+    };
+    let none = ParamValues::List(Vec::new());
+    let graph = ChartGraph::new(
+        &store(),
+        &ctx.state(),
+        vec![chart.clone()],
+        none,
+        Vec::new(),
+        None,
+    )
+    .unwrap()
+    .with_variables(Vec::new(), vec![value])
+    .unwrap();
+    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    let second = std::collections::BTreeSet::from([Period::Millis(1000)]);
+    let mut passes = Vec::new();
+    for far in 1..=4_i64 {
+        let before = counted.0.load(Ordering::SeqCst);
+        if far > 1 {
+            assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+        }
+        let ran = graph.run(&clauses, &values, None).await.unwrap();
+        let again = graph.run(&clauses, &values, None).await.unwrap();
+        passes.push(counted.0.load(Ordering::SeqCst) - before);
+        assert_eq!(graph.scheduled_values()["far"], ScalarValue::from(far));
+        let far = ("far", ScalarValue::from(far));
+        let expected = uncut(&ctx, &chart, &inputs(&[far], &[])).await;
+        assert_eq!(rows(&ran[0]), expected);
+        assert_eq!(rows(&again[0]), expected);
+    }
+    assert!(passes[0] > 0);
+    assert_eq!(passes[1..], [0, 0, 0]);
     assert!(graph.fallbacks().is_empty());
 }
 
