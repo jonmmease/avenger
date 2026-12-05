@@ -41,8 +41,9 @@ fn copy() -> tempfile::TempDir {
 /// The loader and the analysis of the project at `root`, after its first load.
 async fn live(root: &Path) -> (Loader, Analysis, LoadState) {
     let files = ProjectFiles::find(root).await.unwrap();
-    let mut analysis = Analysis::new(&files).await.unwrap();
-    let (loader, state) = Loader::load(files, SessionContext::new()).await.unwrap();
+    let ctx = SessionContext::new();
+    let mut analysis = Analysis::new(&files, &ctx).await.unwrap();
+    let (loader, state) = Loader::load(files, ctx).await.unwrap();
     analysis.apply(&state);
     (loader, analysis, state)
 }
@@ -259,4 +260,42 @@ async fn the_cells_of_a_document_are_one_chart_script_of_the_project() {
     assert!(reached.contains(path), "{reached:?}");
     assert!(analysis.qmd(path).is_none());
     assert!(analysis.project().document(path).is_none());
+}
+
+#[tokio::test]
+async fn the_analysis_finds_the_files_of_a_column_list_of_strings() {
+    const EVENTS: &str = "data/events.av.sql";
+    const CHART: &str = "charts/kinds.av.sql";
+    let directory = tempfile::tempdir().unwrap();
+    let files = [
+        ("avenger.toml", "[project]\nname = \"events\"\nformat = 1\n"),
+        ("data/files/events/region=east/a.csv", "kind,n\nclick,1\n"),
+        (
+            EVENTS,
+            "CREATE EXTERNAL TABLE events (kind STRING, n INT64) \
+             WITH PARTITION COLUMNS (region STRING) \
+             OPTIONS (format = 'CSV', skip_leading_rows = 1, uris = ['data/files/events/'], \
+             hive_partition_uri_prefix = 'data/files/events/');\n",
+        ),
+        (CHART, "FROM events |> SELECT kind, region, n + 1 AS m\n"),
+    ];
+    for (path, text) in files {
+        let path = directory.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let (_, analysis, state) = live(directory.path()).await;
+    assert_eq!(state.scripts[0].status, Status::Loaded);
+
+    // The analysis keeps the table of the files under the key of the loader's read.
+    let project = analysis.project();
+    let data = project.document(EVENTS).unwrap().data_analysis().unwrap();
+    let events = data.exported().next().unwrap();
+    let schema = events.schema.as_ref().expect("the schema of the files");
+    let names: Vec<&str> = (schema.fields().iter())
+        .map(|field| field.name().as_str())
+        .collect();
+    assert_eq!(names, ["kind", "n", "region"]);
+    assert_eq!(project.diagnostics(EVENTS), []);
+    assert_eq!(project.diagnostics(CHART), []);
 }

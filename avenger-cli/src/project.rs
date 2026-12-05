@@ -28,9 +28,11 @@ pub(crate) struct Opened {
 pub(crate) async fn load_files(
     files: &ProjectFiles,
 ) -> Result<(Analysis, Loader, LoadState), String> {
-    let mut analysis = Analysis::new(files).await.map_err(|e| e.to_string())?;
-    let (loader, state) =
-        (Loader::load(files.clone(), SessionContext::new()).await).map_err(|e| e.to_string())?;
+    let ctx = SessionContext::new();
+    let mut analysis = Analysis::new(files, &ctx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (loader, state) = (Loader::load(files.clone(), ctx).await).map_err(|e| e.to_string())?;
     analysis.apply(&state);
     Ok((analysis, loader, state))
 }

@@ -13,10 +13,12 @@ use datafusion::prelude::SessionContext;
 
 /// A request to the loader's thread.
 pub enum Load {
-    /// Load the data scripts of the project `files` in a new session.
+    /// Load the data scripts of the project `files` in the session `ctx`, whose types the
+    /// project's analysis takes.
     Project {
         project: u64,
         files: Box<ProjectFiles>,
+        ctx: SessionContext,
     },
     /// Load the data script or the module at `path` again with `text`.
     Script {
@@ -80,8 +82,12 @@ fn run(requests: Receiver<Load>, results: Sender<Loaded>) {
     let mut loaders: BTreeMap<u64, Loader> = BTreeMap::new();
     for request in requests {
         let (project, state) = match request {
-            Load::Project { project, files } => {
-                let loaded = runtime.block_on(Loader::load(*files, SessionContext::new()));
+            Load::Project {
+                project,
+                files,
+                ctx,
+            } => {
+                let loaded = runtime.block_on(Loader::load(*files, ctx));
                 let state = match loaded {
                     Ok((loader, state)) => {
                         loaders.insert(project, loader);
