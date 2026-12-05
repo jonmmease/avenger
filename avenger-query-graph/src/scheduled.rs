@@ -199,13 +199,19 @@ pub struct Scheduled {
 /// What a graph holds of one statement on a schedule: the value of its variable or the rows of
 /// its table, `held`, the number `read` of the log's events that the runs of the statement
 /// have read, which is 0 for a statement that does not read the events since its last tick,
-/// and the time `start` where its period of milliseconds started, on the clock of the host's
-/// ticks, once a tick gave the graph a time.
+/// whether a tick found the statement `enabled`, the time `start` where its period of
+/// milliseconds started, on the clock of the host's ticks, once a tick gave the graph a time,
+/// and the length `period` of the period in progress of a statement whose plan gives it.
+///
+/// A statement that was enabled stays so in the graph that takes this: the first tick of
+/// that graph does not run it for its `immediate`, and its period goes on.
 #[derive(Clone, Debug)]
 pub struct KeptStatement<T> {
     pub held: T,
     pub read: usize,
+    pub enabled: bool,
     pub start: Option<Duration>,
+    pub period: Option<Duration>,
 }
 
 impl Scheduled {

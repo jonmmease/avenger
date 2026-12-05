@@ -292,6 +292,24 @@ pub enum StatementPlan {
     Definition,
 }
 
+impl StatementPlan {
+    /// The plans of the statement: its plan, and the plan of each option of its schedule
+    /// that is an expression. A statement reads what each of them reads.
+    pub(crate) fn plans(&self) -> impl Iterator<Item = &LogicalPlan> {
+        let (plan, every) = match self {
+            StatementPlan::Query(plan) => (Some(plan), None),
+            StatementPlan::Variable { plan, every, .. } => (Some(plan), every.as_ref()),
+            StatementPlan::Table { plan, every, .. } => (Some(plan), Some(every)),
+            StatementPlan::Definition => (None, None),
+        };
+        let every = every.and_then(|every| match every {
+            Every::Plan(plan) => Some(plan),
+            Every::Millis(_) | Every::Frame => None,
+        });
+        plan.into_iter().chain(every)
+    }
+}
+
 /// A temporary table with a schedule, as the pass knows it before it plans a statement: its
 /// name, the index of its statement, the range of its name there, and the stand-ins of its
 /// rows, which have the columns of its column list.
@@ -590,7 +608,7 @@ impl Analysis {
                 let variables = of(&|index| before.contains(&index));
                 match table(plans.start) {
                     Some(table) => PlannedSchedule {
-                        every: table.every,
+                        every: table.every.clone(),
                         immediate: table.immediate,
                         events: false,
                         variables,
@@ -600,7 +618,7 @@ impl Analysis {
                     None => {
                         let sets = of(&|index| plans.contains(&index));
                         PlannedSchedule {
-                            every: sets[0].every.expect("the SET has a schedule"),
+                            every: sets[0].every.clone().expect("the SET has a schedule"),
                             immediate: sets[0].immediate,
                             events: sets[0].events,
                             variables,
@@ -637,10 +655,7 @@ impl Analysis {
         let mut queue = vec![at];
         while let Some(index) = queue.pop() {
             let statement = &self.statements[index];
-            if let StatementPlan::Query(plan)
-            | StatementPlan::Variable { plan, .. }
-            | StatementPlan::Table { plan, .. } = &statement.plan
-            {
+            for plan in statement.plan.plans() {
                 for read in placeholders(plan) {
                     let variable =
                         self.statements[..at]
@@ -714,10 +729,7 @@ impl Analysis {
         let scheduled = (self.scheduled().into_iter())
             .flat_map(|(plans, before)| before.into_iter().chain(plans));
         for index in self.part(at).statements.into_iter().chain(scheduled) {
-            if let StatementPlan::Query(plan)
-            | StatementPlan::Variable { plan, .. }
-            | StatementPlan::Table { plan, .. } = &self.statements[index].plan
-            {
+            for plan in self.statements[index].plan.plans() {
                 tables.extend(crate::data::script_tables(plan));
             }
         }
@@ -758,9 +770,10 @@ impl Analysis {
         let last = self.last_query().unwrap_or(self.statements.len());
         let mut tables = std::collections::BTreeSet::new();
         for statement in &self.statements[..last] {
-            if let StatementPlan::Variable { plan, .. } | StatementPlan::Table { plan, .. } =
-                &statement.plan
-            {
+            if matches!(statement.plan, StatementPlan::Query(_)) {
+                continue;
+            }
+            for plan in statement.plan.plans() {
                 tables.extend(crate::data::script_tables(plan));
             }
         }
@@ -815,7 +828,7 @@ impl Analysis {
             {
                 let plan = with_tables(plan, tables)?;
                 // The value of the variable before a `SET` that waits for its first period.
-                let waits = every.is_some_and(|every| !every.runs_first(*immediate));
+                let waits = (every.as_ref()).is_some_and(|every| !every.runs_first(*immediate));
                 let before = (variables.iter().rev())
                     .find_map(|bound| match bound {
                         Bound::Variable(variable) if variable.name == *name => {
@@ -847,7 +860,7 @@ impl Analysis {
                     id: id.clone(),
                     plan,
                     value,
-                    every: *every,
+                    every: every.clone(),
                     events: *events,
                     immediate: *immediate,
                 }));
@@ -882,7 +895,7 @@ impl Analysis {
                     name: name.clone(),
                     schema: schema.clone(),
                     plan,
-                    every: *every,
+                    every: every.clone(),
                     immediate: *immediate,
                     rows,
                 };
@@ -1452,6 +1465,9 @@ pub(crate) struct Pass<'a> {
     /// The `SET`s of the script with a schedule, which `check_variables` checks after the
     /// pass.
     scheduled_sets: Vec<script::ScheduledSet>,
+    /// Whether the pass plans an option of the schedule of a statement, which reads the rows
+    /// that the table of the statement holds by the plain name of the table.
+    option: bool,
     /// The ids of the script's marks, layers, and widgets, which `check_ids` checks after the
     /// pass.
     owner_ids: Vec<selection_checks::OwnerId>,
@@ -1589,6 +1605,7 @@ impl<'a> Pass<'a> {
             variable_widgets: Vec::new(),
             variable_sets: Vec::new(),
             scheduled_sets: Vec::new(),
+            option: false,
             owner_ids: Vec::new(),
             statement: 0,
             warnings: Vec::new(),

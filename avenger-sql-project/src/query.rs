@@ -474,11 +474,17 @@ impl ChartQuery {
                 bound.insert(variable.id.clone(), Bound::Placeholder(placeholder.clone()));
                 sets.push(placeholder);
             }
-            let period = match schedule.every {
-                Every::Millis(millis) => Period::Millis(millis),
-                Every::Frame => Period::Frame,
-            };
             let mut read = BTreeSet::new();
+            // The plan of an option reads the values as the plans of the statement do.
+            let period = match &schedule.every {
+                Every::Millis(millis) => Period::Millis(*millis),
+                Every::Frame => Period::Frame,
+                Every::Plan(plan) => {
+                    let plan = bake_plan(plan.clone(), &bound, &state)?;
+                    read.extend(variable_placeholders(&plan));
+                    Period::Plan(held(plan, None)?)
+                }
+            };
             // The events since the last tick of the statement, which its plans share.
             let mut new_events: Option<NewEvents> = None;
             let mut since = |plan: &LogicalPlan| -> Result<Option<NewEvents>> {
@@ -507,7 +513,7 @@ impl ChartQuery {
                     plan,
                     schedule: Some(ChartSchedule {
                         statement: position,
-                        period,
+                        period: period.clone(),
                         immediate: schedule.immediate,
                         first,
                         events: schedule.events,

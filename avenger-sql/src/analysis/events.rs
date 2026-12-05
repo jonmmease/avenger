@@ -24,7 +24,7 @@ use super::{
     expr::{literal_string, Scope},
     lifting::{self, Written},
     selection::named,
-    Diagnostic, Pass, Statement, StatementPlan,
+    Diagnostic, Pass, Statement,
 };
 use crate::library::{Family, Library};
 
@@ -945,13 +945,10 @@ impl Pass<'_> {
             return;
         };
         let mut warned = HashSet::new();
-        for statement in statements {
-            let plan = match &statement.plan {
-                StatementPlan::Query(plan)
-                | StatementPlan::Variable { plan, .. }
-                | StatementPlan::Table { plan, .. } => plan,
-                StatementPlan::Definition => continue,
-            };
+        for plan in statements
+            .iter()
+            .flat_map(|statement| statement.plan.plans())
+        {
             let Err(rejection) = avenger_streaming::split(plan, &events) else {
                 continue;
             };

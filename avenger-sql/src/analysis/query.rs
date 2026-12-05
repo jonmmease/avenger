@@ -597,6 +597,18 @@ impl Pass<'_> {
             .cloned();
         if let Some(table) = scheduled {
             let here = self.statement;
+            // An option of the schedule of the table reads the rows that the table holds:
+            // after a run of the statement, those of that run.
+            if table.statement == here && self.option && table.typed {
+                self.use_name(
+                    path_range,
+                    Definition::Query {
+                        name: table.name.clone(),
+                        definition: Some(table.definition),
+                    },
+                );
+                return self.scan_rows(table.now, name, definition, path_range);
+            }
             let message = match table.statement.cmp(&here) {
                 // The statement of the table has an error already.
                 std::cmp::Ordering::Less => None,
