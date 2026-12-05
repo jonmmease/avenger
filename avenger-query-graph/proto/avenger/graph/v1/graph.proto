@@ -28,6 +28,11 @@ message ChartGraphFile {
   // The values that the document computes from its variables, in the order in which a run
   // computes them: each can read the variables and the values before it.
   repeated ValueFile values = 7;
+  // The schema of an event of the document's log, without the place that the log gives each
+  // event: an encoded `datafusion_common.Schema` of the DataFusion version that
+  // `ChartGraphFile.datafusion` names. It is set when a plan of the file scans the log of the
+  // events. A reader makes an empty log of this schema, and the plans scan its table.
+  optional bytes events = 8;
 }
 
 // A table that the plans scan.
@@ -47,12 +52,14 @@ message ChartFile {
   // The schema of the chart's rows: an encoded `datafusion_common.Schema` of the DataFusion
   // version that `ChartGraphFile.datafusion` names.
   bytes schema = 1;
-  // The chart's rows for empty selections and the first values of the variables.
+  // The chart's rows for empty selections, the first values of the variables, and no event.
   ResultFile first = 2;
   // The chart's plan above the tables of the file: an encoded `datafusion.LogicalPlanNode` of the
   // DataFusion version that `ChartGraphFile.datafusion` names. It is set when the chart reads a
-  // selection, a variable, or a value, and its plan travels. A chart without a plan shows the
-  // chart of `first` for every state of the selections and every value of the variables.
+  // selection, a variable, a value, or the events, and its plan travels. A chart without a plan
+  // shows the chart of `first` for every state of the selections, every value of the variables,
+  // and every event. A plan scans a table of the file by the table's position, as four bytes,
+  // and the log of the events by one byte, `e`.
   optional bytes plan = 3;
 }
 

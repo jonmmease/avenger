@@ -4,7 +4,9 @@
 //! avenger-query-graph's baselines: `tests/baselines/chart_graph/bars.graph` with
 //! `tests/baselines/chart_graph/bars-brushed.chart`, and `tests/baselines/chart_graph/bins.graph`
 //! with `tests/baselines/chart_graph/bins-8.chart`, the chart of the graph's second output for
-//! the variable `bins` at 8.
+//! the variable `bins` at 8. The file `tests/baselines/chart_graph/events.graph` is of a document
+//! whose three cells read the events: through a value, through a temporary table, and in a chart
+//! of the events. It follows the frames of events that a view gives.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -24,6 +26,65 @@ const BINS: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/bins.graph");
 const BINS_8: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/bins-8.chart");
+
+const EVENTS: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/events.graph");
+
+/// The rows of the events of clicks on the bars of the keys `keys`, each after a move, as a view
+/// captures them: a frame of the move, then a frame of the press, the release, and the click.
+fn clicks(keys: &[&str]) -> Vec<Vec<avenger_chart::events::Event>> {
+    use avenger_chart::events::{types, Event};
+    let event = |at: usize, ty: &str, key: Option<&str>| Event {
+        ts: at as i64 * 16_667,
+        ty: ty.to_string(),
+        px: Some(10.0 * at as f64),
+        py: Some(20.0),
+        mark: key.map(|_| "bars".to_string()),
+        instance: key.map(|_| 0),
+        key_texts: key.iter().map(|key| Some(key.to_string())).collect(),
+        plot_marks: vec![Some("bars".to_string())],
+        inverted_texts: vec![None, None],
+        ..Event::default()
+    };
+    let mut frames = Vec::new();
+    for (at, key) in keys.iter().enumerate() {
+        frames.push(vec![event(at, types::CURSOR_MOVED, None)]);
+        frames.push(vec![
+            event(at, types::MOUSE_DOWN, Some(key)),
+            event(at, types::MOUSE_UP, Some(key)),
+            event(at, types::CLICK, Some(key)),
+        ]);
+    }
+    frames
+}
+
+/// The charts of the outputs of `graph`, for no clause and the first values of its variables.
+async fn charts(graph: &ChartGraph) -> Vec<Vec<u8>> {
+    let ran = graph
+        .run(&BTreeMap::new(), &BTreeMap::new(), None)
+        .await
+        .unwrap();
+    ran.iter().map(|batches| chart(batches)).collect()
+}
+
+/// The graph of a document whose cells read the events follows the frames: a move changes no
+/// chart, and each click on another bar changes the three charts.
+async fn follows_events() {
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(EVENTS, &session.state()).unwrap();
+    assert!(graph.reads_events());
+    let mut last = charts(&graph).await;
+    for (at, rows) in clicks(&["a", "b", "c"]).iter().enumerate() {
+        let changed = (graph.push(avenger_chart::events::frame(rows)).await).unwrap();
+        let now = charts(&graph).await;
+        // A frame of a move, then a frame of a click.
+        assert_eq!(changed, at % 2 == 1);
+        for (now, last) in now.iter().zip(&last) {
+            assert_eq!(now != last, changed);
+        }
+        last = now;
+    }
+}
 
 fn brushed() -> BTreeMap<String, Vec<Clause>> {
     let clause = Clause::new("scatter").condition(Condition::Range {
@@ -92,6 +153,18 @@ async fn a_graph_s_file_follows_its_variable_natively() {
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn a_graph_s_file_follows_its_variable_in_a_browser() {
     follows().await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_graph_s_file_follows_the_events_natively() {
+    follows_events().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_graph_s_file_follows_the_events_in_a_browser() {
+    follows_events().await;
 }
 
 /// The session of a page takes the focus of a view and its changes as the bytes that the view
@@ -238,5 +311,43 @@ mod session {
         assert!(session.focus().is_some());
         session.focused(2, None).unwrap();
         assert!(session.focus().is_none());
+    }
+
+    /// The session of a page takes the frames of the events of a view as the bytes that the
+    /// view's `onEvents` gives, and its runs then build the charts of a graph that took the
+    /// frames themselves. A session of a graph that reads no event takes no frame.
+    #[tokio::test]
+    async fn a_session_follows_the_frames_of_the_events_of_a_view() {
+        use avenger_chart_web::events::frame_bytes;
+        let session = GraphSession::new(super::EVENTS).unwrap();
+        assert!(session.reads_events());
+        let state = avenger_sql::bake::baked_session().unwrap().state();
+        let direct = super::ChartGraph::decode(super::EVENTS, &state).unwrap();
+        let charts = |session: &GraphSession| {
+            let inputs = session.inputs();
+            async move {
+                let ran = inputs.run().await.unwrap();
+                ran.into_iter().map(Option::unwrap).collect::<Vec<_>>()
+            }
+        };
+        let first = charts(&session).await;
+        assert_eq!(first, super::charts(&direct).await);
+        let mut changes = 0;
+        for rows in super::clicks(&["a", "b", "b", "c"]) {
+            let bytes = frame_bytes(&rows).unwrap();
+            let changed = session.push(&bytes).unwrap().run().await.unwrap();
+            let frame = avenger_chart::events::frame(&rows);
+            assert_eq!(direct.push(frame).await.unwrap(), changed);
+            assert_eq!(charts(&session).await, super::charts(&direct).await);
+            changes += usize::from(changed);
+        }
+        assert_eq!(changes, 4);
+        assert_ne!(charts(&session).await, first);
+
+        assert!(session.push(b"no stream").is_err());
+        let plain = GraphSession::new(FILE).unwrap();
+        assert!(!plain.reads_events());
+        let bytes = frame_bytes(&super::clicks(&["a"])[0]).unwrap();
+        assert!(plain.push(&bytes).unwrap().run().await.is_err());
     }
 }

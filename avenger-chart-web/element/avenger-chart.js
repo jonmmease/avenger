@@ -68,6 +68,10 @@
 // selection then reads those cells and not the rows, and that first run changes no chart. A page
 // hears each focus as an `avenger-focus` event, whose `detail` is the view's focus,
 // `{ bytes, selection }`.
+// When a query of the graph reads the events of the document, each element of the graph captures
+// the events of its view and gives their frames to the graph, which appends them to its log. The
+// frames apply in their order, and wait while the graph runs. After the frames that change a
+// table that the queries read, the graph runs again, as for a change.
 // Graphs run in avenger-query-web's library, whose module holds this library's exports too. With
 // avenger-chart-web's own library, an element of a graph draws nothing, and the page warns once.
 //
@@ -180,8 +184,9 @@ function frame() {
  * The groups of the page, whose elements share their selections and their variables: the elements
  * of one graph, by the URL of its file, and the elements that name one `group`, by its name. Each
  * holds its elements, the last change of each selection, and the last change of each variable. A
- * graph's group also holds its decoded graph and the charts of its last run once it loads, and
- * whether a run is in progress or due again.
+ * graph's group also holds its decoded graph and the charts of its last run once it loads,
+ * whether a run or a push is in progress or a run is due again, and the frames of events that
+ * wait for the graph.
  */
 const groups = new Map();
 
@@ -198,6 +203,7 @@ function join(key, element) {
       running: false,
       again: false,
       warm: false,
+      frames: [],
     };
     groups.set(key, group);
   }
@@ -275,6 +281,52 @@ async function warm(group) {
     group.running = false;
   }
   if (group.again) rerun(group);
+  else drain(group);
+}
+
+/**
+ * Gives the frames of events that wait in `group` to its graph, in their order, and tells whether
+ * one of them changed a table that the graph's queries read. The caller holds the group's run.
+ */
+async function takeFrames(group) {
+  let changed = false;
+  while (group.frames.length) {
+    try {
+      changed = (await group.graph.push(group.frames.shift())) || changed;
+    } catch (error) {
+      console.warn("avenger-chart: the graph did not take a frame of events", error);
+    }
+  }
+  return changed;
+}
+
+/**
+ * Gives `group`'s graph the frames that wait, unless a run or a push is in progress, which takes
+ * them when it ends, and runs the graph again when a frame changed a table that its queries read.
+ */
+async function drain(group) {
+  if (group.running || !group.frames.length) return;
+  group.running = true;
+  let changed = false;
+  try {
+    changed = await takeFrames(group);
+  } finally {
+    group.running = false;
+  }
+  if (changed || group.again) rerun(group);
+  else if (group.warm) {
+    group.warm = false;
+    warm(group);
+  }
+}
+
+/**
+ * Gives the frame `bytes` of the events of an element's view to the graph of `group`, after the
+ * frames that wait.
+ */
+function pushed(group, bytes) {
+  group.frames.push(bytes);
+  drain(group);
 }
 
 /**
@@ -292,8 +344,9 @@ function applyGroup(view, group) {
 }
 
 /**
- * Runs `group`'s graph, once more for each change that arrives meanwhile, and gives each element
- * whose chart changed its new chart. An element keeps the values of its widgets across the new
+ * Runs `group`'s graph, once more for each change that arrives meanwhile and for the frames of
+ * events that arrive meanwhile and change a table that it reads, and gives each element whose
+ * chart changed its new chart. An element keeps the values of its widgets across the new
  * chart, so a chart that holds a widget beside the marks that read its variable keeps the
  * widget's gesture.
  */
@@ -313,6 +366,7 @@ async function rerun(group) {
         if (bytes && !same(bytes, group.charts[index])) element.setChart(bytes);
       }
       group.charts = charts;
+      if (await takeFrames(group)) group.again = true;
     } while (group.again);
   } catch (error) {
     console.warn("avenger-chart: the graph did not run", error);
@@ -597,6 +651,8 @@ class AvengerChart extends HTMLElement {
           if (this.group) focused(this.group, this, focus.bytes);
           this.dispatchEvent(new CustomEvent("avenger-focus", { detail: focus, bubbles: true }));
         },
+        // The view captures its events only for a graph that reads them.
+        onEvents: this.group?.graph?.readsEvents ? (frame) => pushed(this.group, frame) : undefined,
       });
     } catch (error) {
       canvas.remove();

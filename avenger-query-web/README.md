@@ -1,6 +1,6 @@
 # avenger-query-web
 
-A WebAssembly library that runs a document's queries in a page, so its avenger charts follow the reader's selections and widgets without a server. A host, such as `avenger render` or avenger-cli's Quarto engine, bakes the graph of a document's charts with avenger-query-graph and writes its file: the plans of the charts that read a selection or a variable that a widget sets, the tables that those plans scan, and each chart's rows before anything changes. The page reads the file and runs the plans again when the reader changes a selection or moves a widget, so a chart that a brush filters with `WHERE brush` takes its new rows, and so does a chart that a slider bins with `bin(x, maxbins => bins)`.
+A WebAssembly library that runs a document's queries in a page, so its avenger charts follow the reader's selections and widgets without a server. A host, such as `avenger render` or avenger-cli's Quarto engine, bakes the graph of a document's charts with avenger-query-graph and writes its file: the plans of the charts that read a selection or a variable that a widget sets, the tables that those plans scan, and each chart's rows before anything changes. The page reads the file and runs the plans again when the reader changes a selection or moves a widget, so a chart that a brush filters with `WHERE brush` takes its new rows, and so does a chart that a slider bins with `bin(x, maxbins => bins)`. A file of a document that reads the events of its charts holds the plans that read them, and the page gives the graph the events of its views, so a chart that reads the latest click takes its new rows after a click.
 
 The library holds avenger-chart-web's library, whose exports its module holds too, the chart graph that runs the file, and DataFusion's optimizer, planner, and execution, without SQL or readers of files. A run in a page binds the selections' states and the values of the variables, optimizes, plans, and keeps results as a native run of a query graph does. A call of a mark or a widget that reads a variable travels as the declaration of its function, which the page binds after the run bound the variable, as the session of the script does.
 
@@ -20,6 +20,12 @@ const view = await ChartView.create(canvas, charts[0], {
   onFocus: async (focus) => {
     if (graph.focus(1, focus.bytes)) await graph.run();
   },
+  // The events of the view, for a graph whose queries read them.
+  onEvents: graph.readsEvents
+    ? async (frame) => {
+        if (await graph.push(frame)) redraw(await graph.run());
+      }
+    : undefined,
   reports: "every",
 });
 ```
@@ -28,6 +34,8 @@ const view = await ChartView.create(canvas, charts[0], {
 - `reads` gives the names of the selections that the graph's queries read, and `variableReads` the names of the variables that they read, directly or through a value that the document computes from them, as a `SET` does.
 - `change(bytes)` takes the selections and the variables of a view's change message and returns whether the graph reads one of them. A change that sets only a variable that no query reads returns false, so the page does not run the graph for it. A change holds one value for each variable that it sets, and the call fails for another count, as a window of `avenger view` does.
 - `focus(view, bytes)` takes the focus of a view, the bytes that its `onFocus` gives, with a number that the page gives the view: the selection that is about to move there, where the pointer rests or presses, or none. The graph holds the latest focus and runs with it, and only the view that holds it clears it, so the report that the pointer left one view does not clear the focus of the view that it entered. `undefined` in place of the bytes clears the focus of a view that went away. The call returns whether the latest focus is new and the graph reads its selection. The page then runs the graph once: the run aggregates the rows that the queries filter by the selection into cells, by the cells of a box or by the keys of a point selection, and changes no chart. Each run with the focus reads those cells and not the rows, for the charts that the cells answer, as avenger-query-graph's README describes. A change writes a box by its ends alone, and the graph gives the box its cells again from the grid of the focus, and keeps them when the pointer leaves, so the runs with a focus and the runs without one select the same rows.
+- `readsEvents` tells whether a query of the graph reads the events of the document. A page then creates its views with `onEvents`, which starts the capture of their events.
+- `push(frame)` appends the rows of a frame of events, the bytes that a view's `onEvents` gives, to the log of the document's events, and resolves to whether a table that the graph's queries read changed, so the page runs the graph only then. The file holds no event, so the log starts without one. The frames apply in the order of their calls. A page waits for a push before it runs the graph, and starts no push while a run is in progress, as the element does. The call rejects for bytes of no frame, and for a graph that reads no event.
 - `run()` resolves to each chart's bytes, or `null`, for the clauses and the values that it took, with the latest focus. The first run computes nothing, since the file holds each chart's rows for empty selections and the first values of the variables. A value of another type than its variable is no value of a run, which takes the first value of the variable in its place and does not fail.
 - `ChartView`, `addFonts`, and the element are avenger-chart-web's.
 
