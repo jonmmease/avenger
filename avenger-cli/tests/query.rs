@@ -713,3 +713,79 @@ fn a_path_of_three_names_takes_the_projects_name_as_its_catalog() {
     );
     assert!(stderr.contains("`my-vega`"), "{stderr}");
 }
+
+#[test]
+fn query_reads_the_definitions_of_the_project_in_information_schema() {
+    let (_directory, root) = project();
+    let rows = |sql: &str| {
+        let (status, stdout, stderr) = text(&root, &["query", sql, "--output", "csv"]);
+        assert_eq!((status, stderr.as_str()), (0, ""), "{sql}");
+        stdout
+    };
+    let sql = "FROM INFORMATION_SCHEMA.TABLES |> SELECT table_catalog, table_schema, table_name, table_type, table_file |> ORDER BY table_schema, table_name";
+    assert_eq!(
+        rows(sql),
+        "table_catalog,table_schema,table_name,table_type,table_file\n\
+         vega,public,heavy_by_origin,BASE TABLE,data/summaries.av.sql\n\
+         vega,public,wet_days,VIEW,data/summaries.av.sql\n\
+         vega,vega_datasets,cars,EXTERNAL,data/vega_datasets.av.sql\n\
+         vega,vega_datasets,regions,BASE TABLE,data/regions.av.sql\n\
+         vega,vega_datasets,seattle_weather,BASE TABLE,data/vega_datasets.av.sql\n"
+    );
+    // The path of one schema reads its rows only, and the project's catalog can come first.
+    let names = "|> SELECT table_name |> ORDER BY table_name";
+    let public = "table_name\nheavy_by_origin\nwet_days\n";
+    for path in [
+        "public.INFORMATION_SCHEMA.TABLES",
+        "PUBLIC.information_schema.tables",
+        "vega.public.INFORMATION_SCHEMA.TABLES",
+    ] {
+        assert_eq!(rows(&format!("FROM {path} {names}")), public, "{path}");
+    }
+    assert_eq!(
+        rows(&format!("FROM vega.INFORMATION_SCHEMA.TABLES {names}"))
+            .lines()
+            .count(),
+        6
+    );
+    // The routines of the fixture's module, and the object of `--json`.
+    let sql = "FROM INFORMATION_SCHEMA.ROUTINES |> SELECT routine_schema, routine_name, routine_type, data_type";
+    let (status, value) = json(&root, &["query", sql]);
+    assert_eq!(status, 0);
+    assert_eq!(
+        value["rows"],
+        serde_json::json!([{"routine_schema": "weather", "routine_name": "warm", "routine_type": "FUNCTION", "data_type": "BOOL"}])
+    );
+    // A table that INFORMATION_SCHEMA lacks names the tables that it has.
+    let (status, _, stderr) = text(&root, &["query", "FROM INFORMATION_SCHEMA.PARTITIONS"]);
+    assert_eq!(status, 1);
+    assert!(
+        stderr.contains("Table not found: INFORMATION_SCHEMA.PARTITIONS")
+            && stderr.contains("COLUMN_FIELD_PATHS"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_chart_script_reads_no_information_schema() {
+    let (_directory, root) = project();
+    std::fs::write(
+        root.join("charts/definitions.av.sql"),
+        "FROM INFORMATION_SCHEMA.TABLES",
+    )
+    .unwrap();
+    for args in [
+        &["query", "-f", "charts/definitions.av.sql"][..],
+        &["check", "charts/definitions.av.sql"],
+    ] {
+        // `check` prints its reports on standard output, and `query` on standard error.
+        let (status, stdout, stderr) = text(&root, args);
+        let reports = stdout + &stderr;
+        assert_eq!(status, 1, "{args:?}");
+        assert!(
+            reports.contains("only a query of `avenger query` reads")
+                && reports.contains("avenger query \"FROM INFORMATION_SCHEMA.TABLES\""),
+            "{args:?}: {reports}"
+        );
+    }
+}

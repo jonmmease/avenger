@@ -21,7 +21,7 @@ use std::sync::Arc;
 use avenger_chart::results::is_chart_field;
 use avenger_sql::types::googlesql_name;
 use avenger_sql_language::FileRole;
-use avenger_sql_project::{find_root, qmd::is_document, ProjectFiles, Role};
+use avenger_sql_project::{find_root, information_schema, qmd::is_document, ProjectFiles, Role};
 use datafusion::arrow::{
     array::{Array, ArrayRef, StringArray},
     datatypes::{DataType, Field, Schema, SchemaRef},
@@ -164,7 +164,7 @@ pub async fn run(source: Source, options: &Options, output: &Output) -> Result<S
     let target = match source {
         Source::Text(text) => {
             let project = options.project.as_deref();
-            query_target(project, text, PathBuf::from(QUERY_PATH)).await?
+            query_target(project, text, PathBuf::from(QUERY_PATH), true).await?
         }
         Source::File(file) => file_target(&file).await?,
     };
@@ -232,11 +232,13 @@ pub async fn run(source: Source, options: &Options, output: &Output) -> Result<S
 }
 
 /// The query of the text `text` in the project of `project`, or of the current directory, as a
-/// chart script at [`QUERY_PATH`], whose reports are of the file `file`.
+/// chart script at [`QUERY_PATH`], whose reports are of the file `file`. A query of the command
+/// line, whose `definitions` is true, reads the tables of `INFORMATION_SCHEMA` too.
 async fn query_target(
     project: Option<&Path>,
     text: String,
     file: PathBuf,
+    definitions: bool,
 ) -> Result<Target, String> {
     let mut opened = open(project).await?;
     let stylesheet = opened
@@ -244,6 +246,14 @@ async fn query_target(
         .load_stylesheet()
         .await
         .map_err(|e| e.to_string())?;
+    if definitions {
+        let name = opened.files.manifest().project.name.clone();
+        let schema = opened.loader.default_schema().await;
+        let tables =
+            information_schema::tables(&mut opened.analysis, &opened.state, &name, &schema);
+        (opened.analysis.project_mut()).set_information_schema(tables.clone());
+        opened.loader.set_information_schema(tables).await;
+    }
     opened
         .analysis
         .project_mut()
@@ -292,7 +302,7 @@ async fn file_target(file: &str) -> Result<Target, String> {
             ) {
                 let text = (std::fs::read_to_string(&canonical))
                     .map_err(|error| format!("{file}: {error}"))?;
-                return query_target(Some(&root), text, canonical).await;
+                return query_target(Some(&root), text, canonical, false).await;
             }
         }
     }

@@ -1243,3 +1243,97 @@ fn a_read_of_the_projects_catalog_depends_on_the_script_that_defines_the_table()
     let graph = Graph::new(roots, &|_| None, "public", Some("other"));
     assert!(graph.dependencies("data/derived.sql").is_empty());
 }
+
+/// A table of `INFORMATION_SCHEMA` at `INFORMATION_SCHEMA.TABLES`, whose rows are `(catalog,
+/// schema, name)` of each of `rows`.
+fn information_tables(rows: &[(&str, &str, &str)]) -> avenger_sql::catalog::Table {
+    use datafusion::{
+        arrow::array::StringArray, arrow::record_batch::RecordBatch, datasource::MemTable,
+    };
+    let schema = Arc::new(Schema::new(
+        ["table_catalog", "table_schema", "table_name"]
+            .map(|name| Field::new(name, DataType::Utf8, true))
+            .to_vec(),
+    ));
+    let column = |index: usize| -> Arc<dyn datafusion::arrow::array::Array> {
+        let values = rows.iter().map(|row| [row.0, row.1, row.2][index]);
+        Arc::new(StringArray::from_iter_values(values))
+    };
+    let batch = RecordBatch::try_new(schema.clone(), (0..3).map(column).collect()).unwrap();
+    avenger_sql::catalog::Table {
+        names: names("INFORMATION_SCHEMA.TABLES"),
+        provider: Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap()),
+    }
+}
+
+#[test]
+fn information_schema_is_a_table_of_a_catalog_of_avenger_query_only() {
+    let text = "FROM INFORMATION_SCHEMA.TABLES";
+    let analysis = analyze_chart(
+        &parse(text).syntax(),
+        &named_catalog(),
+        library(),
+        &Options::default(),
+    );
+    let [error] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(
+        error.message,
+        "INFORMATION_SCHEMA.TABLES is a table of the definitions of the project, which only a query of `avenger query` reads"
+    );
+    assert!(error
+        .help
+        .as_deref()
+        .unwrap()
+        .contains("avenger query \"FROM INFORMATION_SCHEMA.TABLES\""));
+
+    // With the tables, the path of a schema filters the rows by their second column, without
+    // regard to case, and the project's catalog can come first.
+    let rows = [
+        ("my-finance", "finance", "orders"),
+        ("my-finance", "public", "notes"),
+    ];
+    let catalog = named_catalog().with_information_schema(vec![information_tables(&rows)]);
+    let all = chart_plan("FROM INFORMATION_SCHEMA.TABLES", &catalog);
+    assert!(!all.contains("Filter"), "{all}");
+    for path in [
+        "FINANCE.information_schema.tables",
+        "`my-finance`.finance.INFORMATION_SCHEMA.TABLES",
+    ] {
+        let plan = chart_plan(&format!("FROM {path}"), &catalog);
+        assert!(plan.contains("Filter: lower("), "{plan}");
+        assert!(plan.contains("Utf8(\"finance\")"), "{plan}");
+    }
+    let analysis = analyze_chart(
+        &parse("FROM INFORMATION_SCHEMA.PARTITIONS").syntax(),
+        &catalog,
+        library(),
+        &Options::default(),
+    );
+    assert_eq!(
+        analysis.diagnostics[0].message,
+        "Table not found: INFORMATION_SCHEMA.PARTITIONS"
+    );
+}
+
+#[test]
+fn a_data_script_defines_nothing_in_information_schema() {
+    for text in [
+        "CREATE SCHEMA information_schema",
+        "CREATE VIEW INFORMATION_SCHEMA.mine AS (FROM finance.orders)",
+    ] {
+        let parse = parse_data(text);
+        let analysis = analyze_data(
+            &parse.syntax(),
+            &named_catalog(),
+            library(),
+            &Options::default(),
+        );
+        assert_eq!(
+            analysis.diagnostics[0].message,
+            "INFORMATION_SCHEMA holds the tables of the definitions of the project, which `avenger query` reads, and a data script defines nothing in it",
+            "{text}"
+        );
+    }
+}
