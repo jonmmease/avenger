@@ -982,6 +982,7 @@ fn a_memory_catalog_holds_schemas_and_definitions() {
         file: "data/sources.sql".to_string(),
         range: TextRange::new(0.into(), 10.into()),
         description: Some("Sales".to_string()),
+        column_descriptions: Vec::new(),
     };
     let catalog = MemoryCatalog::new()
         .with_schema(&["finance", "orders"], sales())
@@ -1166,4 +1167,98 @@ CREATE VIEW v AS (FROM m.everything())";
         .collect();
     // The import checks the body of the function, and the call plans it.
     assert_eq!(reads, [("m", names("t")), ("m.everything()", names("t"))]);
+}
+
+/// The descriptions of the columns of the definition of `text` at `index`.
+fn column_descriptions(text: &str, index: usize) -> Vec<(String, String)> {
+    let analysis = analyze(text);
+    assert_ok(&analysis);
+    analysis.definitions[index].column_descriptions.clone()
+}
+
+fn described(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    (pairs.iter())
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .collect()
+}
+
+#[test]
+fn a_table_holds_the_descriptions_of_its_columns() {
+    // A column list describes its columns.
+    let text = "CREATE EXTERNAL TABLE e (region STRING OPTIONS (description = 'The region'), month INT64, amount FLOAT64)
+OPTIONS (format = 'CSV', uris = ['e.csv'])";
+    assert_eq!(
+        column_descriptions(text, 0),
+        described(&[("region", "The region")])
+    );
+    // An ALTER describes the columns of a table without a column list.
+    let text = "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);
+ALTER TABLE e
+ALTER COLUMN month SET OPTIONS (description = 'The month'),
+ALTER COLUMN Amount SET OPTIONS (description = 'The amount')";
+    assert_eq!(
+        column_descriptions(text, 0),
+        described(&[("month", "The month"), ("amount", "The amount")])
+    );
+    // An ALTER replaces the description of a column list, and a later ALTER an earlier one.
+    let text = "CREATE TABLE w (a INT64 OPTIONS (description = 'old'), b INT64 OPTIONS (description = 'b'))
+AS (FROM t |> SELECT month AS a, month AS b);
+ALTER TABLE w ALTER COLUMN a SET OPTIONS (description = 'new');
+ALTER TABLE w ALTER COLUMN b SET OPTIONS (description = 'newer')";
+    assert_eq!(
+        column_descriptions(text, 0),
+        described(&[("a", "new"), ("b", "newer")])
+    );
+    // A LOAD DATA describes its columns, and its appends keep them.
+    let text = "LOAD DATA OVERWRITE l (region STRING OPTIONS (description = 'The region'), month INT64, amount FLOAT64)
+FROM FILES (format = 'CSV', uris = ['l.csv']);
+LOAD DATA INTO l FROM FILES (format = 'CSV', uris = ['m.csv'])";
+    assert_eq!(
+        column_descriptions(text, 1),
+        described(&[("region", "The region")])
+    );
+}
+
+#[test]
+fn an_alter_describes_a_column_of_an_earlier_table_of_its_script() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "ALTER TABLE e ALTER COLUMN month SET OPTIONS (description = 'The month');
+CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv'])",
+            "e",
+            "Table e is defined by a later statement of this script, and ALTER TABLE follows the statement that defines its table",
+        ),
+        (
+            "ALTER TABLE t ALTER COLUMN month SET OPTIONS (description = 'The month')",
+            "t",
+            "Table t is not a table of this script, and ALTER TABLE describes the columns of a table that an earlier statement of this script defines",
+        ),
+        (
+            "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);
+ALTER TABLE e ALTER COLUMN day SET OPTIONS (description = 'The day')",
+            "day",
+            "Table e has no column day",
+        ),
+        (
+            "CREATE VIEW v AS (FROM t);
+ALTER TABLE v ALTER COLUMN month SET OPTIONS (description = 'The month')",
+            "v",
+            "v is a view, and ALTER TABLE describes the columns of a table",
+        ),
+        (
+            "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);
+ALTER TABLE e ALTER COLUMN month SET OPTIONS (resolution = 'union')",
+            "resolution",
+            "resolution is an option of a DECLARE ... SELECTION",
+        ),
+        (
+            "LOAD DATA OVERWRITE l FROM FILES (format = 'CSV', uris = ['l.csv']);
+LOAD DATA INTO l (region STRING OPTIONS (description = 'x'), month INT64, amount FLOAT64) FROM FILES (format = 'CSV', uris = ['m.csv'])",
+            "OPTIONS (description = 'x')",
+            "LOAD DATA INTO l appends to the table of an earlier statement, which gives the descriptions of its columns",
+        ),
+    ];
+    for (text, at, message) in cases {
+        assert_eq!(error(text), (*at, message.to_string()), "{text}");
+    }
 }

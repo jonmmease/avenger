@@ -120,6 +120,9 @@ pub struct TableDefinition {
     /// The range of the statement that defines it, in the text of `file`.
     pub range: TextRange,
     pub description: Option<String>,
+    /// The descriptions of the columns of a table, as the names of the columns and their
+    /// descriptions.
+    pub column_descriptions: Vec<(String, String)>,
 }
 
 /// Where the pass looks up the tables of a script. The catalog of a data script's analysis holds
