@@ -100,6 +100,52 @@ export class ChartGraph {
         }
     }
     /**
+     * The time where the graph next wants a tick, in milliseconds on the clock of the times
+     * that the page gives `tick`, for a graph that wants no tick at each frame: the earliest
+     * end of a period of its statements on a schedule. A time that passed, as 0 is before
+     * the first tick, asks for a tick at once. `undefined` for a graph that wants a tick at
+     * each frame, and for one without a statement on a schedule. A page asks again after
+     * each tick.
+     * @returns {number | undefined}
+     */
+    get nextTick() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.chartgraph_nextTick(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r2 = getDataViewMemory0().getFloat64(retptr + 8 * 1, true);
+            return r0 === 0 ? undefined : r2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Appends the rows of the frames `frames`, each as a view's `onEvents` gives it, to the
+     * log of the document's events, in their order, and resolves to whether a table that the
+     * graph's queries read changed, so the page runs the graph now. The queries take the rows
+     * of the frames of one call once, so a page gives the frames that it holds together. The
+     * frames of a page apply in the order of their calls. A page waits for a push before it
+     * runs the graph, so the run reads the rows of the frames. Rejects for bytes of no frame,
+     * with no frame of the call in the log, and for a graph that reads no event.
+     * @param {Uint8Array[]} frames
+     * @returns {Promise<any>}
+     */
+    push(frames) {
+        const ptr0 = passArrayJsValueToWasm0(frames, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.chartgraph_push(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
+     * Whether a query of the graph reads the events of the document. A page then creates the
+     * graph's views with `onEvents`, and gives each frame to `push`.
+     * @returns {boolean}
+     */
+    get readsEvents() {
+        const ret = wasm.chartgraph_readsEvents(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * The names of the selections that the graph's queries read, so a page runs the graph when
      * one of them changes.
      * @returns {string[]}
@@ -126,6 +172,35 @@ export class ChartGraph {
     run() {
         const ret = wasm.chartgraph_run(this.__wbg_ptr);
         return ret;
+    }
+    /**
+     * A tick of the graph at the time `at`, in milliseconds on a clock of the page that does
+     * not go back, as `performance.now()` is: runs the statements on a schedule that are due
+     * at that time, in the order of the document, each with the values of that time, and
+     * resolves to whether one gave its variable another value or its table other rows, so
+     * the page runs the graph now. Each tick is a frame, so each statement of each frame is
+     * due, and a statement with a period of milliseconds is due when the time reaches the
+     * start of its period plus the period. A page gives the graph the frames of events that
+     * it holds before a tick, and waits for a tick before the next one. The first run or
+     * the first tick of a graph runs each statement of each frame and each statement with
+     * `immediate`, a statement of a period without it first runs when its first period ends,
+     * and a run for another reason runs none.
+     * @param {number} at
+     * @returns {Promise<any>}
+     */
+    tick(at) {
+        const ret = wasm.chartgraph_tick(this.__wbg_ptr, at);
+        return ret;
+    }
+    /**
+     * Whether the graph wants a tick at each frame that the page draws, as it does for a
+     * statement on a schedule, a `SET` or a temporary table with `OPTIONS (every = ...)`, of
+     * each frame. A page asks again after each tick.
+     * @returns {boolean}
+     */
+    get ticksEachFrame() {
+        const ret = wasm.chartgraph_ticksEachFrame(this.__wbg_ptr);
+        return ret !== 0;
     }
     /**
      * The names of the variables that the graph's queries read, directly or through a value
@@ -1126,7 +1201,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_146324(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_147701(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1160,7 +1235,7 @@ function __wbg_get_imports() {
                     const a = state0.a;
                     state0.a = 0;
                     try {
-                        return __wasm_bindgen_func_elem_146324(a, state0.b, arg0, arg1);
+                        return __wasm_bindgen_func_elem_147701(a, state0.b, arg0, arg1);
                     } finally {
                         state0.a = a;
                     }
@@ -1922,28 +1997,28 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, arg2, arg3, arg4);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 17689, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_78140);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 18136, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_81163);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 27943, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_146314);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 28249, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_147691);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 17349, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_75999);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Array<any>")], shim_idx: 17793, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_79007);
             return ret;
         },
         __wbindgen_generic_0000000000000004: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 17349, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_75999_23);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [NamedExternref("Event")], shim_idx: 17793, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_79007_28);
             return ret;
         },
         __wbindgen_generic_0000000000000005: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 23965, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
-            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_118141);
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 22422, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            const ret = makeMutClosure(arg0, arg1, __wasm_bindgen_func_elem_106742);
             return ret;
         },
         __wbindgen_generic_0000000000000006: function(arg0) {
@@ -1986,30 +2061,30 @@ function __wbg_get_imports() {
     };
 }
 
-function __wasm_bindgen_func_elem_118141(arg0, arg1) {
-    wasm.__wasm_bindgen_func_elem_118141(arg0, arg1);
+function __wasm_bindgen_func_elem_106742(arg0, arg1) {
+    wasm.__wasm_bindgen_func_elem_106742(arg0, arg1);
 }
 
-function __wasm_bindgen_func_elem_78140(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_78140(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_81163(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_81163(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_75999(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_75999(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_79007(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_79007(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_75999_23(arg0, arg1, arg2) {
-    wasm.__wasm_bindgen_func_elem_75999_23(arg0, arg1, arg2);
+function __wasm_bindgen_func_elem_79007_28(arg0, arg1, arg2) {
+    wasm.__wasm_bindgen_func_elem_79007_28(arg0, arg1, arg2);
 }
 
-function __wasm_bindgen_func_elem_146324(arg0, arg1, arg2, arg3) {
-    wasm.__wasm_bindgen_func_elem_146324(arg0, arg1, arg2, arg3);
+function __wasm_bindgen_func_elem_147701(arg0, arg1, arg2, arg3) {
+    wasm.__wasm_bindgen_func_elem_147701(arg0, arg1, arg2, arg3);
 }
 
-function __wasm_bindgen_func_elem_146314(arg0, arg1, arg2) {
+function __wasm_bindgen_func_elem_147691(arg0, arg1, arg2) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        wasm.__wasm_bindgen_func_elem_146314(retptr, arg0, arg1, arg2);
+        wasm.__wasm_bindgen_func_elem_147691(retptr, arg0, arg1, arg2);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         if (r1) {
@@ -2270,6 +2345,16 @@ function passArray8ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 1, 1) >>> 0;
     getUint8ArrayMemory0().set(arg, ptr / 1);
     WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArrayJsValueToWasm0(array, malloc) {
+    const ptr = malloc(array.length * 4, 4) >>> 0;
+    for (let i = 0; i < array.length; i++) {
+        const add = addToExternrefTable0(array[i]);
+        getDataViewMemory0().setUint32(ptr + 4 * i, add, true);
+    }
+    WASM_VECTOR_LEN = array.length;
     return ptr;
 }
 
