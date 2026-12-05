@@ -166,7 +166,7 @@ impl EventLog {
     }
 
     /// The events after the first `from`, in batches.
-    pub(crate) async fn events_after(&self, from: usize) -> Vec<RecordBatch> {
+    pub async fn events_after(&self, from: usize) -> Vec<RecordBatch> {
         let batches = self.inner.table.batches[0].read().await;
         let mut out = Vec::new();
         let mut at = 0;

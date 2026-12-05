@@ -954,7 +954,9 @@ impl Pass<'_> {
         let mut warned = HashSet::new();
         for statement in statements {
             let plan = match &statement.plan {
-                StatementPlan::Query(plan) | StatementPlan::Variable { plan, .. } => plan,
+                StatementPlan::Query(plan)
+                | StatementPlan::Variable { plan, .. }
+                | StatementPlan::Table { plan, .. } => plan,
                 StatementPlan::Definition => continue,
             };
             let Err(rejection) = avenger_streaming::split(plan, &events) else {

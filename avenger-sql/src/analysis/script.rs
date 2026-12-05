@@ -117,11 +117,45 @@ pub fn statement_placeholder(name: &str, index: usize) -> String {
     format!("{STATEMENT}{index}_{name}")
 }
 
+/// The prefix of the name of the placeholder of the value that a variable held when the latest
+/// tick began.
+const PREVIOUS: &str = "__prev_";
+
+/// The name of the placeholder of the value that the variable `name` with a schedule held when
+/// the latest tick began, as its `DECLARE` writes the name, without its `$`: what
+/// `avenger.previous.name` reads in an expression. Before the first tick, it is the value that
+/// the variable has before its `SET` with a schedule.
+pub fn previous_placeholder(name: &str) -> String {
+    format!("{PREVIOUS}{name}")
+}
+
 /// Whether `id`, the id of a placeholder with or without its `$`, is that of the value of a
-/// variable, as [`variable_placeholder`] and [`statement_placeholder`] name them.
+/// variable, as [`variable_placeholder`], [`statement_placeholder`], and
+/// [`previous_placeholder`] name them.
 pub fn is_variable_placeholder(id: &str) -> bool {
     let id = id.trim_start_matches('$');
-    id.starts_with(VARIABLE) || id.starts_with(STATEMENT)
+    id.starts_with(VARIABLE) || id.starts_with(STATEMENT) || id.starts_with(PREVIOUS)
+}
+
+/// Whether the `OPTIONS` clause `options` names `every`, the period of a schedule.
+pub(super) fn names_every(options: &avenger_sql_syntax::SyntaxNode) -> bool {
+    (options.children())
+        .filter_map(ast::OptionEntry::cast)
+        .filter_map(|entry| entry.name()?.text())
+        .any(|name| name.eq_ignore_ascii_case("every"))
+}
+
+/// Whether `stmt` is a statement with a schedule: a `SET` or a `CREATE TEMP TABLE` whose
+/// `OPTIONS` name `every`.
+pub(super) fn has_schedule(stmt: &ast::Stmt) -> bool {
+    let options = match stmt {
+        ast::Stmt::SetStmt(set) => set.options().map(|options| options.syntax().clone()),
+        ast::Stmt::CreateTableStmt(create) => {
+            create.options().map(|options| options.syntax().clone())
+        }
+        _ => None,
+    };
+    options.is_some_and(|options| names_every(&options))
 }
 
 /// The kind of a temporary function.
@@ -389,7 +423,10 @@ impl Pass<'_> {
                 }
             },
         };
-        let schedule = self.schedule(set, &variables);
+        let schedule = match set.options() {
+            Some(options) => self.schedule(options.syntax(), Some(&variables)),
+            None => None,
+        };
         let (every, events) = match schedule {
             Some((every, events)) => (Some(every), events),
             None => (None, false),
@@ -418,21 +455,38 @@ impl Pass<'_> {
         plans
     }
 
-    /// The schedule of a `SET` of `variables`, from its `OPTIONS`: `every`, a whole number of
-    /// milliseconds or `'frame'`, and whether `events` asks for a row of the table of events
-    /// for each new value. `OPTIONS` that give no schedule are an error, and the statement then
-    /// has none.
-    fn schedule(&mut self, set: &ast::SetStmt, variables: &[Variable]) -> Option<(Every, bool)> {
-        let options = set.options()?;
+    /// The schedule of a statement, from its `OPTIONS` clause `options`: `every`, a whole
+    /// number of milliseconds or `'frame'`, and, for a `SET` of `variables`, whether `events`
+    /// asks for a row of the table of events for each new value. A temporary table has no
+    /// `variables`, and takes `every` only. `OPTIONS` that give no schedule are an error, and
+    /// the statement then has none.
+    fn schedule(
+        &mut self,
+        options: &avenger_sql_syntax::SyntaxNode,
+        variables: Option<&[Variable]>,
+    ) -> Option<(Every, bool)> {
+        let what = match variables {
+            Some(_) => "SET",
+            None => "table",
+        };
         let mut every = None;
         let mut events = None;
         let mut named = false;
-        for entry in (options.syntax().children()).filter_map(ast::OptionEntry::cast) {
+        for entry in (options.children()).filter_map(ast::OptionEntry::cast) {
             let Some(name) = entry.name() else {
                 continue;
             };
             let (text, at) = (name.text().unwrap_or_default(), name.syntax().text_range());
+            if text.eq_ignore_ascii_case("events") && variables.is_none() {
+                self.error(
+                    at,
+                    "the rows of a table with a schedule are no rows of the events: `events` \
+                     is an option of a SET with a schedule",
+                );
+                continue;
+            }
             if text.eq_ignore_ascii_case("events") {
+                let variables = variables.unwrap_or_default();
                 let value = match entry.expr() {
                     Some(ast::Expr::Literal(literal)) => match literal.kind() {
                         Some(ast::LiteralKind::True) => Some(true),
@@ -465,15 +519,18 @@ impl Pass<'_> {
                 continue;
             }
             if !text.eq_ignore_ascii_case("every") {
-                self.error(
-                    at,
-                    format!("a SET takes the options `every` and `events`, not `{text}`"),
-                );
+                let message = match variables {
+                    Some(_) => {
+                        format!("a SET takes the options `every` and `events`, not `{text}`")
+                    }
+                    None => format!("a temporary table takes the option `every`, not `{text}`"),
+                };
+                self.error(at, message);
                 named = true;
                 continue;
             }
             if named {
-                self.error(at, "a SET sets `every` once");
+                self.error(at, format!("a {what} sets `every` once"));
                 continue;
             }
             named = true;
@@ -502,9 +559,11 @@ impl Pass<'_> {
         }
         if !named {
             self.error(
-                options.syntax().text_range(),
-                "the OPTIONS of a SET hold its schedule: give them `every`, a number of \
-                 milliseconds or 'frame', as in `OPTIONS (every = 1000)`",
+                options.text_range(),
+                format!(
+                    "the OPTIONS of a {what} hold its schedule: give them `every`, a number of \
+                     milliseconds or 'frame', as in `OPTIONS (every = 1000)`"
+                ),
             );
         }
         every.map(|every| (every, events == Some(true)))
@@ -641,6 +700,20 @@ impl Pass<'_> {
             }
         }
         let mut errors = Vec::new();
+        // The value of a tick before is that of a variable with a schedule.
+        let previous = std::mem::take(&mut self.previous_reads);
+        for (name, at) in &previous {
+            if !first.iter().any(|(known, _)| known == name) {
+                errors.push((
+                    *at,
+                    format!(
+                        "`{name}` has no SET with a schedule, so it has no value of a tick \
+                         before: `avenger.previous.{name}` is the value that a variable with a \
+                         SET with `OPTIONS (every = ...)` held when the latest tick began"
+                    ),
+                ));
+            }
+        }
         for (name, statement) in first {
             for (set, at) in sets {
                 if set == name && !statement.contains_range(*at) {
@@ -667,7 +740,8 @@ impl Pass<'_> {
                 let above = used.range.end() <= statement.start();
                 let declares = *definition == Some(used.range);
                 let assigned = sets.iter().any(|(_, at)| *at == used.range)
-                    || widgets.iter().any(|widget| widget.target == used.range);
+                    || widgets.iter().any(|widget| widget.target == used.range)
+                    || previous.iter().any(|(_, at)| *at == used.range);
                 if variable == name && above && !declares && !assigned {
                     errors.push((
                         used.range,
@@ -694,14 +768,16 @@ impl Pass<'_> {
         )))
     }
 
-    /// A `CREATE TEMP TABLE`: the table of its query, or an empty table of its columns.
-    pub(super) fn create_table(&mut self, create: &ast::CreateTableStmt) {
+    /// A `CREATE TEMP TABLE`: the table of its query, or an empty table of its columns, which
+    /// the statements after it read as a view, or, with `OPTIONS (every = ...)`, a table with
+    /// a schedule, whose plan the statement has.
+    pub(super) fn create_table(&mut self, create: &ast::CreateTableStmt) -> StatementPlan {
         let range = create.syntax().text_range();
         let Some(path) = create.name_path() else {
-            return;
+            return StatementPlan::Definition;
         };
         let Some(names) = path.names() else {
-            return;
+            return StatementPlan::Definition;
         };
         let path_range = path.syntax().text_range();
         if create.scope_kind() != Some(CreateScope::Temp) {
@@ -709,19 +785,43 @@ impl Pass<'_> {
                 range,
                 "avenger-sql creates temporary tables only, with CREATE TEMP TABLE",
             );
-            return;
+            return StatementPlan::Definition;
         }
         let name = names.join(".");
         let existing =
             (self.temp_tables.iter()).position(|table| table.name.eq_ignore_ascii_case(&name));
-        if existing.is_some() && create.if_not_exists() {
-            return;
-        }
         // A table of files of the script has its name too.
         let file_table = (self.data_tables.iter()).any(|table| same_path(&table.names, &names));
+        if let Some(options) = create.options() {
+            let scheduled = names_every(options.syntax());
+            let every = self
+                .schedule(options.syntax(), None)
+                .map(|(every, _)| every);
+            if scheduled {
+                if existing.is_some() || file_table {
+                    self.error(path_range, format!("Table {name} already exists"));
+                    return StatementPlan::Definition;
+                }
+                return self.scheduled_table(create, name, path_range, every);
+            }
+        }
+        if existing.is_some() && create.if_not_exists() {
+            return StatementPlan::Definition;
+        }
         if (existing.is_some() && !create.or_replace()) || file_table {
             self.error(path_range, format!("Table {name} already exists"));
-            return;
+            return StatementPlan::Definition;
+        }
+        let scheduled = &self.scheduled;
+        if (scheduled.iter()).any(|table| table.name.eq_ignore_ascii_case(&name)) {
+            self.error(
+                path_range,
+                format!(
+                    "`{name}` is a table with a schedule, which is the one table of its name: \
+                     no other statement creates it"
+                ),
+            );
+            return StatementPlan::Definition;
         }
         // A column with an error leaves the list, and the table keeps its other columns, so its
         // reads add no errors.
@@ -740,15 +840,15 @@ impl Pass<'_> {
             }
             (None, Some(columns)) => match self.empty_table(&columns, range) {
                 Some(rows) => rows,
-                None => return,
+                None => return StatementPlan::Definition,
             },
             (None, None) => {
                 self.error(range, "CREATE TEMP TABLE takes columns or AS and a query");
-                return;
+                return StatementPlan::Definition;
             }
         };
         if rows.plan.is_none() {
-            return;
+            return StatementPlan::Definition;
         }
         if let Some(existing) = existing {
             self.temp_tables.remove(existing);
@@ -759,6 +859,99 @@ impl Pass<'_> {
             rows,
             recursion: None,
         });
+        StatementPlan::Definition
+    }
+
+    /// The temporary table `name` with a schedule, of the statement `create`, whose period is
+    /// `every`, or `None` after an error of its `OPTIONS`. The query of the statement is the
+    /// plan of the table, with the columns of its column list, and the statements after it
+    /// read the rows that the table holds, by its stand-in.
+    fn scheduled_table(
+        &mut self,
+        create: &ast::CreateTableStmt,
+        name: String,
+        path_range: TextRange,
+        every: Option<Every>,
+    ) -> StatementPlan {
+        let range = create.syntax().text_range();
+        if create.or_replace() || create.if_not_exists() {
+            self.error(
+                range,
+                "a table with a schedule takes no OR REPLACE and no IF NOT EXISTS: it is the \
+                 one table of its name",
+            );
+        }
+        let Some(list) = create.column_list() else {
+            self.error(
+                path_range,
+                format!(
+                    "a table with a schedule takes its columns, as in `CREATE TEMP TABLE {name} \
+                     (x INT64) OPTIONS (every = 16) AS (...)`: a statement reads \
+                     `avenger.previous.{name}` before the statement of the table ran"
+                ),
+            );
+            return StatementPlan::Definition;
+        };
+        let columns: Vec<_> = (column_list(&list, self.type_options, &mut self.diagnostics)
+            .into_iter())
+        .map(|column| column.typed())
+        .collect();
+        let Some(query) = create.query() else {
+            self.error(
+                range,
+                "a table with a schedule takes AS and a query, which gives its rows at each tick",
+            );
+            return StatementPlan::Definition;
+        };
+        let rows = self.query(&query);
+        let rows = self.typed_columns(rows, &columns, range);
+        let statement = self.statement;
+        let Some(table) = (self
+            .scheduled
+            .iter()
+            .find(|table| table.statement == statement))
+        .cloned() else {
+            return StatementPlan::Definition;
+        };
+        // The statements after this one read the rows that the table holds, whether its query
+        // has an error or not.
+        let held = self.scan_rows(table.now.clone(), name.clone(), path_range, path_range);
+        self.temp_tables.push(WithName {
+            name: name.clone(),
+            definition: path_range,
+            rows: held,
+            recursion: None,
+        });
+        let plan = match super::rows::finish(&mut self.qualifiers, rows) {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return StatementPlan::Definition,
+            Err(error) => {
+                self.datafusion_error(range, error);
+                return StatementPlan::Definition;
+            }
+        };
+        match every {
+            Some(every) => StatementPlan::Table {
+                name,
+                schema: table.now.schema(),
+                plan,
+                every,
+            },
+            None => StatementPlan::Definition,
+        }
+    }
+
+    /// The placeholder of the value that the script variable `name` held when the latest tick
+    /// began, when the script declares the variable: `avenger.previous.name`, read at `range`.
+    pub(super) fn previous_variable(&mut self, name: &str, range: TextRange) -> Option<Expr> {
+        let variable = self.use_variable(name, range)?;
+        self.previous_reads.push((variable.name.clone(), range));
+        let id = format!("${}", previous_placeholder(&variable.name));
+        let field = Arc::new(Field::new(id.clone(), variable.ty.clone(), true));
+        Some(Expr::Placeholder(Placeholder::new_with_field(
+            id,
+            Some(field),
+        )))
     }
 
     /// The rows of the empty table of `columns`, or `None` with an error at `range`.
@@ -1633,11 +1826,14 @@ impl Pass<'_> {
     /// The rows of the table at `names` as a source: a pipe `WITH` name, a temporary table, or a
     /// table of the catalog.
     pub(super) fn table_rows(&mut self, names: &[String], range: TextRange) -> Rows {
+        let name = names.last().cloned().unwrap_or_default();
+        if let Some(rows) = self.previous_table(names, range, range, name.clone(), range) {
+            return rows;
+        }
         if let Some(table) = self.temp_table(names, range) {
             let alias = Some((names.last().cloned().unwrap_or_default(), range));
             return self.close(table.rows, alias, false, range);
         }
-        let name = names.last().cloned().unwrap_or_default();
         self.stored_table(names, range, name, range)
     }
 

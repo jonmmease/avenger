@@ -9,6 +9,9 @@
 //! A value with a [`ChartSchedule`] is that of a statement on a schedule: the graph holds it
 //! between the ticks of its period, a run computes it at no other time, and [`ChartGraph::tick`]
 //! runs the statements that a host says are due.
+//! [`ChartGraph::with_tables`] names the temporary tables with a schedule of the document, each
+//! a [`ChartTable`]: the graph holds the rows of each between the ticks, in a [`TableRows`] that
+//! the plans scan, and a tick gives a table the rows of the plan of its statement.
 //! A live graph can take the log of the events of its document: each plan that scans the log's
 //! table runs as the fronts of avenger-streaming and the rest of the plan over their tables, and
 //! [`ChartGraph::push`] gives the graph the events of a frame.
@@ -66,12 +69,13 @@ use datafusion::{
 use datafusion_proto_common as protobuf;
 use prost::Message;
 
+pub use crate::scheduled::{NewEvents, Scheduled, TableRows};
 use crate::{
     cut::{cut_requests, cut_schema, kept_table, scan_under, CutSource, Kept},
     graph::{Nodes, QueryGraph, QueryNode},
     proto::{
-        self, ChartFile, ChartGraphFile, OrderFile, ResultFile, ScheduleFile, SelectionFile,
-        TableFile, ValueFile, VariableFile,
+        self, ChartFile, ChartGraphFile, OrderFile, ResultFile, ScheduleFile, ScheduledTableFile,
+        SelectionFile, TableFile, ValueFile, VariableFile,
     },
     run::{node_key, projected, resolve, versions, Inputs},
     store::{ResultStore, StoreConfig},
@@ -79,7 +83,7 @@ use crate::{
 };
 
 /// The version of a graph's file, which a reader checks before it reads the rest.
-pub const FILE_VERSION: u32 = 8;
+pub const FILE_VERSION: u32 = 9;
 
 /// The bytes of the results that a baked graph's store keeps, and of the largest that it keeps.
 const STORE: StoreConfig = StoreConfig {
@@ -279,12 +283,47 @@ pub enum Period {
 /// With `events`, a graph whose plans read the events adds a row of the type `set` to its log
 /// for each new value that a run of the statement gives the variable, with the name of the
 /// variable and the value as text, after the tick of the run.
+///
+/// `previous` is the placeholder, without `$`, of the value that the variable held when the
+/// latest tick of the graph began, which any plan of the graph can read. The values of one
+/// variable have one such placeholder.
+///
+/// `new_events` is the events since the last tick of the statement, whose table the plan of
+/// the value scans: the graph gives the table its events before each run of the statement.
+/// The values of one statement share it.
 #[derive(Clone, Debug)]
 pub struct ChartSchedule {
     pub statement: usize,
     pub period: Period,
     pub first: ScalarValue,
     pub events: bool,
+    pub previous: Option<String>,
+    pub new_events: Option<NewEvents>,
+}
+
+/// A temporary table with a schedule of a document, as `CREATE TEMP TABLE ... OPTIONS (every =
+/// ...) AS (query)` is: its name, the rows `rows` that the graph holds of it, and the plan
+/// `plan` of its query, whose rows are the rows of the table after a run of its statement.
+/// The plans of the graph, the table's own among them, scan the tables of `rows`: that of the
+/// rows of now, and that of the rows that the table held when the latest tick of the graph
+/// began.
+///
+/// `statement` is the position of its statement among the document's statements on a
+/// schedule, as [`ChartSchedule::statement`] is, and `period` is its period. `values` is the
+/// number of the graph's values that stand before the statement: a run computes them, then
+/// the statement runs when it is due, and the values after it read its rows.
+///
+/// `new_events` is the events since the last tick of the statement, as
+/// [`ChartSchedule::new_events`] is.
+#[derive(Clone, Debug)]
+pub struct ChartTable {
+    pub name: String,
+    pub rows: TableRows,
+    pub plan: LogicalPlan,
+    pub statement: usize,
+    pub period: Period,
+    pub values: usize,
+    pub new_events: Option<NewEvents>,
 }
 
 /// The file of a baked graph, with the number of its charts that travel with their plans, which
@@ -569,6 +608,8 @@ struct Travel<'a> {
     tables: &'a [BakedTable],
     /// The table of the graph's events, which a plan that reads them scans.
     events: Option<Arc<dyn TableProvider>>,
+    /// The tables that the graph holds between the ticks of its statements on a schedule.
+    held: Vec<Arc<dyn TableProvider>>,
     fields: &'a BTreeMap<String, Option<Vec<String>>>,
     hosts: Hosts,
     context: TaskContext,
@@ -590,7 +631,7 @@ impl Travel<'_> {
         let providers = (with_plan.iter())
             .map(|table| self.tables[*table].provider.clone())
             .collect();
-        let codec = PlanCodec::new(self.hosts.clone(), providers);
+        let codec = PlanCodec::new(self.hosts.clone(), providers).with_held(self.held.clone());
         let codec = match &self.events {
             Some(events) => codec.with_events(events.clone()),
             None => codec,
@@ -629,6 +670,25 @@ struct Value {
     first: Option<ScalarValue>,
     graph: Option<QueryGraph>,
     schedule: Option<Schedule>,
+    /// The placeholder of the value of the variable as the latest tick began, without `$`, of
+    /// a value with a schedule.
+    previous: Option<String>,
+    /// The events since the last tick of the statement of a value with a schedule.
+    new_events: Option<NewEvents>,
+}
+
+/// A temporary table with a schedule of a graph: its name, the rows that the graph holds of
+/// it, the graph of its plan, when it has one, its schedule, the number of the graph's values
+/// that stand before its statement, and the events since the last tick of its statement. A
+/// table without a plan, as in a file whose plan did not travel, has no row.
+#[derive(Clone)]
+struct Table {
+    name: String,
+    rows: TableRows,
+    graph: Option<QueryGraph>,
+    schedule: Schedule,
+    values: usize,
+    new_events: Option<NewEvents>,
 }
 
 /// The schedule of a value: the position of its statement among the statements on a schedule,
@@ -641,11 +701,25 @@ struct Schedule {
 }
 
 /// What a graph holds of its statements on a schedule: whether each ran once, as the start of
-/// the graph does, and the value of each that ran, by its placeholder without `$`.
+/// the graph does, the value of each that ran, by its placeholder without `$`, the value that
+/// each variable held when the latest tick began, by the placeholder of that value, and the
+/// positions of the tables whose rows changed since the latest tick began.
 #[derive(Default)]
 struct Held {
     started: bool,
     values: HashMap<String, ScalarValue>,
+    previous: HashMap<String, ScalarValue>,
+    moved: BTreeSet<usize>,
+}
+
+/// What the statements on a schedule of a computation of a run's inputs did, up to its end or
+/// its error: whether one gave its variable another value or its table other rows, and the new
+/// values of the variables whose schedules ask for a row of the events, each with the name of
+/// its variable, in the order of the values.
+#[derive(Default)]
+struct Walked {
+    changed: bool,
+    rows: Vec<(String, ScalarValue)>,
 }
 
 impl Value {
@@ -662,6 +736,8 @@ impl Value {
             period: schedule.period,
             first: first.clone(),
             events: schedule.events,
+            previous: self.previous.clone(),
+            new_events: self.new_events.clone(),
         }))
     }
 }
@@ -690,38 +766,44 @@ impl Due<'_> {
 /// Where the plans of a graph read their rows.
 #[derive(Clone)]
 enum Source {
-    /// The sources of the charts' plans `plans` and of the values' plans `values`, which the
-    /// graph compiled on `store` in `state`.
+    /// The sources of the charts' plans `plans`, of the values' plans `values`, and of the
+    /// plans `scheduled` of the tables with a schedule, which the graph compiled on `store` in
+    /// `state`.
     Live {
         store: ResultStore,
         state: SessionState,
         plans: Vec<LogicalPlan>,
         values: Vec<LogicalPlan>,
+        scheduled: Vec<LogicalPlan>,
     },
-    /// The graph's own tables `tables`, which its plans `plans` scan in `state`, and the plans
-    /// `values` of its values, one for each value, or none for a value without a plan.
+    /// The graph's own tables `tables`, which its plans `plans` scan in `state`, the plans
+    /// `values` of its values, one for each value, or none for a value without a plan, and the
+    /// plans `scheduled` of its tables with a schedule, likewise.
     Baked {
         state: SessionState,
         tables: Vec<BakedTable>,
         plans: Vec<LogicalPlan>,
         values: Vec<Option<LogicalPlan>>,
+        scheduled: Vec<Option<LogicalPlan>>,
     },
 }
 
-/// The plan that a set of fronts is of: the plan of the chart at a position, or of the value at
-/// a position.
+/// The plan that a set of fronts is of: the plan of the chart at a position, of the value at
+/// a position, or of the table with a schedule at a position.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Owner {
     Chart(usize),
     Value(usize),
+    Table(usize),
 }
 
-/// The plans whose fronts a step of a run gives their parameters: those of the charts, or the
-/// plan of the value at a position.
+/// The plans whose fronts a step of a run gives their parameters: those of the charts, the
+/// plan of the value at a position, or the plan of the table with a schedule at a position.
 #[derive(Clone, Copy)]
 enum Of {
     Charts,
     Value(usize),
+    Table(usize),
 }
 
 impl Of {
@@ -729,6 +811,7 @@ impl Of {
         match (self, owner) {
             (Of::Charts, Owner::Chart(_)) => true,
             (Of::Value(of), Owner::Value(value)) => *of == value,
+            (Of::Table(of), Owner::Table(table)) => *of == table,
             _ => false,
         }
     }
@@ -886,9 +969,13 @@ pub struct ChartGraph {
     selections: Vec<ChartSelection>,
     variables: Vec<ChartVariable>,
     values: Vec<Value>,
+    /// The temporary tables with a schedule, in the order of their statements.
+    tables: Vec<Table>,
     params: ParamValues,
     source: Source,
-    /// The events of a live graph that took a log.
+    /// The store of the graphs of the plans.
+    store: ResultStore,
+    /// The events of a graph that took a log.
     events: Option<Events>,
     /// The values of the statements on a schedule, which the clones share.
     held: Arc<Mutex<Held>>,
@@ -951,21 +1038,23 @@ fn id(placeholder: &str) -> String {
     format!("${placeholder}")
 }
 
-/// `plan` with each scan of the table `old`, in its subqueries too, as a scan of `new`, a table
-/// of the same schema.
-fn scans_replaced(
-    plan: LogicalPlan,
-    old: &Arc<dyn TableProvider>,
-    new: &Arc<dyn TableProvider>,
-) -> Result<LogicalPlan> {
+/// A table that the plans of a graph scan, and the table of the same schema that the plans of
+/// another graph scan in its place.
+type Swap = (Arc<dyn TableProvider>, Arc<dyn TableProvider>);
+
+/// `plan` with each scan of the first table of a pair of `swaps`, in its subqueries too, as a
+/// scan of the second.
+fn scans_replaced(plan: LogicalPlan, swaps: &[Swap]) -> Result<LogicalPlan> {
     plan.transform_up_with_subqueries(|plan| {
         let LogicalPlan::TableScan(scan) = &plan else {
             return Ok(Transformed::no(plan));
         };
-        let scanned = source_as_provider(&scan.source);
-        if !scanned.is_ok_and(|provider| Arc::ptr_eq(&provider, old)) {
+        let Ok(scanned) = source_as_provider(&scan.source) else {
             return Ok(Transformed::no(plan));
-        }
+        };
+        let Some((_, new)) = swaps.iter().find(|(old, _)| Arc::ptr_eq(&scanned, old)) else {
+            return Ok(Transformed::no(plan));
+        };
         let mut scan = scan.clone();
         scan.source = provider_as_source(new.clone());
         Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
@@ -1038,13 +1127,16 @@ impl ChartGraph {
             selections,
             variables: Vec::new(),
             values: Vec::new(),
+            tables: Vec::new(),
             params,
             source: Source::Live {
                 store: store.clone(),
                 state: state.clone(),
                 plans: joined,
                 values: Vec::new(),
+                scheduled: Vec::new(),
             },
+            store: store.clone(),
             events,
             held: Arc::default(),
         })
@@ -1065,6 +1157,7 @@ impl ChartGraph {
         variables: Vec<ChartVariable>,
         values: Vec<ChartValue>,
     ) -> Result<Self> {
+        self.name_params()?;
         let Source::Live {
             store,
             state,
@@ -1074,17 +1167,18 @@ impl ChartGraph {
         else {
             return plan_err!("a baked graph holds its variables, and takes no others");
         };
-        match &self.params {
-            ParamValues::List(list) if !list.is_empty() => {
-                return plan_err!(
-                    "a graph with variables names its parameters, and these are in a list"
-                )
-            }
-            ParamValues::List(_) => self.params = ParamValues::Map(HashMap::new()),
-            ParamValues::Map(_) => {}
-        }
         let states = states(&self.selections);
         for value in values {
+            let reads = value
+                .schedule
+                .as_ref()
+                .and_then(|schedule| schedule.new_events.as_ref());
+            if reads.is_some() && self.events.is_none() {
+                return plan_err!(
+                    "the value of `{}` reads the events since its last tick, and the graph has no log of events",
+                    value.name
+                );
+            }
             let owner = Owner::Value(self.values.len());
             let rest = match &mut self.events {
                 Some(events) => events.rest(owner, &value.plan, state, &states)?,
@@ -1100,12 +1194,20 @@ impl ChartGraph {
                 period: schedule.period,
                 events: schedule.events,
             });
+            let (mut first, mut previous, mut new_events) = (None, None, None);
+            if let Some(schedule) = value.schedule {
+                first = Some(schedule.first);
+                previous = schedule.previous;
+                new_events = schedule.new_events;
+            }
             self.values.push(Value {
                 name: value.name,
                 placeholder: value.placeholder,
-                first: value.schedule.map(|schedule| schedule.first),
+                first,
                 graph: Some(store.compile(state, vec![rest])?),
                 schedule,
+                previous,
+                new_events,
             });
             plans.push(plan);
         }
@@ -1113,10 +1215,120 @@ impl ChartGraph {
         Ok(self)
     }
 
-    /// Whether a plan of a chart or of a value reads the events of the graph's log, so a host
-    /// captures the events of its charts and pushes them.
+    /// Names the parameters of the graph, which a graph with variables, values, or tables with
+    /// a schedule binds by name.
+    fn name_params(&mut self) -> Result<()> {
+        match &self.params {
+            ParamValues::List(list) if !list.is_empty() => {
+                plan_err!("a graph with variables names its parameters, and these are in a list")
+            }
+            ParamValues::List(_) => {
+                self.params = ParamValues::Map(HashMap::new());
+                Ok(())
+            }
+            ParamValues::Map(_) => Ok(()),
+        }
+    }
+
+    /// The live graph with the temporary tables with a schedule `tables` of the document, in
+    /// the order of their statements, after [`ChartGraph::with_variables`] gave the graph the
+    /// values that stand before them. The plans of the charts, of the values, and of the
+    /// tables scan the tables of each table's rows.
+    ///
+    /// A table has no row until its statement runs. The first run of the graph runs each
+    /// statement on a schedule once, in the order of the document, and [`ChartGraph::tick`]
+    /// runs those that are due: the rows of the plan of a table are then the rows of the
+    /// table. A run computes no table at another time.
+    pub fn with_tables(mut self, tables: Vec<ChartTable>) -> Result<Self> {
+        self.name_params()?;
+        let Source::Live {
+            store,
+            state,
+            scheduled: plans,
+            ..
+        } = &mut self.source
+        else {
+            return plan_err!("a baked graph holds its tables, and takes no others");
+        };
+        let states = states(&self.selections);
+        for table in tables {
+            let after = self.tables.last().map_or(0, |before| before.values);
+            if table.values > self.values.len() || table.values < after {
+                return plan_err!(
+                    "the table `{}` stands after {} values, which the graph does not hold in the order of its tables",
+                    table.name,
+                    table.values
+                );
+            }
+            if table.new_events.is_some() && self.events.is_none() {
+                return plan_err!(
+                    "the table `{}` reads the events since its last tick, and the graph has no log of events",
+                    table.name
+                );
+            }
+            let (wanted, found) = (table.rows.schema(), table.plan.schema().as_arrow().clone());
+            let fits = wanted.fields().len() == found.fields().len()
+                && (wanted.fields().iter().zip(found.fields()))
+                    .all(|(wanted, found)| wanted.data_type() == found.data_type());
+            if !fits {
+                return plan_err!(
+                    "the plan of the table `{}` has the columns {found}, and the table {wanted}",
+                    table.name
+                );
+            }
+            let owner = Owner::Table(self.tables.len());
+            let rest = match &mut self.events {
+                Some(events) => events.rest(owner, &table.plan, state, &states)?,
+                None => None,
+            };
+            let plan = subqueries_as_joins(table.plan)?;
+            let rest = match rest {
+                Some(rest) => subqueries_as_joins(rest)?,
+                None => plan.clone(),
+            };
+            self.tables.push(Table {
+                name: table.name,
+                rows: table.rows,
+                graph: Some(store.compile(state, vec![rest])?),
+                schedule: Schedule {
+                    statement: table.statement,
+                    period: table.period,
+                    events: false,
+                },
+                values: table.values,
+                new_events: table.new_events,
+            });
+            plans.push(plan);
+        }
+        Ok(self)
+    }
+
+    /// The events since the last tick of each statement on a schedule that reads them, once
+    /// each.
+    fn new_events(&self) -> Vec<&NewEvents> {
+        let values = self
+            .values
+            .iter()
+            .filter_map(|value| value.new_events.as_ref());
+        let tables = self
+            .tables
+            .iter()
+            .filter_map(|table| table.new_events.as_ref());
+        let mut found: Vec<&NewEvents> = Vec::new();
+        for events in values.chain(tables) {
+            if !found.iter().any(|known| known.same(events)) {
+                found.push(events);
+            }
+        }
+        found
+    }
+
+    /// Whether a plan of a chart, of a value, or of a table with a schedule reads the events of
+    /// the graph's log, or the events since the last tick of its statement, so a host captures
+    /// the events of its charts and pushes them.
     pub fn reads_events(&self) -> bool {
         (self.events.as_ref()).is_some_and(|events| !events.plans.is_empty())
+            || !self.new_events().is_empty()
     }
 
     /// The reason of each plan that reads the events and doesn't split, with its chart or its
@@ -1133,6 +1345,9 @@ impl ChartGraph {
                     Owner::Chart(position) => format!("the chart {position}"),
                     Owner::Value(position) => {
                         format!("the value of `{}`", self.values[position].name)
+                    }
+                    Owner::Table(position) => {
+                        format!("the table `{}`", self.tables[position].name)
                     }
                 };
                 Some(format!("{owner}: {}", rejection.message))
@@ -1184,10 +1399,16 @@ impl ChartGraph {
         matches!(self.source, Source::Baked { .. })
     }
 
-    /// The ids of the placeholders that a run binds: those of the variables and of the values.
+    /// The ids of the placeholders that a run binds: those of the variables, of the values,
+    /// and of the values that the variables with a schedule held when the latest tick began.
     fn bound(&self) -> BTreeSet<String> {
         (self.variables.iter().map(|variable| &variable.placeholder))
             .chain(self.values.iter().map(|value| &value.placeholder))
+            .chain(
+                self.values
+                    .iter()
+                    .filter_map(|value| value.previous.as_ref()),
+            )
             .map(|placeholder| id(placeholder))
             .collect()
     }
@@ -1210,67 +1431,138 @@ impl ChartGraph {
     ///
     /// A value with a schedule keeps its plan, whatever the plan reads, and its value before
     /// the first run of its statement, which is its value in the first state: the bake runs no
-    /// statement on a schedule, and the baked graph starts as this graph did. A chart or a
-    /// value without a schedule that calls the time or a chance and reads nothing that a run
-    /// binds keeps the rows of the bake.
+    /// statement on a schedule, and the baked graph starts as this graph did. A table with a
+    /// schedule keeps its plan likewise, and has no row in the first state: the baked graph
+    /// holds rows of its own, which the rows of this graph's tables do not join, and each
+    /// chart and each value that reads the rows of a table keeps its plan. A chart or a value
+    /// without a schedule that calls the time or a chance and reads nothing that a run binds
+    /// keeps the rows of the bake.
     pub async fn bake(&self, session: &SessionState) -> Result<ChartGraph> {
         let Source::Live {
             store,
             state,
             plans,
             values,
+            scheduled,
         } = &self.source
         else {
             return Ok(self.clone());
         };
-        match (self.events.as_ref()).filter(|events| !events.plans.is_empty()) {
-            Some(events) => {
-                // This graph over a new log, whose bake reads no event.
-                let log = EventLog::new(events.log.input_schema())?;
-                let (old, new) = (events.log.table(), log.table());
-                let over = |plan: &LogicalPlan| scans_replaced(plan.clone(), &old, &new);
-                let plans = plans.iter().map(over).collect::<Result<Vec<_>>>()?;
-                let values = (self.values.iter().zip(values))
-                    .map(|(value, plan)| {
-                        Ok(ChartValue {
-                            name: value.name.clone(),
-                            placeholder: value.placeholder.clone(),
-                            plan: over(plan)?,
-                            schedule: value.chart_schedule()?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let (params, selections) = (self.params.clone(), self.selections.clone());
-                let mut graph = Self::new(store, state, plans, params, selections, Some(&log))?;
-                if !self.variables.is_empty() || !values.is_empty() {
-                    graph = graph.with_variables(self.variables.clone(), values)?;
-                }
-                graph.bake_live(session, Some(log)).await
-            }
-            None => self.bake_live(session, None).await,
+        let read = self.new_events();
+        let events =
+            (self.events.as_ref()).filter(|events| !events.plans.is_empty() || !read.is_empty());
+        if events.is_none() && self.tables.is_empty() {
+            return self.bake_live(session, None).await;
         }
+        // This graph over a new log and new tables of what a graph holds between its ticks,
+        // whose bake reads no event and no row.
+        let mut swaps: Vec<Swap> = Vec::new();
+        let log = match events {
+            Some(events) => {
+                let log = EventLog::new(events.log.input_schema())?;
+                swaps.push((events.log.table(), log.table()));
+                Some(log)
+            }
+            None => None,
+        };
+        let mut new_events = Vec::with_capacity(read.len());
+        for old in &read {
+            let Some(log) = &log else {
+                return internal_err!("a statement reads the events of a graph without a log");
+            };
+            let new = NewEvents::new(log)?;
+            swaps.push((old.table(), new.table()));
+            new_events.push(new);
+        }
+        let renewed = |events: &Option<NewEvents>| {
+            let events = events.as_ref()?;
+            let position = read.iter().position(|old| old.same(events))?;
+            Some(new_events[position].clone())
+        };
+        let mut rows = Vec::with_capacity(self.tables.len());
+        for table in &self.tables {
+            let new = TableRows::new(table.rows.schema())?;
+            swaps.push((table.rows.now(), new.now()));
+            swaps.push((table.rows.previous(), new.previous()));
+            rows.push(new);
+        }
+        let over = |plan: &LogicalPlan| scans_replaced(plan.clone(), &swaps);
+        let plans = plans.iter().map(over).collect::<Result<Vec<_>>>()?;
+        let values = (self.values.iter().zip(values))
+            .map(|(value, plan)| {
+                let schedule = value.chart_schedule()?.map(|schedule| ChartSchedule {
+                    new_events: renewed(&schedule.new_events),
+                    ..schedule
+                });
+                Ok(ChartValue {
+                    name: value.name.clone(),
+                    placeholder: value.placeholder.clone(),
+                    plan: over(plan)?,
+                    schedule,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let tables = (self.tables.iter().zip(scheduled).zip(rows))
+            .map(|((table, plan), rows)| {
+                Ok(ChartTable {
+                    name: table.name.clone(),
+                    rows,
+                    plan: over(plan)?,
+                    statement: table.schedule.statement,
+                    period: table.schedule.period,
+                    values: table.values,
+                    new_events: renewed(&table.new_events),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (params, selections) = (self.params.clone(), self.selections.clone());
+        let mut graph = Self::new(store, state, plans, params, selections, log.as_ref())?;
+        if !self.variables.is_empty() || !values.is_empty() {
+            graph = graph.with_variables(self.variables.clone(), values)?;
+        }
+        if !tables.is_empty() {
+            graph = graph.with_tables(tables)?;
+        }
+        graph.bake_live(session, log).await
+    }
+
+    /// The tables that the graph holds between the ticks of its statements on a schedule, as
+    /// the codec of its plans numbers them: the rows of each table with a schedule, of now and
+    /// then of the tick before, and then the events since the last tick of each statement that
+    /// reads them.
+    fn held_tables(&self) -> Vec<Arc<dyn TableProvider>> {
+        let rows = self.tables.iter().map(|table| &table.rows);
+        (rows.flat_map(|rows| [rows.now(), rows.previous()]))
+            .chain(self.new_events().into_iter().map(NewEvents::table))
+            .collect()
     }
 
     /// The bake of a live graph, whose plans scan the table of `log`, an empty log, when they
-    /// read the events.
+    /// read the events, and whose tables with a schedule have no row.
     async fn bake_live(&self, session: &SessionState, log: Option<EventLog>) -> Result<ChartGraph> {
         let Source::Live {
             store,
             state,
             plans,
             values,
+            scheduled,
         } = &self.source
         else {
             return internal_err!("the bake of a graph that is not live");
         };
-        let events = log.as_ref().map(EventLog::table);
+        // The tables whose rows a push or a tick changes.
+        let mut moving = self.held_tables();
+        moving.extend(log.as_ref().map(EventLog::table));
         // The first state: empty selections, the first value of each variable, the value of
         // each statement on a schedule before its first run, and the values that the document
         // computes from them.
         let (none, first) = (BTreeMap::new(), BTreeMap::new());
-        let (inputs, ..) = self.walk(&none, &first, Due::Nothing, true).await?;
+        let mut done = Walked::default();
+        let inputs = (self.walk(&none, &first, Due::Nothing, true, &mut done)).await?;
         let params = &inputs.params;
-        let all: Vec<LogicalPlan> = plans.iter().chain(values).cloned().collect();
+        let all: Vec<LogicalPlan> = (plans.iter().chain(values).chain(scheduled))
+            .cloned()
+            .collect();
         let cut = store.compile_cut_scans(state, all)?;
         let inner = &cut.inner;
         let selections = &self.selections;
@@ -1279,23 +1571,27 @@ impl ChartGraph {
         let fields = fields(selections);
         let bound = self.bound();
         // A node follows when a run can give it other rows: it reads a selection, a variable or
-        // a value that a run binds, or the events, whose scan is a node that follows too. The
-        // plan of a value with a schedule follows its ticks.
+        // a value that a run binds, or the events or the rows of a table with a schedule, whose
+        // scan is a node that follows too. The plan of a value or of a table with a schedule
+        // follows its ticks.
         let mut follows: Vec<bool> = (nodes.nodes.iter())
             .map(|node| {
-                let scanned = |events: &Arc<dyn TableProvider>| {
+                let scanned = |table: &Arc<dyn TableProvider>| {
                     let mut sources = node.sources.iter();
-                    sources.any(|(_, source)| Arc::ptr_eq(source, events))
+                    sources.any(|(_, source)| Arc::ptr_eq(source, table))
                 };
                 !node.reads.selections.is_empty()
                     || node.reads.params.iter().any(|id| bound.contains(id))
-                    || events.as_ref().is_some_and(scanned)
+                    || moving.iter().any(scanned)
             })
             .collect();
         for (position, value) in self.values.iter().enumerate() {
             if value.schedule.is_some() {
                 follows[nodes.tops[plans.len() + position]] = true;
             }
+        }
+        for position in 0..scheduled.len() {
+            follows[nodes.tops[plans.len() + values.len() + position]] = true;
         }
         // The parameters that a node reads and that no run binds, whose values its plan holds.
         let constant = |node: &QueryNode| {
@@ -1378,6 +1674,7 @@ impl ChartGraph {
         let mut charts = Vec::with_capacity(plans.len());
         let mut baked = Vec::new();
         let mut baked_values = Vec::with_capacity(values.len());
+        let mut baked_scheduled = Vec::with_capacity(scheduled.len());
         let mut firsts = Vec::with_capacity(values.len());
         for (position, top) in nodes.tops.iter().enumerate() {
             let node = &nodes.nodes[*top];
@@ -1402,11 +1699,13 @@ impl ChartGraph {
                     first: Some(first.clone()),
                     plan,
                 });
-            } else {
+            } else if position < plans.len() + values.len() {
                 let columns: Vec<usize> = (0..schema.fields().len()).collect();
                 let batches = first.project(&columns, schema.clone())?;
                 firsts.push(first_value(&batches, &schema)?);
                 baked_values.push(plan);
+            } else {
+                baked_scheduled.push(plan);
             }
         }
         let values = (self.values.iter().zip(firsts))
@@ -1429,14 +1728,17 @@ impl ChartGraph {
             self.variables.clone(),
             values,
             baked_values,
+            self.tables.clone(),
+            baked_scheduled,
             log,
         )
     }
 
-    /// The baked graph of `tables`, of the plans `plans` of its charts `charts` over them, and
-    /// of its values `values` with their plans `value_plans`, which it compiles in `state` on a
-    /// store of its own. Each chart's rows and each value for the first state go into the store,
-    /// so the first run computes nothing.
+    /// The baked graph of `tables`, of the plans `plans` of its charts `charts` over them, of
+    /// its values `values` with their plans `value_plans`, and of its tables with a schedule
+    /// `scheduled` with their plans `scheduled_plans`, which it compiles in `state` on a store
+    /// of its own. Each chart's rows and each value for the first state go into the store, so
+    /// the first run computes nothing.
     ///
     /// `log` is the log of the graph's events, an empty log, whose table the plans that read
     /// the events scan. Each such plan runs as its fronts and the rest of the plan over their
@@ -1451,6 +1753,8 @@ impl ChartGraph {
         variables: Vec<ChartVariable>,
         mut values: Vec<Value>,
         value_plans: Vec<Option<LogicalPlan>>,
+        mut scheduled: Vec<Table>,
+        scheduled_plans: Vec<Option<LogicalPlan>>,
         log: Option<EventLog>,
     ) -> Result<Self> {
         let store = ResultStore::new(STORE);
@@ -1485,22 +1789,37 @@ impl ChartGraph {
                 None => None,
             };
         }
-        let graph = ChartGraph {
+        for (position, (table, plan)) in scheduled.iter_mut().zip(&scheduled_plans).enumerate() {
+            table.graph = match plan {
+                Some(plan) => {
+                    let rest = rest(Owner::Table(position), plan)?;
+                    Some(store.compile(state, vec![rest])?)
+                }
+                None => None,
+            };
+        }
+        let mut graph = ChartGraph {
             graph,
             charts,
             selections,
             variables,
             values,
+            tables: scheduled,
             params: ParamValues::Map(HashMap::new()),
             source: Source::Baked {
                 state: state.clone(),
                 tables,
                 plans,
                 values: value_plans,
+                scheduled: scheduled_plans,
             },
-            events: events.filter(|events| !events.plans.is_empty()),
+            store,
+            events: None,
             held: Arc::default(),
         };
+        // The log stays for the statements that read the events since their last tick.
+        let read = !graph.new_events().is_empty();
+        graph.events = events.filter(|events| read || !events.plans.is_empty());
         graph.seed()?;
         Ok(graph)
     }
@@ -1516,6 +1835,7 @@ impl ChartGraph {
             tables,
             plans,
             values: value_plans,
+            scheduled: scheduled_plans,
         } = &self.source
         else {
             return plan_err!("a graph encodes after it bakes, since its file holds no source");
@@ -1524,10 +1844,18 @@ impl ChartGraph {
         // The tables of the file, by their positions among the graph's.
         let mut used: Vec<usize> = Vec::new();
         let log = self.events.as_ref().map(|events| &events.log);
+        let new_events = self.new_events();
+        // The position of the events since the last tick of a statement among the file's.
+        let events_at = |events: &Option<NewEvents>| {
+            let events = events.as_ref()?;
+            let position = new_events.iter().position(|known| known.same(events))?;
+            Some(position as u32)
+        };
         let travel = Travel {
             state,
             tables,
             events: log.map(EventLog::table),
+            held: self.held_tables(),
             fields: &fields,
             hosts: Hosts::of(state.config()),
             context: TaskContext::from(state),
@@ -1593,6 +1921,8 @@ impl ChartGraph {
                         Period::Frame => None,
                     },
                     events: schedule.events,
+                    previous: value.previous.clone(),
+                    new_events: events_at(&value.new_events),
                 }),
             };
             if let (Some(plan), Some(graph)) = (plan, &value.graph) {
@@ -1609,6 +1939,34 @@ impl ChartGraph {
                 }
             }
             values.push(file);
+        }
+        let mut scheduled = Vec::with_capacity(self.tables.len());
+        for (table, plan) in self.tables.iter().zip(scheduled_plans) {
+            let mut file = ScheduledTableFile {
+                name: table.name.clone(),
+                schema: schema_bytes(&table.rows.schema())?,
+                plan: None,
+                statement: table.schedule.statement as u32,
+                millis: match table.schedule.period {
+                    Period::Millis(millis) => Some(millis),
+                    Period::Frame => None,
+                },
+                values: table.values as u32,
+                new_events: events_at(&table.new_events),
+            };
+            if let Some(plan) = plan {
+                match travel.of(plan, &used).await {
+                    Ok((bytes, with_table)) => {
+                        file.plan = Some(bytes);
+                        used = with_table;
+                    }
+                    Err(error) => warnings.push(format!(
+                        "the table `{}` has no row from the graph's file, where its statement does not run: {error}",
+                        table.name
+                    )),
+                }
+            }
+            scheduled.push(file);
         }
 
         let tables = (used.iter())
@@ -1649,6 +2007,8 @@ impl ChartGraph {
                 Some(log) => Some(schema_bytes(&log.input_schema())?),
                 None => None,
             },
+            scheduled,
+            new_events: new_events.len() as u32,
         };
         Ok(Encoded {
             plans: (file.charts.iter())
@@ -1687,6 +2047,30 @@ impl ChartGraph {
             Some(log) => codec.with_events(log.table()),
             None => codec,
         };
+        // The tables that the graph holds between the ticks of its statements, which are new.
+        let rows = (file.scheduled.iter())
+            .map(|table| TableRows::new(schema_of(&table.schema)?))
+            .collect::<Result<Vec<_>>>()?;
+        let mut new_events = Vec::with_capacity(file.new_events as usize);
+        for _ in 0..file.new_events {
+            let Some(log) = &log else {
+                return Err(invalid(
+                    "a statement reads the events, and the file has no log",
+                ));
+            };
+            new_events.push(NewEvents::new(log)?);
+        }
+        let events_at = |position: Option<u32>| match position {
+            Some(position) => match new_events.get(position as usize) {
+                Some(events) => Ok(Some(events.clone())),
+                None => Err(invalid("no events of the statement at the position")),
+            },
+            None => Ok(None),
+        };
+        let held = (rows.iter().flat_map(|rows| [rows.now(), rows.previous()]))
+            .chain(new_events.iter().map(NewEvents::table))
+            .collect();
+        let codec = codec.with_held(held);
         let context = TaskContext::from(state);
         let mut plans = Vec::new();
         let mut charts = Vec::with_capacity(file.charts.len());
@@ -1724,22 +2108,51 @@ impl ChartGraph {
             .collect::<Result<Vec<_>>>()?;
         let mut values = Vec::with_capacity(file.values.len());
         let mut value_plans = Vec::with_capacity(file.values.len());
+        let period = |millis: Option<u64>| match millis {
+            Some(millis) => Period::Millis(millis),
+            None => Period::Frame,
+        };
         for value in &file.values {
+            let schedule = value.schedule.as_ref();
             values.push(Value {
                 name: value.name.clone(),
                 placeholder: value.placeholder.clone(),
                 first: Some(value_of(&value.first)?),
                 graph: None,
-                schedule: value.schedule.as_ref().map(|schedule| Schedule {
+                schedule: schedule.map(|schedule| Schedule {
                     statement: schedule.statement as usize,
-                    period: match schedule.millis {
-                        Some(millis) => Period::Millis(millis),
-                        None => Period::Frame,
-                    },
+                    period: period(schedule.millis),
                     events: schedule.events,
                 }),
+                previous: schedule.and_then(|schedule| schedule.previous.clone()),
+                new_events: events_at(schedule.and_then(|schedule| schedule.new_events))?,
             });
             value_plans.push(match &value.plan {
+                Some(bytes) => Some(codec.decode(bytes, &context)?),
+                None => None,
+            });
+        }
+        let mut scheduled = Vec::with_capacity(file.scheduled.len());
+        let mut scheduled_plans = Vec::with_capacity(file.scheduled.len());
+        for (table, rows) in file.scheduled.iter().zip(rows) {
+            if table.values as usize > values.len() {
+                return Err(invalid(
+                    "a table with a schedule stands after a value of no place",
+                ));
+            }
+            scheduled.push(Table {
+                name: table.name.clone(),
+                rows,
+                graph: None,
+                schedule: Schedule {
+                    statement: table.statement as usize,
+                    period: period(table.millis),
+                    events: false,
+                },
+                values: table.values as usize,
+                new_events: events_at(table.new_events)?,
+            });
+            scheduled_plans.push(match &table.plan {
                 Some(bytes) => Some(codec.decode(bytes, &context)?),
                 None => None,
             });
@@ -1753,6 +2166,8 @@ impl ChartGraph {
             variables,
             values,
             value_plans,
+            scheduled,
+            scheduled_plans,
             log,
         )
     }
@@ -1840,8 +2255,8 @@ impl ChartGraph {
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<Inputs> {
-        let (inputs, ..) = self.walk(clauses, variables, Due::Nothing, false).await?;
-        Ok(inputs)
+        let mut done = Walked::default();
+        (self.walk(clauses, variables, Due::Nothing, false, &mut done)).await
     }
 
     /// The value of the value at `position`, with the parameters `params` and the states
@@ -1873,42 +2288,54 @@ impl ChartGraph {
     }
 
     /// The inputs of a run, as [`ChartGraph::inputs`] gives them, after the statements on a
-    /// schedule that are `due` ran, in the order of the values, and whether one of them gave
-    /// its variable another value. A statement reads the values that the graph holds then, its
-    /// own among them, and the values before it that have no schedule, which the walk computes.
-    /// The plans of one statement all read the values before the statement, and the graph then
-    /// holds their values. With `first`, each value with a schedule is its value before the
-    /// first run, as in the first state of a bake.
+    /// schedule that are `due` ran, in the order of the document. A statement reads the values
+    /// and the rows that the graph holds then, its own among them, and the values before it
+    /// that have no schedule, which the walk computes. The plans of one statement of several
+    /// variables all read the values before the statement, and the graph then holds their
+    /// values. The rows of the plan of a table are the rows of the table for the statements
+    /// and the values after it. With `first`, each value with a schedule is its value before
+    /// the first run, and no statement runs, as in the first state of a bake.
     ///
-    /// The third part is the new values of the variables whose schedules ask for a row of the
-    /// events, each with the name of its variable, in the order of the values.
+    /// `done` takes what the statements did. A statement that fails ends the walk with its
+    /// error: its variables keep their values and its table keeps its rows, the statements
+    /// after it do not run, and the statements before it keep what they did, which `done`
+    /// holds.
     async fn walk(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
         due: Due<'_>,
         first: bool,
-    ) -> Result<(Inputs, bool, Vec<(String, ScalarValue)>)> {
+        done: &mut Walked,
+    ) -> Result<Inputs> {
         let selections = self.states(clauses);
-        if self.variables.is_empty() && self.values.is_empty() {
-            let inputs = Inputs {
+        if self.variables.is_empty() && self.values.is_empty() && self.tables.is_empty() {
+            return Ok(Inputs {
                 params: self.params.clone(),
                 selections,
                 ..Inputs::default()
-            };
-            return Ok((inputs, false, Vec::new()));
+            });
         }
         let held = match first {
             true => HashMap::new(),
             false => self.held().values.clone(),
         };
         let mut params = self.named(variables)?;
-        let mut assigned: Vec<(String, ScalarValue)> = Vec::new();
-        let mut rows: Vec<(String, ScalarValue)> = Vec::new();
-        let mut changed = false;
+        for (placeholder, value) in self.previous_values(first)? {
+            params.insert(placeholder, value.into());
+        }
+        let mut tables = self.tables.iter().enumerate().peekable();
         let mut position = 0;
-        while position < self.values.len() {
-            let value = &self.values[position];
+        loop {
+            // The tables whose statements stand before the value at the position.
+            while let Some((index, table)) = tables.next_if(|(_, table)| table.values <= position) {
+                if !first && due.holds(table.schedule.period) {
+                    done.changed |= self.step(index, &params, &selections).await?;
+                }
+            }
+            let Some(value) = self.values.get(position) else {
+                break;
+            };
             let Some(schedule) = value.schedule else {
                 let computed = self.computed(position, &params, &selections).await?;
                 params.insert(value.placeholder.clone(), computed.into());
@@ -1918,7 +2345,8 @@ impl ChartGraph {
             // The values of one statement stand side by side.
             let same = |other: &&Value| other.schedule == Some(schedule);
             let end = position + self.values[position..].iter().take_while(same).count();
-            for value in &self.values[position..end] {
+            let group = &self.values[position..end];
+            for value in group {
                 let Some(current) = held.get(&value.placeholder).or(value.first.as_ref()) else {
                     return internal_err!(
                         "the value of `{}` on a schedule has no value",
@@ -1927,33 +2355,178 @@ impl ChartGraph {
                 };
                 params.insert(value.placeholder.clone(), current.clone().into());
             }
-            if due.holds(schedule.period) {
+            if !first && due.holds(schedule.period) {
+                let events = group.iter().find_map(|value| value.new_events.as_ref());
+                let read = match events {
+                    Some(events) => Some(self.fill(events).await),
+                    None => None,
+                };
                 let mut next = Vec::with_capacity(end - position);
                 for position in position..end {
                     next.push(self.computed(position, &params, &selections).await?);
                 }
-                for (value, next) in self.values[position..end].iter().zip(next) {
+                if let (Some(events), Some(read)) = (events, read) {
+                    events.set_read(read);
+                }
+                let mut assigned = Vec::with_capacity(next.len());
+                for (value, next) in group.iter().zip(next) {
                     let was = params.insert(value.placeholder.clone(), next.clone().into());
                     if was.is_none_or(|was| was.value != next) {
-                        changed = true;
+                        done.changed = true;
                         if schedule.events {
-                            rows.push((value.name.clone(), next.clone()));
+                            done.rows.push((value.name.clone(), next.clone()));
                         }
                     }
                     assigned.push((value.placeholder.clone(), next));
                 }
+                self.held().values.extend(assigned);
             }
             position = end;
         }
-        if !assigned.is_empty() {
-            self.held().values.extend(assigned);
-        }
-        let inputs = Inputs {
+        Ok(Inputs {
             params: ParamValues::Map(params),
             selections,
             ..Inputs::default()
+        })
+    }
+
+    /// The value that each variable with a schedule held when the latest tick began, by the
+    /// placeholder of that value: the value before the first run of the variable's first
+    /// statement, before the first tick and with `first`.
+    fn previous_values(&self, first: bool) -> Result<Vec<(String, ScalarValue)>> {
+        let held = self.held();
+        let mut values: Vec<(String, ScalarValue)> = Vec::new();
+        for value in &self.values {
+            let Some(placeholder) = &value.previous else {
+                continue;
+            };
+            if values.iter().any(|(known, _)| known == placeholder) {
+                continue;
+            }
+            let kept = held.previous.get(placeholder).filter(|_| !first);
+            let Some(previous) = kept.or(value.first.as_ref()) else {
+                return internal_err!("the value of `{}` on a schedule has no value", value.name);
+            };
+            values.push((placeholder.clone(), previous.clone()));
+        }
+        Ok(values)
+    }
+
+    /// Gives the table of `events` the events since the last tick of its statement, before a
+    /// run of the statement. Returns the number of the log's events that the run has read,
+    /// which the statement keeps after the run.
+    async fn fill(&self, events: &NewEvents) -> usize {
+        let (changed, read) = events.fill().await;
+        if changed {
+            self.store.provider_changed(&events.table());
+        }
+        read
+    }
+
+    /// Runs the statement of the table at `index`, with the parameters `params` and the states
+    /// `selections` of the selections: the rows of its plan are the rows of the table. Returns
+    /// whether the rows of the table changed.
+    async fn step(
+        &self,
+        index: usize,
+        params: &HashMap<String, ScalarAndMetadata>,
+        selections: &BTreeMap<String, SelectionState>,
+    ) -> Result<bool> {
+        let table = &self.tables[index];
+        let Some(graph) = &table.graph else {
+            return Ok(false);
         };
-        Ok((inputs, changed, rows))
+        let read = match &table.new_events {
+            Some(events) => Some(self.fill(events).await),
+            None => None,
+        };
+        let inputs = Inputs {
+            params: ParamValues::Map(params.clone()),
+            selections: selections.clone(),
+            ..Inputs::default()
+        };
+        self.bind(Of::Table(index), &inputs.params).await?;
+        let run = graph.run(&inputs).await?;
+        if let (Some(events), Some(read)) = (&table.new_events, read) {
+            events.set_read(read);
+        }
+        // The table takes its rows before its source has a new version in the store, as the
+        // table of a front does.
+        let changed = table.rows.set(&run.batches[0]).await?;
+        if changed {
+            self.store.provider_changed(&table.rows.now());
+            self.held().moved.insert(index);
+        }
+        Ok(changed)
+    }
+
+    /// The start of a tick: each table keeps the rows that it holds as its rows of the tick
+    /// before, and each variable with a schedule keeps its value likewise. Returns whether a
+    /// plan without a schedule, of a chart or of a value, reads rows or a value of the tick
+    /// before that changed, so the rows of a chart can differ.
+    async fn begin(&self) -> bool {
+        let moved = std::mem::take(&mut self.held().moved);
+        let mut tables = Vec::with_capacity(moved.len());
+        for index in moved {
+            let rows = &self.tables[index].rows;
+            rows.keep().await;
+            self.store.provider_changed(&rows.previous());
+            tables.push(rows.previous());
+        }
+        let mut params = Vec::new();
+        {
+            let mut held = self.held();
+            for (position, value) in self.values.iter().enumerate() {
+                let Some(placeholder) = &value.previous else {
+                    continue;
+                };
+                let same = |other: &&Value| other.previous.as_ref() == Some(placeholder);
+                if self.values[..position].iter().any(|before| same(&before)) {
+                    continue;
+                }
+                // The value of the variable: of its last statement that ran, or its value
+                // before the first run of its first statement.
+                let statements = self.values.iter().rev().filter(same);
+                let current = (statements.clone())
+                    .find_map(|value| held.values.get(&value.placeholder))
+                    .or(value.first.as_ref())
+                    .cloned();
+                let Some(current) = current else {
+                    continue;
+                };
+                if held.previous.get(placeholder) != Some(&current) {
+                    held.previous.insert(placeholder.clone(), current);
+                    params.push(id(placeholder));
+                }
+            }
+        }
+        if tables.is_empty() && params.is_empty() {
+            return false;
+        }
+        // The plans without a schedule: of the charts, and of the values that a run computes.
+        let values = self.values.iter().enumerate();
+        let computed: Vec<usize> = (values.filter(|(_, value)| value.schedule.is_none()))
+            .map(|(position, _)| position)
+            .collect();
+        let graphs = (self.graph.iter()).chain(
+            computed
+                .iter()
+                .filter_map(|position| self.values[*position].graph.as_ref()),
+        );
+        let mut nodes = graphs.flat_map(|graph| graph.inner.direct.nodes.iter());
+        let read = nodes.any(|node| {
+            node.reads.params.iter().any(|id| params.contains(id))
+                || (node.sources.iter())
+                    .any(|(_, source)| tables.iter().any(|table| Arc::ptr_eq(source, table)))
+        });
+        // The fronts of a plan read parameters that the rest of the plan can leave out.
+        let fronts = self.events.iter().flat_map(|events| &events.plans);
+        let mut fronts = fronts.filter(|plan| match plan.owner {
+            Owner::Chart(_) => true,
+            Owner::Value(position) => computed.contains(&position),
+            Owner::Table(_) => false,
+        });
+        read || fronts.any(|plan| plan.reads.iter().any(|name| params.contains(&id(name))))
     }
 
     /// Adds a row of the type `set` to the log of the graph for each new value of `rows`, with
@@ -1990,34 +2563,65 @@ impl ChartGraph {
     /// The periods of the graph's statements on a schedule, so a host keeps a timer for each
     /// period of milliseconds, and counts its frames for [`Period::Frame`].
     pub fn periods(&self) -> BTreeSet<Period> {
-        let schedules = self.values.iter().filter_map(|value| value.schedule);
+        let schedules = (self.values.iter().filter_map(|value| value.schedule))
+            .chain(self.tables.iter().map(|table| table.schedule));
         schedules.map(|schedule| schedule.period).collect()
     }
 
+    /// A tick of the statements on a schedule that are `due`, with the clauses `clauses` of
+    /// the selections and the values `variables` of the variables: the graph keeps the rows
+    /// and the values that it holds as those of the tick before, and runs the statements, in
+    /// the order of the document. Returns whether the rows of a chart can differ.
+    ///
+    /// The new values of the schedules with [`ChartSchedule::events`] are rows of the log,
+    /// also after a statement that fails, whose error the tick then returns.
+    async fn ticked(
+        &self,
+        clauses: &BTreeMap<String, Vec<Clause>>,
+        variables: &BTreeMap<String, ScalarValue>,
+        due: Due<'_>,
+    ) -> Result<bool> {
+        let read = self.begin().await;
+        let mut done = Walked::default();
+        let walked = self.walk(clauses, variables, due, false, &mut done).await;
+        let wrote = self.write_rows(done.rows).await?;
+        walked?;
+        Ok(read || wrote || done.changed)
+    }
+
     /// Runs each statement on a schedule once, when the graph has not done so: the start of
-    /// the graph, which its first run or its first tick does. Returns `None` after the start,
-    /// or whether a statement gave its variable another value.
+    /// the graph, which its first run or its first tick does, and which is a tick of every
+    /// statement. Returns `None` after the start, or whether the rows of a chart can differ.
     async fn start(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<Option<bool>> {
-        if self.values.iter().all(|value| value.schedule.is_none()) {
+        if self.values.iter().all(|value| value.schedule.is_none()) && self.tables.is_empty() {
             return Ok(None);
         }
         if std::mem::replace(&mut self.held().started, true) {
             return Ok(None);
         }
-        let (_, changed, rows) = self.walk(clauses, variables, Due::Every, false).await?;
-        Ok(Some(self.write_rows(rows).await? || changed))
+        Ok(Some(self.ticked(clauses, variables, Due::Every).await?))
     }
 
     /// Runs the statements on a schedule whose periods are `periods`, in the order of the
     /// document, with the clauses `clauses` of the selections and the values `variables` of
-    /// the variables, as [`ChartGraph::run`] takes them. Each statement reads the values of
-    /// that time, the value of its own variable among them, and the graph holds its new value.
-    /// Returns whether a statement gave its variable another value, so the rows of a chart can
-    /// differ, and the host runs the graph again.
+    /// the variables, as [`ChartGraph::run`] takes them. Each statement reads the values and
+    /// the rows of that time, those of its own variable or table among them, and the graph
+    /// holds its new value or its new rows. Returns whether the rows of a chart can differ, so
+    /// the host runs the graph again: a statement gave its variable another value or its table
+    /// other rows, or a plan without a schedule reads a value or rows of the tick before,
+    /// which changed.
+    ///
+    /// The tick begins with what the graph holds: the rows of each table and the value of
+    /// each variable with a schedule are, until the next tick begins, those of the tick
+    /// before, which a plan reads beside those of now.
+    ///
+    /// A statement that fails ends the tick with its error. Its variables keep their values
+    /// and its table keeps its rows, the statements after it do not run, and the statements
+    /// before it keep their new values and rows.
     ///
     /// A host pushes the frames of events that it holds before a tick. A statement that reads
     /// the events reads what its fronts keep of the events so far, and no push runs it. The
@@ -2036,9 +2640,7 @@ impl ChartGraph {
         if let Some(changed) = self.start(clauses, variables).await? {
             return Ok(changed);
         }
-        let (_, changed, rows) =
-            (self.walk(clauses, variables, Due::Periods(periods), false)).await?;
-        Ok(self.write_rows(rows).await? || changed)
+        self.ticked(clauses, variables, Due::Periods(periods)).await
     }
 
     /// The values that the graph holds of its statements on a schedule, by the names of their
@@ -2057,18 +2659,59 @@ impl ChartGraph {
             .collect()
     }
 
-    /// Gives the variables of the statements on a schedule the values `values`, by their
-    /// names, as a host does that kept them from the graph of the document before a reload. A
-    /// value of another type than its variable's is left out. The start of the graph then runs
-    /// each statement once from these values.
-    pub fn set_scheduled_values(&self, values: &BTreeMap<String, ScalarValue>) {
-        let mut held = self.held();
+    /// What the graph holds of its statements on a schedule: the value of each variable of a
+    /// `SET`, as [`ChartGraph::scheduled_values`] gives it, and the rows of each table, each
+    /// with the number of the log's events that the runs of its statement have read.
+    pub async fn scheduled(&self) -> Scheduled {
+        let read = |events: &Option<NewEvents>| events.as_ref().map_or(0, NewEvents::read);
+        let mut kept = Scheduled::default();
+        let values = self.scheduled_values();
         for value in self.values.iter().filter(|value| value.schedule.is_some()) {
-            let (Some(kept), Some(first)) = (values.get(&value.name), &value.first) else {
+            if let Some(current) = values.get(&value.name) {
+                let held = (current.clone(), read(&value.new_events));
+                kept.values.insert(value.name.clone(), held);
+            }
+        }
+        for table in &self.tables {
+            let held = (table.rows.rows().await, read(&table.new_events));
+            kept.rows.insert(table.name.clone(), held);
+        }
+        kept
+    }
+
+    /// Gives the statements on a schedule what `kept` holds of them, by the names of their
+    /// variables and of their tables, as a host does that kept it from the graph of the
+    /// document before a reload. A value of another type than its variable's is left out, and
+    /// so are the rows of other columns than their table's: such a statement starts as the
+    /// document writes it, and its first run reads every event so far. The start of the graph
+    /// then runs each statement once from what it holds.
+    pub async fn set_scheduled(&self, kept: &Scheduled) {
+        for value in self.values.iter().filter(|value| value.schedule.is_some()) {
+            let (Some((kept, read)), Some(first)) = (kept.values.get(&value.name), &value.first)
+            else {
                 continue;
             };
             if kept.data_type() == first.data_type() {
-                held.values.insert(value.placeholder.clone(), kept.clone());
+                let held = (value.placeholder.clone(), kept.clone());
+                self.held().values.extend([held]);
+                if let Some(events) = &value.new_events {
+                    events.set_read(*read);
+                }
+            }
+        }
+        for (index, table) in self.tables.iter().enumerate() {
+            let Some((rows, read)) = kept.rows.get(&table.name) else {
+                continue;
+            };
+            if !table.rows.fits(rows) {
+                continue;
+            }
+            if let Ok(true) = table.rows.set(rows).await {
+                self.store.provider_changed(&table.rows.now());
+                self.held().moved.insert(index);
+            }
+            if let Some(events) = &table.new_events {
+                events.set_read(*read);
             }
         }
     }
@@ -2077,7 +2720,7 @@ impl ChartGraph {
     /// each variable, and the first value of each value, which the graph holds.
     fn first_inputs(&self) -> Result<Inputs> {
         let selections = self.states(&BTreeMap::new());
-        if self.variables.is_empty() && self.values.is_empty() {
+        if self.variables.is_empty() && self.values.is_empty() && self.tables.is_empty() {
             return Ok(Inputs {
                 params: self.params.clone(),
                 selections,
@@ -2085,6 +2728,9 @@ impl ChartGraph {
             });
         }
         let mut params = self.named(&BTreeMap::new())?;
+        for (placeholder, value) in self.previous_values(true)? {
+            params.insert(placeholder, value.into());
+        }
         for value in &self.values {
             let Some(first) = &value.first else {
                 return internal_err!(
@@ -2125,9 +2771,13 @@ impl ChartGraph {
     }
 
     /// The error of each node that stopped preparing its plan, as [`QueryGraph::fallbacks`] gives
-    /// them, of the graph of the charts' plans and of the graph of each value's plan.
+    /// them, of the graph of the charts' plans and of the graph of each plan of a value or of a
+    /// table with a schedule.
     pub fn fallbacks(&self) -> Vec<String> {
-        self.graphs().flat_map(QueryGraph::fallbacks).collect()
+        let tables = self.tables.iter().filter_map(|table| table.graph.as_ref());
+        (self.graphs().chain(tables))
+            .flat_map(QueryGraph::fallbacks)
+            .collect()
     }
 
     /// The names of the selections that the charts read, so a caller runs the graph when one of
