@@ -2999,23 +2999,14 @@ impl ChartGraph {
 
     /// Whether a tick at the time `at` has nothing to do: each statement on a schedule has no
     /// condition, is enabled, and has a period in progress, which has not ended. Such a tick
-    /// is no tick of the graph.
+    /// is no tick of the graph. A statement with a period in progress is enabled, so `at` is
+    /// then before the time that [`ChartGraph::next_tick`] names.
     fn idle(&self, at: Duration) -> bool {
-        let held = self.held();
-        self.schedules().all(|schedule| {
-            let length = match schedule.every {
-                Every::Frame => return false,
-                Every::Millis(millis) => Some(period_of(millis)),
-                Every::Value(_) => held.lengths.get(&schedule.statement).copied(),
-            };
-            let start = held.starts.get(&schedule.statement);
-            let (Some(length), Some(start)) = (length, start) else {
-                return false;
-            };
-            schedule.enabled.is_none()
-                && held.enabled.contains(&schedule.statement)
-                && at.checked_sub(*start).is_none_or(|passed| passed < length)
-        })
+        match self.next_tick() {
+            None => true,
+            Some(NextTick::Frame) => false,
+            Some(NextTick::At(next)) => at < next,
+        }
     }
 
     /// A tick of the statements on a schedule at the time `at`, which the start of a run does
