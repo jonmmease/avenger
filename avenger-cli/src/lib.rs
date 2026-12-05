@@ -162,7 +162,9 @@ enum Command {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
-    /// Run a query in the project's session, as a chart script runs, and print its rows.
+    /// Run a query in the project's session, as a chart script runs, and print its rows. A query
+    /// of the command line also reads the tables of `INFORMATION_SCHEMA`, BigQuery's views of the
+    /// project's definitions, such as `TABLES`, `COLUMNS`, and `ROUTINES`.
     Query {
         /// The query, avenger-sql. Without it, `-f`.
         #[arg(required_unless_present = "file", conflicts_with = "file")]
