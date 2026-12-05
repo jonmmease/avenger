@@ -154,6 +154,9 @@ request is canceled.
   request's failure until the next request. On native targets a panic is a failure, and in the
   browser a panic aborts the module, as panics do on wasm32.
 - Each request that finishes or fails requests a `Rebuild` on the app's waker.
+- On native targets, `Task::wait(deadline)` blocks its thread until no request runs, or until
+  `deadline`, so a host that draws frame after frame can hold a frame a moment for a short job
+  whose result the frame's build then draws.
 
 The app requests background work during a build. The examples use `Scenes::requested_tree` to
 request resampling after gesture settling, on initial build, and on resize. During movement, they

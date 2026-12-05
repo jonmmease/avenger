@@ -1299,6 +1299,45 @@ async fn updates_apply_in_the_order_of_their_calls_and_a_newer_chart_overtakes_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_prepared_chart_applies_while_a_newer_chart_prepares() {
+    let (mut app, updates, _) = app(scatter(cars(), navigate())).await;
+    let first = cars().num_rows();
+    // A chart that is prepared before a build, and a newer chart just before the build, as a
+    // host that sends a chart in each frame gives them.
+    updates.send(scatter(cars_of(&["USA"]), navigate()));
+    for _ in 0..500 {
+        if !updates.pending() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!updates.pending());
+    updates.send(scatter(cars_of(&["Japan"]), navigate()));
+    app.refresh().await;
+    // The build shows the prepared chart, or the newer one when it is prepared too.
+    assert_ne!(app.state().chart().tables()[0].num_rows(), first);
+    let japan = cars_of(&["Japan"]).num_rows();
+    refresh_until(&mut app, |app| {
+        app.state().chart().tables()[0].num_rows() == japan
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chart_that_a_host_settles_applies_at_the_next_build() {
+    let (mut app, updates, _) = app(scatter(cars(), navigate())).await;
+    // A chart just before a build, as a host that takes a chart when its frame starts gives it,
+    // and the wait of the host's frame for the chart to prepare.
+    updates.send(scatter(cars_of(&["Japan"]), navigate()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    tokio::task::block_in_place(|| updates.settle(deadline));
+    assert!(!updates.pending());
+    app.refresh().await;
+    let japan = cars_of(&["Japan"]).num_rows();
+    assert_eq!(app.state().chart().tables()[0].num_rows(), japan);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_chart_that_fails_to_prepare_keeps_the_chart_and_reports_its_error() {
     let (mut app, updates, _) = app(scatter(cars(), navigate())).await;
     // A chart whose formats need a provider that the label engine lacks.

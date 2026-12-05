@@ -11,7 +11,9 @@ use avenger_sql::{
 use avenger_streaming::split::{Front, Split, split};
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema, TimeUnit},
+    common::tree_node::TreeNodeRecursion,
     datasource::MemTable,
+    logical_expr::LogicalPlan,
 };
 
 fn catalog() -> (MemoryCatalog, Arc<dyn datafusion::catalog::TableProvider>) {
@@ -129,9 +131,18 @@ fn the_fronts_split() {
             "FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n |> SELECT n, (FROM events |> AGGREGATE COUNT(*) AS c) AS total",
             "aggregate of 0 groups and 1 aggregates; aggregate of 0 groups and 1 aggregates",
         ),
-        // Equal reads, each with a front of its own.
+        // Equal reads that the query writes at two places, each with a front of its own.
         (
             "FROM events |> AGGREGATE COUNT(*) AS n |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS n) AS again",
+            "aggregate of 0 groups and 1 aggregates; aggregate of 0 groups and 1 aggregates",
+        ),
+        // The reads of one common table expression, whose outputs are equal, have one front.
+        (
+            "FROM one_row |> WITH counts AS (FROM events |> AGGREGATE COUNT(*) AS n) |> CROSS JOIN counts |> CROSS JOIN counts AS again",
+            "aggregate of 0 groups and 1 aggregates",
+        ),
+        (
+            "FROM one_row |> WITH counts AS (FROM events |> AGGREGATE COUNT(*) AS n) |> CROSS JOIN counts |> CROSS JOIN counts AS again |> CROSS JOIN (FROM events |> AGGREGATE MAX(x) AS hi)",
             "aggregate of 0 groups and 1 aggregates; aggregate of 0 groups and 1 aggregates",
         ),
     ];
@@ -161,6 +172,30 @@ fn the_fronts_split() {
         };
         assert_eq!(found, want, "{query}");
     }
+}
+
+/// The names of the tables that `plan` scans, in its subqueries too, in the order of the plan.
+fn scans(plan: &LogicalPlan) -> Vec<String> {
+    let mut names = Vec::new();
+    plan.apply_with_subqueries(|node| {
+        if let LogicalPlan::TableScan(scan) = node {
+            names.push(scan.table_name.to_string());
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .unwrap();
+    names
+}
+
+#[test]
+fn the_downstream_reads_the_slot_of_one_front_at_each_of_its_equal_reads() {
+    let split = split_of(
+        "FROM one_row |> WITH counts AS (FROM events |> AGGREGATE COUNT(*) AS n) |> CROSS JOIN counts |> CROSS JOIN counts AS again |> CROSS JOIN (FROM events |> AGGREGATE MAX(x) AS hi)",
+    )
+    .unwrap();
+    assert_eq!(split.fronts.len(), 2);
+    // The slots have the names of the fronts that remain, without a gap.
+    assert_eq!(scans(&split.downstream), ["front", "front", "front_1"]);
 }
 
 #[test]
@@ -298,9 +333,22 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
             ),
             None,
         ),
+        // The matches of one common table expression at two places: one front, whose slot the
+        // downstream reads at both, where the latest rows are the rows of one read.
+        (
+            format!(
+                "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> AGGREGATE COUNT(*) AS n) AS count"
+            ),
+            None,
+        ),
     ];
     for (query, skip) in cases {
         let split = split_of(&query).unwrap();
         assert_eq!(split.latest.map(|latest| latest.skip), skip, "{query}");
     }
+    let split = split_of(&format!(
+        "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> AGGREGATE COUNT(*) AS n) AS count"
+    ))
+    .unwrap();
+    assert_eq!(split.fronts.len(), 1);
 }

@@ -21,16 +21,27 @@
 //! once, in front, and says that the project loads until it opens.
 //!
 //! A chart whose query reads `avenger.events` follows the events of the window. While the graph
-//! of the session reads the events, the charts of the window capture them, the window sends the
-//! session the frame of each of its frames, and the session pushes the frames to the graph and
-//! runs it again.
+//! of the session reads the events, the charts of the window capture them, and the window sends
+//! the session the frame of events of each of its frames.
 //!
 //! A chart whose script has a `SET` with a schedule follows its ticks. The session's thread
-//! keeps a timer for each period of milliseconds. While the graph holds a statement of each
-//! frame, the window draws frame after frame and tells the thread each one. At a tick, the
-//! session gives the graph the frames of events that the window held, runs the statements that
-//! are due, and runs the graph again when a value changed. A period shorter than a frame runs
-//! once in about each frame.
+//! keeps the time of the next tick of each period of milliseconds. While the graph holds a
+//! statement of each frame, the window draws frame after frame and tells the thread each one
+//! as it starts.
+//!
+//! The events and the schedules run in passes: a pass gives the graph the frames of events
+//! that wait, runs the statements that are due, and runs the graph again, once, when a table
+//! that it reads or a value changed. While the window tells its frames, a pass runs at each
+//! frame of the window and at no other time, so the events wait for the next frame, and a
+//! period of milliseconds is due at the first frame at or after its time. Otherwise a pass runs
+//! when events arrive and at the time of each period. A period keeps its times, so a tick that
+//! runs late does not delay the ticks after it, and a tick that the thread missed is not made
+//! up. A period shorter than a frame runs once in about each frame.
+//!
+//! The pass of a frame runs while the window draws that frame, and the next frame shows its
+//! chart. A frame waits a moment, [`FRAME_WAIT`] at most, for the pass before it when that pass
+//! runs late, and for the chart of a pass to prepare, so a pass that takes a little more than
+//! a frame's time still shows in its frame, and the charts come one in each frame.
 
 mod session;
 
@@ -74,7 +85,14 @@ pub(crate) enum Message {
     /// frame, which it does while the graph of the session holds a `SET` with a schedule of
     /// each frame.
     Frames(bool),
+    /// The pass of a frame that the window told ended, after its outcome.
+    Passed,
 }
+
+/// The longest that a frame of the window waits, from its start, for the pass of the frame
+/// before it and for a chart to prepare: about half of a frame of a display of 120 Hz, which
+/// leaves the frame the time to draw.
+const FRAME_WAIT: Duration = Duration::from_millis(4);
 
 /// Opens a window on `chart`, a chart script, `doc.qmd#NAME`, or a statement as `FILE:LINE`, in
 /// the color scheme `scheme`, or the system's, until the window closes.
@@ -217,6 +235,11 @@ struct Window {
     /// Whether the window tells the session's thread each of its frames, through `ticks`.
     each_frame: bool,
     ticks: crossbeam_channel::Sender<()>,
+    /// The frames that the window told whose passes have not ended.
+    passing: u32,
+    /// The time until which this frame waits for a chart that prepares, in the frames of a
+    /// schedule of each frame.
+    settle: Option<Instant>,
 }
 
 impl Window {
@@ -313,6 +336,8 @@ impl Window {
             focused: false,
             each_frame: false,
             ticks,
+            passing: 0,
+            settle: None,
         })
     }
 
@@ -325,6 +350,7 @@ impl Window {
             preferences: &self.preferences,
             engine: &self.engine,
             images: &self.images,
+            settle: self.settle,
         }
     }
 
@@ -373,71 +399,96 @@ impl Window {
         }
     }
 
-    /// Takes the messages of the session's thread.
-    fn receive(&mut self, ctx: &egui::Context, state: &eframe::egui_wgpu::RenderState) {
+    /// Takes the messages of the session's thread: those that wait, and then, until `deadline`,
+    /// those of the passes of the frames that the window told, so a pass that runs a little
+    /// late still shows in this frame.
+    fn receive(
+        &mut self,
+        ctx: &egui::Context,
+        state: &eframe::egui_wgpu::RenderState,
+        deadline: Instant,
+    ) {
         while let Ok(message) = self.messages.try_recv() {
-            match message {
-                Message::Title(title) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+            self.take(message, ctx, state);
+        }
+        while self.passing > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(left) {
+                Ok(message) => self.take(message, ctx, state),
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Takes the message `message` of the session's thread.
+    fn take(
+        &mut self,
+        message: Message,
+        ctx: &egui::Context,
+        state: &eframe::egui_wgpu::RenderState,
+    ) {
+        match message {
+            Message::Title(title) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+            }
+            Message::Capture(on) => {
+                self.view.capture_events(on);
+                self.column.capture_events(on);
+            }
+            Message::Frames(on) => self.each_frame = on,
+            Message::Passed => self.passing = self.passing.saturating_sub(1),
+            Message::Opened(Ok(sheet)) => {
+                self.opening = false;
+                self.sheet = sheet;
+                self.restyle(state);
+            }
+            Message::Opened(Err(error)) => {
+                self.opening = false;
+                self.report(vec![error]);
+            }
+            Message::Outcome(Outcome::Ran(result), layout) => {
+                self.show_result(state);
+                self.view.set_result(result, layout, state);
+                self.reported = false;
+            }
+            Message::Outcome(Outcome::Rows(source), _) => {
+                self.show_result(state);
+                self.view.set_rows(source, state);
+            }
+            Message::Outcome(Outcome::Column(column), layout) => {
+                if !std::mem::replace(&mut self.columns, true) {
+                    self.view.clear(state);
                 }
-                Message::Capture(on) => {
-                    self.view.capture_events(on);
-                    self.column.capture_events(on);
+                self.errors.clear();
+                let Column {
+                    outline,
+                    opened,
+                    sections,
+                } = column;
+                (self.column).set_outline(outline, opened.as_deref(), state);
+                for (key, section) in sections {
+                    self.show_section(&key, section, layout, state);
                 }
-                Message::Frames(on) => self.each_frame = on,
-                Message::Opened(Ok(sheet)) => {
-                    self.opening = false;
-                    self.sheet = sheet;
-                    self.restyle(state);
+            }
+            Message::Outcome(Outcome::Sections(sections), layout) => {
+                self.errors.clear();
+                for (key, section) in sections {
+                    self.show_section(&key, section, layout, state);
                 }
-                Message::Opened(Err(error)) => {
-                    self.opening = false;
-                    self.report(vec![error]);
+            }
+            Message::Outcome(Outcome::Failed(errors), _) => self.report(errors),
+            Message::Outcome(Outcome::Restyled(stylesheet), _) => {
+                let errors: Vec<String> = (stylesheet.diagnostics.iter())
+                    .map(|diagnostic| match stylesheet.path(diagnostic.span.source) {
+                        Some(path) => format!("{path}: error: {}", diagnostic.message),
+                        None => format!("error: {}", diagnostic.message),
+                    })
+                    .collect();
+                if !errors.is_empty() {
+                    self.report(errors);
                 }
-                Message::Outcome(Outcome::Ran(result), layout) => {
-                    self.show_result(state);
-                    self.view.set_result(result, layout, state);
-                    self.reported = false;
-                }
-                Message::Outcome(Outcome::Rows(source), _) => {
-                    self.show_result(state);
-                    self.view.set_rows(source, state);
-                }
-                Message::Outcome(Outcome::Column(column), layout) => {
-                    if !std::mem::replace(&mut self.columns, true) {
-                        self.view.clear(state);
-                    }
-                    self.errors.clear();
-                    let Column {
-                        outline,
-                        opened,
-                        sections,
-                    } = column;
-                    (self.column).set_outline(outline, opened.as_deref(), state);
-                    for (key, section) in sections {
-                        self.show_section(&key, section, layout, state);
-                    }
-                }
-                Message::Outcome(Outcome::Sections(sections), layout) => {
-                    self.errors.clear();
-                    for (key, section) in sections {
-                        self.show_section(&key, section, layout, state);
-                    }
-                }
-                Message::Outcome(Outcome::Failed(errors), _) => self.report(errors),
-                Message::Outcome(Outcome::Restyled(stylesheet), _) => {
-                    let errors: Vec<String> = (stylesheet.diagnostics.iter())
-                        .map(|diagnostic| match stylesheet.path(diagnostic.span.source) {
-                            Some(path) => format!("{path}: error: {}", diagnostic.message),
-                            None => format!("error: {}", diagnostic.message),
-                        })
-                        .collect();
-                    if !errors.is_empty() {
-                        self.report(errors);
-                    }
-                    self.sheet = stylesheet.sheet;
-                    self.restyle(state);
-                }
+                self.sheet = stylesheet.sheet;
+                self.restyle(state);
             }
         }
     }
@@ -460,7 +511,23 @@ impl eframe::App for Window {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.focused = true;
         }
-        self.receive(ctx, state);
+        // The frame waits until this time, at most, for a pass that runs late and for a chart
+        // that prepares.
+        let deadline = Instant::now() + FRAME_WAIT;
+        self.receive(ctx, state, deadline);
+        // The charts wait only in the frames of a schedule, where a chart comes at each frame:
+        // a chart of a brush or of a widget prepares while the window draws on.
+        self.settle = self.each_frame.then_some(deadline);
+        // A frame of a schedule of each frame: the session's thread runs its pass while the
+        // window draws this frame, which shows the chart of the pass before, and the window
+        // draws its next frame. A frame that the thread has not taken yet stands for this one
+        // too.
+        if self.each_frame {
+            if self.ticks.try_send(()).is_ok() {
+                self.passing += 1;
+            }
+            ctx.request_repaint();
+        }
         // The charts follow the window's visuals: their background and their color scheme.
         let surface = Surface::of(&ctx.style().visuals);
         if surface != self.surface {
@@ -563,13 +630,6 @@ impl eframe::App for Window {
         if self.view.busy() || self.column.busy() {
             ctx.request_repaint();
         }
-        // A frame of a schedule of each frame: the session's thread runs its statements, and
-        // the window draws its next frame. A frame that the thread has not taken yet stands
-        // for this one too.
-        if self.each_frame {
-            let _ = self.ticks.try_send(());
-            ctx.request_repaint();
-        }
     }
 }
 
@@ -621,21 +681,24 @@ fn follow(chart: String, sink: Sink) {
     // chart's files can change the schedules.
     let mut timers: BTreeMap<u64, Instant> = BTreeMap::new();
     let mut each_frame = false;
-    let mut schedules = |session: &Session, timers: &mut BTreeMap<u64, Instant>| {
-        let periods = session.periods();
-        timers.retain(|millis, _| periods.contains(&Period::Millis(*millis)));
-        for period in &periods {
-            if let Period::Millis(millis) = period {
-                let next = Instant::now() + interval(*millis);
-                timers.entry(*millis).or_insert(next);
+    let schedules =
+        |session: &Session, timers: &mut BTreeMap<u64, Instant>, each_frame: &mut bool| {
+            let periods = session.periods();
+            timers.retain(|millis, _| periods.contains(&Period::Millis(*millis)));
+            for period in &periods {
+                if let Period::Millis(millis) = period {
+                    let next = Instant::now() + interval(*millis);
+                    timers.entry(*millis).or_insert(next);
+                }
             }
-        }
-        let on = periods.contains(&Period::Frame);
-        std::mem::replace(&mut each_frame, on) == on || sink.send(Message::Frames(on))
-    };
-    if !schedules(&session, &mut timers) {
+            let on = periods.contains(&Period::Frame);
+            std::mem::replace(each_frame, on) == on || sink.send(Message::Frames(on))
+        };
+    if !schedules(&session, &mut timers, &mut each_frame) {
         return;
     }
+    // The frames of events that wait for the next pass, in the order of their capture.
+    let mut held: Vec<RecordBatch> = Vec::new();
     let (wake, wakes) = crossbeam_channel::unbounded();
     let Ok(mut watch) = Watch::new(&session.watched_directory(), move || {
         let _ = wake.send(());
@@ -659,7 +722,7 @@ fn follow(chart: String, sink: Sink) {
                         return;
                     }
                 }
-                if !captures(&session) || !schedules(&session, &mut timers) {
+                if !captures(&session) || !schedules(&session, &mut timers, &mut each_frame) {
                     return;
                 }
                 // The statement's line follows edits around it.
@@ -674,10 +737,17 @@ fn follow(chart: String, sink: Sink) {
             Burst::Waiting(time) => time,
             Burst::Quiet => Duration::from_millis(500),
         };
-        // The wait ends at the next tick of a schedule.
+        // While the window tells its frames, a pass runs at each of them, and the wait ends at
+        // none of the schedules. Otherwise the wait ends at the next tick of a schedule, and at
+        // once for the events that waited for a frame of a schedule that a change of the files
+        // took away.
         let now = Instant::now();
         let until = |at: &Instant| at.saturating_duration_since(now);
-        let wait = timers.values().map(until).fold(wait, Duration::min);
+        let wait = match each_frame {
+            true => wait,
+            false if !held.is_empty() => Duration::ZERO,
+            false => timers.values().map(until).fold(wait, Duration::min),
+        };
         let mut due = BTreeSet::new();
         // `view` shows the chart's state in the chart alone, so its reports go unread.
         while sink.events().try_recv().is_ok() {}
@@ -694,17 +764,7 @@ fn follow(chart: String, sink: Sink) {
                     }
                 }
             }
-            recv(sink.frames()) -> frame => {
-                // The frames that arrived meanwhile go to the graph in their order, and the
-                // graph runs once after them.
-                let mut frames: Vec<RecordBatch> = frame.into_iter().collect();
-                frames.extend(sink.frames().try_iter());
-                if let Some(outcome) = runtime.block_on(session.pushed(frames)) {
-                    if !send(Message::Outcome(outcome, Layout::Hold)) {
-                        return;
-                    }
-                }
-            }
+            recv(sink.frames()) -> frame => held.extend(frame),
             recv(sink.foci()) -> focus => {
                 // Of the foci that arrived meanwhile, the session keeps the latest.
                 let mut foci: Vec<ChartFocus> = focus.into_iter().collect();
@@ -716,22 +776,38 @@ fn follow(chart: String, sink: Sink) {
             }
             default(wait) => {}
         }
-        // The periods whose time came. A tick that the thread missed is not made up.
+        // The frames that arrived meanwhile wait with the frames before them.
+        held.extend(sink.frames().try_iter());
+        // While the window tells its frames, the events and the periods of milliseconds wait
+        // for the next of them.
+        if each_frame && !due.contains(&Period::Frame) {
+            continue;
+        }
+        // The periods whose time came. A period keeps its times, so a tick that runs late does
+        // not delay the ticks after it, and a tick that the thread missed is not made up.
         let now = Instant::now();
         for (millis, at) in timers.iter_mut() {
             if *at <= now {
                 due.insert(Period::Millis(*millis));
-                *at = now + interval(*millis);
+                let step = interval(*millis);
+                let missed = now.duration_since(*at).as_nanos() / step.as_nanos();
+                *at += step * (u32::try_from(missed).unwrap_or(u32::MAX).saturating_add(1));
             }
         }
-        if !due.is_empty() {
-            // The frames of events that the window held go to the graph before the tick.
-            let frames: Vec<RecordBatch> = sink.frames().try_iter().collect();
-            if let Some(outcome) = runtime.block_on(session.ticked(frames, &due)) {
-                if !send(Message::Outcome(outcome, Layout::Hold)) {
-                    return;
-                }
+        if due.is_empty() && held.is_empty() {
+            continue;
+        }
+        // One pass: the frames of events go to the graph in their order, the statements that
+        // are due run, and the graph runs once after them.
+        let frames = std::mem::take(&mut held);
+        if let Some(outcome) = runtime.block_on(session.ticked(frames, &due)) {
+            if !send(Message::Outcome(outcome, Layout::Hold)) {
+                return;
             }
+        }
+        // The window waits for the pass of a frame that it told.
+        if due.contains(&Period::Frame) && !send(Message::Passed) {
+            return;
         }
     }
 }

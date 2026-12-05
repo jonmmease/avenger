@@ -141,6 +141,7 @@ impl eframe::App for Results {
                 preferences: &self.preferences,
                 engine: &self.engine,
                 images: &self.images,
+                settle: None,
             };
             self.view.restyle(&shared);
         }
@@ -165,6 +166,7 @@ impl eframe::App for Results {
                 preferences: &self.preferences,
                 engine: &self.engine,
                 images: &self.images,
+                settle: None,
             };
             if let Some(error) = self.view.show(ui, &shared) {
                 eprintln!("{error}");

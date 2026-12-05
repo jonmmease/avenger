@@ -91,21 +91,26 @@ impl GraphSession {
         self.graph.reads_events()
     }
 
-    /// The push of the frame `bytes`, the bytes of an Arrow IPC stream of the rows of the events
-    /// that a view captured, as the view's `onEvents` gives them. It fails for bytes of no
-    /// stream.
-    pub fn push(&self, bytes: &[u8]) -> Result<Push, String> {
-        let frames = StreamReader::try_new(bytes, None)
-            .and_then(|reader| reader.collect::<Result<Vec<_>, _>>())
-            .map_err(|error| error.to_string())?;
+    /// The push of the frames `frames`, in their order, each the bytes of an Arrow IPC stream
+    /// of the rows of the events that a view captured, as the view's `onEvents` gives them. It
+    /// fails for bytes of no stream, and then it holds no frame.
+    pub fn push<'a>(&self, frames: impl IntoIterator<Item = &'a [u8]>) -> Result<Push, String> {
+        let mut batches = Vec::new();
+        for bytes in frames {
+            let reader = StreamReader::try_new(bytes, None).map_err(|error| error.to_string())?;
+            for batch in reader {
+                batches.push(batch.map_err(|error| error.to_string())?);
+            }
+        }
         Ok(Push {
             graph: self.graph.clone(),
-            frames,
+            frames: batches,
         })
     }
 
     /// The periods of the graph's statements on a schedule, in milliseconds, with 0 for the
-    /// period of each frame that the page draws: a page keeps a timer for each one.
+    /// period of each frame that the page draws: a page keeps a timer for each one, or takes
+    /// them at its frames.
     pub fn periods(&self) -> Vec<f64> {
         let periods = self.graph.periods().into_iter().map(|period| match period {
             Period::Millis(millis) => millis as f64,
@@ -204,15 +209,12 @@ impl GraphSession {
 }
 
 impl Push {
-    /// Appends the rows of the frame to the log of the graph, in their order. Returns whether a
-    /// table that the graph's queries read changed, so a page runs the graph. It fails for a
-    /// graph that reads no event, and for rows without the columns of the events.
+    /// Appends the rows of the frames to the log of the graph, in their order, as one push,
+    /// which applies them to the graph's queries once. Returns whether a table that the
+    /// graph's queries read changed, so a page runs the graph. It fails for a graph that reads
+    /// no event, and for rows without the columns of the events.
     pub async fn run(self) -> Result<bool, String> {
-        let mut changed = false;
-        for frame in self.frames {
-            changed |= (self.graph.push(frame).await).map_err(|error| error.to_string())?;
-        }
-        Ok(changed)
+        (self.graph.push_frames(self.frames).await).map_err(|error| error.to_string())
     }
 }
 

@@ -4,8 +4,9 @@
 //! and is the table of events of a catalog. [`split`] splits the plan of a query over that table,
 //! and [`Fronts`] runs the fronts of one plan: each frame's events pass through the stages of each
 //! read of the events once, and the rows that they keep update its front, whose output is a table
-//! that the rest of the plan reads. The fronts take rows that only grow, so none needs a
-//! retraction:
+//! that the rest of the plan reads. The plans over one log whose fronts are equal share the run
+//! of the front, which reads each event once. The fronts take rows that only grow, so none needs
+//! a retraction:
 //!
 //! - an `AGGREGATE` keeps DataFusion's accumulators of each group, which only add rows;
 //! - an `ORDER BY ... LIMIT` keeps the first rows of its order, at most its skip and its fetch;
@@ -19,6 +20,7 @@ mod front;
 mod fronts;
 mod log;
 mod matching;
+pub mod small;
 pub mod split;
 
 use std::collections::BTreeSet;

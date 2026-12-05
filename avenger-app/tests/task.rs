@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use avenger_app::app::{AppBuild, AvengerApp, Scene, Scenes};
@@ -143,6 +143,36 @@ fn a_finished_request_is_the_latest_and_rebuilds_the_scene() {
     });
     assert_eq!(task.pending(), None);
     assert!(!ran.load(Ordering::SeqCst));
+}
+
+/// A wait ends at once without a request that runs, at its deadline while the request still
+/// runs, and when the request ends, with the request's result as the latest.
+#[test]
+fn a_wait_ends_with_the_request_that_runs_or_at_its_deadline() {
+    let runtime = runtime(2);
+    let (_app, task, _notified) = app(&runtime);
+    let began = Instant::now();
+    task.wait(began + TIMEOUT);
+    assert!(began.elapsed() < TIMEOUT);
+
+    let (release, gate) = oneshot::channel::<()>();
+    task.request(1, |_| async move {
+        gate.await.unwrap();
+        Ok::<_, BoxError>("one")
+    });
+    task.wait(Instant::now() + Duration::from_millis(20));
+    assert_eq!(task.pending(), Some(1));
+
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        release.send(()).unwrap();
+    });
+    let began = Instant::now();
+    task.wait(began + TIMEOUT);
+    assert!(began.elapsed() < TIMEOUT);
+    assert_eq!(task.pending(), None);
+    assert_eq!(task.latest().unwrap().key, 1);
+    releasing.join().unwrap();
 }
 
 /// A new key cancels the running job and drops a waiting one. A replaced job that finishes

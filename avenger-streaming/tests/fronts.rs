@@ -3,12 +3,20 @@
 
 mod common;
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use avenger_streaming::{Fronts, Mode, reads_events};
 use common::{batch_rows, batches, context, log, plan, session};
 use datafusion::{
-    arrow::array::RecordBatch, common::ScalarValue, logical_expr::LogicalPlan,
+    arrow::{array::RecordBatch, datatypes::DataType},
+    common::{ParamValues, ScalarValue, tree_node::Transformed},
+    logical_expr::{ColumnarValue, Filter, LogicalPlan, ScalarUDF, Volatility, create_udf},
     prelude::SessionContext,
 };
 
@@ -23,6 +31,48 @@ fn frames(count: usize, seed: u64) -> Vec<RecordBatch> {
 /// The rows of `rest`, a plan without parameters.
 async fn rest_rows(ctx: &SessionContext, rest: &LogicalPlan) -> Vec<String> {
     batch_rows(ctx, rest, None).await
+}
+
+/// A function that returns its argument, and the count of its calls. A plan calls it once for
+/// each batch of rows, so the stages of a front call it once for the events of a frame.
+fn counter() -> (ScalarUDF, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    let function = create_udf(
+        "counted",
+        vec![DataType::Boolean],
+        DataType::Boolean,
+        Volatility::Immutable,
+        Arc::new(move |args: &[ColumnarValue]| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(args[0].clone())
+        }),
+    );
+    (function, calls)
+}
+
+/// `plan` with the condition of each `WHERE` in a call of `function`.
+fn counted(plan: &LogicalPlan, function: &ScalarUDF) -> LogicalPlan {
+    let wrap = |node: LogicalPlan| match node {
+        LogicalPlan::Filter(filter) => {
+            let predicate = function.call(vec![filter.predicate.clone()]);
+            let filter = Filter::try_new(predicate, filter.input.clone())?;
+            Ok(Transformed::yes(LogicalPlan::Filter(filter)))
+        }
+        node => Ok(Transformed::no(node)),
+    };
+    plan.clone()
+        .transform_down_with_subqueries(wrap)
+        .unwrap()
+        .data
+}
+
+/// `params` as the values that bind a plan.
+fn bound(params: &HashMap<String, ScalarValue>) -> Option<ParamValues> {
+    let values = (params.iter())
+        .map(|(name, value)| (name.clone(), value.clone().into()))
+        .collect();
+    Some(ParamValues::Map(values))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -81,12 +131,6 @@ async fn the_rest_of_the_latest_matches_reads_one_table_of_their_rows() {
         "{error}"
     );
     assert_eq!(fronts.set_params(&params).await.unwrap(), [0]);
-    let bound = |params: &HashMap<String, ScalarValue>| {
-        let values = (params.iter())
-            .map(|(name, value)| (name.clone(), value.clone().into()))
-            .collect();
-        Some(datafusion::common::ParamValues::Map(values))
-    };
     let (mut changed, mut frames_seen) = (0, 0);
     for frame in frames(2_000, 11) {
         log.append(frame).await.unwrap();
@@ -109,6 +153,173 @@ async fn the_rest_of_the_latest_matches_reads_one_table_of_their_rows() {
     assert_eq!(
         fronts.set_params(&params).await.unwrap(),
         Vec::<usize>::new()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rest_reads_the_table_of_one_front_at_each_of_its_equal_reads() {
+    let ctx = context();
+    let drags = "FROM events \
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
+             PATTERN (down move+ up?) \
+             DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup')";
+    let queries = [
+        // An aggregate at two places.
+        "FROM one_row |> WITH clicks AS (FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n GROUP BY target) \
+         |> SELECT (FROM clicks |> AGGREGATE MAX(n) AS most) AS most, (FROM clicks |> AGGREGATE COUNT(*) AS targets) AS targets"
+            .to_string(),
+        // A pattern at two places, of which the first reads its latest match: the one table
+        // holds every match, and not the latest ones only.
+        format!(
+            "FROM one_row |> WITH drags AS ({drags}) \
+             |> SELECT (FROM drags |> ORDER BY last DESC |> LIMIT 1 |> SELECT last - first) AS latest, \
+                       (FROM drags |> AGGREGATE COUNT(*) AS n) AS drags"
+        ),
+    ];
+    for query in queries {
+        let log = log();
+        let plan = plan(&query, &log);
+        let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+        assert_eq!(fronts.mode(), Mode::Streaming, "{query}");
+        assert_eq!(fronts.tables().len(), 1, "{query}");
+        assert_eq!(fronts.set_params(&HashMap::new()).await.unwrap(), [0]);
+        for frame in frames(1_500, 5) {
+            log.append(frame).await.unwrap();
+            fronts.apply().await.unwrap();
+            let want = batch_rows(&ctx, &plan, None).await;
+            assert_eq!(rest_rows(&ctx, fronts.rest()).await, want, "{query}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plans_of_one_log_run_an_equal_front_once() {
+    let ctx = context();
+    let log = log();
+    let (function, calls) = counter();
+    let drags = "FROM events |> WHERE type IN ('pointerdown', 'pointermove', 'pointerup') \
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
+             PATTERN (down move+ up?) \
+             DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup')";
+    // The latest drag, whose plan keeps the first final rows of its order, and a plan of two
+    // fronts that reads every drag.
+    let queries = [
+        format!("{drags} |> ORDER BY last DESC |> LIMIT 1 |> SELECT first, last"),
+        format!(
+            "{drags} |> AGGREGATE COUNT(*) AS drags, SUM(last - first) AS length \
+             |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS events)"
+        ),
+    ];
+    let plans: Vec<LogicalPlan> = (queries.iter())
+        .map(|query| counted(&plan(query, &log), &function))
+        .collect();
+    let mut all = Vec::new();
+    for (plan, tables) in plans.iter().zip([1, 2]) {
+        let mut fronts = Fronts::new(&ctx, log.clone(), plan, &BTreeSet::new()).unwrap();
+        assert_eq!(fronts.mode(), Mode::Streaming);
+        assert_eq!(fronts.tables().len(), tables);
+        fronts.set_params(&HashMap::new()).await.unwrap();
+        all.push(fronts);
+    }
+    // The stages of the pattern, the one `WHERE` of both plans, run once for the events of a
+    // frame, and each plan has the rows of its batch plan.
+    let (mut frames_seen, mut stage_runs) = (0, 0);
+    for frame in frames(2_000, 13) {
+        log.append(frame).await.unwrap();
+        frames_seen += 1;
+        let before = calls.load(Ordering::SeqCst);
+        for fronts in &mut all {
+            fronts.apply().await.unwrap();
+        }
+        stage_runs += calls.load(Ordering::SeqCst) - before;
+        for (fronts, plan) in all.iter().zip(&plans) {
+            let want = batch_rows(&ctx, plan, None).await;
+            assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+        }
+    }
+    assert_eq!(stage_runs, frames_seen);
+    // A plan that comes later holds the run with its events, which the stages do not read again.
+    let before = calls.load(Ordering::SeqCst);
+    let mut late = Fronts::new(&ctx, log.clone(), &plans[1], &BTreeSet::new()).unwrap();
+    assert_eq!(late.set_params(&HashMap::new()).await.unwrap(), [0, 1]);
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+    let want = batch_rows(&ctx, &plans[1], None).await;
+    assert_eq!(rest_rows(&ctx, late.rest()).await, want);
+    // Without a plan that holds it, the log drops the run, and a new plan reads the log again.
+    drop((all, late));
+    let before = calls.load(Ordering::SeqCst);
+    let mut again = Fronts::new(&ctx, log.clone(), &plans[0], &BTreeSet::new()).unwrap();
+    again.set_params(&HashMap::new()).await.unwrap();
+    assert!(calls.load(Ordering::SeqCst) > before);
+    let want = batch_rows(&ctx, &plans[0], None).await;
+    assert_eq!(rest_rows(&ctx, again.rest()).await, want);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plans_share_a_front_while_the_values_that_it_reads_are_equal() {
+    let ctx = context();
+    let log = log();
+    let (function, calls) = counter();
+    let query = "FROM events |> WHERE x > @min_x |> AGGREGATE COUNT(*) AS n, MAX(x) AS hi";
+    let plan = counted(&plan(query, &log), &function);
+    let value = |x: f64| HashMap::from([("min_x".to_string(), ScalarValue::Float64(Some(x)))]);
+    let mut params = [value(380.0), value(420.0)];
+    let mut all = Vec::new();
+    for params in &params {
+        let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+        assert_eq!(fronts.mode(), Mode::Streaming);
+        fronts.set_params(params).await.unwrap();
+        all.push(fronts);
+    }
+    let frames = frames(1_200, 17);
+    let (first, rest) = frames.split_at(frames.len() / 3);
+    let (second, third) = rest.split_at(rest.len() / 2);
+    // The stage runs of the frames `frames`, after which each plan has the rows of its batch
+    // plan with its own value.
+    async fn runs(
+        frames: &[RecordBatch],
+        all: &mut [Fronts],
+        params: &[HashMap<String, ScalarValue>],
+        calls: &AtomicUsize,
+        (ctx, log, plan): (&SessionContext, &avenger_streaming::EventLog, &LogicalPlan),
+    ) -> usize {
+        let mut stage_runs = 0;
+        for frame in frames {
+            log.append(frame.clone()).await.unwrap();
+            let before = calls.load(Ordering::SeqCst);
+            for fronts in all.iter_mut() {
+                fronts.apply().await.unwrap();
+            }
+            stage_runs += calls.load(Ordering::SeqCst) - before;
+            for (fronts, params) in all.iter().zip(params) {
+                let want = batch_rows(ctx, plan, bound(params)).await;
+                assert_eq!(rest_rows(ctx, fronts.rest()).await, want);
+            }
+        }
+        stage_runs
+    }
+    let of = (&ctx, &log, &plan);
+    // Two values: a run for each plan.
+    assert_eq!(
+        runs(first, &mut all, &params, &calls, of).await,
+        2 * first.len()
+    );
+    // The value of the first plan for the second: one run, which the first plan holds already.
+    params[1] = params[0].clone();
+    let before = calls.load(Ordering::SeqCst);
+    assert_eq!(all[1].set_params(&params[1]).await.unwrap(), [0]);
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+    assert_eq!(
+        runs(second, &mut all, &params, &calls, of).await,
+        second.len()
+    );
+    // Another value for the first plan: a new run for it, from the events of the log, and the
+    // second plan keeps the run and its rows.
+    params[0] = value(450.0);
+    assert_eq!(all[0].set_params(&params[0]).await.unwrap(), [0]);
+    assert_eq!(
+        runs(third, &mut all, &params, &calls, of).await,
+        2 * third.len()
     );
 }
 

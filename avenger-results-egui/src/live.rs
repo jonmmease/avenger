@@ -21,7 +21,7 @@ use avenger_chart_app::{
 };
 use avenger_common::cursor::CursorIcon;
 use avenger_common::time::Instant;
-use avenger_eventstream::window::{Key, MouseButton, WindowEvent, WindowResizeEvent};
+use avenger_eventstream::window::{Key, MouseButton, NamedKey, WindowEvent, WindowResizeEvent};
 
 use avenger_style::{Cascade, Preferences};
 use avenger_typst_label::LabelEngine;
@@ -323,13 +323,15 @@ impl LiveChart {
     /// Shows the chart in `rect`, sends it the input of this frame, and draws its scenes when
     /// they change. Wheel input that the chart takes goes to the chart only. While the view
     /// captures the events of its charts, the rows of this frame's input go to the events of
-    /// the view. Returns whether the chart has the focus.
+    /// the view. With `settle`, the chart first waits until that time for a new chart of its
+    /// own that prepares, so this frame shows it. Returns whether the chart has the focus.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         rect: egui::Rect,
         state: &RenderState,
         runtime: &Exec,
+        settle: Option<std::time::Instant>,
     ) -> bool {
         let response = ui.interact(rect, self.id, egui::Sense::click_and_drag());
         if response.clicked() || response.drag_started() {
@@ -362,6 +364,14 @@ impl LiveChart {
         for event in events {
             self.update(&event, runtime);
         }
+        // A chart that arrived as this frame started prepares in about the time that the frame
+        // takes to come here, so without the wait it shows a frame late or not at all.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(deadline) = settle {
+            self.updates.settle(deadline);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = settle;
         if self.refresh.swap(false, Ordering::SeqCst) {
             let changes = runtime.block_on(self.app.refresh());
             self.apply(&changes);
@@ -487,9 +497,14 @@ impl LiveChart {
                 }
                 egui::Event::Text(text) if keyboard => {
                     for c in text.chars() {
-                        let text = Some(c.to_string());
-                        events.push(input::key_event(Key::Character(c), true, text));
-                        events.push(input::key_event(Key::Character(c), false, None));
+                        // The space bar is a named key with its text, as in a window of winit
+                        // and in a page, so a row of the events names it `Space` in each.
+                        let key = match c {
+                            ' ' => Key::Named(NamedKey::Space),
+                            c => Key::Character(c),
+                        };
+                        events.push(input::key_event(key, true, Some(c.to_string())));
+                        events.push(input::key_event(key, false, None));
                     }
                 }
                 egui::Event::Paste(text) if keyboard => {

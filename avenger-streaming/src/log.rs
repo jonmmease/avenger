@@ -1,9 +1,10 @@
 //! The append-only log of a chart's events, which is also the table `events`.
 
 use std::{
+    collections::HashMap,
     ops::Range,
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicI64, AtomicUsize, Ordering},
     },
 };
@@ -19,13 +20,16 @@ use datafusion::{
     datasource::MemTable,
 };
 
+use crate::fronts::{FrontRun, RunKey};
+
 /// The name of the column of an event's place in the log.
 pub const SEQ: &str = "seq";
 
 /// The append-only log of a chart's events. It numbers each event in the order of arrival, in the
 /// column `seq` from 1, so the order of the events is a column that queries read and that has no
 /// ties. The log is also the table of events: [`EventLog::table`] goes in a catalog, so batch
-/// plans read it and [`split`](crate::split()) recognizes it.
+/// plans read it and [`split`](crate::split()) recognizes it. The log holds the runs of the
+/// fronts of the plans over it, so the [`Fronts`](crate::Fronts) of equal fronts share a run.
 #[derive(Clone)]
 pub struct EventLog {
     inner: Arc<Inner>,
@@ -42,6 +46,9 @@ struct Inner {
     /// table, which change while the table's lock is held.
     next: AtomicI64,
     small_from: AtomicUsize,
+    /// The runs of the fronts over the log, which the plans of equal fronts share. The log
+    /// holds a run while a plan does.
+    runs: Mutex<HashMap<RunKey, Weak<futures::lock::Mutex<FrontRun>>>>,
 }
 
 /// The rows of a batch of the table, at least, once the log merges small batches.
@@ -69,6 +76,7 @@ impl EventLog {
                 provider,
                 next: AtomicI64::new(1),
                 small_from: AtomicUsize::new(0),
+                runs: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -138,6 +146,23 @@ impl EventLog {
         }
         self.inner.next.store(first + count, Ordering::SeqCst);
         Ok(first..first + count)
+    }
+
+    /// The run of the front of `key` that a plan over the log holds, or the run that `new`
+    /// makes, which a later plan of an equal front shares.
+    pub(crate) fn run(
+        &self,
+        key: RunKey,
+        new: impl FnOnce() -> Result<FrontRun>,
+    ) -> Result<Arc<futures::lock::Mutex<FrontRun>>> {
+        let mut runs = self.inner.runs.lock().expect("the runs of the log");
+        runs.retain(|_, run| run.strong_count() > 0);
+        if let Some(run) = runs.get(&key).and_then(Weak::upgrade) {
+            return Ok(run);
+        }
+        let run = Arc::new(futures::lock::Mutex::new(new()?));
+        runs.insert(key, Arc::downgrade(&run));
+        Ok(run)
     }
 
     /// The events after the first `from`, in batches.

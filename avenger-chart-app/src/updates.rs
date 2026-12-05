@@ -2,7 +2,9 @@
 //! and sends to, which carries updates of the chart and of the style inputs, and the commands of the
 //! app's state. The app prepares each new chart as a job of its runtime, never on the sending
 //! thread and never on the render loop, and it applies the updates and the commands in the order
-//! of the calls.
+//! of the calls. A native host that draws frame after frame can wait a moment at its frame for
+//! the chart that prepares, with [`ChartUpdates::settle`], so the frame shows a chart that
+//! arrived as the frame started.
 
 use std::{
     collections::VecDeque,
@@ -173,8 +175,6 @@ struct Queue {
     commands: VecDeque<Command>,
     /// The sequence number of the next chart.
     next: u64,
-    /// The sequence number of the newest chart, which overtakes the charts before it.
-    newest: Option<u64>,
     /// The newest chart sent before an app bound the handle.
     unprepared: Option<Unprepared>,
     waker: Option<AppWaker>,
@@ -189,7 +189,8 @@ struct Queue {
 /// runtime, so a native host gives the built app a multi-thread runtime with
 /// `AvengerApp::with_runtime`. Updates that wait together merge: a newer chart overtakes the
 /// preparation of an older one, whose options it replaces, and the commands between them still
-/// apply in order. A chart that fails to prepare keeps the app's chart, and [`ChartUpdates::error`]
+/// apply in order. A chart that is prepared applies at the next build, also while a newer chart
+/// prepares, so the app shows each chart of a host that sends one in each frame. A chart that fails to prepare keeps the app's chart, and [`ChartUpdates::error`]
 /// reports its error. Clones share the handle, which serves one app.
 #[derive(Clone, Default)]
 pub struct ChartUpdates {
@@ -214,7 +215,6 @@ impl ChartUpdates {
             let sequence = chart.as_ref().map(|_| {
                 let sequence = queue.next;
                 queue.next += 1;
-                queue.newest = Some(sequence);
                 sequence
             });
             queue.commands.push_back(Command::Update {
@@ -336,6 +336,16 @@ impl ChartUpdates {
         self.task.error()
     }
 
+    /// Waits on this thread until the chart that prepares is prepared, or until `deadline`, so
+    /// the app's next build applies the chart. A host calls it at a frame, before the app's
+    /// refresh, with a deadline that leaves the frame the time to draw: a chart that arrives as
+    /// a frame starts then shows in that frame, where its preparation would otherwise end just
+    /// after the frame's build. The call returns at once when no chart prepares.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn settle(&self, deadline: std::time::Instant) {
+        self.task.wait(deadline);
+    }
+
     /// Whether a chart waits to prepare or prepares.
     pub fn pending(&self) -> bool {
         self.task.pending().is_some() || self.queue().unprepared.is_some()
@@ -396,8 +406,9 @@ impl ChartUpdates {
     }
 
     /// What the app applies at a build, in the order of the calls: every command up to the first
-    /// update whose chart still prepares. A chart that a newer chart overtook applies nothing, and
-    /// a chart that failed to prepare applies nothing, with its error in [`ChartUpdates::error`].
+    /// update whose chart still prepares. A prepared chart applies, also when a newer chart
+    /// waits behind it. A chart whose preparation a newer chart stopped applies nothing, and a
+    /// chart that failed to prepare applies nothing, with its error in [`ChartUpdates::error`].
     pub(crate) fn take(&self) -> Vec<Applied> {
         let mut queue = self.queue();
         let mut applied = Vec::new();
@@ -422,9 +433,6 @@ impl ChartUpdates {
                     let Some(sequence) = chart else {
                         continue;
                     };
-                    if queue.newest.is_some_and(|newest| newest > sequence) {
-                        continue;
-                    }
                     let latest = self.task.latest();
                     if let Some(done) = latest.filter(|done| done.key == sequence) {
                         let update = (done.value.lock())

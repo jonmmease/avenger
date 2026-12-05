@@ -806,21 +806,33 @@ impl Events {
         }
     }
 
-    /// The step of a push: appends the events of `frame` to the log and applies them to the
-    /// fronts, in the order of the plans. Returns whether a table that a rest reads changed. A
-    /// front that fails on an event counts as a change, and the run after it has the error, as
-    /// the batch plan of its query has over the log.
-    async fn push(self, frame: RecordBatch) -> Result<bool> {
+    /// The step of a push: appends the events of `frames` to the log, in their order, and
+    /// applies them to the fronts once, in the order of the plans. Returns whether a table
+    /// that a rest reads changed. A front that fails on an event counts as a change, and the
+    /// run after it has the error, as the batch plan of its query has over the log.
+    ///
+    /// A frame that the log refuses ends the step with its error: the frames before it stay
+    /// in the log and apply to the fronts, and the frames after it do not join the log.
+    async fn push(self, frames: Vec<RecordBatch>) -> Result<bool> {
         let mut fronts = self.fronts.lock().await;
-        if frame.num_rows() == 0 {
-            return Ok(false);
+        let mut appended = false;
+        let mut refused = None;
+        for frame in frames.into_iter().filter(|frame| frame.num_rows() > 0) {
+            match self.log.append(frame).await {
+                Ok(_) => appended = true,
+                Err(error) => {
+                    refused = Some(error);
+                    break;
+                }
+            }
         }
-        self.log.append(frame).await?;
-        // A graph of the store that scans the log itself, as the collect of one query does,
-        // reads the new rows.
-        self.store.provider_changed(&self.log.table());
+        if appended {
+            // A graph of the store that scans the log itself, as the collect of one query
+            // does, reads the new rows.
+            self.store.provider_changed(&self.log.table());
+        }
         let mut changed = false;
-        for (_, fronts) in fronts.iter_mut() {
+        for (_, fronts) in fronts.iter_mut().filter(|_| appended) {
             match fronts.apply().await {
                 Ok(tables) => {
                     self.changed(fronts, &tables);
@@ -829,7 +841,10 @@ impl Events {
                 Err(_) => changed = true,
             }
         }
-        Ok(changed)
+        match refused {
+            Some(error) => Err(error),
+            None => Ok(changed),
+        }
     }
 
     /// The step of the parameters of a run: gives the fronts of the plans `of` the values
@@ -1135,10 +1150,21 @@ impl ChartGraph {
     /// push returns the rows of the events before the frame or after it, and the store keeps no
     /// result that read the tables before the push.
     pub async fn push(&self, frame: RecordBatch) -> Result<bool> {
+        self.push_frames(vec![frame]).await
+    }
+
+    /// Appends the events of `frames`, in their order, as one push: the fronts of the plans
+    /// apply the events of every frame once, where a push for each frame applies each on its
+    /// own, with the same rows after the last. A host that holds several frames, as a host
+    /// that runs one pass in each frame of its screen does, gives them together.
+    ///
+    /// A frame without the columns of the log's events ends the push with an error: the
+    /// frames before it stay in the log, and the frames after it do not join it.
+    pub async fn push_frames(&self, frames: Vec<RecordBatch>) -> Result<bool> {
         let Some(events) = &self.events else {
             return plan_err!("a graph without a log of events takes no frame");
         };
-        task::detached(events.clone().push(frame)).await?
+        task::detached(events.clone().push(frames)).await?
     }
 
     /// Gives the fronts of the plans `of` the values `params` of a run, before the run computes

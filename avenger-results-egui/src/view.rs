@@ -29,6 +29,10 @@ pub struct Shared<'a> {
     pub preferences: &'a Preferences,
     pub engine: &'a LabelEngine,
     pub images: &'a Images,
+    /// The time until which a live chart waits at this frame for its new chart to prepare, so
+    /// the frame shows a chart that arrived as it started, or `None` for no wait. A host leaves
+    /// the frame the time to draw after it.
+    pub settle: Option<std::time::Instant>,
 }
 
 /// The view of a result. A result of one chart shows the live chart, which keeps its views and
@@ -302,6 +306,7 @@ impl ResultView {
             engine: shared.engine,
             images: shared.images,
             links: &self.links,
+            settle: shared.settle,
         };
         if result.shape() == Shape::Chart {
             let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
@@ -406,7 +411,7 @@ impl Pane {
             }
         }
         if let Some(chart) = &mut self.chart {
-            chart.show(ui, rect, env.state, env.runtime);
+            chart.show(ui, rect, env.state, env.runtime, env.settle);
         }
         error
     }
