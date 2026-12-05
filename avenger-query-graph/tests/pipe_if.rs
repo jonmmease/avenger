@@ -1,6 +1,8 @@
 //! The node of avenger-datafusion-if, over plans built by hand, in a session with avenger-sql's
 //! query planner, which chooses its branch before DataFusion plans the query. Each check compares
 //! the rows of an `IF` with the rows of the query that its selected branch is.
+//! The forms of conditions, variables, order, nesting, and recursion, as the analysis builds them,
+//! are in avenger-sql's `tests/pipe_if.rs`.
 
 mod common;
 
@@ -108,79 +110,9 @@ const BRANCHES: [&str; 2] = [
     "SELECT carrier, avg(delay) AS v FROM if_1 GROUP BY carrier ORDER BY v DESC",
     "SELECT carrier, max(distance) AS v FROM if_1 GROUP BY carrier ORDER BY carrier",
 ];
-/// Each branch of `BRANCHES`, written over the input.
-const EXPECTED: [&str; 2] = [
-    "SELECT carrier, avg(delay) AS v FROM (SELECT carrier, delay, distance FROM flights WHERE year = 2023) GROUP BY carrier ORDER BY v DESC",
-    "SELECT carrier, max(distance) AS v FROM (SELECT carrier, delay, distance FROM flights WHERE year = 2023) GROUP BY carrier ORDER BY carrier",
-];
-
-/// The values of the placeholders of a run.
-type Params = Vec<(&'static str, ScalarValue)>;
 
 fn show(value: bool) -> [(&'static str, ScalarValue); 1] {
     [("show", ScalarValue::from(value))]
-}
-
-#[tokio::test]
-async fn each_form_of_a_selector_chooses_its_branch_whose_order_stays() {
-    let ctx = session();
-    let least = |value: f64| vec![("least", ScalarValue::from(value))];
-    let count = "(SELECT count(*) FROM flights WHERE delay > $least) > 100";
-    let exists = "EXISTS (SELECT 1 FROM flights WHERE delay > $least)";
-    let within = "'AA' IN (SELECT carrier FROM flights WHERE delay > $least)";
-    let filters = |condition: &str| {
-        format!("SELECT min(k) FROM (SELECT 1 AS k WHERE {condition} UNION ALL SELECT 2 AS k)")
-    };
-    let selectors: Vec<(String, Params, usize)> = vec![
-        (SHOW.to_string(), vec![("show", true.into())], 0),
-        (SHOW.to_string(), vec![("show", false.into())], 1),
-        (
-            filters("$show"),
-            vec![("show", ScalarValue::Boolean(None))],
-            1,
-        ),
-        (filters(count), least(0.0), 0),
-        (filters(count), least(1000.0), 1),
-        (filters(exists), least(0.0), 0),
-        (filters(exists), least(1000.0), 1),
-        (filters(within), least(0.0), 0),
-        (filters(within), least(1000.0), 1),
-        (
-            format!(
-                "WITH s AS (SELECT count(*) AS n FROM flights WHERE delay > $least) {}",
-                filters("(SELECT n FROM s) > 100")
-            ),
-            least(0.0),
-            0,
-        ),
-        (
-            "SELECT CASE WHEN $n > 10 THEN 1 ELSE 2 END".to_string(),
-            vec![("n", ScalarValue::from(3_i64))],
-            1,
-        ),
-    ];
-    for (selector, params, branch) in selectors {
-        let input = plan(&ctx, INPUT).await;
-        let plan = if_plan(&ctx, "if_1", input, &selector, &BRANCHES).await;
-        let ran = run(&ctx, &plan, &params).await;
-        assert_eq!(
-            ran,
-            query(&ctx, EXPECTED[branch], &params).await,
-            "{selector}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_variable_chooses_again_each_time_the_plan_runs() {
-    let ctx = session();
-    let input = plan(&ctx, INPUT).await;
-    let plan = if_plan(&ctx, "if_1", input, SHOW, &BRANCHES).await;
-    for value in [true, false, true] {
-        let branch = if value { 0 } else { 1 };
-        let expected = query(&ctx, EXPECTED[branch], &[]).await;
-        assert_eq!(run(&ctx, &plan, &show(value)).await, expected, "{value}");
-    }
 }
 
 #[tokio::test]
@@ -348,44 +280,6 @@ async fn a_nested_selector_runs_only_when_its_branch_is_selected() {
 }
 
 #[tokio::test]
-async fn a_nested_if_chooses_after_the_if_around_it() {
-    let ctx = session();
-    let data = Arc::new(plan(&ctx, INPUT).await.schema().as_arrow().clone());
-    ctx.register_table("if_1", leaf_provider("if_1", Arc::clone(&data)))
-        .unwrap();
-    let inner_input = plan(&ctx, "SELECT * FROM if_1 WHERE delay > 0").await;
-    let first = plan(&ctx, "SELECT carrier, delay AS v FROM if_1").await;
-    ctx.deregister_table("if_1").unwrap();
-    let inner = if_plan(
-        &ctx,
-        "if_2",
-        inner_input,
-        "SELECT CASE WHEN $inner THEN 1 ELSE 2 END",
-        &[
-            "SELECT carrier, delay AS v FROM if_2",
-            "SELECT carrier, distance AS v FROM if_2",
-        ],
-    )
-    .await;
-    let outer = if_node(
-        "if_1",
-        plan(&ctx, INPUT).await,
-        plan(&ctx, SHOW).await,
-        vec![first, inner],
-    )
-    .unwrap();
-    let params = [
-        ("show", ScalarValue::from(false)),
-        ("inner", ScalarValue::from(false)),
-    ];
-    let ran = result(&ctx, &outer, &params).await.unwrap();
-    let expected = "SELECT carrier, distance AS v FROM (SELECT carrier, delay, distance FROM \
-                    flights WHERE year = 2023) WHERE delay > 0";
-    let expected = result(&ctx, &common::plan(&ctx, expected).await, &[]).await;
-    assert_eq!(rows(&ran), rows(&expected.unwrap()));
-}
-
-#[tokio::test]
 async fn an_if_inside_a_scalar_subquery_chooses_its_branch() {
     let ctx = session();
     let input = plan(&ctx, INPUT).await;
@@ -413,33 +307,6 @@ async fn an_if_inside_a_scalar_subquery_chooses_its_branch() {
     ] {
         let ran = run(&ctx, &outer, &show(value)).await;
         assert_eq!(ran, query(&ctx, expected, &[]).await, "{value}");
-    }
-}
-
-#[tokio::test]
-async fn an_if_inside_a_recursive_term_follows_its_variable() {
-    let ctx = session();
-    let base = plan(&ctx, "SELECT CAST(0 AS BIGINT) AS n").await;
-    let data = avenger_datafusion_recursive::data_schema(&base);
-    let work = avenger_datafusion_recursive::work_table_provider("w", data);
-    ctx.register_table("w", work).unwrap();
-    let input = plan(&ctx, "SELECT n FROM w WHERE n < 3").await;
-    let term = if_plan(
-        &ctx,
-        "if_r",
-        input,
-        SHOW,
-        &["SELECT n + 1 AS n FROM if_r", "SELECT n + 2 AS n FROM if_r"],
-    )
-    .await;
-    ctx.deregister_table("w").unwrap();
-    let recursion = avenger_datafusion_recursive::recursive("w", base, term, false, None).unwrap();
-    for (value, expected) in [
-        (true, vec!["0", "1", "2", "3"]),
-        (false, vec!["0", "2", "4"]),
-    ] {
-        let ran = result(&ctx, &recursion, &show(value)).await.unwrap();
-        assert_eq!(rows(&ran), expected, "{value}");
     }
 }
 
