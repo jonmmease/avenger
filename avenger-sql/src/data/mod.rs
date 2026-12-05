@@ -45,8 +45,8 @@ pub(crate) use options::{
     column_list, declares_selection, description, file_options, selection_options, FileStatement,
 };
 pub use options::{
-    file_option, option_format, option_places, unsupported_option, uri_kind, FileOption,
-    OptionPlace, OptionType, OptionValue, UnsupportedOption, UriKind, FILE_OPTIONS,
+    file_option, option_format, option_places, options_description, unsupported_option, uri_kind,
+    FileOption, OptionPlace, OptionType, OptionValue, UnsupportedOption, UriKind, FILE_OPTIONS,
     UNSUPPORTED_OPTIONS,
 };
 pub use table::{file_table, file_urls, FileUrl};

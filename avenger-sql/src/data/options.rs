@@ -787,6 +787,12 @@ pub(crate) fn description(
     reader.description().map(|(text, _)| text)
 }
 
+/// The `description` of `options`, when it is a string literal, without the errors of the list,
+/// as an editor reads a definition from its syntax.
+pub fn options_description(options: &ast::Options) -> Option<String> {
+    description(Some(options), "", &mut Vec::new())
+}
+
 /// The options of a `DECLARE ... SELECTION`: its description, and the value of its
 /// `resolution`, one of the option's values, with the errors of the options.
 pub(crate) fn selection_options(

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use avenger_sql::analysis::Definition;
+use avenger_sql::{analysis::Definition, data::options_description};
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt, Scope},
     FunctionRole, SyntaxKind, SyntaxNode, TextEdit, TextRange,
@@ -15,7 +15,7 @@ use avenger_sql_syntax::{
 
 use crate::{
     completion::{CompletionItem, CompletionKind, Completions},
-    hover::{create_header, Hover},
+    hover::{create_header, describe, Hover},
     navigation::check_name,
     project::{FileRole, ProjectLink, ProjectReference},
     quote,
@@ -318,14 +318,25 @@ impl Project {
         };
         let module = (self.module_names(&found.module)).unwrap_or_default();
         if part == Part::Qualifier {
+            let description = (self.document(&found.module))
+                .and_then(|module| ast::Module::cast(module.root()))
+                .and_then(|module| module.module_stmt()?.options())
+                .and_then(|options| options_description(&options));
+            let mut markdown = format!("```googlesql\nMODULE {module}\n```");
+            describe(&mut markdown, description.as_deref());
+            markdown.push_str(&format!("\n\n`{}`", found.module));
             return Some(Hover {
                 range: qualified.qualifier,
-                markdown: format!("```googlesql\nMODULE {module}\n```\n\n`{}`", found.module),
+                markdown,
             });
         }
         let member = &found.member;
-        let (header, node) = match &member.statement {
-            Statement::Function(create) => (create_header(create), create.syntax().clone()),
+        let (header, node, options) = match &member.statement {
+            Statement::Function(create) => (
+                create_header(create),
+                create.syntax().clone(),
+                create.options(),
+            ),
             Statement::Constant(create) => {
                 let value = (create.expr())
                     .map(|expr| crate::collapse(&expr.syntax().to_string()))
@@ -333,6 +344,7 @@ impl Project {
                 (
                     format!("CONSTANT {} = {value}", member.name),
                     create.syntax().clone(),
+                    create.options(),
                 )
             }
         };
@@ -340,10 +352,15 @@ impl Project {
             Statement::Function(_) => "A function",
             Statement::Constant(_) => "A constant",
         };
-        let mut markdown = format!(
-            "```googlesql\n{header}\n```\n\n{kind} of the module `{module}`, in `{}`.",
-            found.module
+        let mut markdown = format!("```googlesql\n{header}\n```");
+        describe(
+            &mut markdown,
+            options.as_ref().and_then(options_description).as_deref(),
         );
+        markdown.push_str(&format!(
+            "\n\n{kind} of the module `{module}`, in `{}`.",
+            found.module
+        ));
         if let Some(comment) = leading_comment(&node) {
             markdown.push_str(&format!("\n\n{comment}"));
         }
@@ -424,18 +441,20 @@ impl Project {
         let members: Vec<CompletionItem> = (module_members(&module.root()).into_iter())
             .filter(|member| member.public)
             .map(|member| {
-                let (kind, detail) = match &member.statement {
+                let (kind, detail, options) = match &member.statement {
                     Statement::Function(create) => {
                         let role = match create.function_kind() {
                             ast::FunctionKind::Scalar => FunctionRole::Scalar,
                             ast::FunctionKind::Aggregate => FunctionRole::Aggregate,
                             ast::FunctionKind::Table => FunctionRole::Table,
                         };
-                        (CompletionKind::Function(role), create_header(create))
+                        let header = create_header(create);
+                        (CompletionKind::Function(role), header, create.options())
                     }
-                    Statement::Constant(_) => (
+                    Statement::Constant(constant) => (
                         CompletionKind::Constant,
                         format!("CONSTANT {}", member.name),
+                        constant.options(),
                     ),
                 };
                 CompletionItem {
@@ -443,7 +462,7 @@ impl Project {
                     label: member.name.clone(),
                     kind,
                     detail: Some(detail),
-                    documentation: None,
+                    documentation: options.as_ref().and_then(options_description),
                     insert: quote(&member.name),
                     sort: member.name.to_lowercase(),
                 }

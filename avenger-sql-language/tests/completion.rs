@@ -862,3 +862,21 @@ SET n = n + 1 OPTIONS (every = 1000);",
         Some("FLOAT64")
     );
 }
+
+#[test]
+fn an_item_documents_the_description_of_its_column_variable_or_function() {
+    let (completions, _) = complete(
+        "DECLARE k INT64 OPTIONS (description = 'The least mass') DEFAULT 1;
+CREATE TEMP FUNCTION f(v INT64) OPTIONS (description = 'One more') AS (v + 1);
+FROM penguins |> WHERE $0",
+    );
+    let documentation = |label: &str| {
+        item(&completions, label)
+            .unwrap_or_else(|| panic!("{label}"))
+            .documentation
+            .clone()
+    };
+    assert_eq!(documentation("k").as_deref(), Some("The least mass"));
+    assert_eq!(documentation("f").as_deref(), Some("One more"));
+    assert_eq!(documentation("species"), None);
+}
