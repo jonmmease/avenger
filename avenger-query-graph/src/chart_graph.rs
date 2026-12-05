@@ -28,18 +28,20 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use avenger_chart::events::{frame, types, Event};
 use avenger_chart_datafusion::{
     codec::{Hosts, PlanCodec},
     functions::variable_value,
 };
+use avenger_common::time::{SystemTime, UNIX_EPOCH};
 use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
 use avenger_selection_datafusion::preaggregate;
 use avenger_streaming::{reads_events, EventLog, Fronts, Mode};
 use datafusion::{
     arrow::{
-        array::RecordBatch,
-        compute::SortOptions,
+        array::{AsArray, RecordBatch},
+        compute::{cast, SortOptions},
         datatypes::{DataType, Field, Schema, SchemaRef},
         ipc::{reader::StreamReader, writer::StreamWriter},
     },
@@ -273,11 +275,16 @@ pub enum Period {
 /// the first run of the statement. The values of one statement of several variables have one
 /// `statement` and one period, and stand side by side among the values of the graph: a run of
 /// the statement computes each of them from the values before it, and then holds them all.
+///
+/// With `events`, a graph whose plans read the events adds a row of the type `set` to its log
+/// for each new value that a run of the statement gives the variable, with the name of the
+/// variable and the value as text, after the tick of the run.
 #[derive(Clone, Debug)]
 pub struct ChartSchedule {
     pub statement: usize,
     pub period: Period,
     pub first: ScalarValue,
+    pub events: bool,
 }
 
 /// The file of a baked graph, with the number of its charts that travel with their plans, which
@@ -625,11 +632,12 @@ struct Value {
 }
 
 /// The schedule of a value: the position of its statement among the statements on a schedule,
-/// and its period.
+/// its period, and whether a new value of its variable is a row of the events.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Schedule {
     statement: usize,
     period: Period,
+    events: bool,
 }
 
 /// What a graph holds of its statements on a schedule: whether each ran once, as the start of
@@ -653,6 +661,7 @@ impl Value {
             statement: schedule.statement,
             period: schedule.period,
             first: first.clone(),
+            events: schedule.events,
         }))
     }
 }
@@ -1082,6 +1091,7 @@ impl ChartGraph {
             let schedule = value.schedule.as_ref().map(|schedule| Schedule {
                 statement: schedule.statement,
                 period: schedule.period,
+                events: schedule.events,
             });
             self.values.push(Value {
                 name: value.name,
@@ -1240,7 +1250,7 @@ impl ChartGraph {
         // each statement on a schedule before its first run, and the values that the document
         // computes from them.
         let (none, first) = (BTreeMap::new(), BTreeMap::new());
-        let (inputs, _) = self.walk(&none, &first, Due::Nothing, true).await?;
+        let (inputs, ..) = self.walk(&none, &first, Due::Nothing, true).await?;
         let params = &inputs.params;
         let all: Vec<LogicalPlan> = plans.iter().chain(values).cloned().collect();
         let cut = store.compile_cut_scans(state, all)?;
@@ -1564,6 +1574,7 @@ impl ChartGraph {
                         Period::Millis(millis) => Some(millis),
                         Period::Frame => None,
                     },
+                    events: schedule.events,
                 }),
             };
             if let (Some(plan), Some(graph)) = (plan, &value.graph) {
@@ -1707,6 +1718,7 @@ impl ChartGraph {
                         Some(millis) => Period::Millis(millis),
                         None => Period::Frame,
                     },
+                    events: schedule.events,
                 }),
             });
             value_plans.push(match &value.plan {
@@ -1810,7 +1822,7 @@ impl ChartGraph {
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<Inputs> {
-        let (inputs, _) = self.walk(clauses, variables, Due::Nothing, false).await?;
+        let (inputs, ..) = self.walk(clauses, variables, Due::Nothing, false).await?;
         Ok(inputs)
     }
 
@@ -1849,13 +1861,16 @@ impl ChartGraph {
     /// The plans of one statement all read the values before the statement, and the graph then
     /// holds their values. With `first`, each value with a schedule is its value before the
     /// first run, as in the first state of a bake.
+    ///
+    /// The third part is the new values of the variables whose schedules ask for a row of the
+    /// events, each with the name of its variable, in the order of the values.
     async fn walk(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
         due: Due<'_>,
         first: bool,
-    ) -> Result<(Inputs, bool)> {
+    ) -> Result<(Inputs, bool, Vec<(String, ScalarValue)>)> {
         let selections = self.states(clauses);
         if self.variables.is_empty() && self.values.is_empty() {
             let inputs = Inputs {
@@ -1863,7 +1878,7 @@ impl ChartGraph {
                 selections,
                 ..Inputs::default()
             };
-            return Ok((inputs, false));
+            return Ok((inputs, false, Vec::new()));
         }
         let held = match first {
             true => HashMap::new(),
@@ -1871,6 +1886,7 @@ impl ChartGraph {
         };
         let mut params = self.named(variables)?;
         let mut assigned: Vec<(String, ScalarValue)> = Vec::new();
+        let mut rows: Vec<(String, ScalarValue)> = Vec::new();
         let mut changed = false;
         let mut position = 0;
         while position < self.values.len() {
@@ -1900,7 +1916,12 @@ impl ChartGraph {
                 }
                 for (value, next) in self.values[position..end].iter().zip(next) {
                     let was = params.insert(value.placeholder.clone(), next.clone().into());
-                    changed |= was.is_none_or(|was| was.value != next);
+                    if was.is_none_or(|was| was.value != next) {
+                        changed = true;
+                        if schedule.events {
+                            rows.push((value.name.clone(), next.clone()));
+                        }
+                    }
                     assigned.push((value.placeholder.clone(), next));
                 }
             }
@@ -1914,7 +1935,31 @@ impl ChartGraph {
             selections,
             ..Inputs::default()
         };
-        Ok((inputs, changed))
+        Ok((inputs, changed, rows))
+    }
+
+    /// Adds a row of the type `set` to the log of the graph for each new value of `rows`, with
+    /// the name of its variable, as one frame at the time of the call, while a plan of the
+    /// graph reads the events. Returns whether a table that the plans read changed.
+    async fn write_rows(&self, rows: Vec<(String, ScalarValue)>) -> Result<bool> {
+        if rows.is_empty() || !self.reads_events() {
+            return Ok(false);
+        }
+        let now = (SystemTime::now().duration_since(UNIX_EPOCH))
+            .map_or(0, |since| since.as_micros() as i64);
+        let mut events = Vec::with_capacity(rows.len());
+        for (variable, value) in rows {
+            let text = cast(&value.to_array()?, &DataType::Utf8)?;
+            let text = text.as_string::<i32>().iter().next().flatten();
+            events.push(Event {
+                ts: now,
+                ty: types::SET.to_string(),
+                variable: Some(variable),
+                value_text: text.map(String::from),
+                ..Event::default()
+            });
+        }
+        self.push(frame(&events)).await
     }
 
     /// What the graph holds of its statements on a schedule.
@@ -1945,8 +1990,8 @@ impl ChartGraph {
         if std::mem::replace(&mut self.held().started, true) {
             return Ok(None);
         }
-        let (_, changed) = self.walk(clauses, variables, Due::Every, false).await?;
-        Ok(Some(changed))
+        let (_, changed, rows) = self.walk(clauses, variables, Due::Every, false).await?;
+        Ok(Some(self.write_rows(rows).await? || changed))
     }
 
     /// Runs the statements on a schedule whose periods are `periods`, in the order of the
@@ -1959,6 +2004,11 @@ impl ChartGraph {
     /// A host pushes the frames of events that it holds before a tick. A statement that reads
     /// the events reads what its fronts keep of the events so far, and no push runs it. The
     /// first tick of a graph that has not run is its start, which runs each statement once.
+    ///
+    /// The new values of the schedules with [`ChartSchedule::events`] are rows of the log after
+    /// the statements of the tick ran, in one frame, so no statement of the tick reads a row of
+    /// the tick, and a row runs no statement: a statement that reads its own rows reads them at
+    /// its next tick.
     pub async fn tick(
         &self,
         periods: &BTreeSet<Period>,
@@ -1968,8 +2018,9 @@ impl ChartGraph {
         if let Some(changed) = self.start(clauses, variables).await? {
             return Ok(changed);
         }
-        let (_, changed) = (self.walk(clauses, variables, Due::Periods(periods), false)).await?;
-        Ok(changed)
+        let (_, changed, rows) =
+            (self.walk(clauses, variables, Due::Periods(periods), false)).await?;
+        Ok(self.write_rows(rows).await? || changed)
     }
 
     /// The values that the graph holds of its statements on a schedule, by the names of their

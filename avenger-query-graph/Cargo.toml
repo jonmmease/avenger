@@ -8,6 +8,8 @@ readme = "README.md"
 
 [dependencies]
 async-trait = { workspace = true }
+# The rows of the events that the graph writes for the new values of its schedules.
+avenger-chart = { path = "../avenger-chart" }
 avenger-chart-datafusion = { path = "../avenger-chart-datafusion" }
 avenger-common = { path = "../avenger-common" }
 # The node of a pipe `IF`, whose branches are cut as a recursive term is.
@@ -33,8 +35,6 @@ tokio = { workspace = true, features = ["rt"] }
 wasm-bindgen-futures = "0.4.80"
 
 [dev-dependencies]
-# The schema of the log of a document, and the frames that the tests of the events write.
-avenger-chart = { path = "../avenger-chart" }
 avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 avenger-scales = { path = "../avenger-scales" }
 # The session of a baked graph, for the test of the file of a real chart's graph.
