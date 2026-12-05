@@ -312,7 +312,7 @@ impl ChartQuery {
         use avenger_sql::{
             analysis::{
                 previous_placeholder, reads_new_events, replace_held, scheduled_reads,
-                statement_placeholder, variable_placeholder, Every, Held, Tick,
+                statement_placeholder, variable_placeholder, Every, Held, PlannedVariable, Tick,
             },
             bake::{bake_plan, variable_placeholders, Bound},
         };
@@ -414,44 +414,83 @@ impl ChartQuery {
                 }
             }
         }
-        // The statements on a schedule, which every query of the script holds, in the order of
-        // the script: the graph holds the value of each one, and runs it at its ticks, whether
-        // a chart reads its variable or not. The values that a statement reads stand before it.
-        for (position, schedule) in first.query.schedules.iter().enumerate() {
+        // The values that the script computes from the variables of the graph, each with the
+        // placeholders that its plan reads.
+        type Computed = Vec<(ChartValue, BTreeSet<String>)>;
+        // The values of `computed` that `read` names, and those that their plans read in turn,
+        // join the graph.
+        fn join_read(
+            values: &mut Vec<ChartValue>,
+            computed: Computed,
+            mut read: BTreeSet<String>,
+        ) -> Result<()> {
+            for (value, reads) in computed.iter().rev() {
+                if read.contains(&value.placeholder) {
+                    read.extend(reads.iter().cloned());
+                }
+            }
+            for (value, _) in computed {
+                if read.contains(&value.placeholder) {
+                    join(values, value)?;
+                }
+            }
+            Ok(())
+        }
+        // Binds the statements `planned` of a script's variables, in their order, and gives
+        // what the placeholder of each variable holds where the script has come to, with the
+        // values that it computes. The variable of a widget is a variable of the graph,
+        // whose placeholder a plan holds when `reads` tells that the plans read it, and whose
+        // first value otherwise, as the target of its widgets. A statement on a schedule is the
+        // value that the graph holds. A value that reads a variable of the graph, the events, or
+        // the rows of a table with a schedule changes with them, and every other value is a
+        // constant.
+        let walk = |planned: &[PlannedVariable],
+                    reads: &dyn Fn(&str) -> bool,
+                    variables: &mut Vec<ChartVariable>|
+         -> Result<(HashMap<String, Bound>, Computed)> {
             let mut bound: HashMap<String, Bound> = HashMap::new();
             let mut statements: HashMap<&str, usize> = HashMap::new();
-            let mut computed: Vec<(ChartValue, BTreeSet<String>)> = Vec::new();
-            // The value of each variable where the script has come to.
-            let mut latest: HashMap<&str, &datafusion::scalar::ScalarValue> = HashMap::new();
-            for variable in &schedule.variables {
+            let mut computed = Vec::new();
+            for variable in planned {
                 let name = &variable.name;
                 let count = statements.entry(name).or_default();
                 let statement = *count;
                 *count += 1;
-                latest.insert(name, &variable.value);
                 if let Some(declared) = set.get(name.as_str()) {
-                    // The variable of a widget, which a statement reads as a query does.
-                    if !variables.iter().any(|known| known.name == *name) {
-                        variables.push(ChartVariable {
+                    // The analysis of the script reports a `SET` of the variable, so the
+                    // statement is its `DECLARE`. Each query's run evaluated the `DEFAULT`, and
+                    // a `DEFAULT` whose value changes between runs, such as one that reads the
+                    // time, can give two values.
+                    let value = variable.value.cast_to(declared)?;
+                    match variables.iter().find(|known| known.name == *name) {
+                        Some(known) if known.value != value => {
+                            return plan_err!(
+                                "the variable `{name}` starts from another value in another \
+                                 chart of the document, which one graph cannot hold"
+                            )
+                        }
+                        Some(_) => {}
+                        None => variables.push(ChartVariable {
                             name: name.clone(),
                             placeholder: variable_placeholder(name),
-                            value: variable.value.cast_to(declared)?,
-                        });
+                            value: value.clone(),
+                        }),
                     }
-                    let held = Bound::Placeholder(variable_placeholder(name));
+                    let held = match reads(name) {
+                        true => Bound::Placeholder(variable_placeholder(name)),
+                        false => Bound::Value(value),
+                    };
                     bound.insert(variable.id.clone(), held);
                     continue;
                 }
                 let placeholder = statement_placeholder(name, statement);
                 if variable.every.is_some() {
-                    // A statement on a schedule above this one, whose value the graph holds.
                     bound.insert(variable.id.clone(), Bound::Placeholder(placeholder));
                     continue;
                 }
                 let plan = bake_plan(variable.plan.clone(), &bound, &state)?;
                 let reads = variable_placeholders(&plan);
                 let events = avenger_streaming::reads_events(&plan, &first.events.table());
-                // A value that reads the rows of a table with a schedule changes with them.
                 if reads.is_empty() && !events && scheduled_reads(&plan).is_empty() {
                     bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
                     continue;
@@ -465,12 +504,25 @@ impl ChartQuery {
                 };
                 computed.push((value, reads));
             }
+            Ok((bound, computed))
+        };
+        // The statements on a schedule, which every query of the script holds, in the order of
+        // the script: the graph holds the value of each one, and runs it at its ticks, whether
+        // a chart reads its variable or not. The values that a statement reads stand before it.
+        for (position, schedule) in first.query.schedules.iter().enumerate() {
+            // A statement reads the variables of widgets as the plans that read them do.
+            let (mut bound, computed) = walk(&schedule.variables, &|_| true, &mut variables)?;
+            // The statements of a variable before the statement.
+            let statements_of = |name: &str| {
+                let of = schedule.variables.iter();
+                of.filter(|v| v.name == name).collect::<Vec<_>>()
+            };
             // The plans of the statement read the values that the graph holds of its
             // variables, their own among them.
             let mut sets = Vec::with_capacity(schedule.sets.len());
             for variable in &schedule.sets {
-                let statement = statements.get(variable.name.as_str()).copied();
-                let placeholder = statement_placeholder(&variable.name, statement.unwrap_or(0));
+                let statement = statements_of(&variable.name).len();
+                let placeholder = statement_placeholder(&variable.name, statement);
                 bound.insert(variable.id.clone(), Bound::Placeholder(placeholder.clone()));
                 sets.push(placeholder);
             }
@@ -508,7 +560,7 @@ impl ChartQuery {
                 let new_events = since(&plan)?;
                 let plan = held(plan, new_events.as_ref())?;
                 // The value before the first run: of the variable's `DECLARE`.
-                let Some(before) = latest.get(variable.name.as_str()) else {
+                let Some(before) = statements_of(&variable.name).last().map(|v| &v.value) else {
                     return plan_err!(
                         "the variable `{}` of a SET with a schedule has no value before it",
                         variable.name
@@ -546,16 +598,7 @@ impl ChartQuery {
                 }
                 None => None,
             };
-            for (value, reads) in computed.iter().rev() {
-                if read.contains(&value.placeholder) {
-                    read.extend(reads.iter().cloned());
-                }
-            }
-            for (value, _) in computed {
-                if read.contains(&value.placeholder) {
-                    join(&mut values, value)?;
-                }
-            }
+            join_read(&mut values, computed, read)?;
             for value in scheduled {
                 join(&mut values, value)?;
             }
@@ -576,88 +619,14 @@ impl ChartQuery {
         }
         let mut plans = Vec::with_capacity(queries.len());
         for query in queries {
-            // What the placeholder of each variable holds where the script has come to: its
-            // value, or the placeholder of a variable or of a value of the graph.
-            let mut bound: HashMap<String, Bound> = HashMap::new();
-            // The statements of each variable so far.
-            let mut statements: HashMap<&str, usize> = HashMap::new();
-            // The values that the script computes from the variables of the graph, each with
-            // the placeholders that its plan reads.
-            let mut computed: Vec<(ChartValue, BTreeSet<String>)> = Vec::new();
-            for variable in &query.query.variables {
-                let name = &variable.name;
-                let count = statements.entry(name).or_default();
-                let statement = *count;
-                *count += 1;
-                if let Some(declared) = set.get(name.as_str()) {
-                    // The analysis of the script reports a `SET` of the variable, so the
-                    // statement is its `DECLARE`. Each query's run evaluated the `DEFAULT`, and
-                    // a `DEFAULT` whose value changes between runs, such as one that reads the
-                    // time, can give two values.
-                    let value = variable.value.cast_to(declared)?;
-                    match variables.iter().find(|known| known.name == *name) {
-                        Some(known) if known.value != value => {
-                            return plan_err!(
-                                "the variable `{name}` starts from another value in another \
-                                 chart of the document, which one graph cannot hold"
-                            )
-                        }
-                        Some(_) => {}
-                        None => variables.push(ChartVariable {
-                            name: name.clone(),
-                            placeholder: variable_placeholder(name),
-                            value: value.clone(),
-                        }),
-                    }
-                    // A query that does not read the variable holds it only as the target of
-                    // its widgets, which show the first value.
-                    let held = match query.query.variable_reads.contains(name) {
-                        true => Bound::Placeholder(variable_placeholder(name)),
-                        false => Bound::Value(value),
-                    };
-                    bound.insert(variable.id.clone(), held);
-                    continue;
-                }
-                if variable.every.is_some() {
-                    // A statement on a schedule, whose value the graph holds.
-                    let placeholder = statement_placeholder(name, statement);
-                    bound.insert(variable.id.clone(), Bound::Placeholder(placeholder));
-                    continue;
-                }
-                let plan = bake_plan(variable.plan.clone(), &bound, &state)?;
-                let reads = variable_placeholders(&plan);
-                // A value that reads the events changes with them, as a value that reads a
-                // variable of a widget changes with the variable.
-                let events = avenger_streaming::reads_events(&plan, &first.events.table());
-                // A value that reads the rows of a table with a schedule changes with them.
-                if reads.is_empty() && !events && scheduled_reads(&plan).is_empty() {
-                    bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
-                    continue;
-                }
-                let placeholder = statement_placeholder(name, statement);
-                bound.insert(variable.id.clone(), Bound::Placeholder(placeholder.clone()));
-                let value = ChartValue {
-                    name: name.clone(),
-                    placeholder,
-                    plan: held(plan, None)?,
-                    schedule: None,
-                };
-                computed.push((value, reads));
-            }
+            // A query that does not read the variable of a widget holds it only as the target
+            // of its widgets, which show the first value.
+            let reads = |name: &str| query.query.variable_reads.contains(name);
+            let (bound, computed) = walk(&query.query.variables, &reads, &mut variables)?;
             let plan = bake_plan(query.query.plan.clone(), &bound, &state)?;
             let plan = held(plan, None)?;
             // The values that the plan reads, and the values that those read, join the graph.
-            let mut read = variable_placeholders(&plan);
-            for (value, reads) in computed.iter().rev() {
-                if read.contains(&value.placeholder) {
-                    read.extend(reads.iter().cloned());
-                }
-            }
-            for (value, _) in computed {
-                if read.contains(&value.placeholder) {
-                    join(&mut values, value)?;
-                }
-            }
+            join_read(&mut values, computed, variable_placeholders(&plan))?;
             plans.push(plan);
         }
         // A live graph reads the files of its tables as they are at each run.
