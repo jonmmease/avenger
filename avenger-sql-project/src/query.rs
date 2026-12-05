@@ -305,13 +305,18 @@ impl ChartQuery {
         use std::collections::{BTreeSet, HashMap};
 
         use avenger_query_graph::chart_graph::{
-            ChartGraph, ChartSchedule, ChartSelection, ChartValue, ChartVariable, Period,
+            ChartGraph, ChartSchedule, ChartSelection, ChartTable, ChartValue, ChartVariable,
+            NewEvents, Period, TableRows,
         };
         use avenger_sql::{
-            analysis::{statement_placeholder, variable_placeholder, Every},
+            analysis::{
+                previous_placeholder, reads_new_events, replace_held, scheduled_reads,
+                statement_placeholder, variable_placeholder, Every, Held, Tick,
+            },
             bake::{bake_plan, variable_placeholders, Bound},
         };
         use datafusion::common::{plan_err, ParamValues};
+        use datafusion::logical_expr::LogicalPlan;
         let Some(first) = queries.first() else {
             return plan_err!("a chart graph needs a query");
         };
@@ -350,8 +355,48 @@ impl ChartQuery {
             .map(|variable| (variable.name.as_str(), &variable.data_type))
             .collect();
         let state = first.ctx.state();
+        // The rows that the graph holds of each table with a schedule, by the table's name.
+        let mut rows: Vec<(&str, TableRows)> = Vec::new();
+        for table in first
+            .query
+            .schedules
+            .iter()
+            .filter_map(|schedule| schedule.table.as_ref())
+        {
+            rows.push((&table.name, TableRows::new(table.schema.clone())?));
+        }
+        // `plan` over the tables that the graph holds, in place of the stand-ins of the
+        // analysis: the rows of the tables with a schedule, and `events`, the events since the
+        // last tick of the statement of the plan.
+        let held = |plan: LogicalPlan, events: Option<&NewEvents>| -> Result<LogicalPlan> {
+            let plan = replace_held(&plan, |held| match held {
+                Held::Rows(read) => {
+                    let named =
+                        |(name, _): &&(&str, TableRows)| name.eq_ignore_ascii_case(read.name());
+                    let (_, rows) = rows.iter().find(named)?;
+                    Some(match read.tick() {
+                        Tick::Now => rows.now(),
+                        Tick::Previous => rows.previous(),
+                    })
+                }
+                Held::NewEvents(_) => events.map(NewEvents::table),
+            })?;
+            // A stand-in that stays would give the rows of no tick, without an error.
+            if let Some((name, _)) = scheduled_reads(&plan).first() {
+                return plan_err!(
+                    "a plan reads the table `{name}` with a schedule, which the graph of the document does not hold"
+                );
+            }
+            if reads_new_events(&plan) {
+                return plan_err!(
+                    "a plan without a schedule reads the events since the last tick of its statement"
+                );
+            }
+            Ok(plan)
+        };
         let mut variables: Vec<ChartVariable> = Vec::new();
         let mut values: Vec<ChartValue> = Vec::new();
+        let mut tables: Vec<ChartTable> = Vec::new();
         // A value joins the graph once, by its placeholder. Two queries, or a query and a
         // statement on a schedule, that compute it in two ways are an error.
         fn join(values: &mut Vec<ChartValue>, value: ChartValue) -> Result<()> {
@@ -405,7 +450,8 @@ impl ChartQuery {
                 let plan = bake_plan(variable.plan.clone(), &bound, &state)?;
                 let reads = variable_placeholders(&plan);
                 let events = avenger_streaming::reads_events(&plan, &first.events.table());
-                if reads.is_empty() && !events {
+                // A value that reads the rows of a table with a schedule changes with them.
+                if reads.is_empty() && !events && scheduled_reads(&plan).is_empty() {
                     bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
                     continue;
                 }
@@ -413,7 +459,7 @@ impl ChartQuery {
                 let value = ChartValue {
                     name: name.clone(),
                     placeholder,
-                    plan,
+                    plan: held(plan, None)?,
                     schedule: None,
                 };
                 computed.push((value, reads));
@@ -432,10 +478,20 @@ impl ChartQuery {
                 Every::Frame => Period::Frame,
             };
             let mut read = BTreeSet::new();
+            // The events since the last tick of the statement, which its plans share.
+            let mut new_events: Option<NewEvents> = None;
+            let mut since = |plan: &LogicalPlan| -> Result<Option<NewEvents>> {
+                if reads_new_events(plan) && new_events.is_none() {
+                    new_events = Some(NewEvents::new(&first.events)?);
+                }
+                Ok(new_events.clone().filter(|_| reads_new_events(plan)))
+            };
             let mut scheduled = Vec::with_capacity(schedule.sets.len());
             for (variable, placeholder) in schedule.sets.iter().zip(sets) {
                 let plan = bake_plan(variable.plan.clone(), &bound, &state)?;
                 read.extend(variable_placeholders(&plan));
+                let new_events = since(&plan)?;
+                let plan = held(plan, new_events.as_ref())?;
                 // The value before the first run: of the variable's `DECLARE`.
                 let Some(before) = latest.get(variable.name.as_str()) else {
                     return plan_err!(
@@ -453,9 +509,26 @@ impl ChartQuery {
                         period,
                         first,
                         events: schedule.events,
+                        previous: Some(previous_placeholder(&variable.name)),
+                        new_events,
                     }),
                 });
             }
+            // The plan of a table reads the values likewise, and the rows that the graph
+            // holds of the tables, its own among them.
+            let table = match &schedule.table {
+                Some(table) => {
+                    let plan = bake_plan(table.plan.clone(), &bound, &state)?;
+                    read.extend(variable_placeholders(&plan));
+                    let new_events = since(&plan)?;
+                    let plan = held(plan, new_events.as_ref())?;
+                    let (_, rows) = (rows.iter())
+                        .find(|(name, _)| *name == table.name)
+                        .expect("each table with a schedule has its rows");
+                    Some((table, rows.clone(), plan, new_events))
+                }
+                None => None,
+            };
             for (value, reads) in computed.iter().rev() {
                 if read.contains(&value.placeholder) {
                     read.extend(reads.iter().cloned());
@@ -468,6 +541,18 @@ impl ChartQuery {
             }
             for value in scheduled {
                 join(&mut values, value)?;
+            }
+            // The statement of the table runs after the values that stand before it.
+            if let Some((table, rows, plan, new_events)) = table {
+                tables.push(ChartTable {
+                    name: table.name.clone(),
+                    rows,
+                    plan,
+                    statement: position,
+                    period,
+                    values: values.len(),
+                    new_events,
+                });
             }
         }
         let mut plans = Vec::with_capacity(queries.len());
@@ -525,7 +610,8 @@ impl ChartQuery {
                 // A value that reads the events changes with them, as a value that reads a
                 // variable of a widget changes with the variable.
                 let events = avenger_streaming::reads_events(&plan, &first.events.table());
-                if reads.is_empty() && !events {
+                // A value that reads the rows of a table with a schedule changes with them.
+                if reads.is_empty() && !events && scheduled_reads(&plan).is_empty() {
                     bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
                     continue;
                 }
@@ -534,12 +620,13 @@ impl ChartQuery {
                 let value = ChartValue {
                     name: name.clone(),
                     placeholder,
-                    plan,
+                    plan: held(plan, None)?,
                     schedule: None,
                 };
                 computed.push((value, reads));
             }
             let plan = bake_plan(query.query.plan.clone(), &bound, &state)?;
+            let plan = held(plan, None)?;
             // The values that the plan reads, and the values that those read, join the graph.
             let mut read = variable_placeholders(&plan);
             for (value, reads) in computed.iter().rev() {
@@ -555,7 +642,9 @@ impl ChartQuery {
             plans.push(plan);
         }
         // A live graph reads the files of its tables as they are at each run.
-        for plan in plans.iter().chain(values.iter().map(|value| &value.plan)) {
+        let value_plans = values.iter().map(|value| &value.plan);
+        let table_plans = tables.iter().map(|table| &table.plan);
+        for plan in plans.iter().chain(value_plans).chain(table_plans) {
             check_files(&first.store, plan)?;
         }
         ChartGraph::new(
@@ -566,7 +655,8 @@ impl ChartQuery {
             selections,
             Some(&first.events),
         )?
-        .with_variables(variables, values)
+        .with_variables(variables, values)?
+        .with_tables(tables)
     }
 
     /// The graph of the query's plan, whose listing tables a run checks before it reuses a result

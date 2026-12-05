@@ -9,7 +9,10 @@
 //! of the events. It follows the frames of events that a view gives. The file
 //! `tests/baselines/chart_graph/counter.graph` is of a document whose `SET` with a schedule
 //! counts its ticks, and `tests/baselines/chart_graph/counter-2.chart` is its chart after the
-//! start and one tick.
+//! start and one tick. The file `tests/baselines/chart_graph/steps.graph` is of a document whose
+//! temporary table with a schedule adds a row at each tick, up to three.
+//! Only a browser runs it, since the tests of avenger-sql-project run the graph of the same
+//! file natively.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +43,48 @@ const COUNTER: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/counter.graph");
 const COUNTER_2: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/counter-2.chart");
+
+#[cfg(target_arch = "wasm32")]
+const STEPS: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/steps.graph");
+
+/// The graph of a document with a temporary table with a schedule holds the rows of the table:
+/// none before its first run, which runs the statement of the table once, and those of the
+/// table's query at each tick of its period, which reads the rows of the tick before.
+#[cfg(target_arch = "wasm32")]
+async fn steps() {
+    use avenger_query_graph::chart_graph::Period;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(STEPS, &session.state()).unwrap();
+    let second = BTreeSet::from([Period::Millis(1000)]);
+    assert_eq!(graph.periods(), second);
+    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    let rows = |graph: &ChartGraph| {
+        let graph = graph.clone();
+        async move {
+            let ran = graph.run(&BTreeMap::new(), &BTreeMap::new(), None).await;
+            let batches = ran.unwrap().remove(0);
+            let cells = batches.iter().flat_map(|batch| {
+                let column = batch
+                    .column(0)
+                    .as_primitive::<arrow::datatypes::Int64Type>();
+                column.values().to_vec()
+            });
+            cells.collect::<Vec<i64>>()
+        }
+    };
+    for _ in 0..2 {
+        assert_eq!(rows(&graph).await, [0]);
+    }
+    let frame = BTreeSet::from([Period::Frame]);
+    assert!(!graph.tick(&frame, &clauses, &values).await.unwrap());
+    assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+    assert_eq!(rows(&graph).await, [0, 1]);
+    assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+    assert_eq!(rows(&graph).await, [0, 1, 2]);
+    assert!(!graph.tick(&second, &clauses, &values).await.unwrap());
+    assert!(graph.fallbacks().is_empty());
+}
 
 /// The graph of a document with a counter on a schedule runs the counter once at its first
 /// run, and then at each tick of its period and at no run between.
@@ -212,6 +257,12 @@ async fn a_graph_s_file_counts_its_ticks_natively() {
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn a_graph_s_file_counts_its_ticks_in_a_browser() {
     counts().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_graph_s_file_steps_its_table_in_a_browser() {
+    steps().await;
 }
 
 /// The session of a page takes the focus of a view and its changes as the bytes that the view

@@ -14,6 +14,7 @@ pub mod proto {
 }
 mod reads;
 mod run;
+mod scheduled;
 mod sources;
 mod split;
 mod store;
