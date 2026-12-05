@@ -807,6 +807,52 @@ pub fn options_description(options: &ast::Options) -> Option<String> {
     description(Some(options), "", &mut Vec::new())
 }
 
+/// The options that the list `list` sets, an `OPTIONS (...)` or a `FROM FILES (...)`, in its
+/// order, as BigQuery's tables of options give them: the name of each option, the GoogleSQL
+/// name of its type, and its value as the text of a GoogleSQL literal, as `"Monthly sales"`,
+/// `["a.csv", "b.csv"]`, `1`, or `TRUE`. An option that is no option of a data script, a value
+/// that is no literal of an option's type, and a `NULL`, which sets nothing, have no entry.
+pub fn option_literals(list: &SyntaxNode) -> Vec<(String, String, String)> {
+    let quote = |text: &str| {
+        let mut quoted = String::from('"');
+        for c in text.chars() {
+            match c {
+                '"' => quoted.push_str("\\\""),
+                '\\' => quoted.push_str("\\\\"),
+                '\n' => quoted.push_str("\\n"),
+                '\r' => quoted.push_str("\\r"),
+                '\t' => quoted.push_str("\\t"),
+                c => quoted.push(c),
+            }
+        }
+        quoted.push('"');
+        quoted
+    };
+    let mut options = Vec::new();
+    for entry in list.children().filter_map(ast::OptionEntry::cast) {
+        let (Some(name), Some(expr)) = (entry.name(), entry.expr()) else {
+            continue;
+        };
+        let Some(option) = name.text().and_then(|text| file_option(&text)) else {
+            continue;
+        };
+        let literal = match value(&expr) {
+            Ok(Value::String(text)) => quote(&text),
+            Ok(Value::Int(value)) => value.to_string(),
+            Ok(Value::Bool(true)) => "TRUE".to_string(),
+            Ok(Value::Bool(false)) => "FALSE".to_string(),
+            Ok(Value::Strings(strings)) => {
+                let strings: Vec<String> = strings.iter().map(|(text, _)| quote(text)).collect();
+                format!("[{}]", strings.join(", "))
+            }
+            Ok(Value::Null) | Err(_) => continue,
+        };
+        let ty = type_name(&value(&expr).expect("a value of an option"));
+        options.push((option.name.to_string(), ty.to_string(), literal));
+    }
+    options
+}
+
 /// The options of a `DECLARE ... SELECTION`: its description, and the value of its
 /// `resolution`, one of the option's values, with the errors of the options.
 pub(crate) fn selection_options(
