@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
-use avenger_sql::library::{Arity, FormArg, Function};
+use avenger_sql::{
+    data::options_description,
+    library::{Arity, FormArg, Function},
+};
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt},
     SyntaxKind, SyntaxNode,
@@ -291,7 +294,7 @@ fn temporary_signature(create: &ast::CreateFunctionStmt, at: &At) -> SignatureIn
     };
     SignatureInfo {
         label,
-        documentation: None,
+        documentation: create.options().as_ref().and_then(options_description),
         parameters,
         active_parameter,
     }

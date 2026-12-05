@@ -93,6 +93,15 @@ fn a_temporary_function_and_a_table_function_have_signatures() {
     assert_eq!(twice.signatures.len(), 1);
     assert_eq!(twice.signatures[0].label, "twice(v INT64)");
     assert_eq!(active(&twice.signatures[0]), Some("v INT64"));
+    assert_eq!(twice.signatures[0].documentation, None);
+    // The description of a function documents its signature.
+    let text = "CREATE TEMP FUNCTION twice(v INT64) OPTIONS (description = 'Twice v') AS (v * 2);
+FROM penguins |> SELECT twice($0)";
+    let twice = help(text).unwrap();
+    assert_eq!(
+        twice.signatures[0].documentation.as_deref(),
+        Some("Twice v")
+    );
     let impute = help("FROM penguins |> CALL impute($0)").unwrap();
     assert!(
         impute.signatures[0].label.starts_with("impute("),
