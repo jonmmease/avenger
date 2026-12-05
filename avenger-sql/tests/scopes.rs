@@ -244,6 +244,7 @@ fn the_model_resolves_each_name_to_its_definition() {
                     name,
                     role,
                     definition,
+                    ..
                 } => match definition {
                     Some(r) => format!("function {name} ({role:?}) at {:?}", at(text, *r)),
                     None => format!("function {name} ({role:?})"),
@@ -252,7 +253,8 @@ fn the_model_resolves_each_name_to_its_definition() {
                 Definition::Query { name, .. } => format!("query {name}"),
                 Definition::Variable { name, .. } => format!("variable {name}"),
                 Definition::Selection { name, .. } => format!("selection {name}"),
-                Definition::Module { names } => format!("module {}", names.join(".")),
+                Definition::Module { names, .. } => format!("module {}", names.join(".")),
+                Definition::Constant { names, .. } => format!("constant {}", names.join(".")),
             };
             (at(text, name.range), definition)
         })
@@ -571,4 +573,169 @@ fn an_aggregate_item_takes_no_function_of_constants() {
         .unwrap();
     assert!(!place.takes(library.get("CURRENT_DATE").unwrap()));
     assert!(place.takes(library.get("ABS").unwrap()));
+}
+
+/// The catalog of the tests of descriptions: `t` and `u` of [`pass::catalog`], whose columns
+/// have descriptions, with `s` described alike in both, and a module of a described function and
+/// constant.
+fn described_catalog() -> MemoryCatalog {
+    let definition = |columns: &[(&str, &str)]| avenger_sql::catalog::TableDefinition {
+        file: "data/tables.av.sql".to_string(),
+        range: avenger_sql_syntax::TextRange::default(),
+        description: None,
+        column_descriptions: (columns.iter())
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect(),
+    };
+    pass::catalog()
+        .with_definition(&["t"], definition(&[("x", "The x of t"), ("s", "The s")]))
+        .with_definition(&["u"], definition(&[("x", "The x of u"), ("s", "The s")]))
+        .with_module(
+            &["util"],
+            "MODULE util OPTIONS (description = 'Utilities');
+CREATE PUBLIC FUNCTION twice(v INT64) OPTIONS (description = 'Twice v') AS (v * 2);
+CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'The number ten');
+",
+        )
+}
+
+/// The definition of the last name of `text` that reads `name`.
+fn last_use(text: &str, name: &str) -> Definition {
+    let analysis = pass::analysis_in(&described_catalog(), text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{text}: {:?}",
+        analysis.diagnostics
+    );
+    (analysis.model.names.iter())
+        .rfind(|use_| at(text, use_.range) == name)
+        .unwrap_or_else(|| panic!("{text}: no use of {name}"))
+        .definition
+        .clone()
+}
+
+/// The description of the column that the last name of `text` that reads `name` reads.
+fn column_description(text: &str, name: &str) -> Option<String> {
+    match last_use(text, name) {
+        Definition::Column(column) => column.description,
+        other => panic!("{text}: {name} is {other:?}"),
+    }
+}
+
+#[test]
+fn a_column_keeps_the_description_of_the_column_of_a_table_that_it_carries() {
+    let x_of_t = Some("The x of t".to_string());
+    let cases: &[(&str, &str, Option<String>)] = &[
+        ("FROM t |> WHERE x > 1", "x", x_of_t.clone()),
+        // A rename, in each of its forms.
+        (
+            "FROM t |> SELECT x AS y |> WHERE y > 1",
+            "y",
+            x_of_t.clone(),
+        ),
+        (
+            "FROM t |> RENAME x AS y |> WHERE y > 1",
+            "y",
+            x_of_t.clone(),
+        ),
+        ("FROM t AS a |> AS b |> WHERE b.x > 1", "x", x_of_t.clone()),
+        // A join, by either side, and a key of USING.
+        (
+            "FROM t AS a JOIN u AS b ON a.s = b.s |> WHERE b.x > 1",
+            "x",
+            Some("The x of u".to_string()),
+        ),
+        (
+            "FROM t JOIN u USING (s) |> WHERE s = 'a'",
+            "s",
+            Some("The s".to_string()),
+        ),
+        // A key of GROUP BY, under its name or another.
+        (
+            "FROM t |> AGGREGATE COUNT(*) AS n GROUP BY x |> WHERE x > 1",
+            "x",
+            x_of_t.clone(),
+        ),
+        (
+            "FROM t |> AGGREGATE COUNT(*) AS n GROUP BY x AS k |> WHERE k > 1",
+            "k",
+            x_of_t.clone(),
+        ),
+        // A pipe WITH name, and a subquery.
+        (
+            "FROM u |> WITH w AS (FROM t |> SELECT x AS y) |> CROSS JOIN w |> WHERE y > 1",
+            "y",
+            x_of_t.clone(),
+        ),
+        (
+            "FROM (FROM t |> SELECT x) |> WHERE x > 1",
+            "x",
+            x_of_t.clone(),
+        ),
+        // A computed column, an aggregate, and a SET of the column itself have none.
+        ("FROM t |> SELECT x + 1 AS y |> WHERE y > 1", "y", None),
+        ("FROM t |> AGGREGATE MAX(x) AS m |> WHERE m > 1", "m", None),
+        ("FROM t |> SET x = x + 1 |> WHERE x > 1", "x", None),
+        // A set operation keeps a description that every input gives.
+        (
+            "FROM t |> SELECT s |> UNION ALL (FROM u |> SELECT s) |> WHERE s = 'a'",
+            "s",
+            Some("The s".to_string()),
+        ),
+        (
+            "FROM t |> SELECT x |> UNION ALL (FROM u |> SELECT x) |> WHERE x > 1",
+            "x",
+            None,
+        ),
+    ];
+    for (text, name, expected) in cases {
+        assert_eq!(&column_description(text, name), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_function_a_constant_and_a_module_of_an_import_keep_their_descriptions() {
+    let text = "IMPORT MODULE util;\nFROM t |> SELECT util.twice(x) + util.ten AS y";
+    match last_use(text, "util") {
+        Definition::Module { description, .. } => {
+            assert_eq!(description.as_deref(), Some("Utilities"));
+        }
+        other => panic!("{other:?}"),
+    }
+    match last_use(text, "util.twice") {
+        Definition::Function { description, .. } => {
+            assert_eq!(description.as_deref(), Some("Twice v"));
+        }
+        other => panic!("{other:?}"),
+    }
+    // A reference to a constant is a name of its constant, with the type of its value.
+    match last_use(text, "util.ten") {
+        Definition::Constant {
+            names,
+            ty,
+            description,
+        } => {
+            assert_eq!(names, ["util", "ten"]);
+            assert_eq!(ty, Some(DataType::Int64));
+            assert_eq!(description.as_deref(), Some("The number ten"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_variable_a_selection_and_a_temporary_function_keep_their_descriptions() {
+    let text = "DECLARE k INT64 OPTIONS (description = 'The least x') DEFAULT 1;
+DECLARE b SELECTION OPTIONS (description = 'The brushed rows');
+CREATE TEMP FUNCTION f(v INT64) OPTIONS (description = 'One more') AS (v + 1);
+FROM t |> WHERE b AND x >= k |> SELECT f(x) AS y";
+    let description = |name: &str| match last_use(text, name) {
+        Definition::Variable { description, .. }
+        | Definition::Selection { description, .. }
+        | Definition::Function { description, .. } => description,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(description("k").as_deref(), Some("The least x"));
+    assert_eq!(description("b").as_deref(), Some("The brushed rows"));
+    assert_eq!(description("f").as_deref(), Some("One more"));
 }

@@ -41,10 +41,12 @@ use datafusion::{
 
 pub(crate) use lowering::script_tables;
 pub use lowering::{lower, schema_name, LoweringError, Registered, Registration, ScriptTables};
-pub(crate) use options::{column_list, file_options, table_options, FileStatement};
+pub(crate) use options::{
+    column_list, declares_selection, description, file_options, selection_options, FileStatement,
+};
 pub use options::{
-    file_option, option_format, option_places, unsupported_option, uri_kind, FileOption,
-    OptionPlace, OptionType, OptionValue, UnsupportedOption, UriKind, FILE_OPTIONS,
+    file_option, option_format, option_places, options_description, unsupported_option, uri_kind,
+    FileOption, OptionPlace, OptionType, OptionValue, UnsupportedOption, UriKind, FILE_OPTIONS,
     UNSUPPORTED_OPTIONS,
 };
 pub use table::{file_table, file_urls, FileUrl};
@@ -333,6 +335,10 @@ pub struct Definition {
     pub range: TextRange,
     /// The `description` of its options.
     pub description: Option<String>,
+    /// The descriptions of its columns, as the names of the columns and their descriptions: those
+    /// of its column list, each of which an `ALTER TABLE ... ALTER COLUMN ... SET OPTIONS` of its
+    /// script replaces.
+    pub column_descriptions: Vec<(String, String)>,
     /// The schema of the table: its column list, the output of its query, or the schema of its
     /// files that the catalog gives. `None` for a schema, and for a table whose statement has an
     /// error that leaves its columns unknown.

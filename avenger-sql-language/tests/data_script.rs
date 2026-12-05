@@ -42,6 +42,7 @@ fn catalog(text: &str) -> MemoryCatalog {
                 file: "data/penguins.av.sql".to_string(),
                 range: TextRange::default(),
                 description: Some("The penguins of the Palmer archipelago".to_string()),
+                column_descriptions: Vec::new(),
             },
         )
         .with_namespace(&["finance"])
@@ -51,6 +52,7 @@ fn catalog(text: &str) -> MemoryCatalog {
                 file: "data/finance.av.sql".to_string(),
                 range: TextRange::default(),
                 description: Some("The books".to_string()),
+                column_descriptions: Vec::new(),
             },
         );
     let files = Schema::new(vec![

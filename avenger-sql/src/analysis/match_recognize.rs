@@ -833,6 +833,7 @@ impl Pass<'_> {
                     name: col.name.clone(),
                     column: Column::new(Some(qualifier.clone()), field),
                     definition: col.definition,
+                    description: col.description.clone(),
                 });
             }
             copies.push(RangeVar {

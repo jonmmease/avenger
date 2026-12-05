@@ -14,17 +14,18 @@ use avenger_sql_syntax::{
     Role, SyntaxKind, SyntaxNode, SyntaxToken, TextRange,
 };
 
-use crate::{node_at, Document, Offset};
+use crate::{hover::describe, node_at, Document, Offset};
 
 pub(crate) use avenger_sql::analysis::ONE_ROW;
 
 /// What an editor says of the built-in table [`ONE_ROW`].
 pub(crate) const ONE_ROW_DESCRIPTION: &str = "The built-in table of one row and no columns, for a query that needs a row and no data. A table of the same name takes its place.";
 
-/// Whether the analysis of a text of `role` reads the statement `stmt` of files or of a data
-/// script, with its options: each such statement of a data script, and of a chart script only
-/// its own tables of files, `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`. A
-/// module reads none.
+/// Whether the analysis of a text of `role` reads the statement `stmt` with its options: each
+/// statement of a data script that defines or alters a table, a view, or a schema; of a chart
+/// script its own tables of files, `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`,
+/// its temporary functions, and its `DECLARE`s; and of a module its `MODULE`, its functions, and
+/// its constants.
 pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
     use SyntaxKind::*;
     match (role, stmt.kind()) {
@@ -34,8 +35,11 @@ pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
             | LOAD_DATA_STMT
             | CREATE_VIEW_STMT
             | CREATE_TABLE_STMT
-            | CREATE_SCHEMA_STMT,
+            | CREATE_SCHEMA_STMT
+            | ALTER_TABLE_STMT,
         ) => true,
+        (Role::Script, CREATE_FUNCTION_STMT) => true,
+        (Role::Module, MODULE_STMT | CREATE_FUNCTION_STMT | CREATE_CONSTANT_STMT) => true,
         (Role::Script, CREATE_EXTERNAL_TABLE_STMT) => {
             (ast::CreateExternalTableStmt::cast(stmt.clone()))
                 .is_some_and(|create| create.scope_kind() == Some(Scope::Temp))
@@ -58,11 +62,18 @@ pub(crate) struct OptionList {
 
 impl OptionList {
     /// The list `node`, when it is the `OPTIONS` or the `FROM FILES` of a statement that the
-    /// analysis of a text of `role` reads, as [`reads_statement`] tells. An external table's
-    /// `OPTIONS` takes the options of its files and of its table, a `FROM FILES` those of the
-    /// files, and the other `OPTIONS` those of a table.
+    /// analysis of a text of `role` reads, as [`reads_statement`] tells, or the `OPTIONS` of a
+    /// column of such a statement. An external table's `OPTIONS` takes the options of its files
+    /// and of its table, a `FROM FILES` those of the files, a selection's `OPTIONS` its
+    /// `resolution` and its `description`, and the other `OPTIONS` a `description`.
     pub(crate) fn cast(node: &SyntaxNode, role: Role) -> Option<OptionList> {
-        if !reads_statement(role, &node.parent()?) {
+        let parent = node.parent()?;
+        let stmt = match parent.kind() {
+            SyntaxKind::COLUMN_DEF => parent.parent()?.parent()?,
+            SyntaxKind::ALTER_COLUMN => parent.parent()?,
+            _ => parent,
+        };
+        if !reads_statement(role, &stmt) {
             return None;
         }
         Some(OptionList {
@@ -120,7 +131,12 @@ impl OptionList {
             .and_then(ast::CreateExternalTableStmt::cast)
             .is_some_and(|create| create.partition_columns().is_some());
         (FILE_OPTIONS.iter())
-            .filter(|option| self.places.contains(&option.place))
+            .filter(|option| {
+                option
+                    .places
+                    .iter()
+                    .any(|place| self.places.contains(place))
+            })
             .filter(|option| format.is_none_or(|format| option.formats.contains(&format)))
             .filter(|option| partitions || option.name != "hive_partition_uri_prefix")
             .filter(|option| {
@@ -259,15 +275,33 @@ pub(crate) fn option_hover(name: &str) -> Option<String> {
             "```googlesql\n{}: {}\n```\n\n{}",
             option.name, option.ty, option.meaning
         );
-        let applies = match option.place {
-            OptionPlace::Table => "An option of a table, a view, or a schema".to_string(),
-            OptionPlace::Selection => "An option of a selection".to_string(),
-            OptionPlace::Files if option.formats.len() == Format::ALL.len() => {
+        let applies = match option.places {
+            [OptionPlace::Files, ..] if option.formats.len() == Format::ALL.len() => {
                 "An option of the files of every format".to_string()
             }
-            OptionPlace::Files => {
+            [OptionPlace::Files, ..] => {
                 let formats: Vec<&str> = (option.formats.iter()).map(|f| f.name()).collect();
                 format!("An option of {} files", formats.join(" and "))
+            }
+            places => {
+                let names: Vec<&str> = (places.iter())
+                    .flat_map(|place| match place {
+                        OptionPlace::Table => &["a table", "a view", "a schema"][..],
+                        OptionPlace::Column => &["a column"],
+                        OptionPlace::Function => &["a function"],
+                        OptionPlace::Module => &["a module"],
+                        OptionPlace::Variable => &["a variable"],
+                        OptionPlace::Selection => &["a selection"],
+                        OptionPlace::Constant => &["a constant"],
+                        OptionPlace::Files => &[],
+                    })
+                    .copied()
+                    .collect();
+                match names.split_last() {
+                    Some((last, [])) => format!("An option of {last}"),
+                    Some((last, rest)) => format!("An option of {}, or {last}", rest.join(", ")),
+                    None => "An option".to_string(),
+                }
             }
         };
         markdown.push_str(&format!("\n\n{applies}"));
@@ -372,9 +406,7 @@ impl Document {
         };
         let mut markdown = format!("```googlesql\nTABLE {}\n```", names.join("."));
         if let Some(definition) = self.catalog.definition(names) {
-            if let Some(description) = &definition.description {
-                markdown.push_str(&format!("\n\n{description}"));
-            }
+            describe(&mut markdown, definition.description.as_deref());
             markdown.push_str(&format!("\n\nDefined in `{}`", definition.file));
         }
         markdown.push_str(&format!("\n\n{}", columns(&table.schema())));
@@ -405,15 +437,11 @@ impl Document {
         });
         match defined {
             Some(definition) => {
-                if let Some(description) = &definition.description {
-                    markdown.push_str(&format!("\n\n{description}"));
-                }
+                describe(&mut markdown, definition.description.as_deref());
             }
             None => {
                 if let Some(definition) = self.catalog.definition(names) {
-                    if let Some(description) = &definition.description {
-                        markdown.push_str(&format!("\n\n{description}"));
-                    }
+                    describe(&mut markdown, definition.description.as_deref());
                     markdown.push_str(&format!("\n\nDefined in `{}`", definition.file));
                 }
             }
@@ -441,9 +469,7 @@ pub(crate) fn table_hover(definitions: &[Definition], index: usize) -> String {
         "```googlesql\n{temp}{what} {}\n```",
         definition.names.join(".")
     );
-    if let Some(description) = &definition.description {
-        markdown.push_str(&format!("\n\n{description}"));
-    }
+    describe(&mut markdown, definition.description.as_deref());
     let statements = (definitions.iter().enumerate())
         .filter(|(at, other)| *at == root || other.appends() == Some(root))
         .map(|(_, other)| other);
