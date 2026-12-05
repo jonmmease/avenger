@@ -137,8 +137,11 @@ fn a_member_s_hover_gives_its_header_its_module_and_its_comment() {
     let constant = project
         .hover(PLAIN, at(&project, PLAIN, "weather.freezing", 0, 9))
         .unwrap();
+    // A constant shows its path and its type, and not its value.
     assert!(
-        constant.markdown.contains("CONSTANT freezing = 0.0"),
+        constant
+            .markdown
+            .starts_with("```googlesql\nweather.freezing: FLOAT64\n```"),
         "{}",
         constant.markdown
     );
@@ -256,7 +259,7 @@ fn a_member_s_description_goes_to_its_hover_and_its_completion() {
         .unwrap();
     assert!(
         hover.markdown.starts_with(
-            "```googlesql\nCONSTANT freezing = 0.0\n```\n\nThe freezing point of water\n\n"
+            "```googlesql\nweather.freezing: FLOAT64\n```\n\nThe freezing point of water\n\n"
         ),
         "{}",
         hover.markdown

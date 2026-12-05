@@ -311,7 +311,7 @@ pub(crate) fn describe(markdown: &mut String, description: Option<&str>) {
     }
 }
 
-fn typed(name: &str, ty: Option<String>) -> String {
+pub(crate) fn typed(name: &str, ty: Option<String>) -> String {
     match ty {
         Some(ty) => format!("{name}: {ty}"),
         None => name.to_string(),

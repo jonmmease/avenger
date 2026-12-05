@@ -523,9 +523,12 @@ impl Pass<'_> {
         name: String,
         definition: TextRange,
     ) -> Rows {
-        let defined = (self.data_tables.iter().rev())
+        let defined = (self.data_tables.iter_mut().rev())
             .find(|table| same_path(&table.names, names))
-            .cloned();
+            .map(|table| {
+                table.read = true;
+                table.clone()
+            });
         if let Some(defined) = defined {
             let Some(table) = defined.table else {
                 // The statement that defines it has an error already, and its syntax gives its

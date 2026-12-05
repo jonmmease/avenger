@@ -42,6 +42,8 @@ pub(super) struct DataTable {
     pub columns: Vec<String>,
     /// The descriptions of its columns, as its definition gives them.
     pub column_descriptions: Vec<(String, String)>,
+    /// Whether a later statement reads it, and keeps the descriptions of its columns so far.
+    pub read: bool,
 }
 
 /// Analyzes the data script `root`, a [`avenger_sql_syntax::SyntaxKind::SCRIPT`] node that
@@ -413,6 +415,22 @@ impl DataScript {
             );
             return;
         }
+        // A statement that read the table took the descriptions of its columns before this one.
+        let read = (pass.data_tables.iter().rev())
+            .find(|table| same_path(&table.names, &names))
+            .is_some_and(|table| table.read);
+        if read {
+            pass.report(
+                range,
+                format!(
+                    "Table {name} is read by an earlier statement of this script, which keeps the descriptions of its columns before this ALTER TABLE"
+                ),
+            )
+            .help(format!(
+                "put the ALTER TABLE before the first statement that reads {name}"
+            ));
+            return;
+        }
         for column in alter.alter_columns() {
             let Some(name_ref) = column.name_ref() else {
                 continue;
@@ -775,6 +793,7 @@ impl DataScript {
                 table,
                 columns,
                 column_descriptions: definition.column_descriptions.clone(),
+                read: false,
             });
         }
         self.definitions.push(definition);

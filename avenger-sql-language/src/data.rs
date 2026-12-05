@@ -24,8 +24,8 @@ pub(crate) const ONE_ROW_DESCRIPTION: &str = "The built-in table of one row and 
 /// Whether the analysis of a text of `role` reads the statement `stmt` with its options: each
 /// statement of a data script that defines or alters a table, a view, or a schema; of a chart
 /// script its own tables of files, `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`,
-/// its temporary tables and functions, and its `DECLARE`s; and of a module its `MODULE`, its
-/// functions, and its constants.
+/// its temporary functions, and its `DECLARE`s; and of a module its `MODULE`, its functions, and
+/// its constants.
 pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
     use SyntaxKind::*;
     match (role, stmt.kind()) {
@@ -38,7 +38,7 @@ pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
             | CREATE_SCHEMA_STMT
             | ALTER_TABLE_STMT,
         ) => true,
-        (Role::Script, CREATE_TABLE_STMT | CREATE_FUNCTION_STMT) => true,
+        (Role::Script, CREATE_FUNCTION_STMT) => true,
         (Role::Module, MODULE_STMT | CREATE_FUNCTION_STMT | CREATE_CONSTANT_STMT) => true,
         (Role::Script, CREATE_EXTERNAL_TABLE_STMT) => {
             (ast::CreateExternalTableStmt::cast(stmt.clone()))
