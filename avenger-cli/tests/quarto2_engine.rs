@@ -989,6 +989,63 @@ fn widgets_document(defaults: [&str; 5]) -> String {
     )
 }
 
+/// A document whose cells read the events of its charts has a graph in the page that follows
+/// them: a cell whose chart reads the latest click through a value, and a cell whose chart
+/// counts the clicks. The graph of the page's file holds no event. After the frame of a click
+/// on a bar, as a view of the page gives it, the graph builds another chart of each cell, and
+/// no plan of it reads every event again.
+#[test]
+fn a_document_that_reads_the_events_follows_them_in_the_page() {
+    use avenger_chart::events::{frame, types, Event};
+    use std::collections::BTreeMap;
+    let (_directory, root) = project();
+    let text = "```{avenger-sql}\n\
+        DECLARE picked STRING;\n\
+        SET picked = (FROM avenger.events |> WHERE type = 'click' AND mark = 'bars' \
+                      |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin);\n\
+        FROM vega_datasets.cars |> WHERE picked IS NULL OR Origin = picked \
+        |> AGGREGATE mark_bar(x => Origin, y => COUNT(*), id => 'bars', keys => ['Origin']) AS chart\n\
+        ```\n\n\
+        ```{avenger-sql}\n\
+        FROM avenger.events |> WHERE type = 'click' \
+        |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark, 'none') AS target \
+        |> AGGREGATE mark_bar(x => target, y => clicks) AS chart\n\
+        ```\n";
+    let graph = graph_of(&root, text);
+    assert!(graph.reads_events());
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let charts = || {
+        let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
+        let chart = |batches: &Vec<arrow::array::RecordBatch>| {
+            use arrow::array::AsArray;
+            batches[0].column(0).as_binary_view().value(0).to_vec()
+        };
+        ran.iter().map(chart).collect::<Vec<_>>()
+    };
+    let first = charts();
+    let event = |ty: &str| Event {
+        ty: ty.to_string(),
+        px: Some(100.0),
+        py: Some(200.0),
+        mark: Some("bars".to_string()),
+        instance: Some(1),
+        key_texts: vec![Some("Japan".to_string())],
+        plot_marks: vec![Some("bars".to_string())],
+        inverted_texts: vec![None, None],
+        ..Event::default()
+    };
+    let click = frame(&[
+        event(types::MOUSE_DOWN),
+        event(types::MOUSE_UP),
+        event(types::CLICK),
+    ]);
+    assert!(block(graph.push(click)));
+    let clicked = charts();
+    assert_ne!(clicked[0], first[0]);
+    assert_ne!(clicked[1], first[1]);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
 /// The graph of the document `text`, as the engine writes its file for a page.
 fn graph_of(root: &Path, text: &str) -> avenger_query_graph::chart_graph::ChartGraph {
     let document = root.join("every.qmd");

@@ -2,33 +2,37 @@
 
 Queries over the events of a chart, which run frame by frame. Each query's result equals its batch plan over every event so far, after every frame.
 
-An `EventLog` holds a chart's events in the order of arrival. It numbers them in the column `seq` from 1, so the order of the events is a column that queries read and that has no ties, and it is the table `events` of avenger-sql's catalog. The log merges the small batches that frames append into larger ones, since a plan reads many small batches slowly.
+An `EventLog` holds a chart's events in the order of arrival. It numbers them in the column `seq` from 1, so the order of the events is a column that queries read and that has no ties, and it is the table of events of a catalog. The log merges the small batches that frames append into larger ones, since a plan reads many small batches slowly.
 
-`EventQueries` holds the queries over one log. A query that `avenger_sql::streaming::split` splits runs incrementally: each read of the events has its own stateless stages and front, each frame's events pass through the stages of each read once, the rows that they keep update its front, and the rest of the query runs as a batch plan over the fronts' outputs, only on frames where an output changed. So a query can join or union several fronts, such as the drags, the double clicks and the clicks that a selection of boxes reads, each from a `MATCH_RECOGNIZE`. The fronts are:
+`split` splits the plan of a query over the table of events: for each read of the events, the stateless stages over it and a front that reduces their rows, and the rest of the query over the fronts' outputs, which joins or unions the outputs of several fronts, such as the drags, the double clicks and the clicks that a selection of boxes reads, each from a `MATCH_RECOGNIZE`. The reads whose outputs are equal nodes of the plan, as the reads of one temporary table at several places, have one front, whose output the rest reads at each of them. The split reads only DataFusion's plans and the node of `MATCH_RECOGNIZE` of avenger-datafusion-transforms, so the crate needs no parser. The fronts are:
 
 - An `AGGREGATE`, grouped or ungrouped, or a `DISTINCT`, which keeps DataFusion's accumulators of each group.
 - An `ORDER BY ... LIMIT` whose last key is `seq`, which keeps the first rows of its order.
 - A `MATCH_RECOGNIZE` ordered by `seq`, which keeps each partition's rows after its settled frontier, the first row whose match more rows can still change. Each frame, it evaluates the conditions of that tail, matches it again, and computes the measures of its matches: a match before the new frontier is final, and its measures stay, while the measures of the open matches change with each frame.
 
-None needs a retraction, since events only grow and a final match never changes. When the rest of a query of one `MATCH_RECOGNIZE` starts with row-wise stages and an `ORDER BY ... LIMIT`, as a query of the latest drag does, the query keeps the first final rows of that order, and each frame reads only those rows and the open matches' rows, so the cost of a frame doesn't grow with the number of matches. Another query runs as its batch plan over the log on each frame with events, and `register` returns the reason.
+None needs a retraction, since events only grow and a final match never changes. A read of the events in a subquery of an expression that reads no row around it, as `(FROM events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT target)` in the value of a variable, has its stages and its front in the subquery, and the rest reads the front's output there. A query of another shape, such as a join of the events themselves or a correlated subquery that reads them, is a `Rejection` that names the operator, as is a query that reads a function whose value changes on its own, such as `CURRENT_TIMESTAMP()`.
+
+`Fronts` runs the fronts of one plan and leaves the rest of the plan to its caller, which runs it where it runs its other plans, as a `ChartGraph` of avenger-query-graph does for the charts of a document. `tables` are the tables that the rest reads, the output of each front, and `rest` is the plan over them, with the plan's parameters as placeholders. `apply` passes the log's new events through the stages of each read once, updates each front with the rows that they keep, and returns the tables whose rows changed, so a caller runs the rest only then. The run of a front, its stages and its state, belongs to the log: the `Fronts` of the plans of one session over one log share the run of their equal fronts, which are the fronts of equal stages, of equal reductions, and of equal values of the parameters that they read. Such a run reads each event once for all its plans, and each plan has tables of its own, which take the rows of the run at the plan's `apply`. The log holds a run while a `Fronts` does. When the rest of a plan of one `MATCH_RECOGNIZE` starts with row-wise stages and an `ORDER BY ... LIMIT`, as a query of the latest drag does, the fronts keep the first final rows of that order and the one table holds the limit's rows, so the cost of a frame doesn't grow with the number of matches.
+
+`set_params` takes the values of the parameters that the fronts read, which `reads` names. The fronts hold no event until the first values: the first `set_params` builds each front and applies the log, so fronts built after events hold them, and `apply` changes no table before it. A front that reads a changed parameter, in its stages or in itself, rebuilds from the log, or takes the run of an equal front of the new value that another plan holds. `Fronts::new` takes the names of the placeholders that have no scalar value, such as the state of a selection, and a plan whose front reads one doesn't split.
+
+A plan that doesn't split is its own rest, its one table is the log's, and `mode` gives the reason. `reads_events` tells whether a plan scans the table of a log. The fronts run with one partition, whatever the session's, so each reads the rows of a frame in their order. A plan of a front over at most a batch of rows, as its stages over the events of a frame, runs in the session of small plans: `small::small_state` gives a session one partition and takes from its physical optimizer the rules that pay only over many rows (`small::SKIPPED_RULES`), which cost such a plan more than the run of its operators. `chain::ChainPartitions` is a rule of the physical optimizer for a session of one partition: where DataFusion merges the partitions of a plan, as the branches of a `UNION ALL`, with a task for each, a `chain::ChainExec` reads one partition after another, so the plan runs where there is no Tokio runtime, as in a page. A table of a front holds its columns as a batch plan gives them: a column of string views holds no buffer that its rows do not read, and a column without a `NULL` has no validity buffer.
 
 ```rust
 let log = EventLog::new(pointer_event_schema)?;
 let catalog = MemoryCatalog::new().with_table(&["events"], log.table());
-let mut queries = EventQueries::new(ctx, log.clone());
-
 let plan = avenger_sql::analyze(&syntax, &catalog, &library, &options).plan.unwrap();
-if let Mode::Batch(rejection) = queries.register("brush", plan).await? {
-    println!("brush runs as its batch plan: {rejection}");
-}
+
+let mut fronts = Fronts::new(ctx, log.clone(), &plan, &Default::default())?;
+let rest = fronts.rest().clone();
+fronts.set_params(&params).await?;
 
 // Each frame: the frame's events, without `seq`.
-for id in queries.push(frame_events).await? {
-    let rows = queries.result(&id).unwrap();
+log.append(frame_events).await?;
+if !fronts.apply().await?.is_empty() {
+    // Run `rest`, which reads `fronts.tables()`.
 }
 ```
-
-`set_params` sets parameter values by name. A front that reads a changed parameter, in its stages or in itself, rebuilds from the log, and a query that reads it only after its fronts runs the rest of its plan again. A query needs a value for each parameter that it reads before it registers. A query registered after events catches up on the log.
 
 A query that reads the clock, such as `CURRENT_TIMESTAMP()`, runs as its batch plan, which reads the time when it runs. It runs on frames with events only, so its result doesn't follow the clock between them.
 
@@ -36,8 +40,4 @@ A known difference: DataFusion's grouped `MIN` and `MAX` over `NaN` differ from 
 
 ## Tests
 
-`tests/equivalence.rs` runs a corpus of queries of one front and of several over seeded sessions of pointer events, with `NULL`, `NaN`, the infinities and zeros of either sign, split into frames at random, and compares each result with the batch plan's after every frame. `tests/registry.rs` tests the log's numbering and merging, the batch plans of queries that don't split, a query registered after events, and the queries that a frame reports. The ignored test `tests/benchmark.rs` pushes each frame of a session, as a chart does, times each query as a streaming query and as its batch plan over the log at sessions of 1,000 to 100,000 events, and writes its table to `tests/output/benchmark.md`:
-
-```bash
-cargo test --release -p avenger-streaming --test benchmark -- --ignored --nocapture
-```
+`tests/split.rs` tests the fronts that `split` accepts and the shapes that it rejects, `tests/fronts.rs` the tables of the fronts of one plan and the frames that change them, and `tests/log.rs` the log's numbering and merging. The tests of avenger-query-graph compare the charts of a graph over events with the batch plans' rows after every frame, over a corpus of queries.

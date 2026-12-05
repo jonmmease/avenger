@@ -1,9 +1,9 @@
-//! The split of a query over the built-in `events` table for a streaming runtime: for each read
-//! of `events`, the stateless stages over it and the front that reduces their rows, and the
-//! downstream that reads the fronts' outputs.
+//! The split of a query over the table of events: for each read of the events, the stateless
+//! stages over it and the front that reduces their rows, and the downstream that reads the fronts'
+//! outputs. The reads whose outputs are equal have one front.
 //!
-//! A streaming runtime runs each frame's events through each read's stages once and applies the
-//! rows that they keep to its front, whose output is a small table that the runtime maintains.
+//! [`Fronts`](crate::Fronts) runs each frame's events through each read's stages once and applies
+//! the rows that they keep to its front, whose output is a small table that it maintains.
 //! The downstream is the rest of the query as a batch plan over those tables, which reads each
 //! through a [`Slot`], so a join or a union of several fronts is downstream work. After every
 //! frame, the result equals the batch plan of the whole query over every event so far. The fronts
@@ -14,20 +14,22 @@
 //! - an `ORDER BY ... LIMIT`, whose kept rows only leave when a new row takes their place;
 //! - a `MATCH_RECOGNIZE` ordered by `seq`, whose matches before its settled frontier are final.
 //!
-//! [`split`] rejects a query of another shape, whose caller runs the batch plan.
+//! A read of the events in a subquery of an expression that reads no row around it has its stages
+//! and its front in the subquery. [`split`] rejects a query of another shape, which runs as its
+//! batch plan.
 
 use std::{fmt, sync::Arc};
 
 use datafusion::{
     arrow::{
-        array::{ArrayRef, RecordBatch},
-        datatypes::{Field, Schema, SchemaRef},
+        array::{Array, ArrayRef, AsArray, RecordBatch, make_array},
+        datatypes::{DataType, Field, Schema, SchemaRef},
     },
     common::{
-        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
         Column, DFSchemaRef, ScalarValue,
+        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
-    datasource::{provider_as_source, source_as_provider, MemTable, TableProvider},
+    datasource::{MemTable, TableProvider, provider_as_source, source_as_provider},
     logical_expr::{
         Distinct, Expr, Limit, LogicalPlan, LogicalPlanBuilder, SortExpr, TableScan, Volatility,
     },
@@ -36,23 +38,25 @@ use datafusion::{
 /// A query over `events`, split for a streaming runtime.
 #[derive(Debug, Clone)]
 pub struct Split {
-    /// A front for each read of `events`, in the order of the plan.
+    /// A front for each read of `events`, in the order of the plan, and one front for the reads
+    /// whose outputs are equal nodes, as the reads of one temporary table are.
     pub fronts: Vec<FrontSplit>,
     /// The rest of the query, which reads each front's output through its slot, and joins or
     /// unions the outputs of several fronts.
     pub downstream: LogicalPlan,
     /// The downstream as the latest rows of the front's output, for a query of one front whose
-    /// output keeps its final rows, such as `MATCH_RECOGNIZE`.
+    /// output keeps its final rows, such as `MATCH_RECOGNIZE`, and that the downstream reads at
+    /// one place.
     pub latest: Option<Latest>,
 }
 
-/// A read of `events`: the stages over its scan, the front over the stages, and the slot of the
-/// front's output.
+/// A read of `events`, or several with equal outputs: the stages over its scan, the front over
+/// the stages, and the slot of the front's output.
 #[derive(Debug, Clone)]
 pub struct FrontSplit {
     /// The stages: the plan of the rows that reach the front, over the table `events`.
     pub stages: LogicalPlan,
-    /// The scan of `events` in `stages`, which a runtime replaces with a scan of each frame.
+    /// The scan of `events` in `stages`, which the fronts replace with a scan of each frame.
     pub scan: TableScan,
     pub front: Front,
     /// The table of the front's output, which the downstream reads.
@@ -77,7 +81,7 @@ pub struct Latest {
 }
 
 /// The front of a streaming query, over the rows of the stages.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Front {
     /// An `AGGREGATE`: its output is the group values, then the aggregates, of each group, and
     /// one row without groups, also over no rows.
@@ -97,7 +101,7 @@ pub enum Front {
 }
 
 /// The pieces of a front of `MATCH_RECOGNIZE`, which a runtime runs on the rows that each needs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MatchFront {
     /// The rows' positions and conditions: the window projection under the clause's node, over
     /// the stages' rows that `staged` holds.
@@ -135,13 +139,29 @@ fn reject<T>(message: impl Into<String>) -> Result<T, Rejection> {
     })
 }
 
-/// A table that a streaming runtime fills, and the plan that reads it under the names and
-/// qualifiers of the output that it replaces.
+/// A table that the fronts fill, and the plan that reads it under the names and qualifiers of the
+/// output that it replaces.
 #[derive(Debug, Clone)]
 pub struct Slot {
     table: Arc<MemTable>,
     schema: SchemaRef,
     pub plan: LogicalPlan,
+}
+
+/// Two slots are equal when their plans are: they have one name and the columns of equal
+/// outputs, and each has a table of its own.
+impl PartialEq for Slot {
+    fn eq(&self, other: &Slot) -> bool {
+        self.plan == other.plan
+    }
+}
+
+impl Eq for Slot {}
+
+impl std::hash::Hash for Slot {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.plan.hash(state);
+    }
 }
 
 impl Slot {
@@ -169,65 +189,102 @@ impl Slot {
         }
     }
 
-    /// Replaces the rows with none.
-    pub fn set_empty(&self) {
-        let mut batches = self.table.batches[0]
-            .try_write()
-            .expect("no plan reads a slot while the runtime fills it");
-        *batches = Vec::new();
+    /// The table that the slot's plan scans.
+    pub fn table(&self) -> Arc<dyn TableProvider> {
+        self.table.clone()
     }
 
-    /// Replaces the rows with `columns`, a batch of the replaced output's columns in order.
-    pub fn set(&self, columns: Vec<ArrayRef>) {
+    /// Replaces the rows with none. It waits for the scans that copy the table's rows, each of
+    /// which holds the table's lock across no `await`.
+    pub async fn set_empty(&self) {
+        *self.table.batches[0].write().await = Vec::new();
+    }
+
+    /// Replaces the rows with `columns`, a batch of the replaced output's columns in order. It
+    /// waits as [`Slot::set_empty`] does. The columns are compact, as [`compact`] makes them.
+    pub async fn set(&self, columns: Vec<ArrayRef>) {
+        self.set_compact(columns.into_iter().map(compact).collect())
+            .await;
+    }
+
+    /// Replaces the rows with `columns`, as [`Slot::set`] does, where the columns are compact
+    /// already.
+    pub(crate) async fn set_compact(&self, columns: Vec<ArrayRef>) {
         let batch = RecordBatch::try_new(self.schema.clone(), columns).expect("the slot's columns");
-        let mut batches = self.table.batches[0]
-            .try_write()
-            .expect("no plan reads a slot while the runtime fills it");
-        *batches = vec![batch];
+        *self.table.batches[0].write().await = vec![batch];
     }
 }
 
-/// The split of `plan`, the plan of a query, whose catalog's table of events is `events`, or why
-/// it doesn't split. Each read of `events` has a front of its own, and the downstream reads the
-/// fronts' outputs.
-pub fn split(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> Result<Split, Rejection> {
-    let count = |subqueries: bool| {
-        let mut scans = 0;
-        let visit = |node: &LogicalPlan| {
-            if reads(node, events) {
-                scans += 1;
-            }
-            Ok(TreeNodeRecursion::Continue)
-        };
-        match subqueries {
-            true => plan.apply_with_subqueries(visit),
-            false => plan.apply(visit),
-        }
-        .expect("a walk of the plan");
-        scans
+/// `column` without the buffers that its values do not need: a column of views holds the data
+/// of its own values only, and not the buffers of the frames that its values came from, and a
+/// column without a NULL has no validity buffer. The operators of a batch plan give such columns,
+/// so a reader that encodes the rows of the rest, as a chart does, writes the bytes that it
+/// writes of the batch plan's rows.
+pub(crate) fn compact(column: ArrayRef) -> ArrayRef {
+    let column: ArrayRef = match column.data_type() {
+        DataType::Utf8View => Arc::new(column.as_string_view().gc()),
+        DataType::BinaryView => Arc::new(column.as_binary_view().gc()),
+        _ => column,
     };
-    let scans = count(false);
-    if scans == 0 {
-        return reject("the query doesn't read events");
+    match column.nulls() {
+        Some(nulls) if nulls.null_count() == 0 => {
+            let data = column.to_data().into_builder().nulls(None);
+            make_array(data.build().expect("the column without its validity"))
+        }
+        _ => column,
     }
-    // A subquery of an expression that reads events has no front that the runtime evaluates.
-    if count(true) > scans {
-        return reject("a subquery of an expression reads events");
+}
+
+/// Whether `plan` scans the table of events `events`, under any name, in its subqueries too.
+pub fn reads_events(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> bool {
+    let mut found = false;
+    let _ = plan.apply_with_subqueries(|node| {
+        found |= scans(node, events);
+        Ok(match found {
+            true => TreeNodeRecursion::Stop,
+            false => TreeNodeRecursion::Continue,
+        })
+    });
+    found
+}
+
+/// The split of `plan`, the plan of a query, whose catalog's table of events is `events`, or why
+/// it doesn't split. Each read of `events` has a front, which the reads with equal outputs
+/// share, and the downstream reads the fronts' outputs.
+pub fn split(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> Result<Split, Rejection> {
+    let mut reads = 0;
+    let _ = plan.apply_with_subqueries(|node| {
+        if scans(node, events) {
+            reads += 1;
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
+    if reads == 0 {
+        return reject("the query doesn't read events");
     }
     let mut paths = Vec::new();
     paths_to_events(plan, events, &mut Vec::new(), &mut paths);
-    // The analyzer names each scan of a table on its own, so the output nodes of two fronts
-    // differ. Two equal ones would both read the first front's slot, which holds the same rows.
-    let mut fronts = Vec::new();
-    let mut replaced = Vec::new();
-    for (index, path) in paths.iter().enumerate() {
-        let name = match index {
+    // A subquery with a reference to the rows around it has no rows of its own, so a front in it
+    // has none to keep.
+    if paths.len() < reads {
+        return reject("a correlated subquery reads events");
+    }
+    // The analyzer names each scan of a table on its own, so the output nodes of two reads that
+    // a query writes differ. The reads of one plan that a query holds at several places, as the
+    // plan of a temporary table, have equal output nodes, which hold the same rows: a front reads
+    // no table but the events. They have one front, whose slot replaces each of them.
+    let mut fronts: Vec<FrontSplit> = Vec::new();
+    let mut replaced: Vec<LogicalPlan> = Vec::new();
+    for path in &paths {
+        let name = match fronts.len() {
             0 => "front".to_string(),
             n => format!("front_{n}"),
         };
         let (front, node) = front_of(path, &name)?;
-        fronts.push(front);
-        replaced.push(node);
+        if !replaced.contains(&node) {
+            fronts.push(front);
+            replaced.push(node);
+        }
     }
     // A function whose value changes as time passes, anywhere: a stream would read it at other
     // times than the batch plan does, and an optimized plan holds its value as a constant.
@@ -307,7 +364,9 @@ fn front_of(path: &[LogicalPlan], name: &str) -> Result<(FrontSplit, LogicalPlan
             let (skip, fetch) = limits(limit)?;
             let last_is_seq = (sort.expr.last()).is_some_and(|key| is_seq(&key.expr, stages));
             if !last_is_seq {
-                return reject("an ORDER BY ... LIMIT over events whose last key isn't seq, so ties have no order of their own");
+                return reject(
+                    "an ORDER BY ... LIMIT over events whose last key isn't seq, so ties have no order of their own",
+                );
             }
             let front = Front::Limit {
                 order: sort.expr.clone(),
@@ -329,16 +388,18 @@ fn front_of(path: &[LogicalPlan], name: &str) -> Result<(FrontSplit, LogicalPlan
             };
             (front, node)
         }
-        LogicalPlan::Window(_) => return reject(
-            "a window over events, which reads every row, as a window function or HAVING MAX does",
-        ),
+        LogicalPlan::Window(_) => {
+            return reject(
+                "a window over events, which reads every row, as a window function or HAVING MAX does",
+            );
+        }
         LogicalPlan::Join(_) => return reject("a join over events"),
         LogicalPlan::Union(_) => return reject("a set operation over events"),
         other => {
             return reject(format!(
                 "the operator {} over events isn't a streaming front",
                 other.display()
-            ))
+            ));
         }
     };
     Ok(front_split(name, stages, scan, front, replaced))
@@ -362,8 +423,17 @@ fn front_split(
 }
 
 /// The downstream as the latest rows of the front's output, when it starts with row-wise stages
-/// over `slot` and an `ORDER BY ... LIMIT` of literals.
+/// over `slot` and an `ORDER BY ... LIMIT` of literals, and reads `slot` at no other place: a
+/// runtime of the latest rows gives the slot the rows of one read.
 fn latest(downstream: &LogicalPlan, slot: &Slot) -> Option<Latest> {
+    let mut reads = 0;
+    let _ = downstream.apply_with_subqueries(|node| {
+        reads += usize::from(node == &slot.plan);
+        Ok(TreeNodeRecursion::Continue)
+    });
+    if reads != 1 {
+        return None;
+    }
     let path = path_to(downstream, &slot.plan)?;
     let mut at = path.len() - 1;
     while at > 0 && stateless(&path[at - 1]).unwrap_or(false) {
@@ -395,7 +465,8 @@ fn latest(downstream: &LogicalPlan, slot: &Slot) -> Option<Latest> {
     })
 }
 
-/// The nodes from `plan` down to the node `target`, or `None` without one.
+/// The nodes down to the node `target` of `plan`, or `None` without one, from `plan` or from the
+/// subquery that holds the node, as [`paths_to_events`] gives a path.
 fn path_to(plan: &LogicalPlan, target: &LogicalPlan) -> Option<Vec<LogicalPlan>> {
     if plan == target {
         return Some(vec![plan.clone()]);
@@ -406,13 +477,36 @@ fn path_to(plan: &LogicalPlan, target: &LogicalPlan) -> Option<Vec<LogicalPlan>>
             return Some(path);
         }
     }
-    None
+    (subqueries(plan).iter()).find_map(|subquery| path_to(subquery, target))
 }
 
-/// `plan` with the node `target` replaced by `with`.
+/// The plans of the subqueries of the expressions of `node` that read no row around them. Each is
+/// a plan of its own, which runs once for its query.
+fn subqueries(node: &LogicalPlan) -> Vec<Arc<LogicalPlan>> {
+    let mut plans = Vec::new();
+    for expr in node.expressions() {
+        let _ = expr.apply(|e| {
+            let subquery = match e {
+                Expr::ScalarSubquery(subquery) => Some(subquery),
+                Expr::Exists(exists) => Some(&exists.subquery),
+                Expr::InSubquery(in_subquery) => Some(&in_subquery.subquery),
+                _ => None,
+            };
+            if let Some(subquery) = subquery
+                && subquery.outer_ref_columns.is_empty()
+            {
+                plans.push(subquery.subquery.clone());
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+    }
+    plans
+}
+
+/// `plan` with the node `target` replaced by `with`, in its subqueries too.
 fn replace(plan: &LogicalPlan, target: &LogicalPlan, with: &LogicalPlan) -> LogicalPlan {
     plan.clone()
-        .transform_down(|p| match &p == target {
+        .transform_down_with_subqueries(|p| match &p == target {
             true => Ok(Transformed::new(
                 with.clone(),
                 true,
@@ -509,7 +603,9 @@ fn match_recognize(
         }
     }
     let Some(seq) = seq else {
-        return reject("a MATCH_RECOGNIZE over events whose ORDER BY isn't seq ascending, the order in which events arrive");
+        return reject(
+            "a MATCH_RECOGNIZE over events whose ORDER BY isn't seq ascending, the order in which events arrive",
+        );
     };
     let staged = Slot::new("staged", stages.schema());
     let node_rows = Slot::new("node_rows", node.schema());
@@ -528,7 +624,7 @@ fn match_recognize(
 }
 
 /// Whether `node` is a scan of the table `events`, under any name.
-fn reads(node: &LogicalPlan, events: &Arc<dyn TableProvider>) -> bool {
+fn scans(node: &LogicalPlan, events: &Arc<dyn TableProvider>) -> bool {
     let LogicalPlan::TableScan(scan) = node else {
         return false;
     };
@@ -538,7 +634,10 @@ fn reads(node: &LogicalPlan, events: &Arc<dyn TableProvider>) -> bool {
     }
 }
 
-/// The paths of nodes from `plan` down to each of its scans of `events`, after `prefix`, in `out`.
+/// The paths of nodes down to each scan of `events` of `plan`, after `prefix`, in `out`. The path
+/// of a scan in a subquery of an expression that reads no row around it starts at the subquery,
+/// whose plan has its own stages and its own front, and the rest of the query reads the front's
+/// output there.
 fn paths_to_events(
     plan: &LogicalPlan,
     events: &Arc<dyn TableProvider>,
@@ -546,11 +645,14 @@ fn paths_to_events(
     out: &mut Vec<Vec<LogicalPlan>>,
 ) {
     prefix.push(plan.clone());
-    if reads(plan, events) {
+    if scans(plan, events) {
         out.push(prefix.clone());
     }
     for input in plan.inputs() {
         paths_to_events(input, events, prefix, out);
+    }
+    for subquery in subqueries(plan) {
+        paths_to_events(&subquery, events, &mut Vec::new(), out);
     }
     prefix.pop();
 }
@@ -618,10 +720,10 @@ fn time_function(plan: &LogicalPlan) -> Option<String> {
     let _ = plan.apply_with_subqueries(|node| {
         let _ = node.apply_expressions(|expr| {
             let _ = expr.apply(|e| {
-                if let Expr::ScalarFunction(call) = e {
-                    if call.func.signature().volatility != Volatility::Immutable {
-                        found.get_or_insert_with(|| call.func.name().to_string());
-                    }
+                if let Expr::ScalarFunction(call) = e
+                    && call.func.signature().volatility != Volatility::Immutable
+                {
+                    found.get_or_insert_with(|| call.func.name().to_string());
                 }
                 Ok(TreeNodeRecursion::Continue)
             });

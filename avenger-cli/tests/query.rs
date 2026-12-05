@@ -224,6 +224,51 @@ fn query_prints_rows_as_a_table_csv_json_or_the_object_of_json() {
 }
 
 #[test]
+fn a_query_of_the_events_gives_the_state_before_any_event() {
+    let (_directory, root) = project();
+    // A table has no row.
+    let rows = "FROM avenger.events |> SELECT seq, type, px";
+    let (status, csv, stderr) = text(&root, &["query", "--output", "csv", rows]);
+    assert_eq!(
+        (status, csv.as_str(), stderr.as_str()),
+        (0, "seq,type,px\n", "")
+    );
+    // A value is NULL, and an aggregate has its value over no row.
+    let value = "DECLARE latest STRING;\n\
+                 DECLARE clicks INT64;\n\
+                 SET latest = (FROM avenger.events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT type);\n\
+                 SET clicks = (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
+                 FROM one_row |> SELECT latest, IFNULL(latest, 'none') AS shown, clicks";
+    let (status, json, stderr) = text(&root, &["query", "--output", "json", value]);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    assert_eq!(json, r#"[{"latest":null,"shown":"none","clicks":0}]"#);
+}
+
+/// A run of `query` happens once, so it runs each table with a schedule once, in the order of
+/// the script: a table holds no row of a tick before, and the statements below it read its rows.
+#[test]
+fn a_query_of_a_table_with_a_schedule_runs_the_table_once() {
+    let (_directory, root) = project();
+    let script = "DECLARE first INT64 DEFAULT 10;\n\
+                  DECLARE most INT64 DEFAULT 0;\n\
+                  CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (\n\
+                      FROM avenger.previous.steps\n\
+                      |> SELECT n + 1 AS n\n\
+                      |> UNION ALL (FROM UNNEST([first, first + 1]) AS n |> SELECT n)\n\
+                  );\n\
+                  SET most = (FROM steps |> AGGREGATE max(n));\n\
+                  FROM steps\n\
+                  |> SELECT n, most, (FROM avenger.previous.steps |> AGGREGATE count(*)) AS was\n\
+                  |> ORDER BY n";
+    let (status, json, stderr) = text(&root, &["query", "--output", "json", script]);
+    assert_eq!((status, stderr.as_str()), (0, ""));
+    assert_eq!(
+        json,
+        r#"[{"n":10,"most":11,"was":0},{"n":11,"most":11,"was":0}]"#
+    );
+}
+
+#[test]
 fn query_keeps_the_first_10_rows_unless_its_limit_says_otherwise() {
     let (_directory, root) = project();
     let sql = "FROM wet_days |> SELECT date";

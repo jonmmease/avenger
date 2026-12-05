@@ -43,6 +43,30 @@ pub(crate) fn spawn(
     (task, handle)
 }
 
+/// Runs `step` on the target's tasks to its end, also when the caller drops the future of its
+/// result, and returns its result.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn detached<T: Send + 'static>(
+    step: impl Future<Output = T> + Send + 'static,
+) -> Result<T> {
+    let (sender, result) = oneshot::channel();
+    tokio::spawn(async move {
+        let _ = sender.send(step.await);
+    });
+    result.await.map_err(|_| stopped())
+}
+
+/// Runs `step` on the page's event loop to its end, also when the caller drops the future of
+/// its result, and returns its result.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn detached<T: 'static>(step: impl Future<Output = T> + 'static) -> Result<T> {
+    let (sender, result) = oneshot::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = sender.send(step.await);
+    });
+    result.await.map_err(|_| stopped())
+}
+
 fn stopped() -> DataFusionError {
     DataFusionError::Execution("the computation stopped".into())
 }

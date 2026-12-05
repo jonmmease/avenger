@@ -7,7 +7,7 @@ use arrow_array::types::Int32Type;
 use arrow_array::{ArrayRef, Int32Array, RecordBatch};
 use async_trait::async_trait;
 use avenger_app::app::{
-    AppBuild, AvengerApp, BuiltScene, Scene, Scenes, Tool, ToolHandler, ToolInstall,
+    AppBuild, AvengerApp, BuiltScene, Inputs, Scene, Scenes, Tool, ToolHandler, ToolInstall,
 };
 use avenger_app::error::AvengerAppError;
 use avenger_app::waker::Refresh;
@@ -46,6 +46,9 @@ struct State {
     heard: Vec<(&'static str, &'static str)>,
     /// The x positions of the moves that `Records` tools heard.
     moves: Vec<f32>,
+    /// The inputs that the chart's build heard: the type, the time, the lowest scene, the count
+    /// of the chart's builds then, and the build number in the row of the chart's mark.
+    inputs: Vec<(SceneGraphEventType, i64, usize, usize, Option<i32>)>,
     /// What the top tool observed in its last update, which it records through this shared
     /// handle, since an update reads the app state but can't change it.
     top: Arc<Mutex<TopSeen>>,
@@ -121,6 +124,18 @@ impl AppBuild<State> for Chart {
             ..scene(20.0)
         };
         scenes.set(CHART, BuiltScene { scene, data })
+    }
+
+    fn dispatched(&self, state: &mut State, inputs: &Inputs<'_>) {
+        let chart = inputs.scene(CHART).unwrap();
+        let tree = inputs.tree(CHART).unwrap();
+        for input in inputs.inputs {
+            let build = (input.marks[chart].as_ref())
+                .and_then(|mark| tree.datum(mark))
+                .map(|datum| datum.rows.column(0).as_primitive::<Int32Type>().value(0));
+            let ty = input.event.event_type();
+            (state.inputs).push((ty, inputs.time, input.lowest, state.builds, build));
+        }
     }
 }
 
@@ -641,4 +656,33 @@ async fn a_tool_that_turns_off_handles_its_pending_events_at_once() {
     std::thread::sleep(std::time::Duration::from_millis(80));
     app.refresh().await;
     assert_eq!(app.state().moves, [15.0]);
+}
+
+/// The build hears the inputs of each window event at the time of the app's clock, after their
+/// handlers and before the scenes that the handlers request rebuild.
+#[tokio::test]
+async fn the_build_hears_the_inputs_before_the_scenes_rebuild() {
+    let app = AvengerApp::builder(State::default(), Chart, engine());
+    let mut app = app.build().await.unwrap().with_clock(|| 42);
+    let now = Instant::now();
+    app.update(&moved(), now).await;
+    // The key rebuilds the chart, and the build hears the key over the chart of the first build.
+    app.update(&key(), now).await;
+    assert_eq!(app.state().builds, 2);
+    app.update(&press(), now).await;
+    app.update(&release(), now).await;
+    // A resize is an input of the window too.
+    app.update(&resize([20.0, 10.0]), now).await;
+    let inputs = std::mem::take(&mut app.state_mut().inputs);
+    assert_eq!(
+        inputs,
+        [
+            (SceneGraphEventType::CursorMoved, 42, 0, 1, Some(1)),
+            (SceneGraphEventType::KeyPress, 42, 0, 1, Some(1)),
+            (SceneGraphEventType::MouseDown, 42, 0, 2, Some(1)),
+            (SceneGraphEventType::Click, 42, 0, 2, Some(1)),
+            (SceneGraphEventType::MouseUp, 42, 0, 2, Some(1)),
+            (SceneGraphEventType::WindowResize, 42, 0, 2, Some(1)),
+        ]
+    );
 }

@@ -150,6 +150,35 @@ pub struct PlotRef<'a> {
     pub(crate) ancestors: Vec<Ancestor<'a>>,
 }
 
+/// A facet around a plot: a concat or a wrap above the plot that has a facet and an `id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlotFacet {
+    /// The `id` of the concat or the wrap.
+    pub id: String,
+    /// The partition column of the facet, whose value the partition of the plot holds.
+    pub column: String,
+}
+
+impl PlotRef<'_> {
+    /// The facets around the plot, from the root: each concat and each wrap above it that has a
+    /// facet and an `id`. A facet without an `id` is not among them.
+    pub fn facets(&self) -> Vec<PlotFacet> {
+        (self.ancestors.iter())
+            .filter_map(|ancestor| match ancestor.node {
+                Node::Concat(proto::Concat { id, facet, .. })
+                | Node::Wrap(proto::Wrap { id, facet, .. }) => {
+                    let facet = facet.as_ref()?;
+                    (!id.is_empty()).then(|| PlotFacet {
+                        id: id.clone(),
+                        column: facet.column.clone(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 /// A layer of a chart, by its place in the tree.
 pub struct Layer<'a> {
     /// Its path, such as `root.plot.cartesian.layers[0]`.

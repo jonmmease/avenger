@@ -16,6 +16,25 @@
 //! reads the variable again. A result without a chart is a table, which holds no brush and no
 //! widget: it builds no graph, and alone in its window it follows no change.
 //!
+//! A window follows the events of its charts through the same graph. While the graph reads
+//! `avenger.events`, the window captures the events of its charts and gives the session their
+//! frames. The session pushes each frame to the graph, which appends it to the log of the
+//! project, and runs the graph again when the push changed a table that the graph reads. The
+//! log holds through the edits of the chart's files and through a project that opens again, so
+//! a chart keeps the events of its window. A table without charts follows no event.
+//!
+//! A window follows the statements with a schedule of its script, the `SET`s and the temporary
+//! tables, through the same graph, which holds the value or the rows of each one between its
+//! ticks. The window tells the session the time of a tick, the session gives the graph the
+//! frames of events that the window held and then the tick, in which the graph runs the
+//! statements that are due at that time, and it runs the graph again when a statement gave
+//! its variable another value or its table other rows. A run that gives
+//! the rows of the run before shows nothing. The values and the rows hold through the edits of
+//! the chart's files and through a project that opens again, and so does the start of each
+//! period: the graph of the next run starts from them, and its start runs each statement of
+//! each frame and each statement with `immediate`, as every graph's does. A table whose
+//! columns an edit changed starts without a row. A table without charts follows no schedule.
+//!
 //! A window shows a query with the queries of its file that change it and that it changes, as
 //! avenger-sql-project's `connected_queries` tells them. The units of a file are the cells of a
 //! document that have values, or the queries of a chart script. A run plans every unit, takes
@@ -33,9 +52,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use avenger_chart::results::QueryResult;
-use avenger_query_graph::chart_graph::ChartGraph;
+use avenger_query_graph::chart_graph::{ChartGraph, NextTick, Scheduled};
 use avenger_sql_project::{
     charts_to_run, connected_queries,
     qmd::{OutlineItem, Qmd},
@@ -48,6 +68,7 @@ use avenger_chart_app::ChartChange;
 use avenger_results_egui::{ColumnItem, ColumnSection, RowSource, RowStream};
 use avenger_selection::{Clause, Focus};
 use avenger_sql::analysis::{variable_value, Overrides};
+use avenger_streaming::EventLog;
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
     common::ScalarValue,
@@ -125,6 +146,13 @@ pub struct Session {
     /// The latest focus that a chart of the window reported, the selection that is about to move
     /// there, with the id of the chart. The runs of the graph take it.
     focus: Option<(u64, Focus)>,
+    /// What the graph before this one held of its statements with a schedule: the values of
+    /// the variables of the `SET`s, and the rows of the tables. The graph of a run starts from
+    /// them, through the edits of the chart's files.
+    scheduled: Scheduled,
+    /// The rows of the last run of the graph of one result, which a run that gives the same
+    /// rows does not show again.
+    rows: Vec<RecordBatch>,
 }
 
 /// A live graph, as a window keeps it between the changes of the chart's files.
@@ -189,24 +217,30 @@ impl Session {
     /// alone, a chart script or a document without a cell and without a line, runs every unit
     /// of the file.
     pub async fn open(chart: &str) -> Result<(Session, Outcome), String> {
-        Self::open_with(chart, false, BTreeMap::new(), BTreeMap::new()).await
+        let (selections, values) = (BTreeMap::new(), BTreeMap::new());
+        Self::open_with(chart, false, selections, values, Scheduled::default(), None).await
     }
 
     /// Opens the project of `chart`, as [`Session::open`] does, for a session that runs its
     /// target alone, as a debugger's does. A document alone is a target when it has one cell
     /// with a value.
     pub async fn open_single(chart: &str) -> Result<(Session, Outcome), String> {
-        Self::open_with(chart, true, BTreeMap::new(), BTreeMap::new()).await
+        let (selections, values) = (BTreeMap::new(), BTreeMap::new());
+        Self::open_with(chart, true, selections, values, Scheduled::default(), None).await
     }
 
     /// Opens the project of `chart`, as [`Session::open`] does, or as [`Session::open_single`]
-    /// for `single`, with the clauses `selections` of its selections and the values `variables`
-    /// of its variables.
+    /// for `single`, with the clauses `selections` of its selections, the values `variables`
+    /// of its variables, the values and the rows `scheduled` of its statements with a
+    /// schedule, and `events`, the log of the events of a session before it, which the project
+    /// reads in place of a new log.
     async fn open_with(
         chart: &str,
         single: bool,
         selections: BTreeMap<String, Vec<Clause>>,
         variables: BTreeMap<String, ScalarValue>,
+        scheduled: Scheduled,
+        events: Option<EventLog>,
     ) -> Result<(Session, Outcome), String> {
         let loaded = match single {
             true => load(chart).await.map(|target| (target, false)),
@@ -216,6 +250,10 @@ impl Session {
             Failure::Usage(error) => error,
             Failure::Reports(reports) => lines(&reports).join("\n"),
         })?;
+        if let Some(events) = events {
+            let set = target.loader.set_events(events).await;
+            set.map_err(|error| error.to_string())?;
+        }
         let mut session = Session {
             chart: chart.to_string(),
             target,
@@ -226,6 +264,8 @@ impl Session {
             single,
             column: None,
             focus: None,
+            scheduled,
+            rows: Vec::new(),
         };
         let outcome = session.run().await;
         Ok((session, outcome))
@@ -296,26 +336,102 @@ impl Session {
             }
         }
         if self.column.is_some() {
-            return self.column_gestured(&selections, &variables).await;
+            return self.column_gestured(&selections, &variables, false).await;
         }
-        let (live, schema) = self.live.as_ref()?;
+        let (live, _) = self.live.as_ref()?;
         match live.follows(&selections, &variables) {
-            true => Some(self.run_graph(live, schema).await),
+            true => self.run_again().await,
             false => None,
         }
     }
 
-    /// What new clauses of the selections `selections` and new values of the variables
-    /// `variables` do to the column: the sections with charts whose rows a run of the graph
-    /// changed, and the sections of tables that read one of the names, planned again.
+    /// The live graph of the last run: of its column, or of its one result.
+    fn graph(&self) -> Option<&ChartGraph> {
+        let live = match &self.column {
+            Some(shown) => shown.live.as_ref(),
+            None => self.live.as_ref().map(|(live, _)| live),
+        };
+        live.map(|live| &live.graph)
+    }
+
+    /// Whether the graph of the last run reads the events of its charts, so the window captures
+    /// them and gives their frames to [`Session::pushed`]. A table without charts has no graph,
+    /// so it follows no event.
+    pub fn reads_events(&self) -> bool {
+        self.graph().is_some_and(ChartGraph::reads_events)
+    }
+
+    /// When the graph of the last run next wants a tick of its statements with a schedule: at
+    /// each frame of the window, or at a time on the clock of the window's ticks. A graph
+    /// without such a statement wants none, and a table without charts has no graph. The
+    /// window asks again after each tick and after each change of the chart's files.
+    pub fn next_tick(&self) -> Option<NextTick> {
+        self.graph().and_then(ChartGraph::next_tick)
+    }
+
+    /// What the frames `frames` of the events of the window's charts do to the chart, in the
+    /// order of their capture: each goes to the log of the project through the graph, and
+    /// when one changed a table that the graph reads, the graph runs again, once, as after a
+    /// gesture. Frames that change no such table do nothing, and so do the frames of a session
+    /// without a graph. The log holds through the edits of the chart's files, and through a
+    /// project that opens again.
+    pub async fn pushed(&mut self, frames: Vec<RecordBatch>) -> Option<Outcome> {
+        self.ticked(frames, None).await
+    }
+
+    /// What a tick of the statements with a schedule at the time `at` does to the chart,
+    /// after the frames `frames` of the events that the window held, which go to the graph
+    /// first, as [`Session::pushed`] gives them. `at` is a time on the clock of the window's
+    /// ticks, and without one the frames go to the graph and no statement runs. The graph
+    /// runs the statements that are due at the time, and when one gave its variable another
+    /// value or its table other rows, or a frame changed a table that the graph reads, the
+    /// graph runs again, once. A run that gives the rows of the run before shows nothing, as
+    /// a tick whose values come out the same does.
+    pub async fn ticked(
+        &mut self,
+        frames: Vec<RecordBatch>,
+        at: Option<Duration>,
+    ) -> Option<Outcome> {
+        let graph = self.graph()?;
+        let mut changed = false;
+        // The frames that waited for the pass are one push, which the graph's queries take once.
+        if !frames.is_empty() {
+            match graph.push_frames(frames).await {
+                Ok(pushed) => changed |= pushed,
+                Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
+            }
+        }
+        if let Some(at) = at {
+            let ticked = graph.tick(at, &self.selections, &self.variables);
+            match ticked.await {
+                Ok(ticked) => changed |= ticked,
+                Err(error) => return Some(Outcome::Failed(failed(self.target.failure(error)))),
+            }
+        }
+        if !changed {
+            return None;
+        }
+        if self.column.is_some() {
+            let none = BTreeSet::new();
+            return self.column_gestured(&none, &none, true).await;
+        }
+        self.run_again().await
+    }
+
+    /// What new clauses of the selections `selections`, new values of the variables
+    /// `variables`, and for `pushed`, new events in a table of the graph, do to the column: the
+    /// sections with charts whose rows a run of the graph changed, and the sections of tables
+    /// that read one of the names, planned again.
     async fn column_gestured(
         &mut self,
         selections: &BTreeSet<String>,
         variables: &BTreeSet<String>,
+        pushed: bool,
     ) -> Option<Outcome> {
         let mut shown = self.column.take()?;
         let mut sections = Vec::new();
-        if let Some(live) = (shown.live.as_ref()).filter(|live| live.follows(selections, variables))
+        if let Some(live) =
+            (shown.live.as_ref()).filter(|live| pushed || live.follows(selections, variables))
         {
             let ran = match live
                 .graph
@@ -348,24 +464,44 @@ impl Session {
         (!sections.is_empty()).then_some(Outcome::Sections(sections))
     }
 
-    /// Runs the graph `live` of the chart, whose query has the schema `schema`, with the clauses
-    /// of the selections and the values of the variables. It builds no plan of the script and
-    /// cuts no graph: the graph binds the clauses and the values in the plans that it holds, and
+    /// Runs the graph `live` of the chart with the clauses of the selections and the values of
+    /// the variables, and gives the rows of the chart. It builds no plan of the script and cuts
+    /// no graph: the graph binds the clauses and the values in the plans that it holds, and
     /// plans the nodes that run again.
-    async fn run_graph(&self, live: &Live, schema: &SchemaRef) -> Outcome {
+    async fn graph_rows(&self, live: &Live) -> Result<Vec<RecordBatch>, Outcome> {
         let ran = live
             .graph
             .run(&self.selections, &self.variables, self.focus())
             .await;
-        let batches = match ran {
-            Ok(mut charts) => charts.remove(0),
-            Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
-        };
+        match ran {
+            Ok(mut charts) => Ok(charts.remove(0)),
+            Err(error) => Err(Outcome::Failed(failed(self.target.failure(error)))),
+        }
+    }
+
+    /// The outcome of the rows `batches` of the chart, whose query has the schema `schema`.
+    fn shown(&self, schema: &SchemaRef, batches: Vec<RecordBatch>) -> Outcome {
         match self.charted(schema, batches) {
             Section::Ran(result) => Outcome::Ran(result),
             Section::Failed(errors) => Outcome::Failed(errors),
             Section::Rows(rows) => Outcome::Rows(rows),
         }
+    }
+
+    /// Runs the graph of the one result again, after a gesture, a frame of events, or a tick.
+    /// A run that gives the rows of the run before gives the window nothing.
+    async fn run_again(&mut self) -> Option<Outcome> {
+        let (live, schema) = self.live.as_ref()?;
+        let rows = match self.graph_rows(live).await {
+            Ok(rows) => rows,
+            Err(outcome) => return Some(outcome),
+        };
+        if rows == self.rows {
+            return None;
+        }
+        let outcome = self.shown(schema, rows.clone());
+        self.rows = rows;
+        Some(outcome)
     }
 
     /// The result of the rows `batches` that a graph gave of a query of the schema `schema`.
@@ -459,6 +595,10 @@ impl Session {
     /// Runs the chart, with the units of its file that change it and that it changes, as the module
     /// describes. A graph that does not build fails the run.
     pub async fn run(&mut self) -> Outcome {
+        // The graph of this run starts from what the graph before held of its schedules.
+        if let Some(graph) = self.graph().cloned() {
+            self.scheduled.extend(graph.scheduled().await);
+        }
         self.live = None;
         let units = match self.single {
             true => Vec::new(),
@@ -526,8 +666,15 @@ impl Session {
             Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
         };
         self.fit_variables(&graph);
+        graph.set_scheduled(&self.scheduled).await;
         let live = Live::new(graph);
-        let outcome = self.run_graph(&live, &schema).await;
+        let outcome = match self.graph_rows(&live).await {
+            Ok(rows) => {
+                self.rows = rows.clone();
+                self.shown(&schema, rows)
+            }
+            Err(outcome) => outcome,
+        };
         self.live = Some((live, schema));
         if !matches!(outcome, Outcome::Failed(_)) {
             self.column = None;
@@ -592,6 +739,7 @@ impl Session {
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };
             self.fit_variables(&graph);
+            graph.set_scheduled(&self.scheduled).await;
             let ran = match (graph.run(&self.selections, &self.variables, self.focus())).await {
                 Ok(ran) => ran,
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
@@ -671,7 +819,21 @@ impl Session {
             self.chart = format!("{file}:{line}");
         }
         let (selections, variables) = (self.selections.clone(), self.variables.clone());
-        match Session::open_with(&self.chart, self.single, selections, variables).await {
+        let mut scheduled = self.scheduled.clone();
+        if let Some(graph) = self.graph().cloned() {
+            scheduled.extend(graph.scheduled().await);
+        }
+        // The project that opens reads the log of this one, so its charts keep their events.
+        let events = Some(self.target.loader.events().await);
+        let opened = Session::open_with(
+            &self.chart,
+            self.single,
+            selections,
+            variables,
+            scheduled,
+            events,
+        );
+        match opened.await {
             Ok((session, outcome)) => {
                 let restyled = Outcome::Restyled(session.target.stylesheet.clone());
                 *self = session;

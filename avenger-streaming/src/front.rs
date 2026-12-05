@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use avenger_sql::streaming::Front;
+use crate::split::Front;
 use datafusion::{
     arrow::{
         array::{Array, ArrayRef, AsArray, RecordBatch, UInt32Array, new_empty_array},
@@ -21,8 +21,6 @@ use datafusion::{
 };
 
 pub(crate) enum FrontState {
-    /// Before the query prepares its front.
-    Empty,
     Aggregate(Box<AggregateState>),
     Limit(LimitState),
     Match(Box<crate::matching::MatchState>),
@@ -31,7 +29,7 @@ pub(crate) enum FrontState {
 impl FrontState {
     /// The state of `front` over the rows of the schema `input`, the stages' output.
     pub(crate) fn new(
-        ctx: &datafusion::prelude::SessionContext,
+        sessions: &crate::fronts::Sessions,
         front: &Front,
         input: &DFSchemaRef,
         params: &Option<ParamValues>,
@@ -87,7 +85,7 @@ impl FrontState {
                 Ok(FrontState::Aggregate(Box::new(state)))
             }
             Front::MatchRecognize(front) => Ok(FrontState::Match(Box::new(
-                crate::matching::MatchState::new(ctx, front, input, params, props)?,
+                crate::matching::MatchState::new(sessions, front, input, params, props)?,
             ))),
             Front::Limit { order, skip, fetch } => {
                 let order: Vec<datafusion::logical_expr::SortExpr> = (order.iter())
@@ -113,7 +111,6 @@ impl FrontState {
     /// Applies `rows` of the stages, and returns whether the output changed.
     pub(crate) async fn apply(&mut self, rows: &RecordBatch) -> Result<bool> {
         match self {
-            FrontState::Empty => Ok(false),
             FrontState::Aggregate(state) => state.apply(rows),
             FrontState::Limit(state) => state.apply(rows),
             FrontState::Match(state) => state.apply(rows).await,
@@ -123,7 +120,6 @@ impl FrontState {
     /// The output's columns.
     pub(crate) fn output(&self) -> Result<Vec<ArrayRef>> {
         match self {
-            FrontState::Empty => Ok(Vec::new()),
             FrontState::Aggregate(state) => state.output(),
             FrontState::Limit(state) => state.output(),
             FrontState::Match(state) => state.output(),

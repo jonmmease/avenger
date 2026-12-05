@@ -4,6 +4,7 @@
 //! change it and that it changes, as a column, and a file alone runs every one of its queries.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use avenger_chart::results::Shape;
 use avenger_cli::view::{Column, Outcome, Section, Session};
@@ -615,13 +616,14 @@ async fn a_read_that_excludes_a_widget_skips_the_clause_of_its_gesture() {
             let clauses = evaluator.selections()["f"].clauses.clone();
             assert_eq!(clauses.len(), 1, "{name}: the gesture writes one clause");
             assert_eq!(clauses[0].owner, slider.id);
-            let ran = (session.gestured(vec![change("f", clauses)]).await).unwrap();
-            let second = chart_of(&ran);
+            let ran = session.gestured(vec![change("f", clauses)]).await;
             // The slider fits its domain to the rows of the read, so a read that follows the
-            // slider's clause builds another chart, and a read that excludes it the same one.
+            // slider's clause builds another chart, and a read that excludes it the same one,
+            // which the session does not show again.
+            let changed = ran
+                .is_some_and(|ran| first.to_bytes().unwrap() != chart_of(&ran).to_bytes().unwrap());
             assert_eq!(
-                first.to_bytes().unwrap() != second.to_bytes().unwrap(),
-                follows,
+                changed, follows,
                 "{name}: `WHERE {read}` after the slider's gesture"
             );
         }
@@ -1141,6 +1143,235 @@ FROM vega_datasets.cars
     let second = chart_of(&ran);
     assert_eq!(initial(&second, "least"), "8");
     assert_ne!(first.tables()[0], second.tables()[0]);
+}
+
+/// The latest click on the bars of a chart, as a query of one row.
+const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark = 'bars' \
+                       |> ORDER BY seq DESC |> LIMIT 1";
+
+/// The bars of the cars of each origin, with the `id` `bars` and the origin as their key.
+const BARS: &str = "AGGREGATE mark_bar(x => Origin, y => COUNT(*), id => 'bars', \
+                    keys => ['Origin']) AS chart";
+
+/// The frame of the events of a click on the bar of `origin` of `chart`, as a window captures
+/// it: an app of the chart, as a window holds one, captures its events, the pointer moves along
+/// the feet of the bars until it rests on the bar, and the button goes down and up there.
+async fn click_on(chart: &avenger_chart::Chart, origin: &str) -> arrow::array::RecordBatch {
+    use avenger_chart::events::types;
+    use avenger_common::time::Instant;
+    use avenger_eventstream::window::{
+        ElementState, MouseButton, WindowCursorMoved, WindowEvent, WindowMouseInput,
+    };
+    let updates = avenger_chart_app::ChartUpdates::new();
+    let engine = avenger_sql_project::charts::label_engine();
+    let cascade = avenger_style::chart_cascade("#ffffff", false, []);
+    let app = avenger_chart_app::ChartApp::new(chart.clone(), cascade, engine)
+        .size([800.0, 400.0])
+        .updates(&updates)
+        .build()
+        .await
+        .unwrap();
+    let mut app = app.with_runtime(tokio::runtime::Handle::current()).unwrap();
+    updates.capture_events(true);
+    app.refresh().await;
+    let [left, top, width, height] = app.state().plots()[0].rect;
+    let mut found = false;
+    for step in 0..(width as usize / 4) {
+        let position = [left + 4.0 * step as f32, top + height - 4.0];
+        let moved = WindowEvent::CursorMoved(WindowCursorMoved { position });
+        app.update(&moved, Instant::now()).await;
+        let rows = app.state_mut().take_events();
+        let key = rows.last().and_then(|row| row.key_texts.first().cloned());
+        if key.flatten().as_deref() == Some(origin) {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "the pointer finds the bar of {origin}");
+    for state in [ElementState::Pressed, ElementState::Released] {
+        let button = MouseButton::Left;
+        let input = WindowEvent::MouseInput(WindowMouseInput { state, button });
+        app.update(&input, Instant::now()).await;
+    }
+    let rows = app.state_mut().take_events();
+    let kinds: Vec<&str> = rows.iter().map(|row| row.ty.as_str()).collect();
+    assert_eq!(kinds, [types::MOUSE_DOWN, types::MOUSE_UP, types::CLICK]);
+    avenger_chart::events::frame(&rows)
+}
+
+/// A session of a chart whose query reads the events follows a click on the chart, as the app
+/// of the window captures it: through the value of a `SET`, and through a temporary table.
+/// The chart of the value keeps the click through an edit of its text and through a project
+/// that opens again, since the log of the events holds through both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() {
+    let scripts = [
+        // The value of a variable keeps the cars of the origin of the click.
+        (
+            format!(
+                "DECLARE picked STRING;\n\
+                 SET picked = ({CLICKED} |> SELECT keys.bars.Origin);\n\
+                 FROM vega_datasets.cars |> WHERE picked IS NULL OR Origin = picked\n\
+                 |> {BARS}\n"
+            ),
+            1,
+        ),
+        // A temporary table drops the cars of the origin of the click.
+        (
+            format!(
+                "CREATE TEMP TABLE picked (Origin STRING) AS \
+                 ({CLICKED} |> SELECT keys.bars.Origin AS Origin);\n\
+                 FROM vega_datasets.cars |> WHERE Origin NOT IN (FROM picked |> SELECT Origin)\n\
+                 |> {BARS}\n"
+            ),
+            2,
+        ),
+    ];
+    for (index, (text, after)) in scripts.into_iter().enumerate() {
+        let (_directory, root) = project();
+        let path = root.join("charts/clicked.av.sql");
+        std::fs::write(&path, &text).unwrap();
+        let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+        assert!(session.reads_events(), "{text}");
+        assert_eq!(rows(&first).await, 3, "{text}");
+        let click = click_on(&chart_of(&first), "Japan").await;
+        // A frame of a move changes no table that the chart reads, and the click runs the chart.
+        let moved = avenger_chart::events::frame(&[avenger_chart::events::Event {
+            ty: avenger_chart::events::types::CURSOR_MOVED.to_string(),
+            ..Default::default()
+        }]);
+        assert!(session.pushed(vec![moved]).await.is_none(), "{text}");
+        let ran = session.pushed(vec![click]).await.expect("the chart runs");
+        assert_eq!(rows(&ran).await, after, "{text}");
+        if index > 0 {
+            continue;
+        }
+        // An edit of the chart's text builds a new graph over the same log.
+        let edited = format!("{text}\n");
+        let outcomes = edit(&mut session, &root, "charts/clicked.av.sql", &edited).await;
+        assert_eq!(kinds(&outcomes), ["ran"], "{text}");
+        assert_eq!(rows(&outcomes[0]).await, after, "{text}");
+        // A project that opens again reads the log of the project before it.
+        let manifest = root.join("avenger.toml");
+        let outcomes = session.changed(&[manifest]).await;
+        assert_eq!(kinds(&outcomes), ["restyled", "ran"], "{text}");
+        assert_eq!(rows(&outcomes[1]).await, after, "{text}");
+        assert!(session.reads_events(), "{text}");
+    }
+}
+
+/// A session of a chart that reads a temporary table with a schedule steps the table at the
+/// ticks of the window, and the table keeps its rows through an edit of the chart's text and
+/// through a project that opens again: the graph after each starts from the rows, and runs the
+/// statement once. A table whose columns an edit changes starts without a row.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
+    use avenger_query_graph::chart_graph::NextTick;
+    let script = |column: &str| {
+        format!(
+            "CREATE TEMP TABLE steps (n {column}) OPTIONS (every = 'frame') AS (\n\
+                 FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
+                 |> UNION ALL (FROM one_row |> SELECT CAST(0 AS {column}) AS n)\n\
+             );\n\
+             FROM steps |> AGGREGATE mark_symbol(x => n, y => n) AS chart\n"
+        )
+    };
+    let text = script("INT64");
+    let (_directory, root) = project();
+    let path = root.join("charts/steps.av.sql");
+    std::fs::write(&path, &text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    // The first run of the graph runs the statement once.
+    assert_eq!(rows(&first).await, 1);
+    assert_eq!(session.next_tick(), Some(NextTick::Frame));
+    // The ticks of the frames, each at its time.
+    let mut frames = (0..).map(|frame| Some(Duration::from_millis(16 * frame)));
+    for after in [2, 3] {
+        let ran = session.ticked(Vec::new(), frames.next().unwrap()).await;
+        assert_eq!(rows(&ran.expect("the chart runs")).await, after);
+    }
+    // An edit of the chart's text builds a new graph, which starts from the three rows.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/steps.av.sql",
+        &format!("{text}\n"),
+    )
+    .await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(rows(&outcomes[0]).await, 4);
+    let ran = session.ticked(Vec::new(), frames.next().unwrap()).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 5);
+    // A project that opens again does the same.
+    let outcomes = session.changed(&[root.join("avenger.toml")]).await;
+    assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
+    assert_eq!(rows(&outcomes[1]).await, 6);
+    // The rows of a column of another type are not the rows of the table.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/steps.av.sql",
+        &script("FLOAT64"),
+    )
+    .await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(rows(&outcomes[0]).await, 1);
+}
+
+/// A statement that a condition enabled stays enabled through an edit of the chart's text:
+/// the graph after the edit does not run the statement again for its `immediate`, and the
+/// period goes on from its start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_stays_enabled_through_an_edit() {
+    let text = "DECLARE beat INT64 DEFAULT 0;\n\
+                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                CREATE TEMP TABLE steps (n INT64)\n\
+                OPTIONS (every = 1000, immediate = TRUE, enabled = beat >= 2) AS (\n\
+                    FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
+                    |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
+                );\n\
+                FROM steps |> AGGREGATE mark_symbol(x => n, y => n) AS chart\n";
+    let (_directory, root) = project();
+    let path = root.join("charts/enabled.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let at = |millis| Some(Duration::from_millis(millis));
+    // The first tick of the graph: the condition is false, and the table has no row.
+    assert_eq!(rows(&first).await, 0);
+    // The condition turns true, and the statement runs in that tick for its `immediate`.
+    let ran = session.ticked(Vec::new(), at(0)).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 1);
+    assert!(session.ticked(Vec::new(), at(16)).await.is_none());
+    // The graph after an edit keeps the statement enabled: it does not run it again.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/enabled.av.sql",
+        &format!("{text}\n"),
+    )
+    .await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(rows(&outcomes[0]).await, 1);
+    assert!(session.ticked(Vec::new(), at(32)).await.is_none());
+    // The period goes on from its start, at the tick of 0.
+    assert!(session.ticked(Vec::new(), at(999)).await.is_none());
+    let ran = session.ticked(Vec::new(), at(1000)).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 2);
+}
+
+/// A session of a chart that does not read the events asks for no capture, and frames do
+/// nothing to it.
+#[tokio::test]
+async fn a_chart_that_reads_no_event_asks_for_no_capture() {
+    let (_directory, root) = project();
+    let chart = root.join("charts/origins.av.sql");
+    let (mut session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    assert!(!session.reads_events());
+    let frame = avenger_chart::events::frame(&[avenger_chart::events::Event {
+        ty: avenger_chart::events::types::CLICK.to_string(),
+        ..Default::default()
+    }]);
+    assert!(session.pushed(vec![frame]).await.is_none());
 }
 
 /// A document of a slider, a chart that reads its variable and writes a selection, a chart and a
@@ -1673,4 +1904,151 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
             with.0, with.1, with.2, with.3, without.2, without.3
         );
     }
+}
+
+/// A chart script of a counter on a schedule of a second, and a chart that reads a value that
+/// the script computes from the counter.
+const COUNTED: &str = "\
+DECLARE n INT64 DEFAULT 0;
+DECLARE every_origin BOOL;
+SET n = n + 1 OPTIONS (every = 1000);
+SET every_origin = n > 2;
+FROM vega_datasets.cars |> WHERE every_origin OR Origin = 'Japan'
+|> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart
+";
+
+/// A session runs the `SET`s with a schedule of its script at the ticks where their periods
+/// end, the first of which starts at the first tick. A tick that changes the rows of its
+/// chart shows the chart, and a tick that changes none shows nothing. The values hold through
+/// an edit of the script and through a project that opens again, whose graphs start from them.
+#[tokio::test]
+async fn a_tick_runs_the_scheduled_sets_and_shows_the_rows_that_changed() {
+    use avenger_query_graph::chart_graph::NextTick;
+    let (_directory, root) = project();
+    let path = root.join("charts/counted.av.sql");
+    std::fs::write(&path, COUNTED).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let at = |millis| Some(Duration::from_millis(millis));
+    // The period has no start before the first tick, so the graph wants a tick at once.
+    assert_eq!(session.next_tick(), at(0).map(NextTick::At));
+    assert!(!session.reads_events());
+    // The start runs no statement of a period: the counter is 0.
+    assert_eq!(rows(&first).await, 1);
+    // The period starts at the first tick, and a tick before its end runs nothing.
+    for early in [0, 999] {
+        assert!(session.ticked(Vec::new(), at(early)).await.is_none());
+        assert_eq!(session.next_tick(), at(1000).map(NextTick::At));
+    }
+    // The counter is 1 and then 2: the value that the chart reads is the same, and so are
+    // its rows.
+    for period in [1000, 2000] {
+        assert!(session.ticked(Vec::new(), at(period)).await.is_none());
+    }
+    let ran = session.ticked(Vec::new(), at(3000)).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 3);
+    // An edit builds a new graph, which starts from the counter of the graph before.
+    let edited = format!("{COUNTED}\n");
+    let outcomes = edit(&mut session, &root, "charts/counted.av.sql", &edited).await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(rows(&outcomes[0]).await, 3);
+    // The period goes on from its start, at the tick of 3000.
+    assert_eq!(session.next_tick(), at(4000).map(NextTick::At));
+    // A project that opens again keeps the counter.
+    let outcomes = session.changed(&[root.join("avenger.toml")]).await;
+    assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
+    assert_eq!(rows(&outcomes[1]).await, 3);
+    assert_eq!(session.next_tick(), at(4000).map(NextTick::At));
+    // A chart without a schedule wants no tick.
+    let chart = root.join("charts/origins.av.sql");
+    let (session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    assert_eq!(session.next_tick(), None);
+}
+
+/// A tick of a column runs the graph of its charts once, and shows the sections whose rows
+/// changed. Each chart reads a value that the script computes from the counter, so a tick that
+/// leaves the value of a chart computes nothing of it.
+#[tokio::test]
+async fn a_tick_of_a_column_shows_the_sections_whose_rows_changed() {
+    use avenger_query_graph::chart_graph::NextTick;
+    let text = "\
+DECLARE n INT64 DEFAULT 0;
+DECLARE wide BOOL;
+DECLARE wider BOOL;
+SET n = n + 1 OPTIONS (every = 'frame');
+SET wide = n > 1;
+SET wider = n > 2;
+FROM vega_datasets.cars |> WHERE wide OR Origin = 'Japan'
+|> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart;
+
+FROM vega_datasets.cars |> WHERE wider OR Origin = 'USA'
+|> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart
+";
+    let (_directory, root) = project();
+    let path = root.join("charts/ticked.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let column = column_of(first);
+    assert_eq!(
+        shown(&column.sections),
+        [("query 1", "ran"), ("query 2", "ran")]
+    );
+    assert_eq!(session.next_tick(), Some(NextTick::Frame));
+    let mut frames = (0..).map(|frame| Some(Duration::from_millis(16 * frame)));
+    for (key, other) in [("query 1", "query 2"), ("query 2", "query 1")] {
+        assert_eq!(section_rows(&column.sections, other).await, 1);
+        let ran = session.ticked(Vec::new(), frames.next().unwrap()).await;
+        let Some(Outcome::Sections(sections)) = ran else {
+            panic!("the tick changes a section");
+        };
+        assert_eq!(shown(&sections), [(key, "ran")]);
+        assert_eq!(section_rows(&sections, key).await, 3);
+    }
+    let ran = session.ticked(Vec::new(), frames.next().unwrap()).await;
+    assert!(ran.is_none());
+}
+
+/// The charts of a file that read one temporary table with a schedule read the same rows: a
+/// tick steps the table once, whatever the number of the charts, and both sections show its
+/// rows. The table keeps its rows through an edit of the file, as that of one chart does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_charts_of_a_column_read_one_table_with_a_schedule() {
+    use avenger_query_graph::chart_graph::NextTick;
+    let text = "\
+CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
+    FROM avenger.previous.steps |> SELECT n + 1 AS n
+    |> UNION ALL (FROM one_row |> SELECT 0 AS n)
+);
+FROM steps |> AGGREGATE mark_symbol(x => n, y => n) AS chart;
+
+FROM steps |> WHERE n > 0 |> AGGREGATE mark_symbol(x => n, y => n) AS chart
+";
+    let (_directory, root) = project();
+    let path = root.join("charts/stepped.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let column = column_of(first);
+    assert_eq!(
+        shown(&column.sections),
+        [("query 1", "ran"), ("query 2", "ran")]
+    );
+    assert_eq!(section_rows(&column.sections, "query 1").await, 1);
+    assert_eq!(section_rows(&column.sections, "query 2").await, 0);
+    assert_eq!(session.next_tick(), Some(NextTick::Frame));
+    for (frame, rows) in (0..).zip([2, 3]) {
+        let at = Some(Duration::from_millis(16 * frame));
+        let Some(Outcome::Sections(sections)) = session.ticked(Vec::new(), at).await else {
+            panic!("the tick changes the sections");
+        };
+        assert_eq!(shown(&sections), [("query 1", "ran"), ("query 2", "ran")]);
+        assert_eq!(section_rows(&sections, "query 1").await, rows);
+        assert_eq!(section_rows(&sections, "query 2").await, rows - 1);
+    }
+    // The graph of the file after an edit starts from the three rows, and steps them once.
+    let edited = format!("{text}\n");
+    let outcomes = edit(&mut session, &root, "charts/stepped.av.sql", &edited).await;
+    let [Outcome::Column(column)] = outcomes.as_slice() else {
+        panic!("a column: {:?}", kinds(&outcomes));
+    };
+    assert_eq!(section_rows(&column.sections, "query 1").await, 4);
+    assert_eq!(section_rows(&column.sections, "query 2").await, 3);
 }

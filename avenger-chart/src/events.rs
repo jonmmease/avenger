@@ -1,0 +1,212 @@
+//! The events of a document's charts: the columns of the rows that the apps of the charts capture,
+//! which the log of the document holds and its queries read.
+//!
+//! A frame of events is a batch of [`schema`]. A log numbers the rows in a column `seq` before
+//! these columns. The columns of [`SCRIPT_COLUMNS`] are the same in every script. The other
+//! columns hold text that no script reads: a query gets their values as the typed fields of the
+//! marks, of the facets, and of the variables that it names.
+//!
+//! A row of the type [`types::SET`] is no input of a window: the graph of the document's queries
+//! writes it for a new value of a variable whose `SET` asks for its rows.
+
+use std::sync::Arc;
+
+use arrow::{
+    array::{
+        ArrayRef, BooleanArray, Float64Array, Int64Array, ListBuilder, RecordBatch, StringArray,
+        StringBuilder, TimestampMicrosecondArray,
+    },
+    datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit},
+};
+
+/// The time of the capture, in microseconds of UTC.
+pub const TS: &str = "ts";
+/// The type of the event, one of [`types`].
+pub const TYPE: &str = "type";
+/// The button of a press, a release, or a click.
+pub const BUTTON: &str = "button";
+/// The key of a key event.
+pub const KEY: &str = "key";
+pub const SHIFT: &str = "shift";
+pub const ALT: &str = "alt";
+pub const CTRL: &str = "ctrl";
+pub const META: &str = "meta";
+/// Whether a handler consumed the input, or the input stopped at a scene above the chart's.
+pub const CONSUMED: &str = "consumed";
+/// The position of the pointer, in logical pixels from the top-left corner of the chart.
+pub const PX: &str = "px";
+pub const PY: &str = "py";
+/// The `id` of the mark under the pointer.
+pub const MARK: &str = "mark";
+/// The index of the instance under the pointer among the instances that its mark draws.
+pub const INSTANCE: &str = "instance";
+/// The name of the variable that a row of [`types::SET`] sets, as its `DECLARE` writes it.
+pub const VARIABLE: &str = "variable";
+
+/// The `id` of the mark of each layer of the plot under the pointer, in the order of the layers,
+/// with a NULL for a mark without one.
+pub const PLOT_MARKS: &str = "plot_marks";
+/// The `id` of each facet with an `id` around the plot under the pointer, from the root.
+pub const PLOT_FACETS: &str = "plot_facets";
+/// The values of the keys of the instance under the pointer, in the order of its mark's keys.
+pub const KEY_TEXTS: &str = "key_texts";
+/// The value of the key of each facet of [`PLOT_FACETS`] at the plot under the pointer.
+pub const FACET_TEXTS: &str = "facet_texts";
+/// The position of the pointer through the scales of each layer of [`PLOT_MARKS`]: two values
+/// for each layer, in the order of the dimensions of its coordinate system.
+pub const INVERTED_TEXTS: &str = "inverted_texts";
+/// The value that a row of [`types::SET`] gives its variable, or NULL for the value NULL.
+pub const VALUE_TEXT: &str = "value_text";
+
+/// The struct column of a read of the table, which holds the keys of the instance under the
+/// pointer in a field of its mark, from [`KEY_TEXTS`].
+pub const KEYS: &str = "keys";
+/// The struct column of a read of the table, which holds the key of the panel under the pointer
+/// in a field of its facet, from [`FACET_TEXTS`].
+pub const FACET: &str = "facet";
+/// The struct column of a read of the table, which holds the position of the pointer in a field
+/// of each mark of the plot, from [`INVERTED_TEXTS`].
+pub const INVERTED: &str = "inverted";
+/// The struct column of a read of the table, which holds the value that a row gives its
+/// variable in a field of the variable's name, from [`VALUE_TEXT`].
+pub const VALUE: &str = "value";
+
+/// The columns of the table of events that are the same in every script, after `seq`.
+pub const SCRIPT_COLUMNS: [&str; 14] = [
+    TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, MARK, INSTANCE, VARIABLE,
+];
+
+/// The values of [`TYPE`].
+pub mod types {
+    pub const MOUSE_DOWN: &str = "mouse_down";
+    pub const MOUSE_UP: &str = "mouse_up";
+    /// A press that ends without its release.
+    pub const MOUSE_CANCEL: &str = "mouse_cancel";
+    pub const CURSOR_MOVED: &str = "cursor_moved";
+    /// The pointer leaves the chart.
+    pub const CURSOR_LEFT: &str = "cursor_left";
+    pub const MOUSE_WHEEL: &str = "mouse_wheel";
+    pub const KEY_PRESS: &str = "key_press";
+    pub const KEY_RELEASE: &str = "key_release";
+    pub const CLICK: &str = "click";
+    pub const DOUBLE_CLICK: &str = "double_click";
+    /// A new value of a variable, which no input of a window is.
+    pub const SET: &str = "set";
+}
+
+/// The type of [`TS`].
+pub fn timestamp() -> DataType {
+    DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
+}
+
+/// The type of a column of text values: a list of strings.
+fn texts() -> DataType {
+    DataType::new_list(DataType::Utf8, true)
+}
+
+/// The columns of the rows of a frame of events, without `seq`.
+pub fn schema() -> SchemaRef {
+    let text = |name: &str| Field::new(name, DataType::Utf8, true);
+    let flag = |name: &str| Field::new(name, DataType::Boolean, false);
+    let number = |name: &str| Field::new(name, DataType::Float64, true);
+    let list = |name: &str| Field::new(name, texts(), true);
+    Arc::new(Schema::new(vec![
+        Field::new(TS, timestamp(), false),
+        Field::new(TYPE, DataType::Utf8, false),
+        text(BUTTON),
+        text(KEY),
+        flag(SHIFT),
+        flag(ALT),
+        flag(CTRL),
+        flag(META),
+        flag(CONSUMED),
+        number(PX),
+        number(PY),
+        text(MARK),
+        Field::new(INSTANCE, DataType::Int64, true),
+        text(VARIABLE),
+        list(PLOT_MARKS),
+        list(PLOT_FACETS),
+        list(KEY_TEXTS),
+        list(FACET_TEXTS),
+        list(INVERTED_TEXTS),
+        text(VALUE_TEXT),
+    ]))
+}
+
+/// An event of a frame, as an app captures it: a row of [`schema`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Event {
+    /// The time of the capture, in microseconds since the epoch.
+    pub ts: i64,
+    /// One of [`types`].
+    pub ty: String,
+    pub button: Option<String>,
+    pub key: Option<String>,
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub meta: bool,
+    pub consumed: bool,
+    pub px: Option<f64>,
+    pub py: Option<f64>,
+    pub mark: Option<String>,
+    pub instance: Option<i64>,
+    pub variable: Option<String>,
+    /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`], and
+    /// [`INVERTED_TEXTS`].
+    pub plot_marks: Vec<Option<String>>,
+    pub plot_facets: Vec<Option<String>>,
+    pub key_texts: Vec<Option<String>>,
+    pub facet_texts: Vec<Option<String>>,
+    pub inverted_texts: Vec<Option<String>>,
+    pub value_text: Option<String>,
+}
+
+/// The frame of `events`, in their order.
+pub fn frame(events: &[Event]) -> RecordBatch {
+    let text = |value: &dyn Fn(&Event) -> Option<&str>| -> ArrayRef {
+        Arc::new(StringArray::from_iter(events.iter().map(value)))
+    };
+    let flag = |value: &dyn Fn(&Event) -> bool| -> ArrayRef {
+        Arc::new(BooleanArray::from_iter(
+            events.iter().map(|event| Some(value(event))),
+        ))
+    };
+    let number = |value: &dyn Fn(&Event) -> Option<f64>| -> ArrayRef {
+        Arc::new(Float64Array::from_iter(events.iter().map(value)))
+    };
+    let list = |values: &dyn Fn(&Event) -> &[Option<String>]| -> ArrayRef {
+        let mut builder = ListBuilder::new(StringBuilder::new());
+        for event in events {
+            builder.append_value(values(event).iter().map(Option::as_deref));
+        }
+        Arc::new(builder.finish())
+    };
+    let times = TimestampMicrosecondArray::from_iter_values(events.iter().map(|event| event.ts));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(times.with_timezone("UTC")),
+        text(&|event| Some(event.ty.as_str())),
+        text(&|event| event.button.as_deref()),
+        text(&|event| event.key.as_deref()),
+        flag(&|event| event.shift),
+        flag(&|event| event.alt),
+        flag(&|event| event.ctrl),
+        flag(&|event| event.meta),
+        flag(&|event| event.consumed),
+        number(&|event| event.px),
+        number(&|event| event.py),
+        text(&|event| event.mark.as_deref()),
+        Arc::new(Int64Array::from_iter(
+            events.iter().map(|event| event.instance),
+        )),
+        text(&|event| event.variable.as_deref()),
+        list(&|event| &event.plot_marks),
+        list(&|event| &event.plot_facets),
+        list(&|event| &event.key_texts),
+        list(&|event| &event.facet_texts),
+        list(&|event| &event.inverted_texts),
+        text(&|event| event.value_text.as_deref()),
+    ];
+    RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")
+}

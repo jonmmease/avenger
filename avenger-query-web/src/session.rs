@@ -1,13 +1,21 @@
 //! The state of a document's graph in a page: the clauses of its selections and the values of its
 //! variables, as the changes of its views write them, and the latest focus of its views. The
+//! graph holds the log of the document's events, which takes the frames of the views, and the
+//! values of the document's statements on a schedule, which it runs at the ticks of a page. The
 //! page's [`ChartGraph`](crate::ChartGraph) holds one, and the tests run one natively.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
-use arrow::array::Array;
+use arrow::{
+    array::{Array, RecordBatch},
+    ipc::reader::StreamReader,
+};
 use avenger_chart::{results::is_chart_field, ChangeMessage, FocusMessage};
 use avenger_chart_app::{ChartChange, SelectionFocus};
-use avenger_query_graph::chart_graph::ChartGraph;
+use avenger_query_graph::chart_graph::{ChartGraph, NextTick};
 use avenger_selection::{Clause, Condition, Focus};
 use datafusion_common::ScalarValue;
 
@@ -32,6 +40,22 @@ pub struct RunInputs {
     clauses: BTreeMap<String, Vec<Clause>>,
     variables: BTreeMap<String, ScalarValue>,
     focus: Option<Focus>,
+}
+
+/// The frames of a push, as [`GraphSession::push`] gives them, so a push does not hold the
+/// session while it waits.
+pub struct Push {
+    graph: ChartGraph,
+    frames: Vec<RecordBatch>,
+}
+
+/// The statements of a tick, as [`GraphSession::tick`] gives them, so a tick does not hold the
+/// session while it waits.
+pub struct Tick {
+    graph: ChartGraph,
+    at: Duration,
+    clauses: BTreeMap<String, Vec<Clause>>,
+    variables: BTreeMap<String, ScalarValue>,
 }
 
 impl GraphSession {
@@ -61,6 +85,60 @@ impl GraphSession {
     /// that the document computes from them.
     pub fn variable_reads(&self) -> &BTreeSet<String> {
         &self.variable_reads
+    }
+
+    /// Whether a query of the graph reads the events of the document, so a page gives the
+    /// frames of its views to the graph.
+    pub fn reads_events(&self) -> bool {
+        self.graph.reads_events()
+    }
+
+    /// The push of the frames `frames`, in their order, each the bytes of an Arrow IPC stream
+    /// of the rows of the events that a view captured, as the view's `onEvents` gives them. It
+    /// fails for bytes of no stream, and then it holds no frame.
+    pub fn push<'a>(&self, frames: impl IntoIterator<Item = &'a [u8]>) -> Result<Push, String> {
+        let mut batches = Vec::new();
+        for bytes in frames {
+            let reader = StreamReader::try_new(bytes, None).map_err(|error| error.to_string())?;
+            for batch in reader {
+                batches.push(batch.map_err(|error| error.to_string())?);
+            }
+        }
+        Ok(Push {
+            graph: self.graph.clone(),
+            frames: batches,
+        })
+    }
+
+    /// Whether the graph wants a tick at each frame that the page draws, as it does for a
+    /// statement on a schedule of each frame. A page asks again after each tick.
+    pub fn ticks_each_frame(&self) -> bool {
+        self.graph.next_tick() == Some(NextTick::Frame)
+    }
+
+    /// The time where the graph next wants a tick, in milliseconds on the clock of the times
+    /// that the page gives [`GraphSession::tick`], for a graph that wants no tick at each
+    /// frame: the earliest end of a period of its statements on a schedule. A time that
+    /// passed, as 0 is before the first tick, asks for a tick at once. `None` for a graph
+    /// that wants a tick at each frame, and for one without a statement on a schedule.
+    pub fn next_tick(&self) -> Option<f64> {
+        match self.graph.next_tick()? {
+            NextTick::At(at) => Some(at.as_secs_f64() * 1000.0),
+            NextTick::Frame => None,
+        }
+    }
+
+    /// The tick of the graph at the time `at`, in milliseconds on a clock of the page that
+    /// does not go back, as `performance.now()` is, with the clauses and the values that the
+    /// session holds. A time that is no number, and a time below 0, count as 0.
+    pub fn tick(&self, at: f64) -> Tick {
+        let millis = if at.is_finite() { at.max(0.0) } else { 0.0 };
+        Tick {
+            graph: self.graph.clone(),
+            at: Duration::from_secs_f64(millis / 1000.0),
+            clauses: self.clauses.clone(),
+            variables: self.variables.clone(),
+        }
     }
 
     /// The latest focus of the views.
@@ -132,6 +210,29 @@ impl GraphSession {
             variables: self.variables.clone(),
             focus: self.focus().cloned(),
         }
+    }
+}
+
+impl Push {
+    /// Appends the rows of the frames to the log of the graph, in their order, as one push,
+    /// which applies them to the graph's queries once. Returns whether a table that the
+    /// graph's queries read changed, so a page runs the graph. It fails for a graph that reads
+    /// no event, and for rows without the columns of the events.
+    pub async fn run(self) -> Result<bool, String> {
+        (self.graph.push_frames(self.frames).await).map_err(|error| error.to_string())
+    }
+}
+
+impl Tick {
+    /// Runs the statements that are due at the time of the tick, in the order of the
+    /// document. Returns whether one gave its variable another value or its table other rows,
+    /// so a page runs the graph. The first tick of a graph that has not run also runs each
+    /// statement with `immediate`, and starts the periods.
+    pub async fn run(self) -> Result<bool, String> {
+        (self.graph)
+            .tick(self.at, &self.clauses, &self.variables)
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 

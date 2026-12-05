@@ -506,10 +506,70 @@ impl Pass<'_> {
                 false => rows.fail(),
             };
         }
+        // The rows of a table with a schedule as the latest tick began, whose name stands
+        // after `avenger.previous`.
+        let table_range = match path.name_refs().nth(2) {
+            Some(first) => TextRange::new(first.syntax().text_range().start(), path_range.end()),
+            None => path_range,
+        };
+        if let Some(rows) =
+            self.previous_table(&names, path_range, table_range, name.clone(), definition)
+        {
+            return rows;
+        }
         if let Some(table) = self.temp_table(&names, path_range) {
             return self.close(table.rows, Some((name, definition)), false, path_range);
         }
         self.stored_table(&names, path_range, name, definition)
+    }
+
+    /// The rows of a read of `avenger.previous.table` at `path_range`, with the range variable
+    /// `name`: the rows that the temporary table `table` with a schedule held when the latest
+    /// tick began, by its stand-in, wherever the read stands. `table_range` is the range of
+    /// the table's name in the path. `None` for another path.
+    pub(super) fn previous_table(
+        &mut self,
+        names: &[String],
+        path_range: TextRange,
+        table_range: TextRange,
+        name: String,
+        definition: TextRange,
+    ) -> Option<Rows> {
+        if names.len() < 3 || !same_path(&names[..2], &super::PREVIOUS.map(String::from)) {
+            return None;
+        }
+        let wanted = names[2..].join(".");
+        let found = (self.scheduled.iter())
+            .find(|table| table.name.eq_ignore_ascii_case(&wanted))
+            .cloned();
+        let Some(table) = found else {
+            let unscheduled =
+                (self.temp_tables.iter()).any(|table| table.name.eq_ignore_ascii_case(&wanted));
+            let message = match unscheduled {
+                true => format!(
+                    "`{wanted}` has no schedule, so it holds no rows of a tick before: \
+                     `avenger.previous` names a temporary table with `OPTIONS (every = ...)`"
+                ),
+                false => format!(
+                    "No table with a schedule has the name `{wanted}`: \
+                     `avenger.previous.{wanted}` is the rows that a temporary table with \
+                     `OPTIONS (every = ...)` held when the latest tick began"
+                ),
+            };
+            self.error(path_range, message);
+            return Some(Rows::failed(Vec::new(), Vec::new()));
+        };
+        self.use_name(
+            table_range,
+            Definition::Query {
+                name: table.name.clone(),
+                definition: Some(table.definition),
+            },
+        );
+        if !table.typed {
+            return Some(Rows::failed(Vec::new(), Vec::new()));
+        }
+        Some(self.scan_rows(table.previous, name, definition, path_range))
     }
 
     /// The rows of the stored table at `names`, with the range variable `name`: a table that an
@@ -523,6 +583,57 @@ impl Pass<'_> {
         name: String,
         definition: TextRange,
     ) -> Rows {
+        if same_path(names, &super::EVENTS.map(String::from)) {
+            return self.events_table(path_range, name, definition, false);
+        }
+        if same_path(names, &super::NEW_EVENTS.map(String::from)) {
+            return self.events_table(path_range, name, definition, true);
+        }
+        // A table with a schedule that no temporary table of the statements above names: the
+        // read stands in the query of the table, or above its statement.
+        let wanted = names.join(".");
+        let scheduled = (self.scheduled.iter())
+            .find(|table| table.name.eq_ignore_ascii_case(&wanted))
+            .cloned();
+        if let Some(table) = scheduled {
+            let here = self.statement;
+            // An option of the schedule of the table reads the rows that the table holds:
+            // after a run of the statement, those of that run.
+            if table.statement == here && self.option && table.typed {
+                self.use_name(
+                    path_range,
+                    Definition::Query {
+                        name: table.name.clone(),
+                        definition: Some(table.definition),
+                    },
+                );
+                return self.scan_rows(table.now, name, definition, path_range);
+            }
+            let message = match table.statement.cmp(&here) {
+                // The statement of the table has an error already.
+                std::cmp::Ordering::Less => None,
+                std::cmp::Ordering::Equal => Some(format!(
+                    "`{0}` is the table of this statement, which has a schedule: its query \
+                     reads the rows that the table held when the latest tick began, as \
+                     `avenger.previous.{0}`",
+                    table.name
+                )),
+                std::cmp::Ordering::Greater => Some(format!(
+                    "`{0}` is a table with a schedule whose statement is below this read: \
+                     read the rows that it held when the latest tick began, as \
+                     `avenger.previous.{0}`, or move the read below the statement",
+                    table.name
+                )),
+            };
+            if !table.typed {
+                return Rows::failed(Vec::new(), Vec::new());
+            }
+            if let Some(message) = message {
+                self.error(path_range, message);
+            }
+            let rows = self.scan_rows(table.now, name, definition, path_range);
+            return Rows::failed(rows.columns, rows.vars);
+        }
         let defined = (self.data_tables.iter().rev())
             .find(|table| same_path(&table.names, names))
             .cloned();
@@ -583,6 +694,87 @@ impl Pass<'_> {
         }
     }
 
+    /// The rows of a read of the built-in table [`super::EVENTS`] at `path_range`, with the range
+    /// variable `name`: the columns that every script has, over a scan of the log of the events.
+    /// The log is the catalog's table of that path, which a host that captures events gives it,
+    /// and otherwise a log without events.
+    ///
+    /// With `new`, the read is of [`super::NEW_EVENTS`]: the same columns over a scan of a
+    /// stand-in of the events since the last tick of the statement that the pass plans.
+    fn events_table(
+        &mut self,
+        path_range: TextRange,
+        name: String,
+        definition: TextRange,
+        new: bool,
+    ) -> Rows {
+        use avenger_chart::events;
+        let provider = match &self.events {
+            Some(provider) => provider.clone(),
+            None => {
+                let names = super::EVENTS.map(String::from);
+                let provider = match self.catalog.table(&names) {
+                    Some(table) => table.provider,
+                    None => avenger_streaming::EventLog::new(events::schema())
+                        .expect("the columns of an event hold no `seq`")
+                        .table(),
+                };
+                self.events.insert(provider).clone()
+            }
+        };
+        let (provider, path) = match new {
+            true => {
+                let stand_in: std::sync::Arc<dyn datafusion::catalog::TableProvider> =
+                    std::sync::Arc::new(super::NewEvents::new(provider));
+                (stand_in, super::NEW_EVENTS)
+            }
+            false => (provider, super::EVENTS),
+        };
+        self.use_name(
+            path_range,
+            Definition::Table {
+                names: path.map(String::from).to_vec(),
+            },
+        );
+        let qualifier = self.qualifiers.fresh(&name);
+        let names = std::iter::once(avenger_streaming::SEQ).chain(events::SCRIPT_COLUMNS);
+        let col = |column: &str| Col {
+            name: column.to_string(),
+            column: Column::new(Some(qualifier.clone()), column),
+            definition: Some(path_range),
+        };
+        let mut columns: Vec<Col> = names.map(col).collect();
+        let mut exprs: Vec<Expr> = (columns.iter())
+            .map(|col| Expr::Column(col.column.clone()))
+            .collect();
+        // The fields of the marks that the statement names, as casts of the text of the log.
+        for (column, value) in self.struct_columns(&qualifier) {
+            columns.push(col(column.name()));
+            exprs.push(value.alias_qualified(Some(qualifier.clone()), column.name()));
+        }
+        let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
+            .and_then(|builder| builder.project(exprs))
+            .and_then(|builder| builder.build());
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.datafusion_error(path_range, error);
+                return Rows::failed(Vec::new(), Vec::new());
+            }
+        };
+        match new {
+            true => self.statement_new_events.push(path_range),
+            false => self.event_reads.push((qualifier, path_range)),
+        }
+        let vars = vec![RangeVar {
+            name,
+            definition: Some(definition),
+            columns: columns.clone(),
+            value: None,
+        }];
+        Rows::new(plan, columns, vars)
+    }
+
     /// The rows of a scan of `table`, read at `path_range`, with the range variable `name`.
     fn scan_table(
         &mut self,
@@ -597,13 +789,22 @@ impl Pass<'_> {
                 names: table.names.clone(),
             },
         );
+        self.scan_rows(table.provider, name, definition, path_range)
+    }
+
+    /// The rows of a scan of the table `provider`, read at `path_range`, with the range
+    /// variable `name`.
+    pub(super) fn scan_rows(
+        &mut self,
+        provider: std::sync::Arc<dyn datafusion::catalog::TableProvider>,
+        name: String,
+        definition: TextRange,
+        path_range: TextRange,
+    ) -> Rows {
+        let schema = provider.schema();
         let qualifier = self.qualifiers.fresh(&name);
-        let plan = LogicalPlanBuilder::scan(
-            qualifier.clone(),
-            provider_as_source(table.provider.clone()),
-            None,
-        )
-        .and_then(|builder| builder.build());
+        let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
+            .and_then(|builder| builder.build());
         let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
@@ -611,7 +812,7 @@ impl Pass<'_> {
                 return Rows::failed(Vec::new(), Vec::new());
             }
         };
-        let columns: Vec<Col> = (table.schema().fields().iter())
+        let columns: Vec<Col> = (schema.fields().iter())
             .map(|field| Col {
                 name: field.name().clone(),
                 column: Column::new(Some(qualifier.clone()), field.name()),

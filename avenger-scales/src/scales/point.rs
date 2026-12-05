@@ -169,6 +169,24 @@ impl ScaleImpl for PointScale {
         let band_scale = BandScale;
         band_scale.invert_range_interval(&band_config, range)
     }
+
+    fn invert_category(
+        &self,
+        config: &ScaleConfig,
+        position: f64,
+    ) -> Result<Option<ArrayRef>, AvengerScaleError> {
+        let (start, stop) = config.numeric_interval_range()?;
+        let inside = (start.min(stop)..=start.max(stop)).contains(&position);
+        if !inside || config.domain.is_empty() {
+            return Ok(None);
+        }
+        // A point has no width, so the pointer is at the nearest point.
+        let points = super::band::band_starts(&make_band_config(config))?;
+        let nearest = (points.iter().enumerate())
+            .min_by(|(_, a), (_, b)| (*a - position).abs().total_cmp(&(*b - position).abs()))
+            .map(|(point, _)| point);
+        Ok(nearest.map(|point| config.domain.slice(point, 1)))
+    }
 }
 
 pub(crate) fn make_band_config(point_config: &ScaleConfig) -> ScaleConfig {

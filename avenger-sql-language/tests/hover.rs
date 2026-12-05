@@ -123,6 +123,39 @@ fn hover_shows_the_parameter_of_a_value_of_a_set() {
     assert!(markdown.contains("\n\nValues: 'zero', "), "{markdown}");
 }
 
+/// A name in the expression of an option of a schedule has the hover of the name in the value
+/// of a `SET`.
+#[test]
+fn hover_shows_a_name_in_an_option_of_a_schedule() {
+    let document = document(
+        "DECLARE pace INT64 DEFAULT 500;
+DECLARE falling BOOL DEFAULT TRUE;
+DECLARE falls INT64 DEFAULT 0;
+CREATE TEMP FUNCTION slower(v INT64) AS (v * 2);
+SET falls = falls + 1 OPTIONS (every = slower(pace), enabled = falling AND falls < 9);
+FROM one_row |> SELECT falls",
+    );
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (range, markdown) = hover(&document, "pace", 1).unwrap();
+    assert_eq!(range, "pace");
+    assert_eq!(markdown, "```googlesql\nDECLARE pace INT64\n```");
+    let (range, markdown) = hover(&document, "falling", 1).unwrap();
+    assert_eq!(range, "falling");
+    assert_eq!(markdown, "```googlesql\nDECLARE falling BOOL\n```");
+    let (_, markdown) = hover(&document, "falls", 3).unwrap();
+    assert_eq!(markdown, "```googlesql\nDECLARE falls INT64\n```");
+    let (range, markdown) = hover(&document, "slower", 1).unwrap();
+    assert_eq!(range, "slower");
+    assert_eq!(
+        markdown,
+        "```googlesql\nCREATE TEMP FUNCTION slower(v INT64)\n```\n\nA temporary function."
+    );
+}
+
 #[test]
 fn hover_shows_the_parameter_of_an_argument_name() {
     let document = document(TEXT);
@@ -406,5 +439,33 @@ fn hover_shows_the_alias_of_a_recursion_and_its_depth() {
     assert_eq!(
         markdown,
         "```googlesql\nlevel: INT64\n```\n\nDefined by `level`"
+    );
+}
+
+#[test]
+fn hover_shows_the_fields_of_a_mark_in_a_struct_column_of_the_events() {
+    let document = document(
+        "FROM penguins
+         |> AGGREGATE mark_symbol(
+              x => bill_length_mm, y => island, id => 'dots', keys => ['species']
+            ) AS chart;
+         FROM avenger.events
+         |> ORDER BY seq DESC
+         |> LIMIT 1
+         |> SELECT keys.dots.species, inverted.dots.y",
+    );
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (range, markdown) = hover(&document, "dots.species", 0).unwrap();
+    assert_eq!(range, "dots");
+    assert!(markdown.contains("STRUCT<species STRING>"), "{markdown}");
+    let (range, markdown) = hover(&document, "dots.y", 0).unwrap();
+    assert_eq!(range, "dots");
+    assert!(
+        markdown.contains("STRUCT<x FLOAT64, y STRING>"),
+        "{markdown}"
     );
 }

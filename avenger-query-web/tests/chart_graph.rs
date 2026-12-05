@@ -4,9 +4,17 @@
 //! avenger-query-graph's baselines: `tests/baselines/chart_graph/bars.graph` with
 //! `tests/baselines/chart_graph/bars-brushed.chart`, and `tests/baselines/chart_graph/bins.graph`
 //! with `tests/baselines/chart_graph/bins-8.chart`, the chart of the graph's second output for
-//! the variable `bins` at 8.
+//! the variable `bins` at 8. The file `tests/baselines/chart_graph/events.graph` is of a document
+//! whose three cells read the events: through a value, through a temporary table, and in a chart
+//! of the events. It follows the frames of events that a view gives. The file
+//! `tests/baselines/chart_graph/counter.graph` is of a document whose `SET` with a schedule
+//! counts the runs of its period, and `tests/baselines/chart_graph/counter-2.chart` is its chart
+//! after two runs. The file `tests/baselines/chart_graph/steps.graph` is of a document whose
+//! temporary table with a schedule adds a row at each run of its period, up to three.
+//! Only a browser runs it, since the tests of avenger-sql-project run the graph of the same
+//! file natively.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use arrow::array::{AsArray, Int64Array, RecordBatch};
 use avenger_query_graph::chart_graph::ChartGraph;
@@ -24,6 +32,146 @@ const BINS: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/bins.graph");
 const BINS_8: &[u8] =
     include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/bins-8.chart");
+
+const EVENTS: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/events.graph");
+
+const COUNTER: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/counter.graph");
+const COUNTER_2: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/counter-2.chart");
+
+#[cfg(target_arch = "wasm32")]
+const STEPS: &[u8] =
+    include_bytes!("../../avenger-query-graph/tests/baselines/chart_graph/steps.graph");
+
+/// The graph of a document with a temporary table with a schedule holds the rows of the table:
+/// none until its first period ends, which starts at the first tick, and those of the table's
+/// query at each tick where its period ends, which reads the rows of the tick before.
+#[cfg(target_arch = "wasm32")]
+async fn steps() {
+    use avenger_query_graph::chart_graph::NextTick;
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(STEPS, &session.state()).unwrap();
+    let second = Duration::from_secs;
+    // The period has no start before the first tick, so the graph wants a tick at once.
+    assert_eq!(graph.next_tick(), Some(NextTick::At(second(0))));
+    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    let rows = |graph: &ChartGraph| {
+        let graph = graph.clone();
+        async move {
+            let ran = graph.run(&BTreeMap::new(), &BTreeMap::new(), None).await;
+            let batches = ran.unwrap().remove(0);
+            let cells = batches.iter().flat_map(|batch| {
+                let column = batch
+                    .column(0)
+                    .as_primitive::<arrow::datatypes::Int64Type>();
+                column.values().to_vec()
+            });
+            cells.collect::<Vec<i64>>()
+        }
+    };
+    // The start runs no statement of a period.
+    for _ in 0..2 {
+        assert_eq!(rows(&graph).await, [0_i64; 0]);
+    }
+    // The period starts at the first tick, which runs nothing.
+    assert!(!graph.tick(second(0), &clauses, &values).await.unwrap());
+    assert_eq!(rows(&graph).await, [0_i64; 0]);
+    assert_eq!(graph.next_tick(), Some(NextTick::At(second(1))));
+    assert!(graph.tick(second(1), &clauses, &values).await.unwrap());
+    assert_eq!(rows(&graph).await, [0]);
+    assert!(graph.tick(second(2), &clauses, &values).await.unwrap());
+    assert_eq!(rows(&graph).await, [0, 1]);
+    assert!(graph.tick(second(3), &clauses, &values).await.unwrap());
+    assert_eq!(rows(&graph).await, [0, 1, 2]);
+    assert!(!graph.tick(second(4), &clauses, &values).await.unwrap());
+    assert!(graph.fallbacks().is_empty());
+}
+
+/// The graph of a document with a counter of a period first runs the counter when its first
+/// period ends, and then at each tick where its period ends and at no run between.
+async fn counts() {
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(COUNTER, &session.state()).unwrap();
+    let value = |graph: &ChartGraph| graph.scheduled_values()["n"].clone();
+    assert_eq!(value(&graph), ScalarValue::from(0_i64));
+    let first = charts(&graph).await;
+    assert_eq!(value(&graph), ScalarValue::from(0_i64));
+    assert_eq!(charts(&graph).await, first);
+    assert_ne!(first[0], COUNTER_2);
+    let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
+    // The period starts at the first tick, and a tick before its end runs nothing.
+    for early in [0, 999] {
+        let early = Duration::from_millis(early);
+        assert!(!graph.tick(early, &clauses, &values).await.unwrap());
+        assert_eq!(value(&graph), ScalarValue::from(0_i64));
+    }
+    for period in 1..=2 {
+        let at = Duration::from_secs(period);
+        assert!(graph.tick(at, &clauses, &values).await.unwrap());
+    }
+    for _ in 0..2 {
+        assert_eq!(charts(&graph).await[0], COUNTER_2);
+        assert_eq!(value(&graph), ScalarValue::from(2_i64));
+    }
+}
+
+/// The rows of the events of clicks on the bars of the keys `keys`, each after a move, as a view
+/// captures them: a frame of the move, then a frame of the press, the release, and the click.
+fn clicks(keys: &[&str]) -> Vec<Vec<avenger_chart::events::Event>> {
+    use avenger_chart::events::{types, Event};
+    let event = |at: usize, ty: &str, key: Option<&str>| Event {
+        ts: at as i64 * 16_667,
+        ty: ty.to_string(),
+        px: Some(10.0 * at as f64),
+        py: Some(20.0),
+        mark: key.map(|_| "bars".to_string()),
+        instance: key.map(|_| 0),
+        key_texts: key.iter().map(|key| Some(key.to_string())).collect(),
+        plot_marks: vec![Some("bars".to_string())],
+        inverted_texts: vec![None, None],
+        ..Event::default()
+    };
+    let mut frames = Vec::new();
+    for (at, key) in keys.iter().enumerate() {
+        frames.push(vec![event(at, types::CURSOR_MOVED, None)]);
+        frames.push(vec![
+            event(at, types::MOUSE_DOWN, Some(key)),
+            event(at, types::MOUSE_UP, Some(key)),
+            event(at, types::CLICK, Some(key)),
+        ]);
+    }
+    frames
+}
+
+/// The charts of the outputs of `graph`, for no clause and the first values of its variables.
+async fn charts(graph: &ChartGraph) -> Vec<Vec<u8>> {
+    let ran = graph
+        .run(&BTreeMap::new(), &BTreeMap::new(), None)
+        .await
+        .unwrap();
+    ran.iter().map(|batches| chart(batches)).collect()
+}
+
+/// The graph of a document whose cells read the events follows the frames: a move changes no
+/// chart, and each click on another bar changes the three charts.
+async fn follows_events() {
+    let session = avenger_sql::bake::baked_session().unwrap();
+    let graph = ChartGraph::decode(EVENTS, &session.state()).unwrap();
+    assert!(graph.reads_events());
+    let mut last = charts(&graph).await;
+    for (at, rows) in clicks(&["a", "b", "c"]).iter().enumerate() {
+        let changed = (graph.push(avenger_chart::events::frame(rows)).await).unwrap();
+        let now = charts(&graph).await;
+        // A frame of a move, then a frame of a click.
+        assert_eq!(changed, at % 2 == 1);
+        for (now, last) in now.iter().zip(&last) {
+            assert_eq!(now != last, changed);
+        }
+        last = now;
+    }
+}
 
 fn brushed() -> BTreeMap<String, Vec<Clause>> {
     let clause = Clause::new("scatter").condition(Condition::Range {
@@ -92,6 +240,36 @@ async fn a_graph_s_file_follows_its_variable_natively() {
 #[wasm_bindgen_test::wasm_bindgen_test]
 async fn a_graph_s_file_follows_its_variable_in_a_browser() {
     follows().await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_graph_s_file_follows_the_events_natively() {
+    follows_events().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_graph_s_file_follows_the_events_in_a_browser() {
+    follows_events().await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_graph_s_file_counts_its_ticks_natively() {
+    counts().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_graph_s_file_counts_its_ticks_in_a_browser() {
+    counts().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+async fn a_graph_s_file_steps_its_table_in_a_browser() {
+    steps().await;
 }
 
 /// The session of a page takes the focus of a view and its changes as the bytes that the view
@@ -238,5 +416,93 @@ mod session {
         assert!(session.focus().is_some());
         session.focused(2, None).unwrap();
         assert!(session.focus().is_none());
+    }
+
+    /// The session of a page takes the frames of the events of a view as the bytes that the
+    /// view's `onEvents` gives, and its runs then build the charts of a graph that took the
+    /// frames themselves. A session of a graph that reads no event takes no frame.
+    #[tokio::test]
+    async fn a_session_follows_the_frames_of_the_events_of_a_view() {
+        use avenger_chart_web::events::frame_bytes;
+        let session = GraphSession::new(super::EVENTS).unwrap();
+        assert!(session.reads_events());
+        let state = avenger_sql::bake::baked_session().unwrap().state();
+        let direct = super::ChartGraph::decode(super::EVENTS, &state).unwrap();
+        let charts = |session: &GraphSession| {
+            let inputs = session.inputs();
+            async move {
+                let ran = inputs.run().await.unwrap();
+                ran.into_iter().map(Option::unwrap).collect::<Vec<_>>()
+            }
+        };
+        let first = charts(&session).await;
+        assert_eq!(first, super::charts(&direct).await);
+        let mut changes = 0;
+        for rows in super::clicks(&["a", "b", "b", "c"]) {
+            let bytes = frame_bytes(&rows).unwrap();
+            let changed = session.push([&bytes[..]]).unwrap().run().await.unwrap();
+            let frame = avenger_chart::events::frame(&rows);
+            assert_eq!(direct.push(frame).await.unwrap(), changed);
+            assert_eq!(charts(&session).await, super::charts(&direct).await);
+            changes += usize::from(changed);
+        }
+        assert_eq!(changes, 4);
+        assert_ne!(charts(&session).await, first);
+        // The frames of one push apply as the frames of a push each do.
+        let frames: Vec<Vec<u8>> = (super::clicks(&["c", "a"]).iter())
+            .map(|rows| frame_bytes(rows).unwrap())
+            .collect();
+        let push = session.push(frames.iter().map(Vec::as_slice)).unwrap();
+        assert!(push.run().await.unwrap());
+        for rows in super::clicks(&["c", "a"]) {
+            direct
+                .push(avenger_chart::events::frame(&rows))
+                .await
+                .unwrap();
+        }
+        assert_eq!(charts(&session).await, super::charts(&direct).await);
+
+        assert!(session.push([&b"no stream"[..]]).is_err());
+        let plain = GraphSession::new(FILE).unwrap();
+        assert!(!plain.reads_events());
+        let bytes = frame_bytes(&super::clicks(&["a"])[0]).unwrap();
+        assert!(plain.push([&bytes[..]]).unwrap().run().await.is_err());
+    }
+
+    /// The session of a page tells when its graph next wants a tick, and its ticks, each at a
+    /// time of the page, run the statements on a schedule that are due: a counter adds one
+    /// at each tick where its period ends, the first of which starts at the first tick, and at
+    /// no tick before.
+    #[tokio::test]
+    async fn a_session_runs_the_ticks_of_its_schedules() {
+        let session = GraphSession::new(super::COUNTER).unwrap();
+        // The period has no start before the first tick, so the graph wants a tick at once.
+        assert!(!session.ticks_each_frame());
+        assert_eq!(session.next_tick(), Some(0.0));
+        let plain = GraphSession::new(FILE).unwrap();
+        assert!(!plain.ticks_each_frame());
+        assert_eq!(plain.next_tick(), None);
+        let chart = |session: &GraphSession| {
+            let inputs = session.inputs();
+            async move { inputs.run().await.unwrap().remove(0).unwrap() }
+        };
+        let first = chart(&session).await;
+        assert_ne!(first, super::COUNTER_2);
+        // The first tick, at a time of the page as `performance.now()` gives it, starts the
+        // period, and runs nothing.
+        assert!(!session.tick(5000.0).run().await.unwrap());
+        assert_eq!(session.next_tick(), Some(6000.0));
+        // A tick before the end of the period, and a time that is no number, which counts
+        // as 0.
+        for early in [5999.5, f64::NAN, -1.0] {
+            assert!(!session.tick(early).run().await.unwrap());
+            assert_eq!(chart(&session).await, first);
+        }
+        assert!(session.tick(6000.0).run().await.unwrap());
+        assert_ne!(chart(&session).await, first);
+        assert_eq!(session.next_tick(), Some(7000.0));
+        assert!(session.tick(7000.0).run().await.unwrap());
+        assert_eq!(chart(&session).await, super::COUNTER_2);
+        assert_eq!(session.next_tick(), Some(8000.0));
     }
 }

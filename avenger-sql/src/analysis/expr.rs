@@ -347,7 +347,15 @@ impl Pass<'_> {
                     return None;
                 }
                 let subquery = self.subquery_of(rows, range, false)?;
-                Some(Expr::ScalarSubquery(subquery))
+                // A query over no row gives NULL, and DataFusion takes the nullability of a
+                // subquery from its column, so the subquery of a column that is never NULL, such
+                // as a literal, is declared as a value that can be NULL.
+                let nullable = subquery.subquery.schema().field(0).is_nullable();
+                let value = Expr::ScalarSubquery(subquery);
+                match nullable {
+                    true => Some(value),
+                    false => Some(crate::library::subquery::nullable(value)),
+                }
             }
             ast::Expr::ExistsExpr(exists) => {
                 let rows = self.subquery_rows(exists.paren_query()?, scope)?;
@@ -763,6 +771,32 @@ impl Pass<'_> {
             Lookup::Failed => return None,
             Lookup::Missing => None,
         };
+        // The value that a variable with a schedule held when the latest tick began.
+        let previous = super::PREVIOUS;
+        if found.is_none()
+            && names.len() > 2
+            && names[..2]
+                .iter()
+                .zip(previous)
+                .all(|(name, part)| name.eq_ignore_ascii_case(part))
+        {
+            let at = refs[2].syntax().text_range();
+            let Some(value) = self.previous_variable(&names[2], at) else {
+                let name = &names[2];
+                let table =
+                    (self.scheduled.iter()).any(|table| table.name.eq_ignore_ascii_case(name));
+                let message = match table {
+                    true => format!(
+                        "`{name}` is a table with a schedule: a FROM reads its rows of the \
+                         tick before, as `FROM avenger.previous.{name}`"
+                    ),
+                    false => format!("Undeclared variable: {name}"),
+                };
+                self.error(at, message);
+                return None;
+            };
+            found = Some((value, 3));
+        }
         // A script variable or a selection, which a column hides, then a constant of a module.
         if found.is_none() {
             let at = refs[0].syntax().text_range();
@@ -792,10 +826,11 @@ impl Pass<'_> {
             }
             let names = self.scope_names(scope, names.len() > 1);
             let names = names.iter().map(String::as_str);
-            let message = did_you_mean(
-                format!("Unrecognized name: {first}"),
-                closest_name(&first, names),
-            );
+            let message = format!("Unrecognized name: {first}");
+            let message = match self.struct_column_help(&first) {
+                Some(help) => message + &help,
+                None => did_you_mean(message, closest_name(&first, names)),
+            };
             self.error(refs[0].syntax().text_range(), message);
             return None;
         };
@@ -877,7 +912,10 @@ impl Pass<'_> {
                     Lookup::Found(Expr::Column(col.column.clone()), 2)
                 }
                 [] => {
-                    let message = format!("Name {name} not found inside {}", var.name);
+                    let mut message = format!("Name {name} not found inside {}", var.name);
+                    if let Some(help) = self.struct_column_help(name) {
+                        message.push_str(&help);
+                    }
                     self.error(range(1), message);
                     Lookup::Failed
                 }
@@ -2032,6 +2070,8 @@ impl Pass<'_> {
             self.mark_selections(list.as_ref(), &written, range);
             let generated = self.generated_id(list.as_ref(), fname, range);
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);
+            let id = generated.as_deref();
+            self.event_mark(fname, list.as_ref(), id, &written, arg_scope, range);
             if let Some(id) = generated {
                 args.push((
                     Some("id".to_string()),
@@ -2066,6 +2106,19 @@ impl Pass<'_> {
                 false => Owner::Composition,
             };
             self.owner_id(list.as_ref(), None, owner, range);
+            if super::events::is_facet(fname) {
+                // The key of a facet is its second argument, or the argument `key`.
+                let key = (args.iter())
+                    .find(|(name, _)| {
+                        (name.as_deref()).is_some_and(|name| name.eq_ignore_ascii_case("key"))
+                    })
+                    .or_else(|| args.iter().filter(|(name, _)| name.is_none()).nth(1));
+                let key = match key {
+                    Some((_, Arg::Value(key))) => Some(key.clone()),
+                    _ => None,
+                };
+                self.event_facet(list.as_ref(), key.as_ref(), arg_scope, range);
+            }
         }
         // A layer moves the widgets of its charts into the plot of its marks, so widgets alone
         // have no plot.
@@ -3022,7 +3075,7 @@ fn string_literals(expr: &ast::Expr) -> Vec<TextRange> {
 /// reads a text as Typst markup. A syntax that is not a literal reads it as no syntax that the
 /// analysis knows, so no string of its call is markup.
 /// The value of `expr` when it is a string literal.
-fn literal_string(expr: &ast::Expr) -> Option<String> {
+pub(super) fn literal_string(expr: &ast::Expr) -> Option<String> {
     match expr {
         ast::Expr::Literal(literal) => literal.string_value().map(|value| value.to_string()),
         _ => None,

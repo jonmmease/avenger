@@ -2,22 +2,37 @@
 
 #![allow(dead_code)]
 
-use std::sync::Arc;
+pub mod events;
+
+use std::{
+    collections::BTreeSet,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
 
 use avenger_query_graph::{Inputs, ResultStore, StoreConfig};
 use avenger_selection::SelectionState;
 use datafusion::{
     arrow::{
         array::{Array, Float64Array, Int64Array, RecordBatch, StringArray},
-        datatypes::{DataType, Field, Schema},
+        datatypes::{DataType, Field, Schema, SchemaRef},
         util::display::array_value_to_string,
     },
+    catalog::{streaming::StreamingTable, TableProvider},
     common::ParamValues,
     datasource::MemTable,
+    execution::TaskContext,
     logical_expr::LogicalPlan,
+    physical_plan::{
+        stream::RecordBatchStreamAdapter, streaming::PartitionStream, SendableRecordBatchStream,
+    },
     prelude::SessionContext,
     scalar::ScalarValue,
 };
+use tokio::sync::{watch, Barrier};
 
 pub const ROWS: usize = 600;
 
@@ -225,4 +240,118 @@ pub fn outcomes(run: &avenger_query_graph::Run) -> Vec<&'static str> {
             Outcome::NotRead => "not read",
         })
         .collect()
+}
+
+/// What holds a gated table's scans: a barrier that two scans must reach together, tickets that
+/// the test releases, or one release of every scan.
+#[derive(Debug, Clone)]
+pub enum Gate {
+    Barrier(Arc<Barrier>),
+    Tickets(watch::Sender<BTreeSet<usize>>),
+    Open(watch::Sender<bool>),
+}
+
+/// A table whose scans wait at a gate, and that counts its scans and the scans that stopped
+/// before they finished.
+#[derive(Debug)]
+struct Gated {
+    schema: SchemaRef,
+    batch: RecordBatch,
+    gate: Gate,
+    scans: Arc<AtomicUsize>,
+    stopped: Arc<Mutex<BTreeSet<usize>>>,
+}
+
+/// Records that a scan stopped unless it finished.
+struct Watch {
+    ticket: usize,
+    finished: bool,
+    stopped: Arc<Mutex<BTreeSet<usize>>>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.stopped.lock().unwrap().insert(self.ticket);
+        }
+    }
+}
+
+impl PartitionStream for Gated {
+    fn schema(&self) -> &SchemaRef {
+        &self.schema
+    }
+
+    fn execute(&self, _ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
+        let ticket = self.scans.fetch_add(1, Ordering::SeqCst) + 1;
+        let gate = self.gate.clone();
+        let batch = self.batch.clone();
+        let watch = Watch {
+            ticket,
+            finished: false,
+            stopped: self.stopped.clone(),
+        };
+        let stream = futures::stream::once(async move {
+            // The whole guard moves into the scan, so it drops when the scan stops.
+            let mut watch = watch;
+            match gate {
+                Gate::Barrier(barrier) => {
+                    barrier.wait().await;
+                }
+                Gate::Tickets(tickets) => {
+                    let mut receiver = tickets.subscribe();
+                    receiver
+                        .wait_for(|released| released.contains(&ticket))
+                        .await
+                        .unwrap();
+                }
+                Gate::Open(open) => {
+                    let mut receiver = open.subscribe();
+                    receiver.wait_for(|open| *open).await.unwrap();
+                }
+            }
+            watch.finished = true;
+            Ok(batch)
+        });
+        Box::pin(RecordBatchStreamAdapter::new(self.schema.clone(), stream))
+    }
+}
+
+/// A gated table, with the count of its scans and the tickets of the scans that stopped before
+/// they finished.
+pub struct GatedTable {
+    pub table: Arc<dyn TableProvider>,
+    pub scans: Arc<AtomicUsize>,
+    pub stopped: Arc<Mutex<BTreeSet<usize>>>,
+}
+
+/// The table of `batch` whose scans wait at `gate`.
+pub fn gated(batch: RecordBatch, gate: Gate) -> GatedTable {
+    let schema = batch.schema();
+    let scans = Arc::new(AtomicUsize::new(0));
+    let stopped = Arc::new(Mutex::new(BTreeSet::new()));
+    let partition = Arc::new(Gated {
+        schema: schema.clone(),
+        batch,
+        gate,
+        scans: scans.clone(),
+        stopped: stopped.clone(),
+    });
+    let table = StreamingTable::try_new(schema, vec![partition]).unwrap();
+    GatedTable {
+        table: Arc::new(table),
+        scans,
+        stopped,
+    }
+}
+
+/// Wait until `condition` holds, or fail after five seconds.
+pub async fn until(condition: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the condition holds within five seconds");
 }

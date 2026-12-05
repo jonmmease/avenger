@@ -774,6 +774,7 @@ dependencies = [
  "avenger-chart-eval",
  "avenger-color",
  "avenger-common",
+ "avenger-eventstream",
  "avenger-fonts",
  "avenger-image",
  "avenger-pdf",
@@ -785,6 +786,7 @@ dependencies = [
  "avenger-sql-language",
  "avenger-sql-project",
  "avenger-sql-syntax",
+ "avenger-streaming",
  "avenger-style",
  "avenger-svg",
  "avenger-typst-label",
@@ -1225,6 +1227,7 @@ name = "avenger-query-graph"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "avenger-chart",
  "avenger-chart-datafusion",
  "avenger-common",
  "avenger-datafusion-if",
@@ -1235,6 +1238,7 @@ dependencies = [
  "avenger-selection-datafusion",
  "avenger-sql",
  "avenger-sql-syntax",
+ "avenger-streaming",
  "datafusion",
  "datafusion-proto-common",
  "futures",
@@ -1413,6 +1417,7 @@ dependencies = [
  "avenger-selection",
  "avenger-selection-datafusion",
  "avenger-sql-syntax",
+ "avenger-streaming",
  "avenger-style",
  "avenger-svg",
  "avenger-typst-label",
@@ -1452,6 +1457,7 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-language",
  "avenger-sql-syntax",
+ "avenger-streaming",
  "avenger-style",
  "avenger-typst-label",
  "bytes",
@@ -1504,6 +1510,7 @@ dependencies = [
  "avenger-sql",
  "avenger-sql-syntax",
  "datafusion",
+ "futures",
  "tokio",
 ]
 

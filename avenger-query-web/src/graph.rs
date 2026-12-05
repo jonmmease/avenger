@@ -1,7 +1,8 @@
 //! The graph of a document's queries in a page, which builds its charts and follows the reader's
-//! selections and widgets without a server: [`ChartGraph`] reads the file of a baked graph, takes
-//! the selections and the variables of the changes that its views report, and the focus of each
-//! view, and runs the graph for them.
+//! selections, widgets, and events without a server: [`ChartGraph`] reads the file of a baked
+//! graph, takes the selections and the variables of the changes that its views report, the focus
+//! of each view, the frames of the views' events, and the ticks of the document's statements on
+//! a schedule, and runs the graph for them.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -45,6 +46,68 @@ impl ChartGraph {
     #[wasm_bindgen(getter, js_name = variableReads)]
     pub fn variable_reads(&self) -> Vec<String> {
         (self.session.borrow().variable_reads().iter().cloned()).collect()
+    }
+
+    /// Whether a query of the graph reads the events of the document. A page then creates the
+    /// graph's views with `onEvents`, and gives each frame to `push`.
+    #[wasm_bindgen(getter, js_name = readsEvents)]
+    pub fn reads_events(&self) -> bool {
+        self.session.borrow().reads_events()
+    }
+
+    /// Appends the rows of the frames `frames`, each as a view's `onEvents` gives it, to the
+    /// log of the document's events, in their order, and resolves to whether a table that the
+    /// graph's queries read changed, so the page runs the graph now. The queries take the rows
+    /// of the frames of one call once, so a page gives the frames that it holds together. The
+    /// frames of a page apply in the order of their calls. A page waits for a push before it
+    /// runs the graph, so the run reads the rows of the frames. Rejects for bytes of no frame,
+    /// with no frame of the call in the log, and for a graph that reads no event.
+    pub fn push(&self, frames: Vec<Uint8Array>) -> Promise {
+        let frames: Vec<Vec<u8>> = frames.iter().map(Uint8Array::to_vec).collect();
+        let push = (self.session.borrow()).push(frames.iter().map(Vec::as_slice));
+        future_to_promise(async move {
+            let push = push.map_err(|error| JsError::new(&error))?;
+            let changed = push.run().await.map_err(|error| JsError::new(&error))?;
+            Ok(JsValue::from_bool(changed))
+        })
+    }
+
+    /// Whether the graph wants a tick at each frame that the page draws, as it does for a
+    /// statement on a schedule, a `SET` or a temporary table with `OPTIONS (every = ...)`, of
+    /// each frame. A page asks again after each tick.
+    #[wasm_bindgen(getter, js_name = ticksEachFrame)]
+    pub fn ticks_each_frame(&self) -> bool {
+        self.session.borrow().ticks_each_frame()
+    }
+
+    /// The time where the graph next wants a tick, in milliseconds on the clock of the times
+    /// that the page gives `tick`, for a graph that wants no tick at each frame: the earliest
+    /// end of a period of its statements on a schedule. A time that passed, as 0 is before
+    /// the first tick, asks for a tick at once. `undefined` for a graph that wants a tick at
+    /// each frame, and for one without a statement on a schedule. A page asks again after
+    /// each tick.
+    #[wasm_bindgen(getter, js_name = nextTick)]
+    pub fn next_tick(&self) -> Option<f64> {
+        self.session.borrow().next_tick()
+    }
+
+    /// A tick of the graph at the time `at`, in milliseconds on a clock of the page that does
+    /// not go back, as `performance.now()` is: runs the statements on a schedule that are due
+    /// at that time, in the order of the document, each with the values of that time, and
+    /// resolves to whether one gave its variable another value or its table other rows, so
+    /// the page runs the graph now. Each tick is a frame, so each statement of each frame is
+    /// due, and a statement with a period of milliseconds is due when the time reaches the
+    /// start of its period plus the period. A page gives the graph the frames of events that
+    /// it holds before a tick, and waits for a tick before the next one. The first run or
+    /// the first tick of a graph runs each statement of each frame and each statement with
+    /// `immediate`, a statement of a period without it first runs when its first period ends,
+    /// and a run for another reason runs none.
+    pub fn tick(&self, at: f64) -> Promise {
+        let tick = self.session.borrow().tick(at);
+        future_to_promise(async move {
+            let changed = tick.run().await.map_err(|error| JsError::new(&error))?;
+            Ok(JsValue::from_bool(changed))
+        })
     }
 
     /// Takes the clauses of the selections that the change message `bytes`, as a view's

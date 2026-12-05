@@ -775,3 +775,75 @@ fn a_subpipeline_completes_the_columns_of_the_input() {
         completions.items
     );
 }
+
+/// Two marks with an `id`: dots with a key, and lines without keys.
+const EVENT_MARKS: &str = "\
+FROM penguins
+|> AGGREGATE mark_symbol(
+     x => bill_length_mm, y => island, id => 'dots', keys => ['species']
+   ) AS chart;
+FROM penguins
+|> AGGREGATE mark_line(x => bill_length_mm, y => body_mass_g, id => 'lines') AS chart;
+";
+
+#[test]
+fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script() {
+    // The marks with keys after `keys.`, each with the struct of its keys.
+    let (completions, _) = complete(&format!(
+        "{EVENT_MARKS}FROM avenger.events |> SELECT keys.$0"
+    ));
+    assert_eq!(labels(&completions, CompletionKind::Field), ["dots"]);
+    let dots = item(&completions, "dots").unwrap();
+    assert_eq!(dots.detail.as_deref(), Some("STRUCT<species STRING>"));
+    // Every mark with an `id` after `inverted.`, behind a range variable too, and beside a
+    // mark that the statement names, whose column holds only that mark.
+    let (completions, _) = complete(&format!(
+        "{EVENT_MARKS}FROM avenger.events AS e |> WHERE e.inverted.dots.x > 1 |> SELECT e.inverted.$0"
+    ));
+    assert_eq!(
+        labels(&completions, CompletionKind::Field),
+        ["dots", "lines"]
+    );
+    let lines = item(&completions, "lines").unwrap();
+    assert_eq!(
+        lines.detail.as_deref(),
+        Some("STRUCT<x FLOAT64, y FLOAT64>")
+    );
+    // The same after a struct column of the events since the last tick of a statement.
+    let (completions, _) = complete(&format!(
+        "{EVENT_MARKS}CREATE TEMP TABLE picked (species STRING) OPTIONS (every = 'frame') AS (
+  FROM avenger.new_events |> WHERE type = 'click' |> SELECT keys.$0
+)"
+    ));
+    assert_eq!(labels(&completions, CompletionKind::Field), ["dots"]);
+    // A script that reads no event completes no mark.
+    let (completions, _) = complete(&format!("{EVENT_MARKS}FROM penguins |> SELECT keys.$0"));
+    assert!(labels(&completions, CompletionKind::Field).is_empty());
+    // The facets with an `id` after `facet.`, each with the struct of its key, also of a
+    // statement below the read.
+    let (completions, _) = complete(
+        "FROM avenger.events |> SELECT facet.$0;
+FROM penguins
+|> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, id => 'dots') AS chart
+   GROUP BY island, species
+|> AGGREGATE facet_column(chart, island, id => 'by_island') AS chart GROUP BY species
+|> AGGREGATE facet_row(chart, species) AS chart",
+    );
+    assert_eq!(labels(&completions, CompletionKind::Field), ["by_island"]);
+    let facet = item(&completions, "by_island").unwrap();
+    assert_eq!(facet.detail.as_deref(), Some("STRUCT<island STRING>"));
+    // The variables whose `SET`s ask for their rows after `value.`, also of a `SET` below
+    // the read.
+    let (completions, _) = complete(
+        "DECLARE gap FLOAT64 DEFAULT 0.5;
+DECLARE n INT64 DEFAULT 0;
+FROM avenger.events |> SELECT value.$0;
+SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
+SET n = n + 1 OPTIONS (every = 1000);",
+    );
+    assert_eq!(labels(&completions, CompletionKind::Field), ["gap"]);
+    assert_eq!(
+        item(&completions, "gap").unwrap().detail.as_deref(),
+        Some("FLOAT64")
+    );
+}

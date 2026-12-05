@@ -49,6 +49,7 @@ chart's styles test and which its widgets, tooltips, and brushes follow. The app
 built app a multi-thread runtime with `AvengerApp::with_runtime`, and it applies the updates and
 the commands in the order of the calls. A newer chart overtakes the preparation of an older one,
 and a chart that fails to prepare keeps the app's chart, with its error in `ChartUpdates::error`.
+A native host that draws frame after frame calls `ChartUpdates::settle(deadline)` at its frame, before the app's refresh: the call waits until the chart that prepares is prepared, or until `deadline`, so a chart that arrived as the frame started shows in that frame and not a frame later.
 
 The app reports each `ChartChange`, the domains, the projections, the selections, the variables,
 and the modes that a gesture changed, to the callback of `ChartApp::on_change`: every change, or
@@ -56,6 +57,38 @@ with `Reports::Settled`, the changes when a gesture settles. A change holds each
 widget set, by name, with its value. The reports of a variable that a drag sets are apart by the
 throttle of selections, and the end of the drag always reports. A new chart keeps the value of
 each variable that it declares with the same type.
+
+A host whose document reads the table of events, `avenger.events`, starts the capture of the
+app's events with `ChartUpdates::capture_events(true)`, and takes the rows with
+`ChartAppState::take_events` after each update of the app, or once in each of its frames. The app
+captures nothing until then. Each row is an `Event` of `avenger_chart::events`, whose `frame`
+makes the batch that the log of the document takes:
+
+- A press, a release, a move, a leave of the pointer, a turn of the wheel, and a press and a
+  release of a key each make a row. A click and a double click make a row after the row of their
+  release, when the press and the release have one target in the chart's scene. A move replaces
+  the move directly before it among the rows that the host has not taken, so a host that takes
+  the rows once in a frame gets one move for the frame.
+- `ts` is the time of the input in microseconds since the Unix epoch, on the clock of the app.
+  `px` and `py` are the position of the pointer in logical pixels from the top left corner of the
+  chart. `button` is `left`, `right`, `middle`, `back`, `forward`, or `other`, and `key` is the
+  character of a key or the name of a named key, such as `Enter` or `ArrowLeft`. After the pointer
+  leaves the chart, a key has no position and no mark.
+- The plot of a row is the plot under the pointer. During a press on a plot, it is the plot of
+  the press, and a pointer outside the plot has the position of the plot's nearest edge. The row
+  holds the `id` of each layer of the plot, the `id` of each facet around the plot that has one,
+  with the value of the facet's column for the plot, and the position of the pointer through the
+  scales of each layer: a number, a time of UTC, or a category. A position has no value in the
+  padding of a band scale, outside the range of a point scale, off the globe of a map, and for a
+  scale without an inverse.
+- `mark` and `instance` name the instance of the chart's scene under the pointer, when a layer of
+  the row's plot draws it, with the values of the keys of the layer for the instance.
+- `consumed` holds for an input that a stream of a tool consumed, as the drag of a brush, or that
+  stopped at a scene above the chart's, as a press on a widget. The inputs of a pan and of a zoom
+  are not consumed.
+
+Each value of a key, of a facet, and of a position is the text of Arrow's cast of the value, which
+the typed fields of avenger-sql's read of the events cast back.
 
 A host that gives the chart the height of its content, as an element of a page does, builds the
 app with `ChartApp::free_height(true)`. The chart then lays out at the width of the app and at the

@@ -53,6 +53,101 @@ FROM big AS p
     assert_eq!(document.definition(find(&document, "UPPER", 0)), None);
 }
 
+/// A read of `avenger.previous.name` is a use of the temporary table `name` with a schedule in
+/// a `FROM`, and of the variable `name` with a schedule in an expression.
+#[test]
+fn a_read_of_the_tick_before_goes_to_its_table_or_its_variable() {
+    let text = "DECLARE most INT64 DEFAULT 0;
+CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
+  FROM avenger.previous.steps |> SELECT n + 1 AS n
+);
+SET most = avenger.previous.most + 1 OPTIONS (every = 'frame');
+FROM steps |> WHERE n > avenger.previous.most";
+    let document = document(text);
+    let offset = |needle: &str, n: usize| usize::from(find(&document, needle, n));
+    assert_eq!(
+        target(&document, "steps", 1),
+        Some(("steps", offset("steps", 0)))
+    );
+    assert_eq!(
+        target(&document, "most", 2),
+        Some(("most", offset("most", 0)))
+    );
+    assert_eq!(
+        target(&document, "most", 3),
+        Some(("most", offset("most", 0)))
+    );
+    let ranges = |needle: &str| {
+        let found = document.references(find(&document, needle, 0));
+        (found
+            .iter()
+            .map(|reference| usize::from(reference.range.start())))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ranges("steps"),
+        (0..3).map(|n| offset("steps", n)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        ranges("most"),
+        (0..4).map(|n| offset("most", n)).collect::<Vec<_>>()
+    );
+    // A rename of the table edits its reads of the tick before.
+    let edits = document
+        .rename(find(&document, "steps", 2), "walk")
+        .unwrap();
+    assert_eq!(edited(&document, &edits), text.replace("steps", "walk"));
+    let edits = document.rename(find(&document, "most", 0), "top").unwrap();
+    assert_eq!(edited(&document, &edits), text.replace("most", "top"));
+}
+
+/// The expression of an option of a schedule reads its names as the value of a `SET` does: a
+/// variable, a function, and a table there go to their definitions, are references of them,
+/// and take a rename.
+#[test]
+fn a_name_in_an_option_of_a_schedule_goes_to_its_definition() {
+    let text = "DECLARE pace INT64 DEFAULT 500;
+DECLARE falling BOOL DEFAULT TRUE;
+DECLARE falls INT64 DEFAULT 0;
+CREATE TEMP FUNCTION slower(v INT64) AS (v * 2);
+CREATE TEMP TABLE steps (n INT64)
+OPTIONS (every = slower(pace), enabled = falling AND (FROM steps |> AGGREGATE COUNT(*)) < 9) AS (
+  FROM avenger.previous.steps |> SELECT n + 1 AS n
+);
+SET falls = falls + 1 OPTIONS (every = slower(pace), enabled = falling AND falls < 9);
+FROM steps |> WHERE n > falls";
+    let document = document(text);
+    let offset = |needle: &str, n: usize| usize::from(find(&document, needle, n));
+    for (needle, uses) in [("pace", 2), ("falling", 2), ("slower", 2), ("falls", 4)] {
+        for n in 1..=uses {
+            assert_eq!(
+                target(&document, needle, n),
+                Some((needle, offset(needle, 0))),
+                "{needle} {n}"
+            );
+        }
+        let found = document.references(find(&document, needle, 0));
+        let found = (found.iter())
+            .map(|reference| usize::from(reference.range.start()))
+            .collect::<Vec<_>>();
+        let all = (0..=uses).map(|n| offset(needle, n)).collect::<Vec<_>>();
+        assert_eq!(found, all, "{needle}");
+        // A rename from a use in an option edits the definition and each use.
+        let name = format!("{needle}_2");
+        let edits = document.rename(find(&document, needle, 1), &name).unwrap();
+        assert_eq!(edited(&document, &edits), text.replace(needle, &name));
+    }
+    // The plain name of the table of the statement, in an option of the statement.
+    assert_eq!(
+        target(&document, "steps", 1),
+        Some(("steps", offset("steps", 0)))
+    );
+    let edits = document
+        .rename(find(&document, "steps", 1), "walk")
+        .unwrap();
+    assert_eq!(edited(&document, &edits), text.replace("steps", "walk"));
+}
+
 #[test]
 fn references_of_a_column_alias_stop_at_a_new_column_of_its_name() {
     let text = "FROM penguins

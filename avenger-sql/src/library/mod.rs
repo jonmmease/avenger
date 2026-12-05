@@ -47,6 +47,7 @@ mod reference;
 pub mod search;
 mod string;
 mod string_format;
+pub(crate) mod subquery;
 
 use std::{
     collections::HashMap,

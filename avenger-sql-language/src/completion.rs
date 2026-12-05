@@ -616,6 +616,10 @@ impl Document {
     /// After `name.`, the columns of the range variable `name`, or the fields of the struct
     /// column `name`.
     fn fields(&self, dot: &SyntaxToken, scope: Option<&OperatorScope>, items: &mut Items) {
+        if let Some(marks) = self.event_marks(dot) {
+            push_fields(marks, items);
+            return;
+        }
         let Some(scope) = scope else {
             if let Some(fields) =
                 (self.model().field_base_at(dot.text_range().start())).and_then(struct_fields)
@@ -654,6 +658,44 @@ impl Document {
         if let Some(fields) = ty.and_then(struct_fields) {
             push_fields(fields, items);
         }
+    }
+
+    /// After a struct column of `avenger.events`, `keys.` or `inverted.`, in a script that reads
+    /// the events: the marks of the script that have a field there, its facets after `facet`,
+    /// or its variables that make rows after `value`, each with the type of its field. The
+    /// column of a statement holds only the parts that the statement names, so they are those
+    /// of the script and not the fields of the column.
+    fn event_marks(&self, dot: &SyntaxToken) -> Option<Vec<(String, String)>> {
+        let analysis = self
+            .analysis()
+            .filter(|analysis| !analysis.event_reads.is_empty())?;
+        let column = dot.prev_token().filter(|token| !token.kind().is_trivia())?;
+        let column = unquote(column.text());
+        let mut marks: Vec<(String, String)> = Vec::new();
+        let mut field = |id: &str, ty: Option<DataType>| {
+            let known = marks
+                .iter()
+                .any(|(known, _)| known.eq_ignore_ascii_case(id));
+            if let (false, Some(ty)) = (known, ty) {
+                marks.push((id.to_string(), googlesql_name(&ty)));
+            }
+        };
+        for mark in &analysis.event_marks {
+            field(&mark.id, mark.field_type(&column));
+        }
+        // The facets of the script that have an `id`, after `facet`.
+        if column.eq_ignore_ascii_case("facet") {
+            for facet in &analysis.event_facets {
+                field(&facet.id, Some(facet.field_type()));
+            }
+        }
+        // The variables whose `SET`s ask for their rows, after `value`.
+        if column.eq_ignore_ascii_case("value") {
+            for (name, ty) in &analysis.event_variables {
+                field(name, Some(ty.clone()));
+            }
+        }
+        (!marks.is_empty()).then_some(marks)
     }
 
     /// The variables of the `DECLARE`s before `start`.

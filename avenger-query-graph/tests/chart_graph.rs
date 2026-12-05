@@ -78,10 +78,17 @@ async fn graphs_of(
     values: Vec<ChartValue>,
 ) -> Graphs {
     let selections = selections.to_vec();
-    let live = ChartGraph::new(&store(), &ctx.state(), plans.clone(), year(), selections)
-        .unwrap()
-        .with_variables(variables, values)
-        .unwrap();
+    let live = ChartGraph::new(
+        &store(),
+        &ctx.state(),
+        plans.clone(),
+        year(),
+        selections,
+        None,
+    )
+    .unwrap()
+    .with_variables(variables, values)
+    .unwrap();
     let baked = live.bake(&baked_session().state()).await.unwrap();
     let encoded = baked.encode().await.unwrap();
     Graphs {
@@ -564,6 +571,7 @@ async fn varied() -> Graphs {
         name: "far".to_string(),
         placeholder: "far".to_string(),
         plan: plan(&ctx, "SELECT CAST($least AS DOUBLE) * 20.0 + 500.0 AS far").await,
+        schedule: None,
     };
     let variables = vec![
         variable("least", ScalarValue::from(0.0_f64)),

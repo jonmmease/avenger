@@ -23,7 +23,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures::FutureExt;
 use tokio::task::AbortHandle;
@@ -64,6 +64,7 @@ impl<K, T> Default for Task<K, T> {
         Self {
             slot: Arc::new(Slot {
                 state: Mutex::new(SlotState::default()),
+                finished: Condvar::new(),
             }),
         }
     }
@@ -77,6 +78,8 @@ impl<K, T> fmt::Debug for Task<K, T> {
 
 struct Slot<K, T> {
     state: Mutex<SlotState<K, T>>,
+    /// Wakes the threads that wait for the request that runs, when it ends.
+    finished: Condvar,
 }
 
 /// The last clone of a task cancels its pending request, since nothing can read its result.
@@ -200,6 +203,7 @@ where
             .as_ref()
             .is_some_and(|latest| latest.key == key)
         {
+            self.slot.finished.notify_all();
             return;
         }
         state.requests += 1;
@@ -233,6 +237,26 @@ where
     /// The latest successful request, which stays until a newer request succeeds.
     pub fn latest(&self) -> Option<Arc<Done<K, T>>> {
         lock(&self.slot.state).latest.clone()
+    }
+
+    /// Waits on this thread until no request runs, or until `deadline`. A request that waits for
+    /// an app to attach the task does not run, so the call returns at once for it. The caller's
+    /// thread is not the one that runs the jobs, or the wait lasts until `deadline`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait(&self, deadline: std::time::Instant) {
+        let running = |state: &SlotState<K, T>| {
+            (state.pending.as_ref()).is_some_and(|pending| pending.running.is_some())
+        };
+        let mut state = lock(&self.slot.state);
+        while running(&state) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            state = (self.slot.finished.wait_timeout(state, left))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// The key of the request that waits or runs.
@@ -289,6 +313,7 @@ fn finish<K, T>(slot: &Weak<Slot<K, T>>, request: u64, key: K, result: Result<T,
     }
     let waker = state.runner.as_ref().map(|runner| runner.waker.clone());
     drop(state);
+    slot.finished.notify_all();
     if let Some(waker) = waker {
         waker.request(Refresh::Rebuild);
     }

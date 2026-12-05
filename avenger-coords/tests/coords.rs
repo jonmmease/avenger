@@ -202,3 +202,41 @@ fn dimensions_clamp_show_and_contain_positions() {
     assert!(theta.contains([330.0, 390.0], 340.0 - 360.0));
     assert!(!theta.contains([330.0, 390.0], 90.0));
 }
+
+/// The data at a position has the type of the data of its dimension: a number, a timestamp, a
+/// category, or the position itself without a scale, and no value where the dimension has none.
+#[test]
+fn the_datum_at_a_position_has_the_type_of_its_dimension() {
+    use arrow::array::{AsArray, Date32Array};
+    use arrow::datatypes::{DataType, Float64Type, TimeUnit, TimestampMicrosecondType};
+    use avenger_scales::scales::{band::BandScale, time::TimeScale};
+
+    let coords = cartesian();
+    let number = coords.datum(0, 50.0).unwrap();
+    assert_eq!(number.as_primitive::<Float64Type>().value(0), 2.5);
+    assert!(coords.datum(0, f64::NAN).is_none());
+
+    // 2024-01-01 to 2024-01-11, in days since the epoch.
+    let day = |day: i32| Arc::new(Date32Array::from(vec![day])) as ArrayRef;
+    let time = TimeScale::configured((day(19723), day(19733)), (0.0, 200.0));
+    let bands = BandScale::configured(Arc::new(StringArray::from(vec!["a", "b"])), (100.0, 0.0))
+        .with_option("padding_inner", 0.5);
+    let coords = PlotCoords::cartesian([200.0, 100.0], [Some(time), Some(bands)]);
+    // A time is a timestamp of UTC, which holds the time of day in a domain of dates.
+    let time = coords.datum(0, 105.0).unwrap();
+    let utc = DataType::Timestamp(TimeUnit::Microsecond, Some("+00:00".into()));
+    assert_eq!(time.data_type(), &utc);
+    let day = 86_400_000_000_i64;
+    let micros = time.as_primitive::<TimestampMicrosecondType>().value(0);
+    assert_eq!(micros, 19728 * day + day / 4);
+    let text = arrow::compute::cast(&time, &DataType::Utf8).unwrap();
+    assert_eq!(text.as_string::<i32>().value(0), "2024-01-06T06:00:00Z");
+    // The band of `a` is at the bottom of the plot, and the middle of the plot is padding.
+    let category = coords.datum(1, 90.0).unwrap();
+    assert_eq!(category.as_string::<i32>().value(0), "a");
+    assert!(coords.datum(1, 50.0).is_none());
+
+    let unscaled = PlotCoords::cartesian([200.0, 100.0], [None, None]);
+    let position = unscaled.datum(1, 42.0).unwrap();
+    assert_eq!(position.as_primitive::<Float64Type>().value(0), 42.0);
+}

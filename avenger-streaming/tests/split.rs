@@ -4,14 +4,16 @@
 use std::sync::Arc;
 
 use avenger_sql::{
-    analysis::{analyze, Options},
+    analysis::{Options, analyze},
     catalog::MemoryCatalog,
     library::Library,
-    streaming::{split, Front, Split},
 };
+use avenger_streaming::split::{Front, Split, split};
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema, TimeUnit},
+    common::tree_node::TreeNodeRecursion,
     datasource::MemTable,
+    logical_expr::LogicalPlan,
 };
 
 fn catalog() -> (MemoryCatalog, Arc<dyn datafusion::catalog::TableProvider>) {
@@ -63,7 +65,10 @@ fn split_of(query: &str) -> Result<Split, String> {
 #[test]
 fn the_fronts_split() {
     let cases = [
-        ("FROM events |> AGGREGATE COUNT(*) AS n", "aggregate of 0 groups and 1 aggregates"),
+        (
+            "FROM events |> AGGREGATE COUNT(*) AS n",
+            "aggregate of 0 groups and 1 aggregates",
+        ),
         (
             "FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n, MAX(x) AS hi GROUP BY target |> WHERE n >= 3 |> AGGREGATE COUNT(*) AS hot",
             "aggregate of 1 groups and 2 aggregates",
@@ -72,7 +77,10 @@ fn the_fronts_split() {
             "FROM events |> EXTEND x * 2 AS double |> AGGREGATE ARRAY_AGG(double ORDER BY seq LIMIT 3) AS last GROUP BY type",
             "aggregate of 1 groups and 1 aggregates",
         ),
-        ("FROM events |> ORDER BY seq DESC |> LIMIT 1", "limit of 1 after 0, by 1 keys"),
+        (
+            "FROM events |> ORDER BY seq DESC |> LIMIT 1",
+            "limit of 1 after 0, by 1 keys",
+        ),
         (
             "FROM events |> WHERE x IS NOT NULL |> ORDER BY x DESC, seq |> LIMIT 3 OFFSET 2 |> SELECT seq, x",
             "limit of 3 after 2, by 2 keys",
@@ -113,9 +121,28 @@ fn the_fronts_split() {
             "FROM events |> MATCH_RECOGNIZE(ORDER BY seq MEASURES COUNT(*) AS n PATTERN (a b+) DEFINE a AS type = 'down', b AS type = 'move') |> UNION ALL (FROM events |> MATCH_RECOGNIZE(ORDER BY seq MEASURES COUNT(*) AS n PATTERN (e) DEFINE e AS type = 'escape'))",
             "match of 2 variables in 0 partitions, 0 rows back and 0 ahead; match of 1 variables in 0 partitions, 0 rows back and 0 ahead",
         ),
-        // Equal reads, each with a front of its own.
+        // A read in a subquery of an expression that reads no row around it, as the value of a
+        // variable does: the subquery's plan has the front.
+        (
+            "FROM one_row |> SELECT IFNULL((FROM events |> ORDER BY seq DESC |> LIMIT 1 |> SELECT target), 'none') AS latest",
+            "limit of 1 after 0, by 1 keys",
+        ),
+        (
+            "FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n |> SELECT n, (FROM events |> AGGREGATE COUNT(*) AS c) AS total",
+            "aggregate of 0 groups and 1 aggregates; aggregate of 0 groups and 1 aggregates",
+        ),
+        // Equal reads that the query writes at two places, each with a front of its own.
         (
             "FROM events |> AGGREGATE COUNT(*) AS n |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS n) AS again",
+            "aggregate of 0 groups and 1 aggregates; aggregate of 0 groups and 1 aggregates",
+        ),
+        // The reads of one common table expression, whose outputs are equal, have one front.
+        (
+            "FROM one_row |> WITH counts AS (FROM events |> AGGREGATE COUNT(*) AS n) |> CROSS JOIN counts |> CROSS JOIN counts AS again",
+            "aggregate of 0 groups and 1 aggregates",
+        ),
+        (
+            "FROM one_row |> WITH counts AS (FROM events |> AGGREGATE COUNT(*) AS n) |> CROSS JOIN counts |> CROSS JOIN counts AS again |> CROSS JOIN (FROM events |> AGGREGATE MAX(x) AS hi)",
             "aggregate of 0 groups and 1 aggregates; aggregate of 0 groups and 1 aggregates",
         ),
     ];
@@ -147,18 +174,49 @@ fn the_fronts_split() {
     }
 }
 
+/// The names of the tables that `plan` scans, in its subqueries too, in the order of the plan.
+fn scans(plan: &LogicalPlan) -> Vec<String> {
+    let mut names = Vec::new();
+    plan.apply_with_subqueries(|node| {
+        if let LogicalPlan::TableScan(scan) = node {
+            names.push(scan.table_name.to_string());
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .unwrap();
+    names
+}
+
+#[test]
+fn the_downstream_reads_the_slot_of_one_front_at_each_of_its_equal_reads() {
+    let split = split_of(
+        "FROM one_row |> WITH counts AS (FROM events |> AGGREGATE COUNT(*) AS n) |> CROSS JOIN counts |> CROSS JOIN counts AS again |> CROSS JOIN (FROM events |> AGGREGATE MAX(x) AS hi)",
+    )
+    .unwrap();
+    assert_eq!(split.fronts.len(), 2);
+    // The slots have the names of the fronts that remain, without a gap.
+    assert_eq!(scans(&split.downstream), ["front", "front", "front_1"]);
+}
+
 #[test]
 fn the_other_shapes_are_rejected() {
     let cases = [
-        ("FROM targets |> AGGREGATE COUNT(*) AS n", "the query doesn't read events"),
+        (
+            "FROM targets |> AGGREGATE COUNT(*) AS n",
+            "the query doesn't read events",
+        ),
         // The review's cases: a descending order, subqueries, and the clock.
         (
             "FROM events |> MATCH_RECOGNIZE(ORDER BY seq DESC MEASURES COUNT(*) AS n PATTERN (a) DEFINE a AS TRUE)",
             "a MATCH_RECOGNIZE over events whose ORDER BY isn't seq ascending, the order in which events arrive",
         ),
         (
-            "FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n |> SELECT n, (FROM events |> AGGREGATE COUNT(*) AS c) AS total",
-            "a subquery of an expression reads events",
+            "FROM targets AS t |> SELECT (FROM events |> WHERE target = t.target |> AGGREGATE COUNT(*) AS c) AS clicks",
+            "a correlated subquery reads events",
+        ),
+        (
+            "FROM targets |> SELECT (FROM events |> SELECT x) AS x",
+            "the query has no front over events, so its result grows with every event",
         ),
         (
             "FROM events |> MATCH_RECOGNIZE(ORDER BY seq MEASURES COUNT(*) AS n PATTERN (a) DEFINE a AS x > (FROM targets |> AGGREGATE COUNT(*) AS c))",
@@ -245,19 +303,42 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
     let cases = [
         // Row-wise stages, then the latest match, then more of the query.
         (
-            format!("{brush} |> WHERE moves > 0 |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT LEAST(x0, x1) AS lo"),
+            format!(
+                "{brush} |> WHERE moves > 0 |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT LEAST(x0, x1) AS lo"
+            ),
             Some(0),
         ),
-        (format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 2 OFFSET 1"), Some(1)),
+        (
+            format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 2 OFFSET 1"),
+            Some(1),
+        ),
+        // The latest match in a subquery of an expression.
+        (
+            format!(
+                "FROM one_row |> SELECT ({brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT STRUCT(x0, x1)) AS span"
+            ),
+            Some(0),
+        ),
         // An aggregate of every match, and a front whose output changes its rows.
         (format!("{brush} |> AGGREGATE COUNT(*) AS drags"), None),
         (
-            "FROM events |> AGGREGATE COUNT(*) AS n GROUP BY type |> ORDER BY n DESC |> LIMIT 1".to_string(),
+            "FROM events |> AGGREGATE COUNT(*) AS n GROUP BY type |> ORDER BY n DESC |> LIMIT 1"
+                .to_string(),
             None,
         ),
         // The latest matches of a query of several fronts.
         (
-            format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> UNION ALL ({brush} |> WHERE moves = 0 |> ORDER BY last_seq DESC |> LIMIT 1)"),
+            format!(
+                "{brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> UNION ALL ({brush} |> WHERE moves = 0 |> ORDER BY last_seq DESC |> LIMIT 1)"
+            ),
+            None,
+        ),
+        // The matches of one common table expression at two places: one front, whose slot the
+        // downstream reads at both, where the latest rows are the rows of one read.
+        (
+            format!(
+                "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> AGGREGATE COUNT(*) AS n) AS count"
+            ),
             None,
         ),
     ];
@@ -265,4 +346,9 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
         let split = split_of(&query).unwrap();
         assert_eq!(split.latest.map(|latest| latest.skip), skip, "{query}");
     }
+    let split = split_of(&format!(
+        "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> AGGREGATE COUNT(*) AS n) AS count"
+    ))
+    .unwrap();
+    assert_eq!(split.fronts.len(), 1);
 }

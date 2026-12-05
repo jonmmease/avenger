@@ -237,17 +237,49 @@ fn without_wire_limits(plan: LogicalPlan) -> Result<LogicalPlan> {
 }
 
 /// The codec of a logical plan, with the functions and the nodes of `hosts`. A scan travels as
-/// the position of its table in `tables`.
+/// the position of its table in `tables`, as the scan of `events`, the table of the events of
+/// the plan's document, which each reader has of its own, or as the position of its table in
+/// `held`, the tables that the graph of the plan's document holds between the ticks of its
+/// statements on a schedule, which each reader has of its own too.
 #[derive(Debug, Default)]
 pub struct PlanCodec {
     hosts: Hosts,
     tables: Vec<Arc<dyn TableProvider>>,
+    events: Option<Arc<dyn TableProvider>>,
+    held: Vec<Arc<dyn TableProvider>>,
 }
+
+/// The bytes of a scan of the table of events: one byte, where the position of a table is four.
+const EVENTS: [u8; 1] = [b'e'];
+
+/// The first byte of a scan of a table that a graph holds between the ticks of its statements,
+/// before the four bytes of the table's position among those tables.
+const HELD: u8 = b'h';
 
 impl PlanCodec {
     /// The codec of the plans that scan `tables`, with the functions and the nodes of `hosts`.
     pub fn new(hosts: Hosts, tables: Vec<Arc<dyn TableProvider>>) -> PlanCodec {
-        PlanCodec { hosts, tables }
+        PlanCodec {
+            hosts,
+            tables,
+            events: None,
+            held: Vec::new(),
+        }
+    }
+
+    /// The codec with `held`, the tables that the graph of the plans' document holds between
+    /// the ticks of its statements on a schedule: a writer's plans scan them, and a reader's
+    /// plans scan the reader's own, by their positions.
+    pub fn with_held(mut self, held: Vec<Arc<dyn TableProvider>>) -> PlanCodec {
+        self.held = held;
+        self
+    }
+
+    /// The codec with `events`, the table of the events of the plans' document: a writer's
+    /// plans scan it, and a reader's plans scan the reader's own.
+    pub fn with_events(mut self, events: Arc<dyn TableProvider>) -> PlanCodec {
+        self.events = Some(events);
+        self
     }
 
     /// The bytes of `plan`.
@@ -349,6 +381,23 @@ impl LogicalExtensionCodec for PlanCodec {
             };
             return host.decode_table(&decoded.bytes, schema);
         }
+        if buf == EVENTS {
+            return match &self.events {
+                Some(events) => Ok(events.clone()),
+                None => Err(invalid(format!(
+                    "the scan of {table_ref} reads the events, and the reader has no table of them"
+                ))),
+            };
+        }
+        if let Some((&HELD, position)) = buf.split_first().filter(|_| buf.len() == 5) {
+            let position = <[u8; 4]>::try_from(position).map(u32::from_le_bytes);
+            return match position.ok().and_then(|at| self.held.get(at as usize)) {
+                Some(table) => Ok(table.clone()),
+                None => Err(invalid(format!(
+                    "the scan of {table_ref} reads a table that a graph holds between its ticks, and the reader has no such table"
+                ))),
+            };
+        }
         let position = <[u8; 4]>::try_from(buf).map(u32::from_le_bytes);
         match position.ok().and_then(|at| self.tables.get(at as usize)) {
             Some(table) => Ok(table.clone()),
@@ -362,6 +411,15 @@ impl LogicalExtensionCodec for PlanCodec {
         node: Arc<dyn TableProvider>,
         buf: &mut Vec<u8>,
     ) -> Result<()> {
+        if (self.events.as_ref()).is_some_and(|events| Arc::ptr_eq(events, &node)) {
+            buf.extend(EVENTS);
+            return Ok(());
+        }
+        if let Some(position) = (self.held.iter()).position(|table| Arc::ptr_eq(table, &node)) {
+            buf.push(HELD);
+            buf.extend((position as u32).to_le_bytes());
+            return Ok(());
+        }
         if let Some(position) = (self.tables.iter()).position(|table| Arc::ptr_eq(table, &node)) {
             buf.extend((position as u32).to_le_bytes());
             return Ok(());

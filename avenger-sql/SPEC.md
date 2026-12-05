@@ -17,8 +17,10 @@ FROM penguins
 ```
 
 - `DECLARE name [type] [DEFAULT value]` declares variables, before any other statement. `SET name = value` and `SET (a, b) = (...)` assign them, except a variable that a widget sets, which starts from its `DEFAULT` and takes no `SET`. A variable stands in the options of the transforms, as in `bin(x, step => width)`, also when its value is the result of a query, since the plan binds it before the query runs. A run of a query evaluates the `DECLARE` and each `SET` before the query of the variables that the query reads, and no other variable, so a `SET` after the query does not apply to it.
+- `SET name = value OPTIONS (every = 1000)` runs the `SET` on a schedule while a window of `avenger view` or a page keeps the script open: every 1000 milliseconds, first when the first period ends, or at each frame with `every = 'frame'`. What reads the variable is computed again when its value changed. The value reads what the value of any `SET` reads, and the variable itself, so `SET n = n + 1 OPTIONS (every = 1000)` counts the seconds from the `DEFAULT` of `n`, and `SET now = CURRENT_TIMESTAMP() OPTIONS (every = 'frame')` is a clock. The statement is the one `SET` of its variable and stands above every read of it. "Statements on a schedule" below describes the options `enabled` and `immediate`, a period from an expression, and a run that happens once.
 - `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which the select tools of charts and the widgets write and which starts empty. `'intersect'`, the default, selects a row that the clause of every writer selects, so the brushes of several charts and the widgets of a panel narrow the rows together. `'union'` selects a row that the clause of some writer selects, and `'global'` holds one clause, which a new gesture in any chart replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark or of a widget, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, `SET` can't assign it, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
 - `CREATE TEMP TABLE t AS (query)`, or `CREATE TEMP TABLE t (columns)`, names a table for the statements after it.
+- `CREATE TEMP TABLE t (columns) OPTIONS (every = 1000) AS (query)` runs the statement on a schedule, as a `SET` with `every` does, with the same options, and the table holds the rows of its latest run between the runs. "Tables on a schedule" below describes it.
 - `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO} TEMP TABLE` name a table of files for the statements after it, as in a data script below.
 - `CREATE TEMP [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query.
 - `IMPORT MODULE path [AS alias]` imports the public functions and constants of a module that the catalog holds. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions and constants.
@@ -347,9 +349,108 @@ FROM penguins
 - A subquery of a condition doesn't read a column of the input. A per-row condition holds no `IN` or `EXISTS` of a subquery: join the rows of the subquery before the `IF`, and test a column of the join. An aggregate or a window function in a condition is an error outside a subquery.
 - A per-row `IF` doesn't take the rows of the last run of a recursion, so a recursive term writes such a choice with `CASE` or `WHERE`. An `IF` doesn't read a column of the query around it.
 
+## Events
+
+The built-in table `avenger.events` holds the events of the pointer and of the keyboard on the charts of a script, one row for each event, in their order. A query reduces the events to what a chart needs, such as the latest click, and the chart follows the reader in a window of `avenger view` and in a page:
+
+```sql
+DECLARE picked STRING;
+
+SET picked = (
+  FROM avenger.events
+  |> WHERE type = 'click' AND mark = 'bars'
+  |> ORDER BY seq DESC
+  |> LIMIT 1
+  |> SELECT keys.bars.species
+);
+
+FROM penguins
+|> WHERE picked IS NULL OR species = picked
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart
+```
+
+- A row has `seq`, the place of its event from 1, `ts`, its time, and `type`: `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, or `set`, the row of a variable below. It has the `button` of a press, a release, or a click, the `key` of a key event, the modifier keys `shift`, `alt`, `ctrl`, and `meta`, and whether a tool of the chart `consumed` the input. `px` and `py` are the position of the pointer in the pixels of its chart, `mark` is the `id` of the mark under the pointer, and `instance` is the index of the instance there.
+- A mark with an `id` has a field of its name in two struct columns. `keys.bars` holds the `keys` of the mark `bars`, with the names and the types of their columns, in the rows of an event on an instance of the mark. `inverted.bars` holds the position of the pointer through the scales of the mark, as `inverted.bars.x`, in the rows of an event in a plot that draws the mark, on an instance or not. A facet with an `id` has a field in the struct column `facet`, as `facet.panels.island`, which holds the key of the panel of the event.
+- A statement has the fields of the marks and of the facets that it names, which are those of the other statements of the script, above the read or below it. So a read of the events of a mark stands in another statement than the mark.
+- A chart follows the events of its own mark through a name with a declared type, as `picked` above: the read stands above the statement of the mark, which reads the variable. The declaration is the type of a `DECLARE`, or the column list of a temporary table, as `CREATE TEMP TABLE picked (species STRING) AS ...`. Without it, the read has an error that names the declaration to add. A statement of a mark that does not read the result of the read needs no declaration.
+- A script reads the events in the query of a `SET` or of a `DEFAULT` of a variable, in the query of a `CREATE TEMP TABLE`, and in the query of a chart. The table has no row before the first event, so a scalar subquery of it gives `NULL`, and a `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`. A run that happens once reads no event, so an image of `avenger render` shows a chart before any event.
+- A query of the events runs incrementally when it reduces them with an aggregate, with `DISTINCT`, with an `ORDER BY ... LIMIT` whose last key is `seq`, or with a `MATCH_RECOGNIZE` ordered by `seq`, over steps that read one event at a time, such as `WHERE` and `SELECT`. Each frame of events then costs the query its new events. A join of the result with a table, or a filter of it, runs after the reduction. An `ORDER BY ... LIMIT` directly over the matches of a `MATCH_RECOGNIZE` keeps only the matches of its limit, as `ORDER BY last_seq DESC |> LIMIT 1` keeps the latest match. A pattern whose last variable is optional matches a gesture in progress, so the measures of a drag follow the pointer.
+- A query that does not reduce the events so, such as one with a window function or a join over the events themselves, reads every event again at each frame. It gives the same rows, and `avenger check` gives it a warning at its read, with the reason.
+
+A `SET` on a schedule with `events = TRUE` adds a row to the events for each new value of its variable. So a query reads the values that the variable had, and a pattern reads its changes among the clicks:
+
+```sql
+DECLARE gap FLOAT64;
+
+SET gap = RAND() OPTIONS (every = 1500, events = TRUE);
+
+FROM avenger.events
+|> WHERE variable = 'gap'
+|> AGGREGATE COUNT(*) AS chances, AVG(value.gap) AS mean
+```
+
+- The row has the `type` `set`, the name of the variable in `variable`, and the time of the run in `ts`. `value.gap` is the new value, with the type of the `DECLARE` of `gap`: the struct column `value` has a field of each variable that the statement names in it, and the field is `NULL` in the rows of the other variables and of the pointer.
+- The variable has a number, a string, a boolean, a date, or a timestamp. A run that leaves the value as it is adds no row, and a variable without `events = TRUE` makes none, so a path in `value` that names it is an error.
+- The rows of a tick are one frame of events after its statements. A `SET` with `events = TRUE` that reads the events, its own rows among them, runs at its periods only. So a `SET` of each frame keeps a condition among the events: the frame in which it comes true writes one row, which a pattern reads between the clicks.
+
+## Statements on a schedule
+
+A `SET` and a `CREATE TEMP TABLE` with `OPTIONS (every = ...)` run on a schedule. The options `every`, `enabled`, and `immediate` make the schedule a timer: one that repeats while a condition holds, starts again when the condition turns true, and takes a new period at each run.
+
+```sql
+DECLARE fast BOOL DEFAULT FALSE;
+DECLARE slow_falls, fast_falls, moves INT64 DEFAULT 0;
+
+SET fast = NOT fast OPTIONS (every = 2500);
+SET slow_falls = slow_falls + 1 OPTIONS (every = 1000, enabled = NOT fast);
+SET fast_falls = fast_falls + 1 OPTIONS (every = 10, enabled = fast);
+SET moves = moves + 1 OPTIONS (every = 100, immediate = TRUE, enabled = fast);
+
+FROM one_row
+|> SELECT slow_falls + fast_falls AS falls, moves
+```
+
+- `every` is `'frame'`, or a whole number of milliseconds: a literal more than 0, or an expression of an `INT64`. A statement first runs one period after the tick that enabled it, which is the first tick of the script for a statement without `enabled`. A statement of `'frame'` runs at each frame from the first.
+- A period is computed when it starts, in the tick that enables the statement and after each run, and keeps its length until it ends. So `every = CAST(1000 + RAND() * 4000 AS INT64)` waits another length before each run, and a change of what `every` reads takes effect at the next run. A period that must change before it ends is two statements that a state enables in turn, as the two falls above: `every = IF(fast, 10, 1000)` on one statement makes the fast fall wait for the end of the slow period.
+- A period of zero or less is an error of the tick that computes it. A null period starts no period: each tick computes `every` again until it gives a number.
+- `enabled` is a condition, `TRUE` by default, that each tick computes, and a null counts as false. While it is not true, the statement does not run, and its variable or its table keeps what it holds. A period starts in the tick where the condition turns true, and starts again after the condition was false: the time that passed before is not kept.
+- `immediate = TRUE` also runs the statement in the tick that enables it, as `moves` above runs when `fast` turns true and then each 100 milliseconds. It takes `TRUE` or `FALSE`, and no other expression.
+- An option reads what the value of a `SET` on a schedule reads, at the place of its statement in the tick: the new values and rows of the statements above it, the value or the rows that its own statement holds, and `avenger.previous.name` of a statement below it. So a statement below the `SET` of a state runs in the tick where the state changes. An option does not read `avenger.new_events`, and an option that fails is a statement that fails.
+- A statement that must know that a timer ran stands below the timer and compares its variable with the value of the tick before, as `moves != avenger.previous.moves`.
+- A variable that a `SET` keeps fresh takes its first value from its `DEFAULT`: `DECLARE now TIMESTAMP DEFAULT CURRENT_TIMESTAMP()` with `SET now = CURRENT_TIMESTAMP() OPTIONS (every = 1000)`.
+- A run that happens once, as `avenger render` does, is the first tick of the script: it runs each enabled statement of `'frame'` or with `immediate = TRUE`, and no other. So an image shows what a page shows at its first frame.
+
+## Tables on a schedule
+
+A temporary table with `OPTIONS (every = ...)` holds rows that change with time, such as the state of a simulation or the points that a reader placed. Its statement runs at each tick where its period ends, and the rows of each run are the rows of the table until the next one. The query reads `avenger.previous.balls`, the rows that the table held when the tick began, so each run steps the rows of the run before it:
+
+```sql
+CREATE TEMP TABLE balls (x FLOAT64, y FLOAT64) OPTIONS (every = 'frame') AS (
+  FROM avenger.previous.balls
+  |> SELECT x, y + 2 AS y
+  |> WHERE y < 400
+  |> UNION ALL (
+       FROM avenger.new_events
+       |> WHERE type = 'click'
+       |> SELECT px AS x, py AS y
+     )
+);
+
+FROM balls
+|> AGGREGATE mark_symbol(x => x, y => y) AS chart
+```
+
+- The statement takes the list of the table's columns, `AS`, and a query, and no `OR REPLACE` or `IF NOT EXISTS`. `every`, `enabled`, and `immediate` are those of a `SET`, and the table is the one table of its name. The table has no row before its first run, which comes when its first period ends without `immediate`, and `avenger.previous.balls` has none during it. In an option of the statement, the plain name of the table is the rows that the table holds. A branch of the query gives the first rows, beside the step: one that an event guards, as the clicks above, or one that a variable guards, as `FROM one_row |> WHERE NOT avenger.previous.started |> SELECT ...` with `SET started = TRUE OPTIONS (every = 'frame')`.
+- The plain name of the table is its rows of now, in the statements below the table. `avenger.previous.name` in a `FROM` is the rows that the table `name` held when the latest tick began, in any statement, its own among them. In an expression, `avenger.previous.name` is the value that the variable `name` of a `SET` on a schedule had then, which is its `DEFAULT` before the first tick.
+- A tick runs the statements on a schedule that are due, tables and `SET`s, in the order of the script. A statement reads the new rows and the new values of the statements above it by their plain names, and the rows and the values of before the tick through `avenger.previous`. So two tables that each read the other through `avenger.previous` step together.
+- `avenger.new_events` has the columns of `avenger.events`, and holds the events since the latest run of the statement that reads it, so each event reaches the statement once. A statement gets no event that arrived while it was not enabled: in the tick that enables it, it reads the events of that tick. Only the query of a table or of a `SET` on a schedule reads it.
+- What reads the table is computed again when a run changed its rows, and a run that gives the same rows runs nothing. A run that fails ends its tick: its table keeps its rows, the statements below it wait for the next tick, and the statements above it keep their new rows and values.
+- A run that happens once, as `avenger render` does, runs each statement once, in the order of the script, from no row and no event. A window of `avenger view` keeps the rows of a table through an edit of its script while the columns stay the same.
+
 ## Where to look
 
-- `avenger-sql/README.md`: the language, marks, transforms, `MATCH_RECOGNIZE`'s choices, and conformance with GoogleSQL.
+- `avenger-sql/README.md`: the language, marks, the table of events, statements on a schedule, transforms, `MATCH_RECOGNIZE`'s choices, and conformance with GoogleSQL.
+- `examples/quarto-events`: a document of charts that read the events.
 - `avenger-sql-syntax/sql.ungram`: the grammar of the subset.
 - `library::reference`: every function, its forms, and its parameters.
 - `avenger-chart/VEGA-LITE.md`: the names of Vega-Lite and Altair in the format and in avenger-sql.

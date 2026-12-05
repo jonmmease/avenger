@@ -20,12 +20,13 @@ mod layout;
 
 use std::sync::Arc;
 
+use arrow::array::RecordBatch;
 use avenger_chart::results::{QueryResult, Shape};
 use avenger_chart::Chart;
 use avenger_chart_app::ChartChange;
 use eframe::{egui, egui_wgpu::RenderState};
 
-use crate::links::{give, Links};
+use crate::links::{give, Links, OnEvents};
 use crate::live::{Kept, LiveChart, OnChange, Place};
 use crate::paged::RowSource;
 use crate::view::{ResultView, Shared};
@@ -154,6 +155,8 @@ pub struct ColumnView {
     offset: f32,
     links: Links,
     on_change: Option<OnChange>,
+    /// The host's callback of the events of the live charts.
+    on_events: Option<OnEvents>,
     /// The first id of the results of the next table.
     tables: u64,
     /// Whether a section waits to build its chart, so that the host asks for another frame.
@@ -181,6 +184,20 @@ impl ColumnView {
         on_focus: impl Fn(egui::Id, Option<avenger_selection::Focus>) + Send + Sync + 'static,
     ) {
         self.links.set_on_focus(Arc::new(on_focus));
+    }
+
+    /// Has `on_events` hear the events of the column's live charts, as
+    /// [`ResultView::set_on_events`](crate::ResultView::set_on_events) describes: the rows of
+    /// the charts of one frame of the window make one frame of events, in the order of the
+    /// charts in the column.
+    pub fn set_on_events(&mut self, on_events: impl Fn(RecordBatch) + Send + Sync + 'static) {
+        self.on_events = Some(Arc::new(on_events));
+    }
+
+    /// Has the live charts of the column capture the events of their inputs, or stop, as
+    /// [`ResultView::capture_events`](crate::ResultView::capture_events) describes.
+    pub fn capture_events(&mut self, on: bool) {
+        self.links.events().set_capture(on);
     }
 
     /// Whether the column has no section.
@@ -514,6 +531,7 @@ impl ColumnView {
                     shared.state,
                     Some(self.links.on_change(id, ctx)),
                     self.links.on_focus(id),
+                    self.links.events(),
                 );
                 match live {
                     Ok(live) => {
@@ -539,6 +557,15 @@ impl ColumnView {
     /// Shows the column in the rest of `ui`, and returns an error of a table of the column, for
     /// the host to show.
     pub fn show(&mut self, ui: &mut egui::Ui, shared: &Shared<'_>) -> Option<String> {
+        let error = self.show_column(ui, shared);
+        // The events of the frame, after every chart took its input.
+        if let Some(on_events) = &self.on_events {
+            self.links.events().give(on_events);
+        }
+        error
+    }
+
+    fn show_column(&mut self, ui: &mut egui::Ui, shared: &Shared<'_>) -> Option<String> {
         let ctx = ui.ctx().clone();
         // Each change that a chart reported goes to the other charts, and then to the host.
         for (source, change) in self.links.receive() {
@@ -662,7 +689,13 @@ impl ColumnView {
                                     let color = ui.visuals().error_fg_color;
                                     ui.painter().galley(at, failed.clone(), color);
                                 } else if let Some(live) = &mut chart.live {
-                                    live.show(ui, rect, shared.state, shared.runtime);
+                                    live.show(
+                                        ui,
+                                        rect,
+                                        shared.state,
+                                        shared.runtime,
+                                        shared.settle,
+                                    );
                                     // The chart laid out at its new width, and tells the
                                     // height that the next frame gives it.
                                     let needs = live.content_height();
@@ -682,6 +715,7 @@ impl ColumnView {
                                             .set_on_focus(move |id, focus| on_focus(id, focus));
                                     }
                                     table.view.share(&links.all());
+                                    table.view.join_events(links.events());
                                     table.linked = true;
                                 }
                                 table.view.interactive = *interactive;

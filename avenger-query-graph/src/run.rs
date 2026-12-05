@@ -2,6 +2,7 @@
 //! down, and the computation of the misses.
 
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -15,10 +16,11 @@ use avenger_selection::SelectionState;
 use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::SchemaRef},
+    catalog::TableProvider,
     common::{
         plan_err, tree_node::TreeNodeRecursion, Column, DataFusionError, ParamValues, Result,
     },
-    datasource::source_as_provider,
+    datasource::{source_as_provider, MemTable},
     execution::SessionState,
     logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
     physical_expr::expressions::Column as PhysicalColumn,
@@ -342,6 +344,15 @@ fn result() -> (FlightResult, oneshot::Sender<crate::task::Task>) {
     (result, sender)
 }
 
+/// The states of the session of a run, each with the time of the run's start.
+struct States {
+    /// The state of the graph.
+    session: SessionState,
+    /// The state of the graph as the session of small plans, which plans the nodes that read at
+    /// most a batch of rows.
+    small: SessionState,
+}
+
 /// Spawn the task of the computation `flight` of a node: it waits for its job, then computes the
 /// node, keeps its result under `key` when the node is kept, and leaves the store. The caller
 /// does not hold the store's lock, because a runtime that shuts down drops the task at once, and
@@ -349,7 +360,7 @@ fn result() -> (FlightResult, oneshot::Sender<crate::task::Task>) {
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     store: &ResultStore,
-    state: &SessionState,
+    states: &Arc<States>,
     flight: &Flight,
     key: Option<NodeKey>,
     handoff: oneshot::Sender<crate::task::Task>,
@@ -358,7 +369,7 @@ fn spawn(
     widened: Vec<String>,
 ) {
     let store = store.clone();
-    let state = state.clone();
+    let states = states.clone();
     // The computation leaves the store when its task finishes, fails, panics, or stops, even
     // before the task's first poll, since the task owns the guard from its start.
     let landing = Landing {
@@ -368,7 +379,7 @@ fn spawn(
     };
     let (task, abort) = crate::task::spawn(async move {
         let landing = landing;
-        let computed = compute(&store, state, receiver, key.as_ref(), columns, widened).await;
+        let computed = compute(&store, &states, receiver, key.as_ref(), columns, widened).await;
         drop(landing);
         computed
     });
@@ -379,7 +390,7 @@ fn spawn(
 /// Wait for a computation's job, then compute the node and keep its result under `key`.
 async fn compute(
     store: &ResultStore,
-    mut state: SessionState,
+    states: &States,
     receiver: oneshot::Receiver<Job>,
     key: Option<&NodeKey>,
     columns: Vec<usize>,
@@ -406,17 +417,32 @@ async fn compute(
         .map(|present| present.then(|| computed.next().expect("a result for each cut")))
         .collect();
     let started = Instant::now();
-    // A node that scans no table of its own, and whose results have together at most the rows
-    // of one batch of the session, computes with one partition: the partitions of the session
-    // cost such a node more than they give it. Its result is then in the order of its rows.
-    let rows: usize = (results.iter().flatten()).map(|kept| kept.rows).sum();
-    if rows <= state.config().batch_size() && !scans_table(&job.plan)? {
-        state.config_mut().options_mut().execution.target_partitions = 1;
+    // A node that reads at most the rows of one batch of the session, from its results and
+    // from the tables in memory that it scans, is a small plan. It computes with one partition
+    // and without the rules of the physical optimizer that pay over many rows: the partitions
+    // and those rules cost such a node more than they give it. Its result is then in the order
+    // of its rows. A node that scans another table computes in the session of the graph, since
+    // nothing counts the rows of that table before the scan.
+    let mut state = &states.session;
+    if let Some(tables) = tables_in_memory(&job.plan)? {
+        let mut rows: usize = (results.iter().flatten()).map(|kept| kept.rows).sum();
+        for table in tables {
+            let table = memory(&table).expect("a table in memory");
+            // The lock of each partition is free again before the next `await`.
+            for partition in &table.batches {
+                rows += (partition.read().await.iter())
+                    .map(RecordBatch::num_rows)
+                    .sum::<usize>();
+            }
+        }
+        if rows <= state.config().batch_size() {
+            state = &states.small;
+        }
     }
     let plan = with_results(job.plan, &results)?;
     let physical = state
         .query_planner()
-        .create_physical_plan(&plan, &state)
+        .create_physical_plan(&plan, state)
         .await?;
     // One partition gives the rows in an order that a reader can depend on, and the plan can
     // declare which order it is.
@@ -446,19 +472,38 @@ async fn compute(
     }))
 }
 
-/// Whether `plan`, the plan of a node, scans a table of its own, which is not the result of
-/// a cut or the leaf of an `IF`, whose rows are those of the `IF`'s input.
-fn scans_table(plan: &LogicalPlan) -> Result<bool> {
-    let mut scans = false;
+/// The tables in memory that `plan`, the plan of a node, scans, in its subqueries too, or
+/// `None` when it scans a table that is neither in memory, nor the result of a cut, nor the
+/// leaf of an `IF`, whose rows are those of the `IF`'s input.
+fn tables_in_memory(plan: &LogicalPlan) -> Result<Option<Vec<Arc<dyn TableProvider>>>> {
+    let mut tables = Some(Vec::new());
     plan.apply_with_subqueries(|plan| {
-        if let LogicalPlan::TableScan(scan) = plan {
-            let leaf = source_as_provider(&scan.source)
-                .is_ok_and(|provider| leaf_name(provider.as_ref()).is_some());
-            scans |= scan.source.as_ref().downcast_ref::<CutSource>().is_none() && !leaf;
+        let LogicalPlan::TableScan(scan) = plan else {
+            return Ok(TreeNodeRecursion::Continue);
+        };
+        let leaf = source_as_provider(&scan.source)
+            .is_ok_and(|provider| leaf_name(provider.as_ref()).is_some());
+        if scan.source.as_ref().downcast_ref::<CutSource>().is_some() || leaf {
+            return Ok(TreeNodeRecursion::Continue);
         }
-        Ok(TreeNodeRecursion::Continue)
+        match source_as_provider(&scan.source) {
+            Ok(table) if memory(&table).is_some() => {
+                tables.as_mut().expect("tables until a stop").push(table);
+                Ok(TreeNodeRecursion::Continue)
+            }
+            _ => {
+                tables = None;
+                Ok(TreeNodeRecursion::Stop)
+            }
+        }
     })?;
-    Ok(scans)
+    Ok(tables)
+}
+
+/// `table` as a table in memory, if it is one.
+fn memory(table: &Arc<dyn TableProvider>) -> Option<&MemTable> {
+    let table: &dyn Any = table.as_ref();
+    table.downcast_ref()
 }
 
 /// The kept result of a resolved node, as the input of a job.
@@ -567,8 +612,16 @@ pub(crate) async fn resolve(
         _ => inner.direct.clone(),
     };
     let forced = !Arc::ptr_eq(&nodes, &inner.direct);
+    // Both states of the run have the time of its start.
     let mut state = inner.state.clone();
     state.mark_start_execution();
+    let mut small = inner.small.clone();
+    *small.execution_props_mut() = state.execution_props().clone();
+    let states = Arc::new(States {
+        session: state,
+        small,
+    });
+    let state = &states.session;
 
     let versions = versions(inner);
     let keys = (nodes.nodes.iter())
@@ -631,7 +684,7 @@ pub(crate) async fn resolve(
                     resolutions[index] = found;
                     if reads_cells {
                         // The cells below the hit resolve for the first move.
-                        let plan = planned(node, &columns, inputs, &state)?;
+                        let plan = planned(node, &columns, inputs, state)?;
                         request(&nodes, node, &plan, &mut requests, &mut needed, |n| n.cells)?;
                     }
                     continue;
@@ -681,7 +734,7 @@ pub(crate) async fn resolve(
             let (sender, receiver) = oneshot::channel::<Job>();
             spawn(
                 &inner.store,
-                &state,
+                &states,
                 &flight,
                 key,
                 handoff,
@@ -689,7 +742,7 @@ pub(crate) async fn resolve(
                 columns.iter().copied().collect(),
                 widened,
             );
-            let plan = planned(node, &columns, inputs, &state)?;
+            let plan = planned(node, &columns, inputs, state)?;
             let present = request(&nodes, node, &plan, &mut requests, &mut needed, |_| true)?;
             resolutions[index] = Resolution::Computing {
                 flight,

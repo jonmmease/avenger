@@ -8,6 +8,8 @@ readme = "README.md"
 
 [dependencies]
 async-trait = { workspace = true }
+# The rows of the events that the graph writes for the new values of its schedules.
+avenger-chart = { path = "../avenger-chart" }
 avenger-chart-datafusion = { path = "../avenger-chart-datafusion" }
 avenger-common = { path = "../avenger-common" }
 # The node of a pipe `IF`, whose branches are cut as a recursive term is.
@@ -15,6 +17,7 @@ avenger-datafusion-if = { path = "../avenger-datafusion-if" }
 avenger-datafusion-recursive = { path = "../avenger-datafusion-recursive" }
 avenger-selection = { path = "../avenger-selection" }
 avenger-selection-datafusion = { path = "../avenger-selection-datafusion" }
+avenger-streaming = { path = "../avenger-streaming" }
 datafusion = { workspace = true }
 datafusion-proto-common = { workspace = true }
 futures = { workspace = true }

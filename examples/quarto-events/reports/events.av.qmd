@@ -1,0 +1,715 @@
+---
+title: Events
+---
+
+Charts that read `avenger.events`, the table of the events of the pointer and of the keyboard
+on the charts of this document. Each query reduces the events to what its chart needs, so the
+charts follow a click or a drag in a window of `avenger view` and in a page.
+
+## A drill-down with a breadcrumb
+
+Click a bar to see the places under it, and a crumb to go back to its level. A temporary table
+holds one row for each place of each level, with its path and the path of its parent, so no
+query of the charts knows the levels. Each bar and each crumb names the path that a click on
+it leads to in its key, so the place of the document is the key of the latest click on either.
+
+```{avenger-sql}
+DECLARE here STRING DEFAULT '';
+
+-- One row for each place of each level: its path, the path of its parent, and its total.
+CREATE TEMP TABLE places AS (
+    FROM sales
+    |> AGGREGATE sum(amount) AS amount
+    |> SELECT '' AS path, CAST(NULL AS STRING) AS parent, 'All' AS label, 0 AS depth, amount
+    |> UNION ALL
+        (
+            FROM sales
+            |> AGGREGATE sum(amount) AS amount GROUP BY continent
+            |> SELECT continent AS path, '' AS parent, continent AS label, 1 AS depth, amount
+        ),
+        (
+            FROM sales
+            |> AGGREGATE sum(amount) AS amount GROUP BY continent, country
+            |> SELECT
+                concat(continent, '/', country) AS path,
+                continent AS parent,
+                country AS label,
+                2 AS depth,
+                amount,
+        ),
+        (
+            FROM sales
+            |> AGGREGATE sum(amount) AS amount GROUP BY continent, country, city
+            |> SELECT
+                concat(continent, '/', country, '/', city) AS path,
+                concat(continent, '/', country) AS parent,
+                city AS label,
+                3 AS depth,
+                amount,
+        ),
+);
+
+-- The place of the latest click, on a bar or on a crumb.
+SET here = ifnull(
+    (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark IN ('bars', 'crumbs')
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT coalesce(keys.bars.target, keys.crumbs.path)
+    ),
+    '',
+);
+
+-- The crumbs: every place on the way to here.
+FROM places
+|> WHERE path = '' OR path = here OR starts_with(here, concat(path, '/'))
+|> AGGREGATE mark_text(
+    x => x(depth, scale => scale(domain => [-0.5, 3.5]), axis => FALSE),
+    text => label,
+    id => 'crumbs',
+    keys => ['path'],
+    height => 40,
+   ) AS crumbs
+```
+
+```{avenger-sql}
+-- The bars: the places directly under here. A click on a place with no place under it stays.
+FROM places
+|> WHERE parent = here
+|> LEFT JOIN (
+    FROM places
+    |> SELECT DISTINCT parent AS branch
+   ) ON branch = path
+|> EXTEND if(branch IS NULL, parent, path) AS target
+|> AGGREGATE mark_bar(
+    x => x(label, title => 'Place'),
+    y => y(amount, title => 'Sales'),
+    id => 'bars',
+    keys => ['target'],
+   ) AS chart
+```
+
+## The rows of a clicked bar
+
+Click the bar of a species to see its penguins. The query of the temporary table keeps the
+latest click on a bar and joins its one row to the penguins.
+
+```{avenger-sql}
+FROM penguins
+|> AGGREGATE mark_bar(
+    x => species,
+    y => count(*),
+    id => 'species_bars',
+    keys => ['species'],
+   ) AS chart
+```
+
+```{avenger-sql}
+CREATE TEMP TABLE picked AS (
+    FROM avenger.events
+    |> WHERE type = 'click' AND mark = 'species_bars'
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> JOIN penguins AS p ON p.species = keys.species_bars.species
+    |> SELECT p.*
+);
+
+FROM picked
+|> AGGREGATE mark_symbol(
+    x => x(bill_length_mm, scale => scale(domain => [30, 60])),
+    y => y(bill_depth_mm, scale => scale(domain => [12, 22])),
+   ) AS chart
+```
+
+## The extent of a drag
+
+Drag across the points to count the penguins whose body mass is in the extent of the drag. A
+pattern finds each drag, and the release is optional in it, so the extent follows the pointer
+during a drag.
+
+```{avenger-sql}
+FROM penguins
+|> AGGREGATE mark_symbol(
+    x => x(body_mass_g, scale => scale(zero => FALSE)),
+    y => y(flipper_length_mm, scale => scale(zero => FALSE)),
+    id => 'dots',
+   ) AS chart
+```
+
+```{avenger-sql}
+DECLARE span STRUCT<lo FLOAT64, hi FLOAT64>;
+
+SET span = (
+    FROM avenger.events
+    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up') AND inverted.dots IS NOT NULL
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES min(inverted.dots.x) AS lo, max(inverted.dots.x) AS hi, max(seq) AS last_seq
+        PATTERN (press move+ release?)
+        DEFINE
+            press AS type = 'mouse_down',
+            move AS type = 'cursor_moved',
+            release AS type = 'mouse_up',
+       )
+    |> ORDER BY last_seq DESC
+    |> LIMIT 1
+    |> SELECT STRUCT(lo, hi)
+);
+
+FROM penguins
+|> WHERE span IS NULL OR body_mass_g BETWEEN span.lo AND span.hi
+|> AGGREGATE mark_bar(
+    x => x(species, scale => scale(domain => ['Adelie', 'Chinstrap', 'Gentoo'])),
+    y => y(count(*), scale => scale(domain => [0, 160])),
+   ) AS chart
+```
+
+## The annotation of an image
+
+Drag on the image to draw a rectangle. Click a rectangle to select it, drag its body to move
+it, drag a handle to resize it, and press the Delete or Backspace key to remove it. One
+pattern finds each drag and tells what its press was on. The keys of a rectangle and of a
+handle hold the rectangle as it was at the press, so a move is that rectangle and how far the
+pointer went.
+
+The image is [PNG transparency demonstration](https://commons.wikimedia.org/wiki/File:PNG_transparency_demonstration_1.png)
+by Daniel G., Ed g2s, and CyberShadow, from Wikimedia Commons, under CC BY-SA 3.0.
+
+```{avenger-sql}
+DECLARE selected STRING;
+
+-- One row for each drag on the image: what its press was on, and where the pointer went.
+CREATE TEMP TABLE drags AS (
+    FROM avenger.events
+    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up') AND inverted.photo IS NOT NULL
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES
+            min(seq) AS started,
+            max(seq) AS latest,
+            any_value(press.mark) AS target,
+            any_value(press.keys.boxes) AS box,
+            any_value(press.keys.handles) AS handle,
+            any_value(press.inverted.photo.x) AS px,
+            any_value(press.inverted.photo.y) AS py,
+            last(move.inverted.photo.x) AS mx,
+            last(move.inverted.photo.y) AS my,
+        PATTERN (press move+ release?)
+        DEFINE
+            press AS type = 'mouse_down',
+            move AS type = 'cursor_moved',
+            release AS type = 'mouse_up',
+       )
+);
+
+-- The rectangle that each drag gives: a moved one, a resized one, or a new one.
+CREATE TEMP TABLE edits AS (
+    FROM drags
+    |> SELECT
+        latest,
+        CASE target
+            WHEN 'boxes' THEN box.id
+            WHEN 'handles' THEN handle.id
+            ELSE CAST(started AS STRING)
+        END AS id,
+        CASE target
+            WHEN 'boxes' THEN box.x0 + mx - px
+            WHEN 'handles' THEN if(starts_with(handle.corner, 'x0'), mx, handle.x0)
+            ELSE px
+        END AS x0,
+        CASE target
+            WHEN 'boxes' THEN box.y0 + my - py
+            WHEN 'handles' THEN if(ends_with(handle.corner, 'y0'), my, handle.y0)
+            ELSE py
+        END AS y0,
+        CASE target
+            WHEN 'boxes' THEN box.x1 + mx - px
+            WHEN 'handles' THEN if(starts_with(handle.corner, 'x1'), mx, handle.x1)
+            ELSE mx
+        END AS x1,
+        CASE target
+            WHEN 'boxes' THEN box.y1 + my - py
+            WHEN 'handles' THEN if(ends_with(handle.corner, 'y1'), my, handle.y1)
+            ELSE my
+        END AS y1,
+);
+
+-- The rectangles that a Delete or Backspace key removed: the one that the click before it
+-- selected. A press on the image between them selects none, so the key then removes none.
+CREATE TEMP TABLE deleted AS (
+    FROM avenger.events
+    |> WHERE type = 'click'
+        OR (type = 'mouse_down' AND mark = 'photo')
+        OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES any_value(coalesce(pick.keys.boxes.id, pick.keys.handles.id)) AS id
+        PATTERN (pick remove)
+        DEFINE pick AS type = 'click' AND mark IN ('boxes', 'handles'), remove AS type = 'key_press'
+       )
+);
+
+-- The rectangles: the latest edit of each one that no Delete or Backspace key removed.
+CREATE TEMP TABLE boxes (id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64) AS (
+    FROM edits
+    |> EXTEND row_number() OVER (PARTITION BY id ORDER BY latest DESC) AS recent
+    |> WHERE recent = 1
+        AND id NOT IN (
+            FROM deleted
+            |> SELECT id
+        )
+    |> SELECT id, least(x0, x1), least(y0, y1), greatest(x0, x1), greatest(y0, y1)
+);
+
+-- The selected rectangle: the one of the latest click. A press on the image selects none, so a
+-- click beside the rectangles and the start of a new rectangle both clear it.
+SET selected = (
+    FROM avenger.events
+    |> WHERE type = 'click' OR (type = 'mouse_down' AND mark = 'photo')
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT coalesce(keys.boxes.id, keys.handles.id)
+);
+
+FROM (
+    FROM UNNEST(
+        [
+            'https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png',
+        ],
+    ) AS file
+    |> AGGREGATE mark_image(
+        image => file,
+        x => x(0, scale => scale(domain => [0, 800]), axis => FALSE),
+        x2 => 800,
+        y => y(0, scale => scale(domain => [0, 600]), axis => FALSE),
+        y2 => 600,
+        id => 'photo',
+       ) AS photo
+) CROSS JOIN (
+    FROM boxes
+    |> AGGREGATE mark_rect(
+        x => x(x0, scale => scale(domain => [0, 800])),
+        x2 => x1,
+        y => y(y0, scale => scale(domain => [0, 600])),
+        y2 => y1,
+        fill_opacity => 0.1,
+        stroke => value(if(id = selected, 'orange', 'white')),
+        id => 'boxes',
+        keys => ['id', 'x0', 'y0', 'x1', 'y1'],
+       ) AS rects
+) CROSS JOIN (
+    FROM boxes
+    |> WHERE id = selected
+    |> CROSS JOIN UNNEST(['x0y0', 'x1y0', 'x0y1', 'x1y1']) AS corner
+    |> AGGREGATE mark_symbol(
+        x => x(
+            if(starts_with(corner, 'x0'), x0, x1),
+            scale => scale(domain => [0, 800]),
+        ),
+        y => y(
+            if(ends_with(corner, 'y0'), y0, y1),
+            scale => scale(domain => [0, 600]),
+        ),
+        fill => 'orange',
+        size => 100,
+        shape => 'square',
+        id => 'handles',
+        keys => ['id', 'corner', 'x0', 'y0', 'x1', 'y1'],
+       ) AS grips
+)
+|> SELECT layer(photo, rects, grips, width => 640, height => 480) AS chart
+```
+
+## A pen on an image
+
+Click on the image to add a corner to a shape, and double-click to close it. One pattern cuts
+the clicks into shapes, one match for each. The finish is optional in it, so the outline of a
+shape in progress grows with each click, and the click after a double click starts the next
+shape. A closed shape draws back to its first corner.
+
+```{avenger-sql}
+-- One row for each shape: its corners in the order of their clicks, and whether it is closed.
+CREATE TEMP TABLE shapes (
+    shape INT64,
+    corners ARRAY<STRUCT<x FLOAT64, y FLOAT64>>,
+    closed BOOL,
+) AS (
+    FROM avenger.events
+    |> WHERE type IN ('click', 'double_click') AND inverted.sheet IS NOT NULL
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES
+            min(seq) AS shape,
+            array_agg(
+                STRUCT(corner.inverted.sheet.x AS x, corner.inverted.sheet.y AS y),
+                ORDER BY corner.seq
+            ) AS corners,
+            count(finish.seq) > 0 AS closed,
+        PATTERN (corner+ finish?)
+        DEFINE corner AS type = 'click', finish AS type = 'double_click'
+       )
+);
+
+FROM (
+    FROM UNNEST(
+        [
+            'https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png',
+        ],
+    ) AS file
+    |> AGGREGATE mark_image(
+        image => file,
+        x => x(0, scale => scale(domain => [0, 800]), axis => FALSE),
+        x2 => 800,
+        y => y(0, scale => scale(domain => [0, 600]), axis => FALSE),
+        y2 => 600,
+        id => 'sheet',
+       ) AS sheet
+) CROSS JOIN (
+    FROM shapes
+    |> EXTEND if(closed, array_concat(corners, [corners[0]]), corners) AS outline
+    |> CROSS JOIN UNNEST(outline) AS c WITH OFFSET AS n
+    |> AGGREGATE mark_line(
+        x => x(c.x, scale => scale(domain => [0, 800])),
+        y => y(c.y, scale => scale(domain => [0, 600])),
+        order => n,
+        detail => shape,
+        stroke => 'orange',
+        stroke_width => 2,
+       ) AS outlines
+) CROSS JOIN (
+    FROM shapes
+    |> CROSS JOIN UNNEST(corners) AS c
+    |> AGGREGATE mark_symbol(
+        x => x(c.x, scale => scale(domain => [0, 800])),
+        y => y(c.y, scale => scale(domain => [0, 600])),
+        fill => 'orange',
+       ) AS dots
+)
+|> SELECT layer(sheet, outlines, dots, width => 640, height => 480) AS chart
+```
+
+## A game of pairs
+
+Sixteen cards lie face down. Click a card to turn it, and then another: two cards of one symbol
+stay face up, and two others turn back after a second. A turn is a pattern of two clicks, each
+on a card that is face down, since the keys of a card hold whether its pair is found. A clock on
+a schedule, ten times a second, turns the cards back: `fresh` reads it, and changes twice in a
+turn, so the clock runs no chart between the two.
+
+```{avenger-sql}
+DECLARE pair_beat TIMESTAMP;
+DECLARE fresh BOOL;
+
+SET pair_beat = current_timestamp() OPTIONS (every = 100);
+
+-- The deck: sixteen cards in four rows, each symbol twice.
+CREATE TEMP TABLE deck AS (
+    FROM UNNEST(
+        ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'E', 'A', 'H', 'C', 'G', 'B', 'D', 'F'],
+    ) AS symbol WITH OFFSET AS card
+    |> SELECT card, symbol, mod(card, 4) AS col, div(card, 4) AS line
+);
+
+-- The turns: a click on a card that is face down, then a click on another one.
+CREATE TEMP TABLE turns AS (
+    FROM avenger.events
+    |> WHERE type = 'click' AND mark = 'cards' AND NOT keys.cards.matched
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES
+            min(seq) AS turn,
+            max(ts) AS turned,
+            any_value(one.keys.cards.card) AS a,
+            any_value(other.keys.cards.card) AS b,
+        PATTERN (one other?)
+        DEFINE one AS TRUE, other AS keys.cards.card != prev(keys.cards.card)
+       )
+);
+
+-- The pairs that a turn found: its two cards show one symbol.
+CREATE TEMP TABLE pairs AS (
+    FROM turns
+    |> JOIN deck AS da ON da.card = a
+    |> JOIN deck AS db ON db.card = b
+    |> WHERE da.symbol = db.symbol
+    |> SELECT a, b
+);
+
+-- Whether the latest turn still shows its cards: it has one card, or its second card is under
+-- a second old.
+SET fresh = (
+    FROM turns
+    |> ORDER BY turn DESC
+    |> LIMIT 1
+    |> SELECT b IS NULL OR timestamp_diff(pair_beat, turned, MILLISECOND) < 1000
+);
+
+-- The cards of the latest turn, while it is fresh.
+CREATE TEMP TABLE shown AS (
+    FROM turns
+    |> ORDER BY turn DESC
+    |> LIMIT 1
+    |> WHERE fresh
+    |> CROSS JOIN UNNEST([a, b]) AS turned_card
+    |> SELECT turned_card
+);
+
+-- The cards: a found card stays face up, and so do the cards of the latest turn while it is
+-- fresh.
+CREATE TEMP TABLE cards (
+    card INT64,
+    symbol STRING,
+    col INT64,
+    line INT64,
+    matched BOOL,
+    up BOOL,
+) AS (
+    FROM deck
+    |> LEFT JOIN (
+        FROM pairs
+        |> CROSS JOIN UNNEST([a, b]) AS found
+        |> SELECT found
+       ) ON found = card
+    |> LEFT JOIN shown ON turned_card = card
+    |> SELECT
+        card,
+        symbol,
+        col,
+        line,
+        found IS NOT NULL AS matched,
+        found IS NOT NULL OR turned_card IS NOT NULL AS up,
+);
+
+-- The backs of the cards and the faces of the cards that are up, in one plot: each query names
+-- the domain of its scales. A face-down card has no text over it, so a click reaches the card.
+FROM (
+    FROM cards
+    |> EXTEND CASE WHEN matched THEN 'gold' WHEN up THEN '#eeeeee' ELSE 'steelblue' END AS shade
+    |> AGGREGATE mark_rect(
+        x => x(col, scale => scale(domain => [0, 4]), axis => FALSE),
+        x2 => col + 1,
+        y => y(3 - line, scale => scale(domain => [0, 4]), axis => FALSE),
+        y2 => 4 - line,
+        fill => value(shade),
+        stroke => 'white',
+        id => 'cards',
+        keys => ['card', 'matched'],
+       ) AS backs
+) CROSS JOIN (
+    FROM cards
+    |> WHERE up
+    |> AGGREGATE mark_text(
+        x => x(col + 0.5, scale => scale(domain => [0, 4]), axis => FALSE),
+        y => y(3.5 - line, scale => scale(domain => [0, 4]), axis => FALSE),
+        text => symbol,
+        size => 28,
+        color => 'black',
+       ) AS faces
+)
+|> SELECT layer(backs, faces, width => 320, height => 320) AS board
+```
+
+```{avenger-sql}
+FROM turns
+|> AGGREGATE countif(b IS NOT NULL) AS tries
+|> SELECT format('%d turns', tries) AS label
+|> AGGREGATE mark_text(text => label) AS chart
+```
+
+## A game of a bird and pipes
+
+Click the sky or press the space bar to start. The bird falls, and each click or press throws
+it up. Pipes come from the right, each with its opening at a height of its own, and the number
+counts the pipes that the bird passed. A crash stops the game, and one more click or press
+returns to the start.
+
+Three statements on a schedule drive the game. `moment` is the time of each frame of a game in
+progress, which moves the pipes and the bird. `gap` takes a new chance at the start of a game
+and every second and a half after, and each of its rows in the table of events is a pipe: the
+time of the row is when the pipe was made, and its value is the height of its opening. Both are
+enabled only while a game is in progress, so outside a game neither runs. `crashed` is computed
+in each frame and writes a row when it changes, so the crash stays among the events after the
+frame of the collision. One pattern over the clicks, the presses of the space bar, and the
+crashes finds the game: a click or a press that starts it, those that flap, a crash, and one
+that dismisses it. Each flap throws the bird up at one speed, so its height is a sum over the
+times between its flaps, with no state between frames.
+
+```{avenger-sql}
+DECLARE moment TIMESTAMP;
+DECLARE gap FLOAT64;
+DECLARE crashed BOOL DEFAULT FALSE;
+DECLARE phase STRING;
+DECLARE since TIMESTAMP;
+
+-- The latest game: a click on the sky or a press of the space bar starts it, each later one
+-- flaps, a crash ends it, and one more dismisses it. The table declares its columns, since the
+-- chart below reads it and its query names the mark of the sky.
+CREATE TEMP TABLE latest_game (
+    began TIMESTAMP,
+    ended TIMESTAMP,
+    flaps ARRAY<TIMESTAMP>,
+    dismissed BOOL,
+) AS (
+    FROM avenger.events
+    |> WHERE (type = 'click' AND inverted.sky IS NOT NULL)
+        OR (type = 'key_press' AND key = 'Space')
+        OR (variable = 'crashed' AND value.crashed)
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES
+            max(seq) AS last_seq,
+            min(go.ts) AS began,
+            max(crash.ts) AS ended,
+            array_agg(flap.ts ORDER BY flap.seq) AS flaps,
+            count(back.seq) > 0 AS dismissed,
+        PATTERN (go flap* (crash back?)?)
+        DEFINE
+            go AS type != 'set',
+            flap AS type != 'set',
+            crash AS type = 'set',
+            back AS type != 'set',
+       )
+    |> ORDER BY last_seq DESC
+    |> LIMIT 1
+    |> SELECT began, ended, flaps, dismissed
+);
+
+SET since = (
+    FROM latest_game
+    |> WHERE NOT dismissed
+    |> SELECT began
+);
+SET phase = CASE
+    WHEN since IS NULL THEN 'ready'
+    WHEN (
+        FROM latest_game
+        |> SELECT ended
+    ) IS NULL THEN 'playing'
+    ELSE 'over'
+END;
+
+-- The time of each frame of a game in progress, and a new chance at the start of a game and
+-- every second and a half after, whose rows are the pipes. Outside a game, neither runs.
+SET moment = current_timestamp() OPTIONS (every = 'frame', enabled = phase = 'playing');
+SET gap = rand()
+OPTIONS (every = 1500, enabled = phase = 'playing', immediate = TRUE, events = TRUE);
+
+-- The game in progress or over, with its clock, which stops at the crash, and no row at the
+-- start.
+CREATE TEMP TABLE game AS (
+    FROM latest_game
+    |> WHERE NOT dismissed
+    |> SELECT
+        began,
+        ended,
+        ifnull(ended, moment) AS clock,
+        array_concat([began], ifnull(flaps, [])) AS flaps,
+);
+
+-- The bird: each flap throws it up at one speed, so its height is a sum over its flaps. Its
+-- foot and its head are the bottom and the top of the box that its mark draws.
+CREATE TEMP TABLE bird AS (
+    FROM game
+    |> CROSS JOIN UNNEST(flaps) AS flapped WITH OFFSET AS n
+    |> WHERE flapped <= clock
+    |> EXTEND timestamp_diff(ifnull(lead(flapped) OVER (ORDER BY n), clock), flapped, MILLISECOND)
+        / 1000 AS secs
+    |> AGGREGATE ifnull(50 + sum(56 * secs - 60 * secs * secs), 50) AS height
+    |> SELECT height - 2.7 AS foot, height + 2.7 AS head
+);
+
+-- The pipes: each new value of `gap` since the game began is a pipe, made at the right edge
+-- with its opening there. One aggregate keeps the pipes of the game, so a frame reads no
+-- other row.
+CREATE TEMP TABLE pipes AS (
+    FROM avenger.events
+    |> WHERE variable = 'gap' AND ts >= since
+    |> AGGREGATE array_agg(STRUCT(ts AS made, 30 + 40 * value.gap AS middle) ORDER BY seq) AS made
+    |> CROSS JOIN UNNEST(made) AS pipe
+    |> CROSS JOIN game
+    |> WHERE pipe.made <= clock
+    |> SELECT pipe.middle, 100 - 25 * timestamp_diff(clock, pipe.made, MILLISECOND) / 1000 AS edge
+);
+
+-- A crash: the bird touches an edge of the sky or a wall of a pipe. The bird is the box that
+-- its mark draws, from 23 to 27 and from its foot to its head, and the walls are those that the
+-- marks of a pipe draw, so the test and the picture agree at any size of the chart.
+SET crashed = phase = 'playing'
+    AND (
+        FROM bird
+        |> LEFT JOIN pipes ON edge < 27 AND edge + 8 > 23
+        |> AGGREGATE logical_or(
+            foot < 0 OR head > 100 OR ifnull(foot < middle - 15.6 OR head > middle + 15.6, FALSE),
+           )
+    ) OPTIONS (every = 'frame', events = TRUE);
+
+CREATE TEMP TABLE words AS (
+    FROM UNNEST(
+        [
+            STRUCT(
+                CAST((
+                    FROM pipes
+                    |> AGGREGATE countif(edge + 8 < 23)
+                ) AS STRING) AS label,
+                92 AS level,
+                phase != 'ready' AS shown,
+            ),
+            STRUCT('Click to start' AS label, 55 AS level, phase = 'ready' AS shown),
+            STRUCT('Game over' AS label, 55 AS level, phase = 'over' AS shown),
+        ],
+    )
+    |> WHERE shown
+);
+
+FROM (
+    FROM UNNEST([100]) AS far
+    |> AGGREGATE mark_rect(
+        x => x(0, scale => scale(domain => [0, 100]), axis => FALSE),
+        x2 => far,
+        y => y(0, scale => scale(domain => [0, 100]), axis => FALSE),
+        y2 => far,
+        fill => 'lightskyblue',
+        id => 'sky',
+       ) AS sky
+) CROSS JOIN (
+    FROM pipes
+    |> WHERE edge > -8
+    |> AGGREGATE layer(
+        mark_rect(
+            x => x(edge, scale => scale(domain => [0, 100]), axis => FALSE),
+            x2 => edge + 8,
+            y => y(0, scale => scale(domain => [0, 100]), axis => FALSE),
+            y2 => middle - 15.6,
+            fill => 'seagreen',
+        ),
+        mark_rect(
+            x => x(edge, scale => scale(domain => [0, 100]), axis => FALSE),
+            x2 => edge + 8,
+            y => y(middle + 15.6, scale => scale(domain => [0, 100]), axis => FALSE),
+            y2 => 100,
+            fill => 'seagreen',
+        ),
+       ) AS walls
+) CROSS JOIN (
+    FROM bird
+    |> AGGREGATE mark_rect(
+        x => x(23, scale => scale(domain => [0, 100]), axis => FALSE),
+        x2 => 27,
+        y => y(foot, scale => scale(domain => [0, 100]), axis => FALSE),
+        y2 => head,
+        fill => 'gold',
+        corner_radius => 4,
+       ) AS flyer
+) CROSS JOIN (
+    FROM words
+    |> AGGREGATE mark_text(
+        x => x(50, scale => scale(domain => [0, 100]), axis => FALSE),
+        y => y(level, scale => scale(domain => [0, 100]), axis => FALSE),
+        text => label,
+        size => 20,
+        color => 'black',
+       ) AS notes
+)
+|> SELECT layer(sky, walls, flyer, notes, width => 480, height => 360) AS chart
+```

@@ -13,8 +13,10 @@
 
 mod build;
 mod data;
+mod events;
 mod expr;
 mod formats;
+mod held;
 mod highlight;
 mod lifting;
 mod match_recognize;
@@ -32,6 +34,8 @@ mod selection_checks;
 mod set;
 mod transforms;
 
+use std::sync::Arc;
+
 use avenger_sql_syntax::{ast, ast::AstNode, Fix, SyntaxNode, TextEdit, TextRange};
 use datafusion::{
     common::{DFSchema, DataFusionError, ExprSchema},
@@ -40,13 +44,19 @@ use datafusion::{
 
 pub use data::analyze_data;
 pub(crate) use data::{script_targets, StatementTarget};
+pub use events::{EventFacet, EventMark};
+pub use held::{
+    reads_new_events, replace_held, scheduled_reads, Held, NewEvents, ScheduledRows, Tick,
+    NEW_EVENTS, PREVIOUS,
+};
 pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
     MatchRecognizePart, Model, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
 };
 pub use print::{Lifted, LiftedOperator};
 pub use script::{
-    is_variable_placeholder, statement_placeholder, variable_placeholder, WidgetVariable,
+    is_variable_placeholder, previous_placeholder, statement_placeholder, variable_placeholder,
+    Every, WidgetVariable,
 };
 pub use selection::{placeholder as selection_placeholder, resolution_name, Selection};
 
@@ -154,6 +164,19 @@ pub struct Analysis {
     /// The warnings of the analysis: texts that run but likely do not do what they mean, such as
     /// a mark that filters by a selection that it writes.
     pub warnings: Vec<Diagnostic>,
+    /// The ranges of the reads of [`EVENTS`] and of [`NEW_EVENTS`], in the order of the text. A
+    /// script without one needs no log of events.
+    pub event_reads: Vec<TextRange>,
+    /// The marks of the script that have an `id`, in the order of the text: a read of
+    /// [`EVENTS`] holds the fields of those that its statement names in `keys` and `inverted`.
+    pub event_marks: Vec<EventMark>,
+    /// The facets of the script that have an `id`, in the order of the text: a read of
+    /// [`EVENTS`] holds the fields of those that its statement names in `facet`.
+    pub event_facets: Vec<EventFacet>,
+    /// The variables of the script whose `SET`s with a schedule ask for the rows of their new
+    /// values, each with its name, as its `DECLARE` writes it, and its type: a read of
+    /// [`EVENTS`] holds the values of those that its statement names in `value`.
+    pub event_variables: Vec<(String, datafusion::arrow::datatypes::DataType)>,
     /// What the script's charts write and what its statements read of the names that its parts
     /// share, in the order of their kinds: each tool and each widget that writes a selection,
     /// each read of a selection, and each widget that sets a variable. They tell the parts of
@@ -187,6 +210,13 @@ pub enum SharedUseKind {
 /// temporary table, no table of a data script, and no table of the catalog has the name. The
 /// table reads no source, so a query over it runs where no table is at hand.
 pub const ONE_ROW: &str = "one_row";
+
+/// The path of the built-in table of the events of a document's charts, in the reserved schema
+/// `avenger`: a row for each event that the apps of the charts capture, in the order of arrival.
+/// A read of it has the columns of [`avenger_chart::events::SCRIPT_COLUMNS`] after `seq`. A host
+/// that captures events gives the catalog the table of its log under this path, and without one
+/// the table has no row.
+pub const EVENTS: [&str; 2] = ["avenger", "events"];
 
 /// Values of a script's variables, by name, that take the place of their own values.
 pub type Overrides = std::collections::HashMap<String, datafusion::scalar::ScalarValue>;
@@ -232,11 +262,137 @@ pub enum StatementPlan {
         name: String,
         id: String,
         plan: LogicalPlan,
+        /// The schedule of a `SET` with `OPTIONS (every = ...)`, which a host that keeps the
+        /// script open runs again. The plans of one such `SET` of several variables stand side
+        /// by side with one schedule and the range of their statement.
+        every: Option<Every>,
+        /// Whether the schedule asks for a row of the table of events for each new value,
+        /// with `events = TRUE`.
+        events: bool,
+        /// Whether the schedule asks for a run in the tick where the statement is enabled,
+        /// with `immediate = TRUE`.
+        immediate: bool,
+        /// The plan of the condition `enabled` of the schedule, of one row and one column of
+        /// a `BOOL`, as the plan of the value is, or `None` for a statement that is always
+        /// enabled. A host computes it at each tick, at the place of the statement, and runs
+        /// the statement only while it is true. A period starts in the tick where it turns
+        /// true.
+        enabled: Option<LogicalPlan>,
+    },
+    /// A temporary table with a schedule, a `CREATE TEMP TABLE` with `OPTIONS (every = ...)`:
+    /// the plan of its query, which a host that keeps the script open runs at each tick, and
+    /// whose rows the table holds until the next. The plans of the script read the rows of the
+    /// table through [`ScheduledRows`], by its name: the rows that it holds, and the rows that
+    /// it held when the latest tick began, which its own plan reads.
+    Table {
+        name: String,
+        /// The columns of the table, of its column list.
+        schema: datafusion::arrow::datatypes::SchemaRef,
+        plan: LogicalPlan,
+        every: Every,
+        /// Whether the schedule asks for a run in the tick where the statement is enabled,
+        /// with `immediate = TRUE`.
+        immediate: bool,
+        /// The plan of the condition `enabled` of the schedule, as that of a `SET` is.
+        enabled: Option<LogicalPlan>,
     },
     /// A statement that defines a name for the statements after it: a temporary table, a
     /// temporary function, or an import, which the pass inlines, or a table of files, which
     /// [`Analysis::file_tables`] holds.
     Definition,
+}
+
+impl StatementPlan {
+    /// The plans of the statement: its plan, and the plan of each option of its schedule
+    /// that is an expression. A statement reads what each of them reads.
+    pub(crate) fn plans(&self) -> impl Iterator<Item = &LogicalPlan> {
+        let (plan, every, enabled) = match self {
+            StatementPlan::Query(plan) => (Some(plan), None, None),
+            StatementPlan::Variable {
+                plan,
+                every,
+                enabled,
+                ..
+            } => (Some(plan), every.as_ref(), enabled.as_ref()),
+            StatementPlan::Table {
+                plan,
+                every,
+                enabled,
+                ..
+            } => (Some(plan), Some(every), enabled.as_ref()),
+            StatementPlan::Definition => (None, None, None),
+        };
+        let every = every.and_then(|every| match every {
+            Every::Plan(plan) => Some(plan),
+            Every::Millis(_) | Every::Frame => None,
+        });
+        plan.into_iter().chain(every).chain(enabled)
+    }
+}
+
+/// A temporary table with a schedule, as the pass knows it before it plans a statement: its
+/// name, the index of its statement, the range of its name there, and the stand-ins of its
+/// rows, which have the columns of its column list.
+#[derive(Clone, Debug)]
+pub(crate) struct ScheduledTable {
+    name: String,
+    statement: usize,
+    definition: TextRange,
+    /// Whether the statement gives the columns of the table. A read of a table without them
+    /// has an error at the statement, and none of its own.
+    typed: bool,
+    now: Arc<dyn datafusion::catalog::TableProvider>,
+    previous: Arc<dyn datafusion::catalog::TableProvider>,
+}
+
+/// The temporary tables with a schedule of `stmts`, from their column lists, before the pass:
+/// a statement above a table reads the rows of its tick before, and each round of the pass
+/// reads the same columns. The first table of a name is the table of the name.
+fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
+    use avenger_sql_syntax::ast::CreateStmt;
+    let mut tables: Vec<ScheduledTable> = Vec::new();
+    for (statement, stmt) in stmts.iter().enumerate() {
+        let ast::Stmt::CreateTableStmt(create) = stmt else {
+            continue;
+        };
+        if !(create.options()).is_some_and(|options| script::names_every(options.syntax())) {
+            continue;
+        }
+        let Some(path) = create.name_path() else {
+            continue;
+        };
+        let Some(names) = path.names() else {
+            continue;
+        };
+        let name = names.join(".");
+        if tables
+            .iter()
+            .any(|table| table.name.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        // The pass reports the errors of the columns where it plans the statement, and the
+        // error of a statement without its columns, whose reads have no columns to check.
+        let list = create.column_list();
+        let mut ignored = Vec::new();
+        let fields: Vec<_> = (list.iter())
+            .flat_map(|list| crate::data::column_list(list, &mut ignored))
+            .map(|column| column.field.with_nullable(true))
+            .collect();
+        let schema = Arc::new(datafusion::arrow::datatypes::Schema::new(fields));
+        let rows = |tick| -> Arc<dyn datafusion::catalog::TableProvider> {
+            Arc::new(ScheduledRows::new(name.clone(), tick, schema.clone()))
+        };
+        tables.push(ScheduledTable {
+            statement,
+            definition: path.syntax().text_range(),
+            typed: list.is_some(),
+            now: rows(Tick::Now),
+            previous: rows(Tick::Previous),
+            name,
+        });
+    }
+    tables
 }
 
 impl Analysis {
@@ -320,10 +476,15 @@ impl Analysis {
         overrides: &Overrides,
     ) -> datafusion::common::Result<PlannedQuery> {
         let part = self.part(at);
-        let before = (self.statements[..at].iter()).filter(|statement| {
-            matches!(&statement.plan, StatementPlan::Variable { name, .. } if part.variables.contains(name))
-        });
-        let variables = self.bind(before, tables, ctx, overrides).await?;
+        let before = (self.statements[..at].iter().enumerate())
+            .filter(|(index, statement)| match &statement.plan {
+                StatementPlan::Variable { name, .. } => part.variables.contains(name),
+                StatementPlan::Table { .. } => part.statements.contains(index),
+                _ => false,
+            })
+            .map(|(_, statement)| statement);
+        let bound = self.bind(before, tables, ctx, overrides).await?;
+        let (variables, held) = Bound::split(bound);
         let StatementPlan::Query(plan) = &self.statements[at].plan else {
             unreachable!("a query");
         };
@@ -372,8 +533,124 @@ impl Analysis {
             variable_reads: variable_reads(&self.statements[..at], &plan),
             plan,
             variables,
+            tables: held,
+            schedules: self.schedules(tables, ctx, overrides).await?,
             widget_variables: self.widget_variables.clone(),
         })
+    }
+
+    /// The statements of the script with a schedule, its `SET`s and its temporary tables, by
+    /// the indices of the first and past the last plan of each, with the indices of the
+    /// statements before it that it reads: those of its part, and every statement of its own
+    /// variables with their parts.
+    fn scheduled(&self) -> Vec<(std::ops::Range<usize>, std::collections::BTreeSet<usize>)> {
+        let mut scheduled = Vec::new();
+        let mut first = 0;
+        while first < self.statements.len() {
+            let statement = &self.statements[first];
+            if !matches!(
+                &statement.plan,
+                StatementPlan::Variable { every: Some(_), .. } | StatementPlan::Table { .. }
+            ) {
+                first += 1;
+                continue;
+            }
+            let plans = (self.statements[first..].iter())
+                .take_while(|other| other.range == statement.range)
+                .count();
+            let mut before = std::collections::BTreeSet::new();
+            for at in first..first + plans {
+                before.extend(self.part(at).statements);
+                let StatementPlan::Variable { name, .. } = &self.statements[at].plan else {
+                    continue;
+                };
+                for (index, earlier) in self.statements[..first].iter().enumerate() {
+                    let own = matches!(
+                        &earlier.plan,
+                        StatementPlan::Variable { name: other, .. } if other == name
+                    );
+                    if own {
+                        before.extend(self.part(index).statements);
+                    }
+                }
+            }
+            before.retain(|index| *index < first);
+            scheduled.push((first..first + plans, before));
+            first += plans;
+        }
+        scheduled
+    }
+
+    /// The statements of the script with a schedule, as [`PlannedQuery::schedules`] holds
+    /// them. One run evaluates the statements that they read, and each of them that runs at
+    /// the first tick, once, in the order of the script.
+    async fn schedules(
+        &self,
+        tables: &crate::data::ScriptTables,
+        ctx: &datafusion::prelude::SessionContext,
+        overrides: &Overrides,
+    ) -> datafusion::common::Result<Vec<PlannedSchedule>> {
+        let scheduled = self.scheduled();
+        if scheduled.is_empty() {
+            return Ok(Vec::new());
+        }
+        let indices: Vec<usize> = (scheduled.iter())
+            .flat_map(|(plans, before)| before.iter().copied().chain(plans.clone()))
+            .collect::<std::collections::BTreeSet<usize>>()
+            .into_iter()
+            .filter(|index| {
+                matches!(
+                    self.statements[*index].plan,
+                    StatementPlan::Variable { .. } | StatementPlan::Table { .. }
+                )
+            })
+            .collect();
+        let statements = indices.iter().map(|index| &self.statements[*index]);
+        let bound = self.bind(statements, tables, ctx, overrides).await?;
+        let of = |wanted: &dyn Fn(usize) -> bool| -> Vec<PlannedVariable> {
+            (indices.iter().zip(&bound))
+                .filter(|(index, _)| wanted(**index))
+                .filter_map(|(_, bound)| match bound {
+                    Bound::Variable(variable) => Some(variable.clone()),
+                    Bound::Table(_) => None,
+                })
+                .collect()
+        };
+        let table = |at: usize| {
+            (indices.iter().zip(&bound)).find_map(|(index, bound)| match bound {
+                Bound::Table(table) if *index == at => Some(table.clone()),
+                _ => None,
+            })
+        };
+        Ok(scheduled
+            .iter()
+            .map(|(plans, before)| {
+                let variables = of(&|index| before.contains(&index));
+                match table(plans.start) {
+                    Some(table) => PlannedSchedule {
+                        every: table.every.clone(),
+                        enabled: table.enabled.clone(),
+                        immediate: table.immediate,
+                        events: false,
+                        variables,
+                        sets: Vec::new(),
+                        table: Some(table),
+                    },
+                    None => {
+                        let sets = of(&|index| plans.contains(&index));
+                        PlannedSchedule {
+                            every: sets[0].every.clone().expect("the SET has a schedule"),
+                            enabled: sets[0].enabled.clone(),
+                            immediate: sets[0].immediate,
+                            events: sets[0].events,
+                            variables,
+                            sets,
+                            table: None,
+                        }
+                    }
+                }
+            })
+            .collect())
     }
 
     /// The index among the statements of the query whose statement has the range `statement`.
@@ -400,15 +677,15 @@ impl Analysis {
         let mut queue = vec![at];
         while let Some(index) = queue.pop() {
             let statement = &self.statements[index];
-            if let StatementPlan::Query(plan) | StatementPlan::Variable { plan, .. } =
-                &statement.plan
-            {
+            for plan in statement.plan.plans() {
                 for read in placeholders(plan) {
                     let variable =
                         self.statements[..at]
                             .iter()
                             .find_map(|before| match &before.plan {
-                                StatementPlan::Variable { name, id, .. } if *id == read => {
+                                StatementPlan::Variable { name, id, .. }
+                                    if *id == read || previous_id(name) == read =>
+                                {
                                     Some(name)
                                 }
                                 _ => None,
@@ -470,10 +747,11 @@ impl Analysis {
             return Vec::new();
         };
         let mut tables = std::collections::BTreeSet::new();
-        for index in self.part(at).statements {
-            if let StatementPlan::Query(plan) | StatementPlan::Variable { plan, .. } =
-                &self.statements[index].plan
-            {
+        // The part of the query, and the `SET`s with a schedule, which every query plans.
+        let scheduled = (self.scheduled().into_iter())
+            .flat_map(|(plans, before)| before.into_iter().chain(plans));
+        for index in self.part(at).statements.into_iter().chain(scheduled) {
+            for plan in self.statements[index].plan.plans() {
                 tables.extend(crate::data::script_tables(plan));
             }
         }
@@ -498,7 +776,7 @@ impl Analysis {
         let statements = &self.statements[..last];
         let mut variables: Vec<(String, datafusion::scalar::ScalarValue)> = Vec::new();
         let bound = (self.bind(statements.iter(), tables, ctx, overrides)).await?;
-        for PlannedVariable { name, value, .. } in bound {
+        for PlannedVariable { name, value, .. } in Bound::split(bound).0 {
             // A `SET` gives the variable of its `DECLARE` a new value, in its place.
             match variables.iter_mut().find(|(other, _)| *other == name) {
                 Some((_, current)) => *current = value,
@@ -514,7 +792,10 @@ impl Analysis {
         let last = self.last_query().unwrap_or(self.statements.len());
         let mut tables = std::collections::BTreeSet::new();
         for statement in &self.statements[..last] {
-            if let StatementPlan::Variable { plan, .. } = &statement.plan {
+            if matches!(statement.plan, StatementPlan::Query(_)) {
+                continue;
+            }
+            for plan in statement.plan.plans() {
                 tables.extend(crate::data::script_tables(plan));
             }
         }
@@ -527,27 +808,99 @@ impl Analysis {
             .rposition(|statement| matches!(statement.plan, StatementPlan::Query(_)))
     }
 
-    /// The variables of `statements`, one for each `DECLARE` and each `SET`, in their order:
-    /// each with its value, evaluated in `ctx` with the values before it bound, or the value of
-    /// `overrides` for a variable that it names. The plans read `tables` in place of the
+    /// The variables and the tables with a schedule of `statements`, one for each `DECLARE`,
+    /// each `SET`, and each table, in their order. A variable has its value, evaluated in
+    /// `ctx` with the values before it bound, or the value of `overrides` for a variable that
+    /// it names. A table has the rows of one run of its query, which reads no row of a tick
+    /// before, and the plans after it read those rows. The plans read `tables` in place of the
     /// placeholders of the script's own tables of files.
+    ///
+    /// The run is the first tick of the script, so a statement with a schedule runs only
+    /// when [`Every::runs_first`] holds for it and its condition `enabled` is true, with the
+    /// values and the rows above it. A `SET` that does not run gives its variable the value
+    /// that the variable has before it, and a table that does not run has no row.
     async fn bind<'a>(
         &self,
         statements: impl Iterator<Item = &'a Statement>,
         tables: &crate::data::ScriptTables,
         ctx: &datafusion::prelude::SessionContext,
         overrides: &Overrides,
-    ) -> datafusion::common::Result<Vec<PlannedVariable>> {
+    ) -> datafusion::common::Result<Vec<Bound>> {
         use datafusion::scalar::ScalarValue;
         let mut values: std::collections::HashMap<String, ScalarValue> = Default::default();
         let mut variables = Vec::new();
+        // The tables of the statements so far, as the plans after them read their rows.
+        let mut held: Vec<PlannedTable> = Vec::new();
+        // The values of the statement at hand, which the plans after the statement read: the
+        // values of one `SET` of several variables all read the values before the statement.
+        let mut assigned: Vec<(String, ScalarValue)> = Vec::new();
+        let mut at = None;
+        // Whether the statement at hand is enabled, which its plans share.
+        let mut on = true;
         for statement in statements {
-            if let StatementPlan::Variable { name, id, plan } = &statement.plan {
+            if at != Some(statement.range) {
+                values.extend(assigned.drain(..));
+                at = Some(statement.range);
+                on = match &statement.plan {
+                    StatementPlan::Variable {
+                        enabled: Some(enabled),
+                        ..
+                    } => {
+                        let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
+                        holds(enabled, &values, ctx).await?
+                    }
+                    StatementPlan::Table {
+                        name,
+                        schema,
+                        enabled: Some(enabled),
+                        ..
+                    } => {
+                        // The table of the statement has no row before its first run.
+                        let mut held = held.clone();
+                        held.push(PlannedTable {
+                            name: name.clone(),
+                            schema: schema.clone(),
+                            plan: enabled.clone(),
+                            every: Every::Frame,
+                            immediate: false,
+                            enabled: None,
+                            rows: Vec::new(),
+                        });
+                        let enabled = with_rows(&with_tables(enabled, tables)?, &held)?;
+                        holds(enabled, &values, ctx).await?
+                    }
+                    _ => true,
+                };
+            }
+            if let StatementPlan::Variable {
+                name,
+                id,
+                plan,
+                every,
+                events,
+                immediate,
+                enabled,
+            } = &statement.plan
+            {
                 let plan = with_tables(plan, tables)?;
-                let value = match overrides.get(name) {
-                    Some(value) => value.clone(),
-                    None => {
-                        let bound = plan.clone().with_param_values(param_values(&values))?;
+                // The value of the variable before a `SET` that waits for its first period,
+                // or that is not enabled.
+                let runs = |every: &Every| on && every.runs_first(*immediate);
+                let waits = every.as_ref().is_some_and(|every| !runs(every));
+                let before = (variables.iter().rev())
+                    .find_map(|bound| match bound {
+                        Bound::Variable(variable) if variable.name == *name => {
+                            Some(&variable.value)
+                        }
+                        _ => None,
+                    })
+                    .filter(|_| waits);
+                let value = match (overrides.get(name), before) {
+                    (Some(value), _) => value.clone(),
+                    (None, Some(before)) => before.cast_to(plan.schema().field(0).data_type())?,
+                    (None, None) => {
+                        let bound = with_rows(&plan, &held)?;
+                        let bound = bound.with_param_values(param_values(&values))?;
                         let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
                         match batches.iter().find(|batch| batch.num_rows() > 0) {
                             Some(batch) => ScalarValue::try_from_array(batch.column(0), 0)?,
@@ -555,13 +908,60 @@ impl Analysis {
                         }
                     }
                 };
-                values.insert(id.clone(), value.clone());
-                variables.push(PlannedVariable {
+                assigned.push((id.clone(), value.clone()));
+                if every.is_none() {
+                    // The value of the tick before, before the first tick of a schedule.
+                    assigned.push((previous_id(name), value.clone()));
+                }
+                variables.push(Bound::Variable(PlannedVariable {
                     name: name.clone(),
                     id: id.clone(),
                     plan,
                     value,
-                });
+                    every: every.clone(),
+                    events: *events,
+                    immediate: *immediate,
+                    enabled: enabled.clone(),
+                }));
+            }
+            if let StatementPlan::Table {
+                name,
+                schema,
+                plan,
+                every,
+                immediate,
+                enabled,
+            } = &statement.plan
+            {
+                let plan = with_tables(plan, tables)?;
+                let batches = match on && every.runs_first(*immediate) {
+                    true => {
+                        let bound = with_rows(&plan, &held)?;
+                        let bound = bound.with_param_values(param_values(&values))?;
+                        ctx.execute_logical_plan(bound).await?.collect().await?
+                    }
+                    false => Vec::new(),
+                };
+                let rows = (batches.into_iter())
+                    .filter(|batch| batch.num_rows() > 0)
+                    .map(|batch| {
+                        datafusion::arrow::array::RecordBatch::try_new(
+                            schema.clone(),
+                            batch.columns().to_vec(),
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let table = PlannedTable {
+                    name: name.clone(),
+                    schema: schema.clone(),
+                    plan,
+                    every: every.clone(),
+                    immediate: *immediate,
+                    enabled: enabled.clone(),
+                    rows,
+                };
+                held.push(table.clone());
+                variables.push(Bound::Table(table));
             }
         }
         Ok(variables)
@@ -636,6 +1036,14 @@ pub struct PlannedQuery {
     /// computes the value of a `SET` or a `DEFAULT` again from these plans when a widget sets a
     /// variable that it reads.
     pub variables: Vec<PlannedVariable>,
+    /// The temporary tables with a schedule above the query whose rows the query reads, and
+    /// those that they read in turn, in the order of the script, each with the rows of one run
+    /// of its query. [`PlannedQuery::run_plan`] reads those rows.
+    pub tables: Vec<PlannedTable>,
+    /// Every statement of the script with a schedule, a `SET` or a temporary table, in the
+    /// order of the script, above the query or below it, whether the query reads it or not: a
+    /// host runs each one while the script is open.
+    pub schedules: Vec<PlannedSchedule>,
     /// The variables that the widgets of the script set, as [`Analysis::widget_variables`]
     /// holds them.
     pub widget_variables: Vec<WidgetVariable>,
@@ -654,6 +1062,148 @@ pub struct PlannedVariable {
     pub plan: LogicalPlan,
     /// The value that the run bound: of the plan, or of an override of the variable.
     pub value: datafusion::scalar::ScalarValue,
+    /// The schedule of the statement, a `SET` with `OPTIONS (every = ...)`. The run bound the
+    /// value of one run of it when it runs at the first tick, as [`Every::runs_first`] tells,
+    /// and otherwise the value that the variable has before it.
+    pub every: Option<Every>,
+    /// Whether the schedule asks for a row of the table of events for each new value.
+    pub events: bool,
+    /// Whether the schedule asks for a run in the tick where the statement is enabled, with
+    /// `immediate = TRUE`.
+    pub immediate: bool,
+    /// The plan of the condition `enabled` of the schedule, as
+    /// [`StatementPlan::Variable`] holds it.
+    pub enabled: Option<LogicalPlan>,
+}
+
+/// A temporary table with a schedule above a query, or among the statements with a schedule.
+#[derive(Clone, Debug)]
+pub struct PlannedTable {
+    /// The name of the table, as its statement writes it.
+    pub name: String,
+    /// The columns of the table, of its column list.
+    pub schema: datafusion::arrow::datatypes::SchemaRef,
+    /// The plan of the query of the table, which reads the values of the variables by their
+    /// placeholders, and the rows of the tables with a schedule through [`ScheduledRows`].
+    pub plan: LogicalPlan,
+    pub every: Every,
+    /// Whether the schedule asks for a run in the tick where the statement is enabled, with
+    /// `immediate = TRUE`.
+    pub immediate: bool,
+    /// The plan of the condition `enabled` of the schedule, as
+    /// [`StatementPlan::Variable`] holds it.
+    pub enabled: Option<LogicalPlan>,
+    /// The rows of one run of the plan, before which no table held a row, when the statement
+    /// runs at the first tick, as [`Every::runs_first`] tells, and no row otherwise.
+    pub rows: Vec<datafusion::arrow::array::RecordBatch>,
+}
+
+/// What [`Analysis::bind`] gives for a statement.
+#[derive(Clone, Debug)]
+enum Bound {
+    Variable(PlannedVariable),
+    Table(PlannedTable),
+}
+
+impl Bound {
+    /// The variables and the tables of `bound`, each in their order.
+    fn split(bound: Vec<Bound>) -> (Vec<PlannedVariable>, Vec<PlannedTable>) {
+        let (mut variables, mut tables) = (Vec::new(), Vec::new());
+        for bound in bound {
+            match bound {
+                Bound::Variable(variable) => variables.push(variable),
+                Bound::Table(table) => tables.push(table),
+            }
+        }
+        (variables, tables)
+    }
+}
+
+/// Whether the condition `plan` of a schedule, of one row and one column, is true with the
+/// values `values` of the variables, in `ctx`. A null is false.
+async fn holds(
+    plan: LogicalPlan,
+    values: &std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
+    ctx: &datafusion::prelude::SessionContext,
+) -> datafusion::common::Result<bool> {
+    use datafusion::scalar::ScalarValue;
+    let bound = plan.with_param_values(param_values(values))?;
+    let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
+    let Some(batch) = batches.iter().find(|batch| batch.num_rows() > 0) else {
+        return Ok(false);
+    };
+    let value = ScalarValue::try_from_array(batch.column(0), 0)?;
+    Ok(value == ScalarValue::Boolean(Some(true)))
+}
+
+/// `plan` with each read of the rows that a table of `tables` holds reading the rows of the
+/// table's one run. A read of the rows of a tick before stays, and gives no row.
+fn with_rows(
+    plan: &LogicalPlan,
+    tables: &[PlannedTable],
+) -> datafusion::common::Result<LogicalPlan> {
+    use datafusion::datasource::MemTable;
+    if tables.is_empty() {
+        return Ok(plan.clone());
+    }
+    let mut failed = None;
+    let plan = replace_held(plan, |held| {
+        let Held::Rows(rows) = held else {
+            return None;
+        };
+        let table =
+            (tables.iter()).find(|table| rows.tick() == Tick::Now && table.name == rows.name())?;
+        match MemTable::try_new(table.schema.clone(), vec![table.rows.clone()]) {
+            Ok(table) => Some(Arc::new(table) as Arc<dyn datafusion::catalog::TableProvider>),
+            Err(error) => {
+                failed = Some(error);
+                None
+            }
+        }
+    })?;
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(plan),
+    }
+}
+
+/// The id of the placeholder of the value that the variable `name` held when the latest tick
+/// began, with its `$`.
+fn previous_id(name: &str) -> String {
+    format!("${}", previous_placeholder(name))
+}
+
+/// A statement with a schedule, a `SET` or a temporary table, which a host that keeps the
+/// script open runs at each period of `every` while its condition `enabled` is true, with
+/// the values that the variables have then, its own among them. A statement without a
+/// condition is enabled at the first tick. With `immediate`, or with a period of each frame,
+/// the host also runs the statement in the tick where it is enabled, and a run that happens
+/// once, which is the first tick, runs it. Otherwise it first runs one period after that
+/// tick.
+#[derive(Clone, Debug)]
+pub struct PlannedSchedule {
+    pub every: Every,
+    /// The plan of `enabled`, as [`StatementPlan::Variable`] holds it, bound as the plans
+    /// of the statement are.
+    pub enabled: Option<LogicalPlan>,
+    pub immediate: bool,
+    /// Whether a host that keeps the events of the script adds a row of
+    /// [`avenger_chart::events::types::SET`] to them for each new value of a variable of the
+    /// `SET`, which its `OPTIONS` ask for with `events = TRUE`.
+    pub events: bool,
+    /// The statements before the `SET` that it reads, and those that their values read in
+    /// turn, with every statement of its own variables: one for each `DECLARE` and each `SET`,
+    /// in the order of the script, as [`PlannedQuery::variables`] holds those of a query. The
+    /// value of a variable of the `SET` before its first run is the value of its `DECLARE`
+    /// here.
+    pub variables: Vec<PlannedVariable>,
+    /// The values that the `SET` assigns, one for each of its variables. Their plans all read
+    /// the values before the statement, and each holds the value that the first tick gives
+    /// its variable. A table has none.
+    pub sets: Vec<PlannedVariable>,
+    /// The table of a temporary table with a schedule, with the rows that the first tick
+    /// gives it.
+    pub table: Option<PlannedTable>,
 }
 
 impl PlannedQuery {
@@ -675,9 +1225,17 @@ impl PlannedQuery {
         let states: Vec<(&str, &avenger_selection::SelectionState)> = (ids.iter())
             .map(|(id, state)| (id.as_str(), *state))
             .collect();
-        let plan = avenger_selection_datafusion::bind_selections(self.plan.clone(), &states)?;
+        let plan = avenger_selection_datafusion::bind_selections(self.run_plan()?, &states)?;
         let plan = plan.with_param_values(self.params.clone())?;
         ctx.execute_logical_plan(plan).await
+    }
+
+    /// The plan of the query for a run that happens once: its plan, in which each read of the
+    /// rows of a temporary table with a schedule reads the rows that the first tick gives the
+    /// table, as [`PlannedQuery::tables`] holds them. A host that steps the tables itself, as a graph
+    /// of the document's charts does, takes [`PlannedQuery::plan`].
+    pub fn run_plan(&self) -> datafusion::common::Result<LogicalPlan> {
+        with_rows(&self.plan, &self.tables)
     }
 }
 
@@ -693,17 +1251,22 @@ fn variable_reads(
     // The variables that the value of each placeholder depends on, with its own.
     let mut depends: std::collections::HashMap<&str, std::collections::BTreeSet<String>> =
         Default::default();
+    // The same for the placeholder of the value of the tick before of each variable.
+    let mut previous: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
+        Default::default();
     for statement in statements {
-        if let StatementPlan::Variable { name, id, plan } = &statement.plan {
+        if let StatementPlan::Variable { name, id, plan, .. } = &statement.plan {
             let mut names = std::collections::BTreeSet::from([name.clone()]);
             for read in placeholders(plan) {
-                names.extend(depends.get(read.as_str()).into_iter().flatten().cloned());
+                let read = depends.get(read.as_str()).or_else(|| previous.get(&read));
+                names.extend(read.into_iter().flatten().cloned());
             }
+            previous.insert(previous_id(name), names.clone());
             depends.insert(id, names);
         }
     }
     (placeholders(plan).iter())
-        .filter_map(|id| depends.get(id.as_str()))
+        .filter_map(|id| depends.get(id.as_str()).or_else(|| previous.get(id)))
         .flatten()
         .cloned()
         .collect()
@@ -747,9 +1310,15 @@ fn with_tables(
 fn last_values(
     variables: &[PlannedVariable],
 ) -> std::collections::HashMap<String, datafusion::scalar::ScalarValue> {
-    (variables.iter())
-        .map(|variable| (variable.id.clone(), variable.value.clone()))
-        .collect()
+    let mut values = std::collections::HashMap::new();
+    for variable in variables {
+        values.insert(variable.id.clone(), variable.value.clone());
+        if variable.every.is_none() {
+            // The value of the tick before, before the first tick of a schedule.
+            values.insert(previous_id(&variable.name), variable.value.clone());
+        }
+    }
+    values
 }
 
 /// The values `values` of variables, by the ids of their placeholders, as the parameters of a
@@ -772,42 +1341,46 @@ pub fn analyze(
     library: &Library,
     options: &Options,
 ) -> Analysis {
-    let mut pass = Pass::new(root, catalog, library, options);
-    let mut plan = None;
-    let mut statements = Vec::new();
-    let mut data = DataScript::default();
-    match ast::Script::cast(root.clone()) {
-        Some(script) => {
-            let stmts: Vec<ast::Stmt> = script.stmts().collect();
-            data = DataScript::new(&stmts);
-            for (index, stmt) in stmts.iter().enumerate() {
-                let range = stmt.syntax().text_range();
-                let errors = pass.diagnostics.len();
-                pass.statement = index;
-                data.later(&mut pass, index);
-                let planned = pass.script_statement(stmt, &mut data);
-                if pass.diagnostics.len() != errors {
-                    if matches!(stmt, ast::Stmt::Query(_)) {
-                        plan = None;
-                    }
-                    continue;
-                }
-                for planned in planned {
-                    if let StatementPlan::Query(query) = &planned {
-                        plan = Some(query.clone());
-                    }
-                    statements.push(Statement {
-                        range,
-                        plan: planned,
-                    });
-                }
-            }
+    let stmts: Option<Vec<ast::Stmt>> =
+        ast::Script::cast(root.clone()).map(|script| script.stmts().collect());
+    let limit = stmts.as_ref().map_or(0, Vec::len) + 1;
+    // The pass runs over the script in rounds, so a read of the events holds the fields of a mark
+    // that a statement below it defines: a statement that names such a mark waits for the record
+    // of the mark, which a round gives the next. The result is the first round in which no
+    // statement waits, so a script that names no mark below a read has one round. Where the
+    // records stop and a statement still waits, the result is a round in which a missing record
+    // is an error.
+    let mut records = events::Records::default();
+    let mut strict = false;
+    let mut rounds = 0;
+    let round = loop {
+        rounds += 1;
+        let round = Round::run(
+            stmts.as_deref(),
+            root,
+            catalog,
+            library,
+            options,
+            &records,
+            strict,
+        );
+        let settled =
+            round.waits == 0 && (!round.pass.used_known || round.pass.recorded == records);
+        if strict || settled {
+            break round;
         }
-        None => pass.error(
-            root.text_range(),
-            "avenger-sql analyzes scripts, not modules: a module is read by an IMPORT MODULE",
-        ),
-    }
+        let grew = round.pass.recorded.grew(&records);
+        strict = (round.waits > 0 && !grew) || rounds > limit;
+        records = round.pass.recorded;
+    };
+    let Round {
+        mut pass,
+        statements,
+        plan,
+        data,
+        ..
+    } = round;
+    pass.check_event_queries(&statements);
     // The uses of the names that the parts share, before the checks take them.
     let writes = (pass.selection_writes.iter()).map(|write| SharedUse {
         name: write.selection.clone(),
@@ -828,6 +1401,7 @@ pub fn analyze(
     pass.check_selections(root);
     pass.check_ids();
     let widget_variables = pass.check_variables();
+    let event_variables = pass.row_variables();
     Analysis {
         statements,
         plan,
@@ -840,6 +1414,101 @@ pub fn analyze(
         widget_variables,
         warnings: pass.warnings,
         shared,
+        event_reads: {
+            let reads = pass.event_reads.iter().map(|(_, range)| *range);
+            let mut reads: Vec<TextRange> = reads.chain(pass.new_event_reads).collect();
+            reads.sort_by_key(|range| range.start());
+            reads
+        },
+        event_marks: pass.marks,
+        event_facets: pass.facets,
+        event_variables,
+    }
+}
+
+/// A round of the pass over the statements of a script.
+struct Round<'a> {
+    pass: Pass<'a>,
+    statements: Vec<Statement>,
+    plan: Option<LogicalPlan>,
+    data: DataScript,
+    /// The number of the statements that wait for the record of a mark below them, or for a name
+    /// that such a statement defines.
+    waits: usize,
+}
+
+impl<'a> Round<'a> {
+    /// A round over `stmts`, the statements of the script `root`, which holds the records `known`
+    /// of the round before it. In a round that is not `strict`, a statement that names a mark
+    /// below it without a record waits. In a `strict` round, the missing record is an error.
+    fn run(
+        stmts: Option<&[ast::Stmt]>,
+        root: &SyntaxNode,
+        catalog: &'a dyn Catalog,
+        library: &'a Library,
+        options: &'a Options,
+        known: &events::Records,
+        strict: bool,
+    ) -> Self {
+        let mut pass = Pass::new(root, catalog, library, options);
+        pass.known = known.clone();
+        pass.strict = strict;
+        let mut round = Round {
+            pass,
+            statements: Vec::new(),
+            plan: None,
+            data: DataScript::default(),
+            waits: 0,
+        };
+        let Some(stmts) = stmts else {
+            round.pass.error(
+                root.text_range(),
+                "avenger-sql analyzes scripts, not modules: a module is read by an IMPORT MODULE",
+            );
+            return round;
+        };
+        let pass = &mut round.pass;
+        pass.scheduled = scheduled_tables(stmts);
+        round.data = DataScript::new(stmts);
+        pass.written_ids = events::written_ids(stmts, library);
+        pass.row_variables = events::row_variables(stmts);
+        if strict {
+            pass.shapes = events::shapes(stmts);
+        }
+        for (index, stmt) in stmts.iter().enumerate() {
+            let range = stmt.syntax().text_range();
+            let errors = pass.diagnostics.len();
+            pass.statement = index;
+            pass.named = events::named_parts(stmt.syntax());
+            round.data.later(pass, index);
+            let planned = pass.script_statement(stmt, &mut round.data);
+            if std::mem::take(&mut pass.waited) {
+                pass.wait(stmt);
+                round.waits += 1;
+                continue;
+            }
+            pass.event_field_errors(errors);
+            if pass.diagnostics.len() != errors {
+                if matches!(stmt, ast::Stmt::Query(_)) {
+                    round.plan = None;
+                }
+                continue;
+            }
+            let marks = pass.marks.iter().filter(|mark| mark.statement == index);
+            pass.recorded.marks.extend(marks.cloned());
+            let facets = pass.facets.iter().filter(|facet| facet.statement == index);
+            pass.recorded.facets.extend(facets.cloned());
+            for planned in planned {
+                if let StatementPlan::Query(query) = &planned {
+                    round.plan = Some(query.clone());
+                }
+                round.statements.push(Statement {
+                    range,
+                    plan: planned,
+                });
+            }
+        }
+        round
     }
 }
 
@@ -848,6 +1517,16 @@ pub(crate) struct Pass<'a> {
     catalog: &'a dyn Catalog,
     library: &'a Library,
     options: &'a Options,
+    /// The temporary tables with a schedule of the script, above the statement that the pass
+    /// plans and below it.
+    scheduled: Vec<ScheduledTable>,
+    /// The ranges of the reads of [`NEW_EVENTS`]: of the statement that the pass plans, which
+    /// `script_statement` checks, and of the statements so far.
+    statement_new_events: Vec<TextRange>,
+    new_event_reads: Vec<TextRange>,
+    /// The reads of the values of the tick before of variables, each with the name of its
+    /// variable and its range, which `check_variables` checks after the pass.
+    previous_reads: Vec<(String, TextRange)>,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -874,12 +1553,56 @@ pub(crate) struct Pass<'a> {
     /// `SET`s assign, each with its range, which `check_variables` checks after the pass.
     variable_widgets: Vec<script::VariableWidget>,
     variable_sets: Vec<(String, TextRange)>,
+    /// The `SET`s of the script with a schedule, which `check_variables` checks after the
+    /// pass.
+    scheduled_sets: Vec<script::ScheduledSet>,
+    /// Whether the pass plans an option of the schedule of a statement, which reads the rows
+    /// that the table of the statement holds by the plain name of the table.
+    option: bool,
     /// The ids of the script's marks, layers, and widgets, which `check_ids` checks after the
     /// pass.
     owner_ids: Vec<selection_checks::OwnerId>,
     /// The index of the statement that the pass plans.
     statement: usize,
     warnings: Vec<Diagnostic>,
+    /// The table of the log of the events, once a statement reads [`EVENTS`], and the name of the
+    /// scan and the range of each read.
+    events: Option<Arc<dyn datafusion::catalog::TableProvider>>,
+    event_reads: Vec<(datafusion::common::TableReference, TextRange)>,
+    /// The marks and the facets with an `id` of the statements so far, whose fields a read of
+    /// the events holds.
+    marks: Vec<EventMark>,
+    facets: Vec<EventFacet>,
+    /// The ids that the mark calls and the facet calls of the script write, each with the index
+    /// of its statement.
+    written_ids: Vec<(String, usize, events::Part)>,
+    /// The names of the variables of the script's `SET`s that ask for their rows of the
+    /// events, as the statements write them, which the pass finds before it plans a
+    /// statement.
+    row_variables: Vec<String>,
+    /// The marks and the facets of the statements that the pass analyzed without an error, of
+    /// which a read holds those of the statements above it.
+    recorded: events::Records,
+    /// The marks and the facets that the round before this one recorded, of which a read holds
+    /// those of the statements below it, and whether a read of this round holds one.
+    known: events::Records,
+    used_known: bool,
+    /// Whether a missing record of a mark below a read is an error, and not a wait.
+    strict: bool,
+    /// Whether the statement that the pass plans waits: it names a mark below it whose record
+    /// the pass does not hold, or reads a name that a statement that waits does not define.
+    waited: bool,
+    /// The variables without a type and the temporary tables without columns of the statements
+    /// that wait, which define no name in this round.
+    waiting_variables: Vec<String>,
+    waiting_tables: Vec<String>,
+    /// What each statement of the script defines without a type and the names that it holds,
+    /// for the errors of a strict round.
+    shapes: Vec<events::Shape>,
+    /// The names after the struct columns of the events in the paths of the statement that the
+    /// pass plans, and those of them that gave a read no field, each with the reason.
+    named: Vec<events::Named>,
+    missing: Vec<(events::Named, String)>,
     /// The temporary tables, and the table arguments of a table function's body.
     temp_tables: Vec<WithName>,
     /// The temporary functions, and the functions of the imported modules under their paths.
@@ -954,6 +1677,10 @@ impl<'a> Pass<'a> {
             catalog,
             library,
             options,
+            scheduled: Vec::new(),
+            statement_new_events: Vec::new(),
+            new_event_reads: Vec::new(),
+            previous_reads: Vec::new(),
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),
@@ -968,9 +1695,27 @@ impl<'a> Pass<'a> {
             selection_reads: Vec::new(),
             variable_widgets: Vec::new(),
             variable_sets: Vec::new(),
+            scheduled_sets: Vec::new(),
+            option: false,
             owner_ids: Vec::new(),
             statement: 0,
             warnings: Vec::new(),
+            events: None,
+            event_reads: Vec::new(),
+            marks: Vec::new(),
+            facets: Vec::new(),
+            written_ids: Vec::new(),
+            row_variables: Vec::new(),
+            recorded: events::Records::default(),
+            known: events::Records::default(),
+            used_known: false,
+            strict: false,
+            waited: false,
+            waiting_variables: Vec::new(),
+            waiting_tables: Vec::new(),
+            shapes: Vec::new(),
+            named: Vec::new(),
+            missing: Vec::new(),
             temp_tables: Vec::new(),
             functions: Vec::new(),
             constants: Vec::new(),
@@ -995,6 +1740,25 @@ impl<'a> Pass<'a> {
 impl Pass<'_> {
     /// The plans of the statement `stmt` of a script, whose tables of files `data` analyzes.
     fn script_statement(&mut self, stmt: &ast::Stmt, data: &mut DataScript) -> Vec<StatementPlan> {
+        let plans = self.statement_plans(stmt, data);
+        // The events since the last tick are those of a statement with a schedule.
+        let reads = std::mem::take(&mut self.statement_new_events);
+        if !script::has_schedule(stmt) {
+            for range in &reads {
+                self.error(
+                    *range,
+                    "avenger.new_events holds the events since the last tick of the statement \
+                     that reads it, so only the query of a statement with a schedule reads it: \
+                     a CREATE TEMP TABLE or a SET with `OPTIONS (every = ...)`",
+                );
+            }
+        }
+        self.new_event_reads.extend(reads);
+        plans
+    }
+
+    /// The plans of `stmt`, as [`Pass::script_statement`] gives them.
+    fn statement_plans(&mut self, stmt: &ast::Stmt, data: &mut DataScript) -> Vec<StatementPlan> {
         match stmt {
             ast::Stmt::Query(query) => self
                 .statement(query)
@@ -1003,10 +1767,7 @@ impl Pass<'_> {
                 .collect(),
             ast::Stmt::DeclareStmt(declare) => self.declare(declare),
             ast::Stmt::SetStmt(set) => self.set_variable(set),
-            ast::Stmt::CreateTableStmt(create) => {
-                self.create_table(create);
-                vec![StatementPlan::Definition]
-            }
+            ast::Stmt::CreateTableStmt(create) => vec![self.create_table(create)],
             ast::Stmt::CreateFunctionStmt(create) => {
                 self.create_function(create, None);
                 vec![StatementPlan::Definition]

@@ -43,7 +43,6 @@ pub mod library;
 mod parts;
 mod pipeline;
 pub mod project;
-pub mod streaming;
 pub mod types;
 
 /// The short guide to the language, `SPEC.md`, which the crate ships for the tools that print it.
@@ -55,21 +54,59 @@ pub use analysis::{analyze, analyze_data};
 pub use parts::AnalyzedScript;
 pub use pipeline::{lift, lift_with_modules, sql, sql_with_modules, ScriptError};
 
+/// A new log of the events of the charts of a document, with the columns of
+/// `avenger_chart::events`, which [`register_event_log`] registers in `ctx`.
+pub fn register_events(ctx: &SessionContext) -> Result<avenger_streaming::EventLog> {
+    let log = avenger_streaming::EventLog::new(avenger_chart::events::schema())?;
+    register_event_log(ctx, &log)?;
+    Ok(log)
+}
+
+/// Registers the table of `log` in `ctx` as [`analysis::EVENTS`] of the default catalog, in
+/// place of a table of that path. The plan of a script that reads the events and that a catalog
+/// of the session analyzes scans the table of the log, so a host that captures the events of the
+/// charts appends them to the log, and the fronts of a chart graph read them from it. A host
+/// that opens a new session for the same charts registers its log again, and keeps the events.
+pub fn register_event_log(ctx: &SessionContext, log: &avenger_streaming::EventLog) -> Result<()> {
+    use datafusion::{catalog::MemorySchemaProvider, common::plan_err};
+    use std::sync::Arc;
+
+    let [schema, table] = analysis::EVENTS;
+    let default = ctx.state().config_options().catalog.default_catalog.clone();
+    let Some(catalog) = ctx.catalog(&default) else {
+        return plan_err!("the session has no catalog `{default}`");
+    };
+    let tables = match catalog.schema(schema) {
+        Some(tables) => tables,
+        None => {
+            let tables = Arc::new(MemorySchemaProvider::new());
+            catalog.register_schema(schema, tables.clone())?;
+            tables
+        }
+    };
+    tables.deregister_table(table)?;
+    tables.register_table(table.to_string(), log.table())?;
+    Ok(())
+}
+
 /// Registers in `ctx` what the plans of avenger-sql need to run: [`QueryPlanner`], which plans the
 /// extension nodes of avenger, so `ctx` must have DataFusion's default query planner, the rule that
 /// computes cheap shared inputs again in place of sharing them, the rule that narrows a shared
 /// input to the columns that its readers read, DataFusion's pushdown of filters with the guard
 /// that keeps a predicate that names no column above an extension node, the rule that groups by the
 /// fields of a struct, such as a bin, the rule that plans an aggregate grouped by a lump
-/// without joining the lump to its rows, and `selected`, which reads a selection. Registering two
+/// without joining the lump to its rows, the rule that merges the partitions of a plan without
+/// tasks in a session of one partition, and `selected`, which reads a selection. Registering two
 /// times adds the rules once.
 pub fn register(ctx: &SessionContext) -> Result<()> {
     use avenger_datafusion_shared::{GuardedPushDownFilter, InlineShared, PruneShared};
     use avenger_datafusion_transforms::{lump::LumpAggregateFusion, StructGroupSplit};
+    use avenger_streaming::chain::ChainPartitions;
     use datafusion::{
         common::plan_err,
         execution::SessionStateBuilder,
         optimizer::{AnalyzerRule, OptimizerRule},
+        physical_optimizer::PhysicalOptimizerRule,
     };
     use std::sync::Arc;
 
@@ -117,10 +154,17 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
         // After DataFusion's rules, which inline views and coerce the types of the plan.
         analyzers.push(Arc::new(LumpAggregateFusion));
     }
+    let mut physical = state.physical_optimizers().to_vec();
+    if !(physical.iter()).any(|rule| rule.name() == ChainPartitions.name()) {
+        // Last, after the rules that add the merges of partitions. A session of one partition,
+        // as that of a page, then merges them without tasks, which need a Tokio runtime.
+        physical.push(Arc::new(ChainPartitions));
+    }
     *state = SessionStateBuilder::new_from_existing(state.clone())
         .with_query_planner(Arc::new(QueryPlanner))
         .with_analyzer_rules(analyzers)
         .with_optimizer_rules(rules)
+        .with_physical_optimizer_rules(physical)
         .build();
     // `selected`, which a read of a selection plans, and the rewrite that names a selection that
     // a run did not bind.

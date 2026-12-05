@@ -26,7 +26,7 @@ use avenger_sql_syntax::{
 use datafusion::{
     arrow::datatypes::{DataType, Field},
     common::{Column, DFSchema, ScalarValue},
-    logical_expr::{expr::Placeholder, Expr, LogicalPlanBuilder},
+    logical_expr::{expr::Placeholder, Expr, LogicalPlan, LogicalPlanBuilder},
 };
 use std::sync::Arc;
 
@@ -77,6 +77,51 @@ pub struct WidgetVariable {
     pub data_type: DataType,
 }
 
+/// When a statement with a schedule runs again: the `every` of its `OPTIONS`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Every {
+    /// After each period of this many milliseconds, a literal.
+    Millis(u64),
+    /// Once for each frame that the host draws.
+    Frame,
+    /// After each period of the milliseconds that this plan gives: the plan of an expression
+    /// of an `INT64`, of one row and one column, as the plan of the value of a `SET` is. A
+    /// host computes it when a period starts: in the tick where the statement is enabled,
+    /// and after each run of the statement. It reads the variables and the tables as the
+    /// value of a `SET` with a schedule does, and the variable of its own statement as the
+    /// value that the variable holds.
+    Plan(LogicalPlan),
+}
+
+impl Every {
+    /// Whether a statement of this period runs at the first tick of its script, which is also
+    /// the one tick of a run that happens once: a statement of each frame does, and so does
+    /// a statement whose `OPTIONS` hold `immediate = TRUE`. Another statement first runs
+    /// one period after the first tick.
+    pub fn runs_first(&self, immediate: bool) -> bool {
+        immediate || matches!(self, Every::Frame)
+    }
+}
+
+/// The schedule of a statement, as its `OPTIONS` write it: its period, whether a `SET` asks for
+/// a row of the events for each new value, whether the statement runs in the tick where it
+/// is enabled, and the plan of its condition `enabled`, when it has one.
+#[derive(Clone, Debug)]
+struct Schedule {
+    every: Every,
+    events: bool,
+    immediate: bool,
+    enabled: Option<LogicalPlan>,
+}
+
+/// A `SET` with a schedule: the names that it assigns, as their `DECLARE`s write them, and the
+/// range of the statement.
+#[derive(Clone, Debug)]
+pub(super) struct ScheduledSet {
+    pub names: Vec<String>,
+    pub statement: TextRange,
+}
+
 /// The prefix of the name of the placeholder of a variable's value.
 const VARIABLE: &str = "__var_";
 
@@ -100,11 +145,45 @@ pub fn statement_placeholder(name: &str, index: usize) -> String {
     format!("{STATEMENT}{index}_{name}")
 }
 
+/// The prefix of the name of the placeholder of the value that a variable held when the latest
+/// tick began.
+const PREVIOUS: &str = "__prev_";
+
+/// The name of the placeholder of the value that the variable `name` with a schedule held when
+/// the latest tick began, as its `DECLARE` writes the name, without its `$`: what
+/// `avenger.previous.name` reads in an expression. Before the first tick, it is the value that
+/// the variable has before its `SET` with a schedule.
+pub fn previous_placeholder(name: &str) -> String {
+    format!("{PREVIOUS}{name}")
+}
+
 /// Whether `id`, the id of a placeholder with or without its `$`, is that of the value of a
-/// variable, as [`variable_placeholder`] and [`statement_placeholder`] name them.
+/// variable, as [`variable_placeholder`], [`statement_placeholder`], and
+/// [`previous_placeholder`] name them.
 pub fn is_variable_placeholder(id: &str) -> bool {
     let id = id.trim_start_matches('$');
-    id.starts_with(VARIABLE) || id.starts_with(STATEMENT)
+    id.starts_with(VARIABLE) || id.starts_with(STATEMENT) || id.starts_with(PREVIOUS)
+}
+
+/// Whether the `OPTIONS` clause `options` names `every`, the period of a schedule.
+pub(super) fn names_every(options: &avenger_sql_syntax::SyntaxNode) -> bool {
+    (options.children())
+        .filter_map(ast::OptionEntry::cast)
+        .filter_map(|entry| entry.name()?.text())
+        .any(|name| name.eq_ignore_ascii_case("every"))
+}
+
+/// Whether `stmt` is a statement with a schedule: a `SET` or a `CREATE TEMP TABLE` whose
+/// `OPTIONS` name `every`.
+pub(super) fn has_schedule(stmt: &ast::Stmt) -> bool {
+    let options = match stmt {
+        ast::Stmt::SetStmt(set) => set.options().map(|options| options.syntax().clone()),
+        ast::Stmt::CreateTableStmt(create) => {
+            create.options().map(|options| options.syntax().clone())
+        }
+        _ => None,
+    };
+    options.is_some_and(|options| names_every(&options))
 }
 
 /// The kind of a temporary function.
@@ -294,7 +373,15 @@ impl Pass<'_> {
                 definition,
                 default: declare.expr().is_some(),
             });
-            plans.push(StatementPlan::Variable { name, id, plan });
+            plans.push(StatementPlan::Variable {
+                name,
+                id,
+                plan,
+                every: None,
+                immediate: false,
+                events: false,
+                enabled: None,
+            });
         }
         plans
     }
@@ -366,6 +453,25 @@ impl Pass<'_> {
                 }
             },
         };
+        let schedule = match set.options() {
+            Some(options) => self.schedule(options.syntax(), Some(&variables)),
+            None => None,
+        };
+        let (every, events, immediate, enabled) = match schedule {
+            Some(Schedule {
+                every,
+                events,
+                immediate,
+                enabled,
+            }) => (Some(every), events, immediate, enabled),
+            None => (None, false, false, None),
+        };
+        if every.is_some() {
+            self.scheduled_sets.push(ScheduledSet {
+                names: variables.iter().map(|v| v.name.clone()).collect(),
+                statement: set.syntax().text_range(),
+            });
+        }
         let mut plans = Vec::new();
         for (variable, value) in variables.into_iter().zip(values) {
             let Some(value) = self.value_of_type(value, &variable.ty, at, scope) else {
@@ -376,10 +482,215 @@ impl Pass<'_> {
                     name: variable.name,
                     id: variable.id,
                     plan,
+                    every: every.clone(),
+                    events,
+                    immediate,
+                    enabled: enabled.clone(),
                 });
             }
         }
         plans
+    }
+
+    /// The plan of the option `name` of a schedule, whose value is the expression `expr` of
+    /// the type `ty`: one row of one column, as the plan of the value of a `SET` is. The
+    /// expression reads the variables and the tables as that value does. It does not read the
+    /// events since the last tick, which are those of a run of the statement.
+    fn option(&mut self, name: &str, expr: &ast::Expr, ty: &DataType) -> Option<LogicalPlan> {
+        let at = expr.syntax().text_range();
+        let empty = DFSchema::empty();
+        let scope = Scope::constant(&empty, "OPTIONS");
+        self.place(at, PlaceKind::Variable, &scope, Some(ty.clone()));
+        let reads = self.statement_new_events.len();
+        self.option = true;
+        let value = self.expr(expr, scope);
+        self.option = false;
+        let new_events = self.statement_new_events[reads..].to_vec();
+        for read in &new_events {
+            self.error(
+                *read,
+                format!(
+                    "`{name}` does not read avenger.new_events, the events since the last tick \
+                     of the statement, which the query of the statement reads: read \
+                     avenger.events, the table of every event"
+                ),
+            );
+        }
+        let value = self.value_of_type(value?, ty, at, scope)?;
+        match new_events.is_empty() {
+            true => self.value_plan(value, at),
+            false => None,
+        }
+    }
+
+    /// The schedule of a statement, from its `OPTIONS` clause `options`: `every`, a whole
+    /// number of milliseconds, `'frame'`, or an expression of an `INT64`, `enabled`, an
+    /// expression of a `BOOL`, whether `immediate` asks for a run in the tick where the
+    /// statement is enabled, and, for a `SET` of `variables`, whether `events` asks for a row
+    /// of the table of events for each new value. A temporary table has no `variables`, and
+    /// takes no `events`. `OPTIONS` that give no schedule are an error, and the statement
+    /// then has none.
+    fn schedule(
+        &mut self,
+        options: &avenger_sql_syntax::SyntaxNode,
+        variables: Option<&[Variable]>,
+    ) -> Option<Schedule> {
+        let what = match variables {
+            Some(_) => "SET",
+            None => "table",
+        };
+        let mut every = None;
+        let mut events = None;
+        let mut immediate = None;
+        // The plan of `enabled`, or `None` for `TRUE` and after an error.
+        let mut enabled: Option<Option<LogicalPlan>> = None;
+        // Whether the options name `every`, and whether they name an option that a schedule
+        // does not take, whose error stands for the missing `every`.
+        let mut named = false;
+        let mut unknown = false;
+        for entry in (options.children()).filter_map(ast::OptionEntry::cast) {
+            let Some(name) = entry.name() else {
+                continue;
+            };
+            let (text, at) = (name.text().unwrap_or_default(), name.syntax().text_range());
+            if text.eq_ignore_ascii_case("events") && variables.is_none() {
+                self.error(
+                    at,
+                    "the rows of a table with a schedule are no rows of the events: `events` \
+                     is an option of a SET with a schedule",
+                );
+                continue;
+            }
+            // The value of an option that takes TRUE or FALSE, and its range.
+            let flag = || {
+                let value = match entry.expr() {
+                    Some(ast::Expr::Literal(literal)) => match literal.kind() {
+                        Some(ast::LiteralKind::True) => Some(true),
+                        Some(ast::LiteralKind::False) => Some(false),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let value_at = (entry.expr()).map_or(at, |expr| expr.syntax().text_range());
+                (value, value_at)
+            };
+            if text.eq_ignore_ascii_case("immediate") {
+                let (value, value_at) = flag();
+                match (value, immediate) {
+                    (_, Some(_)) => self.error(at, format!("a {what} sets `immediate` once")),
+                    (None, None) => self.error(value_at, "`immediate` is TRUE or FALSE"),
+                    (Some(value), None) => immediate = Some(value),
+                }
+                continue;
+            }
+            if text.eq_ignore_ascii_case("enabled") {
+                if enabled.is_some() {
+                    self.error(at, format!("a {what} sets `enabled` once"));
+                    continue;
+                }
+                enabled = Some(match entry.expr() {
+                    // `TRUE` is the default, which a host does not test.
+                    Some(ast::Expr::Literal(literal))
+                        if literal.kind() == Some(ast::LiteralKind::True) =>
+                    {
+                        None
+                    }
+                    Some(expr) => self.option("enabled", &expr, &DataType::Boolean),
+                    None => {
+                        self.error(at, "`enabled` is a condition, an expression of a BOOL");
+                        None
+                    }
+                });
+                continue;
+            }
+            if text.eq_ignore_ascii_case("events") {
+                let variables = variables.unwrap_or_default();
+                let (value, value_at) = flag();
+                match (value, events) {
+                    (_, Some(_)) => self.error(at, "a SET sets `events` once"),
+                    (None, None) => self.error(value_at, "`events` is TRUE or FALSE"),
+                    (Some(value), None) => events = Some(value),
+                }
+                // A row holds the value as text, which the read of the row casts back.
+                for variable in variables.iter().filter(|_| value == Some(true)) {
+                    if !super::events::row_type(&variable.ty) {
+                        self.error(
+                            value_at,
+                            format!(
+                                "A row of the events holds no value of the type {}, the type \
+                                 of `{}`: the rows hold numbers, strings, booleans, dates, \
+                                 and timestamps",
+                                crate::types::googlesql_name(&variable.ty),
+                                variable.name
+                            ),
+                        );
+                    }
+                }
+                continue;
+            }
+            if !text.eq_ignore_ascii_case("every") {
+                let message = match variables {
+                    Some(_) => format!(
+                        "a SET takes the options `every`, `enabled`, `immediate`, and \
+                         `events`, not `{text}`"
+                    ),
+                    None => format!(
+                        "a temporary table takes the options `every`, `enabled`, and \
+                         `immediate`, not `{text}`"
+                    ),
+                };
+                self.error(at, message);
+                unknown = true;
+                continue;
+            }
+            if named {
+                self.error(at, format!("a {what} sets `every` once"));
+                continue;
+            }
+            named = true;
+            every = match entry.expr() {
+                Some(ast::Expr::Literal(literal)) => {
+                    let found = match (literal.int_value(), literal.string_value()) {
+                        (Some(millis), _) if millis > 0 => Some(Every::Millis(millis)),
+                        (None, Some(text)) if text.eq_ignore_ascii_case("frame") => {
+                            Some(Every::Frame)
+                        }
+                        _ => None,
+                    };
+                    if found.is_none() {
+                        self.error(
+                            literal.syntax().text_range(),
+                            "`every` is a whole number of milliseconds, more than 0, or 'frame'",
+                        );
+                    }
+                    found
+                }
+                // An expression, which a host computes when a period starts.
+                Some(expr) => (self.option("every", &expr, &DataType::Int64)).map(Every::Plan),
+                None => {
+                    self.error(
+                        at,
+                        "`every` is a whole number of milliseconds, more than 0, or 'frame'",
+                    );
+                    None
+                }
+            };
+        }
+        if !named && !unknown {
+            self.error(
+                options.text_range(),
+                format!(
+                    "the OPTIONS of a {what} hold its schedule: give them `every`, a number of \
+                     milliseconds or 'frame', as in `OPTIONS (every = 1000)`"
+                ),
+            );
+        }
+        every.map(|every| Schedule {
+            every,
+            events: events == Some(true),
+            immediate: immediate == Some(true),
+            enabled: enabled.flatten(),
+        })
     }
 
     /// The script variable `name`, as the name at `range` of the model, when the script declares
@@ -387,7 +698,13 @@ impl Pass<'_> {
     fn use_variable(&mut self, name: &str, range: TextRange) -> Option<Variable> {
         let variable = (self.variables.iter())
             .find(|v| v.name.eq_ignore_ascii_case(name))
-            .cloned()?;
+            .cloned();
+        let Some(variable) = variable else {
+            // The variable of a statement that waits has no type in this round.
+            let waits = &self.waiting_variables;
+            self.waited |= waits.iter().any(|known| known.eq_ignore_ascii_case(name));
+            return None;
+        };
         self.use_name(
             range,
             Definition::Variable {
@@ -473,6 +790,7 @@ impl Pass<'_> {
             }
             targeted.push((declared, widget));
         }
+        self.check_schedules(&sets, &widgets);
         for (name, at) in sets {
             let widget = targeted.iter().find(|(variable, _)| variable.name == name);
             if let Some((_, widget)) = widget {
@@ -490,6 +808,80 @@ impl Pass<'_> {
         targeted.into_iter().map(|(variable, _)| variable).collect()
     }
 
+    /// The errors of the variables of the `SET`s with a schedule. Such a `SET` is the one
+    /// `SET` of each of its variables, wherever another stands, since the variable keeps its
+    /// value between the runs of the schedule. A read of the variable stands below the
+    /// statement, as it does for every `SET`, so a run that happens once reads the value that
+    /// the first tick gives the variable.
+    fn check_schedules(&mut self, sets: &[(String, TextRange)], widgets: &[VariableWidget]) {
+        let scheduled = std::mem::take(&mut self.scheduled_sets);
+        let mut first: Vec<(&str, TextRange)> = Vec::new();
+        for set in &scheduled {
+            for name in &set.names {
+                if !first.iter().any(|(known, _)| known == name) {
+                    first.push((name, set.statement));
+                }
+            }
+        }
+        let mut errors = Vec::new();
+        // The value of a tick before is that of a variable with a schedule.
+        let previous = std::mem::take(&mut self.previous_reads);
+        for (name, at) in &previous {
+            if !first.iter().any(|(known, _)| known == name) {
+                errors.push((
+                    *at,
+                    format!(
+                        "`{name}` has no SET with a schedule, so it has no value of a tick \
+                         before: `avenger.previous.{name}` is the value that a variable with a \
+                         SET with `OPTIONS (every = ...)` held when the latest tick began"
+                    ),
+                ));
+            }
+        }
+        for (name, statement) in first {
+            for (set, at) in sets {
+                if set == name && !statement.contains_range(*at) {
+                    errors.push((
+                        *at,
+                        format!(
+                            "`{name}` has a SET with a schedule, which is its one SET, since \
+                             `{name}` keeps its value between the runs of the schedule: give \
+                             `{name}` its first value with the `DEFAULT` of its `DECLARE`, or \
+                             SET another variable"
+                        ),
+                    ));
+                }
+            }
+            for used in &self.model.names {
+                let Definition::Variable {
+                    name: variable,
+                    definition,
+                    ..
+                } = &used.definition
+                else {
+                    continue;
+                };
+                let above = used.range.end() <= statement.start();
+                let declares = *definition == Some(used.range);
+                let assigned = sets.iter().any(|(_, at)| *at == used.range)
+                    || widgets.iter().any(|widget| widget.target == used.range)
+                    || previous.iter().any(|(_, at)| *at == used.range);
+                if variable == name && above && !declares && !assigned {
+                    errors.push((
+                        used.range,
+                        format!(
+                            "`{name}` is read above its SET with a schedule, where it has \
+                             the value of its `DECLARE` only: move the read below the SET"
+                        ),
+                    ));
+                }
+            }
+        }
+        for (at, message) in errors {
+            self.error(at, message);
+        }
+    }
+
     /// The placeholder of the script variable `name`, when the script declares one.
     pub(super) fn variable(&mut self, name: &str, range: TextRange) -> Option<Expr> {
         let variable = self.use_variable(name, range)?;
@@ -500,14 +892,16 @@ impl Pass<'_> {
         )))
     }
 
-    /// A `CREATE TEMP TABLE`: the table of its query, or an empty table of its columns.
-    pub(super) fn create_table(&mut self, create: &ast::CreateTableStmt) {
+    /// A `CREATE TEMP TABLE`: the table of its query, or an empty table of its columns, which
+    /// the statements after it read as a view, or, with `OPTIONS (every = ...)`, a table with
+    /// a schedule, whose plan the statement has.
+    pub(super) fn create_table(&mut self, create: &ast::CreateTableStmt) -> StatementPlan {
         let range = create.syntax().text_range();
         let Some(path) = create.name_path() else {
-            return;
+            return StatementPlan::Definition;
         };
         let Some(names) = path.names() else {
-            return;
+            return StatementPlan::Definition;
         };
         let path_range = path.syntax().text_range();
         if create.scope_kind() != Some(CreateScope::Temp) {
@@ -515,19 +909,41 @@ impl Pass<'_> {
                 range,
                 "avenger-sql creates temporary tables only, with CREATE TEMP TABLE",
             );
-            return;
+            return StatementPlan::Definition;
         }
         let name = names.join(".");
         let existing =
             (self.temp_tables.iter()).position(|table| table.name.eq_ignore_ascii_case(&name));
-        if existing.is_some() && create.if_not_exists() {
-            return;
-        }
         // A table of files of the script has its name too.
         let file_table = (self.data_tables.iter()).any(|table| same_path(&table.names, &names));
+        if let Some(options) = create.options() {
+            let scheduled = names_every(options.syntax());
+            let schedule = self.schedule(options.syntax(), None);
+            if scheduled {
+                if existing.is_some() || file_table {
+                    self.error(path_range, format!("Table {name} already exists"));
+                    return StatementPlan::Definition;
+                }
+                return self.scheduled_table(create, name, path_range, schedule);
+            }
+        }
+        if existing.is_some() && create.if_not_exists() {
+            return StatementPlan::Definition;
+        }
         if (existing.is_some() && !create.or_replace()) || file_table {
             self.error(path_range, format!("Table {name} already exists"));
-            return;
+            return StatementPlan::Definition;
+        }
+        let scheduled = &self.scheduled;
+        if (scheduled.iter()).any(|table| table.name.eq_ignore_ascii_case(&name)) {
+            self.error(
+                path_range,
+                format!(
+                    "`{name}` is a table with a schedule, which is the one table of its name: \
+                     no other statement creates it"
+                ),
+            );
+            return StatementPlan::Definition;
         }
         // A column with an error leaves the list, and the table keeps its other columns, so its
         // reads add no errors.
@@ -544,37 +960,17 @@ impl Pass<'_> {
                     Some(columns) => self.typed_columns(rows, &columns, range),
                 }
             }
-            (None, Some(columns)) => {
-                let exprs: Vec<Expr> = (columns.iter())
-                    .map(|(name, ty, _)| {
-                        cast(Expr::Literal(ScalarValue::Null, None), ty.clone()).alias(name)
-                    })
-                    .collect();
-                let plan = LogicalPlanBuilder::empty(false)
-                    .project(exprs)
-                    .and_then(|b| b.build());
-                let cols = (columns.iter())
-                    .map(|(name, _, at)| Col {
-                        name: name.clone(),
-                        column: Column::from_name(name),
-                        definition: Some(*at),
-                    })
-                    .collect();
-                match plan {
-                    Ok(plan) => Rows::new(plan, cols, Vec::new()),
-                    Err(error) => {
-                        self.datafusion_error(range, error);
-                        return;
-                    }
-                }
-            }
+            (None, Some(columns)) => match self.empty_table(&columns, range) {
+                Some(rows) => rows,
+                None => return StatementPlan::Definition,
+            },
             (None, None) => {
                 self.error(range, "CREATE TEMP TABLE takes columns or AS and a query");
-                return;
+                return StatementPlan::Definition;
             }
         };
         if rows.plan.is_none() {
-            return;
+            return StatementPlan::Definition;
         }
         if let Some(existing) = existing {
             self.temp_tables.remove(existing);
@@ -585,6 +981,193 @@ impl Pass<'_> {
             rows,
             recursion: None,
         });
+        StatementPlan::Definition
+    }
+
+    /// The temporary table `name` with a schedule, of the statement `create`, whose schedule
+    /// is `schedule`, or `None` after an error of its `OPTIONS`. The query of the statement is the
+    /// plan of the table, with the columns of its column list, and the statements after it
+    /// read the rows that the table holds, by its stand-in.
+    fn scheduled_table(
+        &mut self,
+        create: &ast::CreateTableStmt,
+        name: String,
+        path_range: TextRange,
+        schedule: Option<Schedule>,
+    ) -> StatementPlan {
+        let range = create.syntax().text_range();
+        if create.or_replace() || create.if_not_exists() {
+            self.error(
+                range,
+                "a table with a schedule takes no OR REPLACE and no IF NOT EXISTS: it is the \
+                 one table of its name",
+            );
+        }
+        let Some(list) = create.column_list() else {
+            self.error(
+                path_range,
+                format!(
+                    "a table with a schedule takes its columns, as in `CREATE TEMP TABLE {name} \
+                     (x INT64) OPTIONS (every = 16) AS (...)`: a statement reads \
+                     `avenger.previous.{name}` before the statement of the table ran"
+                ),
+            );
+            return StatementPlan::Definition;
+        };
+        let columns: Vec<_> = (column_list(&list, &mut self.diagnostics).into_iter())
+            .map(|column| column.typed())
+            .collect();
+        let Some(query) = create.query() else {
+            self.error(
+                range,
+                "a table with a schedule takes AS and a query, which gives its rows at each tick",
+            );
+            return StatementPlan::Definition;
+        };
+        let rows = self.query(&query);
+        let rows = self.typed_columns(rows, &columns, range);
+        let statement = self.statement;
+        let Some(table) = (self
+            .scheduled
+            .iter()
+            .find(|table| table.statement == statement))
+        .cloned() else {
+            return StatementPlan::Definition;
+        };
+        // The statements after this one read the rows that the table holds, whether its query
+        // has an error or not.
+        let held = self.scan_rows(table.now.clone(), name.clone(), path_range, path_range);
+        self.temp_tables.push(WithName {
+            name: name.clone(),
+            definition: path_range,
+            rows: held,
+            recursion: None,
+        });
+        let plan = match super::rows::finish(&mut self.qualifiers, rows) {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return StatementPlan::Definition,
+            Err(error) => {
+                self.datafusion_error(range, error);
+                return StatementPlan::Definition;
+            }
+        };
+        match schedule {
+            Some(schedule) => StatementPlan::Table {
+                name,
+                schema: table.now.schema(),
+                plan,
+                every: schedule.every,
+                immediate: schedule.immediate,
+                enabled: schedule.enabled,
+            },
+            None => StatementPlan::Definition,
+        }
+    }
+
+    /// The placeholder of the value that the script variable `name` held when the latest tick
+    /// began, when the script declares the variable: `avenger.previous.name`, read at `range`.
+    pub(super) fn previous_variable(&mut self, name: &str, range: TextRange) -> Option<Expr> {
+        let variable = self.use_variable(name, range)?;
+        self.previous_reads.push((variable.name.clone(), range));
+        let id = format!("${}", previous_placeholder(&variable.name));
+        let field = Arc::new(Field::new(id.clone(), variable.ty.clone(), true));
+        Some(Expr::Placeholder(Placeholder::new_with_field(
+            id,
+            Some(field),
+        )))
+    }
+
+    /// The rows of the empty table of `columns`, or `None` with an error at `range`.
+    fn empty_table(
+        &mut self,
+        columns: &[(String, DataType, TextRange)],
+        range: TextRange,
+    ) -> Option<Rows> {
+        let exprs: Vec<Expr> = (columns.iter())
+            .map(|(name, ty, _)| {
+                cast(Expr::Literal(ScalarValue::Null, None), ty.clone()).alias(name)
+            })
+            .collect();
+        let plan = LogicalPlanBuilder::empty(false)
+            .project(exprs)
+            .and_then(|b| b.build());
+        let cols = (columns.iter())
+            .map(|(name, _, at)| Col {
+                name: name.clone(),
+                column: Column::from_name(name),
+                definition: Some(*at),
+            })
+            .collect();
+        match plan {
+            Ok(plan) => Some(Rows::new(plan, cols, Vec::new())),
+            Err(error) => {
+                self.datafusion_error(range, error);
+                None
+            }
+        }
+    }
+
+    /// What the statement `stmt` defines in a round in which it waits for the record of a mark
+    /// below it. A variable whose `DECLARE` has a type is of the type, and a temporary table
+    /// with a column list is the empty table of its columns, by which the statements below read
+    /// them. A variable without a type and a table without columns define no name, so their
+    /// readers wait too. The statement records no mark.
+    pub(super) fn wait(&mut self, stmt: &ast::Stmt) {
+        let statement = self.statement;
+        self.marks.retain(|mark| mark.statement != statement);
+        self.facets.retain(|facet| facet.statement != statement);
+        self.missing.clear();
+        match stmt {
+            ast::Stmt::DeclareStmt(declare) if !super::selection::declares_selection(declare) => {
+                let declared = (declare.ty()).and_then(|ty| types::arrow_type(&ty).ok());
+                for name in declare.names() {
+                    let (Some(text), definition) = (name.text(), name.syntax().text_range()) else {
+                        continue;
+                    };
+                    if self.declared(&text) {
+                        continue;
+                    }
+                    match &declared {
+                        Some(ty) => self.variables.push(Variable {
+                            id: format!("${}", variable_placeholder(&text)),
+                            name: text,
+                            ty: ty.clone(),
+                            definition,
+                            default: declare.expr().is_some(),
+                        }),
+                        None => self.waiting_variables.push(text),
+                    }
+                }
+            }
+            ast::Stmt::CreateTableStmt(create) => {
+                let Some(path) = create.name_path() else {
+                    return;
+                };
+                let Some(names) = path.names() else {
+                    return;
+                };
+                let name = names.join(".");
+                if (self.temp_tables.iter()).any(|table| table.name.eq_ignore_ascii_case(&name)) {
+                    return;
+                }
+                let Some(list) = create.column_list() else {
+                    self.waiting_tables.push(name);
+                    return;
+                };
+                let columns: Vec<_> = (column_list(&list, &mut self.diagnostics).into_iter())
+                    .map(|column| column.typed())
+                    .collect();
+                if let Some(rows) = self.empty_table(&columns, create.syntax().text_range()) {
+                    self.temp_tables.push(WithName {
+                        name,
+                        definition: path.syntax().text_range(),
+                        rows,
+                        recursion: None,
+                    });
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `rows` with the names and the types of `columns`, by place.
@@ -620,7 +1203,13 @@ impl Pass<'_> {
         let name = names.join(".");
         let found = (self.temp_tables.iter().rev())
             .find(|table| table.name.eq_ignore_ascii_case(&name))
-            .cloned()?;
+            .cloned();
+        let Some(found) = found else {
+            // The table of a statement that waits has no rows in this round.
+            let waits = &self.waiting_tables;
+            self.waited |= waits.iter().any(|table| table.eq_ignore_ascii_case(&name));
+            return None;
+        };
         self.use_name(
             range,
             Definition::Query {
@@ -1358,11 +1947,14 @@ impl Pass<'_> {
     /// The rows of the table at `names` as a source: a pipe `WITH` name, a temporary table, or a
     /// table of the catalog.
     pub(super) fn table_rows(&mut self, names: &[String], range: TextRange) -> Rows {
+        let name = names.last().cloned().unwrap_or_default();
+        if let Some(rows) = self.previous_table(names, range, range, name.clone(), range) {
+            return rows;
+        }
         if let Some(table) = self.temp_table(names, range) {
             let alias = Some((names.last().cloned().unwrap_or_default(), range));
             return self.close(table.rows, alias, false, range);
         }
-        let name = names.last().cloned().unwrap_or_default();
         self.stored_table(names, range, name, range)
     }
 

@@ -96,6 +96,13 @@ let app = AvengerApp::builder(state, Chart, engine)
 - `update` and `refresh` return `Changes`, containing changed scene indices, a redraw flag, and
   the cursor and copy text when they change. `AvengerApp::scenes` returns the current graphs in
   ascending z-order.
+- `AppBuild::dispatched` hears the inputs of each window event, as avenger-eventstream's
+  `Dispatch` reports them, after their handlers ran and before the scenes that the handlers
+  requested rebuild. Its `Inputs` give the index and the tree of a scene by its name, so an app
+  reads the mark that an input met and the rows of that mark, and the time of the event in
+  microseconds since the Unix epoch. An app that keeps a record of its inputs writes it there.
+  The time comes from the clock of the system, or from the clock of `AvengerApp::with_clock`,
+  which a test sets to known times.
 
 ## Wakeups
 
@@ -147,6 +154,9 @@ request is canceled.
   request's failure until the next request. On native targets a panic is a failure, and in the
   browser a panic aborts the module, as panics do on wasm32.
 - Each request that finishes or fails requests a `Rebuild` on the app's waker.
+- On native targets, `Task::wait(deadline)` blocks its thread until no request runs, or until
+  `deadline`, so a host that draws frame after frame can hold a frame a moment for a short job
+  whose result the frame's build then draws.
 
 The app requests background work during a build. The examples use `Scenes::requested_tree` to
 request resampling after gesture settling, on initial build, and on resize. During movement, they
