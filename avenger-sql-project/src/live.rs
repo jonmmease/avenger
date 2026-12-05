@@ -342,6 +342,7 @@ impl Analysis {
             Arc::new(Library::new()),
             Options::default(),
         )
+        .with_name(files.manifest().project.name.clone())
         .with_paths(files.files().into())
         .with_files(texts);
         Ok(Analysis {
@@ -431,25 +432,28 @@ impl Analysis {
 /// `changes` runs again, by path: those that read a changed table, with a path of one name in
 /// the schema `default_schema`, those that import a module, whose functions can read tables
 /// that the chart's text doesn't name, and those of `reading`, whose own tables of files read
-/// files that changed, as [`FilesReload::charts`] gives them.
+/// files that changed, as [`FilesReload::charts`] gives them. A path of three names whose first
+/// name is `catalog`, the project's name, reads the table of its other two names.
 pub fn charts_to_run<'a>(
     charts: impl IntoIterator<Item = (&'a str, &'a str)>,
     changes: &[TableChange],
     reading: &[String],
     default_schema: &str,
+    catalog: &str,
 ) -> Vec<String> {
     (charts.into_iter())
         .filter(|(path, text)| {
-            reads(text, changes, default_schema) || reading.iter().any(|chart| chart == path)
+            reads(text, changes, default_schema, catalog)
+                || reading.iter().any(|chart| chart == path)
         })
         .map(|(path, _)| path.to_string())
         .collect()
 }
 
 /// Whether the chart script `text` reads a table of `changes`, or imports a module.
-fn reads(text: &str, changes: &[TableChange], default_schema: &str) -> bool {
+fn reads(text: &str, changes: &[TableChange], default_schema: &str, catalog: &str) -> bool {
     let root = avenger_sql_syntax::parse(text).syntax();
-    let read = references(&root);
+    let read = references(&root).in_catalog(Some(catalog));
     !read.modules.is_empty()
         || (read.tables.iter()).any(|table| {
             (changes.iter()).any(|change| same_table(&change.names, &table.names, default_schema))

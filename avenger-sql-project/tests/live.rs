@@ -106,16 +106,22 @@ async fn a_reload_changes_tables_and_runs_again_the_charts_that_read_them() {
     // The chart that reads a changed table runs again, and so does the chart that imports a
     // module, since the module's functions can read tables that its text doesn't name.
     assert_eq!(
-        charts_to_run(all(), &changes, &[], &schema),
+        charts_to_run(all(), &changes, &[], &schema, "vega"),
         [ORIGINS, WARM_DAYS]
     );
     let warm = [(ORIGINS, charts[0].1.as_str())];
-    assert!(charts_to_run(warm, &[replaced("wet_days")], &[], &schema).is_empty());
+    assert!(charts_to_run(warm, &[replaced("wet_days")], &[], &schema, "vega").is_empty());
     // A table of one name is in the default schema, and a chart whose files changed runs.
     let public = [replaced("public.heavy_by_origin")];
-    assert_eq!(charts_to_run(warm, &public, &[], &schema), [ORIGINS]);
+    assert_eq!(
+        charts_to_run(warm, &public, &[], &schema, "vega"),
+        [ORIGINS]
+    );
     let reading = [ORIGINS.to_string()];
-    assert_eq!(charts_to_run(warm, &[], &reading, &schema), [ORIGINS]);
+    assert_eq!(
+        charts_to_run(warm, &[], &reading, &schema, "vega"),
+        [ORIGINS]
+    );
 }
 
 #[tokio::test]

@@ -28,7 +28,9 @@ use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode, TextRange};
 
 use crate::{
     analysis::script_targets,
-    catalog::{imported_modules, references, same_path, same_table, Reference, References},
+    catalog::{
+        imported_modules, in_catalog, references, same_path, same_table, Reference, References,
+    },
 };
 
 /// What a name of a data script names: a table or a view, or a schema. A table and a schema of
@@ -433,11 +435,13 @@ impl Graph {
     /// text of the module at a path, or `None` when the project has none, as
     /// [`imported_modules`] reads the modules that the scripts import. A path of a table of one
     /// name is in the schema `default_schema`: the default schema of the session that the
-    /// scripts load into, or DataFusion's, `public`, without one.
+    /// scripts load into, or DataFusion's, `public`, without one. A read of a path of three names
+    /// whose first name is `catalog`, the project's name, reads the path of its other two names.
     pub fn new<P: Into<String>>(
         scripts: impl IntoIterator<Item = (P, SyntaxNode)>,
         modules: &dyn Fn(&[String]) -> Option<String>,
         default_schema: &str,
+        catalog: Option<&str>,
     ) -> Graph {
         let mut roots: Vec<(String, SyntaxNode)> = (scripts.into_iter())
             .map(|(path, root)| (path.into(), root))
@@ -454,6 +458,11 @@ impl Graph {
             .map(|(path, root)| {
                 let mut names = script_names(&root);
                 names.reads.extend(module_reads(&root, modules));
+                for read in &mut names.reads {
+                    if read.kind == NameKind::Table {
+                        read.names = in_catalog(&read.names, catalog).to_vec();
+                    }
+                }
                 names.reads.sort_by_key(|read| read.range.start());
                 (path, names)
             })
