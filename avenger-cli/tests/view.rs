@@ -4,6 +4,7 @@
 //! change it and that it changes, as a column, and a file alone runs every one of its queries.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use avenger_chart::results::Shape;
 use avenger_cli::view::{Column, Outcome, Section, Session};
@@ -1262,7 +1263,7 @@ async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() 
 /// statement once. A table whose columns an edit changes starts without a row.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
-    use avenger_query_graph::chart_graph::Period;
+    use avenger_query_graph::chart_graph::NextTick;
     let script = |column: &str| {
         format!(
             "CREATE TEMP TABLE steps (n {column}) OPTIONS (every = 'frame') AS (\n\
@@ -1279,10 +1280,11 @@ async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
     let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
     // The first run of the graph runs the statement once.
     assert_eq!(rows(&first).await, 1);
-    let periods = session.periods();
-    assert_eq!(periods, [Period::Frame].into());
+    assert_eq!(session.next_tick(), Some(NextTick::Frame));
+    // The ticks of the frames, each at its time.
+    let mut frames = (0..).map(|frame| Some(Duration::from_millis(16 * frame)));
     for after in [2, 3] {
-        let ran = session.ticked(Vec::new(), &periods).await;
+        let ran = session.ticked(Vec::new(), frames.next().unwrap()).await;
         assert_eq!(rows(&ran.expect("the chart runs")).await, after);
     }
     // An edit of the chart's text builds a new graph, which starts from the three rows.
@@ -1295,7 +1297,7 @@ async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
     .await;
     assert_eq!(kinds(&outcomes), ["ran"]);
     assert_eq!(rows(&outcomes[0]).await, 4);
-    let ran = session.ticked(Vec::new(), &periods).await;
+    let ran = session.ticked(Vec::new(), frames.next().unwrap()).await;
     assert_eq!(rows(&ran.expect("the chart runs")).await, 5);
     // A project that opens again does the same.
     let outcomes = session.changed(&[root.join("avenger.toml")]).await;
@@ -1311,6 +1313,47 @@ async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
     .await;
     assert_eq!(kinds(&outcomes), ["ran"]);
     assert_eq!(rows(&outcomes[0]).await, 1);
+}
+
+/// A statement that a condition enabled stays enabled through an edit of the chart's text:
+/// the graph after the edit does not run the statement again for its `immediate`, and the
+/// period goes on from its start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_stays_enabled_through_an_edit() {
+    let text = "DECLARE beat INT64 DEFAULT 0;\n\
+                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                CREATE TEMP TABLE steps (n INT64)\n\
+                OPTIONS (every = 1000, immediate = TRUE, enabled = beat >= 2) AS (\n\
+                    FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
+                    |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
+                );\n\
+                FROM steps |> AGGREGATE mark_symbol(x => n, y => n) AS chart\n";
+    let (_directory, root) = project();
+    let path = root.join("charts/enabled.av.sql");
+    std::fs::write(&path, text).unwrap();
+    let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
+    let at = |millis| Some(Duration::from_millis(millis));
+    // The first tick of the graph: the condition is false, and the table has no row.
+    assert_eq!(rows(&first).await, 0);
+    // The condition turns true, and the statement runs in that tick for its `immediate`.
+    let ran = session.ticked(Vec::new(), at(0)).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 1);
+    assert!(session.ticked(Vec::new(), at(16)).await.is_none());
+    // The graph after an edit keeps the statement enabled: it does not run it again.
+    let outcomes = edit(
+        &mut session,
+        &root,
+        "charts/enabled.av.sql",
+        &format!("{text}\n"),
+    )
+    .await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
+    assert_eq!(rows(&outcomes[0]).await, 1);
+    assert!(session.ticked(Vec::new(), at(32)).await.is_none());
+    // The period goes on from its start, at the tick of 0.
+    assert!(session.ticked(Vec::new(), at(999)).await.is_none());
+    let ran = session.ticked(Vec::new(), at(1000)).await;
+    assert_eq!(rows(&ran.expect("the chart runs")).await, 2);
 }
 
 /// A session of a chart that does not read the events asks for no capture, and frames do
@@ -1871,44 +1914,51 @@ FROM vega_datasets.cars |> WHERE every_origin OR Origin = 'Japan'
 |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart
 ";
 
-/// A session runs the `SET`s with a schedule of its script at the ticks of their periods. A
-/// tick that changes the rows of its chart shows the chart, and a tick that changes none shows
-/// nothing. The values hold through an edit of the script and through a project that opens
-/// again, whose graphs start from them.
+/// A session runs the `SET`s with a schedule of its script at the ticks where their periods
+/// end, the first of which starts at the first tick. A tick that changes the rows of its
+/// chart shows the chart, and a tick that changes none shows nothing. The values hold through
+/// an edit of the script and through a project that opens again, whose graphs start from them.
 #[tokio::test]
 async fn a_tick_runs_the_scheduled_sets_and_shows_the_rows_that_changed() {
-    use avenger_query_graph::chart_graph::Period;
-    use std::collections::BTreeSet;
+    use avenger_query_graph::chart_graph::NextTick;
     let (_directory, root) = project();
     let path = root.join("charts/counted.av.sql");
     std::fs::write(&path, COUNTED).unwrap();
     let (mut session, first) = Session::open(path.to_str().unwrap()).await.unwrap();
-    let second = BTreeSet::from([Period::Millis(1000)]);
-    assert_eq!(session.periods(), second);
+    let at = |millis| Some(Duration::from_millis(millis));
+    // The period has no start before the first tick, so the graph wants a tick at once.
+    assert_eq!(session.next_tick(), at(0).map(NextTick::At));
     assert!(!session.reads_events());
-    // The start ran the counter once.
+    // The start runs no statement of a period: the counter is 0.
     assert_eq!(rows(&first).await, 1);
-    // A tick of another period runs nothing.
-    let frame = BTreeSet::from([Period::Frame]);
-    assert!(session.ticked(Vec::new(), &frame).await.is_none());
-    // The counter is 2: the value that the chart reads is the same, and so are its rows.
-    assert!(session.ticked(Vec::new(), &second).await.is_none());
-    let ran = session.ticked(Vec::new(), &second).await;
+    // The period starts at the first tick, and a tick before its end runs nothing.
+    for early in [0, 999] {
+        assert!(session.ticked(Vec::new(), at(early)).await.is_none());
+        assert_eq!(session.next_tick(), at(1000).map(NextTick::At));
+    }
+    // The counter is 1 and then 2: the value that the chart reads is the same, and so are
+    // its rows.
+    for period in [1000, 2000] {
+        assert!(session.ticked(Vec::new(), at(period)).await.is_none());
+    }
+    let ran = session.ticked(Vec::new(), at(3000)).await;
     assert_eq!(rows(&ran.expect("the chart runs")).await, 3);
     // An edit builds a new graph, which starts from the counter of the graph before.
     let edited = format!("{COUNTED}\n");
     let outcomes = edit(&mut session, &root, "charts/counted.av.sql", &edited).await;
     assert_eq!(kinds(&outcomes), ["ran"]);
     assert_eq!(rows(&outcomes[0]).await, 3);
+    // The period goes on from its start, at the tick of 3000.
+    assert_eq!(session.next_tick(), at(4000).map(NextTick::At));
     // A project that opens again keeps the counter.
     let outcomes = session.changed(&[root.join("avenger.toml")]).await;
     assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
     assert_eq!(rows(&outcomes[1]).await, 3);
-    assert_eq!(session.periods(), second);
-    // A chart without a schedule has no period.
+    assert_eq!(session.next_tick(), at(4000).map(NextTick::At));
+    // A chart without a schedule wants no tick.
     let chart = root.join("charts/origins.av.sql");
     let (session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
-    assert!(session.periods().is_empty());
+    assert_eq!(session.next_tick(), None);
 }
 
 /// A tick of a column runs the graph of its charts once, and shows the sections whose rows
@@ -1916,8 +1966,7 @@ async fn a_tick_runs_the_scheduled_sets_and_shows_the_rows_that_changed() {
 /// leaves the value of a chart computes nothing of it.
 #[tokio::test]
 async fn a_tick_of_a_column_shows_the_sections_whose_rows_changed() {
-    use avenger_query_graph::chart_graph::Period;
-    use std::collections::BTreeSet;
+    use avenger_query_graph::chart_graph::NextTick;
     let text = "\
 DECLARE n INT64 DEFAULT 0;
 DECLARE wide BOOL;
@@ -1940,17 +1989,19 @@ FROM vega_datasets.cars |> WHERE wider OR Origin = 'USA'
         shown(&column.sections),
         [("query 1", "ran"), ("query 2", "ran")]
     );
-    let frame = BTreeSet::from([Period::Frame]);
-    assert_eq!(session.periods(), frame);
+    assert_eq!(session.next_tick(), Some(NextTick::Frame));
+    let mut frames = (0..).map(|frame| Some(Duration::from_millis(16 * frame)));
     for (key, other) in [("query 1", "query 2"), ("query 2", "query 1")] {
         assert_eq!(section_rows(&column.sections, other).await, 1);
-        let Some(Outcome::Sections(sections)) = session.ticked(Vec::new(), &frame).await else {
+        let ran = session.ticked(Vec::new(), frames.next().unwrap()).await;
+        let Some(Outcome::Sections(sections)) = ran else {
             panic!("the tick changes a section");
         };
         assert_eq!(shown(&sections), [(key, "ran")]);
         assert_eq!(section_rows(&sections, key).await, 3);
     }
-    assert!(session.ticked(Vec::new(), &frame).await.is_none());
+    let ran = session.ticked(Vec::new(), frames.next().unwrap()).await;
+    assert!(ran.is_none());
 }
 
 /// The charts of a file that read one temporary table with a schedule read the same rows: a
@@ -1958,8 +2009,7 @@ FROM vega_datasets.cars |> WHERE wider OR Origin = 'USA'
 /// rows. The table keeps its rows through an edit of the file, as that of one chart does.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_charts_of_a_column_read_one_table_with_a_schedule() {
-    use avenger_query_graph::chart_graph::Period;
-    use std::collections::BTreeSet;
+    use avenger_query_graph::chart_graph::NextTick;
     let text = "\
 CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
     FROM avenger.previous.steps |> SELECT n + 1 AS n
@@ -1980,10 +2030,10 @@ FROM steps |> WHERE n > 0 |> AGGREGATE mark_symbol(x => n, y => n) AS chart
     );
     assert_eq!(section_rows(&column.sections, "query 1").await, 1);
     assert_eq!(section_rows(&column.sections, "query 2").await, 0);
-    let frame = BTreeSet::from([Period::Frame]);
-    assert_eq!(session.periods(), frame);
-    for rows in [2, 3] {
-        let Some(Outcome::Sections(sections)) = session.ticked(Vec::new(), &frame).await else {
+    assert_eq!(session.next_tick(), Some(NextTick::Frame));
+    for (frame, rows) in (0..).zip([2, 3]) {
+        let at = Some(Duration::from_millis(16 * frame));
+        let Some(Outcome::Sections(sections)) = session.ticked(Vec::new(), at).await else {
             panic!("the tick changes the sections");
         };
         assert_eq!(shown(&sections), [("query 1", "ran"), ("query 2", "ran")]);

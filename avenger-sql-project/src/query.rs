@@ -278,7 +278,8 @@ impl ChartQuery {
     /// reads the variables of its statement by the placeholders of their values, so a run of
     /// the statement reads what the graph holds, and its first value is that of the variable's
     /// `DECLARE`. The graph holds every such statement of the script, whether a query reads
-    /// its variable or not, and the first run of the graph runs each one once.
+    /// its variable or not, and the first tick of the graph runs each one of each frame and
+    /// each one with `immediate`.
     ///
     /// The target of a widget is no read of its variable, as [`ChartQuery::variable_reads`]
     /// tells. A query whose rows depend on the variable runs again with each value, and a widget
@@ -473,11 +474,25 @@ impl ChartQuery {
                 bound.insert(variable.id.clone(), Bound::Placeholder(placeholder.clone()));
                 sets.push(placeholder);
             }
-            let period = match schedule.every {
-                Every::Millis(millis) => Period::Millis(millis),
-                Every::Frame => Period::Frame,
-            };
             let mut read = BTreeSet::new();
+            // The plan of an option reads the values as the plans of the statement do.
+            let period = match &schedule.every {
+                Every::Millis(millis) => Period::Millis(*millis),
+                Every::Frame => Period::Frame,
+                Every::Plan(plan) => {
+                    let plan = bake_plan(plan.clone(), &bound, &state)?;
+                    read.extend(variable_placeholders(&plan));
+                    Period::Plan(held(plan, None)?)
+                }
+            };
+            let enabled = match &schedule.enabled {
+                Some(plan) => {
+                    let plan = bake_plan(plan.clone(), &bound, &state)?;
+                    read.extend(variable_placeholders(&plan));
+                    Some(held(plan, None)?)
+                }
+                None => None,
+            };
             // The events since the last tick of the statement, which its plans share.
             let mut new_events: Option<NewEvents> = None;
             let mut since = |plan: &LogicalPlan| -> Result<Option<NewEvents>> {
@@ -506,7 +521,9 @@ impl ChartQuery {
                     plan,
                     schedule: Some(ChartSchedule {
                         statement: position,
-                        period,
+                        period: period.clone(),
+                        enabled: enabled.clone(),
+                        immediate: schedule.immediate,
                         first,
                         events: schedule.events,
                         previous: Some(previous_placeholder(&variable.name)),
@@ -550,6 +567,8 @@ impl ChartQuery {
                     plan,
                     statement: position,
                     period,
+                    enabled,
+                    immediate: schedule.immediate,
                     values: values.len(),
                     new_events,
                 });
@@ -662,7 +681,8 @@ impl ChartQuery {
     /// The graph of the query's plan, whose listing tables a run checks before it reuses a result
     /// that reads them.
     fn compile(&self) -> Result<QueryGraph> {
-        // A run that happens once reads the rows of the one run of each table with a schedule.
+        // A run that happens once reads the rows that the first tick gives each table with a
+        // schedule.
         let plan = self.query.run_plan()?;
         check_files(&self.store, &plan)?;
         (self.store).compile(&self.ctx.state(), vec![plan])

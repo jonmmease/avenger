@@ -372,8 +372,8 @@ async fn a_value_of_a_document_prepares_its_plan() {
 }
 
 /// A value on a schedule that reads its own value, as a counter does, prepares its plan once:
-/// the start of the graph plans it and the chart that reads it, and each tick binds the value
-/// that the graph holds. A run between two ticks computes nothing of the value.
+/// the start of the graph, which runs a statement with `immediate`, plans it and the chart that
+/// reads it, and each tick binds the value that the graph holds. A run between two ticks computes nothing of the value.
 #[tokio::test]
 async fn the_ticks_of_a_counter_prepare_its_plan_once() {
     use avenger_query_graph::chart_graph::{ChartSchedule, Period};
@@ -388,6 +388,8 @@ async fn the_ticks_of_a_counter_prepare_its_plan_once() {
         schedule: Some(ChartSchedule {
             statement: 0,
             period: Period::Millis(1000),
+            enabled: None,
+            immediate: true,
             first: ScalarValue::from(0_i64),
             events: false,
             previous: None,
@@ -407,12 +409,19 @@ async fn the_ticks_of_a_counter_prepare_its_plan_once() {
     .with_variables(Vec::new(), vec![value])
     .unwrap();
     let (clauses, values) = (BTreeMap::new(), BTreeMap::new());
-    let second = std::collections::BTreeSet::from([Period::Millis(1000)]);
+    let second = |seconds: i64| std::time::Duration::from_secs(seconds as u64);
     let mut passes = Vec::new();
     for far in 1..=4_i64 {
         let before = counted.0.load(Ordering::SeqCst);
+        if far == 2 {
+            // The period starts at the first tick, which runs nothing after the start.
+            assert!(!graph.tick(second(0), &clauses, &values).await.unwrap());
+        }
         if far > 1 {
-            assert!(graph.tick(&second, &clauses, &values).await.unwrap());
+            assert!(graph
+                .tick(second(far - 1), &clauses, &values)
+                .await
+                .unwrap());
         }
         let ran = graph.run(&clauses, &values, None).await.unwrap();
         let again = graph.run(&clauses, &values, None).await.unwrap();

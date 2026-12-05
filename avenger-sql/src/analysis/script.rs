@@ -26,7 +26,7 @@ use avenger_sql_syntax::{
 use datafusion::{
     arrow::datatypes::{DataType, Field},
     common::{Column, DFSchema, ScalarValue},
-    logical_expr::{expr::Placeholder, Expr, LogicalPlanBuilder},
+    logical_expr::{expr::Placeholder, Expr, LogicalPlan, LogicalPlanBuilder},
 };
 use std::sync::Arc;
 
@@ -77,13 +77,41 @@ pub struct WidgetVariable {
     pub data_type: DataType,
 }
 
-/// When a `SET` with a schedule runs again: the `every` of its `OPTIONS`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// When a statement with a schedule runs again: the `every` of its `OPTIONS`.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Every {
-    /// After each period of this many milliseconds.
+    /// After each period of this many milliseconds, a literal.
     Millis(u64),
     /// Once for each frame that the host draws.
     Frame,
+    /// After each period of the milliseconds that this plan gives: the plan of an expression
+    /// of an `INT64`, of one row and one column, as the plan of the value of a `SET` is. A
+    /// host computes it when a period starts: in the tick where the statement is enabled,
+    /// and after each run of the statement. It reads the variables and the tables as the
+    /// value of a `SET` with a schedule does, and the variable of its own statement as the
+    /// value that the variable holds.
+    Plan(LogicalPlan),
+}
+
+impl Every {
+    /// Whether a statement of this period runs at the first tick of its script, which is also
+    /// the one tick of a run that happens once: a statement of each frame does, and so does
+    /// a statement whose `OPTIONS` hold `immediate = TRUE`. Another statement first runs
+    /// one period after the first tick.
+    pub fn runs_first(&self, immediate: bool) -> bool {
+        immediate || matches!(self, Every::Frame)
+    }
+}
+
+/// The schedule of a statement, as its `OPTIONS` write it: its period, whether a `SET` asks for
+/// a row of the events for each new value, whether the statement runs in the tick where it
+/// is enabled, and the plan of its condition `enabled`, when it has one.
+#[derive(Clone, Debug)]
+struct Schedule {
+    every: Every,
+    events: bool,
+    immediate: bool,
+    enabled: Option<LogicalPlan>,
 }
 
 /// A `SET` with a schedule: the names that it assigns, as their `DECLARE`s write them, and the
@@ -350,7 +378,9 @@ impl Pass<'_> {
                 id,
                 plan,
                 every: None,
+                immediate: false,
                 events: false,
+                enabled: None,
             });
         }
         plans
@@ -427,9 +457,14 @@ impl Pass<'_> {
             Some(options) => self.schedule(options.syntax(), Some(&variables)),
             None => None,
         };
-        let (every, events) = match schedule {
-            Some((every, events)) => (Some(every), events),
-            None => (None, false),
+        let (every, events, immediate, enabled) = match schedule {
+            Some(Schedule {
+                every,
+                events,
+                immediate,
+                enabled,
+            }) => (Some(every), events, immediate, enabled),
+            None => (None, false, false, None),
         };
         if every.is_some() {
             self.scheduled_sets.push(ScheduledSet {
@@ -447,30 +482,66 @@ impl Pass<'_> {
                     name: variable.name,
                     id: variable.id,
                     plan,
-                    every,
+                    every: every.clone(),
                     events,
+                    immediate,
+                    enabled: enabled.clone(),
                 });
             }
         }
         plans
     }
 
+    /// The plan of the option `name` of a schedule, whose value is the expression `expr` of
+    /// the type `ty`: one row of one column, as the plan of the value of a `SET` is. The
+    /// expression reads the variables and the tables as that value does. It does not read the
+    /// events since the last tick, which are those of a run of the statement.
+    fn option(&mut self, name: &str, expr: &ast::Expr, ty: &DataType) -> Option<LogicalPlan> {
+        let at = expr.syntax().text_range();
+        let empty = DFSchema::empty();
+        let scope = Scope::constant(&empty, "OPTIONS");
+        self.place(at, PlaceKind::Variable, &scope, Some(ty.clone()));
+        let reads = self.statement_new_events.len();
+        self.option = true;
+        let value = self.expr(expr, scope);
+        self.option = false;
+        let new_events = self.statement_new_events[reads..].to_vec();
+        for read in &new_events {
+            self.error(
+                *read,
+                format!(
+                    "`{name}` does not read avenger.new_events, the events since the last tick                      of the statement, which the query of the statement reads: read                      avenger.events, the table of every event"
+                ),
+            );
+        }
+        let value = self.value_of_type(value?, ty, at, scope)?;
+        match new_events.is_empty() {
+            true => self.value_plan(value, at),
+            false => None,
+        }
+    }
+
     /// The schedule of a statement, from its `OPTIONS` clause `options`: `every`, a whole
-    /// number of milliseconds or `'frame'`, and, for a `SET` of `variables`, whether `events`
-    /// asks for a row of the table of events for each new value. A temporary table has no
-    /// `variables`, and takes `every` only. `OPTIONS` that give no schedule are an error, and
-    /// the statement then has none.
+    /// number of milliseconds, `'frame'`, or an expression of an `INT64`, `enabled`, an
+    /// expression of a `BOOL`, whether `immediate` asks for a run in the tick where the
+    /// statement is enabled, and, for a `SET` of `variables`, whether `events` asks for a row
+    /// of the table of events for each new value. A temporary table has no `variables`, and
+    /// takes no `events`. `OPTIONS` that give no schedule are an error, and the statement
+    /// then has none.
     fn schedule(
         &mut self,
         options: &avenger_sql_syntax::SyntaxNode,
         variables: Option<&[Variable]>,
-    ) -> Option<(Every, bool)> {
+    ) -> Option<Schedule> {
         let what = match variables {
             Some(_) => "SET",
             None => "table",
         };
         let mut every = None;
         let mut events = None;
+        let mut immediate = None;
+        // The plan of `enabled`, or `None` for `TRUE` and after an error.
+        let mut enabled: Option<Option<LogicalPlan>> = None;
         let mut named = false;
         for entry in (options.children()).filter_map(ast::OptionEntry::cast) {
             let Some(name) = entry.name() else {
@@ -485,8 +556,8 @@ impl Pass<'_> {
                 );
                 continue;
             }
-            if text.eq_ignore_ascii_case("events") {
-                let variables = variables.unwrap_or_default();
+            // The value of an option that takes TRUE or FALSE, and its range.
+            let flag = || {
                 let value = match entry.expr() {
                     Some(ast::Expr::Literal(literal)) => match literal.kind() {
                         Some(ast::LiteralKind::True) => Some(true),
@@ -496,6 +567,40 @@ impl Pass<'_> {
                     _ => None,
                 };
                 let value_at = (entry.expr()).map_or(at, |expr| expr.syntax().text_range());
+                (value, value_at)
+            };
+            if text.eq_ignore_ascii_case("immediate") {
+                let (value, value_at) = flag();
+                match (value, immediate) {
+                    (_, Some(_)) => self.error(at, format!("a {what} sets `immediate` once")),
+                    (None, None) => self.error(value_at, "`immediate` is TRUE or FALSE"),
+                    (Some(value), None) => immediate = Some(value),
+                }
+                continue;
+            }
+            if text.eq_ignore_ascii_case("enabled") {
+                if enabled.is_some() {
+                    self.error(at, format!("a {what} sets `enabled` once"));
+                    continue;
+                }
+                enabled = Some(match entry.expr() {
+                    // `TRUE` is the default, which a host does not test.
+                    Some(ast::Expr::Literal(literal))
+                        if literal.kind() == Some(ast::LiteralKind::True) =>
+                    {
+                        None
+                    }
+                    Some(expr) => self.option("enabled", &expr, &DataType::Boolean),
+                    None => {
+                        self.error(at, "`enabled` is a condition, an expression of a BOOL");
+                        None
+                    }
+                });
+                continue;
+            }
+            if text.eq_ignore_ascii_case("events") {
+                let variables = variables.unwrap_or_default();
+                let (value, value_at) = flag();
                 match (value, events) {
                     (_, Some(_)) => self.error(at, "a SET sets `events` once"),
                     (None, None) => self.error(value_at, "`events` is TRUE or FALSE"),
@@ -520,10 +625,14 @@ impl Pass<'_> {
             }
             if !text.eq_ignore_ascii_case("every") {
                 let message = match variables {
-                    Some(_) => {
-                        format!("a SET takes the options `every` and `events`, not `{text}`")
-                    }
-                    None => format!("a temporary table takes the option `every`, not `{text}`"),
+                    Some(_) => format!(
+                        "a SET takes the options `every`, `enabled`, `immediate`, and \
+                         `events`, not `{text}`"
+                    ),
+                    None => format!(
+                        "a temporary table takes the options `every`, `enabled`, and \
+                         `immediate`, not `{text}`"
+                    ),
                 };
                 self.error(at, message);
                 named = true;
@@ -534,28 +643,33 @@ impl Pass<'_> {
                 continue;
             }
             named = true;
-            let found = match entry.expr() {
+            every = match entry.expr() {
                 Some(ast::Expr::Literal(literal)) => {
-                    match (literal.int_value(), literal.string_value()) {
+                    let found = match (literal.int_value(), literal.string_value()) {
                         (Some(millis), _) if millis > 0 => Some(Every::Millis(millis)),
                         (None, Some(text)) if text.eq_ignore_ascii_case("frame") => {
                             Some(Every::Frame)
                         }
                         _ => None,
+                    };
+                    if found.is_none() {
+                        self.error(
+                            literal.syntax().text_range(),
+                            "`every` is a whole number of milliseconds, more than 0, or 'frame'",
+                        );
                     }
+                    found
                 }
-                _ => None,
-            };
-            match found {
-                Some(found) => every = Some(found),
+                // An expression, which a host computes when a period starts.
+                Some(expr) => (self.option("every", &expr, &DataType::Int64)).map(Every::Plan),
                 None => {
-                    let at = (entry.expr()).map_or(at, |expr| expr.syntax().text_range());
                     self.error(
                         at,
                         "`every` is a whole number of milliseconds, more than 0, or 'frame'",
                     );
+                    None
                 }
-            }
+            };
         }
         if !named {
             self.error(
@@ -566,7 +680,12 @@ impl Pass<'_> {
                 ),
             );
         }
-        every.map(|every| (every, events == Some(true)))
+        every.map(|every| Schedule {
+            every,
+            events: events == Some(true),
+            immediate: immediate == Some(true),
+            enabled: enabled.flatten(),
+        })
     }
 
     /// The script variable `name`, as the name at `range` of the model, when the script declares
@@ -687,8 +806,8 @@ impl Pass<'_> {
     /// The errors of the variables of the `SET`s with a schedule. Such a `SET` is the one
     /// `SET` of each of its variables, wherever another stands, since the variable keeps its
     /// value between the runs of the schedule. A read of the variable stands below the
-    /// statement, as it does for every `SET`, so a run that happens once reads the value of
-    /// the statement's one run.
+    /// statement, as it does for every `SET`, so a run that happens once reads the value that
+    /// the first tick gives the variable.
     fn check_schedules(&mut self, sets: &[(String, TextRange)], widgets: &[VariableWidget]) {
         let scheduled = std::mem::take(&mut self.scheduled_sets);
         let mut first: Vec<(&str, TextRange)> = Vec::new();
@@ -794,15 +913,13 @@ impl Pass<'_> {
         let file_table = (self.data_tables.iter()).any(|table| same_path(&table.names, &names));
         if let Some(options) = create.options() {
             let scheduled = names_every(options.syntax());
-            let every = self
-                .schedule(options.syntax(), None)
-                .map(|(every, _)| every);
+            let schedule = self.schedule(options.syntax(), None);
             if scheduled {
                 if existing.is_some() || file_table {
                     self.error(path_range, format!("Table {name} already exists"));
                     return StatementPlan::Definition;
                 }
-                return self.scheduled_table(create, name, path_range, every);
+                return self.scheduled_table(create, name, path_range, schedule);
             }
         }
         if existing.is_some() && create.if_not_exists() {
@@ -862,8 +979,8 @@ impl Pass<'_> {
         StatementPlan::Definition
     }
 
-    /// The temporary table `name` with a schedule, of the statement `create`, whose period is
-    /// `every`, or `None` after an error of its `OPTIONS`. The query of the statement is the
+    /// The temporary table `name` with a schedule, of the statement `create`, whose schedule
+    /// is `schedule`, or `None` after an error of its `OPTIONS`. The query of the statement is the
     /// plan of the table, with the columns of its column list, and the statements after it
     /// read the rows that the table holds, by its stand-in.
     fn scheduled_table(
@@ -871,7 +988,7 @@ impl Pass<'_> {
         create: &ast::CreateTableStmt,
         name: String,
         path_range: TextRange,
-        every: Option<Every>,
+        schedule: Option<Schedule>,
     ) -> StatementPlan {
         let range = create.syntax().text_range();
         if create.or_replace() || create.if_not_exists() {
@@ -930,12 +1047,14 @@ impl Pass<'_> {
                 return StatementPlan::Definition;
             }
         };
-        match every {
-            Some(every) => StatementPlan::Table {
+        match schedule {
+            Some(schedule) => StatementPlan::Table {
                 name,
                 schema: table.now.schema(),
                 plan,
-                every,
+                every: schedule.every,
+                immediate: schedule.immediate,
+                enabled: schedule.enabled,
             },
             None => StatementPlan::Definition,
         }

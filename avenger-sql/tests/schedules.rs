@@ -1,6 +1,7 @@
 //! The `SET` with a schedule, `SET name = value OPTIONS (every = ...)`: its two periods, the
-//! rows of the events that `events = TRUE` asks for, its errors, and its one run in a run of a
-//! script that happens once.
+//! run at the first tick that `immediate = TRUE` asks for, the rows of the events that
+//! `events = TRUE` asks for, its errors, and a run of a script that happens once, which is the
+//! first tick.
 
 mod pass;
 
@@ -16,7 +17,7 @@ fn schedules(text: &str) -> Vec<Option<Every>> {
     );
     (analysis.statements.iter())
         .filter_map(|statement| match &statement.plan {
-            StatementPlan::Variable { every, .. } => Some(*every),
+            StatementPlan::Variable { every, .. } => Some(every.clone()),
             _ => None,
         })
         .collect()
@@ -67,7 +68,7 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
     let cases = [
         (
             "DECLARE n INT64;\nSET n = 1 OPTIONS (period = 5);\nFROM one_row |> SELECT n".into(),
-            "a SET takes the options `every` and `events`, not `period`",
+            "a SET takes the options `every`, `enabled`, `immediate`, and `events`, not `period`",
             "period",
         ),
         (
@@ -96,6 +97,27 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
                 .into(),
             "a SET sets `every` once",
             "every",
+        ),
+        // The run at the first tick is of a schedule, and `immediate` is a boolean literal.
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (immediate = TRUE);\nFROM one_row |> SELECT n"
+                .into(),
+            "the OPTIONS of a SET hold its schedule: give them `every`",
+            "OPTIONS (immediate = TRUE)",
+        ),
+        (
+            "DECLARE n INT64;\nDECLARE now BOOL DEFAULT TRUE;\n\
+             SET n = 1 OPTIONS (every = 5, immediate = now);\nFROM one_row |> SELECT n"
+                .into(),
+            "`immediate` is TRUE or FALSE",
+            "now",
+        ),
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = 5, immediate = TRUE, immediate = TRUE);\n\
+             FROM one_row |> SELECT n"
+                .into(),
+            "a SET sets `immediate` once",
+            "immediate",
         ),
         // The rows of the events are of a schedule, and `events` is a boolean literal.
         (
@@ -214,10 +236,47 @@ fn a_schedule_asks_for_the_rows_of_its_variables() {
     );
 }
 
-/// A run of a script that happens once runs a `SET` with a schedule once, as it runs every
-/// `SET` above a query, and a `SET` of several variables reads the values before it for each.
+/// A statement with a schedule asks for a run at the first tick with `immediate = TRUE`, a
+/// `SET` and a table.
+#[test]
+fn a_schedule_asks_for_a_run_at_the_first_tick() {
+    let analysis = pass::analysis_in(
+        &pass::catalog(),
+        "DECLARE a, b, n INT64 DEFAULT 0;\n\
+         SET (a, b) = (b, a + 1) OPTIONS (Immediate = true, every = 1000);\n\
+         SET n = n + 1 OPTIONS (every = 5, immediate = FALSE);\n\
+         CREATE TEMP TABLE soon (n INT64) OPTIONS (every = 16, IMMEDIATE = TRUE) AS (\n\
+             FROM one_row |> SELECT 1 AS n\n\
+         );\n\
+         CREATE TEMP TABLE slow (n INT64) OPTIONS (every = 16) AS (FROM one_row |> SELECT 1 AS n);\n\
+         FROM soon |> UNION ALL (FROM slow) |> SELECT n + a + b AS n",
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let asks: Vec<bool> = (analysis.statements.iter())
+        .filter_map(|statement| match &statement.plan {
+            StatementPlan::Variable { immediate, .. } | StatementPlan::Table { immediate, .. } => {
+                Some(*immediate)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asks, [false, false, false, true, true, false, true, false]);
+    // A statement of each frame runs at the first tick without the option.
+    assert!(Every::Frame.runs_first(false) && Every::Millis(5).runs_first(true));
+    assert!(!Every::Millis(5).runs_first(false));
+}
+
+/// A run of a script that happens once is the first tick of its statements with a schedule:
+/// it runs a `SET` of each frame and a `SET` with `immediate`, as it runs every `SET` above a
+/// query, and a `SET` of a period without `immediate` waits, so its variable keeps the value
+/// before it, which the statements below it read. A `SET` of several variables reads the
+/// values before it for each.
 #[tokio::test]
-async fn a_run_that_happens_once_runs_a_schedule_once() {
+async fn a_run_that_happens_once_is_the_first_tick_of_a_schedule() {
     let rows = |text: &'static str| async move {
         let batches = pass::run_in(&pass::session(), &pass::catalog(), text)
             .await
@@ -232,7 +291,7 @@ async fn a_run_that_happens_once_runs_a_schedule_once() {
     };
     assert_eq!(
         rows(
-            "DECLARE n INT64 DEFAULT 0;\nSET n = n + 1 OPTIONS (every = 1000);\n\
+            "DECLARE n INT64 DEFAULT 0;\nSET n = n + 1 OPTIONS (every = 1000, immediate = TRUE);\n\
              FROM one_row |> SELECT n"
         )
         .await,
@@ -245,6 +304,25 @@ async fn a_run_that_happens_once_runs_a_schedule_once() {
         )
         .await,
         ["2", "1"]
+    );
+    // A `SET` that waits, and a variable that the script computes from its variable.
+    assert_eq!(
+        rows(
+            "DECLARE n INT64 DEFAULT 0;\nDECLARE twice INT64;\n\
+             SET n = n + 1 OPTIONS (every = 1000);\nSET twice = n * 2 + 1;\n\
+             FROM one_row |> SELECT n, twice, avenger.previous.n"
+        )
+        .await,
+        ["0", "1", "0"]
+    );
+    // The variable of a `SET` that waits and whose `DECLARE` has no `DEFAULT` is null.
+    assert_eq!(
+        rows(
+            "DECLARE beat TIMESTAMP;\nSET beat = CURRENT_TIMESTAMP() OPTIONS (every = 100);\n\
+             FROM one_row |> SELECT beat IS NULL, 2"
+        )
+        .await,
+        ["true", "2"]
     );
     // Without a schedule too.
     assert_eq!(
@@ -275,7 +353,7 @@ fn tables(text: &str) -> Vec<(String, Every, Vec<String>)> {
                 ..
             } => {
                 let columns = schema.fields().iter().map(|field| field.name().clone());
-                Some((name.clone(), *every, columns.collect()))
+                Some((name.clone(), every.clone(), columns.collect()))
             }
             _ => None,
         })
@@ -427,8 +505,18 @@ fn a_misuse_of_a_table_with_a_schedule_is_an_error_at_its_place() {
         ),
         (
             "CREATE TEMP TABLE steps (n INT64) OPTIONS (period = 5) AS (FROM one_row |> SELECT 1 AS n);\nFROM steps".into(),
-            "a temporary table takes the option `every`, not `period`",
+            "a temporary table takes the options `every`, `enabled`, and `immediate`, not `period`",
             "period",
+        ),
+        (
+            format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16, immediate = 1) AS ({step});\nFROM steps"),
+            "`immediate` is TRUE or FALSE",
+            "1",
+        ),
+        (
+            format!("CREATE TEMP TABLE steps (n INT64) OPTIONS (immediate = FALSE, every = 16, immediate = TRUE) AS ({step});\nFROM steps"),
+            "a table sets `immediate` once",
+            "immediate",
         ),
         (
             format!("CREATE OR REPLACE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS ({step});\nFROM steps"),
@@ -549,36 +637,46 @@ fn a_statement_with_a_schedule_reads_the_new_events() {
     assert_eq!(analysis.event_reads.len(), 2);
 }
 
-/// A run that happens once runs each table with a schedule once, in the order of the script,
-/// between the statements of the variables: no table holds a row of a tick before, a table
-/// reads the variables above it, and a statement below a table reads the rows of the table's
-/// one run, a `SET` with a schedule and one without among them.
+/// A run that happens once is the first tick: it runs each table of each frame and each
+/// statement with `immediate` once, in the order of the script, between the statements of the
+/// variables. No table holds a row of a tick before, a table reads the variables above it, and
+/// a statement below a table reads the rows of the table's one run, a `SET` with a schedule
+/// and one without among them. A statement of a period without `immediate` waits: its variable
+/// keeps its value, and its table has no row.
 #[tokio::test]
-async fn a_run_that_happens_once_runs_a_table_with_a_schedule_once() {
-    let rows = pass::rows(
-        "DECLARE first INT64 DEFAULT 5;\n\
-         DECLARE most INT64 DEFAULT 0;\n\
-         DECLARE total INT64 DEFAULT 0;\n\
-         SET first = first * 2;\n\
-         CREATE TEMP TABLE before AS (\n\
-             FROM avenger.previous.steps |> AGGREGATE count(*) AS was\n\
-         );\n\
-         CREATE TEMP TABLE steps (n INT64, label STRING) OPTIONS (every = 'frame') AS (\n\
-             FROM avenger.previous.steps\n\
-             |> SELECT n + 1 AS n, label\n\
-             |> UNION ALL (FROM UNNEST([first, first + 1]) AS n |> SELECT n, 'new' AS label)\n\
-         );\n\
-         SET most = (FROM steps |> AGGREGATE max(n));\n\
-         SET total = total + (FROM steps |> AGGREGATE sum(n)) OPTIONS (every = 1000);\n\
-         CREATE TEMP TABLE twice (n INT64) OPTIONS (every = 500) AS (\n\
-             FROM steps |> SELECT n * 2 + total AS n\n\
-         );\n\
-         FROM steps\n\
-         |> CROSS JOIN before\n\
-         |> SELECT n, label, was, most, total, (FROM twice |> AGGREGATE max(n)) AS twice\n\
-         |> ORDER BY n",
-    )
-    .await;
+async fn a_run_that_happens_once_runs_the_tables_of_the_first_tick() {
+    let script = |immediate: &str| {
+        format!(
+            "DECLARE first INT64 DEFAULT 5;\n\
+             DECLARE most INT64 DEFAULT 0;\n\
+             DECLARE total INT64 DEFAULT 0;\n\
+             SET first = first * 2;\n\
+             CREATE TEMP TABLE before AS (\n\
+                 FROM avenger.previous.steps |> AGGREGATE count(*) AS was\n\
+             );\n\
+             CREATE TEMP TABLE steps (n INT64, label STRING) OPTIONS (every = 'frame') AS (\n\
+                 FROM avenger.previous.steps\n\
+                 |> SELECT n + 1 AS n, label\n\
+                 |> UNION ALL (FROM UNNEST([first, first + 1]) AS n |> SELECT n, 'new' AS label)\n\
+             );\n\
+             SET most = (FROM steps |> AGGREGATE max(n));\n\
+             SET total = total + (FROM steps |> AGGREGATE sum(n)) \
+             OPTIONS (every = 1000{immediate});\n\
+             CREATE TEMP TABLE twice (n INT64) OPTIONS (every = 500{immediate}) AS (\n\
+                 FROM steps |> SELECT n * 2 + total AS n\n\
+             );\n\
+             FROM steps\n\
+             |> CROSS JOIN before\n\
+             |> SELECT\n\
+                 n,\n\
+                 label,\n\
+                 was,\n\
+                 most,\n\
+                 total,\n\
+                 IFNULL((FROM twice |> AGGREGATE max(n)), -1) AS twice\n\
+             |> ORDER BY n"
+        )
+    };
     let cells = |line: &str| -> Vec<String> {
         (line
             .split('|')
@@ -587,15 +685,308 @@ async fn a_run_that_happens_once_runs_a_table_with_a_schedule_once() {
         .map(String::from)
         .collect()
     };
-    let rows: Vec<Vec<String>> = (rows.iter())
-        .filter(|line| line.starts_with('|') && !line.contains("label"))
-        .map(|line| cells(line))
-        .collect();
+    for (immediate, total, twice) in [(", immediate = TRUE", "21", "43"), ("", "0", "-1")] {
+        let rows = pass::rows(&script(immediate)).await;
+        let rows: Vec<Vec<String>> = (rows.iter())
+            .filter(|line| line.starts_with('|') && !line.contains("label"))
+            .map(|line| cells(line))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ["10", "new", "0", "11", total, twice],
+                ["11", "new", "0", "11", total, twice]
+            ],
+            "{immediate}"
+        );
+    }
+}
+
+/// The period of a schedule is a literal, or an expression of an `INT64`, whose plan has one
+/// row and one column: a host computes it when a period starts. The expression reads the
+/// variables as the value of a `SET` with a schedule does, the variable of its own statement
+/// among them, and the rows of the tables, those of its own table by the plain name.
+#[test]
+fn a_period_is_a_literal_or_an_expression_of_whole_milliseconds() {
+    use datafusion::arrow::datatypes::DataType;
+    // Whether the period of each statement with a schedule of `text` is a plan.
+    let plans = |text: &str| -> Vec<bool> {
+        let analysis = pass::analysis_in(&pass::catalog(), text);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{text}: {:?}",
+            analysis.diagnostics
+        );
+        (analysis.statements.iter())
+            .filter_map(|statement| match &statement.plan {
+                StatementPlan::Variable { every, .. } => every.as_ref(),
+                StatementPlan::Table { every, .. } => Some(every),
+                _ => None,
+            })
+            .map(|every| match every {
+                Every::Plan(plan) => {
+                    let fields = plan.schema().fields();
+                    assert_eq!(fields.len(), 1, "{text}");
+                    assert_eq!(fields[0].data_type(), &DataType::Int64, "{text}");
+                    true
+                }
+                Every::Millis(_) | Every::Frame => false,
+            })
+            .collect()
+    };
+    // A literal is no plan, and a host tests no expression for it.
     assert_eq!(
-        rows,
-        [
-            ["10", "new", "0", "11", "21", "43"],
-            ["11", "new", "0", "11", "21", "43"]
-        ]
+        plans(
+            "DECLARE n INT64 DEFAULT 0;\nSET n = n + 1 OPTIONS (every = 1000);\n\
+             FROM one_row |> SELECT n"
+        ),
+        [false]
+    );
+    // A variable above the statement, the variable of the statement, and a chance.
+    assert_eq!(
+        plans(
+            "DECLARE wait INT64 DEFAULT 500;\nDECLARE n, m INT64 DEFAULT 0;\n\
+             SET wait = wait + 100 OPTIONS (every = wait);\n\
+             SET n = n + 1 OPTIONS (every = wait * 2);\n\
+             SET m = m + 1 OPTIONS (every = CAST(1000 + rand() * 4000 AS INT64));\n\
+             FROM one_row |> SELECT n, m, wait"
+        ),
+        [true, true, true]
+    );
+    // The values of one `SET` of several variables have its one period.
+    assert_eq!(
+        plans(
+            "DECLARE a, b INT64 DEFAULT 1;\n\
+             SET (a, b) = (b, a + b) OPTIONS (every = a + b);\nFROM one_row |> SELECT a, b"
+        ),
+        [true, true]
+    );
+    // A variable with a schedule below the statement, by its value of the tick before, and
+    // the rows of a table: of one above, and of the table of the statement.
+    assert_eq!(
+        plans(
+            "DECLARE n, m INT64 DEFAULT 0;\n\
+             CREATE TEMP TABLE above (x INT64) OPTIONS (every = 'frame') AS (FROM t |> SELECT x);\n\
+             SET n = n + 1 OPTIONS (every = 100 + avenger.previous.m);\n\
+             SET m = m + 1 OPTIONS (every = (FROM above |> AGGREGATE 100 + count(*)));\n\
+             CREATE TEMP TABLE own (x INT64)\n\
+             OPTIONS (every = (FROM own |> AGGREGATE 100 + count(*))) AS (FROM t |> SELECT x);\n\
+             FROM own |> AGGREGATE count(*) + any_value(n) + any_value(m)"
+        ),
+        [false, true, true, true]
+    );
+    let cases = [
+        // The type of the expression.
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = CONCAT('1', '0'));\n\
+             FROM one_row |> SELECT n",
+            "Expected type INT64; found STRING",
+            "CONCAT('1', '0')",
+        ),
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = 1000 * rand());\n\
+             FROM one_row |> SELECT n",
+            "Expected type INT64; found FLOAT64",
+            "1000 * rand()",
+        ),
+        // A read of a variable with a schedule above its statement.
+        (
+            "DECLARE n, m INT64 DEFAULT 0;\nSET n = n + 1 OPTIONS (every = 100 + m);\n\
+             SET m = m + 1 OPTIONS (every = 50);\nFROM one_row |> SELECT n, m",
+            "`m` is read above its SET with a schedule",
+            "m",
+        ),
+        // The events since the last tick are those of a run of the statement.
+        (
+            "DECLARE n INT64;\n\
+             SET n = 1 OPTIONS (every = (FROM avenger.new_events |> AGGREGATE 100 + count(*)));\n\
+             FROM one_row |> SELECT n",
+            "`every` does not read avenger.new_events",
+            "avenger.new_events",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(text);
+        assert!(
+            (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
+            "{text}: {errors:?}"
+        );
+        assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+    }
+}
+
+/// A statement whose period is an expression waits in a run that happens once, as a
+/// statement with a period of a literal does, and runs with `immediate`.
+#[tokio::test]
+async fn a_period_of_an_expression_waits_in_a_run_that_happens_once() {
+    let waits = "DECLARE wait INT64 DEFAULT 500;\nDECLARE n INT64 DEFAULT 0;\n\
+                 SET n = n + 1 OPTIONS (every = wait);\nFROM one_row |> SELECT n";
+    assert!(pass::rows(waits).await.contains(&"| 0 |".to_string()));
+    let runs = "DECLARE wait INT64 DEFAULT 500;\nDECLARE n INT64 DEFAULT 0;\n\
+                SET n = n + 1 OPTIONS (every = wait, immediate = TRUE);\n\
+                FROM one_row |> SELECT n";
+    assert!(pass::rows(runs).await.contains(&"| 1 |".to_string()));
+}
+
+/// The condition of a schedule, `enabled`, is an expression of a `BOOL`, whose plan has one
+/// row and one column: a host computes it at each tick. It reads what the period of the
+/// statement reads. `TRUE` is the default, and gives no plan.
+#[test]
+fn a_schedule_takes_a_condition() {
+    use datafusion::arrow::datatypes::DataType;
+    // Whether each statement with a schedule of `text` has a plan of its condition.
+    let conditions = |text: &str| -> Vec<bool> {
+        let analysis = pass::analysis_in(&pass::catalog(), text);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{text}: {:?}",
+            analysis.diagnostics
+        );
+        (analysis.statements.iter())
+            .filter_map(|statement| match &statement.plan {
+                StatementPlan::Variable {
+                    every: Some(_),
+                    enabled,
+                    ..
+                } => Some(enabled),
+                StatementPlan::Table { enabled, .. } => Some(enabled),
+                _ => None,
+            })
+            .map(|enabled| match enabled {
+                Some(plan) => {
+                    let fields = plan.schema().fields();
+                    assert_eq!(fields.len(), 1, "{text}");
+                    assert_eq!(fields[0].data_type(), &DataType::Boolean, "{text}");
+                    true
+                }
+                None => false,
+            })
+            .collect()
+    };
+    // No condition, `TRUE`, the variable of the statement, a variable above, and a chance.
+    assert_eq!(
+        conditions(
+            "DECLARE playing BOOL DEFAULT TRUE;\nDECLARE done BOOL DEFAULT FALSE;\n\
+             DECLARE a, b, c, d INT64 DEFAULT 0;\n\
+             SET a = a + 1 OPTIONS (every = 100);\n\
+             SET b = b + 1 OPTIONS (every = 100, enabled = TRUE);\n\
+             SET done = TRUE OPTIONS (every = 100, enabled = NOT done);\n\
+             SET c = c + 1 OPTIONS (every = 'frame', enabled = playing AND c < 3);\n\
+             SET d = d + 1 OPTIONS (enabled = rand() < 0.5, every = 100, immediate = TRUE);\n\
+             FROM one_row |> SELECT a, b, c, d, done"
+        ),
+        [false, false, true, true, true]
+    );
+    // The values of one `SET` of several variables have its one condition.
+    assert_eq!(
+        conditions(
+            "DECLARE a, b INT64 DEFAULT 1;\n\
+             SET (a, b) = (b, a + b) OPTIONS (every = 100, enabled = a < 100);\n\
+             FROM one_row |> SELECT a, b"
+        ),
+        [true, true]
+    );
+    // A variable with a schedule below the statement, by its value of the tick before, the
+    // rows of a table above, and the rows of the table of the statement.
+    assert_eq!(
+        conditions(
+            "DECLARE n, m INT64 DEFAULT 0;\n\
+             CREATE TEMP TABLE above (x INT64) OPTIONS (every = 'frame') AS (FROM t |> SELECT x);\n\
+             SET n = n + 1 OPTIONS (every = 100, enabled = avenger.previous.m > 2);\n\
+             SET m = m + 1\n\
+             OPTIONS (every = 100, enabled = (FROM above |> AGGREGATE count(*)) > 0);\n\
+             CREATE TEMP TABLE own (x INT64)\n\
+             OPTIONS (every = 100, enabled = (FROM own |> AGGREGATE count(*)) = 0) AS (\n\
+                 FROM t |> SELECT x\n\
+             );\n\
+             FROM own |> AGGREGATE count(*) + any_value(n) + any_value(m)"
+        ),
+        [false, true, true, true]
+    );
+    let cases = [
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = 100, enabled = n);\n\
+             FROM one_row |> SELECT n",
+            "Expected type BOOL; found INT64",
+            "n",
+        ),
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (every = 100, enabled = TRUE, enabled = n > 1);\n\
+             FROM one_row |> SELECT n",
+            "a SET sets `enabled` once",
+            "enabled",
+        ),
+        (
+            "CREATE TEMP TABLE steps (n INT64)\n\
+             OPTIONS (every = 100, enabled = TRUE, enabled = FALSE) AS (FROM one_row |> SELECT 1);\n\
+             FROM steps",
+            "a table sets `enabled` once",
+            "enabled",
+        ),
+        // A condition is of a schedule.
+        (
+            "DECLARE n INT64;\nSET n = 1 OPTIONS (enabled = n > 1);\nFROM one_row |> SELECT n",
+            "the OPTIONS of a SET hold its schedule: give them `every`",
+            "OPTIONS (enabled = n > 1)",
+        ),
+        // A read of a variable with a schedule above its statement.
+        (
+            "DECLARE n, m INT64 DEFAULT 0;\nSET n = n + 1 OPTIONS (every = 100, enabled = m > 2);\n\
+             SET m = m + 1 OPTIONS (every = 50);\nFROM one_row |> SELECT n, m",
+            "`m` is read above its SET with a schedule",
+            "m",
+        ),
+        // The events since the last tick are those of a run of the statement.
+        (
+            "DECLARE n INT64;\n\
+             SET n = 1 OPTIONS (\n\
+                 every = 100,\n\
+                 enabled = (FROM avenger.new_events |> AGGREGATE count(*)) > 0\n\
+             );\n\
+             FROM one_row |> SELECT n",
+            "`enabled` does not read avenger.new_events",
+            "avenger.new_events",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(text);
+        assert!(
+            (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
+            "{text}: {errors:?}"
+        );
+        assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+    }
+}
+
+/// A run that happens once computes the condition of each statement, with the values and
+/// the rows above the statement, and runs no statement that is not enabled: its variable
+/// keeps its value, and its table has no row.
+#[tokio::test]
+async fn a_run_that_happens_once_runs_no_statement_that_is_not_enabled() {
+    let text = "DECLARE ready BOOL DEFAULT TRUE;\n\
+                DECLARE a, b, c, d INT64 DEFAULT 0;\n\
+                SET a = a + 1 OPTIONS (every = 'frame', enabled = NOT ready);\n\
+                SET b = b + 1 OPTIONS (every = 'frame', enabled = ready AND a = 0);\n\
+                SET c = c + 1 OPTIONS (every = 100, immediate = TRUE, enabled = b = 1);\n\
+                SET d = d + 1 OPTIONS (every = 100, immediate = TRUE, enabled = NULL);\n\
+                CREATE TEMP TABLE off (n INT64) OPTIONS (every = 'frame', enabled = c = 0) AS (\n\
+                    FROM one_row |> SELECT 7 AS n\n\
+                );\n\
+                CREATE TEMP TABLE once (n INT64)\n\
+                OPTIONS (every = 'frame', enabled = (FROM once |> AGGREGATE count(*)) = 0) AS (\n\
+                    FROM one_row |> SELECT 8 AS n\n\
+                );\n\
+                FROM one_row\n\
+                |> SELECT\n\
+                    a,\n\
+                    b,\n\
+                    c,\n\
+                    d,\n\
+                    (FROM off |> AGGREGATE count(*)) AS off,\n\
+                    (FROM once |> AGGREGATE sum(n)) AS once";
+    let rows = pass::rows(text).await;
+    assert!(
+        rows.contains(&"| 0 | 1 | 1 | 0 | 0   | 8    |".to_string()),
+        "{rows:?}"
     );
 }

@@ -123,6 +123,39 @@ fn hover_shows_the_parameter_of_a_value_of_a_set() {
     assert!(markdown.contains("\n\nValues: 'zero', "), "{markdown}");
 }
 
+/// A name in the expression of an option of a schedule has the hover of the name in the value
+/// of a `SET`.
+#[test]
+fn hover_shows_a_name_in_an_option_of_a_schedule() {
+    let document = document(
+        "DECLARE pace INT64 DEFAULT 500;
+DECLARE falling BOOL DEFAULT TRUE;
+DECLARE falls INT64 DEFAULT 0;
+CREATE TEMP FUNCTION slower(v INT64) AS (v * 2);
+SET falls = falls + 1 OPTIONS (every = slower(pace), enabled = falling AND falls < 9);
+FROM one_row |> SELECT falls",
+    );
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (range, markdown) = hover(&document, "pace", 1).unwrap();
+    assert_eq!(range, "pace");
+    assert_eq!(markdown, "```googlesql\nDECLARE pace INT64\n```");
+    let (range, markdown) = hover(&document, "falling", 1).unwrap();
+    assert_eq!(range, "falling");
+    assert_eq!(markdown, "```googlesql\nDECLARE falling BOOL\n```");
+    let (_, markdown) = hover(&document, "falls", 3).unwrap();
+    assert_eq!(markdown, "```googlesql\nDECLARE falls INT64\n```");
+    let (range, markdown) = hover(&document, "slower", 1).unwrap();
+    assert_eq!(range, "slower");
+    assert_eq!(
+        markdown,
+        "```googlesql\nCREATE TEMP FUNCTION slower(v INT64)\n```\n\nA temporary function."
+    );
+}
+
 #[test]
 fn hover_shows_the_parameter_of_an_argument_name() {
     let document = document(TEXT);

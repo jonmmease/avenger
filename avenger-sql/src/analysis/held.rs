@@ -3,7 +3,7 @@
 //! latest tick began, and the events since the last tick of a statement.
 //!
 //! A plan of the analysis scans a stand-in for each. A run that happens once replaces the rows
-//! of a table with those of one run of its statement, as [`super::PlannedQuery::run_plan`] does,
+//! of a table with those that the first tick gives it, as [`super::PlannedQuery::run_plan`] does,
 //! and a host that keeps the script open replaces each stand-in with a table of its own, which
 //! it steps at the ticks of the statement, by [`replace_held`].
 

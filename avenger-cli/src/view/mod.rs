@@ -24,19 +24,20 @@
 //! of the session reads the events, the charts of the window capture them, and the window sends
 //! the session the frame of events of each of its frames.
 //!
-//! A chart whose script has a `SET` with a schedule follows its ticks. The session's thread
-//! keeps the time of the next tick of each period of milliseconds. While the graph holds a
-//! statement of each frame, the window draws frame after frame and tells the thread each one
-//! as it starts.
+//! A chart whose script has a statement with a schedule follows its ticks. The session's
+//! thread keeps a clock, gives the graph the time of each tick, and asks the graph when it
+//! wants its next one. While the graph wants a tick at each frame, as it does for a statement
+//! of each frame, the window draws frame after frame and tells the thread each one as it
+//! starts.
 //!
 //! The events and the schedules run in passes: a pass gives the graph the frames of events
 //! that wait, runs the statements that are due, and runs the graph again, once, when a table
 //! that it reads or a value changed. While the window tells its frames, a pass runs at each
 //! frame of the window and at no other time, so the events wait for the next frame, and a
 //! period of milliseconds is due at the first frame at or after its time. Otherwise a pass runs
-//! when events arrive and at the time of each period. A period keeps its times, so a tick that
-//! runs late does not delay the ticks after it, and a tick that the thread missed is not made
-//! up. A period shorter than a frame runs once in about each frame.
+//! when events arrive and at the time that the graph wants. The graph keeps the times of its
+//! periods, so a tick that runs late does not delay the ticks after it, and a tick that the
+//! thread missed is not made up. A period shorter than a frame runs once in about each frame.
 //!
 //! The pass of a frame runs while the window draws that frame, and the next frame shows its
 //! chart. A frame waits a moment, [`FRAME_WAIT`] at most, for the pass before it when that pass
@@ -45,7 +46,6 @@
 
 mod session;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -53,7 +53,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use avenger_chart_app::ChartChange;
-use avenger_query_graph::chart_graph::Period;
+use avenger_query_graph::chart_graph::NextTick;
 use avenger_results_egui::{
     describe_change, ChartState, ColumnView, Exec, Images, Layout, ResultView, SectionContent,
     Shared, Surface,
@@ -676,25 +676,19 @@ fn follow(chart: String, sink: Sink) {
     if !captures(&session) {
         return;
     }
-    // The time of the next tick of each period of milliseconds of the session's schedules,
-    // and whether the window tells its frames, for a schedule of each frame. A change of the
-    // chart's files can change the schedules.
-    let mut timers: BTreeMap<u64, Instant> = BTreeMap::new();
+    // The clock of the session's ticks, whose times the graph keeps through the changes of
+    // the chart's files, and the time of the latest tick.
+    let clock = Instant::now();
+    let mut ticked: Option<Duration> = None;
+    // Whether the window tells its frames, as it does while the graph of the session wants a
+    // tick at each frame. A tick and a change of the chart's files can change what the graph
+    // wants.
     let mut each_frame = false;
-    let schedules =
-        |session: &Session, timers: &mut BTreeMap<u64, Instant>, each_frame: &mut bool| {
-            let periods = session.periods();
-            timers.retain(|millis, _| periods.contains(&Period::Millis(*millis)));
-            for period in &periods {
-                if let Period::Millis(millis) = period {
-                    let next = Instant::now() + interval(*millis);
-                    timers.entry(*millis).or_insert(next);
-                }
-            }
-            let on = periods.contains(&Period::Frame);
-            std::mem::replace(each_frame, on) == on || sink.send(Message::Frames(on))
-        };
-    if !schedules(&session, &mut timers, &mut each_frame) {
+    let schedules = |session: &Session, each_frame: &mut bool| {
+        let on = session.next_tick() == Some(NextTick::Frame);
+        std::mem::replace(each_frame, on) == on || sink.send(Message::Frames(on))
+    };
+    if !schedules(&session, &mut each_frame) {
         return;
     }
     // The frames of events that wait for the next pass, in the order of their capture.
@@ -722,7 +716,7 @@ fn follow(chart: String, sink: Sink) {
                         return;
                     }
                 }
-                if !captures(&session) || !schedules(&session, &mut timers, &mut each_frame) {
+                if !captures(&session) || !schedules(&session, &mut each_frame) {
                     return;
                 }
                 // The statement's line follows edits around it.
@@ -737,18 +731,23 @@ fn follow(chart: String, sink: Sink) {
             Burst::Waiting(time) => time,
             Burst::Quiet => Duration::from_millis(500),
         };
+        // The time where the graph wants its next tick, when it wants none at each frame:
+        // about a frame after the latest tick at the earliest, as for a period shorter than a
+        // frame, and for a tick that failed.
+        let next = match session.next_tick() {
+            Some(NextTick::At(at)) => Some(ticked.map_or(at, |ticked| at.max(ticked + FRAME))),
+            Some(NextTick::Frame) | None => None,
+        };
         // While the window tells its frames, a pass runs at each of them, and the wait ends at
-        // none of the schedules. Otherwise the wait ends at the next tick of a schedule, and at
-        // once for the events that waited for a frame of a schedule that a change of the files
-        // took away.
-        let now = Instant::now();
-        let until = |at: &Instant| at.saturating_duration_since(now);
+        // no time of the graph. Otherwise the wait ends at the next tick, and at once for the
+        // events that waited for a frame of a schedule that a change of the files took away.
+        let now = clock.elapsed();
         let wait = match each_frame {
             true => wait,
             false if !held.is_empty() => Duration::ZERO,
-            false => timers.values().map(until).fold(wait, Duration::min),
+            false => next.map_or(wait, |at| wait.min(at.saturating_sub(now))),
         };
-        let mut due = BTreeSet::new();
+        let mut framed = false;
         // `view` shows the chart's state in the chart alone, so its reports go unread.
         while sink.events().try_recv().is_ok() {}
         crossbeam_channel::select! {
@@ -771,52 +770,46 @@ fn follow(chart: String, sink: Sink) {
                 foci.extend(sink.foci().try_iter());
                 runtime.block_on(session.focused(foci));
             }
-            recv(sink.ticks()) -> _ => {
-                due.insert(Period::Frame);
-            }
+            recv(sink.ticks()) -> _ => framed = true,
             default(wait) => {}
         }
         // The frames that arrived meanwhile wait with the frames before them.
         held.extend(sink.frames().try_iter());
-        // While the window tells its frames, the events and the periods of milliseconds wait
-        // for the next of them.
-        if each_frame && !due.contains(&Period::Frame) {
+        // While the window tells its frames, the events and the tick wait for the next of
+        // them.
+        if each_frame && !framed {
             continue;
         }
-        // The periods whose time came. A period keeps its times, so a tick that runs late does
-        // not delay the ticks after it, and a tick that the thread missed is not made up.
-        let now = Instant::now();
-        for (millis, at) in timers.iter_mut() {
-            if *at <= now {
-                due.insert(Period::Millis(*millis));
-                let step = interval(*millis);
-                let missed = now.duration_since(*at).as_nanos() / step.as_nanos();
-                *at += step * (u32::try_from(missed).unwrap_or(u32::MAX).saturating_add(1));
-            }
-        }
-        if due.is_empty() && held.is_empty() {
+        // A tick at a frame that the window told, or at the time that the graph wanted. The
+        // graph keeps the times of its periods, so a tick that runs late does not delay the
+        // ticks after it, and a tick that the thread missed is not made up.
+        let now = clock.elapsed();
+        let tick = (framed || next.is_some_and(|at| at <= now)).then_some(now);
+        if tick.is_none() && held.is_empty() {
             continue;
         }
+        ticked = tick.or(ticked);
         // One pass: the frames of events go to the graph in their order, the statements that
         // are due run, and the graph runs once after them.
         let frames = std::mem::take(&mut held);
-        if let Some(outcome) = runtime.block_on(session.ticked(frames, &due)) {
+        if let Some(outcome) = runtime.block_on(session.ticked(frames, tick)) {
             if !send(Message::Outcome(outcome, Layout::Hold)) {
                 return;
             }
         }
         // The window waits for the pass of a frame that it told.
-        if due.contains(&Period::Frame) && !send(Message::Passed) {
+        if framed && !send(Message::Passed) {
+            return;
+        }
+        if tick.is_some() && !schedules(&session, &mut each_frame) {
             return;
         }
     }
 }
 
-/// The time between two ticks of a period of `millis` milliseconds: the period, or about a
-/// frame for a shorter one.
-fn interval(millis: u64) -> Duration {
-    Duration::from_millis(millis.max(16))
-}
+/// About the time of a frame: the least time between two ticks that the window does not
+/// make at its frames.
+const FRAME: Duration = Duration::from_millis(16);
 
 /// The canonical path of `path`, or for a file that went away, its directory's with its name.
 pub(crate) fn canonical(path: &std::path::Path) -> PathBuf {

@@ -204,6 +204,9 @@ declare brush selection options(resolution='union');
 SET lo = (FROM t |> AGGREGATE MIN(x));
 set hi = hi + 1 options(every=1000);
 SET (lo, hi) = (hi, (FROM t |> AGGREGATE MIN(x))) OPTIONS (every = 'frame');
+set falls = falls + 1 options(every=1000, enabled=falling and not paused);
+SET falls = falls + 1 OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused AND level < 20, immediate = TRUE, events = TRUE);
+CREATE TEMP TABLE steps (n INT64, at_time_ms INT64) OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused, immediate = TRUE) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n, at_time_ms);
 CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
 CREATE TEMP TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
 FROM evens(2) AS e |> JOIN (FROM u |> WHERE b > 0) AS u ON e.x = u.x |> CALL impute(x, [g], y, value => 0)
