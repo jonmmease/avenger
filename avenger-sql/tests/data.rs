@@ -1258,6 +1258,13 @@ ALTER TABLE e ALTER COLUMN month SET OPTIONS (resolution = 'union')",
             "resolution is an option of a DECLARE ... SELECTION",
         ),
         (
+            "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);
+CREATE VIEW v AS (FROM e);
+ALTER TABLE e ALTER COLUMN month SET OPTIONS (description = 'The month')",
+            "e",
+            "Table e is read by an earlier statement of this script, which keeps the descriptions of its columns before this ALTER TABLE",
+        ),
+        (
             "LOAD DATA OVERWRITE l FROM FILES (format = 'CSV', uris = ['l.csv']);
 LOAD DATA INTO l (region STRING OPTIONS (description = 'x'), month INT64, amount FLOAT64) FROM FILES (format = 'CSV', uris = ['m.csv'])",
             "OPTIONS (description = 'x')",

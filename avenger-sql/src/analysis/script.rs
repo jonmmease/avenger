@@ -951,9 +951,6 @@ impl Pass<'_> {
             );
             return StatementPlan::Definition;
         }
-        // A temporary table keeps no description, but its options are checked as those of a
-        // data script's table.
-        crate::data::description(create.options().as_ref(), "a table", &mut self.diagnostics);
         // A column with an error leaves the list, and the table keeps its other columns, so its
         // reads add no errors.
         let columns = create.column_list().map(|list| {

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use avenger_sql::{analysis::Definition, data::options_description};
+use avenger_sql::{analysis::Definition, data::options_description, types::googlesql_name};
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt, Scope},
     FunctionRole, SyntaxKind, SyntaxNode, TextEdit, TextRange,
@@ -15,7 +15,7 @@ use avenger_sql_syntax::{
 
 use crate::{
     completion::{CompletionItem, CompletionKind, Completions},
-    hover::{create_header, describe, Hover},
+    hover::{create_header, describe, typed, Hover},
     navigation::check_name,
     project::{FileRole, ProjectLink, ProjectReference},
     quote,
@@ -337,15 +337,20 @@ impl Project {
                 create.syntax().clone(),
                 create.options(),
             ),
+            // A constant's path as the name writes it, with the type of its value, and not the
+            // value, which can be long.
             Statement::Constant(create) => {
-                let value = (create.expr())
-                    .map(|expr| crate::collapse(&expr.syntax().to_string()))
-                    .unwrap_or_default();
-                (
-                    format!("CONSTANT {} = {value}", member.name),
-                    create.syntax().clone(),
-                    create.options(),
-                )
+                let ty = match document
+                    .model()
+                    .name_at(offset)
+                    .map(|name| &name.definition)
+                {
+                    Some(Definition::Constant { ty, .. }) => ty.as_ref().map(googlesql_name),
+                    _ => None,
+                };
+                let range = TextRange::new(qualified.qualifier.start(), qualified.member.end());
+                let path = &document.text()[range];
+                (typed(path, ty), create.syntax().clone(), create.options())
             }
         };
         let kind = match &member.statement {
