@@ -229,7 +229,7 @@ fn name_role(name: &SyntaxNode) -> (NameRole, bool) {
             _ => NameRole::Column,
         },
         SET_STMT => NameRole::Variable,
-        PIPE_DROP | ASSIGNMENT | RENAME_ITEM => NameRole::Column,
+        PIPE_DROP | ASSIGNMENT | RENAME_ITEM | ALTER_COLUMN => NameRole::Column,
         NAMED_ARG | NAMED_TABLE_ARG => NameRole::Parameter,
         OVER_CLAUSE | WINDOW_SPEC | NAMED_WINDOW => NameRole::Window,
         INTERVAL_EXPR => NameRole::DatePart,
@@ -246,7 +246,7 @@ fn path_role(name: &SyntaxNode, path: &SyntaxNode) -> (NameRole, bool) {
         return (NameRole::Other, false);
     };
     let role = match holder.kind() {
-        TABLE_SOURCE | TABLE_ARG | NAMED_TABLE_ARG | WILDCARD => NameRole::Table,
+        TABLE_SOURCE | TABLE_ARG | NAMED_TABLE_ARG | WILDCARD | ALTER_TABLE_STMT => NameRole::Table,
         TVF_SOURCE | PIPE_CALL => NameRole::Function(FunctionRole::Table),
         CALL_EXPR => NameRole::Function(FunctionRole::Unresolved),
         IMPORT_STMT | MODULE_STMT => NameRole::Module,

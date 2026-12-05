@@ -84,6 +84,7 @@ Stmt =
 | CreateViewStmt
 | CreateSchemaStmt
 | LoadDataStmt
+| AlterTableStmt
 
 /// `MODULE path [OPTIONS (...)]`
 ModuleStmt =
@@ -123,10 +124,12 @@ CreateFunctionStmt =
   ('aggregate' | 'table')? 'function' ('if' 'not' 'exists')? Path ParamList ReturnsClause?
   (Options FunctionBody | FunctionBody Options?)
 
-/// `CREATE {PUBLIC | PRIVATE} CONSTANT name = value`, in a module.
+// GoogleSQL's `CREATE CONSTANT` takes no `OPTIONS`. avenger-sql takes them after the value, as
+// `CREATE FUNCTION` takes them after its body, for a constant's description.
+/// `CREATE {PUBLIC | PRIVATE} CONSTANT name = value [OPTIONS (...)]`, in a module.
 CreateConstantStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
-  'constant' ('if' 'not' 'exists')? Path '=' Expr
+  'constant' ('if' 'not' 'exists')? Path '=' Expr Options?
 
 // The statements of a data script, which registers a project's tables. A chart script or a
 // module that holds one, or a `CREATE TABLE` without `TEMP`, has an error of the validation
@@ -158,6 +161,16 @@ LoadDataStmt =
   'load' 'data' mode:('overwrite' | 'into') (scope:('temp' | 'temporary') 'table')? Path
   ColumnList? Options? FromFiles PartitionColumns?
 
+// Of GoogleSQL's `ALTER` statements, a data script takes only this one, which sets the options
+// of the columns of a table of the script, such as their descriptions.
+/// `ALTER TABLE name ALTER COLUMN column SET OPTIONS (...), ...`
+AlterTableStmt =
+  'alter' 'table' Path (AlterColumn (',' AlterColumn)*)
+
+/// `ALTER COLUMN column SET OPTIONS (...)`
+AlterColumn =
+  'alter' 'column' NameRef 'set' Options
+
 /// `FROM FILES (name = value, ...)`: the options of the files that a `LOAD DATA` reads.
 FromFiles =
   'from' 'files' '(' (OptionEntry (',' OptionEntry)* ','?)? ')'
@@ -166,13 +179,13 @@ FromFiles =
 PartitionColumns =
   'with' 'partition' 'columns' ColumnList?
 
-/// `(name type [NOT NULL], ...)`
+/// `(name type [NOT NULL] [OPTIONS (...)], ...)`
 ColumnList =
   '(' (ColumnDef (',' ColumnDef)* ','?)? ')'
 
-/// `name type [NOT NULL]`
+/// `name type [NOT NULL] [OPTIONS (...)]`
 ColumnDef =
-  Name Type ('not' 'null')?
+  Name Type ('not' 'null')? Options?
 
 /// `OPTIONS (name = value, ...)`
 Options =

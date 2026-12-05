@@ -248,6 +248,10 @@ CREATE TABLE events
 AS (FROM raw_events |> WHERE kind IS NOT NULL);
 CREATE OR REPLACE TABLE totals (n INT64) OPTIONS (description = 'counts') AS (FROM events |> AGGREGATE COUNT(*) AS n);
 CREATE EXTERNAL TABLE broken OPTIONS (format = 'CSV', uris = ['a.csv']) WITH PARTITION   COLUMNS;
+CREATE TABLE carriers (code STRING options (description = 'The two-letter IATA code'), name STRING) OPTIONS (description = 'The names of the carriers') AS (FROM raw_carriers);
+CREATE TABLE codes (code STRING OPTIONS (description = 'A code'), n INT64) AS (FROM raw_codes);
+alter table vega_datasets.cars alter column horsepower set options (description = 'The power of the engine');
+ALTER TABLE flights ALTER COLUMN delay SET OPTIONS (description = 'The delay at arrival, in minutes, negative when early'), ALTER COLUMN carrier SET OPTIONS (description = 'The code of the carrier');
 CREATE TEMP FUNCTION cleaned(s STRING) AS (TRIM(s))",
     ),
 ];

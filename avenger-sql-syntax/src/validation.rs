@@ -210,6 +210,16 @@ impl Validator {
                 let statement = cast::<ast::CreateConstantStmt>(node);
                 self.create(&statement, &[CONSTANT_KW]);
             }
+            ALTER_TABLE_STMT if !self.in_data => {
+                if let Some(range) = tokens_range(node, &[ALTER_KW], TABLE_KW) {
+                    self.error(
+                        DiagnosticCode::Unsupported,
+                        range,
+                        "ALTER TABLE belongs to a data script",
+                    )
+                    .help(IN_DATA_SCRIPT);
+                }
+            }
             PARAMETER => self.parameter(cast::<ast::Parameter>(node)),
             TABLE_TYPE => self.table_type(node),
             TVF_SOURCE => self.tvf_source(cast::<ast::TvfSource>(node)),
