@@ -31,8 +31,14 @@ message ChartGraphFile {
   // The schema of an event of the document's log, without the place that the log gives each
   // event: an encoded `datafusion_common.Schema` of the DataFusion version that
   // `ChartGraphFile.datafusion` names. It is set when a plan of the file scans the log of the
-  // events. A reader makes an empty log of this schema, and the plans scan its table.
+  // events, or the events since the last tick of its statement. A reader makes an empty log of
+  // this schema, and the plans scan its table.
   optional bytes events = 8;
+  // The temporary tables with a schedule of the document, in the order of their statements.
+  repeated ScheduledTableFile scheduled = 9;
+  // The number of the statements on a schedule that read the events since their last tick. A
+  // reader makes a table of those events for each, which the plans of the statement scan.
+  uint32 new_events = 10;
 }
 
 // A table that the plans scan.
@@ -56,10 +62,16 @@ message ChartFile {
   ResultFile first = 2;
   // The chart's plan above the tables of the file: an encoded `datafusion.LogicalPlanNode` of the
   // DataFusion version that `ChartGraphFile.datafusion` names. It is set when the chart reads a
-  // selection, a variable, a value, or the events, and its plan travels. A chart without a plan
-  // shows the chart of `first` for every state of the selections, every value of the variables,
-  // and every event. A plan scans a table of the file by the table's position, as four bytes,
-  // and the log of the events by one byte, `e`.
+  // selection, a variable, a value, the events, or a table with a schedule, and its plan
+  // travels. A chart without a plan shows the chart of `first` for every state of the
+  // selections, every value of the variables, and every event. A plan scans a table of the
+  // file by the table's position, as four bytes, and the log of the events by one byte, `e`.
+  // It scans a table that the reader holds between the ticks of the statements on a schedule
+  // by five bytes: `h`, and the position of the table among those tables, as four bytes. The
+  // tables of the rows of the table with a schedule at the position `n` of
+  // `ChartGraphFile.scheduled` are at the positions `2n`, for the rows of now, and `2n + 1`,
+  // for the rows that the table held when the latest tick began. After them stand the tables
+  // of the events since the last tick of a statement, `ChartGraphFile.new_events` of them.
   optional bytes plan = 3;
 }
 
@@ -143,6 +155,33 @@ enum Resolution {
   RESOLUTION_INTERSECT = 3;
 }
 
+// A temporary table with a schedule, as `CREATE TEMP TABLE ... OPTIONS (every = ...) AS (query)`
+// is. It has no row before the first run of its statement.
+message ScheduledTableFile {
+  // The name of the table.
+  string name = 1;
+  // The schema of the table's rows: an encoded `datafusion_common.Schema` of the DataFusion
+  // version that `ChartGraphFile.datafusion` names.
+  bytes schema = 2;
+  // The plan of the table's query above the tables of the file, as `ChartFile.plan` is, whose
+  // rows are the rows of the table after a run of its statement. It is set when the plan
+  // travels. A table without a plan has no row.
+  optional bytes plan = 3;
+  // The position of the table's statement among the document's statements on a schedule, as
+  // `ScheduleFile.statement` is.
+  uint32 statement = 4;
+  // The period of the statement in milliseconds. A statement without it runs at each frame that
+  // the host draws.
+  optional uint64 millis = 5;
+  // The number of the values of `ChartGraphFile.values` that stand before the statement: a run
+  // computes them, then the statement runs when it is due, and the values after it read the
+  // rows of the table.
+  uint32 values = 6;
+  // The position of the table of the events since the last tick of the statement, among the
+  // `ChartGraphFile.new_events` such tables, when the plan of the table scans it.
+  optional uint32 new_events = 7;
+}
+
 // The schedule of a value.
 message ScheduleFile {
   // The position of the value's statement among the document's statements on a schedule. The
@@ -154,4 +193,10 @@ message ScheduleFile {
   // Whether a new value of the value's variable is a row of the type `set` of the graph's
   // events.
   bool events = 3;
+  // The placeholder, without `$`, of the value that the variable held when the latest tick
+  // began, which the plans of the file can read.
+  optional string previous = 4;
+  // The position of the table of the events since the last tick of the statement, among the
+  // `ChartGraphFile.new_events` such tables, when the plan of the value scans it.
+  optional uint32 new_events = 5;
 }
