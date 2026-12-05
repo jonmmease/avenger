@@ -267,10 +267,10 @@ impl SqlProject {
             .await
             .map_err(|error| error.to_string())?;
         let charts = files.chart_scripts().to_vec();
-        let mut analysis = Analysis::new(&files)
+        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+        let mut analysis = Analysis::new(&files, &ctx)
             .await
             .map_err(|error| error.to_string())?;
-        let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
         let (loader, state) = Loader::load(files, ctx)
             .await
             .map_err(|error| error.to_string())?;

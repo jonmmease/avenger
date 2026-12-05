@@ -27,13 +27,26 @@
 use std::sync::Arc;
 
 use avenger_sql_syntax::{ast, ast::AstNode, TextRange};
-use datafusion::arrow::datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit};
+use datafusion::{
+    arrow::datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit},
+    config::ConfigOptions,
+};
 
 /// How GoogleSQL's types map to Arrow types where a session can choose.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TypeOptions {
     /// Whether `STRING` maps to `Utf8View` instead of `Utf8`.
     pub utf8_view: bool,
+}
+
+impl TypeOptions {
+    /// The options of a session with the configuration `config`, whose SQL maps `STRING` to
+    /// `Utf8View` when it sets `datafusion.sql_parser.map_string_types_to_utf8view`.
+    pub fn of(config: &ConfigOptions) -> TypeOptions {
+        TypeOptions {
+            utf8_view: config.sql_parser.map_string_types_to_utf8view,
+        }
+    }
 }
 
 /// An error in a type that a query writes: the range of its text and its message.
