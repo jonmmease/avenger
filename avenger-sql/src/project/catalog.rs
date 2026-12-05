@@ -30,6 +30,8 @@ pub struct ProjectCatalog {
     base: Arc<dyn Catalog + Send + Sync>,
     /// The project's name, the name of its catalog.
     name: Option<String>,
+    /// The tables of `INFORMATION_SCHEMA`, which a query of `avenger query` reads.
+    information_schema: Vec<Table>,
     /// Each table, view, and schema of the data scripts, in the order that they were added.
     definitions: Vec<ScriptName>,
     files: Vec<(Files, FilesTable)>,
@@ -42,6 +44,7 @@ impl ProjectCatalog {
         ProjectCatalog {
             base,
             name: None,
+            information_schema: Vec::new(),
             definitions: Vec::new(),
             files: Vec::new(),
             modules: Vec::new(),
@@ -51,6 +54,14 @@ impl ProjectCatalog {
     /// The catalog with the name `name`, the name of the project, as its catalog's name.
     pub fn with_name(mut self, name: impl Into<String>) -> ProjectCatalog {
         self.name = Some(name.into());
+        self
+    }
+
+    /// The catalog with `tables`, the tables of `INFORMATION_SCHEMA`, each at a path of the
+    /// schema and its name, as only the query of the command line of `avenger query` reads
+    /// them.
+    pub fn with_information_schema(mut self, tables: Vec<Table>) -> ProjectCatalog {
+        self.information_schema = tables;
         self
     }
 
@@ -229,5 +240,12 @@ impl Catalog for ProjectCatalog {
 
     fn catalog_name(&self) -> Option<String> {
         self.name.clone().or_else(|| self.base.catalog_name())
+    }
+
+    fn information_schema(&self) -> Vec<Table> {
+        match self.information_schema.is_empty() {
+            true => self.base.information_schema(),
+            false => self.information_schema.clone(),
+        }
     }
 }

@@ -9,7 +9,7 @@ use std::{
 
 use avenger_sql::{
     analysis::Options,
-    catalog::{imported_modules, references, same_path, same_table, Catalog, FilesTable},
+    catalog::{imported_modules, references, same_path, same_table, Catalog, FilesTable, Table},
     data::{uri_kind, DefinitionKind, Files, UriKind},
     library::Library,
     project::{
@@ -114,6 +114,8 @@ pub struct Project {
     catalog: Arc<ProjectCatalog>,
     /// The project's name, which a path of three names takes as its catalog.
     name: Option<String>,
+    /// The tables of `INFORMATION_SCHEMA`, which only a query of `avenger query` reads.
+    information_schema: Vec<Table>,
     /// Why the tables of each data script are unavailable, as a loader would find them, for the
     /// data scripts whose tables are, by path.
     unloaded: BTreeMap<String, Unloaded>,
@@ -165,8 +167,21 @@ impl Project {
             graph,
             catalog,
             name: None,
+            information_schema: Vec::new(),
             unloaded: BTreeMap::new(),
             loader: BTreeMap::new(),
+        }
+    }
+
+    /// Gives the catalog `tables`, the tables of `INFORMATION_SCHEMA`, for the files that the
+    /// project analyzes after the call, such as the query of `avenger query`. The files that it
+    /// analyzed before keep their analyses.
+    pub fn set_information_schema(&mut self, tables: Vec<Table>) {
+        self.information_schema = tables.clone();
+        let catalog = (*self.catalog).clone().with_information_schema(tables);
+        self.catalog = Arc::new(catalog);
+        for file in self.files.values_mut() {
+            file.document.catalog = self.catalog.clone();
         }
     }
 
@@ -952,6 +967,7 @@ impl Project {
         if let Some(name) = &self.name {
             catalog = catalog.with_name(name.clone());
         }
+        catalog = catalog.with_information_schema(self.information_schema.clone());
         for (files, table) in &self.tables {
             catalog = catalog.with_files(files.clone(), table.clone());
         }

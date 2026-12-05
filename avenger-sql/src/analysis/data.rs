@@ -23,7 +23,7 @@ use super::{
     Diagnostic, DiagnosticCode, Options, Pass,
 };
 use crate::{
-    catalog::{same_path, Catalog, Table},
+    catalog::{same_path, Catalog, Table, INFORMATION_SCHEMA},
     data::{
         column_list, description, file_options, set_description, DataAnalysis, Definition,
         DefinitionKind, FileStatement, Files, LoadMode, ScriptTable,
@@ -137,6 +137,15 @@ impl StatementTarget {
     /// The error of a path whose length the target does not take, or `None`: a schema has one
     /// name, and a table has one name, or a schema and a name.
     fn path_error(&self) -> Option<&'static str> {
+        let schema = match self.schema {
+            true => self.names.first(),
+            false => self.names.len().checked_sub(2).map(|at| &self.names[at]),
+        };
+        if schema.is_some_and(|schema| schema.eq_ignore_ascii_case(INFORMATION_SCHEMA)) {
+            return Some(
+                "INFORMATION_SCHEMA holds the tables of the definitions of the project, which `avenger query` reads, and a data script defines nothing in it",
+            );
+        }
         match (self.schema, self.names.len()) {
             (true, 1) | (false, 1) | (false, 2) => None,
             (true, _) => Some("A schema has one name"),

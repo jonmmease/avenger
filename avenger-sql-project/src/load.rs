@@ -66,6 +66,8 @@ pub struct LoadedProject {
     /// The log of the events of the project's charts, which is the session's table
     /// `avenger.events`.
     events: avenger_streaming::EventLog,
+    /// The tables of `INFORMATION_SCHEMA`, which only a query of `avenger query` reads.
+    information_schema: Vec<avenger_sql::catalog::Table>,
 }
 
 /// What the project keeps of a chart script by its path: its own tables of files, as its last
@@ -252,6 +254,12 @@ impl ScriptLoad {
 }
 
 impl LoadedProject {
+    /// Gives the catalogs of the chart scripts that run after the call `tables`, the tables of
+    /// `INFORMATION_SCHEMA`, as only a query of `avenger query` reads them.
+    pub fn set_information_schema(&mut self, tables: Vec<avenger_sql::catalog::Table>) {
+        self.information_schema = tables;
+    }
+
     /// Loads the project `files` into the session `ctx`, a new `SessionContext` or a session of
     /// the host with its own tables, which the scripts read as they read the project's: it
     /// registers avenger-sql's [`avenger_sql::register`] and the store of the project's file
@@ -276,6 +284,7 @@ impl LoadedProject {
             charts: Default::default(),
             store: crate::query::store(),
             events,
+            information_schema: Vec::new(),
         };
         let all = project.texts.keys().cloned().collect();
         project.load_scripts(all).await;
@@ -682,7 +691,9 @@ impl LoadedProject {
         let module = |names: &[String]| module_text(&self.files, &self.modules, names);
         let base = (SessionCatalog::load(&self.ctx, &references).await?)
             .with_modules(&references, &module);
-        let mut catalog = ProjectCatalog::new(Arc::new(base)).with_name(name);
+        let mut catalog = ProjectCatalog::new(Arc::new(base))
+            .with_name(name)
+            .with_information_schema(self.information_schema.clone());
         let state = self.ctx.state();
         let base_url = self.files.source().base().as_str();
         let mut files: Vec<(Files, FilesTable)> = Vec::new();

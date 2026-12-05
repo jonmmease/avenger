@@ -191,7 +191,19 @@ pub trait Catalog {
     fn catalog_name(&self) -> Option<String> {
         None
     }
+
+    /// The tables of the schema [`INFORMATION_SCHEMA`], each at a path of the schema and its
+    /// name, which only a query of the command line of `avenger query` reads. Every other
+    /// catalog has none.
+    fn information_schema(&self) -> Vec<Table> {
+        Vec::new()
+    }
 }
+
+/// The schema of the tables that describe a project's definitions, as BigQuery's views of the
+/// same name do. A path whose name before the last is this name names one of its tables, and no
+/// definition of a data script is in it.
+pub const INFORMATION_SCHEMA: &str = "INFORMATION_SCHEMA";
 
 /// Whether the names `a` and `b` are the same name in GoogleSQL, which ignores case.
 fn same_name(a: &str, b: &str) -> bool {
