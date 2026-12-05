@@ -202,6 +202,8 @@ FROM t |> SELECT - -x, -(-x), + -x, a - -b, -1 AS n",
 DECLARE xs ARRAY<STRUCT<a INT64, b STRING>>;
 declare brush selection options(resolution='union');
 SET lo = (FROM t |> AGGREGATE MIN(x));
+set hi = hi + 1 options(every=1000);
+SET (lo, hi) = (hi, (FROM t |> AGGREGATE MIN(x))) OPTIONS (every = 'frame');
 CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
 CREATE TEMP TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
 FROM evens(2) AS e |> JOIN (FROM u |> WHERE b > 0) AS u ON e.x = u.x |> CALL impute(x, [g], y, value => 0)

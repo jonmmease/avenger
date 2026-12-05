@@ -5,6 +5,14 @@ SET lo = (
     FROM t
     |> AGGREGATE min(x)
 );
+SET hi = hi + 1 OPTIONS (every = 1000);
+SET (lo, hi) = (
+    hi,
+    (
+        FROM t
+        |> AGGREGATE min(x)
+    ),
+) OPTIONS (every = 'frame');
 CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
 CREATE TEMP TABLE FUNCTION evens(k INT64) AS (
     FROM t

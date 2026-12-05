@@ -245,6 +245,34 @@ FROM penguins
 - The schema `avenger` holds the built-in tables, so a `CREATE SCHEMA avenger` of a data script is an error.
 - A query of the events can run incrementally, frame by frame of events. avenger-streaming's `split` finds the part of its plan that folds the new events into a kept state: an aggregate, an `ORDER BY ... LIMIT`, or a `MATCH_RECOGNIZE` over stages that read one event at a time. A plan without such a part, such as one with a window function or a join over the events, reads every event again for each frame. The analysis gives it a warning at its read, in `Analysis::warnings`, with the reason of the split. A temporary table is part of the plans of the statements that read it, so the warning is of those statements.
 
+## Variables on a schedule
+
+A `SET` with `OPTIONS (every = ...)` runs again on a schedule while a host keeps the script open, as a window of `avenger view` and a page do. Each query and each variable that reads its variable is computed again when the value changed.
+
+```sql
+DECLARE beat TIMESTAMP;
+DECLARE n INT64 DEFAULT 0;
+
+SET beat = CURRENT_TIMESTAMP() OPTIONS (every = 100);
+SET n = n + 1 OPTIONS (every = 1000);
+
+FROM one_row
+|> SELECT FORMAT('%d seconds', n) AS label
+|> AGGREGATE mark_text(text => label) AS chart
+```
+
+`beat` is a clock, which has the time of its latest run, ten times a second. `n` counts the seconds: its `DEFAULT` is where it starts, and each run sets it to one more.
+
+- `every` is a whole number of milliseconds, more than 0, or `'frame'`, once for each frame that the host draws. A period shorter than a frame runs once in about each frame. `OPTIONS` after a `SET` is an extension of GoogleSQL, and `every` is its one option.
+- The statement runs once when the host opens the script, and then at each period, and at no other time, whatever its value reads: the time, a chance of `RAND()`, a query of a table, or the events. So a `SET` with a schedule that reads `avenger.events` reads the events so far at each of its runs, and no event runs it.
+- The variable keeps its value between the runs. A run reads the values of that time, the value of its own variable among them, so `SET n = n + 1` counts from the `DEFAULT` of `n`, and `SET (height, speed) = (height + speed, speed - 1) OPTIONS (every = 'frame')` steps two variables as one: each value reads the values before the run.
+- A value that comes out the same runs nothing that reads it. A script pauses a schedule so: `SET beat = IF(playing, CURRENT_TIMESTAMP(), beat) OPTIONS (every = 'frame')`.
+- A variable has one `SET` with a schedule and no other `SET`. The `SET` stands above every read of its variable, so a read above it is an error. A `SET` with a schedule of a selection, and of a variable that a widget sets, are errors.
+- A variable without a schedule that reads the variable of a `SET` with one is computed again when that value changes, and when anything else that it reads does, as the events.
+- A run that happens once, as `avenger render` and `avenger query` do, runs the statement once, as it runs any `SET`.
+- A host runs the schedules through the graph of its charts, as `ChartQuery::chart_graph_of` builds it from `PlannedQuery::schedules`, which holds every `SET` with a schedule of the script, whether a query reads its variable or not. The graph holds the value of each one, a host tells it the periods that are due with `ChartGraph::tick`, and the file of a baked graph holds the statements, so a page runs them.
+- `CURRENT_TIMESTAMP()`, `CURRENT_DATE()`, and `CURRENT_DATETIME()` in a query without a schedule are the time of each run of a live graph. In the file of a baked graph, a query that reads the time and nothing that the page changes keeps the rows of the bake, so a page reads the time through a `SET` with a schedule.
+
 ## Compositions
 
 The composition aggregates of avenger-chart's `functions` feature compose the charts of the rows of a group, so the data gives the structure, one chart for each row:

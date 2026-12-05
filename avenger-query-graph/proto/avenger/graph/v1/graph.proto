@@ -124,6 +124,10 @@ message ValueFile {
   // names. It is set when the plan travels. A value without a plan is `first` for every value of
   // the variables.
   optional bytes plan = 4;
+  // The schedule of the value, of a statement that runs again at each period, as a `SET` with
+  // `OPTIONS (every = ...)` does. `first` is then the value before the first run of the
+  // statement, and the plan reads the value that the graph holds by `placeholder`.
+  optional ScheduleFile schedule = 5;
 }
 
 // How the clauses of a selection replace each other and combine.
@@ -137,4 +141,14 @@ enum Resolution {
   // A new clause replaces the clause of its owner. A row matches when it matches the clause of
   // every owner that has one.
   RESOLUTION_INTERSECT = 3;
+}
+
+// The schedule of a value.
+message ScheduleFile {
+  // The position of the value's statement among the document's statements on a schedule. The
+  // values of one statement of several variables have one position, and stand side by side.
+  uint32 statement = 1;
+  // The period of the statement in milliseconds. A statement without it runs at each frame that
+  // the host draws.
+  optional uint64 millis = 2;
 }

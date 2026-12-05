@@ -1,7 +1,8 @@
 //! The graph of a document's queries in a page, which builds its charts and follows the reader's
 //! selections, widgets, and events without a server: [`ChartGraph`] reads the file of a baked
 //! graph, takes the selections and the variables of the changes that its views report, the focus
-//! of each view, and the frames of the views' events, and runs the graph for them.
+//! of each view, the frames of the views' events, and the ticks of the document's statements on
+//! a schedule, and runs the graph for them.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -64,6 +65,29 @@ impl ChartGraph {
         future_to_promise(async move {
             let push = push.map_err(|error| JsError::new(&error))?;
             let changed = push.run().await.map_err(|error| JsError::new(&error))?;
+            Ok(JsValue::from_bool(changed))
+        })
+    }
+
+    /// The periods of the document's statements on a schedule, each a `SET` with
+    /// `OPTIONS (every = ...)`, in milliseconds, with 0 for the period of each frame that the
+    /// page draws. A page keeps a timer for each period, and gives `tick` the periods that are
+    /// due. A graph without such a statement has none.
+    #[wasm_bindgen(getter)]
+    pub fn periods(&self) -> Vec<f64> {
+        self.session.borrow().periods()
+    }
+
+    /// Runs the statements on a schedule whose periods are `periods`, in the order of the
+    /// document, each with the values of that time, and resolves to whether one gave its
+    /// variable another value, so the page runs the graph now. A page gives the graph the
+    /// frames of events that it holds before a tick, and waits for a tick before the next one.
+    /// The first run or the first tick of a graph runs each statement once, and a run for
+    /// another reason runs none.
+    pub fn tick(&self, periods: Vec<f64>) -> Promise {
+        let tick = self.session.borrow().tick(&periods);
+        future_to_promise(async move {
+            let changed = tick.run().await.map_err(|error| JsError::new(&error))?;
             Ok(JsValue::from_bool(changed))
         })
     }
