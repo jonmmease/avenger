@@ -291,6 +291,10 @@ pub enum NextTick {
 /// `statement` and one period, and stand side by side among the values of the graph: a run of
 /// the statement computes each of them from the values before it, and then holds them all.
 ///
+/// `immediate` is whether the statement also runs at the first tick of the graph, where each
+/// statement of each frame runs. A statement with a period of milliseconds and without it
+/// first runs when its first period ends.
+///
 /// With `events`, a graph whose plans read the events adds a row of the type `set` to its log
 /// for each new value that a run of the statement gives the variable, with the name of the
 /// variable and the value as text, after the tick of the run.
@@ -306,6 +310,7 @@ pub enum NextTick {
 pub struct ChartSchedule {
     pub statement: usize,
     pub period: Period,
+    pub immediate: bool,
     pub first: ScalarValue,
     pub events: bool,
     pub previous: Option<String>,
@@ -324,8 +329,9 @@ pub struct ChartSchedule {
 /// number of the graph's values that stand before the statement: a run computes them, then
 /// the statement runs when it is due, and the values after it read its rows.
 ///
-/// `new_events` is the events since the last tick of the statement, as
-/// [`ChartSchedule::new_events`] is.
+/// `immediate` is whether the statement also runs at the first tick of the graph, as
+/// [`ChartSchedule::immediate`] is. `new_events` is the events since the last tick of the
+/// statement, as [`ChartSchedule::new_events`] is.
 #[derive(Clone, Debug)]
 pub struct ChartTable {
     pub name: String,
@@ -333,6 +339,7 @@ pub struct ChartTable {
     pub plan: LogicalPlan,
     pub statement: usize,
     pub period: Period,
+    pub immediate: bool,
     pub values: usize,
     pub new_events: Option<NewEvents>,
 }
@@ -703,16 +710,26 @@ struct Table {
 }
 
 /// The schedule of a value: the position of its statement among the statements on a schedule,
-/// its period, and whether a new value of its variable is a row of the events.
+/// its period, whether the statement also runs at the first tick of the graph, and whether a
+/// new value of its variable is a row of the events.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Schedule {
     statement: usize,
     period: Period,
+    immediate: bool,
     events: bool,
 }
 
-/// What a graph holds of its statements on a schedule: whether each ran once, as the start of
-/// the graph does, the time where the period of each statement with a period of milliseconds
+impl Schedule {
+    /// Whether the statement runs at the first tick of its graph: a statement of each frame,
+    /// and one with `immediate`.
+    fn runs_first(self) -> bool {
+        self.immediate || self.period == Period::Frame
+    }
+}
+
+/// What a graph holds of its statements on a schedule: whether the graph started, as its
+/// first tick does, the time where the period of each statement with a period of milliseconds
 /// started, by the position of the statement, once a tick gave the graph a time, the value of
 /// each that ran, by its placeholder without `$`, the value that each variable held when the
 /// latest tick began, by the placeholder of that value, and the positions of the tables whose
@@ -748,6 +765,7 @@ impl Value {
         Ok(Some(ChartSchedule {
             statement: schedule.statement,
             period: schedule.period,
+            immediate: schedule.immediate,
             first: first.clone(),
             events: schedule.events,
             previous: self.previous.clone(),
@@ -768,8 +786,9 @@ enum Due<'a> {
     Nothing,
     /// Those at the positions, among the statements on a schedule.
     Statements(&'a BTreeSet<usize>),
-    /// Each one, as the start of a graph runs them.
-    Every,
+    /// Those of the first tick of a graph, which is its start: each one of each frame, each
+    /// one with `immediate`, and those at the positions, whose periods ended.
+    First(&'a BTreeSet<usize>),
 }
 
 impl Due<'_> {
@@ -777,7 +796,9 @@ impl Due<'_> {
         match self {
             Due::Nothing => false,
             Due::Statements(statements) => statements.contains(&schedule.statement),
-            Due::Every => true,
+            Due::First(statements) => {
+                schedule.runs_first() || statements.contains(&schedule.statement)
+            }
         }
     }
 }
@@ -1182,9 +1203,10 @@ impl ChartGraph {
     /// computes them. The plans of the charts and of the values read each by its placeholder,
     /// which the parameters of the graph do not name, so the parameters are named too.
     ///
-    /// A value with a schedule holds its first value until its statement runs. The first run of
-    /// the graph runs each such statement once, before it computes the charts, and
-    /// [`ChartGraph::tick`] runs those that are due. A run computes none of them at another
+    /// A value with a schedule holds its first value until its statement runs. The first tick
+    /// of the graph, which its first run is, runs each such statement of each frame and each
+    /// with `immediate`, before it computes the charts, and [`ChartGraph::tick`] runs those
+    /// that are due. A run computes none of them at another
     /// time, so a value whose plan reads the time, a chance, or the events stays between its
     /// ticks.
     pub fn with_variables(
@@ -1219,6 +1241,7 @@ impl ChartGraph {
             let schedule = value.schedule.as_ref().map(|schedule| Schedule {
                 statement: schedule.statement,
                 period: schedule.period,
+                immediate: schedule.immediate,
                 events: schedule.events,
             });
             let (mut first, mut previous, mut new_events) = (None, None, None);
@@ -1262,10 +1285,11 @@ impl ChartGraph {
     /// values that stand before them. The plans of the charts, of the values, and of the
     /// tables scan the tables of each table's rows.
     ///
-    /// A table has no row until its statement runs. The first run of the graph runs each
-    /// statement on a schedule once, in the order of the document, and [`ChartGraph::tick`]
-    /// runs those that are due: the rows of the plan of a table are then the rows of the
-    /// table. A run computes no table at another time.
+    /// A table has no row until its statement runs. The first tick of the graph, which its
+    /// first run is, runs each statement of each frame and each statement with `immediate`,
+    /// in the order of the document, and [`ChartGraph::tick`] runs those that are due: the
+    /// rows of the plan of a table are then the rows of the table. A run computes no table at
+    /// another time.
     pub fn with_tables(mut self, tables: Vec<ChartTable>) -> Result<Self> {
         self.name_params()?;
         let Source::Live {
@@ -1320,6 +1344,7 @@ impl ChartGraph {
                 schedule: Schedule {
                     statement: table.statement,
                     period: table.period,
+                    immediate: table.immediate,
                     events: false,
                 },
                 values: table.values,
@@ -1537,6 +1562,7 @@ impl ChartGraph {
                     plan: over(plan)?,
                     statement: table.schedule.statement,
                     period: table.schedule.period,
+                    immediate: table.schedule.immediate,
                     values: table.values,
                     new_events: renewed(&table.new_events),
                 })
@@ -1950,6 +1976,7 @@ impl ChartGraph {
                     events: schedule.events,
                     previous: value.previous.clone(),
                     new_events: events_at(&value.new_events),
+                    immediate: schedule.immediate,
                 }),
             };
             if let (Some(plan), Some(graph)) = (plan, &value.graph) {
@@ -1980,6 +2007,7 @@ impl ChartGraph {
                 },
                 values: table.values as u32,
                 new_events: events_at(&table.new_events),
+                immediate: table.schedule.immediate,
             };
             if let Some(plan) = plan {
                 match travel.of(plan, &used).await {
@@ -2149,6 +2177,7 @@ impl ChartGraph {
                 schedule: schedule.map(|schedule| Schedule {
                     statement: schedule.statement as usize,
                     period: period(schedule.millis),
+                    immediate: schedule.immediate,
                     events: schedule.events,
                 }),
                 previous: schedule.and_then(|schedule| schedule.previous.clone()),
@@ -2174,6 +2203,7 @@ impl ChartGraph {
                 schedule: Schedule {
                     statement: table.statement as usize,
                     period: period(table.millis),
+                    immediate: table.immediate,
                     events: false,
                 },
                 values: table.values as usize,
@@ -2667,14 +2697,19 @@ impl ChartGraph {
         Ok(read || wrote || done.changed)
     }
 
-    /// Runs each statement on a schedule once, when the graph has not done so: the start of
-    /// the graph, which its first run or its first tick does, and which is a tick of every
-    /// statement. The start has no time: the periods start at the first tick with a time.
+    /// The start of the graph, when the graph has not started: its first tick, which its first
+    /// run or its first call of [`ChartGraph::tick`] is. The first tick runs each statement of
+    /// each frame and each statement with `immediate`, and a statement of a period without it
+    /// waits for the end of its first period. The start of a run has no time: the periods
+    /// start at the first tick with a time. The start of a call of `tick` also runs the
+    /// statements at the positions `due`, whose periods ended at the time of the call, as
+    /// those of the periods that the graph took from the graph before it can.
     /// Returns `None` after the start, or whether the rows of a chart can differ.
     async fn start(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
+        due: &BTreeSet<usize>,
     ) -> Result<Option<bool>> {
         if self.values.iter().all(|value| value.schedule.is_none()) && self.tables.is_empty() {
             return Ok(None);
@@ -2682,7 +2717,9 @@ impl ChartGraph {
         if std::mem::replace(&mut self.held().started, true) {
             return Ok(None);
         }
-        Ok(Some(self.ticked(clauses, variables, Due::Every).await?))
+        Ok(Some(
+            self.ticked(clauses, variables, Due::First(due)).await?,
+        ))
     }
 
     /// A tick of the graph at the time `at`: runs the statements on a schedule that are due,
@@ -2719,8 +2756,11 @@ impl ChartGraph {
     /// is due again when that period ends.
     ///
     /// A host pushes the frames of events that it holds before a tick. A statement that reads
-    /// the events reads what its fronts keep of the events so far, and no push runs it. The
-    /// first tick of a graph that has not run is its start, which runs each statement once.
+    /// the events reads what its fronts keep of the events so far, and no push runs it.
+    ///
+    /// The first tick of a graph that has not run is its start, which also runs each statement
+    /// with [`ChartSchedule::immediate`]. A statement with a period of milliseconds and without
+    /// it first runs when its first period ends.
     ///
     /// The new values of the schedules with [`ChartSchedule::events`] are rows of the log after
     /// the statements of the tick ran, in one frame, so no statement of the tick reads a row of
@@ -2733,7 +2773,7 @@ impl ChartGraph {
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<bool> {
         let due = self.due_at(at);
-        if let Some(changed) = self.start(clauses, variables).await? {
+        if let Some(changed) = self.start(clauses, variables, &due).await? {
             return Ok(changed);
         }
         if due.is_empty() {
@@ -2794,8 +2834,8 @@ impl ChartGraph {
     /// document before a reload. A value of another type than its variable's is left out, and
     /// so are the rows of other columns than their table's: such a statement starts as the
     /// document writes it, its first run reads every event so far, and its period starts at
-    /// the next tick. The start of the graph then runs each statement once from what it
-    /// holds. The period of a statement that takes what `kept` holds goes on from its start,
+    /// the next tick. The start of the graph then runs the statements of the first tick from
+    /// what it holds. The period of a statement that takes what `kept` holds goes on from its start,
     /// on the clock of the ticks of the graph before, which is the clock of this graph's.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
         for value in &self.values {
@@ -2974,7 +3014,8 @@ impl ChartGraph {
     /// clauses of its owner do not fit, run the plans as they are, and so does a focus whose
     /// cells the store does not keep.
     ///
-    /// The first run of a graph runs each of its statements on a schedule once. A run computes
+    /// The first run of a graph that had no tick is its first tick, which runs each of its
+    /// statements of each frame and each with [`ChartSchedule::immediate`]. A run computes
     /// none of them otherwise: each has the value of its latest tick.
     pub async fn run(
         &self,
@@ -2982,7 +3023,7 @@ impl ChartGraph {
         variables: &BTreeMap<String, ScalarValue>,
         focus: Option<&Focus>,
     ) -> Result<Vec<Vec<RecordBatch>>> {
-        self.start(clauses, variables).await?;
+        self.start(clauses, variables, &BTreeSet::new()).await?;
         let mut batches = match &self.graph {
             Some(graph) => {
                 let focused = focus.and_then(|focus| Some((focus, self.plan_focus(focus)?)));

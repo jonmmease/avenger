@@ -180,6 +180,9 @@ message ScheduledTableFile {
   // The position of the table of the events since the last tick of the statement, among the
   // `ChartGraphFile.new_events` such tables, when the plan of the table scans it.
   optional uint32 new_events = 7;
+  // Whether the statement also runs at the first tick of the graph. A statement without it and
+  // with a period of milliseconds first runs when its first period ends.
+  bool immediate = 8;
 }
 
 // The schedule of a value.
@@ -199,4 +202,7 @@ message ScheduleFile {
   // The position of the table of the events since the last tick of the statement, among the
   // `ChartGraphFile.new_events` such tables, when the plan of the value scans it.
   optional uint32 new_events = 5;
+  // Whether the statement also runs at the first tick of the graph. A statement without it and
+  // with a period of milliseconds first runs when its first period ends.
+  bool immediate = 6;
 }

@@ -269,6 +269,8 @@ pub enum StatementPlan {
         /// Whether the schedule asks for a row of the table of events for each new value,
         /// with `events = TRUE`.
         events: bool,
+        /// Whether the schedule asks for a run at the first tick, with `immediate = TRUE`.
+        immediate: bool,
     },
     /// A temporary table with a schedule, a `CREATE TEMP TABLE` with `OPTIONS (every = ...)`:
     /// the plan of its query, which a host that keeps the script open runs at each tick, and
@@ -281,6 +283,8 @@ pub enum StatementPlan {
         schema: datafusion::arrow::datatypes::SchemaRef,
         plan: LogicalPlan,
         every: Every,
+        /// Whether the schedule asks for a run at the first tick, with `immediate = TRUE`.
+        immediate: bool,
     },
     /// A statement that defines a name for the statements after it: a temporary table, a
     /// temporary function, or an import, which the pass inlines, or a table of files, which
@@ -540,8 +544,8 @@ impl Analysis {
     }
 
     /// The statements of the script with a schedule, as [`PlannedQuery::schedules`] holds
-    /// them. One run evaluates the statements that they read and each of them once, in the
-    /// order of the script.
+    /// them. One run evaluates the statements that they read, and each of them that runs at
+    /// the first tick, once, in the order of the script.
     async fn schedules(
         &self,
         tables: &crate::data::ScriptTables,
@@ -587,6 +591,7 @@ impl Analysis {
                 match table(plans.start) {
                     Some(table) => PlannedSchedule {
                         every: table.every,
+                        immediate: table.immediate,
                         events: false,
                         variables,
                         sets: Vec::new(),
@@ -596,6 +601,7 @@ impl Analysis {
                         let sets = of(&|index| plans.contains(&index));
                         PlannedSchedule {
                             every: sets[0].every.expect("the SET has a schedule"),
+                            immediate: sets[0].immediate,
                             events: sets[0].events,
                             variables,
                             sets,
@@ -773,6 +779,10 @@ impl Analysis {
     /// it names. A table has the rows of one run of its query, which reads no row of a tick
     /// before, and the plans after it read those rows. The plans read `tables` in place of the
     /// placeholders of the script's own tables of files.
+    ///
+    /// The run is the first tick of the script, so a statement with a schedule runs only
+    /// when [`Every::runs_first`] holds for it. A `SET` that does not run gives its variable
+    /// the value that the variable has before it, and a table that does not run has no row.
     async fn bind<'a>(
         &self,
         statements: impl Iterator<Item = &'a Statement>,
@@ -800,12 +810,24 @@ impl Analysis {
                 plan,
                 every,
                 events,
+                immediate,
             } = &statement.plan
             {
                 let plan = with_tables(plan, tables)?;
-                let value = match overrides.get(name) {
-                    Some(value) => value.clone(),
-                    None => {
+                // The value of the variable before a `SET` that waits for its first period.
+                let waits = every.is_some_and(|every| !every.runs_first(*immediate));
+                let before = (variables.iter().rev())
+                    .find_map(|bound| match bound {
+                        Bound::Variable(variable) if variable.name == *name => {
+                            Some(&variable.value)
+                        }
+                        _ => None,
+                    })
+                    .filter(|_| waits);
+                let value = match (overrides.get(name), before) {
+                    (Some(value), _) => value.clone(),
+                    (None, Some(before)) => before.cast_to(plan.schema().field(0).data_type())?,
+                    (None, None) => {
                         let bound = with_rows(&plan, &held)?;
                         let bound = bound.with_param_values(param_values(&values))?;
                         let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
@@ -827,6 +849,7 @@ impl Analysis {
                     value,
                     every: *every,
                     events: *events,
+                    immediate: *immediate,
                 }));
             }
             if let StatementPlan::Table {
@@ -834,12 +857,18 @@ impl Analysis {
                 schema,
                 plan,
                 every,
+                immediate,
             } = &statement.plan
             {
                 let plan = with_tables(plan, tables)?;
-                let bound = with_rows(&plan, &held)?;
-                let bound = bound.with_param_values(param_values(&values))?;
-                let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
+                let batches = match every.runs_first(*immediate) {
+                    true => {
+                        let bound = with_rows(&plan, &held)?;
+                        let bound = bound.with_param_values(param_values(&values))?;
+                        ctx.execute_logical_plan(bound).await?.collect().await?
+                    }
+                    false => Vec::new(),
+                };
                 let rows = (batches.into_iter())
                     .filter(|batch| batch.num_rows() > 0)
                     .map(|batch| {
@@ -854,6 +883,7 @@ impl Analysis {
                     schema: schema.clone(),
                     plan,
                     every: *every,
+                    immediate: *immediate,
                     rows,
                 };
                 held.push(table.clone());
@@ -959,10 +989,13 @@ pub struct PlannedVariable {
     /// The value that the run bound: of the plan, or of an override of the variable.
     pub value: datafusion::scalar::ScalarValue,
     /// The schedule of the statement, a `SET` with `OPTIONS (every = ...)`. The run bound the
-    /// value of one run of it.
+    /// value of one run of it when it runs at the first tick, as [`Every::runs_first`] tells,
+    /// and otherwise the value that the variable has before it.
     pub every: Option<Every>,
     /// Whether the schedule asks for a row of the table of events for each new value.
     pub events: bool,
+    /// Whether the schedule asks for a run at the first tick, with `immediate = TRUE`.
+    pub immediate: bool,
 }
 
 /// A temporary table with a schedule above a query, or among the statements with a schedule.
@@ -976,7 +1009,10 @@ pub struct PlannedTable {
     /// placeholders, and the rows of the tables with a schedule through [`ScheduledRows`].
     pub plan: LogicalPlan,
     pub every: Every,
-    /// The rows of one run of the plan, before which no table held a row.
+    /// Whether the schedule asks for a run at the first tick, with `immediate = TRUE`.
+    pub immediate: bool,
+    /// The rows of one run of the plan, before which no table held a row, when the statement
+    /// runs at the first tick, as [`Every::runs_first`] tells, and no row otherwise.
     pub rows: Vec<datafusion::arrow::array::RecordBatch>,
 }
 
@@ -1039,11 +1075,14 @@ fn previous_id(name: &str) -> String {
 }
 
 /// A statement with a schedule, a `SET` or a temporary table, which a host that keeps the
-/// script open runs again at each period of `every`, with the values that the variables have
-/// then, its own among them.
+/// script open runs at each period of `every`, with the values that the variables have then,
+/// its own among them. With `immediate`, or with a period of each frame, the host also runs
+/// it at the first tick, and a run that happens once runs it. Otherwise it first runs one
+/// period after the first tick.
 #[derive(Clone, Debug)]
 pub struct PlannedSchedule {
     pub every: Every,
+    pub immediate: bool,
     /// Whether a host that keeps the events of the script adds a row of
     /// [`avenger_chart::events::types::SET`] to them for each new value of a variable of the
     /// `SET`, which its `OPTIONS` ask for with `events = TRUE`.
@@ -1055,9 +1094,11 @@ pub struct PlannedSchedule {
     /// here.
     pub variables: Vec<PlannedVariable>,
     /// The values that the `SET` assigns, one for each of its variables. Their plans all read
-    /// the values before the statement, and each holds the value of one run. A table has none.
+    /// the values before the statement, and each holds the value that the first tick gives
+    /// its variable. A table has none.
     pub sets: Vec<PlannedVariable>,
-    /// The table of a temporary table with a schedule, with the rows of one run.
+    /// The table of a temporary table with a schedule, with the rows that the first tick
+    /// gives it.
     pub table: Option<PlannedTable>,
 }
 
@@ -1086,8 +1127,8 @@ impl PlannedQuery {
     }
 
     /// The plan of the query for a run that happens once: its plan, in which each read of the
-    /// rows of a temporary table with a schedule reads the rows of the one run of the table,
-    /// as [`PlannedQuery::tables`] holds them. A host that steps the tables itself, as a graph
+    /// rows of a temporary table with a schedule reads the rows that the first tick gives the
+    /// table, as [`PlannedQuery::tables`] holds them. A host that steps the tables itself, as a graph
     /// of the document's charts does, takes [`PlannedQuery::plan`].
     pub fn run_plan(&self) -> datafusion::common::Result<LogicalPlan> {
         with_rows(&self.plan, &self.tables)

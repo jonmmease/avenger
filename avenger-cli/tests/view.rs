@@ -1876,10 +1876,10 @@ FROM vega_datasets.cars |> WHERE every_origin OR Origin = 'Japan'
 |> AGGREGATE mark_bar(x => Origin, y => COUNT(*)) AS chart
 ";
 
-/// A session runs the `SET`s with a schedule of its script at the ticks of their periods. A
-/// tick that changes the rows of its chart shows the chart, and a tick that changes none shows
-/// nothing. The values hold through an edit of the script and through a project that opens
-/// again, whose graphs start from them.
+/// A session runs the `SET`s with a schedule of its script at the ticks where their periods
+/// end, the first of which starts at the first tick. A tick that changes the rows of its
+/// chart shows the chart, and a tick that changes none shows nothing. The values hold through
+/// an edit of the script and through a project that opens again, whose graphs start from them.
 #[tokio::test]
 async fn a_tick_runs_the_scheduled_sets_and_shows_the_rows_that_changed() {
     use avenger_query_graph::chart_graph::NextTick;
@@ -1891,29 +1891,32 @@ async fn a_tick_runs_the_scheduled_sets_and_shows_the_rows_that_changed() {
     // The period has no start before the first tick, so the graph wants a tick at once.
     assert_eq!(session.next_tick(), at(0).map(NextTick::At));
     assert!(!session.reads_events());
-    // The start ran the counter once.
+    // The start runs no statement of a period: the counter is 0.
     assert_eq!(rows(&first).await, 1);
     // The period starts at the first tick, and a tick before its end runs nothing.
     for early in [0, 999] {
         assert!(session.ticked(Vec::new(), at(early)).await.is_none());
         assert_eq!(session.next_tick(), at(1000).map(NextTick::At));
     }
-    // The counter is 2: the value that the chart reads is the same, and so are its rows.
-    assert!(session.ticked(Vec::new(), at(1000)).await.is_none());
-    let ran = session.ticked(Vec::new(), at(2000)).await;
+    // The counter is 1 and then 2: the value that the chart reads is the same, and so are
+    // its rows.
+    for period in [1000, 2000] {
+        assert!(session.ticked(Vec::new(), at(period)).await.is_none());
+    }
+    let ran = session.ticked(Vec::new(), at(3000)).await;
     assert_eq!(rows(&ran.expect("the chart runs")).await, 3);
     // An edit builds a new graph, which starts from the counter of the graph before.
     let edited = format!("{COUNTED}\n");
     let outcomes = edit(&mut session, &root, "charts/counted.av.sql", &edited).await;
     assert_eq!(kinds(&outcomes), ["ran"]);
     assert_eq!(rows(&outcomes[0]).await, 3);
-    // The period goes on from its start, at the tick of 2000.
-    assert_eq!(session.next_tick(), at(3000).map(NextTick::At));
+    // The period goes on from its start, at the tick of 3000.
+    assert_eq!(session.next_tick(), at(4000).map(NextTick::At));
     // A project that opens again keeps the counter.
     let outcomes = session.changed(&[root.join("avenger.toml")]).await;
     assert_eq!(kinds(&outcomes), ["restyled", "ran"]);
     assert_eq!(rows(&outcomes[1]).await, 3);
-    assert_eq!(session.next_tick(), at(3000).map(NextTick::At));
+    assert_eq!(session.next_tick(), at(4000).map(NextTick::At));
     // A chart without a schedule wants no tick.
     let chart = root.join("charts/origins.av.sql");
     let (session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
