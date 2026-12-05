@@ -802,22 +802,22 @@ pub(crate) fn selection_options(
     (description, resolution)
 }
 
-/// A column of a column list, the range of its name, and the `description` of its `OPTIONS`.
+/// A column of a column list, and the range of its name.
 pub(crate) struct ColumnDef {
     pub field: Field,
     pub range: TextRange,
-    pub description: Option<String>,
 }
 
 impl ColumnDef {
     /// The column as its name, its type, and the range of its name.
     pub fn typed(self) -> (String, DataType, TextRange) {
-        let ColumnDef { field, range, .. } = self;
+        let ColumnDef { field, range } = self;
         (field.name().clone(), field.data_type().clone(), range)
     }
 }
 
-/// The columns of `list`, with the errors of their types and of a name that repeats.
+/// The columns of `list`, with the errors of their types, of a name that repeats, and of their
+/// options.
 pub(crate) fn column_list(
     list: &ast::ColumnList,
     diagnostics: &mut Vec<Diagnostic>,
@@ -845,11 +845,10 @@ pub(crate) fn column_list(
             continue;
         }
         let nullable = column.not_kw().is_none();
-        let description = description(column.options().as_ref(), "a column", diagnostics);
+        description(column.options().as_ref(), "a column", diagnostics);
         columns.push(ColumnDef {
             field: Field::new(text, ty, nullable),
             range: name.range(),
-            description,
         });
     }
     columns

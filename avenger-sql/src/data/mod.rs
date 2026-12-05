@@ -332,6 +332,10 @@ pub struct Definition {
     pub range: TextRange,
     /// The `description` of its options.
     pub description: Option<String>,
+    /// The descriptions of its columns, as the names of the columns and their descriptions: those
+    /// of its column list, each of which an `ALTER TABLE ... ALTER COLUMN ... SET OPTIONS` of its
+    /// script replaces.
+    pub column_descriptions: Vec<(String, String)>,
     /// The schema of the table: its column list, the output of its query, or the schema of its
     /// files that the catalog gives. `None` for a schema, and for a table whose statement has an
     /// error that leaves its columns unknown.

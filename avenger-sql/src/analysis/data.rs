@@ -308,7 +308,8 @@ impl DataScript {
                     .unwrap_or_default();
                 let schema = plan.as_ref().map(plan_schema);
                 let kind = DefinitionKind::TableAs { plan };
-                let definition = target.definition(create, description, schema, kind);
+                let mut definition = target.definition(create, description, schema, kind);
+                definition.column_descriptions = column_descriptions(create.column_list());
                 self.define(pass, definition, columns);
             }
             ast::Stmt::CreateSchemaStmt(create) => {
@@ -328,7 +329,7 @@ impl DataScript {
             | ast::Stmt::DeclareStmt(_)
             | ast::Stmt::SetStmt(_)
             | ast::Stmt::CreateConstantStmt(_) => {}
-            ast::Stmt::AlterTableStmt(_) => {}
+            ast::Stmt::AlterTableStmt(alter) => self.alter_table(pass, alter),
         }
     }
 
@@ -349,8 +350,75 @@ impl DataScript {
             files: options.files,
         };
         let description = options.description.map(|(text, _)| text);
-        let definition = target.definition(create, description, schema, kind);
+        let mut definition = target.definition(create, description, schema, kind);
+        definition.column_descriptions = column_descriptions(create.column_list());
         self.define(pass, definition, syntax_columns(create.column_list()));
+    }
+
+    /// Describes the columns of an earlier table of the script, as the `ALTER COLUMN`s of
+    /// `alter` set their descriptions.
+    fn alter_table(&mut self, pass: &mut Pass, alter: &ast::AlterTableStmt) {
+        let Some(path) = alter.path() else {
+            return;
+        };
+        let Some(names) = path.names() else {
+            return;
+        };
+        let name = names.join(".");
+        let range = path.syntax().text_range();
+        let Some(index) = self.existing(&names, false) else {
+            let message = match (self.defined.iter().flatten())
+                .any(|later| !later.target.schema && same_path(&later.target.names, &names))
+            {
+                true => format!(
+                    "Table {name} is defined by a later statement of this script, and ALTER TABLE follows the statement that defines its table"
+                ),
+                false => format!(
+                    "Table {name} is not a table of this script, and ALTER TABLE describes the columns of a table that an earlier statement of this script defines"
+                ),
+            };
+            pass.error(range, message);
+            return;
+        };
+        if let DefinitionKind::View { .. } = self.definitions[index].kind {
+            pass.error(
+                range,
+                format!("{name} is a view, and ALTER TABLE describes the columns of a table"),
+            );
+            return;
+        }
+        for column in alter.alter_columns() {
+            let Some(name_ref) = column.name_ref() else {
+                continue;
+            };
+            let Some(text) = name_ref.text() else {
+                continue;
+            };
+            let described =
+                description(column.options().as_ref(), "a column", &mut pass.diagnostics);
+            let definition = &mut self.definitions[index];
+            // The column as its table names it, or as the ALTER names it when the table's
+            // schema is unknown after an error.
+            let column = match &definition.schema {
+                None => Some(text.clone()),
+                Some(schema) => (schema.fields().iter())
+                    .find(|field| field.name().eq_ignore_ascii_case(&text))
+                    .map(|field| field.name().clone()),
+            };
+            let Some(column) = column else {
+                pass.error(
+                    name_ref.syntax().text_range(),
+                    format!("Table {name} has no column {text}"),
+                );
+                continue;
+            };
+            let Some(described) = described else {
+                continue;
+            };
+            let descriptions = &mut definition.column_descriptions;
+            descriptions.retain(|(other, _)| !other.eq_ignore_ascii_case(&column));
+            descriptions.push((column, described));
+        }
     }
 
     fn load_data(&mut self, pass: &mut Pass, load: &ast::LoadDataStmt) {
@@ -437,9 +505,10 @@ impl DataScript {
                 schema
             }
         };
-        let (description, columns) = match appends {
+        let (description, column_descriptions, columns) = match appends {
             None => (
                 options.description.map(|(text, _)| text),
+                column_descriptions(load.column_list()),
                 syntax_columns(load.column_list()),
             ),
             Some(root) => {
@@ -451,12 +520,28 @@ impl DataScript {
                         ),
                     );
                 }
+                let described: Vec<ast::Options> = (load.column_list().into_iter())
+                    .flat_map(|list| list.column_defs())
+                    .filter_map(|column| column.options())
+                    .collect();
+                for options in described {
+                    pass.error(
+                        options.syntax().text_range(),
+                        format!(
+                            "LOAD DATA INTO {name} appends to the table of an earlier statement, which gives the descriptions of its columns"
+                        ),
+                    );
+                }
                 let root = &self.definitions[root];
                 // The columns of the table, which its earlier statement gives.
                 let columns = (pass.data_tables.iter().rev())
                     .find(|table| same_path(&table.names, &root.names))
                     .map_or_else(Vec::new, |table| table.columns.clone());
-                (root.description.clone(), columns)
+                (
+                    root.description.clone(),
+                    root.column_descriptions.clone(),
+                    columns,
+                )
             }
         };
         let kind = DefinitionKind::LoadData {
@@ -464,7 +549,8 @@ impl DataScript {
             mode,
             appends,
         };
-        let definition = target.definition(load, description, schema, kind);
+        let mut definition = target.definition(load, description, schema, kind);
+        definition.column_descriptions = column_descriptions;
         self.define(pass, definition, columns);
     }
 
@@ -672,6 +758,7 @@ impl Target {
             name_range: self.range,
             range: statement.syntax().text_range(),
             description,
+            column_descriptions: Vec::new(),
             schema,
         }
     }
@@ -680,6 +767,19 @@ impl Target {
 /// The schema of the rows of `plan`, a view's or a table's.
 fn plan_schema(plan: &LogicalPlan) -> SchemaRef {
     Arc::new(plan.schema().as_arrow().clone())
+}
+
+/// The descriptions of the columns of a column list, by the names of the columns. The reader of
+/// the list reports the errors of their options.
+fn column_descriptions(list: Option<ast::ColumnList>) -> Vec<(String, String)> {
+    (list.iter())
+        .flat_map(|list| list.column_defs())
+        .filter_map(|column| {
+            let name = column.name()?.text()?;
+            let text = description(column.options().as_ref(), "a column", &mut Vec::new())?;
+            Some((name, text))
+        })
+        .collect()
 }
 
 /// The names of the columns of a column list.

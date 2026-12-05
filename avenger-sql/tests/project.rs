@@ -1076,3 +1076,22 @@ fn a_table_that_an_imported_module_reads_is_a_read_at_the_import() {
         "m"
     );
 }
+
+#[test]
+fn the_descriptions_of_columns_reach_the_other_scripts_of_a_project() {
+    let text = "CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['o.csv']);
+ALTER TABLE orders ALTER COLUMN region SET OPTIONS (description = 'The region')";
+    let analysis = analyze(text, &with_files(text, MemoryCatalog::new()));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let catalog = ProjectCatalog::new(Arc::new(MemoryCatalog::new()))
+        .with_analysis("data/orders.sql", &analysis);
+    let definition = catalog.definition(&names("orders")).unwrap();
+    assert_eq!(
+        definition.column_descriptions,
+        [("region".to_string(), "The region".to_string())]
+    );
+}
