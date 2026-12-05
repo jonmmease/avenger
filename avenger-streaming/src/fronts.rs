@@ -14,12 +14,12 @@ use datafusion::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::{MemTable, provider_as_source},
-    logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
+    logical_expr::{LogicalPlan, LogicalPlanBuilder},
     prelude::SessionContext,
 };
 
 use crate::{
-    EventLog, Mode, execute,
+    EventLog, Mode, execute, expr_param_names,
     front::FrontState,
     param_names,
     split::{Front, FrontSplit, Latest, Slot, Split, reads_events, split},
@@ -522,35 +522,25 @@ async fn run_over(
     execute(ctx, plan).await
 }
 
-/// The parameters that `expr` reads.
-fn expr_reads(expr: &Expr, names: &mut BTreeSet<String>) {
-    let _ = expr.apply(|e| {
-        if let Expr::Placeholder(placeholder) = e {
-            names.insert(placeholder.id.trim_start_matches('$').to_string());
-        }
-        Ok(TreeNodeRecursion::Continue)
-    });
-}
-
 /// The parameters that `front` reads.
 fn front_reads(front: &Front) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     match front {
         Front::Aggregate { groups, aggregates } => {
             for expr in groups.iter().chain(aggregates) {
-                expr_reads(expr, &mut names);
+                expr_param_names(expr, &mut names);
             }
         }
         Front::Limit { order, .. } => {
             for key in order {
-                expr_reads(&key.expr, &mut names);
+                expr_param_names(&key.expr, &mut names);
             }
         }
         Front::MatchRecognize(front) => {
             names.extend(param_names(&front.conditions));
             names.extend(param_names(&front.measures));
             for expr in &front.partition {
-                expr_reads(expr, &mut names);
+                expr_param_names(expr, &mut names);
             }
         }
     }
