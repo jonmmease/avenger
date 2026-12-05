@@ -214,8 +214,29 @@ FROM avenger.events
 - `keys.dots` is a struct of the keys of the mark `dots`, with the names and the types of their columns. It is set in the rows of an event on an instance of the mark, and `NULL` in the others, so one field of `keys` at most is set in a row, and `mark` tells which. A mark without keys has no field in `keys`.
 - `inverted.dots` is a struct of the position of the pointer through the scales of the mark, with a field for each dimension of its coordinate system: `x` and `y`, `theta` and `radius`, or `longitude` and `latitude`. It is set in the rows of an event in a plot that draws the mark, on an instance or not. A field is a `FLOAT64` for a channel of a numeric column, also behind a bin or an aggregate, a `TIMESTAMP` for a channel of a date, and the type of the column for another. A channel that the mark call does not write is a `FLOAT64`.
 - In a statement, a struct column has a field for each mark that the statement names in it, in a path such as `keys.dots`, `e.keys.dots.id` behind a range variable or a variable of a pattern, or `keys.dots.*`. A statement that names no mark in a column does not have the column. So the columns of a temporary table are those of its own statement: a statement that reads the table reads the fields that the query of the table names. An `id` that is no identifier takes backticks, as `` keys.`my-mark` ``.
-- The marks of a read are those of the statements above it. Two marks of one `id` have one field when their keys and their coordinate systems are the same, and are an error at a path that names the `id` otherwise. Two ids that differ only in case are an error at such a path too, since the name of a field ignores case.
+- The marks of a read are those of the other statements of the script, above the read or below it. Two marks of one `id` have one field when their keys and their coordinate systems are the same, and are an error at a path that names the `id` otherwise. Two ids that differ only in case are an error at such a path too, since the name of a field ignores case.
 - The log holds the keys and the positions as text, as Arrow casts each value, since the keys and the positions of two marks differ in number and in type. The plan of a read casts the text of each field back to its type, and a text that the type does not read gives `NULL`. A key of a type that no text casts to keeps its text. `Analysis::event_marks` holds the marks of a script with an `id`, with the types of their fields, and `Analysis::event_reads` the ranges of its reads of the table.
+
+A chart follows the events of its own mark through a name with a declared type. The statement of the read stands above the statement of the mark, and the statement of the mark reads the variable or the table of the read:
+
+```sql
+DECLARE picked STRING;
+SET picked = (
+  FROM avenger.events
+  |> WHERE type = 'click' AND mark = 'bars'
+  |> ORDER BY seq DESC
+  |> LIMIT 1
+  |> SELECT keys.bars.species
+);
+FROM penguins
+|> WHERE picked IS NULL OR species = picked
+|> AGGREGATE mark_bar(x => species, y => COUNT(*), id => 'bars', keys => ['species']) AS chart
+```
+
+- The type of a field of a mark comes from the statement of the mark, so the analysis plans that statement before a read that names the mark. Where the statement of the mark reads the result of the read, it needs the type of that result first, which a declaration gives: the type of a `DECLARE`, by which every reader reads the variable, or the column list of a temporary table, as `CREATE TEMP TABLE picked (species STRING) AS ...`.
+- Without the declaration, the two statements wait for each other, and the read has an error that names the declaration to add: the `DECLARE` of the variable that the statement of the mark reads, or the temporary table that it reads. A statement of a mark that does not read the result of the read needs no declaration.
+- A statement holds no field of its own marks, so a read of the events of a mark stands in another statement than the mark.
+- The analysis runs over the script in rounds, each over every statement in the order of the text. In a round, a statement that names a mark below it whose types the round does not hold waits: a variable with a type and a table with columns have their declarations, and a variable without a type and a table without columns define no name, so their readers wait too. The result is the first round in which no statement waits, so a script that names no mark below a read has one round.
 
 - The table has no row before the first event, so a query of it gives no row and a scalar subquery of it gives `NULL`. A `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`.
 - The catalog's table at the path `avenger.events` is the log of the events, which a host gives. Without one, the analysis plans a read over an empty log of `avenger_chart::events::schema`, as it plans `one_row`. The log holds columns of text that no script reads, so the plan of a read is a projection of the columns above.
