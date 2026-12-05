@@ -195,7 +195,7 @@ impl Pass<'_> {
                 let arms = (per_row.iter())
                     .map(|condition| match split {
                         0 => Ok(condition.clone()),
-                        _ => on_leaf(condition, &name, &rows),
+                        _ => on_leaf(condition.clone(), &name, plan_schema(&rows)),
                     })
                     .collect::<Result<Vec<_>>>()
                     .and_then(|per_row| arms(plan, &per_row, cases.len() - split, &qualifier));
@@ -594,14 +594,7 @@ fn leaf_rows(name: &str, plan: &LogicalPlan, rows: &Rows) -> Result<Rows> {
         })
         .collect();
     let leaf = avenger_datafusion_if::leaf(name, Arc::new(Schema::new(fields)))?;
-    let qualifier = TableReference::bare(name);
-    let at = |column: &Column| -> Result<Column> {
-        let index = schema.index_of_column(column)?;
-        Ok(Column::new(
-            Some(qualifier.clone()),
-            format!("$i{}", index + 1),
-        ))
-    };
+    let at = |column: &Column| leaf_column(name, schema, column);
     let col = |col: &Col| -> Result<Col> {
         Ok(Col {
             column: at(&col.column)?,
@@ -620,12 +613,8 @@ fn leaf_rows(name: &str, plan: &LogicalPlan, rows: &Rows) -> Result<Rows> {
         .collect::<Result<_>>()?;
     let order = (rows.order.iter())
         .map(|key| {
-            let expr = key.expr.clone().transform(|expr| match expr {
-                Expr::Column(column) => Ok(Transformed::yes(Expr::Column(at(&column)?))),
-                expr => Ok(Transformed::no(expr)),
-            })?;
             Ok(SortExpr {
-                expr: expr.data,
+                expr: on_leaf(key.expr.clone(), name, schema)?,
                 ..key.clone()
             })
         })
@@ -678,18 +667,28 @@ struct Parts<'a> {
     ordered: bool,
 }
 
-/// The condition `condition` over the input `rows` read through the leaf `name`: each column at
-/// the leaf's column of its place in the input's plan.
-fn on_leaf(condition: &Expr, name: &str, rows: &Rows) -> Result<Expr> {
-    let plan = rows.plan.as_ref().expect("the plan of the input");
-    let schema = plan.schema();
-    let qualifier = TableReference::bare(name);
-    let expr = condition.clone().transform(|expr| match expr {
-        Expr::Column(column) => {
-            let index = schema.index_of_column(&column)?;
-            let column = Column::new(Some(qualifier.clone()), format!("$i{}", index + 1));
-            Ok(Transformed::yes(Expr::Column(column)))
-        }
+/// The schema of the plan of `rows`, the input of an `IF` with a leaf.
+fn plan_schema(rows: &Rows) -> &DFSchema {
+    rows.plan.as_ref().expect("the plan of the input").schema()
+}
+
+/// The column of the leaf `name` at the place of `column` in `schema`, the schema of the input's
+/// plan.
+fn leaf_column(name: &str, schema: &DFSchema, column: &Column) -> Result<Column> {
+    let index = schema.index_of_column(column)?;
+    Ok(Column::new(
+        Some(TableReference::bare(name)),
+        format!("$i{}", index + 1),
+    ))
+}
+
+/// `expr` over the input of the schema `schema` read through the leaf `name`: each column at the
+/// leaf's column of its place.
+fn on_leaf(expr: Expr, name: &str, schema: &DFSchema) -> Result<Expr> {
+    let expr = expr.transform(|expr| match expr {
+        Expr::Column(column) => Ok(Transformed::yes(Expr::Column(leaf_column(
+            name, schema, &column,
+        )?))),
         expr => Ok(Transformed::no(expr)),
     })?;
     Ok(expr.data)
