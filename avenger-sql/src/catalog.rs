@@ -23,7 +23,7 @@ use datafusion::{
     datasource::empty::EmptyTable, prelude::SessionContext,
 };
 
-use crate::{analysis::StatementTarget, data::Files, types::TypeOptions};
+use crate::{analysis::StatementTarget, data::Files};
 
 /// A path that a script names, and the range of its text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,11 +137,6 @@ pub trait Catalog {
         None
     }
 
-    /// How GoogleSQL's types map to Arrow types.
-    fn type_options(&self) -> TypeOptions {
-        TypeOptions::default()
-    }
-
     /// The schema that holds a table of a path of one name, as [`same_table`] compares tables:
     /// the default schema of the session, or DataFusion's, `public`, without one.
     fn default_schema(&self) -> String {
@@ -223,7 +218,6 @@ pub fn imported_modules(
 pub struct SessionCatalog {
     tables: Vec<Table>,
     modules: Vec<(Vec<String>, String)>,
-    type_options: TypeOptions,
     default_schema: String,
 }
 
@@ -235,11 +229,9 @@ impl SessionCatalog {
         let options = state.config().options();
         let default_catalog = options.catalog.default_catalog.clone();
         let default_schema = options.catalog.default_schema.clone();
-        let type_options = TypeOptions::of(options);
         let mut catalog = SessionCatalog {
             tables: Vec::new(),
             modules: Vec::new(),
-            type_options,
             default_schema: default_schema.clone(),
         };
         for reference in &references.tables {
@@ -318,10 +310,6 @@ impl Catalog for SessionCatalog {
             .map(|(_, text)| text.clone())
     }
 
-    fn type_options(&self) -> TypeOptions {
-        self.type_options
-    }
-
     fn default_schema(&self) -> String {
         self.default_schema.clone()
     }
@@ -341,7 +329,7 @@ fn in_schema(tables: &[Table], names: &[String]) -> bool {
 }
 
 /// A catalog of tables, modules, schemas, tables of files, and definitions that a test or a
-/// host adds, with the type options of the session that runs the scripts.
+/// host adds.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryCatalog {
     tables: Vec<Table>,
@@ -349,7 +337,6 @@ pub struct MemoryCatalog {
     schemas: Vec<Vec<String>>,
     files: Vec<(Files, FilesTable)>,
     definitions: Vec<(Vec<String>, TableDefinition)>,
-    type_options: TypeOptions,
 }
 
 fn path(names: &[&str]) -> Vec<String> {
@@ -379,14 +366,6 @@ impl MemoryCatalog {
     /// Adds the module of the text `text` at the path `names`.
     pub fn with_module(mut self, names: &[&str], text: &str) -> Self {
         self.modules.push((path(names), text.to_string()));
-        self
-    }
-
-    /// The catalog with `options` as its type options, those of the session that runs the
-    /// scripts, so that the column lists of the reads of files have the types of the loader's
-    /// [`Files`].
-    pub fn with_type_options(mut self, options: TypeOptions) -> Self {
-        self.type_options = options;
         self
     }
 
@@ -434,10 +413,6 @@ impl Catalog for MemoryCatalog {
         (self.modules.iter())
             .find(|(path, _)| same_path(path, names))
             .map(|(_, text)| text.clone())
-    }
-
-    fn type_options(&self) -> TypeOptions {
-        self.type_options
     }
 
     /// The table of `files` that the catalog holds. A catalog that holds no tables of files

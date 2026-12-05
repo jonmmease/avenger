@@ -238,7 +238,7 @@ impl Pass<'_> {
             .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
             .collect();
         let declared = match declare.ty() {
-            Some(ty) => match types::arrow_type(&ty, self.type_options) {
+            Some(ty) => match types::arrow_type(&ty) {
                 Ok(ty) => Some(ty),
                 Err(error) => {
                     self.error(error.range, error.message);
@@ -532,7 +532,7 @@ impl Pass<'_> {
         // A column with an error leaves the list, and the table keeps its other columns, so its
         // reads add no errors.
         let columns = create.column_list().map(|list| {
-            (column_list(&list, self.type_options, &mut self.diagnostics).into_iter())
+            (column_list(&list, &mut self.diagnostics).into_iter())
                 .map(|column| column.typed())
                 .collect::<Vec<_>>()
         });
@@ -672,7 +672,7 @@ impl Pass<'_> {
                 return;
             };
             let ty = match parameter.param_type() {
-                Some(ast::ParamType::Type(ty)) => match types::arrow_type(&ty, self.type_options) {
+                Some(ast::ParamType::Type(ty)) => match types::arrow_type(&ty) {
                     Ok(ty) => match Ty::of_arrow(&ty) {
                         Some(ty) => ParamTy::Value(ty),
                         None => return,
@@ -693,7 +693,7 @@ impl Pass<'_> {
             });
         }
         let returns = match create.returns_clause().and_then(|returns| returns.ty()) {
-            Some(ty) => match types::arrow_type(&ty, self.type_options) {
+            Some(ty) => match types::arrow_type(&ty) {
                 Ok(ty) => Ty::of_arrow(&ty),
                 Err(error) => {
                     self.error(error.range, error.message);
@@ -735,7 +735,7 @@ impl Pass<'_> {
             .zip(&function.params)
             .filter_map(|(parameter, param)| {
                 let ty = match &param.ty {
-                    ParamTy::Value(ty) => Some(ty.arrow(self.type_options)),
+                    ParamTy::Value(ty) => Some(ty.arrow()),
                     ParamTy::Any => None,
                     ParamTy::Table => return None,
                 };
@@ -778,7 +778,7 @@ impl Pass<'_> {
         // function with a parameter of any type or a table plans its body at each call.
         let typed: Option<Vec<(String, DataType)>> = (function.params.iter())
             .map(|param| match &param.ty {
-                ParamTy::Value(ty) => Some((param.name.clone(), ty.arrow(self.type_options))),
+                ParamTy::Value(ty) => Some((param.name.clone(), ty.arrow())),
                 ParamTy::Any | ParamTy::Table => None,
             })
             .collect();
@@ -1289,7 +1289,7 @@ impl Pass<'_> {
                 (Value::Expr(expr), ParamTy::Value(want)) => {
                     let empty = DFSchema::empty();
                     let scope = Scope::constant(&empty, "a table function's argument");
-                    match self.value_of_type(expr, &want.arrow(self.type_options), at, scope) {
+                    match self.value_of_type(expr, &want.arrow(), at, scope) {
                         Some(value) => bindings.push((param.name.clone(), value)),
                         None => return failed,
                     }

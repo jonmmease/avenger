@@ -30,7 +30,7 @@ pub fn chart_scripts(text: &str) -> Vec<&str> {
 /// Whether the chart script `example` has its own tables of files.
 pub fn reads_files(example: &str) -> bool {
     let root = avenger_sql_syntax::parse(example).syntax();
-    !avenger_sql::data::file_reads(&root, Default::default()).is_empty()
+    !avenger_sql::data::file_reads(&root).is_empty()
 }
 
 /// `ctx`, a session of the tests' tables, with the tables that only the examples read: the orders and

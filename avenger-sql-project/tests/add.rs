@@ -320,10 +320,7 @@ async fn a_project_without_data_scripts_gets_one_for_added_files() {
 async fn the_names_of_the_tables_come_from_the_graph() {
     let (_directory, root) = copy();
     let files = ProjectFiles::find(&root).await.unwrap();
-    let ctx = datafusion::prelude::SessionContext::new();
-    let analysis = avenger_sql_project::Analysis::new(&files, &ctx)
-        .await
-        .unwrap();
+    let analysis = avenger_sql_project::Analysis::new(&files).await.unwrap();
     let names = table_names(analysis.project().graph());
     assert!(
         names.contains("heavy_by_origin") && names.contains("wet_days"),

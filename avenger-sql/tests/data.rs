@@ -12,7 +12,6 @@ use avenger_sql::{
         LoadMode, OptionPlace, Partitions, ScriptTable, UriKind, FILE_OPTIONS, UNSUPPORTED_OPTIONS,
     },
     library::Library,
-    types::TypeOptions,
 };
 use avenger_sql_syntax::{parse_data, TextRange};
 use datafusion::{
@@ -37,7 +36,7 @@ fn sales() -> SchemaRef {
 }
 
 fn reads(text: &str) -> Vec<FileRead> {
-    file_reads(&parse_data(text).syntax(), TypeOptions::default())
+    file_reads(&parse_data(text).syntax())
 }
 
 /// `catalog`, with a table of the schema of [`sales`] for each file read of `text`.
@@ -233,7 +232,7 @@ LOAD DATA OVERWRITE broken FROM FILES (format = 'CSV')";
     );
     assert_eq!(
         columns[1].as_ref(),
-        &Field::new("kind", DataType::Utf8, true)
+        &Field::new("kind", DataType::Utf8View, true)
     );
     assert!(events.files.csv.as_ref().unwrap().header);
 
@@ -1065,7 +1064,7 @@ LOAD DATA OVERWRITE l (b INT64);
 CREATE VIEW v AS (FROM e JOIN l ON a = b)";
     let parse = parse_data(text);
     assert!(!parse.ok());
-    assert!(file_reads(&parse.syntax(), TypeOptions::default()).is_empty());
+    assert!(file_reads(&parse.syntax()).is_empty());
     let analysis = analyze_data(
         &parse.syntax(),
         &MemoryCatalog::new(),

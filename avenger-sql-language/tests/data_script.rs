@@ -10,7 +10,6 @@ use avenger_sql::{
     catalog::{MemoryCatalog, TableDefinition},
     data::{file_reads, Compression, Format},
     library::Library,
-    types::TypeOptions,
 };
 use avenger_sql_language::{
     CompletionKind, Completions, Document, Highlight, Role, Source, SymbolKind, TextRange,
@@ -57,7 +56,7 @@ fn catalog(text: &str) -> MemoryCatalog {
         Field::new("id", DataType::Int64, true),
         Field::new("amount", DataType::Float64, true),
     ]);
-    for read in file_reads(&parse_data(text).syntax(), TypeOptions::default()) {
+    for read in file_reads(&parse_data(text).syntax()) {
         catalog = catalog.with_files_schema(read.files, Arc::new(files.clone()));
     }
     catalog

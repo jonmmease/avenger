@@ -31,7 +31,6 @@ use avenger_sql_project::{
     Analysis, ProjectFiles, Role as ManifestRole, MANIFEST, MODULE_SUFFIX,
 };
 use crossbeam_channel::{never, select, Receiver, Sender};
-use datafusion::prelude::SessionContext;
 use lsp_server::{Connection, Message, Notification, Request};
 use lsp_types::{
     notification::{
@@ -402,10 +401,9 @@ impl Server {
         if self.projects.contains_key(root) {
             return true;
         }
-        let ctx = SessionContext::new();
         let opened = self.runtime.block_on(async {
             let files = ProjectFiles::find(root).await?;
-            let analysis = Analysis::new(&files, &ctx).await?;
+            let analysis = Analysis::new(&files).await?;
             Ok::<_, avenger_sql_project::ProjectError>((files, analysis))
         });
         let (files, mut analysis) = match opened {
@@ -442,7 +440,6 @@ impl Server {
         self.loader.send(Load::Project {
             project: id,
             files: Box::new(files.clone()),
-            ctx,
         });
         self.projects.insert(
             root.to_path_buf(),

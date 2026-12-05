@@ -9,7 +9,6 @@ use avenger_sql::{
     catalog::{FilesTable, MemoryCatalog},
     data::file_reads,
     library::Library,
-    types::TypeOptions,
 };
 use avenger_sql_language::{
     CompletionKind, Diagnostic, FileRole, Offset, Project, ProjectLink, ProjectReference, Severity,
@@ -91,7 +90,7 @@ fn schema(uri: &str) -> Schema {
 fn tables(texts: &[&str]) -> Vec<(avenger_sql::data::Files, FilesTable)> {
     let mut tables = Vec::new();
     for text in texts {
-        for read in file_reads(&parse_data(text).syntax(), TypeOptions::default()) {
+        for read in file_reads(&parse_data(text).syntax()) {
             if read
                 .files
                 .uris

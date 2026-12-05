@@ -8,7 +8,6 @@ use super::NameKind;
 use crate::{
     catalog::{same_path, Catalog, FilesTable, Table, TableDefinition},
     data::{DataAnalysis, Definition, DefinitionKind, Files},
-    types::TypeOptions,
 };
 
 /// The catalog of a project, which the analysis of its chart scripts and of its data scripts
@@ -165,10 +164,6 @@ impl Catalog for ProjectCatalog {
             .find(|(path, _)| same_path(path, names))
             .map(|(_, text)| text.clone())
             .or_else(|| self.base.module(names))
-    }
-
-    fn type_options(&self) -> TypeOptions {
-        self.base.type_options()
     }
 
     fn default_schema(&self) -> String {

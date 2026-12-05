@@ -8,7 +8,6 @@ use avenger_sql::{
     catalog::{FilesTable, MemoryCatalog},
     data::{file_reads, Files},
     library::Library,
-    types::TypeOptions,
 };
 use avenger_sql_language::{
     CompletionKind, FileRole, Offset, Project, Severity, Source, TextRange,
@@ -36,7 +35,7 @@ const OTHER_TEXT: &str = "FROM regions |> SELECT name";
 fn tables(texts: &[&str]) -> Vec<(Files, FilesTable)> {
     let column = |name: &str, ty: DataType| Field::new(name, ty, true);
     (texts.iter())
-        .flat_map(|text| file_reads(&parse(text).syntax(), TypeOptions::default()))
+        .flat_map(|text| file_reads(&parse(text).syntax()))
         .map(|read| {
             let second = match read.files.uris[0].as_str() {
                 "data/files/regions.csv" => column("name", DataType::Utf8),

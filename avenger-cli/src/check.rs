@@ -56,9 +56,9 @@ pub async fn run(paths: &[PathBuf], run: bool, output: &Output) -> Result<Status
 async fn check_project(project: &ProjectSelection, run: bool) -> Result<Vec<Report>, String> {
     let files = &project.files;
     let error = |error: &dyn std::fmt::Display| format!("{}: {error}", project.root.display());
-    let ctx = SessionContext::new();
-    let mut analysis = Analysis::new(files, &ctx).await.map_err(|e| error(&e))?;
-    let (loader, state) = (Loader::load(files.clone(), ctx).await).map_err(|e| error(&e))?;
+    let mut analysis = Analysis::new(files).await.map_err(|e| error(&e))?;
+    let (loader, state) =
+        (Loader::load(files.clone(), SessionContext::new()).await).map_err(|e| error(&e))?;
     analysis.apply(&state);
     let stylesheets = (project.paths.iter()).any(|(_, role)| *role == Role::Stylesheet);
     let stylesheet = match stylesheets {

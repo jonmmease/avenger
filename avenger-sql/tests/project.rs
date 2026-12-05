@@ -10,7 +10,6 @@ use avenger_sql::{
     data::{file_reads, DataAnalysis},
     library::Library,
     project::{script_names, Graph, GraphError, NameKind, ProjectCatalog},
-    types::TypeOptions,
 };
 use avenger_sql_syntax::parse_data;
 use datafusion::{
@@ -65,7 +64,7 @@ fn text<'a>(scripts: &[(&str, &'a str)], path: &str) -> &'a str {
 
 /// `catalog`, with a table of the schema of [`sales`] for each file read of `text`.
 fn with_files(text: &str, catalog: MemoryCatalog) -> MemoryCatalog {
-    let reads = file_reads(&parse_data(text).syntax(), TypeOptions::default());
+    let reads = file_reads(&parse_data(text).syntax());
     (reads.into_iter()).fold(catalog, |catalog, read| {
         catalog.with_files_schema(read.files, sales())
     })
@@ -806,11 +805,10 @@ fn the_project_catalog_holds_the_tables_of_the_scripts_with_their_places() {
         .collect();
     assert_eq!(tables, ["finance.orders", "penguins", "finance.base_only"]);
 
-    // The modules, and the type options of the base.
+    // The modules.
     let module = catalog.module(&names("UNITS")).unwrap();
     assert!(module.starts_with("MODULE units;"));
     assert!(catalog.module(&names("other")).is_none());
-    assert_eq!(catalog.type_options(), TypeOptions::default());
 }
 
 #[test]
@@ -901,7 +899,7 @@ fn a_load_into_a_table_of_another_script_is_a_duplicate_in_either_order() {
 fn the_project_catalog_gives_the_tables_of_files() {
     let text = "LOAD DATA OVERWRITE regions FROM FILES (format = 'CSV', uris = ['r.csv']);
 CREATE EXTERNAL TABLE broken OPTIONS (format = 'CSV', uris = ['missing.csv'])";
-    let reads = file_reads(&parse_data(text).syntax(), TypeOptions::default());
+    let reads = file_reads(&parse_data(text).syntax());
     let catalog = ProjectCatalog::new(Arc::new(MemoryCatalog::new()))
         .with_files(
             reads[0].files.clone(),

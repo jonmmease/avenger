@@ -24,7 +24,7 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 use datafusion::arrow::datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit};
 
 use super::DatePart;
-use crate::types::{self, TypeOptions};
+use crate::types;
 
 /// A type of a form.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -106,15 +106,14 @@ impl Ty {
     }
 
     /// The Arrow type of the type, which has no variables.
-    pub fn arrow(&self, options: TypeOptions) -> DataType {
+    pub fn arrow(&self) -> DataType {
         match self {
             Ty::Int64 | Ty::Null | Ty::Any | Ty::Var(_) | Ty::Table => DataType::Int64,
             Ty::Float64 => DataType::Float64,
             Ty::Numeric => DataType::Decimal128(38, 9),
             Ty::BigNumeric => DataType::Decimal256(76, 38),
             Ty::Bool => DataType::Boolean,
-            Ty::String if options.utf8_view => DataType::Utf8View,
-            Ty::String => DataType::Utf8,
+            Ty::String => DataType::Utf8View,
             Ty::Bytes => DataType::Binary,
             Ty::Chart => DataType::BinaryView,
             Ty::Date => DataType::Date32,
@@ -123,12 +122,12 @@ impl Ty {
             Ty::Timestamp => types::timestamp(),
             Ty::Interval => DataType::Interval(IntervalUnit::MonthDayNano),
             Ty::Array(element) => {
-                DataType::List(Arc::new(Field::new("item", element.arrow(options), true)))
+                DataType::List(Arc::new(Field::new("item", element.arrow(), true)))
             }
             Ty::Struct(fields) => DataType::Struct(Fields::from(
                 fields
                     .iter()
-                    .map(|(name, ty)| Field::new(name, ty.arrow(options), true))
+                    .map(|(name, ty)| Field::new(name, ty.arrow(), true))
                     .collect::<Vec<_>>(),
             )),
         }
