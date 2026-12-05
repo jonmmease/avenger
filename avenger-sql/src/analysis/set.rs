@@ -132,6 +132,7 @@ impl Pass<'_> {
                 name: name.clone(),
                 column: Column::from_name(name),
                 definition: *definition,
+                description: None,
             })
             .collect();
         let failed = || Rows::failed(columns.clone(), Vec::new());
@@ -249,8 +250,27 @@ impl Pass<'_> {
                 definition: *definition,
             })
             .collect();
+        // A column of the result keeps a description that every input gives it.
+        let described: Vec<Col> = (0..layout.names.len())
+            .map(|position| {
+                let mut descriptions =
+                    (inputs.iter().zip(&layout.columns)).map(|((rows, _, _), columns)| {
+                        columns[position].and_then(|index| rows.columns[index].description.clone())
+                    });
+                let first = descriptions.next().flatten();
+                let description = first.filter(|first| {
+                    descriptions.all(|other| other.as_deref() == Some(first.as_ref()))
+                });
+                Col {
+                    name: String::new(),
+                    column: Column::from_name(format!("$set{}", position + 1)),
+                    definition: None,
+                    description,
+                }
+            })
+            .collect();
         self.projected(
-            Rows::new(plan, Vec::new(), Vec::new()),
+            Rows::new(plan, described, Vec::new()),
             items,
             false,
             false,

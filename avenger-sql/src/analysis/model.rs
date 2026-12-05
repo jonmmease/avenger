@@ -212,6 +212,9 @@ pub struct Column {
     pub definition: Option<TextRange>,
     /// The type, when the pass knows it: an operator after an error has columns without types.
     pub ty: Option<DataType>,
+    /// The description of the column of a table that the column carries, as its column list or
+    /// an `ALTER TABLE` describes it.
+    pub description: Option<String>,
 }
 
 /// A range variable: a name for the row of a source, such as `t` in `FROM penguins AS t`.
@@ -258,16 +261,29 @@ pub enum Definition {
         name: String,
         definition: Option<TextRange>,
         ty: Option<DataType>,
+        /// The `description` of the `OPTIONS` of its `DECLARE`.
+        description: Option<String>,
     },
     /// A selection of the script, by its `DECLARE ... SELECTION`.
     Selection {
         name: String,
         definition: Option<TextRange>,
         resolution: avenger_selection::Resolution,
+        /// The `description` of the `OPTIONS` of its `DECLARE`.
+        description: Option<String>,
     },
     /// A module of an `IMPORT MODULE`, by its path.
     Module {
         names: Vec<String>,
+        /// The `description` of the `OPTIONS` of its `MODULE`.
+        description: Option<String>,
+    },
+    /// A constant of a module, by its path as the text writes it, with the type of its value.
+    Constant {
+        names: Vec<String>,
+        ty: Option<DataType>,
+        /// The `description` of the `OPTIONS` of its `CREATE CONSTANT`.
+        description: Option<String>,
     },
     /// A function of the library, or a temporary function or a function of a module, and what
     /// a call of it computes.
@@ -277,6 +293,9 @@ pub enum Definition {
         /// The range of the name that the `CREATE FUNCTION` of a temporary function writes. A
         /// function of the library or of a module has none in the script's text.
         definition: Option<TextRange>,
+        /// The `description` of the `OPTIONS` of the `CREATE FUNCTION` of a temporary function
+        /// or a function of a module.
+        description: Option<String>,
     },
 }
 
@@ -294,7 +313,8 @@ impl Definition {
             Definition::Column(_)
             | Definition::Field { .. }
             | Definition::Table { .. }
-            | Definition::Module { .. } => None,
+            | Definition::Module { .. }
+            | Definition::Constant { .. } => None,
         }
     }
 }

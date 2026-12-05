@@ -14,7 +14,7 @@ use avenger_sql_syntax::{
     Role, SyntaxKind, SyntaxNode, SyntaxToken, TextRange,
 };
 
-use crate::{node_at, Document, Offset};
+use crate::{hover::describe, node_at, Document, Offset};
 
 pub(crate) use avenger_sql::analysis::ONE_ROW;
 
@@ -406,9 +406,7 @@ impl Document {
         };
         let mut markdown = format!("```googlesql\nTABLE {}\n```", names.join("."));
         if let Some(definition) = self.catalog.definition(names) {
-            if let Some(description) = &definition.description {
-                markdown.push_str(&format!("\n\n{description}"));
-            }
+            describe(&mut markdown, definition.description.as_deref());
             markdown.push_str(&format!("\n\nDefined in `{}`", definition.file));
         }
         markdown.push_str(&format!("\n\n{}", columns(&table.schema())));
@@ -439,15 +437,11 @@ impl Document {
         });
         match defined {
             Some(definition) => {
-                if let Some(description) = &definition.description {
-                    markdown.push_str(&format!("\n\n{description}"));
-                }
+                describe(&mut markdown, definition.description.as_deref());
             }
             None => {
                 if let Some(definition) = self.catalog.definition(names) {
-                    if let Some(description) = &definition.description {
-                        markdown.push_str(&format!("\n\n{description}"));
-                    }
+                    describe(&mut markdown, definition.description.as_deref());
                     markdown.push_str(&format!("\n\nDefined in `{}`", definition.file));
                 }
             }
@@ -475,9 +469,7 @@ pub(crate) fn table_hover(definitions: &[Definition], index: usize) -> String {
         "```googlesql\n{temp}{what} {}\n```",
         definition.names.join(".")
     );
-    if let Some(description) = &definition.description {
-        markdown.push_str(&format!("\n\n{description}"));
-    }
+    describe(&mut markdown, definition.description.as_deref());
     let statements = (definitions.iter().enumerate())
         .filter(|(at, other)| *at == root || other.appends() == Some(root))
         .map(|(_, other)| other);

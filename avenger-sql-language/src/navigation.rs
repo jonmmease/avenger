@@ -59,9 +59,10 @@ impl Key {
                 Key::Variable((*definition)?)
             }
             Definition::Function { definition, .. } => Key::Function((*definition)?),
-            Definition::Field { .. } | Definition::Table { .. } | Definition::Module { .. } => {
-                return None
-            }
+            Definition::Field { .. }
+            | Definition::Table { .. }
+            | Definition::Module { .. }
+            | Definition::Constant { .. } => return None,
         })
     }
 

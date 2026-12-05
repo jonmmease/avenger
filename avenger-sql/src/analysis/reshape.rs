@@ -273,6 +273,7 @@ impl Pass<'_> {
             name: name.to_string(),
             column: Column::from_name(name),
             definition: None,
+            description: None,
         }
     }
 

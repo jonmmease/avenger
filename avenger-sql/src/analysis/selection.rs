@@ -148,6 +148,7 @@ impl Pass<'_> {
                 name: selection.name.clone(),
                 definition: Some(selection.definition),
                 resolution: selection.resolution,
+                description: selection.description.clone(),
             },
         );
         Some(selection)

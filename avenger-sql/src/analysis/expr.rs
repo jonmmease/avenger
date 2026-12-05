@@ -833,7 +833,20 @@ impl Pass<'_> {
         if found.is_none() {
             for count in (1..=names.len()).rev() {
                 if let Some(constant) = self.module_constant(&names[..count]) {
-                    found = Some((constant, count));
+                    let at = TextRange::new(
+                        refs[0].syntax().text_range().start(),
+                        refs[count - 1].syntax().text_range().end(),
+                    );
+                    let ty = (constant.expr).get_type(&DFSchema::empty()).ok();
+                    self.use_name(
+                        at,
+                        Definition::Constant {
+                            names: names[..count].to_vec(),
+                            ty,
+                            description: constant.description,
+                        },
+                    );
+                    found = Some((constant.expr, count));
                     break;
                 }
             }
@@ -1745,6 +1758,7 @@ impl Pass<'_> {
                 name: function.name.clone(),
                 role: function.role(),
                 definition: None,
+                description: None,
             },
         );
         if function.name == "lump" {

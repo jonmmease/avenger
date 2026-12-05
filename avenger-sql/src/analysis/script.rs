@@ -716,6 +716,7 @@ impl Pass<'_> {
                 name: variable.name.clone(),
                 definition: Some(variable.definition),
                 ty: Some(variable.ty.clone()),
+                description: variable.description.clone(),
             },
         );
         Some(variable)
@@ -1104,6 +1105,7 @@ impl Pass<'_> {
                 name: name.clone(),
                 column: Column::from_name(name),
                 definition: Some(*at),
+                description: None,
             })
             .collect();
         match plan {
@@ -1126,7 +1128,13 @@ impl Pass<'_> {
         self.facets.retain(|facet| facet.statement != statement);
         self.missing.clear();
         match stmt {
-            ast::Stmt::DeclareStmt(declare) if !super::selection::declares_selection(declare) => {
+            ast::Stmt::DeclareStmt(declare) if !crate::data::declares_selection(declare) => {
+                // The statement reports the errors of its options when it runs.
+                let description = crate::data::description(
+                    declare.options().as_ref(),
+                    "a variable",
+                    &mut Vec::new(),
+                );
                 let declared = (declare.ty()).and_then(|ty| types::arrow_type(&ty).ok());
                 for name in declare.names() {
                     let (Some(text), definition) = (name.text(), name.syntax().text_range()) else {
@@ -1142,6 +1150,7 @@ impl Pass<'_> {
                             ty: ty.clone(),
                             definition,
                             default: declare.expr().is_some(),
+                            description: description.clone(),
                         }),
                         None => self.waiting_variables.push(text),
                     }
@@ -1347,6 +1356,7 @@ impl Pass<'_> {
                     qualifiers: Vec::new(),
                     definition: parameter.name().map(|name| name.syntax().text_range()),
                     ty,
+                    description: None,
                 })
             })
             .collect();
@@ -1444,9 +1454,9 @@ impl Pass<'_> {
     }
 
     /// The constant of a module at `names`, in the module whose body the pass plans first.
-    pub(super) fn module_constant(&self, names: &[String]) -> Option<Expr> {
+    pub(super) fn module_constant(&self, names: &[String]) -> Option<Constant> {
         self.in_scope(&self.constants, names, |c| &c.path, |c| c.public)
-            .map(|c| c.expr.clone())
+            .cloned()
     }
 
     /// The item of `items` at the path `names`: of the modules whose bodies the pass plans,
@@ -1641,6 +1651,7 @@ impl Pass<'_> {
                 name: function.name.clone(),
                 role: function.kind.role(),
                 definition: function.definition,
+                description: function.description.clone(),
             },
         );
         if function.kind == Kind::Table {
@@ -1804,6 +1815,7 @@ impl Pass<'_> {
                 name: function.name.clone(),
                 role: function.kind.role(),
                 definition: function.definition,
+                description: function.description.clone(),
             },
         );
         // The arguments: values, which read only the script's variables, and tables.
@@ -2010,17 +2022,19 @@ impl Pass<'_> {
             import: at,
         };
         let prefix = format!("In module {}: ", names.join("."));
-        self.inlined(&prefix, at, |pass| {
+        let description = self.inlined(&prefix, at, |pass| {
             pass.in_module(|pass| pass.module_body(&module, &context))
         });
-        self.use_name(path_range, Definition::Module { names });
+        self.use_name(path_range, Definition::Module { names, description });
     }
 
-    /// The statements of the module `module` of the import `context`.
-    fn module_body(&mut self, module: &ast::Module, context: &InModule) {
+    /// The statements of the module `module` of the import `context`, and the module's
+    /// description.
+    fn module_body(&mut self, module: &ast::Module, context: &InModule) -> Option<String> {
         let key = &context.path;
         let options = module.module_stmt().and_then(|stmt| stmt.options());
-        crate::data::description(options.as_ref(), "a module", &mut self.diagnostics);
+        let description =
+            crate::data::description(options.as_ref(), "a module", &mut self.diagnostics);
         self.module_context.push(key.clone());
         for stmt in module.stmts() {
             match stmt {
@@ -2059,6 +2073,7 @@ impl Pass<'_> {
             }
         }
         self.module_context.pop();
+        description
     }
 
     /// The result of `plan`, which plans the code of a definition at its call or its import. The

@@ -1842,6 +1842,7 @@ impl Pass<'_> {
             ty: schema
                 .and_then(|schema| schema.field_from_column(&col.column).ok())
                 .map(|field| field.data_type().clone()),
+            description: col.description.as_deref().map(str::to_string),
         }
     }
 
@@ -1901,6 +1902,7 @@ impl Pass<'_> {
                 Expr::Cast(cast) => Some(cast.field.data_type().clone()),
                 _ => None,
             },
+            description: None,
         });
         let outer = self.readable_outers().flat_map(|outer| {
             (outer.columns.iter())

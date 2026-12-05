@@ -40,6 +40,8 @@ pub(super) struct DataTable {
     pub names: Vec<String>,
     pub table: Option<Table>,
     pub columns: Vec<String>,
+    /// The descriptions of its columns, as its definition gives them.
+    pub column_descriptions: Vec<(String, String)>,
 }
 
 /// Analyzes the data script `root`, a [`avenger_sql_syntax::SyntaxKind::SCRIPT`] node that
@@ -229,6 +231,15 @@ pub(super) struct DataScript {
     later_schemas: Vec<Vec<String>>,
 }
 
+/// The query of a view or a table: its plan, or `None` after an error, the names of its columns,
+/// and the descriptions that its columns carry, by their names.
+#[derive(Default)]
+struct Query {
+    plan: Option<LogicalPlan>,
+    names: Vec<String>,
+    descriptions: Vec<(String, String)>,
+}
+
 /// What a statement defines: its path, the range of the path, and whether it is `TEMP`.
 struct Target {
     names: Vec<String>,
@@ -275,7 +286,11 @@ impl DataScript {
                 let path = (create.recursive_kw())
                     .and_then(|_| create.path())
                     .and_then(|path| Some((path.names()?, path.range())));
-                let (plan, columns) = (create.query())
+                let Query {
+                    plan,
+                    names: columns,
+                    descriptions,
+                } = (create.query())
                     .map(|query| {
                         let own = path.as_ref().filter(|(names, _)| {
                             !super::recursive::table_reads(query.syntax(), names).is_empty()
@@ -291,7 +306,8 @@ impl DataScript {
                     .unwrap_or_default();
                 let schema = plan.as_ref().map(plan_schema);
                 let kind = DefinitionKind::View { plan };
-                let definition = target.definition(create, description, schema, kind);
+                let mut definition = target.definition(create, description, schema, kind);
+                definition.column_descriptions = descriptions;
                 self.define(pass, definition, columns);
             }
             ast::Stmt::CreateTableStmt(create) => {
@@ -300,7 +316,11 @@ impl DataScript {
                 };
                 let description =
                     description(create.options().as_ref(), "a table", &mut pass.diagnostics);
-                let (plan, columns) = (create.query())
+                let Query {
+                    plan,
+                    names: columns,
+                    descriptions,
+                } = (create.query())
                     .map(|query| {
                         let rows = |pass: &mut Pass| pass.query(&query);
                         self.query(pass, rows, &query, create.column_list(), "a table")
@@ -309,7 +329,13 @@ impl DataScript {
                 let schema = plan.as_ref().map(plan_schema);
                 let kind = DefinitionKind::TableAs { plan };
                 let mut definition = target.definition(create, description, schema, kind);
-                definition.column_descriptions = column_descriptions(create.column_list());
+                // The column list describes its columns again.
+                let mut descriptions = descriptions;
+                for (column, text) in column_descriptions(create.column_list()) {
+                    descriptions.retain(|(other, _)| !other.eq_ignore_ascii_case(&column));
+                    descriptions.push((column, text));
+                }
+                definition.column_descriptions = descriptions;
                 self.define(pass, definition, columns);
             }
             ast::Stmt::CreateSchemaStmt(create) => {
@@ -418,6 +444,13 @@ impl DataScript {
             let descriptions = &mut definition.column_descriptions;
             descriptions.retain(|(other, _)| !other.eq_ignore_ascii_case(&column));
             descriptions.push((column, described));
+            // The later statements read the table with the description.
+            let names = &definition.names;
+            if let Some(table) =
+                (pass.data_tables.iter_mut().rev()).find(|table| same_path(&table.names, names))
+            {
+                table.column_descriptions = definition.column_descriptions.clone();
+            }
         }
     }
 
@@ -564,10 +597,15 @@ impl DataScript {
         query: &ast::Query,
         columns: Option<ast::ColumnList>,
         what: &str,
-    ) -> (Option<LogicalPlan>, Vec<String>) {
+    ) -> Query {
         let errors = pass.diagnostics.len();
         let range = query.syntax().text_range();
         let mut rows = rows(pass);
+        // The descriptions that the query's columns carry, by their places, which a column list
+        // renames.
+        let carried: Vec<Option<Arc<str>>> = (rows.columns.iter())
+            .map(|column| column.description.clone())
+            .collect();
         if let Some(list) = columns {
             let columns: Vec<_> = column_list(&list, &mut pass.diagnostics)
                 .into_iter()
@@ -575,13 +613,21 @@ impl DataScript {
                 .collect();
             rows = pass.typed_columns(rows, &columns, list.syntax().text_range());
         }
-        let names = rows
+        let names: Vec<String> = rows
             .columns
             .iter()
             .map(|column| column.name.clone())
             .collect();
+        let descriptions = (names.iter().zip(carried))
+            .filter_map(|(name, description)| Some((name.clone(), description?.to_string())))
+            .collect();
+        let query = |plan| Query {
+            plan,
+            names,
+            descriptions,
+        };
         if rows.plan.is_none() {
-            return (None, names);
+            return query(None);
         }
         for (index, column) in rows.columns.iter().enumerate() {
             if column.name.is_empty() {
@@ -605,13 +651,13 @@ impl DataScript {
             }
         }
         if pass.diagnostics.len() != errors {
-            return (None, names);
+            return query(None);
         }
         match rows::finish(&mut pass.qualifiers, rows) {
-            Ok(plan) => (plan, names),
+            Ok(plan) => query(plan),
             Err(error) => {
                 pass.datafusion_error(range, error);
-                (None, names)
+                query(None)
             }
         }
     }
@@ -736,6 +782,7 @@ impl DataScript {
                 names: definition.names.clone(),
                 table,
                 columns,
+                column_descriptions: definition.column_descriptions.clone(),
             });
         }
         self.definitions.push(definition);
