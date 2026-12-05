@@ -25,7 +25,7 @@ use super::{
 use crate::{
     catalog::{same_path, Catalog, Table},
     data::{
-        column_list, file_options, table_options, DataAnalysis, Definition, DefinitionKind,
+        column_list, description, file_options, DataAnalysis, Definition, DefinitionKind,
         FileStatement, Files, LoadMode, ScriptTable,
     },
     library::{form::coercion, Library, Ty},
@@ -269,7 +269,8 @@ impl DataScript {
                 let Some(target) = self.create_target(pass, create, false) else {
                     return;
                 };
-                let description = table_options(create.options(), "a view", &mut pass.diagnostics);
+                let description =
+                    description(create.options().as_ref(), "a view", &mut pass.diagnostics);
                 // The query of a recursive view that reads the view's path is recursive.
                 let path = (create.recursive_kw())
                     .and_then(|_| create.path())
@@ -297,7 +298,8 @@ impl DataScript {
                 let Some(target) = self.create_target(pass, create, false) else {
                     return;
                 };
-                let description = table_options(create.options(), "a table", &mut pass.diagnostics);
+                let description =
+                    description(create.options().as_ref(), "a table", &mut pass.diagnostics);
                 let (plan, columns) = (create.query())
                     .map(|query| {
                         let rows = |pass: &mut Pass| pass.query(&query);
@@ -314,7 +316,7 @@ impl DataScript {
                     return;
                 };
                 let description =
-                    table_options(create.options(), "a schema", &mut pass.diagnostics);
+                    description(create.options().as_ref(), "a schema", &mut pass.diagnostics);
                 let definition =
                     target.definition(create, description, None, DefinitionKind::Schema);
                 self.define(pass, definition, Vec::new());

@@ -55,6 +55,8 @@ pub(crate) struct Variable {
     pub definition: TextRange,
     /// Whether its `DECLARE` gives it a `DEFAULT`.
     pub default: bool,
+    /// The `description` of its `OPTIONS`.
+    pub description: Option<String>,
 }
 
 /// A widget call whose target is a variable, which it sets.
@@ -161,6 +163,8 @@ pub(crate) struct TempFunction {
     /// The range of the name that its `CREATE` writes, for a function of the script. A function
     /// of a module has none: its range is in the module's text.
     pub definition: Option<TextRange>,
+    /// The `description` of its `OPTIONS`.
+    pub description: Option<String>,
 }
 
 /// A constant of a module.
@@ -169,6 +173,8 @@ pub(crate) struct Constant {
     pub path: String,
     pub expr: Expr,
     pub public: bool,
+    /// The `description` of its `OPTIONS`.
+    pub description: Option<String>,
 }
 
 /// The module that a `CREATE` or an `IMPORT` of a module belongs to.
@@ -223,16 +229,14 @@ impl Pass<'_> {
     /// The plans of a `DECLARE`: a variable for each name, of the type, of the value of its
     /// `DEFAULT` or `NULL`.
     pub(super) fn declare(&mut self, declare: &ast::DeclareStmt) -> Vec<StatementPlan> {
-        if super::selection::declares_selection(declare) {
+        if crate::data::declares_selection(declare) {
             return self.declare_selection(declare);
         }
-        if let Some(options) = declare.options() {
-            self.error(
-                options.syntax().text_range(),
-                "OPTIONS hold the properties of a SELECTION, and a variable takes none",
-            );
-            return Vec::new();
-        }
+        let description = crate::data::description(
+            declare.options().as_ref(),
+            "a variable",
+            &mut self.diagnostics,
+        );
         let names: Vec<(String, TextRange)> = declare
             .names()
             .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
@@ -293,6 +297,7 @@ impl Pass<'_> {
                 ty: ty.clone(),
                 definition,
                 default: declare.expr().is_some(),
+                description: description.clone(),
             });
             plans.push(StatementPlan::Variable { name, id, plan });
         }
@@ -529,6 +534,9 @@ impl Pass<'_> {
             self.error(path_range, format!("Table {name} already exists"));
             return;
         }
+        // A temporary table keeps no description, but its options are checked as those of a
+        // data script's table.
+        crate::data::description(create.options().as_ref(), "a table", &mut self.diagnostics);
         // A column with an error leaves the list, and the table keeps its other columns, so its
         // reads add no errors.
         let columns = create.column_list().map(|list| {
@@ -705,6 +713,11 @@ impl Pass<'_> {
         let Some(body) = create.function_body() else {
             return;
         };
+        let description = crate::data::description(
+            create.options().as_ref(),
+            "a function",
+            &mut self.diagnostics,
+        );
         let path = match module {
             Some(module) => format!("{}.{}", module.path, name.to_ascii_lowercase()),
             None => name.to_ascii_lowercase(),
@@ -727,6 +740,7 @@ impl Pass<'_> {
             public,
             module: module.map(|m| m.path.clone()),
             definition: module.is_none().then(|| name_path.syntax().text_range()),
+            description,
         };
         // The scope of the body, whose columns are the parameters that take values, for an
         // editor. A table function plans its body only where a query calls it.
@@ -1413,6 +1427,8 @@ impl Pass<'_> {
     /// The statements of the module `module` of the import `context`.
     fn module_body(&mut self, module: &ast::Module, context: &InModule) {
         let key = &context.path;
+        let options = module.module_stmt().and_then(|stmt| stmt.options());
+        crate::data::description(options.as_ref(), "a module", &mut self.diagnostics);
         self.module_context.push(key.clone());
         for stmt in module.stmts() {
             match stmt {
@@ -1427,6 +1443,11 @@ impl Pass<'_> {
                     ) else {
                         continue;
                     };
+                    let description = crate::data::description(
+                        constant.options().as_ref(),
+                        "a constant",
+                        &mut self.diagnostics,
+                    );
                     let empty = DFSchema::empty();
                     let Some(value) = self.expr(&expr, Scope::constant(&empty, "a constant"))
                     else {
@@ -1436,6 +1457,7 @@ impl Pass<'_> {
                         path: format!("{key}.{}", name.join(".").to_ascii_lowercase()),
                         expr: value,
                         public: constant.scope_kind() == Some(CreateScope::Public),
+                        description,
                     });
                 }
                 other => self.error(

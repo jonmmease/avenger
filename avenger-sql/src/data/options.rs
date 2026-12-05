@@ -35,7 +35,7 @@ impl fmt::Display for OptionType {
     }
 }
 
-/// Where an option goes: with the options of the files, or with the options of the table.
+/// Where an option goes: with the options of the files, of the table, or of another definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OptionPlace {
     /// The options of the files that a table reads: an external table's `OPTIONS (...)` and
@@ -44,9 +44,32 @@ pub enum OptionPlace {
     /// The options of a table: an external table's `OPTIONS (...)`, and the `OPTIONS (...)` of a
     /// `LOAD DATA`, a view, a table and a schema.
     Table,
+    /// The options of a column: the `OPTIONS (...)` of a column of a column list, and of an
+    /// `ALTER COLUMN ... SET OPTIONS`.
+    Column,
+    /// The options of a function: the `OPTIONS (...)` of a `CREATE FUNCTION`.
+    Function,
+    /// The options of a module: the `OPTIONS (...)` of its `MODULE` statement.
+    Module,
+    /// The options of a variable: the `OPTIONS (...)` of a `DECLARE` of a type other than
+    /// `SELECTION`.
+    Variable,
     /// The options of a selection: the `OPTIONS (...)` of a `DECLARE ... SELECTION`.
     Selection,
+    /// The options of a constant: the `OPTIONS (...)` of a `CREATE CONSTANT`.
+    Constant,
 }
+
+/// The places of `description`: every definition that a reader describes.
+const DESCRIBED: &[OptionPlace] = &[
+    OptionPlace::Table,
+    OptionPlace::Column,
+    OptionPlace::Function,
+    OptionPlace::Module,
+    OptionPlace::Variable,
+    OptionPlace::Selection,
+    OptionPlace::Constant,
+];
 
 /// An option of files or of a table, in a data script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +79,8 @@ pub struct FileOption {
     pub ty: OptionType,
     /// Whether a statement that reads files takes it.
     pub required: bool,
-    pub place: OptionPlace,
+    /// The lists that take it.
+    pub places: &'static [OptionPlace],
     /// The formats of the files that it applies to.
     pub formats: &'static [Format],
     /// What it means, in one sentence.
@@ -74,7 +98,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "format",
         ty: OptionType::String,
         required: true,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         formats: &Format::ALL,
         meaning: "The format of the files: CSV, NEWLINE_DELIMITED_JSON (or JSON), PARQUET, AVRO, or ARROW for Arrow IPC files.",
         values: &[
@@ -90,7 +114,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "uris",
         ty: OptionType::StringArray,
         required: true,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         formats: &Format::ALL,
         meaning: "The files, each a path or a `file:` URL with one `*` at most, which a loader reads from the project root when it is relative. A `*` matches the names of the files of one directory, and a URI that ends with `/` or `\\` reads the files of its directory with the format's extension. A `file:` URL follows the syntax of URLs, so `?` and `#` start its query and its fragment, while in a path they are characters of a name.",
         values: &[],
@@ -99,7 +123,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "skip_leading_rows",
         ty: OptionType::Int64,
         required: false,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         formats: &[Format::Csv],
         meaning: "The rows before the data: 1 for a header that a column list names in its place.",
         values: &[],
@@ -108,7 +132,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "field_delimiter",
         ty: OptionType::String,
         required: false,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         formats: &[Format::Csv],
         meaning: "The character between the fields of a row, `,` by default.",
         values: &[],
@@ -117,7 +141,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "quote",
         ty: OptionType::String,
         required: false,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         formats: &[Format::Csv],
         meaning: "The character that quotes a field, `\"` by default.",
         values: &[],
@@ -126,7 +150,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "null_marker",
         ty: OptionType::String,
         required: false,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         formats: &[Format::Csv],
         meaning: "The text of a null value.",
         values: &[],
@@ -135,7 +159,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "allow_quoted_newlines",
         ty: OptionType::Bool,
         required: false,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         formats: &[Format::Csv],
         meaning: "Whether a quoted field can hold a line break.",
         values: &[],
@@ -144,7 +168,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "compression",
         ty: OptionType::String,
         required: false,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         formats: &[Format::Csv, Format::Json],
         meaning: "The compression of the files: GZIP, BZIP2, XZ, or ZSTD.",
         values: &["GZIP", "BZIP2", "XZ", "ZSTD"],
@@ -153,7 +177,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "hive_partition_uri_prefix",
         ty: OptionType::String,
         required: false,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         formats: &Format::ALL,
         meaning: "The prefix of the URIs before the partition keys of a Hive layout, such as `year=2025/`, which `WITH PARTITION COLUMNS` reads.",
         values: &[],
@@ -162,16 +186,16 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "description",
         ty: OptionType::String,
         required: false,
-        place: OptionPlace::Table,
+        places: DESCRIBED,
         formats: &Format::ALL,
-        meaning: "The description of the table, the view, or the schema.",
+        meaning: "The description of the definition, which hover and completion show.",
         values: &[],
     },
     FileOption {
         name: "resolution",
         ty: OptionType::String,
         required: false,
-        place: OptionPlace::Selection,
+        places: &[OptionPlace::Selection],
         formats: &[],
         meaning: "How the selection combines the clauses of the marks that write it: 'global' holds one clause, which a new gesture in any chart replaces, 'union' selects a row that some mark's clause selects, and 'intersect' a row that every mark's clause selects. When omitted, it is 'intersect'.",
         values: &["global", "union", "intersect"],
@@ -383,21 +407,41 @@ pub fn unsupported_option(name: &str) -> Option<&'static UnsupportedOption> {
 }
 
 /// The places of the options that the list `list` takes, when it is the `OPTIONS (...)` or the
-/// `FROM FILES (...)` of a statement of a data script: an external table's `OPTIONS` takes the
-/// options of its files and of its table, a `FROM FILES` those of the files, and the `OPTIONS` of
-/// a `LOAD DATA`, a view, a table, and a schema those of a table.
+/// `FROM FILES (...)` of a statement that reads its options: an external table's `OPTIONS` takes
+/// the options of its files and of its table, a `FROM FILES` those of the files, the `OPTIONS` of
+/// a `LOAD DATA`, a view, a table, and a schema those of a table, and the `OPTIONS` of a column,
+/// a function, a module, a variable, a selection, and a constant those of each.
 pub fn option_places(list: &SyntaxNode) -> Option<&'static [OptionPlace]> {
     use SyntaxKind::*;
-    let places: &'static [OptionPlace] = match (list.kind(), list.parent()?.kind()) {
+    let parent = list.parent()?;
+    let places: &'static [OptionPlace] = match (list.kind(), parent.kind()) {
         (FROM_FILES, LOAD_DATA_STMT) => &[OptionPlace::Files],
         (OPTIONS, CREATE_EXTERNAL_TABLE_STMT) => &[OptionPlace::Files, OptionPlace::Table],
         (OPTIONS, LOAD_DATA_STMT | CREATE_VIEW_STMT | CREATE_TABLE_STMT | CREATE_SCHEMA_STMT) => {
             &[OptionPlace::Table]
         }
-        (OPTIONS, DECLARE_STMT) => &[OptionPlace::Selection],
+        (OPTIONS, COLUMN_DEF | ALTER_COLUMN) => &[OptionPlace::Column],
+        (OPTIONS, CREATE_FUNCTION_STMT) => &[OptionPlace::Function],
+        (OPTIONS, MODULE_STMT) => &[OptionPlace::Module],
+        (OPTIONS, CREATE_CONSTANT_STMT) => &[OptionPlace::Constant],
+        (OPTIONS, DECLARE_STMT) => {
+            match ast::DeclareStmt::cast(parent).is_some_and(|d| declares_selection(&d)) {
+                true => &[OptionPlace::Selection],
+                false => &[OptionPlace::Variable],
+            }
+        }
         _ => return None,
     };
     Some(places)
+}
+
+/// Whether `declare` declares selections, as `DECLARE brush SELECTION` does, and not variables.
+pub(crate) fn declares_selection(declare: &ast::DeclareStmt) -> bool {
+    let Some(ast::Type::NamedType(named)) = declare.ty() else {
+        return false;
+    };
+    let name = (named.name_ref()).and_then(|name| name.text());
+    name.is_some_and(|name| name.eq_ignore_ascii_case("SELECTION")) && named.type_params().is_none()
 }
 
 /// The format that the option `format` of the list of options `list` names, and the range of its
@@ -550,9 +594,8 @@ fn type_name(value: &Value) -> &'static str {
 
 /// The name of the option of `places` that is closest to `name`, when one is close.
 fn closest(name: &str, places: &[OptionPlace]) -> Option<&'static str> {
-    let options = FILE_OPTIONS
-        .iter()
-        .filter(|option| places.contains(&option.place));
+    let options = (FILE_OPTIONS.iter())
+        .filter(|option| option.places.iter().any(|place| places.contains(place)));
     closest_name(name, options.map(|option| option.name))
 }
 
@@ -617,8 +660,8 @@ impl<'a> Reader<'a> {
                 }
                 continue;
             };
-            if !places.contains(&option.place) {
-                let message = match option.place {
+            if !option.places.iter().any(|place| places.contains(place)) {
+                let message = match option.places[0] {
                     OptionPlace::Table => format!(
                         "{} is an option of the table, which goes in the OPTIONS (...) before FROM FILES",
                         option.name
@@ -638,6 +681,13 @@ impl<'a> Reader<'a> {
                     ),
                     OptionPlace::Selection => {
                         format!("{} is an option of a DECLARE ... SELECTION", option.name)
+                    }
+                    OptionPlace::Column
+                    | OptionPlace::Function
+                    | OptionPlace::Module
+                    | OptionPlace::Variable
+                    | OptionPlace::Constant => {
+                        format!("{} is not an option of {what}", option.name)
                     }
                 };
                 self.error(name_range, message);
@@ -714,8 +764,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The description of the table, which a list of table options gives, and the range of the
-    /// option's name.
+    /// The description that the list gives, and the range of the option's name.
     fn description(&self) -> Option<(String, TextRange)> {
         let entry = self.entry("description")?;
         let (text, _) = self.string("description")?;
@@ -723,10 +772,11 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The description in the `OPTIONS (...)` of a view, a table, or a schema, `what`, which takes
-/// the options of a table only, with the errors of the options.
-pub(crate) fn table_options(
-    options: Option<ast::Options>,
+/// The description in `options`, the `OPTIONS (...)` of `what`, a definition that takes only a
+/// description among its options, such as a view, a column, or a function, with the errors of
+/// the options.
+pub(crate) fn description(
+    options: Option<&ast::Options>,
     what: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<String> {
@@ -737,16 +787,32 @@ pub(crate) fn table_options(
     reader.description().map(|(text, _)| text)
 }
 
-/// A column of a column list, and the range of its name.
+/// The options of a `DECLARE ... SELECTION`: its description, and the value of its
+/// `resolution`, one of the option's values, with the errors of the options.
+pub(crate) fn selection_options(
+    options: Option<&ast::Options>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Option<String>, Option<String>) {
+    let mut reader = Reader::new(diagnostics);
+    if let Some(options) = options {
+        reader.read(options.syntax(), "a selection");
+    }
+    let description = reader.description().map(|(text, _)| text);
+    let resolution = reader.string("resolution").map(|(text, _)| text);
+    (description, resolution)
+}
+
+/// A column of a column list, the range of its name, and the `description` of its `OPTIONS`.
 pub(crate) struct ColumnDef {
     pub field: Field,
     pub range: TextRange,
+    pub description: Option<String>,
 }
 
 impl ColumnDef {
     /// The column as its name, its type, and the range of its name.
     pub fn typed(self) -> (String, DataType, TextRange) {
-        let ColumnDef { field, range } = self;
+        let ColumnDef { field, range, .. } = self;
         (field.name().clone(), field.data_type().clone(), range)
     }
 }
@@ -780,9 +846,11 @@ pub(crate) fn column_list(
             continue;
         }
         let nullable = column.not_kw().is_none();
+        let description = description(column.options().as_ref(), "a column", diagnostics);
         columns.push(ColumnDef {
             field: Field::new(text, ty, nullable),
             range: name.range(),
+            description,
         });
     }
     columns
