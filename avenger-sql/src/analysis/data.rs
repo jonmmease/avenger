@@ -53,7 +53,7 @@ pub fn analyze_data(
     library: &Library,
     options: &Options,
 ) -> DataAnalysis {
-    let mut pass = Pass::new(catalog, library, options);
+    let mut pass = Pass::new(root, catalog, library, options);
     let mut script = DataScript::default();
     match ast::Script::cast(root.clone()) {
         Some(root) => {
@@ -689,10 +689,11 @@ fn files_schema(pass: &mut Pass, files: &Files, at: TextRange) -> Option<SchemaR
         }
         None => {
             pass.diagnostics.push(Diagnostic {
-                range: at,
-                message: "The catalog of this analysis reads no files, so the files have no schema"
-                    .to_string(),
                 code: Some(DiagnosticCode::NoFiles),
+                ..Diagnostic::new(
+                    at,
+                    "The catalog of this analysis reads no files, so the files have no schema",
+                )
             });
             None
         }

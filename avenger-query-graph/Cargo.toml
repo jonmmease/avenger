@@ -10,6 +10,8 @@ readme = "README.md"
 async-trait = { workspace = true }
 avenger-chart-datafusion = { path = "../avenger-chart-datafusion" }
 avenger-common = { path = "../avenger-common" }
+# The node of a pipe `IF`, whose branches are cut as a recursive term is.
+avenger-datafusion-if = { path = "../avenger-datafusion-if" }
 avenger-datafusion-recursive = { path = "../avenger-datafusion-recursive" }
 avenger-selection = { path = "../avenger-selection" }
 avenger-selection-datafusion = { path = "../avenger-selection-datafusion" }
@@ -30,6 +32,7 @@ tokio = { workspace = true, features = ["rt"] }
 wasm-bindgen-futures = "0.4.80"
 
 [dev-dependencies]
+avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
 avenger-scales = { path = "../avenger-scales" }
 # The session of a baked graph, for the test of the file of a real chart's graph.
 avenger-sql = { path = "../avenger-sql" }

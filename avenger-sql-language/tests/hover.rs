@@ -366,6 +366,25 @@ fn hover_shows_a_widget_its_target_and_its_options() {
 }
 
 #[test]
+fn hover_shows_the_common_type_of_a_column_of_an_if() {
+    let text = "FROM penguins
+|> IF TRUE THEN (|> SELECT 1 AS mass) ELSE (|> SELECT 1.5 AS mass)
+|> SELECT mass";
+    let document = document(text);
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (range, markdown) = hover(&document, "mass", 2).unwrap();
+    assert_eq!(range, "mass");
+    assert!(
+        markdown.starts_with("```googlesql\nmass: FLOAT64\n```"),
+        "{markdown}"
+    );
+}
+
+#[test]
 fn hover_shows_the_alias_of_a_recursion_and_its_depth() {
     let text = "FROM penguins
 |> SELECT body_mass_g AS n

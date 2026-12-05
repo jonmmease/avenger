@@ -789,6 +789,12 @@ impl Pass<'_> {
             }
         }
         let Some((mut expr, rest)) = found else {
+            if self.ended_var(&first, &scope) {
+                let at = refs[0].syntax().text_range();
+                self.report(at, super::pipe_if::ENDED)
+                    .help(format!("add `|> AS {first}` after the IF"));
+                return None;
+            }
             let names = self.scope_names(scope, names.len() > 1);
             let names = names.iter().map(String::as_str);
             let message = did_you_mean(

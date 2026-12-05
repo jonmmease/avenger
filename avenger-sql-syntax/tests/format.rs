@@ -207,6 +207,9 @@ CREATE TEMP TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
 FROM evens(2) AS e |> JOIN (FROM u |> WHERE b > 0) AS u ON e.x = u.x |> CALL impute(x, [g], y, value => 0)
 |> UNION ALL (FROM v), (FROM w |> WHERE c);
 FROM numbers |> RECURSIVE UNION ALL WITH DEPTH AS level MAX 10 (|> WHERE n < 100 |> SELECT n * 2 AS n) |> ORDER BY level;
+from t |> if @detail then (|> where x > 0) else () |> limit 5;
+FROM flights |> IF @by_name THEN (|> AGGREGATE AVG(delay) AS delay GROUP BY name AS label) ELSEIF @by_month THEN (|> AGGREGATE AVG(delay) AS delay GROUP BY month AS label |> ORDER BY label) ELSE (|> AGGREGATE AVG(delay) AS delay GROUP BY carrier AS label);
+FROM t |> IF a THEN (|> IF b THEN (|> SELECT 1 AS n) ELSE (|> SELECT 2 AS n)) ELSE (|> SELECT 3 AS n);
 from t |> recursive union distinct (|> select mod(n + 1, 5) as n) |> recursive union distinct ();
 FROM employees |> WHERE manager_id IS NULL |> RECURSIVE UNION ALL BY NAME WITH DEPTH BETWEEN 1 AND @levels (FROM employees AS e |> JOIN boss ON e.manager_id = boss.id |> SELECT e.*) AS boss;
 FROM t |> WITH RECURSIVE reach AS (FROM edges |> UNION DISTINCT (FROM reach |> JOIN edges USING (id))) WITH DEPTH AS hops |> JOIN reach USING (id);

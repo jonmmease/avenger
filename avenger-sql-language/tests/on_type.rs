@@ -143,6 +143,36 @@ fn the_space_after_a_clause_s_keywords_moves_the_line() {
 }
 
 #[test]
+fn the_space_after_an_elseif_or_an_else_moves_the_line() {
+    assert_eq!(
+        typed("FROM t\n|> IF a THEN ()\nELSEIF $0", ' '),
+        "FROM t\n|> IF a THEN ()\n   ELSEIF "
+    );
+    assert_eq!(
+        typed(
+            "FROM t\n|> IF a THEN (\n    |> WHERE b\n   )\n      ELSE $0",
+            ' '
+        ),
+        "FROM t\n|> IF a THEN (\n    |> WHERE b\n   )\n   ELSE "
+    );
+    // The `ELSE` of a `CASE` goes to the depth of its `WHEN`.
+    assert_eq!(
+        typed(
+            "FROM t\n|> EXTEND CASE\n    WHEN a THEN 1\n        ELSE $0",
+            ' '
+        ),
+        "FROM t\n|> EXTEND CASE\n    WHEN a THEN 1\n    ELSE "
+    );
+    assert_eq!(
+        edits(
+            "FROM t\n|> EXTEND CASE\n    WHEN a THEN 1\n    ELSE $0",
+            ' '
+        ),
+        Vec::new()
+    );
+}
+
+#[test]
 fn an_edit_inserts_or_deletes_spaces_at_the_start_of_the_line() {
     // The cursor, after the line's text, moves with it.
     assert_eq!(

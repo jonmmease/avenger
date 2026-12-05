@@ -96,9 +96,9 @@ impl AnalyzedScript {
                 diagnostic.code != avenger_sql_syntax::DiagnosticCode::DeclareOrder
             })
             .map(|diagnostic| Diagnostic {
-                range: diagnostic.range,
-                message: diagnostic.message.clone(),
-                code: None,
+                help: diagnostic.help.clone(),
+                fixes: diagnostic.fixes.clone(),
+                ..Diagnostic::new(diagnostic.range, diagnostic.message.clone())
             });
         let mut pieces = pieces(&root);
         for piece in &mut pieces {

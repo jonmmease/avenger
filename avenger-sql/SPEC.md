@@ -94,7 +94,7 @@ FROM orders AS o JOIN customers AS c USING (customer_id)
 |> LIMIT 10
 ```
 
-- Pipe operators: `WHERE`, `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `AGGREGATE ... [GROUP [AND ORDER] BY ...]` (with `GROUPING SETS`, `ROLLUP`, `CUBE`), `ORDER BY`, `LIMIT ... [OFFSET ...]`, `DISTINCT`, `JOIN` and its kinds, `UNION`/`INTERSECT`/`EXCEPT` (with `BY NAME` or `CORRESPONDING`), `RECURSIVE UNION`, `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, `WITH` and `WITH RECURSIVE`, and `CALL` of a table function.
+- Pipe operators: `WHERE`, `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `AGGREGATE ... [GROUP [AND ORDER] BY ...]` (with `GROUPING SETS`, `ROLLUP`, `CUBE`), `ORDER BY`, `LIMIT ... [OFFSET ...]`, `DISTINCT`, `JOIN` and its kinds, `UNION`/`INTERSECT`/`EXCEPT` (with `BY NAME` or `CORRESPONDING`), `RECURSIVE UNION`, `IF`, `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `MATCH_RECOGNIZE`, `WITH` and `WITH RECURSIVE`, and `CALL` of a table function.
 - In `FROM`: tables, `(query)`, joins in parentheses, `UNNEST(...)`, table function calls such as `f(TABLE t, 3)`, `LATERAL`, and `WITH OFFSET`.
 - Expressions are GoogleSQL's: subqueries, `EXISTS`, `IN`, `CASE`, `CAST` and `SAFE_CAST`, `EXTRACT`, intervals, `ARRAY` and `STRUCT` literals, typed literals, window functions with named windows and a `WINDOW` clause, and `SAFE.` calls.
 - Names are case-insensitive. Quote a name that is a reserved word, or has dashes outside a table path, in backticks.
@@ -329,6 +329,23 @@ FROM cells
 - The term reads the rows of the last run once, and not in an expression subquery. An operator over them doesn't aggregate, sort, limit, or sample them, or call a window function or a table function on them. They aren't on the side of an outer join that the join fills with `NULL`s, in a set operation with `DISTINCT`, or on the right of `EXCEPT`. `BY NAME` and `STRICT CORRESPONDING` match the columns of the term to those of the input by name.
 - `|> WITH RECURSIVE name AS (query)` lets each query of the clause read each name of the clause. A query that reads its own name is recursive: its last operator is `|> UNION {ALL | DISTINCT} (term)` with one argument, the term, which reads the name, and the operators before it don't. `WITH DEPTH` follows the query, as in `name AS (query) WITH DEPTH MAX 10`. `CREATE RECURSIVE VIEW` in a data script takes the same form, and its query reads the view's name.
 - A recursion runs at most 500 runs after its input, and a row of one more run is an error. A recursion doesn't read a column of the query around it.
+
+## Choices of a pipeline
+
+`|> IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline) ...] ELSE (subpipeline)` runs the rows of its input through a branch. `ELSE` is required, and `ELSE ()` passes the rows through. The branches give the same names of columns in the same order, and each column takes the common type of its branches, as in a set operation. A branch reads the range variables of the input, and the rows after the operator have none, so `|> AS name` names them. A variable, which a checkbox can set, switches a chart between the rows and their means:
+
+```sql
+DECLARE detail BOOL DEFAULT FALSE;
+FROM penguins
+|> IF detail THEN (|> SELECT species, body_mass_g)
+   ELSE (|> AGGREGATE AVG(body_mass_g) AS body_mass_g GROUP BY species)
+|> AGGREGATE mark_symbol(x => species, y => body_mass_g) AS chart
+```
+
+- A condition that reads no column of the input and calls no volatile function outside a subquery is scalar: a declared variable, a query parameter, or a subquery, such as `(FROM penguins |> AGGREGATE COUNT(*)) > 10000`. The scalar conditions choose one branch for every row before the rows run, and only that branch runs, on an input of no rows too. The rows keep the order of the branch.
+- A condition that reads a column of the input is per-row, and so is each condition after it. Each row goes to the branch of the first condition that holds, and `FALSE` and `NULL` pass it on. The rows of every branch come out with no order, and an `ORDER BY` that ends a per-row branch has a warning. A branch that no row reaches gives no rows, even an aggregate without groups. When scalar conditions come first, they choose first, and the per-row conditions run when none of them holds.
+- A subquery of a condition doesn't read a column of the input. A per-row condition holds no `IN` or `EXISTS` of a subquery: join the rows of the subquery before the `IF`, and test a column of the join. An aggregate or a window function in a condition is an error outside a subquery.
+- A per-row `IF` doesn't take the rows of the last run of a recursion, so a recursive term writes such a choice with `CASE` or `WHERE`. An `IF` doesn't read a column of the query around it.
 
 ## Where to look
 

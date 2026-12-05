@@ -137,6 +137,12 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
 /// The query planner of avenger's extension nodes: DataFusion's default planner, with the
 /// extension planners of `impute`, of shared inputs, and of recursions. A session has one query
 /// planner, so it plans every extension node of avenger.
+///
+/// Before DataFusion's planner, it chooses the branch of each `IF` of avenger-datafusion-if: it
+/// plans and runs the selector of each outermost `IF` through itself, so a selector that holds an
+/// `IF` chooses too, and puts the selected branch in the place of the `IF`. It chooses again until
+/// the plan holds no `IF`, so an `IF` in a branch that is not selected never runs its selector.
+/// The `IF`s of one name are copies of one `IF`, and its selector runs once.
 #[derive(Debug)]
 pub struct QueryPlanner;
 
@@ -153,12 +159,31 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
         use std::sync::Arc;
 
+        let mut plan = plan.clone();
+        loop {
+            let ifs = avenger_datafusion_if::outermost(&plan)?;
+            if ifs.is_empty() {
+                break;
+            }
+            let mut chosen = std::collections::HashMap::new();
+            for node in ifs {
+                if chosen.contains_key(&node.name) {
+                    continue;
+                }
+                let selector = self.create_physical_plan(&node.selector, session).await?;
+                let branches = node.branches.len();
+                let index =
+                    avenger_datafusion_if::select(selector, session.task_ctx(), branches).await?;
+                chosen.insert(node.name, index);
+            }
+            plan = avenger_datafusion_if::choose(plan, &chosen)?;
+        }
         DefaultPhysicalPlanner::with_extension_planners(vec![
             Arc::new(TableFunctionExtensionPlanner),
             Arc::new(SharedExtensionPlanner::default()),
             Arc::new(RecursiveExtensionPlanner),
         ])
-        .create_physical_plan(plan, session)
+        .create_physical_plan(&plan, session)
         .await
     }
 }

@@ -255,3 +255,15 @@ fn the_outline_holds_the_names_of_a_recursive_with_and_a_recursive_union() {
         ]
     );
 }
+
+#[test]
+fn an_error_of_the_analysis_keeps_its_help_and_its_fix() {
+    let document = document("FROM penguins |> IF TRUE THEN () |> SELECT species");
+    let [diagnostic] = document
+        .diagnostics()
+        .try_into()
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(diagnostic.source, Source::Analysis);
+    assert_eq!(diagnostic.help.as_deref(), Some("add `ELSE ()`"));
+    assert_eq!(diagnostic.fixes[0].edits[0].replacement, " ELSE ()");
+}

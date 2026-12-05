@@ -65,3 +65,9 @@
 1125..1126 "c" Name(Query) definition
 1136..1138 "t3" Name(Table)
 1158..1159 "c" Name(Table)
+1203..1208 "total" Name(Column)
+1223..1224 "a" Name(Column)
+1226..1231 "total" Name(Column)
+1256..1257 "u" Name(Table)
+1275..1276 "a" Name(Column)
+1283..1288 "total" Name(Alias) definition

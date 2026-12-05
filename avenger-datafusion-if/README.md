@@ -1,0 +1,11 @@
+# avenger-datafusion-if
+
+A choice of one branch of an Apache DataFusion plan by a one-row selector, before the plan runs, as avenger-sql's pipe `IF` makes it.
+
+`if_node(name, input, selector, branches)` makes an `IfNode`. Each branch reads the rows of the input through a scan of `leaf(name, data)`, where `data` has the types of the input's columns, in their order, under names that are unique in it. The selector is a query of one row and one `INT64` column, the number of the branch that runs, from 1. The branches have the same names and types of columns, in the same order, and the node has the schema of the first branch, with each column nullable when the column of any branch is.
+
+The node has no physical plan: a query planner chooses before DataFusion's physical planner sees the plan. `outermost(&plan)` gives the nodes of the plan and of its subqueries that no other node holds. The query planner plans and runs the selector of each, and `select(selector, context, branches)` reads the index of the branch from its row. `choose(plan, &chosen)` then puts each selected branch in the place of its node, with the input in place of each scan of its leaf: the input's columns under the leaf's names by their places, with the filters, the projection, and the fetch that the optimizer gave the scan. The input and the selected branch can hold nodes of their own, so the query planner chooses again until the plan holds no node. A node in a branch that is not selected is never chosen, and its selector does not run. A scan of a leaf that reaches DataFusion's physical planner is an internal error.
+
+The logical optimizer sees the leaf as a scan of a table. It narrows each scan to the columns that its branch reads, and pushes no filter of a branch into the input, which keeps every column. After the choice, DataFusion's physical optimizer carries the projection of a scan into the input.
+
+A codec writes a node without its inputs as the bytes of `IfNode::to_bytes`, its name, which `IfNode::from_bytes` reads over the input, the selector, and the branches. A scan of a leaf travels as the name of its node, which `leaf_name` gives of a provider, and `leaf_provider` makes the provider again with the schema of the scan.

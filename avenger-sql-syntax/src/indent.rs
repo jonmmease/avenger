@@ -75,11 +75,48 @@ fn is_operator(text: &str, token: &Token) -> bool {
 /// them.
 const JOIN_CLAUSES: [&str; 2] = ["ON", "USING"];
 
-/// Whether `word` starts a clause of a pipe operator, at the depth of the operator's keyword.
+/// The keywords of the parts of a pipe `IF` after its first branch, which the formatter starts
+/// lines with at the depth of `IF` when the operator breaks.
+const IF_PARTS: [&str; 2] = ["ELSEIF", "ELSE"];
+
+/// Whether `word` starts a clause of a pipe operator, or a part of a pipe `IF`, at the depth of
+/// the operator's keyword. The `ELSE` of a `CASE` is the word of a part too: [`depth`] tells the
+/// two apart.
 pub fn starts_operator_clause(word: &str) -> bool {
     (OPERATOR_CLAUSES.iter().flat_map(|clause| clause.keywords))
         .chain(JOIN_CLAUSES.iter())
+        .chain(IF_PARTS.iter())
         .any(|keyword| word.eq_ignore_ascii_case(keyword))
+}
+
+/// The offsets of the `ELSE`s of `CASE`s among `tokens`, which, unlike the `ELSE` of a pipe `IF`,
+/// start no part of a pipe operator. An `ELSE` belongs to a `CASE` when the innermost open
+/// `CASE` or bracket is a `CASE`.
+fn case_elses(text: &str, tokens: &[Token]) -> Vec<usize> {
+    let mut open: Vec<bool> = Vec::new();
+    let mut elses = Vec::new();
+    for token in tokens {
+        match token.kind {
+            K::SEMICOLON => open.clear(),
+            K::L_PAREN | K::L_BRACK => open.push(false),
+            K::R_PAREN | K::R_BRACK => {
+                // A `CASE` without its `END` closes with the bracket around it.
+                while open.last() == Some(&true) {
+                    open.pop();
+                }
+                open.pop();
+            }
+            K::WORD if is_word(text, token, "CASE") => open.push(true),
+            K::WORD if is_word(text, token, "END") && open.last() == Some(&true) => {
+                open.pop();
+            }
+            K::WORD if is_word(text, token, "ELSE") && open.last() == Some(&true) => {
+                elses.push(usize::from(token.range.start()));
+            }
+            _ => {}
+        }
+    }
+    elses
 }
 
 /// Whether `token` is a keyword that starts one of `clauses`.
@@ -109,6 +146,7 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
         return None;
     }
     let lines = Lines { text };
+    let case_elses = case_elses(text, &tokens);
     let solid = |token: &&Token| !token.kind.is_trivia() && token.kind != K::EOF;
     // The first token of the line, past the comments on lines of their own, which take the depth
     // of the line after them, except that a comment before a closer takes the depth of the items.
@@ -150,7 +188,8 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .next()
             .unwrap_or("");
-        match rest.starts_with("|>") || starts_operator_clause(word) {
+        let case_else = case_elses.contains(&(text.len() - rest.len()));
+        match rest.starts_with("|>") || starts_operator_clause(word) && !case_else {
             true => PIPE_STEP,
             false => INDENT,
         }

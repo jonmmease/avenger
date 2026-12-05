@@ -37,10 +37,10 @@
 // - A query that starts with `SELECT`, and the standard `WITH` clause.
 // - Value tables (`SELECT AS STRUCT`), `FOR SYSTEM_TIME AS OF`, `FROM 'string'`, hints, and the
 //   join hints `HASH` and `LOOKUP`.
-// - The pipe operators `WINDOW`, `ASSERT`, `LOG`, `IF`, `FORK`, `TEE`,
+// - The pipe operators `WINDOW`, `ASSERT`, `LOG`, `FORK`, `TEE`,
 //   `DESCRIBE`, `STATIC_DESCRIBE`, `FINISH`, `EXPORT DATA`, `CREATE TABLE`, `INSERT` and
-//   `ALIGN`, subpipelines but for the term of a recursive union, the pipe `CALL`'s
-//   `PARTITION BY` and `ORDER BY`, and `LIMIT ALL`.
+//   `ALIGN`, subpipelines but for the term of a recursive union and the branches of an `IF`,
+//   the pipe `CALL`'s `PARTITION BY` and `ORDER BY`, and `LIMIT ALL`.
 // - `COLLATE` in order keys and after types, dot-star after an expression that isn't a path,
 //   and dot-star in `AGGREGATE`.
 // - Chained calls, quantified comparisons, lambdas, `WITH(...)` expressions, `::` casts, `@@`
@@ -502,6 +502,7 @@ PipeOperator =
 | PipeLimit
 | PipeSetOperation
 | PipeRecursiveUnion
+| PipeIf
 | PipeJoin
 | PipeCall
 | PipeSample
@@ -575,6 +576,21 @@ PipeSetOperation =
 PipeRecursiveUnion =
   '|>' 'recursive' SetOpMode? ('union' | 'intersect' | 'except') ('all' | 'distinct')
   (ByName | Corresponding)? WithDepth? (ParenQuery | Subpipeline) Alias?
+
+// The branch of the first condition that holds runs, on the rows of the input. As in GoogleSQL's
+// grammar, `ELSE` is optional, which the analysis requires.
+/// `|> IF condition THEN (subpipeline) [ELSEIF condition THEN (subpipeline)]...
+/// [ELSE (subpipeline)]`
+PipeIf =
+  '|>' 'if' condition:Expr 'then' Subpipeline IfElseIf* IfElse?
+
+/// `ELSEIF condition THEN (subpipeline)`
+IfElseIf =
+  'elseif' condition:Expr 'then' Subpipeline
+
+/// `ELSE (subpipeline)`
+IfElse =
+  'else' Subpipeline
 
 /// `(|> operator ...)`: pipe operators without a source, on the rows of the operator that holds
 /// them

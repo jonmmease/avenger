@@ -594,10 +594,11 @@ impl LoadedProject {
         }
         if let Err(errors) = built {
             let diagnostics = (errors.into_iter())
-                .map(|error| avenger_sql::analysis::Diagnostic {
-                    range: definitions[error.definition].range,
-                    message: error.message,
-                    code: None,
+                .map(|error| {
+                    avenger_sql::analysis::Diagnostic::new(
+                        definitions[error.definition].range,
+                        error.message,
+                    )
                 })
                 .collect();
             script_errors(text, diagnostics)?;
@@ -1026,7 +1027,7 @@ impl LoadedProject {
         let analysis = analyze_data(&root, &catalog, Library::shared(), &Options::default());
         if !analysis.diagnostics.is_empty() {
             return Err((analysis.diagnostics.iter())
-                .map(|error| diagnostic(error.range, error.message.clone(), None))
+                .map(|error| diagnostic(error.range, error.message.clone(), error.help.clone()))
                 .collect());
         }
         Ok((analysis, catalog))

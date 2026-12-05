@@ -20,6 +20,7 @@ mod lifting;
 mod match_recognize;
 mod model;
 mod nested;
+mod pipe_if;
 mod print;
 mod query;
 mod recursive;
@@ -31,7 +32,7 @@ mod selection_checks;
 mod set;
 mod transforms;
 
-use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode, TextRange};
+use avenger_sql_syntax::{ast, ast::AstNode, Fix, SyntaxNode, TextEdit, TextRange};
 use datafusion::{
     common::{DFSchema, DataFusionError, ExprSchema},
     logical_expr::{Expr, LogicalPlan},
@@ -73,14 +74,45 @@ impl Default for Options {
     }
 }
 
-/// An error of the analysis of a script, at the range of its text.
+/// An error of the analysis of a script, at the range of its text, with help and the edits that
+/// fix it, as an error of the parse has them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub range: TextRange,
     pub message: String,
+    pub help: Option<String>,
+    pub fixes: Vec<Fix>,
     /// The kind of the error, for a host that handles errors of a kind itself, or `None` for an
     /// error of no such kind.
     pub code: Option<DiagnosticCode>,
+}
+
+impl Diagnostic {
+    /// The error `message` at `range`, with no help, no fix, and no kind.
+    pub fn new(range: TextRange, message: impl Into<String>) -> Self {
+        Self {
+            range,
+            message: message.into(),
+            help: None,
+            fixes: Vec::new(),
+            code: None,
+        }
+    }
+
+    /// Sets the help of the diagnostic.
+    pub fn help(&mut self, help: impl Into<String>) -> &mut Self {
+        self.help = Some(help.into());
+        self
+    }
+
+    /// Adds a fix: its label and its edits.
+    pub fn fix(&mut self, label: impl Into<String>, edits: Vec<TextEdit>) -> &mut Self {
+        self.fixes.push(Fix {
+            label: label.into(),
+            edits,
+        });
+        self
+    }
 }
 
 /// A kind of error of an analysis that a host can tell apart from the others.
@@ -740,7 +772,7 @@ pub fn analyze(
     library: &Library,
     options: &Options,
 ) -> Analysis {
-    let mut pass = Pass::new(catalog, library, options);
+    let mut pass = Pass::new(root, catalog, library, options);
     let mut plan = None;
     let mut statements = Vec::new();
     let mut data = DataScript::default();
@@ -884,6 +916,16 @@ pub(crate) struct Pass<'a> {
     recursions: Vec<recursive::Recursion>,
     /// The depth of the expression subqueries that the pass plans.
     subqueries: usize,
+    /// A hash of the text of the script, which the names of its pipe `IF`s hold: the plan of a
+    /// view of another script can meet a plan of this one, and the names of their `IF`s differ.
+    script: String,
+    /// The pipe `IF`s whose branches the pass plans over an input that holds the reference of a
+    /// recursion, innermost last: the names of their leaves, and where the term reads the
+    /// reference.
+    if_references: Vec<(String, TextRange)>,
+    /// The pipe `IF`s whose results the pass planned: the qualifier of the columns of each result,
+    /// and the names of the range variables of its input, which a read after the `IF` lacks.
+    ended_vars: Vec<(String, Vec<String>)>,
 }
 
 /// A name of a pipe `WITH`, and the rows of its query.
@@ -898,8 +940,18 @@ struct WithName {
 }
 
 impl<'a> Pass<'a> {
-    fn new(catalog: &'a dyn Catalog, library: &'a Library, options: &'a Options) -> Self {
+    /// The pass of the script `root`.
+    fn new(
+        root: &SyntaxNode,
+        catalog: &'a dyn Catalog,
+        library: &'a Library,
+        options: &'a Options,
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        root.text().to_string().hash(&mut hasher);
         Pass {
+            script: format!("{:08x}", hasher.finish() as u32),
             catalog,
             library,
             options,
@@ -936,6 +988,8 @@ impl<'a> Pass<'a> {
             reads: Vec::new(),
             recursions: Vec::new(),
             subqueries: 0,
+            if_references: Vec::new(),
+            ended_vars: Vec::new(),
         }
     }
 }
@@ -995,11 +1049,17 @@ impl Pass<'_> {
     }
 
     pub(crate) fn error(&mut self, range: TextRange, message: impl Into<String>) {
-        self.diagnostics.push(Diagnostic {
-            range,
-            message: message.into(),
-            code: None,
-        });
+        self.report(range, message);
+    }
+
+    /// Reports the error `message` at `range`, and gives it, for its help and its fixes.
+    pub(crate) fn report(
+        &mut self,
+        range: TextRange,
+        message: impl Into<String>,
+    ) -> &mut Diagnostic {
+        self.diagnostics.push(Diagnostic::new(range, message));
+        self.diagnostics.last_mut().expect("the diagnostic")
     }
 
     /// Reports an error of DataFusion at `range`, which it shouldn't give for a query that the pass

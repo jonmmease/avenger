@@ -10,6 +10,7 @@ use std::{
 };
 
 use avenger_common::time::{Duration, Instant};
+use avenger_datafusion_if::leaf_name;
 use avenger_selection::SelectionState;
 use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
 use datafusion::{
@@ -17,6 +18,7 @@ use datafusion::{
     common::{
         plan_err, tree_node::TreeNodeRecursion, Column, DataFusionError, ParamValues, Result,
     },
+    datasource::source_as_provider,
     execution::SessionState,
     logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
     physical_expr::expressions::Column as PhysicalColumn,
@@ -445,12 +447,14 @@ async fn compute(
 }
 
 /// Whether `plan`, the plan of a node, scans a table of its own, which is not the result of
-/// a cut.
+/// a cut or the leaf of an `IF`, whose rows are those of the `IF`'s input.
 fn scans_table(plan: &LogicalPlan) -> Result<bool> {
     let mut scans = false;
     plan.apply_with_subqueries(|plan| {
         if let LogicalPlan::TableScan(scan) = plan {
-            scans |= scan.source.as_ref().downcast_ref::<CutSource>().is_none();
+            let leaf = source_as_provider(&scan.source)
+                .is_ok_and(|provider| leaf_name(provider.as_ref()).is_some());
+            scans |= scan.source.as_ref().downcast_ref::<CutSource>().is_none() && !leaf;
         }
         Ok(TreeNodeRecursion::Continue)
     })?;

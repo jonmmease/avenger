@@ -51,6 +51,44 @@ fn a_term_that_is_not_closed_keeps_its_operators() {
 }
 
 #[test]
+fn a_hint_after_if_is_unsupported_and_leaves_the_if() {
+    let text = "FROM t |> IF @{hint=1} x = y THEN () ELSE ()";
+    let diagnostics = parse(text).diagnostics().to_vec();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].code, DiagnosticCode::Unsupported);
+    assert!(
+        diagnostics[0].message.contains("no hints"),
+        "{diagnostics:?}"
+    );
+    let root = recovered(text, 1);
+    assert_eq!(nodes(&root, PIPE_IF).len(), 1);
+    assert_eq!(nodes(&root, SUBPIPELINE).len(), 2);
+    assert_eq!(text_of(&root, IF_ELSE), "ELSE ()");
+}
+
+#[test]
+fn a_branch_that_is_not_closed_keeps_its_operators() {
+    let root = recovered("FROM t |> IF a THEN (|> WHERE x |> SELECT y", 1);
+    assert_eq!(nodes(&root, SUBPIPELINE).len(), 1);
+    assert_eq!(text_of(&root, PIPE_SELECT), "|> SELECT y");
+}
+
+#[test]
+fn an_error_in_a_pipe_if_leaves_the_next_operator() {
+    for text in [
+        "FROM t |> IF a = 1 (|> WHERE x) ELSE () |> SELECT a",
+        "FROM t |> IF a THEN (FROM u) ELSE () |> SELECT a",
+        "FROM t |> IF a THEN () ELSEIF b = 2 (|> WHERE x) ELSE () |> SELECT a",
+        "FROM t |> IF a THEN () ELSE IF b THEN () |> SELECT a",
+        "FROM t |> IF a THEN () ELSE |> SELECT a",
+        "FROM t |> IF a THEN () |> ELSE () |> SELECT a",
+    ] {
+        let root = recovered(text, 1);
+        assert_eq!(text_of(&root, PIPE_SELECT), "|> SELECT a", "{text}");
+    }
+}
+
+#[test]
 fn a_bad_operator_of_a_subpipeline_leaves_the_alias_and_the_next_operator() {
     let root = recovered(
         "FROM t |> RECURSIVE UNION ALL (|> WHERE x |> ) AS r |> SELECT a",
@@ -206,6 +244,10 @@ fn fixes_repair_the_text() {
         (
             "FROM t |> RECURSIVE UNION ALL (FROM u) u",
             "FROM t |> RECURSIVE UNION ALL (FROM u) AS u",
+        ),
+        (
+            "FROM t |> IF a THEN () else  if b THEN () ELSE ()",
+            "FROM t |> IF a THEN () ELSEIF b THEN () ELSE ()",
         ),
     ] {
         let parse = parse(text);

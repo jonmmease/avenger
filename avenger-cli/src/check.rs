@@ -325,6 +325,7 @@ pub(crate) fn failure_reports(error: &DataFusionError, file: &File<'_>) -> Vec<R
                     );
                     let message = diagnostic.message.clone();
                     Report::at(file.path, file.text, bytes, Severity::Error, message, "run")
+                        .with_help(diagnostic.help.clone())
                 })
                 .collect();
         }
