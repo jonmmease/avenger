@@ -62,15 +62,20 @@ pub(crate) fn param_names(plan: &LogicalPlan) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let _ = plan.apply_with_subqueries(|node| {
         let _ = node.apply_expressions(|expr| {
-            let _ = expr.apply(|e| {
-                if let Expr::Placeholder(placeholder) = e {
-                    names.insert(placeholder.id.trim_start_matches('$').to_string());
-                }
-                Ok(TreeNodeRecursion::Continue)
-            });
+            expr_param_names(expr, &mut names);
             Ok(TreeNodeRecursion::Continue)
         });
         Ok(TreeNodeRecursion::Continue)
     });
     names
+}
+
+/// Adds the names of the parameters that `expr` reads, without `$`, to `names`.
+pub(crate) fn expr_param_names(expr: &Expr, names: &mut BTreeSet<String>) {
+    let _ = expr.apply(|e| {
+        if let Expr::Placeholder(placeholder) = e {
+            names.insert(placeholder.id.trim_start_matches('$').to_string());
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
 }
