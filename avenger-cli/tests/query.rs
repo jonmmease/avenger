@@ -1,6 +1,7 @@
 //! `tables`, `schema`, `query`, and `charts` on copies of avenger-sql-project's fixture project:
-//! their text and JSON output, the formats of `query`, the errors of a query and of a data script
-//! that does not load, and their exit statuses.
+//! their text and JSON output, the formats of `query`, the commands of `query` that `tables` and
+//! `schema` print, the errors of a query and of a data script that does not load, and their exit
+//! statuses.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,39 +72,81 @@ fn json(directory: &Path, args: &[&str]) -> (i32, serde_json::Value) {
     (status, value)
 }
 
+/// The `avenger query` command of standard error `stderr`, run by a shell in `directory` with
+/// the binary of the test: its status, standard output, and standard error.
+fn printed(directory: &Path, stderr: &str) -> (i32, String, String) {
+    let command = stderr.lines().next().unwrap();
+    let command = command.replacen("avenger", env!("CARGO_BIN_EXE_avenger"), 1);
+    let output = Command::new("sh")
+        .args(["-c", &command])
+        .current_dir(directory)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
 #[test]
-fn tables_lists_the_name_and_the_script_of_each_table() {
+fn tables_runs_a_query_of_the_tables_of_information_schema() {
     let (_directory, root) = project();
     let (status, stdout, stderr) = text(&root, &["tables"]);
-    assert_eq!((status, stderr.as_str()), (0, ""));
+    let query = "FROM INFORMATION_SCHEMA.TABLES |> SELECT table_schema, table_name, table_type, table_file |> ORDER BY table_schema, table_name";
+    assert_eq!(
+        (status, stderr.as_str()),
+        (
+            0,
+            format!("avenger query --limit all \"{query}\"\n").as_str()
+        )
+    );
     assert_eq!(
         stdout,
-        "vega_datasets.cars             data/vega_datasets.av.sql\n\
-         vega_datasets.seattle_weather  data/vega_datasets.av.sql\n\
-         vega_datasets.regions          data/regions.av.sql\n\
-         heavy_by_origin                data/summaries.av.sql\n\
-         wet_days                       data/summaries.av.sql\n"
+        "+---------------+-----------------+------------+---------------------------+\n\
+         | table_schema  | table_name      | table_type | table_file                |\n\
+         +---------------+-----------------+------------+---------------------------+\n\
+         | public        | heavy_by_origin | BASE TABLE | data/summaries.av.sql     |\n\
+         | public        | wet_days        | VIEW       | data/summaries.av.sql     |\n\
+         | vega_datasets | cars            | EXTERNAL   | data/vega_datasets.av.sql |\n\
+         | vega_datasets | regions         | BASE TABLE | data/regions.av.sql       |\n\
+         | vega_datasets | seattle_weather | BASE TABLE | data/vega_datasets.av.sql |\n\
+         +---------------+-----------------+------------+---------------------------+\n"
     );
+    // The printed command prints the same rows.
+    let (status, again, _) = printed(&root, &stderr);
+    assert_eq!((status, again.as_str()), (0, stdout.as_str()));
     let (status, value) = json(&root, &["tables"]);
     assert_eq!((status, value["version"].as_u64()), (0, Some(1)));
+    assert_eq!(value["query"], query);
     assert_eq!(
-        value["tables"][3],
-        serde_json::json!({"name": "heavy_by_origin", "path": ["heavy_by_origin"], "script": "data/summaries.av.sql"})
+        value["rows"][0],
+        serde_json::json!({"table_schema": "public", "table_name": "heavy_by_origin", "table_type": "BASE TABLE", "table_file": "data/summaries.av.sql"})
     );
     assert_eq!(value["diagnostics"], serde_json::json!([]));
-    // From a subdirectory, and from another directory with `--project`, with the paths of the
-    // scripts from the current directory.
+    // From a subdirectory, and from another directory with `--project`, which the printed
+    // command keeps.
     let (status, below, _) = text(&root.join("charts"), &["tables"]);
-    let script = root.join("data/summaries.av.sql");
-    assert!(
-        status == 0 && below.contains(&script.display().to_string()),
-        "{below}"
-    );
+    assert_eq!((status, below.as_str()), (0, stdout.as_str()));
     let project = root.to_str().unwrap();
-    let (status, elsewhere, _) = text(root.parent().unwrap(), &["tables", "--project", project]);
-    let name = root.file_name().unwrap().to_str().unwrap();
-    let script = format!("{name}/data/summaries.av.sql");
-    assert!(status == 0 && elsewhere.contains(&script), "{elsewhere}");
+    let parent = root.parent().unwrap();
+    let (status, elsewhere, stderr) =
+        text(parent, &["tables", "--project", project, "--output", "csv"]);
+    assert_eq!(status, 0);
+    assert!(
+        elsewhere
+            .starts_with("table_schema,table_name,table_type,table_file\npublic,heavy_by_origin,"),
+        "{elsewhere}"
+    );
+    assert!(
+        stderr.starts_with(&format!(
+            "avenger query --project {project} --limit all --output csv "
+        )),
+        "{stderr}"
+    );
+    let (status, again, _) = printed(parent, &stderr);
+    assert_eq!((status, again.as_str()), (0, elsewhere.as_str()));
 }
 
 #[test]
@@ -115,8 +158,7 @@ fn a_data_script_that_does_not_load_fails_the_listing_with_its_errors() {
     for command in ["tables", "schema"] {
         let (status, stdout, stderr) = text(&root, &[command]);
         assert_eq!(status, 1, "{command}");
-        assert!(!stdout.contains("heavy_by_origin"), "{stdout}");
-        assert!(stdout.contains("vega_datasets.cars"), "{stdout}");
+        assert!(stdout.contains("seattle_weather"), "{stdout}");
         assert!(
             stderr.contains("data/summaries.av.sql:") && stderr.contains("nope"),
             "{stderr}"
@@ -127,46 +169,74 @@ fn a_data_script_that_does_not_load_fails_the_listing_with_its_errors() {
         assert_eq!(diagnostic["path"], "data/summaries.av.sql");
         assert_eq!(diagnostic["severity"], "error");
     }
-    // The table that the script would register is missing, and the error says why.
+    // The table of the script has no columns, and a name of it is an error that says why.
+    let (_, stdout, _) = text(&root, &["schema"]);
+    assert!(!stdout.contains("heavy_by_origin"), "{stdout}");
     let (status, _, stderr) = text(&root, &["schema", "heavy_by_origin"]);
     assert_eq!(status, 2);
     assert!(stderr.contains("data/summaries.av.sql"), "{stderr}");
 }
 
 #[test]
-fn schema_prints_the_columns_and_the_rows_of_the_tables_that_it_names() {
+fn schema_runs_a_query_of_the_columns_of_the_tables_that_it_names() {
     let (_directory, root) = project();
-    let (status, stdout, _) = text(&root, &["schema", "heavy_by_origin"]);
+    let (status, stdout, stderr) = text(&root, &["schema", "heavy_by_origin"]);
     assert_eq!(
         (status, stdout.as_str()),
         (
             0,
-            "heavy_by_origin (2 rows, data/summaries.av.sql)\n  Origin  STRING\n  cars    INT64\n"
+            "+--------------+-----------------+-------------+-----------+\n\
+             | table_schema | table_name      | column_name | data_type |\n\
+             +--------------+-----------------+-------------+-----------+\n\
+             | public       | heavy_by_origin | Origin      | STRING    |\n\
+             | public       | heavy_by_origin | cars        | INT64     |\n\
+             +--------------+-----------------+-------------+-----------+\n"
         )
     );
-    // By its path in the default schema, and several tables, in their order.
+    assert_eq!(
+        stderr,
+        "avenger query --limit all \"FROM INFORMATION_SCHEMA.COLUMNS |> WHERE (table_schema = 'public' AND table_name = 'heavy_by_origin') |> ORDER BY table_schema, table_name, ordinal_position |> SELECT table_schema, table_name, column_name, data_type\"\n"
+    );
+    let (status, again, _) = printed(&root, &stderr);
+    assert_eq!((status, again.as_str()), (0, stdout.as_str()));
+    // By its path in the default schema, and several tables, ordered by schema and name.
     assert_eq!(text(&root, &["schema", "public.heavy_by_origin"]).1, stdout);
-    let (status, stdout, _) = text(&root, &["schema", "vega_datasets.regions", "wet_days"]);
+    let (status, stdout, _) = text(
+        &root,
+        &[
+            "schema",
+            "vega_datasets.regions",
+            "wet_days",
+            "--output",
+            "csv",
+        ],
+    );
     assert_eq!(status, 0);
     assert!(
-        stdout.starts_with("vega_datasets.regions (3 rows, data/regions.av.sql)\n  Origin  STRING\n  region  STRING\n\nwet_days (623 rows, data/summaries.av.sql)\n"),
+        stdout.starts_with(
+            "table_schema,table_name,column_name,data_type\npublic,wet_days,date,DATE\n"
+        ),
         "{stdout}"
     );
-    // Without a name, every table.
-    let (status, stdout, _) = text(&root, &["schema"]);
+    assert!(
+        stdout.ends_with(
+            "vega_datasets,regions,Origin,STRING\nvega_datasets,regions,region,STRING\n"
+        ),
+        "{stdout}"
+    );
+    // Without a name, every table, with every row.
+    let (status, stdout, _) = text(&root, &["schema", "--output", "csv"]);
     assert_eq!(status, 0);
-    assert_eq!(stdout.matches(" rows, ").count(), 5, "{stdout}");
+    assert_eq!(stdout.lines().count(), 26, "{stdout}");
     let (status, value) = json(&root, &["schema", "vega_datasets.regions"]);
     assert_eq!(status, 0);
-    let table = &value["tables"][0];
+    assert!(value["query"]
+        .as_str()
+        .unwrap()
+        .contains("table_name = 'regions'"));
     assert_eq!(
-        table["path"],
-        serde_json::json!(["vega_datasets", "regions"])
-    );
-    assert_eq!(table["rows"], 3);
-    assert_eq!(
-        table["columns"][1],
-        serde_json::json!({"name": "region", "type": "STRING"})
+        value["rows"][1],
+        serde_json::json!({"table_schema": "vega_datasets", "table_name": "regions", "column_name": "region", "data_type": "STRING"})
     );
     // A table of another schema by its name alone suggests its path, and a temporary table is
     // no table.

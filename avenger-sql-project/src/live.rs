@@ -270,12 +270,6 @@ impl Loader {
         self.project.read().await.file_tables()
     }
 
-    /// The number of rows of the table or the view at the path `names`, as
-    /// [`LoadedProject::row_count`] counts them.
-    pub async fn row_count(&self, names: &[String]) -> Result<usize, DataFusionError> {
-        self.project.read().await.row_count(names).await
-    }
-
     /// Gives the chart scripts that run after the call `tables`, the tables of
     /// `INFORMATION_SCHEMA`, as only a query of `avenger query` reads them.
     pub async fn set_information_schema(&self, tables: Vec<avenger_sql::catalog::Table>) {
