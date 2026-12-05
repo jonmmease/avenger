@@ -194,4 +194,9 @@ fn the_first_token_of_a_line_decides_its_depth() {
     assert_eq!(last("FROM t\n|> WHERE x IN (\n    FROM u\n   )\nAND b"), 4);
     // Inside a string, the line keeps its text.
     assert_eq!(depth("FROM t |> SELECT '''\n  x'''", 21), None);
+    // A column named `alter` is an item of its list, and not an `ALTER COLUMN`.
+    assert_eq!(
+        last("FROM t\n|> SELECT a,\nalter"),
+        last("FROM t\n|> SELECT a,\nb")
+    );
 }

@@ -115,6 +115,9 @@ fn only_the_chart_s_own_tables_of_files_take_the_options_of_files() {
     }
     let document = chart("CREATE TEMP TABLE t OPTIONS (description = 'x') AS (FROM x)");
     assert!(document.hover(find(&document, "description", 0)).is_none());
+    // The columns of a temporary table take their descriptions.
+    let options = complete("CREATE TEMP TABLE t (a INT64 OPTIONS ($0)) AS (FROM x)");
+    assert_eq!(labels(&options, CompletionKind::Option), ["description"]);
     // The outline leaves out an external table without TEMP, which belongs to a data script.
     let symbols = chart(
         "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['a.csv']);

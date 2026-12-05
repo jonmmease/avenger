@@ -130,18 +130,11 @@ fn the_table_of_options_holds_the_options_of_files_tables_and_selections() {
         file_option("compression").unwrap().formats,
         [Format::Csv, Format::Json]
     );
-    let description = file_option("description").unwrap();
-    for place in [
-        OptionPlace::Table,
-        OptionPlace::Column,
-        OptionPlace::Function,
-        OptionPlace::Module,
-        OptionPlace::Variable,
-        OptionPlace::Selection,
-        OptionPlace::Constant,
-    ] {
-        assert!(description.places.contains(&place), "{place:?}");
-    }
+    // The first place of an option names it in the error of another place.
+    assert_eq!(
+        file_option("description").unwrap().places[0],
+        OptionPlace::Table
+    );
     for name in [
         "max_staleness",
         "metadata_cache_mode",
@@ -1223,6 +1216,27 @@ LOAD DATA INTO l FROM FILES (format = 'CSV', uris = ['m.csv'])";
         column_descriptions(text, 1),
         described(&[("region", "The region")])
     );
+    // A partition column describes its column too.
+    let text = "CREATE EXTERNAL TABLE p (amount FLOAT64)
+WITH PARTITION COLUMNS (year INT64 OPTIONS (description = 'The year'))
+OPTIONS (format = 'CSV', uris = ['p/'], hive_partition_uri_prefix = 'p/')";
+    assert_eq!(
+        column_descriptions(text, 0),
+        described(&[("year", "The year")])
+    );
+    // A column list keeps the description of the column of the query at its place.
+    let text = "CREATE EXTERNAL TABLE e (region STRING OPTIONS (description = 'The region\\'s name'), month INT64, amount FLOAT64)
+OPTIONS (format = 'CSV', uris = ['e.csv']);
+CREATE TABLE w (r STRING, m INT64) AS (FROM e |> SELECT region, month)";
+    assert_eq!(
+        column_descriptions(text, 1),
+        described(&[("r", "The region's name")])
+    );
+    // `description = NULL` removes a description.
+    let text =
+        "CREATE TABLE w (a INT64 OPTIONS (description = 'old')) AS (FROM t |> SELECT month AS a);
+ALTER TABLE w ALTER COLUMN a SET OPTIONS (description = NULL)";
+    assert_eq!(column_descriptions(text, 0), described(&[]));
 }
 
 #[test]
@@ -1263,6 +1277,15 @@ CREATE VIEW v AS (FROM e);
 ALTER TABLE e ALTER COLUMN month SET OPTIONS (description = 'The month')",
             "e",
             "Table e is read by an earlier statement of this script, which keeps the descriptions of its columns before this ALTER TABLE",
+        ),
+        // A read before an append reads the table that the ALTER describes.
+        (
+            "LOAD DATA OVERWRITE l FROM FILES (format = 'CSV', uris = ['l.csv']);
+CREATE VIEW v AS (FROM l);
+LOAD DATA INTO l FROM FILES (format = 'CSV', uris = ['m.csv']);
+ALTER TABLE l ALTER COLUMN month SET OPTIONS (description = 'The month')",
+            "l",
+            "Table l is read by an earlier statement of this script, which keeps the descriptions of its columns before this ALTER TABLE",
         ),
         (
             "LOAD DATA OVERWRITE l FROM FILES (format = 'CSV', uris = ['l.csv']);

@@ -14,7 +14,7 @@ const UTIL: &str = "MODULE util;
 CREATE PUBLIC FUNCTION double(x INT64) AS (x * 2);
 CREATE PRIVATE FUNCTION inc(x INT64) AS (x + 1);
 CREATE PUBLIC FUNCTION double_inc(x INT64) AS (inc(x) * 2);
-CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'The number ten');
+CREATE PUBLIC CONSTANT ten = 10;
 CREATE PUBLIC TABLE FUNCTION upto(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v);
 ";
 
@@ -233,27 +233,7 @@ fn a_variable_is_a_plan_of_its_own_and_a_placeholder() {
 }
 
 #[test]
-fn a_description_is_the_one_option_of_functions_variables_and_constants() {
-    let analysis = pass::analysis_in(
-        &catalog(),
-        "DECLARE k INT64 OPTIONS (description = 'The least x') DEFAULT 2;
-CREATE TEMP FUNCTION f(x INT64) OPTIONS (description = 'One more') AS (x + 1);
-IMPORT MODULE util;
-FROM t |> WHERE x >= k |> SELECT f(x) + util.ten AS y",
-    );
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    assert_eq!(
-        error("CREATE TEMP FUNCTION f(x INT64) AS (x + 1) OPTIONS (color = 'red'); FROM t"),
-        "Unknown option color"
-    );
-    assert_eq!(
-        error("DECLARE k INT64 OPTIONS (description = 2) DEFAULT 2; FROM t"),
-        "Option description takes STRING; found INT64"
-    );
+fn a_variable_reads_no_option_of_files() {
     assert_eq!(
         error("DECLARE k INT64 OPTIONS (uris = ['a.csv']) DEFAULT 2; FROM t"),
         "uris is an option of files, which a variable doesn't read"

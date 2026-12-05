@@ -373,11 +373,20 @@ fn options_complete_by_the_format_of_their_statement() {
     let (completions, _, _) = complete("LOAD DATA INTO t FROM FILES (format = 'CSV', $0");
     let options = labels(&completions, CompletionKind::Option);
     assert!(options.contains(&"skip_leading_rows") && !options.contains(&"description"));
-    let (completions, _, _) = complete("CREATE VIEW v OPTIONS ($0) AS (FROM penguins)");
-    assert_eq!(
-        labels(&completions, CompletionKind::Option),
-        ["description"]
-    );
+    // A view, a function, and a partition column take a description.
+    for text in [
+        "CREATE VIEW v OPTIONS ($0) AS (FROM penguins)",
+        "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x)",
+        "CREATE EXTERNAL TABLE p WITH PARTITION COLUMNS (year INT64 OPTIONS ($0))
+OPTIONS (format = 'CSV', uris = ['p/'], hive_partition_uri_prefix = 'p/')",
+    ] {
+        let (completions, _, _) = complete(text);
+        assert_eq!(
+            labels(&completions, CompletionKind::Option),
+            ["description"],
+            "{text}"
+        );
+    }
 }
 
 #[test]

@@ -25,8 +25,8 @@ use super::{
 use crate::{
     catalog::{same_path, Catalog, Table},
     data::{
-        column_list, description, file_options, DataAnalysis, Definition, DefinitionKind,
-        FileStatement, Files, LoadMode, ScriptTable,
+        column_list, description, file_options, set_description, DataAnalysis, Definition,
+        DefinitionKind, FileStatement, Files, LoadMode, ScriptTable,
     },
     library::{form::coercion, Library, Ty},
     types,
@@ -234,7 +234,8 @@ pub(super) struct DataScript {
 }
 
 /// The query of a view or a table: its plan, or `None` after an error, the names of its columns,
-/// and the descriptions that its columns carry, by their names.
+/// and the descriptions of its columns, by their names: those that the query's columns carry, or
+/// that a column list gives.
 #[derive(Default)]
 struct Query {
     plan: Option<LogicalPlan>,
@@ -331,12 +332,6 @@ impl DataScript {
                 let schema = plan.as_ref().map(plan_schema);
                 let kind = DefinitionKind::TableAs { plan };
                 let mut definition = target.definition(create, description, schema, kind);
-                // The column list describes its columns again.
-                let mut descriptions = descriptions;
-                for (column, text) in column_descriptions(create.column_list()) {
-                    descriptions.retain(|(other, _)| !other.eq_ignore_ascii_case(&column));
-                    descriptions.push((column, text));
-                }
                 definition.column_descriptions = descriptions;
                 self.define(pass, definition, columns);
             }
@@ -379,7 +374,7 @@ impl DataScript {
         };
         let description = options.description.map(|(text, _)| text);
         let mut definition = target.definition(create, description, schema, kind);
-        definition.column_descriptions = column_descriptions(create.column_list());
+        definition.column_descriptions = options.column_descriptions;
         self.define(pass, definition, syntax_columns(create.column_list()));
     }
 
@@ -438,8 +433,7 @@ impl DataScript {
             let Some(text) = name_ref.text() else {
                 continue;
             };
-            let described =
-                description(column.options().as_ref(), "a column", &mut pass.diagnostics);
+            let described = set_description(column.options().as_ref(), &mut pass.diagnostics);
             let definition = &mut self.definitions[index];
             // The column as its table names it, or as the ALTER names it when the table's
             // schema is unknown after an error.
@@ -459,16 +453,17 @@ impl DataScript {
             let Some(described) = described else {
                 continue;
             };
+            // `description = NULL` removes the column's description.
             let descriptions = &mut definition.column_descriptions;
             descriptions.retain(|(other, _)| !other.eq_ignore_ascii_case(&column));
-            descriptions.push((column, described));
-            // The later statements read the table with the description.
-            let names = &definition.names;
-            if let Some(table) =
-                (pass.data_tables.iter_mut().rev()).find(|table| same_path(&table.names, names))
-            {
-                table.column_descriptions = definition.column_descriptions.clone();
-            }
+            descriptions.extend(described.map(|text| (column, text)));
+        }
+        // The later statements read the table with the descriptions.
+        let definition = &self.definitions[index];
+        if let Some(table) = (pass.data_tables.iter_mut().rev())
+            .find(|table| same_path(&table.names, &definition.names))
+        {
+            table.column_descriptions = definition.column_descriptions.clone();
         }
     }
 
@@ -559,7 +554,7 @@ impl DataScript {
         let (description, column_descriptions, columns) = match appends {
             None => (
                 options.description.map(|(text, _)| text),
-                column_descriptions(load.column_list()),
+                options.column_descriptions,
                 syntax_columns(load.column_list()),
             ),
             Some(root) => {
@@ -619,16 +614,8 @@ impl DataScript {
         let errors = pass.diagnostics.len();
         let range = query.syntax().text_range();
         let mut rows = rows(pass);
-        // The descriptions that the query's columns carry, by their places, which a column list
-        // renames.
-        let carried: Vec<Option<Arc<str>>> = (rows.columns.iter())
-            .map(|column| column.description.clone())
-            .collect();
         if let Some(list) = columns {
-            let columns: Vec<_> = column_list(&list, &mut pass.diagnostics)
-                .into_iter()
-                .map(|column| column.typed())
-                .collect();
+            let columns = column_list(&list, &mut pass.diagnostics);
             rows = pass.typed_columns(rows, &columns, list.syntax().text_range());
         }
         let names: Vec<String> = rows
@@ -636,8 +623,8 @@ impl DataScript {
             .iter()
             .map(|column| column.name.clone())
             .collect();
-        let descriptions = (names.iter().zip(carried))
-            .filter_map(|(name, description)| Some((name.clone(), description?.to_string())))
+        let descriptions = (rows.columns.iter())
+            .filter_map(|column| Some((column.name.clone(), column.description.as_deref()?.into())))
             .collect();
         let query = |plan| Query {
             plan,
@@ -796,12 +783,23 @@ impl DataScript {
                     table_type,
                 )),
             });
+            // An append adds rows to the table of an earlier statement, so the table stays read
+            // when a statement before the append read it.
+            let read = matches!(
+                definition.kind,
+                DefinitionKind::LoadData {
+                    appends: Some(_),
+                    ..
+                }
+            ) && (pass.data_tables.iter().rev())
+                .find(|table| same_path(&table.names, &definition.names))
+                .is_some_and(|table| table.read);
             pass.data_tables.push(DataTable {
                 names: definition.names.clone(),
                 table,
                 columns,
                 column_descriptions: definition.column_descriptions.clone(),
-                read: false,
+                read,
             });
         }
         self.definitions.push(definition);
@@ -833,19 +831,6 @@ impl Target {
 /// The schema of the rows of `plan`, a view's or a table's.
 fn plan_schema(plan: &LogicalPlan) -> SchemaRef {
     Arc::new(plan.schema().as_arrow().clone())
-}
-
-/// The descriptions of the columns of a column list, by the names of the columns. The reader of
-/// the list reports the errors of their options.
-fn column_descriptions(list: Option<ast::ColumnList>) -> Vec<(String, String)> {
-    (list.iter())
-        .flat_map(|list| list.column_defs())
-        .filter_map(|column| {
-            let name = column.name()?.text()?;
-            let text = description(column.options().as_ref(), "a column", &mut Vec::new())?;
-            Some((name, text))
-        })
-        .collect()
 }
 
 /// The names of the columns of a column list.

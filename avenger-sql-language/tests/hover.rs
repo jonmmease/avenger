@@ -473,27 +473,7 @@ fn hover_shows_the_fields_of_a_mark_in_a_struct_column_of_the_events() {
 /// The document of `text` over the catalog of the tests, whose `penguins` describes its column
 /// `species`, with a module `util` of a described function and constant.
 fn described(text: &str) -> Document {
-    use avenger_sql::catalog::TableDefinition;
-    let catalog = common::catalog()
-        .with_definition(
-            &["penguins"],
-            TableDefinition {
-                file: "data/penguins.av.sql".to_string(),
-                range: Default::default(),
-                description: None,
-                column_descriptions: vec![(
-                    "species".to_string(),
-                    "The species of the penguin".to_string(),
-                )],
-            },
-        )
-        .with_module(
-            &["util"],
-            "MODULE util OPTIONS (description = 'Utilities');
-CREATE PUBLIC FUNCTION twice(v INT64) OPTIONS (description = 'Twice v') AS (v * 2);
-CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'The number ten');
-",
-        );
+    let catalog = common::described_catalog();
     let document = Document::new(
         text,
         avenger_sql_language::Role::Script,

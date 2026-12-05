@@ -302,7 +302,6 @@ impl Document {
     }
 }
 
-/// `name: TYPE`, or `name` without a type.
 /// Adds `description`, the description of what a hover shows, as the paragraph after its code
 /// block.
 pub(crate) fn describe(markdown: &mut String, description: Option<&str>) {
@@ -311,6 +310,7 @@ pub(crate) fn describe(markdown: &mut String, description: Option<&str>) {
     }
 }
 
+/// `name: TYPE`, or `name` without a type.
 pub(crate) fn typed(name: &str, ty: Option<String>) -> String {
     match ty {
         Some(ty) => format!("{name}: {ty}"),

@@ -243,12 +243,6 @@ pub(crate) fn project(
     let mut exprs = Vec::new();
     let mut seen: HashSet<Column> = HashSet::new();
     let mut columns = Vec::new();
-    // Most rows describe no column, and their computed items look up none.
-    let described = (rows
-        .columns
-        .iter()
-        .chain(rows.vars.iter().flat_map(|var| &var.columns)))
-    .any(|col| col.description.is_some());
     for (index, item) in items.into_iter().enumerate() {
         match item {
             Item::Carry(col) => {
@@ -262,9 +256,7 @@ pub(crate) fn project(
                 expr,
                 definition,
             } => {
-                let description = described
-                    .then(|| carried_description(&rows.columns, &rows.vars, &expr))
-                    .flatten();
+                let description = carried_description(&rows.columns, &rows.vars, &expr);
                 let field = plan_name(&name, index);
                 let mut q = qualifier
                     .get_or_insert_with(|| qualifiers.fresh("_"))

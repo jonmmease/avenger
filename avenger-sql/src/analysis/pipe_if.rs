@@ -282,12 +282,20 @@ impl Pass<'_> {
                 return failed();
             }
         };
+        // A column keeps a description that every branch gives it, as a set operation's does.
+        let description = |index: usize| {
+            let mut descriptions = (branches.iter()).map(|(branch, _)| {
+                (branch.columns.get(index)).and_then(|col| col.description.clone())
+            });
+            let first = descriptions.next().flatten();
+            first.filter(|first| descriptions.all(|other| other.as_deref() == Some(first.as_ref())))
+        };
         let columns = (columns.iter().enumerate())
             .map(|(index, col)| Col {
                 name: col.name.clone(),
                 column: Column::new(Some(qualifier.clone()), output_name(index)),
                 definition: col.definition,
-                description: col.description.clone(),
+                description: description(index),
             })
             .collect();
         let order = match ordered {

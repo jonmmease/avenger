@@ -9,7 +9,7 @@ use avenger_sql_syntax::{
     ast::{self, AstNode, LiteralKind, PrefixOp},
     SyntaxKind, SyntaxNode, TextRange,
 };
-use datafusion::arrow::datatypes::{DataType, Field, Fields};
+use datafusion::arrow::datatypes::{Field, Fields};
 
 use super::{Compression, CsvOptions, Files, Format, Partitions};
 use crate::{analysis::Diagnostic, types};
@@ -606,6 +606,8 @@ struct Reader<'a> {
     entries: Vec<Entry>,
     /// The options that the lists set, with values of their types or not.
     set: Vec<&'static str>,
+    /// The options that the lists set to `NULL`.
+    nulls: Vec<&'static str>,
 }
 
 impl<'a> Reader<'a> {
@@ -615,6 +617,7 @@ impl<'a> Reader<'a> {
             diagnostics,
             entries: Vec::new(),
             set: Vec::new(),
+            nulls: Vec::new(),
         }
     }
 
@@ -679,16 +682,9 @@ impl<'a> Reader<'a> {
                         "{} is an option of files, which {what} doesn't read",
                         option.name
                     ),
-                    OptionPlace::Selection => {
-                        format!("{} is an option of a DECLARE ... SELECTION", option.name)
-                    }
-                    OptionPlace::Column
-                    | OptionPlace::Function
-                    | OptionPlace::Module
-                    | OptionPlace::Variable
-                    | OptionPlace::Constant => {
-                        format!("{} is not an option of {what}", option.name)
-                    }
+                    // The first place of every option is the table, the files, or a
+                    // selection.
+                    _ => format!("{} is an option of a DECLARE ... SELECTION", option.name),
                 };
                 self.error(name_range, message);
                 continue;
@@ -738,6 +734,7 @@ impl<'a> Reader<'a> {
                 if option.required {
                     self.error(value_range, format!("Option {} takes a value", option.name));
                 }
+                self.nulls.push(option.name);
                 continue;
             }
             self.entries.push(Entry {
@@ -787,6 +784,23 @@ pub(crate) fn description(
     reader.description().map(|(text, _)| text)
 }
 
+/// The description that `options`, the `OPTIONS (...)` of an `ALTER COLUMN`, sets: `Some(None)`
+/// for `description = NULL`, which removes the column's description, or `None` when the list
+/// sets none, with the errors of the options.
+pub(crate) fn set_description(
+    options: Option<&ast::Options>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Option<String>> {
+    let mut reader = Reader::new(diagnostics);
+    if let Some(options) = options {
+        reader.read(options.syntax(), "a column");
+    }
+    match reader.nulls.contains(&"description") {
+        true => Some(None),
+        false => reader.description().map(|(text, _)| Some(text)),
+    }
+}
+
 /// The `description` of `options`, when it is a string literal, without the errors of the list,
 /// as an editor reads a definition from its syntax.
 pub fn options_description(options: &ast::Options) -> Option<String> {
@@ -808,18 +822,11 @@ pub(crate) fn selection_options(
     (description, resolution)
 }
 
-/// A column of a column list, and the range of its name.
+/// A column of a column list, the range of its name, and its description.
 pub(crate) struct ColumnDef {
     pub field: Field,
     pub range: TextRange,
-}
-
-impl ColumnDef {
-    /// The column as its name, its type, and the range of its name.
-    pub fn typed(self) -> (String, DataType, TextRange) {
-        let ColumnDef { field, range } = self;
-        (field.name().clone(), field.data_type().clone(), range)
-    }
+    pub description: Option<String>,
 }
 
 /// The columns of `list`, with the errors of their types, of a name that repeats, and of their
@@ -851,10 +858,11 @@ pub(crate) fn column_list(
             continue;
         }
         let nullable = column.not_kw().is_none();
-        description(column.options().as_ref(), "a column", diagnostics);
+        let description = description(column.options().as_ref(), "a column", diagnostics);
         columns.push(ColumnDef {
             field: Field::new(text, ty, nullable),
             range: name.range(),
+            description,
         });
     }
     columns
@@ -906,6 +914,9 @@ pub(crate) struct FileOptions {
     pub uris: Option<TextRange>,
     /// The `description` of the table, and the range of the option's name.
     pub description: Option<(String, TextRange)>,
+    /// The descriptions of the columns of the column list and of the partition columns, by
+    /// their names.
+    pub column_descriptions: Vec<(String, String)>,
 }
 
 /// The files that `statement` reads, with the errors of its options, its column list and its
@@ -1065,6 +1076,7 @@ pub(crate) fn file_options(
             );
         }
     }
+    let mut partition_keys = Vec::new();
     let partitions = statement.partitions.as_ref().map(|clause| {
         if prefix.is_none() {
             reader.error(
@@ -1089,10 +1101,15 @@ pub(crate) fn file_options(
                         );
                     }
                 }
-                Partitions::Columns(fields(&keys))
+                let partitions = Partitions::Columns(fields(&keys));
+                partition_keys = keys;
+                partitions
             }
         }
     });
+    let column_descriptions = (columns.iter().flatten().chain(partition_keys.iter()))
+        .filter_map(|column| Some((column.field.name().clone(), column.description.clone()?)))
+        .collect();
     // DataFusion 55's CSV reader applies `null_regex` while it infers a schema and not while it
     // reads rows, where an empty field is null.
     if let Some((_, range)) = (reader.string("null_marker")).filter(|(text, _)| !text.is_empty()) {
@@ -1128,6 +1145,7 @@ pub(crate) fn file_options(
         files,
         uris: uris_range,
         description,
+        column_descriptions,
     }
 }
 

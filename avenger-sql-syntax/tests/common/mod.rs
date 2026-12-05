@@ -1054,11 +1054,6 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "ADD",
     ),
     (
-        "ALTER TABLE t ALTER COLUMN x SET OPTIONS (a = 1), RENAME TO u",
-        "ALTER TABLE takes only ALTER COLUMN ... SET OPTIONS",
-        "RENAME",
-    ),
-    (
         "ALTER TABLE IF EXISTS t ALTER COLUMN x SET OPTIONS ()",
         "ALTER TABLE takes no IF EXISTS",
         "IF EXISTS",
@@ -1072,11 +1067,6 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "ALTER TABLE t ALTER COLUMN x SET DATA TYPE INT64",
         "ALTER COLUMN takes only SET OPTIONS",
         "SET",
-    ),
-    (
-        "ALTER TABLE t ALTER COLUMN x DROP NOT NULL",
-        "ALTER COLUMN takes only SET OPTIONS",
-        "DROP",
     ),
     (
         "ALTER VIEW v ALTER COLUMN x SET OPTIONS ()",

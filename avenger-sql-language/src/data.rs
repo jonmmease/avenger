@@ -38,7 +38,7 @@ pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
             | CREATE_SCHEMA_STMT
             | ALTER_TABLE_STMT,
         ) => true,
-        (Role::Script, CREATE_FUNCTION_STMT) => true,
+        (Role::Data | Role::Script, CREATE_FUNCTION_STMT) => true,
         (Role::Module, MODULE_STMT | CREATE_FUNCTION_STMT | CREATE_CONSTANT_STMT) => true,
         (Role::Script, CREATE_EXTERNAL_TABLE_STMT) => {
             (ast::CreateExternalTableStmt::cast(stmt.clone()))
@@ -68,12 +68,26 @@ impl OptionList {
     /// `resolution` and its `description`, and the other `OPTIONS` a `description`.
     pub(crate) fn cast(node: &SyntaxNode, role: Role) -> Option<OptionList> {
         let parent = node.parent()?;
-        let stmt = match parent.kind() {
-            SyntaxKind::COLUMN_DEF => parent.parent()?.parent()?,
-            SyntaxKind::ALTER_COLUMN => parent.parent()?,
-            _ => parent,
+        let read = match parent.kind() {
+            // A column of a column list or of the partition columns, whose statement is the
+            // first ancestor past the lists. A chart's temporary table reads the options of its
+            // columns, though not its own.
+            SyntaxKind::COLUMN_DEF => {
+                let stmt = (parent.ancestors()).find(|node| {
+                    !matches!(
+                        node.kind(),
+                        SyntaxKind::COLUMN_DEF
+                            | SyntaxKind::COLUMN_LIST
+                            | SyntaxKind::PARTITION_COLUMNS
+                    )
+                })?;
+                reads_statement(role, &stmt)
+                    || (role == Role::Script && stmt.kind() == SyntaxKind::CREATE_TABLE_STMT)
+            }
+            SyntaxKind::ALTER_COLUMN => reads_statement(role, &parent.parent()?),
+            _ => reads_statement(role, &parent),
         };
-        if !reads_statement(role, &stmt) {
+        if !read {
             return None;
         }
         Some(OptionList {

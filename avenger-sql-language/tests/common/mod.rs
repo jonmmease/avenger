@@ -32,6 +32,31 @@ pub fn catalog() -> MemoryCatalog {
         .with_schema(&["islands"], Arc::new(islands))
 }
 
+/// The [`catalog`] with descriptions: of `penguins` and its `species`, and of the module `util`,
+/// its function `twice`, and its constant `ten`.
+pub fn described_catalog() -> MemoryCatalog {
+    catalog()
+        .with_definition(
+            &["penguins"],
+            avenger_sql::catalog::TableDefinition {
+                file: "data/penguins.av.sql".to_string(),
+                range: Default::default(),
+                description: Some("The penguins of the Palmer archipelago".to_string()),
+                column_descriptions: vec![(
+                    "species".to_string(),
+                    "The species of the penguin".to_string(),
+                )],
+            },
+        )
+        .with_module(
+            &["util"],
+            "MODULE util OPTIONS (description = 'Utilities');
+CREATE PUBLIC FUNCTION twice(v INT64) OPTIONS (description = 'Twice v') AS (v * 2);
+CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'The number ten');
+",
+        )
+}
+
 /// The tables of avenger-sql's tests and of GoogleSQL's recorded queries, which the queries of
 /// the completion evaluation read: `penguins`, `arrays`, `one`, `t`, `u`, `sales`, and `wide`.
 pub fn examples() -> MemoryCatalog {

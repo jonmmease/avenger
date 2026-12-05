@@ -687,6 +687,38 @@ fn a_column_keeps_the_description_of_the_column_of_a_table_that_it_carries() {
             "x",
             None,
         ),
+        // So does a pipe IF of every branch.
+        (
+            "FROM t |> IF TRUE THEN (|> SELECT x) ELSE (|> SELECT x) |> WHERE x > 1",
+            "x",
+            x_of_t.clone(),
+        ),
+        (
+            "FROM t |> IF TRUE THEN (|> SELECT x) ELSE (|> SELECT x + 1 AS x) |> WHERE x > 1",
+            "x",
+            None,
+        ),
+        ("FROM t |> SELECT * |> WHERE x > 1", "x", x_of_t.clone()),
+        // A column list of a temporary table keeps the description at its place, which its own
+        // replaces.
+        (
+            "CREATE TEMP TABLE c (y INT64, z STRING) AS (FROM t |> SELECT x, s);
+FROM c |> WHERE y > 1",
+            "y",
+            x_of_t.clone(),
+        ),
+        (
+            "CREATE TEMP TABLE c (y INT64, z STRING OPTIONS (description = 'The z')) AS (FROM t |> SELECT x, s);
+FROM c |> WHERE z = 'a'",
+            "z",
+            Some("The z".to_string()),
+        ),
+        (
+            "CREATE TEMP TABLE c (y INT64 OPTIONS (description = 'The y'));
+FROM c |> WHERE y > 1",
+            "y",
+            Some("The y".to_string()),
+        ),
     ];
     for (text, name, expected) in cases {
         assert_eq!(&column_description(text, name), expected, "{text}");

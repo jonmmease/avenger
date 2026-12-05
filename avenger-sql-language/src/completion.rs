@@ -164,6 +164,18 @@ impl Items {
     }
 
     fn simple(&mut self, label: String, kind: CompletionKind, detail: Option<String>, rank: u8) {
+        self.described(label, kind, detail, None, rank);
+    }
+
+    /// An item that inserts its label, with `documentation`, such as the description of a table.
+    fn described(
+        &mut self,
+        label: String,
+        kind: CompletionKind,
+        detail: Option<String>,
+        documentation: Option<String>,
+        rank: u8,
+    ) {
         self.push(CompletionItem {
             filter: None,
             sort: sort(rank, &label),
@@ -171,7 +183,7 @@ impl Items {
             label,
             kind,
             detail,
-            documentation: None,
+            documentation,
         });
     }
 }
@@ -770,15 +782,14 @@ impl Document {
                 .join(".");
             let description = (self.catalog.definition(&table.names))
                 .and_then(|definition| definition.description);
-            items.push(CompletionItem {
-                filter: None,
-                sort: sort(rank::COLUMN, &label),
-                insert: label.clone(),
+            let detail = Some(format!("{} columns", table.schema().fields().len()));
+            items.described(
                 label,
-                kind: CompletionKind::Table,
-                detail: Some(format!("{} columns", table.schema().fields().len())),
-                documentation: description,
-            });
+                CompletionKind::Table,
+                detail,
+                description,
+                rank::COLUMN,
+            );
         }
         // The tables and views that the statements of the script before `start` define: a data
         // script's, and a chart script's own tables of files.
@@ -792,15 +803,14 @@ impl Document {
                 .join(".");
             let detail = (definition.schema.as_ref())
                 .map(|schema| format!("{} columns", schema.fields().len()));
-            items.push(CompletionItem {
-                filter: None,
-                sort: sort(rank::COLUMN, &label),
-                insert: label.clone(),
+            let description = definition.description.clone();
+            items.described(
                 label,
-                kind: CompletionKind::Table,
+                CompletionKind::Table,
                 detail,
-                documentation: definition.description.clone(),
-            });
+                description,
+                rank::COLUMN,
+            );
         }
         // The pipe `WITH` names and the temporary tables in scope, as the analysis knows them.
         for name in scope.iter().flat_map(|scope| &scope.queries) {

@@ -164,6 +164,11 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
         .filter(|token| usize::from(token.range.start()) >= line_start)
         .find(solid)
         .filter(|_| !blank);
+    let second = first.and_then(|first| {
+        (tokens.iter())
+            .filter(|token| token.range.start() >= first.range.end())
+            .find(solid)
+    });
     let before: Vec<&Token> = (tokens.iter())
         .filter(|token| usize::from(token.range.end()) <= line_start)
         .filter(solid)
@@ -375,8 +380,10 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
         return Some(base + PIPE);
     }
     // The `ALTER COLUMN` of an `ALTER TABLE`, after the comma of the one before it, takes the
-    // depth of its statement.
-    if first.is_some_and(|first| is_word(text, first, "ALTER")) {
+    // depth of its statement. A column named `alter` in a list is an item of the list.
+    if first.is_some_and(|first| is_word(text, first, "ALTER"))
+        && second.is_some_and(|second| is_word(text, second, "COLUMN"))
+    {
         return Some(base);
     }
     // The items of a pipe operator's list, or of its clause's, [`INDENT`] deeper than the `|>`.

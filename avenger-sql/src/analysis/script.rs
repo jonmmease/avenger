@@ -40,7 +40,7 @@ use super::{
 };
 use crate::{
     catalog::same_path,
-    data::column_list,
+    data::{column_list, ColumnDef},
     library::{form::coercion, Ty},
     types,
 };
@@ -953,11 +953,7 @@ impl Pass<'_> {
         }
         // A column with an error leaves the list, and the table keeps its other columns, so its
         // reads add no errors.
-        let columns = create.column_list().map(|list| {
-            (column_list(&list, &mut self.diagnostics).into_iter())
-                .map(|column| column.typed())
-                .collect::<Vec<_>>()
-        });
+        let columns = (create.column_list()).map(|list| column_list(&list, &mut self.diagnostics));
         let rows = match (create.query(), columns) {
             (Some(query), columns) => {
                 let rows = self.query(&query);
@@ -1020,9 +1016,7 @@ impl Pass<'_> {
             );
             return StatementPlan::Definition;
         };
-        let columns: Vec<_> = (column_list(&list, &mut self.diagnostics).into_iter())
-            .map(|column| column.typed())
-            .collect();
+        let columns = column_list(&list, &mut self.diagnostics);
         let Some(query) = create.query() else {
             self.error(
                 range,
@@ -1084,25 +1078,22 @@ impl Pass<'_> {
     }
 
     /// The rows of the empty table of `columns`, or `None` with an error at `range`.
-    fn empty_table(
-        &mut self,
-        columns: &[(String, DataType, TextRange)],
-        range: TextRange,
-    ) -> Option<Rows> {
+    fn empty_table(&mut self, columns: &[ColumnDef], range: TextRange) -> Option<Rows> {
         let exprs: Vec<Expr> = (columns.iter())
-            .map(|(name, ty, _)| {
-                cast(Expr::Literal(ScalarValue::Null, None), ty.clone()).alias(name)
+            .map(|column| {
+                let ty = column.field.data_type().clone();
+                cast(Expr::Literal(ScalarValue::Null, None), ty).alias(column.field.name())
             })
             .collect();
         let plan = LogicalPlanBuilder::empty(false)
             .project(exprs)
             .and_then(|b| b.build());
         let cols = (columns.iter())
-            .map(|(name, _, at)| Col {
-                name: name.clone(),
-                column: Column::from_name(name),
-                definition: Some(*at),
-                description: None,
+            .map(|column| Col {
+                name: column.field.name().clone(),
+                column: Column::from_name(column.field.name()),
+                definition: Some(column.range),
+                description: column.description.as_deref().map(Arc::from),
             })
             .collect();
         match plan {
@@ -1168,9 +1159,7 @@ impl Pass<'_> {
                     self.waiting_tables.push(name);
                     return;
                 };
-                let columns: Vec<_> = (column_list(&list, &mut self.diagnostics).into_iter())
-                    .map(|column| column.typed())
-                    .collect();
+                let columns = column_list(&list, &mut self.diagnostics);
                 if let Some(rows) = self.empty_table(&columns, create.syntax().text_range()) {
                     self.temp_tables.push(WithName {
                         name,
@@ -1184,11 +1173,13 @@ impl Pass<'_> {
         }
     }
 
-    /// `rows` with the names and the types of `columns`, by place.
+    /// `rows` with the names and the types of `columns`, by place. Each column keeps the
+    /// description of the column of `rows` at its place, which a description of the list
+    /// replaces.
     pub(super) fn typed_columns(
         &mut self,
         rows: Rows,
-        columns: &[(String, DataType, TextRange)],
+        columns: &[ColumnDef],
         range: TextRange,
     ) -> Rows {
         if rows.columns.len() != columns.len() {
@@ -1202,14 +1193,24 @@ impl Pass<'_> {
             );
             return rows.fail();
         }
+        let carried: Vec<Option<Arc<str>>> = (rows.columns.iter())
+            .map(|col| col.description.clone())
+            .collect();
         let items = (rows.columns.iter().zip(columns))
-            .map(|(col, (name, ty, at))| super::rows::Item::Compute {
-                name: name.clone(),
-                expr: cast(Expr::Column(col.column.clone()), ty.clone()),
-                definition: Some(*at),
+            .map(|(col, column)| super::rows::Item::Compute {
+                name: column.field.name().clone(),
+                expr: cast(
+                    Expr::Column(col.column.clone()),
+                    column.field.data_type().clone(),
+                ),
+                definition: Some(column.range),
             })
             .collect();
-        self.projected(rows, items, false, false, range)
+        let mut rows = self.projected(rows, items, false, false, range);
+        for ((col, carried), column) in rows.columns.iter_mut().zip(carried).zip(columns) {
+            col.description = column.description.as_deref().map(Arc::from).or(carried);
+        }
+        rows
     }
 
     /// The rows of the temporary table `names`, or of a table argument of a table function.
