@@ -611,6 +611,7 @@ impl Pass<'_> {
     pub(super) fn wait(&mut self, stmt: &ast::Stmt) {
         let statement = self.statement;
         self.marks.retain(|mark| mark.statement != statement);
+        self.facets.retain(|facet| facet.statement != statement);
         self.missing.clear();
         match stmt {
             ast::Stmt::DeclareStmt(declare) if !super::selection::declares_selection(declare) => {

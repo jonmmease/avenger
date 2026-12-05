@@ -43,7 +43,7 @@ use datafusion::{
 
 pub use data::analyze_data;
 pub(crate) use data::{script_targets, StatementTarget};
-pub use events::EventMark;
+pub use events::{EventFacet, EventMark};
 pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
     MatchRecognizePart, Model, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
@@ -164,6 +164,9 @@ pub struct Analysis {
     /// The marks of the script that have an `id`, in the order of the text: a read of
     /// [`EVENTS`] holds the fields of those that its statement names in `keys` and `inverted`.
     pub event_marks: Vec<EventMark>,
+    /// The facets of the script that have an `id`, in the order of the text: a read of
+    /// [`EVENTS`] holds the fields of those that its statement names in `facet`.
+    pub event_facets: Vec<EventFacet>,
     /// What the script's charts write and what its statements read of the names that its parts
     /// share, in the order of their kinds: each tool and each widget that writes a selection,
     /// each read of a selection, and each widget that sets a variable. They tell the parts of
@@ -798,7 +801,7 @@ pub fn analyze(
     // statement waits, so a script that names no mark below a read has one round. Where the
     // records stop and a statement still waits, the result is a round in which a missing record
     // is an error.
-    let mut records = Vec::new();
+    let mut records = events::Records::default();
     let mut strict = false;
     let mut rounds = 0;
     let round = loop {
@@ -816,8 +819,7 @@ pub fn analyze(
         if strict || settled {
             break round;
         }
-        let grew =
-            (round.records.iter()).any(|mark| !records.iter().any(|known| known.call == mark.call));
+        let grew = round.records.grew(&records);
         strict = (round.waits > 0 && !grew) || rounds > limit;
         records = round.records;
     };
@@ -863,6 +865,7 @@ pub fn analyze(
         shared,
         event_reads: (pass.event_reads.iter()).map(|(_, range)| *range).collect(),
         event_marks: pass.marks,
+        event_facets: pass.facets,
     }
 }
 
@@ -875,8 +878,8 @@ struct Round<'a> {
     /// The number of the statements that wait for the record of a mark below them, or for a name
     /// that such a statement defines.
     waits: usize,
-    /// The marks of the statements that the round analyzed without an error.
-    records: Vec<EventMark>,
+    /// The marks and the facets of the statements that the round analyzed without an error.
+    records: events::Records,
 }
 
 impl<'a> Round<'a> {
@@ -889,11 +892,11 @@ impl<'a> Round<'a> {
         catalog: &'a dyn Catalog,
         library: &'a Library,
         options: &'a Options,
-        known: &[EventMark],
+        known: &events::Records,
         strict: bool,
     ) -> Self {
         let mut pass = Pass::new(root, catalog, library, options);
-        pass.known = known.to_vec();
+        pass.known = known.clone();
         pass.strict = strict;
         let mut round = Round {
             pass,
@@ -901,7 +904,7 @@ impl<'a> Round<'a> {
             plan: None,
             data: DataScript::default(),
             waits: 0,
-            records: Vec::new(),
+            records: events::Records::default(),
         };
         let Some(stmts) = stmts else {
             round.pass.error(
@@ -936,7 +939,9 @@ impl<'a> Round<'a> {
                 continue;
             }
             let marks = pass.marks.iter().filter(|mark| mark.statement == index);
-            round.records.extend(marks.cloned());
+            round.records.marks.extend(marks.cloned());
+            let facets = pass.facets.iter().filter(|facet| facet.statement == index);
+            round.records.facets.extend(facets.cloned());
             for planned in planned {
                 if let StatementPlan::Query(query) = &planned {
                     round.plan = Some(query.clone());
@@ -992,13 +997,16 @@ pub(crate) struct Pass<'a> {
     /// scan and the range of each read.
     events: Option<Arc<dyn datafusion::catalog::TableProvider>>,
     event_reads: Vec<(datafusion::common::TableReference, TextRange)>,
-    /// The marks with an `id` of the statements so far, whose fields a read of the events holds.
+    /// The marks and the facets with an `id` of the statements so far, whose fields a read of
+    /// the events holds.
     marks: Vec<EventMark>,
-    /// The ids that the mark calls of the script write, each with the index of its statement.
-    written_ids: Vec<(String, usize)>,
-    /// The marks that the round before this one recorded, of which a read holds those of the
-    /// statements below it, and whether a read of this round holds one.
-    known: Vec<EventMark>,
+    facets: Vec<EventFacet>,
+    /// The ids that the mark calls and the facet calls of the script write, each with the index
+    /// of its statement.
+    written_ids: Vec<(String, usize, events::Part)>,
+    /// The marks and the facets that the round before this one recorded, of which a read holds
+    /// those of the statements below it, and whether a read of this round holds one.
+    known: events::Records,
     used_known: bool,
     /// Whether a missing record of a mark below a read is an error, and not a wait.
     strict: bool,
@@ -1110,8 +1118,9 @@ impl<'a> Pass<'a> {
             events: None,
             event_reads: Vec::new(),
             marks: Vec::new(),
+            facets: Vec::new(),
             written_ids: Vec::new(),
-            known: Vec::new(),
+            known: events::Records::default(),
             used_known: false,
             strict: false,
             waited: false,

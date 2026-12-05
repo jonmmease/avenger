@@ -54,6 +54,9 @@ pub const INVERTED_TEXTS: &str = "inverted_texts";
 /// The struct column of a read of the table, which holds the keys of the instance under the
 /// pointer in a field of its mark, from [`KEY_TEXTS`].
 pub const KEYS: &str = "keys";
+/// The struct column of a read of the table, which holds the key of the panel under the pointer
+/// in a field of its facet, from [`FACET_TEXTS`].
+pub const FACET: &str = "facet";
 /// The struct column of a read of the table, which holds the position of the pointer in a field
 /// of each mark of the plot, from [`INVERTED_TEXTS`].
 pub const INVERTED: &str = "inverted";
