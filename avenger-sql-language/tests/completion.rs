@@ -697,9 +697,24 @@ fn the_items_of_each_kind_come_together() {
 }
 
 #[test]
-fn a_selection_completes_its_option_and_the_values_of_its_option() {
+fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
     let (completions, _) = complete("DECLARE brush SELECTION OPTIONS ($0);\nFROM penguins");
-    assert_eq!(labels(&completions, CompletionKind::Option), ["resolution"]);
+    assert_eq!(
+        labels(&completions, CompletionKind::Option),
+        ["description", "resolution"]
+    );
+    // A variable, a function, and a column take the one option `description`.
+    for text in [
+        "DECLARE n INT64 OPTIONS ($0);\nFROM penguins",
+        "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x);\nFROM penguins",
+    ] {
+        let (completions, _) = complete(text);
+        assert_eq!(
+            labels(&completions, CompletionKind::Option),
+            ["description"],
+            "{text}"
+        );
+    }
     let (completions, _) =
         complete("DECLARE brush SELECTION OPTIONS (resolution = $0);\nFROM penguins");
     assert_eq!(

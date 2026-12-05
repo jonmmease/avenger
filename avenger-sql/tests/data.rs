@@ -130,10 +130,18 @@ fn the_table_of_options_holds_the_options_of_files_tables_and_selections() {
         file_option("compression").unwrap().formats,
         [Format::Csv, Format::Json]
     );
-    assert_eq!(
-        file_option("description").unwrap().place,
-        OptionPlace::Table
-    );
+    let description = file_option("description").unwrap();
+    for place in [
+        OptionPlace::Table,
+        OptionPlace::Column,
+        OptionPlace::Function,
+        OptionPlace::Module,
+        OptionPlace::Variable,
+        OptionPlace::Selection,
+        OptionPlace::Constant,
+    ] {
+        assert!(description.places.contains(&place), "{place:?}");
+    }
     for name in [
         "max_staleness",
         "metadata_cache_mode",
@@ -778,6 +786,21 @@ fn options_are_checked_against_the_table_of_options() {
             "LOAD DATA OVERWRITE t OPTIONS (format = 'CSV') FROM FILES (format = 'CSV', uris = ['a.csv'])",
             "format",
             "format is an option of files, which goes in the FROM FILES (...) after OPTIONS",
+        ),
+        (
+            "CREATE EXTERNAL TABLE t (a INT64 OPTIONS (color = 'red')) OPTIONS (format = 'CSV', uris = ['a.csv'])",
+            "color",
+            "Unknown option color",
+        ),
+        (
+            "CREATE EXTERNAL TABLE t (a INT64 OPTIONS (description = 1)) OPTIONS (format = 'CSV', uris = ['a.csv'])",
+            "1",
+            "Option description takes STRING; found INT64",
+        ),
+        (
+            "CREATE EXTERNAL TABLE t (a INT64 OPTIONS (format = 'CSV')) OPTIONS (format = 'CSV', uris = ['a.csv'])",
+            "format",
+            "format is an option of files, which a column doesn't read",
         ),
         (
             "CREATE VIEW v OPTIONS (uris = ['a.csv']) AS (FROM t)",
