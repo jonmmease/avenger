@@ -1097,3 +1097,34 @@ ALTER TABLE orders ALTER COLUMN region SET OPTIONS (description = 'The region')"
         [("region".to_string(), "The region".to_string())]
     );
 }
+
+#[test]
+fn a_view_keeps_the_descriptions_of_the_columns_that_its_query_carries() {
+    let text = "CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['o.csv']);
+ALTER TABLE orders ALTER COLUMN region SET OPTIONS (description = 'The region');
+CREATE VIEW totals AS (FROM orders |> AGGREGATE SUM(amount) AS total GROUP BY region)";
+    let analysis = analyze(text, &with_files(text, MemoryCatalog::new()));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let catalog = ProjectCatalog::new(Arc::new(MemoryCatalog::new()))
+        .with_analysis("data/orders.sql", &analysis);
+    // A chart script reads the description through the view.
+    let chart = "FROM totals |> WHERE region = 'a'";
+    let parse = avenger_sql_syntax::parse(chart);
+    let analysis = avenger_sql::analyze(&parse.syntax(), &catalog, library(), &Options::default());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let region = (analysis.model.names.iter())
+        .rfind(|name| &chart[name.range] == "region")
+        .unwrap();
+    let avenger_sql::analysis::Definition::Column(column) = &region.definition else {
+        panic!("{:?}", region.definition);
+    };
+    assert_eq!(column.description.as_deref(), Some("The region"));
+}

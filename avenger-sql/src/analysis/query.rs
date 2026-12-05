@@ -1,7 +1,7 @@
 //! Queries: the sources of a `FROM` clause, and the pipe operators, each a step over the rows of
 //! the operators before it.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use avenger_sql_syntax::{
     ast::{self, AstNode, LiteralKind},
@@ -536,6 +536,7 @@ impl Pass<'_> {
                         name: column.clone(),
                         column: Column::new(Some(qualifier.clone()), column),
                         definition: Some(path_range),
+                        description: described(&defined.column_descriptions, column),
                     })
                     .collect();
                 let vars = vec![RangeVar {
@@ -546,7 +547,8 @@ impl Pass<'_> {
                 }];
                 return Rows::failed(columns, vars);
             };
-            return self.scan_table(table, path_range, name, definition);
+            let descriptions = defined.column_descriptions;
+            return self.scan_table(table, &descriptions, path_range, name, definition);
         }
         if (self.later_tables.iter()).any(|later| same_path(later, names)) {
             self.error(
@@ -563,7 +565,12 @@ impl Pass<'_> {
             range: path_range,
         });
         match self.catalog.table(names) {
-            Some(table) => self.scan_table(table, path_range, name, definition),
+            Some(table) => {
+                let descriptions = (self.catalog.definition(names))
+                    .map(|definition| definition.column_descriptions)
+                    .unwrap_or_default();
+                self.scan_table(table, &descriptions, path_range, name, definition)
+            }
             // The built-in table of one row and no columns, which every other table of its
             // name comes before.
             None if matches!(names, [single] if single.eq_ignore_ascii_case(super::ONE_ROW)) => {
@@ -583,10 +590,12 @@ impl Pass<'_> {
         }
     }
 
-    /// The rows of a scan of `table`, read at `path_range`, with the range variable `name`.
+    /// The rows of a scan of `table`, read at `path_range`, with the range variable `name`, whose
+    /// columns have the descriptions `descriptions`.
     fn scan_table(
         &mut self,
         table: Table,
+        descriptions: &[(String, String)],
         path_range: TextRange,
         name: String,
         definition: TextRange,
@@ -616,6 +625,7 @@ impl Pass<'_> {
                 name: field.name().clone(),
                 column: Column::new(Some(qualifier.clone()), field.name()),
                 definition: Some(path_range),
+                description: described(descriptions, field.name()),
             })
             .collect();
         let vars = vec![RangeVar {
@@ -677,6 +687,7 @@ impl Pass<'_> {
                 name: col.name.clone(),
                 column: Column::new(Some(qualifier), field),
                 definition: col.definition,
+                description: col.description.clone(),
             });
         }
         let fields = columns.split_off(inner.columns.len());
@@ -1057,6 +1068,11 @@ impl Pass<'_> {
                     let planned = expr.and_then(|expr| self.expr(&expr, scope));
                     items.push(match planned {
                         Some(Expr::Column(column)) if column.name == name => Item::Carry(Col {
+                            description: rows::carried_description(
+                                &rows.columns,
+                                &rows.vars,
+                                &Expr::Column(column.clone()),
+                            ),
                             name,
                             column,
                             definition,
@@ -1723,6 +1739,13 @@ impl Pass<'_> {
             }
         }
         let group_keys: Vec<Expr> = groups.iter().filter_map(|g| g.expr.clone()).collect();
+        // A key that is a column of the input, as it is, keeps the column's description.
+        let group_descriptions: Vec<Option<Arc<str>>> = (groups.iter())
+            .map(|group| {
+                (group.expr.as_ref())
+                    .and_then(|expr| rows::carried_description(&rows.columns, &rows.vars, expr))
+            })
+            .collect();
         // `HAVING MAX` and `HAVING MIN` take the extreme of each grouping set over its own keys,
         // so the rows of grouping sets expand to a copy for each set.
         let having = (op.aggregate_items()).any(|item| {
@@ -1831,6 +1854,7 @@ impl Pass<'_> {
                 name: output.name.clone(),
                 column: Column::from_name(output.name.clone()),
                 definition: output.definition,
+                description: None,
             })
             .collect();
         let failed = || Rows::failed(names.clone(), Vec::new());
@@ -1988,6 +2012,7 @@ impl Pass<'_> {
             }
         };
         let mut projection = Vec::new();
+        let mut keys = Vec::new();
         for (number, group) in groups.iter().enumerate() {
             let expr = group.expr.as_ref().expect("a group");
             // An expanded aggregate groups by the number of the set, then each group expression.
@@ -1999,12 +2024,15 @@ impl Pass<'_> {
                     .expect("a group expression"),
             };
             let column = output[index].clone();
+            let key = Col {
+                name: group.name.clone(),
+                column: column.clone(),
+                definition: group.definition,
+                description: group_descriptions[number].clone(),
+            };
+            keys.push(key.clone());
             projection.push(match expr {
-                Expr::Column(c) if c.name == group.name => Item::Carry(Col {
-                    name: group.name.clone(),
-                    column,
-                    definition: group.definition,
-                }),
+                Expr::Column(c) if c.name == group.name => Item::Carry(key),
                 _ => Item::Compute {
                     name: group.name.clone(),
                     expr: Expr::Column(column),
@@ -2053,7 +2081,8 @@ impl Pass<'_> {
                 definition: item.definition,
             });
         }
-        let aggregated = Rows::new(plan, Vec::new(), Vec::new());
+        // The keys, by which a projection of a key under another name keeps its description.
+        let aggregated = Rows::new(plan, keys, Vec::new());
         let mut rows = self.projected(aggregated, projection, false, false, range);
         rows.order = (groups.iter().chain(&items).zip(&rows.columns))
             .filter_map(|(output, col)| {
@@ -2227,4 +2256,12 @@ impl Pass<'_> {
             items: printed,
         });
     }
+}
+
+/// The description of the column `name` among `descriptions`, the descriptions of the columns of
+/// a table.
+fn described(descriptions: &[(String, String)], name: &str) -> Option<Arc<str>> {
+    (descriptions.iter())
+        .find(|(column, _)| column.eq_ignore_ascii_case(name))
+        .map(|(_, description)| Arc::from(description.as_str()))
 }

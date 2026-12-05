@@ -18,7 +18,7 @@
 //! operator that keeps the order carries them through as columns of the plan, and the sort
 //! happens at a `LIMIT` and at the end of a statement.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use avenger_sql_syntax::TextRange;
 use datafusion::{
@@ -38,6 +38,9 @@ pub(crate) struct Col {
     /// The column of the plan.
     pub column: Column,
     pub definition: Option<TextRange>,
+    /// The description of the column of a table that the column carries, through reads,
+    /// renames, and the operators that pass it on as it is. A computed column has none.
+    pub description: Option<Arc<str>>,
 }
 
 /// A range variable, and the columns of its row.
@@ -97,6 +100,7 @@ impl Item {
                 name: name.clone(),
                 column: Column::from_name(name),
                 definition: *definition,
+                description: None,
             },
         }
     }
@@ -198,6 +202,28 @@ pub(crate) fn plan_name(name: &str, index: usize) -> String {
     }
 }
 
+/// The description of the column of `columns` or of the range variables `vars` that `expr` is,
+/// when it is one column as it is, such as the expression of a rename. A computed expression
+/// describes no column.
+pub(crate) fn carried_description(
+    columns: &[Col],
+    vars: &[RangeVar],
+    expr: &Expr,
+) -> Option<Arc<str>> {
+    let mut expr = expr;
+    while let Expr::Alias(alias) = expr {
+        expr = &alias.expr;
+    }
+    let Expr::Column(column) = expr else {
+        return None;
+    };
+    (columns
+        .iter()
+        .chain(vars.iter().flat_map(|var| var.columns.iter())))
+    .find(|col| col.column == *column)
+    .and_then(|col| col.description.clone())
+}
+
 /// The rows of a projection of `items` over `rows`, which keeps the range variables when `vars`
 /// holds and the order when `order` holds, carrying their columns as hidden columns. A
 /// projection with window functions computes them in a window node first, and ends the order.
@@ -230,6 +256,7 @@ pub(crate) fn project(
                 expr,
                 definition,
             } => {
+                let description = carried_description(&rows.columns, &rows.vars, &expr);
                 let field = plan_name(&name, index);
                 let mut q = qualifier
                     .get_or_insert_with(|| qualifiers.fresh("_"))
@@ -244,6 +271,7 @@ pub(crate) fn project(
                     name,
                     column,
                     definition,
+                    description,
                 });
             }
         }
