@@ -1,16 +1,455 @@
-//! The reads of the built-in table of events, [`super::EVENTS`]: the check of the queries that do
-//! not run incrementally.
+//! The reads of the built-in table of events, [`super::EVENTS`]: the marks whose fields a read
+//! holds in its struct columns, the fields as casts of the text of the log, and the check of the
+//! queries that do not run incrementally.
 
 use std::collections::HashSet;
 
+use avenger_chart::{events, layer::CoordKind, lump, span};
+use avenger_sql_syntax::{
+    ast::{self, AstNode},
+    SyntaxNode, TextRange,
+};
 use datafusion::{
-    common::tree_node::TreeNodeRecursion,
-    logical_expr::{LogicalPlan, TableScan},
+    arrow::{
+        compute::can_cast_types,
+        datatypes::{DataType, Field},
+    },
+    common::{tree_node::TreeNodeRecursion, Column, TableReference},
+    functions::core::expr_fn as core,
+    functions_nested::expr_fn::{array_element, array_position},
+    logical_expr::{lit, try_cast, when, Expr, LogicalPlan, TableScan},
 };
 
-use super::{Diagnostic, Pass, Statement, StatementPlan};
+use super::{
+    expr::Scope,
+    lifting::{self, Written},
+    selection::named,
+    Diagnostic, Pass, Statement, StatementPlan,
+};
+use crate::library::{Family, Library};
+
+/// A struct column of the table of events, which has a field for each part of the charts that a
+/// statement names in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StructColumn {
+    /// The values of the keys of the instance under the pointer, by the `id` of its mark.
+    Keys,
+    /// The position of the pointer through the scales of a mark, by the `id` of the mark.
+    Inverted,
+}
+
+impl StructColumn {
+    const ALL: [Self; 2] = [Self::Keys, Self::Inverted];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Keys => events::KEYS,
+            Self::Inverted => events::INVERTED,
+        }
+    }
+
+    /// The struct column of the name `name`, without regard to case.
+    pub(super) fn of(name: &str) -> Option<Self> {
+        (Self::ALL.into_iter()).find(|column| column.name().eq_ignore_ascii_case(name))
+    }
+}
+
+/// A mark of a script that has an `id`, whose fields a read of the events holds: the struct of
+/// its keys in `keys`, and the struct of its position in `inverted`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventMark {
+    pub id: String,
+    /// The index of the statement of the mark's call.
+    pub statement: usize,
+    /// The range of the call.
+    pub call: TextRange,
+    /// The keys of the mark, each with the type of its column.
+    pub keys: Vec<(String, DataType)>,
+    /// The positional channels of the mark's coordinate system, each with the type of its field
+    /// of `inverted`.
+    pub positions: Vec<(String, DataType)>,
+}
+
+impl EventMark {
+    /// The type of the field of the mark in the struct column `column` of a read of the events,
+    /// `keys` or `inverted`, without regard to case: the struct of its keys or of its position.
+    /// `None` for another name, and for the keys of a mark without keys.
+    pub fn field_type(&self, column: &str) -> Option<DataType> {
+        let fields = match StructColumn::of(column)? {
+            StructColumn::Keys => &self.keys,
+            StructColumn::Inverted => &self.positions,
+        };
+        let fields: Vec<Field> = (fields.iter())
+            .map(|(name, ty)| Field::new(name, ty.clone(), true))
+            .collect();
+        (!fields.is_empty()).then(|| DataType::Struct(fields.into()))
+    }
+}
+
+/// The name after a struct column in a path of a statement, as `bars` in `keys.bars`.
+#[derive(Clone, Debug)]
+pub(super) struct Named {
+    pub column: StructColumn,
+    pub id: String,
+    /// The range of the name of the column.
+    pub column_at: TextRange,
+    /// The range of the name after it.
+    pub at: TextRange,
+}
+
+/// The names after the struct columns in the paths of `statement`. The column is the first name
+/// of its path, or the second, after a range variable or a variable of a pattern. A path of a
+/// wildcard, as `keys.bars.*`, is a path too.
+pub(super) fn named_parts(statement: &SyntaxNode) -> Vec<Named> {
+    let mut found = Vec::new();
+    for path in statement.descendants().filter_map(ast::Path::cast) {
+        let refs: Vec<ast::NameRef> = path.name_refs().collect();
+        for place in 0..2 {
+            let (Some(column), Some(id)) = (refs.get(place), refs.get(place + 1)) else {
+                break;
+            };
+            let (Some(name), Some(id_text)) = (column.text(), id.text()) else {
+                continue;
+            };
+            if let Some(kind) = StructColumn::of(&name) {
+                found.push(Named {
+                    column: kind,
+                    id: id_text,
+                    column_at: column.syntax().text_range(),
+                    at: id.syntax().text_range(),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The ids that the mark calls of `statements` write, each with the index of its statement.
+pub(super) fn written_ids(statements: &[ast::Stmt], library: &Library) -> Vec<(String, usize)> {
+    let mut found = Vec::new();
+    for (index, statement) in statements.iter().enumerate() {
+        for call in (statement.syntax().descendants()).filter_map(ast::CallExpr::cast) {
+            let names = call.path().and_then(|path| path.names());
+            let mark = matches!(names.as_deref(), Some([name])
+                if library.get(name).is_some_and(|function| function.family == Family::Mark));
+            let id = named(call.arg_list().as_ref(), "id").and_then(|id| match id {
+                ast::Expr::Literal(literal) => literal.string_value(),
+                _ => None,
+            });
+            if let (true, Some(id)) = (mark, id) {
+                found.push((id, index));
+            }
+        }
+    }
+    found
+}
+
+/// The type of a field of `inverted` for a channel whose column has the type `column`: a
+/// floating-point number for a numeric column, also behind a bin, a timestamp for a date, and
+/// the type of the column for another. A channel that its mark does not write has `None`.
+fn position_type(column: Option<DataType>) -> DataType {
+    let Some(column) = column else {
+        return DataType::Float64;
+    };
+    let values = match &column {
+        ty if span::is_span(ty) => span::values_type(ty),
+        ty if lump::is_lump(ty) => lump::values_type(ty),
+        DataType::Dictionary(_, values) => values.as_ref().clone(),
+        ty => ty.clone(),
+    };
+    match values {
+        ty if ty.is_numeric() => DataType::Float64,
+        DataType::Null => DataType::Float64,
+        DataType::Date32 | DataType::Date64 => events::timestamp(),
+        ty => ty,
+    }
+}
+
+/// The names of the positional channels of the coordinate system `coord`, in the order of its
+/// dimensions.
+fn positions(coord: CoordKind) -> [&'static str; 2] {
+    match coord {
+        CoordKind::Cartesian => ["x", "y"],
+        CoordKind::Polar => ["theta", "radius"],
+        CoordKind::Geo => ["longitude", "latitude"],
+    }
+}
+
+/// The ids of `marks`, each once, as a list in a message.
+fn listed(marks: &[EventMark]) -> String {
+    let mut ids: Vec<String> = Vec::new();
+    for mark in marks {
+        let id = format!("`{}`", mark.id);
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    match ids.as_slice() {
+        [] => "the statements above it define no mark with an `id`".to_string(),
+        [only] => format!("the mark with an `id` above it is {only}"),
+        [rest @ .., last] => format!(
+            "the marks with an `id` above it are {} and {last}",
+            rest.join(", ")
+        ),
+    }
+}
 
 impl Pass<'_> {
+    /// Records the mark call `function` at `range`, whose arguments are `list` and whose channels
+    /// are `written`, when it has an `id`: the `id` that it writes, or `generated`. A call that
+    /// lifts plans its arguments again, and the later plan replaces the record of the call.
+    pub(super) fn event_mark(
+        &mut self,
+        function: &str,
+        list: Option<&ast::ArgList>,
+        generated: Option<&str>,
+        written: &[Written],
+        scope: Scope,
+        range: TextRange,
+    ) {
+        let literal = |expr: ast::Expr| match expr {
+            ast::Expr::Literal(literal) => literal.string_value(),
+            _ => None,
+        };
+        let id = named(list, "id")
+            .and_then(literal)
+            .or_else(|| generated.map(String::from));
+        let Some(id) = id else {
+            return;
+        };
+        let lifted = lifting::lifts(written).then(|| lifting::lifted_names(written));
+        let keys: Vec<String> = match named(list, "keys") {
+            Some(ast::Expr::ArrayExpr(array)) => array.exprs().filter_map(literal).collect(),
+            _ => Vec::new(),
+        };
+        // The type of a key's column, as the check of the keys reads it. A key that is no
+        // column of the mark's rows has its error there, and no field.
+        let keys = (keys.into_iter())
+            .filter_map(|key| {
+                let rows = scope.schema?;
+                let data_type = match &lifted {
+                    Some(columns) => {
+                        let (value, _) = columns.iter().find(|(_, column)| *column == key)?;
+                        self.type_of(value, scope)?
+                    }
+                    None => {
+                        let field = rows.field_with_unqualified_name(&key).ok()?;
+                        field.data_type().clone()
+                    }
+                };
+                Some((key, data_type))
+            })
+            .collect();
+        let coord = avenger_chart::functions::mark(function)
+            .map_or(CoordKind::Cartesian, |mark| mark.coord);
+        let positions = (positions(coord).into_iter())
+            .map(|channel| {
+                let column = (written.iter())
+                    .find(|value| value.channel == channel)
+                    .and_then(|value| self.type_of(&value.value, scope));
+                (channel.to_string(), position_type(column))
+            })
+            .collect();
+        let mark = EventMark {
+            id,
+            statement: self.statement,
+            call: range,
+            keys,
+            positions,
+        };
+        match self.marks.iter_mut().find(|known| known.call == range) {
+            Some(known) => *known = mark,
+            None => self.marks.push(mark),
+        }
+    }
+
+    /// The struct columns of a read of the events under the scan name `qualifier`, each with the
+    /// expression of its struct over the columns of the log: for each mark that the statement
+    /// names in the column, a field of the mark. A column in which the statement names no mark
+    /// is not a column of the read.
+    pub(super) fn struct_columns(
+        &mut self,
+        qualifier: &TableReference,
+    ) -> Vec<(StructColumn, Expr)> {
+        let mut columns = Vec::new();
+        for column in StructColumn::ALL {
+            let names: Vec<Named> = (self.named.iter())
+                .filter(|named| named.column == column)
+                .cloned()
+                .collect();
+            let mut fields: Vec<(String, Expr)> = Vec::new();
+            for name in names {
+                if fields
+                    .iter()
+                    .any(|(id, _)| id.eq_ignore_ascii_case(&name.id))
+                {
+                    continue;
+                }
+                if let Some(field) = self.mark_field(column, &name, qualifier) {
+                    fields.push(field);
+                }
+            }
+            if fields.is_empty() {
+                continue;
+            }
+            let args = (fields.into_iter())
+                .flat_map(|(id, value)| [lit(id), value])
+                .collect();
+            columns.push((column, core::named_struct(args)));
+        }
+        columns
+    }
+
+    /// The field of the mark that `name` names in `column`, with the `id` of the mark, or `None`
+    /// with the reason in `missing`, which is an error where the path of `name` then reads no
+    /// field.
+    fn mark_field(
+        &mut self,
+        column: StructColumn,
+        name: &Named,
+        qualifier: &TableReference,
+    ) -> Option<(String, Expr)> {
+        let marks: Vec<EventMark> = (self.marks.iter())
+            .filter(|mark| mark.id.eq_ignore_ascii_case(&name.id))
+            .cloned()
+            .collect();
+        let Some(first) = marks.first() else {
+            let below = (self.written_ids.iter()).find(|(id, statement)| {
+                id.eq_ignore_ascii_case(&name.id) && *statement >= self.statement
+            });
+            let message = match below {
+                Some((id, _)) => format!(
+                    "The mark `{id}` is not above this read of its events: a read holds the \
+                     fields of the marks of the statements above it"
+                ),
+                None => format!(
+                    "No mark has the id `{}`, which this path names in `{}`: {}",
+                    name.id,
+                    column.name(),
+                    listed(&self.marks)
+                ),
+            };
+            self.missing.push((name.clone(), message));
+            return None;
+        };
+        if let Some(other) = marks.iter().find(|mark| mark.id != first.id) {
+            self.error_once(
+                name.at,
+                format!(
+                    "The ids `{}` and `{}` of two marks differ only in case, and the name of a \
+                     field ignores case: give one of the marks another `id`",
+                    first.id, other.id
+                ),
+            );
+        }
+        let differ = marks
+            .iter()
+            .any(|mark| mark.keys != first.keys || mark.positions != first.positions);
+        if differ {
+            self.error_once(
+                name.at,
+                format!(
+                    "Two marks have the id `{}`, and their keys or their coordinate systems \
+                     differ, so the field has no one type: give one of the marks another `id`",
+                    first.id
+                ),
+            );
+        }
+        let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
+        // The cast of the text at `place` of the list `list` of the log. A text that the type
+        // does not read gives NULL, as the text of a row of another mark can be.
+        let cast = |list: &str, place: Expr, ty: &DataType| {
+            let text = array_element(log(list), place);
+            match can_cast_types(&DataType::Utf8, ty) {
+                true => try_cast(text, ty.clone()),
+                false => text,
+            }
+        };
+        let id = lit(first.id.clone());
+        let (set, fields) = match column {
+            StructColumn::Keys => {
+                if first.keys.is_empty() {
+                    let message = format!(
+                        "The mark `{}` has no keys, so `keys` has no field of it: give the mark \
+                         its keys, as `keys => ['id']`",
+                        first.id
+                    );
+                    self.missing.push((name.clone(), message));
+                    return None;
+                }
+                let fields: Vec<Expr> = (first.keys.iter().enumerate())
+                    .flat_map(|(index, (key, ty))| {
+                        [
+                            lit(key.clone()),
+                            cast(events::KEY_TEXTS, lit(index as i64 + 1), ty),
+                        ]
+                    })
+                    .collect();
+                (log(events::MARK).eq(id), fields)
+            }
+            StructColumn::Inverted => {
+                // The place of the mark among the layers of the plot under the pointer, whose
+                // positions are two texts for each layer.
+                let layer = datafusion::logical_expr::cast(
+                    array_position(log(events::PLOT_MARKS), id, lit(1_i64)),
+                    DataType::Int64,
+                );
+                let fields: Vec<Expr> = (first.positions.iter().enumerate())
+                    .flat_map(|(index, (channel, ty))| {
+                        let place = layer.clone() * lit(2_i64) - lit(1_i64 - index as i64);
+                        [
+                            lit(channel.clone()),
+                            cast(events::INVERTED_TEXTS, place, ty),
+                        ]
+                    })
+                    .collect();
+                (layer.clone().is_not_null(), fields)
+            }
+        };
+        let field = when(set, core::named_struct(fields)).end().ok()?;
+        Some((first.id.clone(), field))
+    }
+
+    /// Reports `message` at `range`, once for the two.
+    fn error_once(&mut self, range: TextRange, message: String) {
+        let known =
+            (self.diagnostics.iter()).any(|known| known.range == range && known.message == message);
+        if !known {
+            self.error(range, message);
+        }
+    }
+
+    /// After the pass over a statement whose errors start at `from`: where a path names in a
+    /// struct column a part that gave no field, the error of the path is the reason, at the
+    /// name. A path that reads a column of another table has no error, and keeps none.
+    pub(super) fn event_field_errors(&mut self, from: usize) {
+        for (name, message) in std::mem::take(&mut self.missing) {
+            let at = |known: &Diagnostic| known.range == name.column_at || known.range == name.at;
+            let Some(first) = (self.diagnostics.iter().skip(from)).position(at) else {
+                continue;
+            };
+            let mut place = 0;
+            self.diagnostics.retain(|known| {
+                place += 1;
+                place <= from || !at(known)
+            });
+            self.diagnostics
+                .insert(from + first, Diagnostic::new(name.at, message));
+        }
+    }
+
+    /// The help of a name `name` that a scope lacks, when it is a struct column of the events
+    /// and the script reads the events: the column holds the marks that its statement names.
+    pub(super) fn struct_column_help(&self, name: &str) -> Option<String> {
+        let column = StructColumn::of(name)?;
+        self.events.as_ref()?;
+        Some(format!(
+            ": a read of avenger.events has the column `{0}` in a statement that names a mark in \
+             it, as `{0}.bars`, so the statement that reads avenger.events names the mark",
+            column.name()
+        ))
+    }
+
     /// A warning at each read of the events of a plan of `statements` that doesn't split into
     /// fronts: the plan runs over every event of the log for each frame of events, so its cost
     /// grows with the session. A temporary table is part of the plans of the statements that
