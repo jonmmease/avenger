@@ -123,15 +123,27 @@ enum Command {
         /// The position: lines and columns from 1, columns in characters.
         at: String,
     },
-    /// List the names of the tables and the views that the project's data scripts register, with
-    /// their data scripts.
+    /// List the tables and the views that the project's data scripts define, with their kinds
+    /// and their data scripts: a query of `INFORMATION_SCHEMA.TABLES`, whose `avenger query`
+    /// command prints to standard error.
     Tables {
         /// A directory of the project. Without it, the current directory.
         #[arg(long)]
         project: Option<PathBuf>,
+        /// The most rows, or `all`. Without it, every row.
+        #[arg(long, value_parser = query::Limit::parse)]
+        limit: Option<query::Limit>,
+        /// The format of the rows: table, csv, json, parquet, or arrow. Without it, the extension
+        /// of `-o`, or a table.
+        #[arg(long = "output")]
+        format: Option<String>,
+        /// A file to write the rows to, in place of standard output.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
     },
-    /// Print the columns, the types, and the row counts of tables of the project: of the tables
-    /// named, or of every table.
+    /// Print the columns and the types of tables of the project: of the tables named, or of
+    /// every table. A query of `INFORMATION_SCHEMA.COLUMNS`, whose `avenger query` command prints
+    /// to standard error.
     Schema {
         /// The tables, as a data script names them, such as `cars` or `datasets.cars`. Without
         /// one, every table.
@@ -139,6 +151,16 @@ enum Command {
         /// A directory of the project. Without it, the current directory.
         #[arg(long)]
         project: Option<PathBuf>,
+        /// The most rows, or `all`. Without it, every row.
+        #[arg(long, value_parser = query::Limit::parse)]
+        limit: Option<query::Limit>,
+        /// The format of the rows: table, csv, json, parquet, or arrow. Without it, the extension
+        /// of `-o`, or a table.
+        #[arg(long = "output")]
+        format: Option<String>,
+        /// A file to write the rows to, in place of standard output.
+        #[arg(short, long)]
+        out: Option<PathBuf>,
     },
     /// Run a query in the project's session, as a chart script runs, and print its rows.
     Query {
@@ -429,9 +451,24 @@ pub fn main() -> ExitCode {
         }
         Command::Complete { at, limit } => runtime.block_on(assist::complete(&at, limit, &output)),
         Command::Signature { at } => runtime.block_on(assist::signature(&at, &output)),
-        Command::Tables { project } => runtime.block_on(data::tables(project.as_deref(), &output)),
-        Command::Schema { tables, project } => {
-            runtime.block_on(data::schema(&tables, project.as_deref(), &output))
+        Command::Tables {
+            project,
+            limit,
+            format,
+            out,
+        } => {
+            let options = data::options(project.as_deref(), limit, format, out);
+            runtime.block_on(data::tables(&options, &output))
+        }
+        Command::Schema {
+            tables,
+            project,
+            limit,
+            format,
+            out,
+        } => {
+            let options = data::options(project.as_deref(), limit, format, out);
+            runtime.block_on(data::schema(&tables, &options, &output))
         }
         Command::Query {
             sql,
