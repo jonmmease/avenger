@@ -582,6 +582,7 @@ impl Formatter {
             | K::CREATE_VIEW_STMT
             | K::CREATE_SCHEMA_STMT
             | K::LOAD_DATA_STMT => self.definition(node),
+            K::ALTER_TABLE_STMT => self.alter_table(node),
             K::BIN_EXPR => self.binary(node),
             K::CASE_EXPR => self.case(node),
             K::WINDOW_SPEC => self.window(node),
@@ -626,6 +627,26 @@ impl Formatter {
             row.push(self.element(element), &first, last);
         }
         row.doc()
+    }
+
+    /// An `ALTER TABLE`: on one line when it fits, and otherwise with each `ALTER COLUMN` on a
+    /// line of its own at the depth of the statement, followed by its comma.
+    fn alter_table(&self, node: &SyntaxNode) -> Doc {
+        let children = solid_children(node);
+        let start = (children.iter())
+            .position(|child| child.kind() == K::ALTER_COLUMN)
+            .unwrap_or(children.len());
+        let mut docs = vec![self.row(&children[..start])];
+        let mut index = start;
+        while index < children.len() {
+            let end = match children.get(index + 1) {
+                Some(next) if next.kind() == K::COMMA => index + 2,
+                _ => index + 1,
+            };
+            docs.extend([Doc::Line, self.row(&children[index..end])]);
+            index = end;
+        }
+        Doc::group(Doc::Concat(docs))
     }
 
     /// A query: its source, then each pipe operator on a line of its own.
@@ -800,12 +821,16 @@ impl Formatter {
         }
         let step = self.step();
         let (items, trailing) = self.nested(|| self.items(&children[open + 1..close]));
+        // A column list whose columns hold options puts each column on a line of its own.
+        let described = node.kind() == K::COLUMN_LIST
+            && (node.children())
+                .any(|column| column.children().any(|child| child.kind() == K::OPTIONS));
         let list = self.list(
             &children[open],
             items,
             Vec::new(),
             &children[close],
-            trailing,
+            trailing || described,
             step,
         );
         self.around(

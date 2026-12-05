@@ -62,6 +62,14 @@ const SCRIPT_HOLDS: &str =
 const DATA_SCRIPT_HOLDS: &str =
     "a data script holds CREATE EXTERNAL TABLE, LOAD DATA, CREATE VIEW, CREATE TABLE ... AS, CREATE SCHEMA, CREATE TEMP FUNCTION and IMPORT MODULE";
 
+/// The help of GoogleSQL's actions of an `ALTER TABLE` that a data script doesn't take.
+const ALTER_TABLE_FORM: &str =
+    "a data script describes the column of a table with `ALTER TABLE t ALTER COLUMN x SET OPTIONS (description = '...')`, and changes the table in its definition";
+
+/// The help of `IF EXISTS` in an `ALTER TABLE`.
+const ALTER_TABLE_TABLE: &str =
+    "an ALTER TABLE changes a table that its script defines, and a column of the table";
+
 /// An example of the options of a table's files, for the help of a missing `OPTIONS` or `FROM
 /// FILES`.
 const FILE_OPTIONS: &str = "(format = 'CSV', uris = ['data/files/sales.csv'])";
@@ -191,6 +199,10 @@ impl Parser<'_> {
         }
         if self.at_keyword("CREATE") {
             return Some(self.create());
+        }
+        // `ALTER TABLE` belongs to a data script, and the validation pass reports it elsewhere.
+        if self.at_data_keywords(&["ALTER", "TABLE"], false) {
+            return Some(self.alter_table());
         }
         // A statement of GoogleSQL's that avenger-sql doesn't run, with or without a label.
         let labeled = self.nth(0) == WORD && self.nth(1) == COLON;
@@ -543,6 +555,7 @@ impl Parser<'_> {
             Object::Constant => {
                 self.expect(EQ, "`=`");
                 self.expr();
+                self.options();
                 CREATE_CONSTANT_STMT
             }
             Object::ExternalTable => {
@@ -891,7 +904,7 @@ impl Parser<'_> {
         self.name(NameRole::Column);
         self.ty();
         self.eat_keywords(&["NOT", "NULL"]);
-        if ["DEFAULT", "OPTIONS", "PRIMARY", "REFERENCES", "GENERATED"]
+        if ["DEFAULT", "PRIMARY", "REFERENCES", "GENERATED"]
             .iter()
             .any(|word| self.keyword_at(0, word))
         {
@@ -899,11 +912,86 @@ impl Parser<'_> {
             self.error(
                 DiagnosticCode::Unsupported,
                 range,
-                "a column of avenger-sql's tables takes a name, a type and NOT NULL",
+                "a column of avenger-sql's tables takes a name, a type, NOT NULL and OPTIONS",
             );
             self.skip_until(|p| matches!(p.current(), COMMA | R_PAREN | SEMICOLON));
         }
+        self.options();
         marker.complete(self, COLUMN_DEF);
+    }
+
+    /// `ALTER TABLE name ALTER COLUMN column SET OPTIONS (...), ...`, the one form of GoogleSQL's
+    /// `ALTER` statements that a data script takes. Its other actions, and its `IF EXISTS`, are
+    /// GoogleSQL's syntax outside the subset.
+    fn alter_table(&mut self) -> super::CompletedMarker {
+        let marker = self.start();
+        self.bump_keyword();
+        self.bump_keyword();
+        if self.keyword_at(0, "IF") && self.keyword_at(1, "EXISTS") {
+            self.unsupported_tokens(2, "avenger-sql's ALTER TABLE takes no IF EXISTS")
+                .help(ALTER_TABLE_TABLE);
+        }
+        self.record_name(NameRole::Table);
+        if !self.table_path() {
+            self.skip_until(|p| p.current() == SEMICOLON);
+            return marker.complete(self, ALTER_TABLE_STMT);
+        }
+        loop {
+            if !self.alter_column() {
+                self.skip_until(|p| p.current() == SEMICOLON);
+                break;
+            }
+            if !self.eat(COMMA) {
+                break;
+            }
+        }
+        marker.complete(self, ALTER_TABLE_STMT)
+    }
+
+    /// `ALTER COLUMN column SET OPTIONS (...)`, or an error at another action of an `ALTER
+    /// TABLE`. Returns whether it read the action.
+    fn alter_column(&mut self) -> bool {
+        if !self.at_keywords(&["ALTER", "COLUMN"]) {
+            if self.at_eof() || self.current() == SEMICOLON {
+                self.error_expected("`ALTER COLUMN`");
+            } else {
+                let range = self.range();
+                self.error(
+                    DiagnosticCode::Unsupported,
+                    range,
+                    "avenger-sql's ALTER TABLE takes only ALTER COLUMN ... SET OPTIONS",
+                )
+                .help(ALTER_TABLE_FORM);
+            }
+            return false;
+        }
+        let marker = self.start();
+        self.bump_keyword();
+        self.bump_keyword();
+        if self.keyword_at(0, "IF") && self.keyword_at(1, "EXISTS") {
+            self.unsupported_tokens(2, "avenger-sql's ALTER COLUMN takes no IF EXISTS")
+                .help(ALTER_TABLE_TABLE);
+        }
+        self.name_ref(NameRole::Column);
+        if !(self.at_keyword("SET") && self.keyword_at(1, "OPTIONS")) {
+            if self.at_eof() || self.current() == SEMICOLON {
+                self.error_expected("`SET OPTIONS`");
+            } else {
+                let range = self.range();
+                self.error(
+                    DiagnosticCode::Unsupported,
+                    range,
+                    "avenger-sql's ALTER COLUMN takes only SET OPTIONS",
+                )
+                .help(ALTER_TABLE_FORM);
+            }
+            marker.complete(self, ALTER_COLUMN);
+            return false;
+        }
+        self.bump_keyword();
+        self.options();
+        marker.complete(self, ALTER_COLUMN);
+        true
     }
 
     /// `[OPTIONS (name = value, ...)]`

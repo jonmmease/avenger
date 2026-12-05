@@ -1030,7 +1030,9 @@ impl Pass<'_> {
                 vec![StatementPlan::Definition]
             }
             // The other statements of a data script, which a script's parse reports already.
-            ast::Stmt::CreateViewStmt(_) | ast::Stmt::CreateSchemaStmt(_) => Vec::new(),
+            ast::Stmt::CreateViewStmt(_)
+            | ast::Stmt::CreateSchemaStmt(_)
+            | ast::Stmt::AlterTableStmt(_) => Vec::new(),
         }
     }
 

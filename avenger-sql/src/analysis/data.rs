@@ -326,6 +326,7 @@ impl DataScript {
             | ast::Stmt::DeclareStmt(_)
             | ast::Stmt::SetStmt(_)
             | ast::Stmt::CreateConstantStmt(_) => {}
+            ast::Stmt::AlterTableStmt(_) => {}
         }
     }
 
