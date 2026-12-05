@@ -9,7 +9,6 @@ use avenger_sql::{
     catalog::{references, MemoryCatalog},
     data::{file_reads, DefinitionKind, LoadMode, ScriptTable},
     library::Library,
-    types::TypeOptions,
 };
 use avenger_sql_syntax::parse;
 use datafusion::{
@@ -39,7 +38,7 @@ fn analyze_chart(text: &str) -> Analysis {
     let parse = parse(text);
     assert!(parse.ok(), "{:?}", parse.diagnostics());
     let root = parse.syntax();
-    let catalog = (file_reads(&root, TypeOptions::default()).into_iter()).fold(
+    let catalog = (file_reads(&root).into_iter()).fold(
         MemoryCatalog::new().with_schema(&["sales"], sales()),
         |catalog, read| catalog.with_files_schema(read.files, sales()),
     );
@@ -171,7 +170,7 @@ FROM m.recent(5)";
     let parse = parse(text);
     assert!(parse.ok(), "{:?}", parse.diagnostics());
     let root = parse.syntax();
-    let catalog = (file_reads(&root, TypeOptions::default()).into_iter()).fold(
+    let catalog = (file_reads(&root).into_iter()).fold(
         MemoryCatalog::new()
             .with_schema(&["sales"], sales())
             .with_module(

@@ -152,7 +152,6 @@ impl Pass<'_> {
             schema,
             time_zone: &self.options.time_zone,
             locale: self.options.locale.as_deref(),
-            type_options: self.type_options,
         }
     }
 
@@ -178,7 +177,7 @@ impl Pass<'_> {
     /// `expr` cast to `ty`, when its type is another.
     pub(crate) fn coerce_to(&self, expr: Expr, ty: &Ty, scope: Scope) -> Option<Expr> {
         let current = self.type_of(&expr, scope)?;
-        if library::exact(&current, ty, self.type_options) {
+        if library::exact(&current, ty) {
             return Some(expr);
         }
         // A struct takes the names of the struct type field by field, as an anonymous field of
@@ -188,14 +187,14 @@ impl Pass<'_> {
                 let args = (fields.iter().zip(want))
                     .flat_map(|(field, (name, ty))| {
                         let value = core::get_field(expr.clone(), field.name().as_str());
-                        let value = cast(value, ty.arrow(self.type_options));
+                        let value = cast(value, ty.arrow());
                         [self.string_literal(name), value]
                     })
                     .collect();
                 return Some(core::named_struct(args));
             }
         }
-        Some(cast(expr, ty.arrow(self.type_options)))
+        Some(cast(expr, ty.arrow()))
     }
 
     /// `values` cast to their common type, or `None` with an error at `range` when they have
@@ -446,13 +445,9 @@ impl Pass<'_> {
         Some(Expr::Literal(value, None))
     }
 
-    /// A `STRING` literal, of the Arrow type of the session's strings.
+    /// A `STRING` literal, a `Utf8View`.
     pub(crate) fn string_literal(&self, value: &str) -> Expr {
-        let value = match self.type_options.utf8_view {
-            true => ScalarValue::Utf8View(Some(value.to_string())),
-            false => ScalarValue::Utf8(Some(value.to_string())),
-        };
-        Expr::Literal(value, None)
+        Expr::Literal(ScalarValue::Utf8View(Some(value.to_string())), None)
     }
 
     /// A typed literal, such as `DATE '2024-01-01'`, whose text the pass reads when it plans it.
@@ -461,15 +456,15 @@ impl Pass<'_> {
         let (name, ty) = if literal.date_kw().is_some() {
             ("DATE", DataType::Date32)
         } else if literal.time_kw().is_some() {
-            ("TIME", Ty::Time.arrow(self.type_options))
+            ("TIME", Ty::Time.arrow())
         } else if literal.datetime_kw().is_some() {
             ("DATETIME", types::datetime())
         } else if literal.timestamp_kw().is_some() {
             ("TIMESTAMP", types::timestamp())
         } else if literal.numeric_kw().is_some() || literal.decimal_kw().is_some() {
-            ("NUMERIC", Ty::Numeric.arrow(self.type_options))
+            ("NUMERIC", Ty::Numeric.arrow())
         } else if literal.bignumeric_kw().is_some() || literal.bigdecimal_kw().is_some() {
-            ("BIGNUMERIC", Ty::BigNumeric.arrow(self.type_options))
+            ("BIGNUMERIC", Ty::BigNumeric.arrow())
         } else {
             self.error(range, "avenger-sql has no type for this literal yet");
             return None;
@@ -675,7 +670,7 @@ impl Pass<'_> {
             rows.order.clone(),
             None,
         ));
-        let list = Ty::Array(Box::new(element)).arrow(self.type_options);
+        let list = Ty::Array(Box::new(element)).arrow();
         let plan = LogicalPlanBuilder::from(plan)
             .aggregate(Vec::<Expr>::new(), vec![values.alias("$array")])
             .and_then(|b| b.build());
@@ -1241,7 +1236,7 @@ impl Pass<'_> {
                 let value = self.coerce_to(value, &ty, scope)?;
                 let mut subquery = self.subquery_of(rows, range, false)?;
                 if column_ty != ty {
-                    subquery = cast_subquery(subquery, ty.arrow(self.type_options))?;
+                    subquery = cast_subquery(subquery, ty.arrow())?;
                 }
                 return Some(Expr::InSubquery(InSubquery::new(
                     Box::new(value),
@@ -1358,10 +1353,7 @@ impl Pass<'_> {
         let (mut values, ty) = self.common(values, range, "The results of CASE", scope)?;
         let otherwise = match otherwise {
             Some(_) => values.pop().expect("the ELSE value"),
-            None => cast(
-                Expr::Literal(ScalarValue::Null, None),
-                ty.arrow(self.type_options),
-            ),
+            None => cast(Expr::Literal(ScalarValue::Null, None), ty.arrow()),
         };
         let when_then = (conditions.into_iter().zip(values))
             .map(|(when, then)| (Box::new(when), Box::new(then)))
@@ -1386,7 +1378,7 @@ impl Pass<'_> {
             );
             return None;
         }
-        let target = match types::arrow_type(&target, self.type_options) {
+        let target = match types::arrow_type(&target) {
             Ok(target) => target,
             Err(error) => {
                 self.error(error.range, error.message);
@@ -1485,7 +1477,7 @@ impl Pass<'_> {
         let range = array.syntax().text_range();
         let elements: Vec<Option<Expr>> = array.exprs().map(|e| self.expr(&e, scope)).collect();
         let declared = match array.ty() {
-            Some(ty) => match types::arrow_type(&ty, self.type_options) {
+            Some(ty) => match types::arrow_type(&ty) {
                 Ok(ty) => Some(Ty::of_arrow(&ty)?),
                 Err(error) => {
                     self.error(error.range, error.message);
@@ -1514,7 +1506,7 @@ impl Pass<'_> {
             );
             return None;
         }
-        let list = Ty::Array(Box::new(ty)).arrow(self.type_options);
+        let list = Ty::Array(Box::new(ty)).arrow();
         Some(cast(make_array(elements), list))
     }
 
@@ -1557,7 +1549,7 @@ impl Pass<'_> {
                     name = declared_name.clone();
                 }
                 let ty = ty.as_ref()?;
-                let ty = match types::arrow_type(ty, self.type_options) {
+                let ty = match types::arrow_type(ty) {
                     Ok(ty) => Ty::of_arrow(&ty)?,
                     Err(error) => {
                         self.error(error.range, error.message);

@@ -6,10 +6,7 @@ mod common;
 
 use std::sync::Arc;
 
-use avenger_sql::{
-    analysis::Options, catalog::MemoryCatalog, data::file_reads, library::Library,
-    types::TypeOptions,
-};
+use avenger_sql::{analysis::Options, catalog::MemoryCatalog, data::file_reads, library::Library};
 use avenger_sql_language::{CompletionKind, Completions, Document, Role, SymbolKind};
 use avenger_sql_syntax::parse;
 use common::{at, find};
@@ -29,7 +26,7 @@ fn chart(text: &str) -> Document {
         Field::new("region", DataType::Utf8, true),
         Field::new("amount", DataType::Float64, true),
     ]);
-    let reads = file_reads(&parse(text).syntax(), TypeOptions::default());
+    let reads = file_reads(&parse(text).syntax());
     let catalog = (reads.into_iter()).fold(MemoryCatalog::new(), |catalog, read| {
         catalog.with_files_schema(read.files, Arc::new(files.clone()))
     });

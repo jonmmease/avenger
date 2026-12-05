@@ -337,7 +337,7 @@ impl DataScript {
         // schema.
         let statement = FileStatement::external(create);
         let options = (statement.as_ref())
-            .map(|statement| file_options(statement, pass.type_options, &mut pass.diagnostics))
+            .map(|statement| file_options(statement, &mut pass.diagnostics))
             .unwrap_or_default();
         let at = (options.uris.or(statement.map(|statement| statement.at)))
             .unwrap_or_else(|| create.syntax().text_range());
@@ -362,7 +362,7 @@ impl DataScript {
             _ => LoadMode::Overwrite,
         };
         let options = (statement.as_ref())
-            .map(|statement| file_options(statement, pass.type_options, &mut pass.diagnostics))
+            .map(|statement| file_options(statement, &mut pass.diagnostics))
             .unwrap_or_default();
         let at = (options.uris.or(statement.map(|statement| statement.at)))
             .unwrap_or_else(|| load.syntax().text_range());
@@ -480,7 +480,7 @@ impl DataScript {
         let range = query.syntax().text_range();
         let mut rows = rows(pass);
         if let Some(list) = columns {
-            let columns: Vec<_> = column_list(&list, pass.type_options, &mut pass.diagnostics)
+            let columns: Vec<_> = column_list(&list, &mut pass.diagnostics)
                 .into_iter()
                 .map(|column| column.typed())
                 .collect();

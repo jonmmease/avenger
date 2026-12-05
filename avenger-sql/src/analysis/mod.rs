@@ -50,7 +50,7 @@ pub use script::{
 };
 pub use selection::{placeholder as selection_placeholder, resolution_name, Selection};
 
-use crate::{catalog::Catalog, library::Library, types::TypeOptions};
+use crate::{catalog::Catalog, library::Library};
 use data::DataScript;
 use rows::{Col, Qualifiers, RangeVar, Rows};
 
@@ -848,7 +848,6 @@ pub(crate) struct Pass<'a> {
     catalog: &'a dyn Catalog,
     library: &'a Library,
     options: &'a Options,
-    type_options: TypeOptions,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -955,7 +954,6 @@ impl<'a> Pass<'a> {
             catalog,
             library,
             options,
-            type_options: catalog.type_options(),
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),

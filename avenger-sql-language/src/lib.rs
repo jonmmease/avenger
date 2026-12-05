@@ -354,9 +354,8 @@ impl Document {
             })
             .map(|(_, range)| *range)
             .collect();
-        let types = self.catalog.type_options();
         let unread: Vec<TextRange> = match self.role {
-            Role::Data | Role::Script => (avenger_sql::data::file_reads(&root, types).into_iter())
+            Role::Data | Role::Script => (avenger_sql::data::file_reads(&root).into_iter())
                 .filter(|read| self.catalog.files(&read.files).is_none())
                 .map(|read| read.uris)
                 .collect(),

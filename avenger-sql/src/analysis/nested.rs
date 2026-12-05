@@ -490,8 +490,7 @@ impl Pass<'_> {
         let mut lengths = Vec::new();
         for (index, ((expr, _, _), element)) in arrays.iter().zip(&elements).enumerate() {
             let mut array = expr.clone().expect("an array");
-            let list =
-                Ty::Array(Box::new(element.clone().expect("a type"))).arrow(self.type_options);
+            let list = Ty::Array(Box::new(element.clone().expect("a type"))).arrow();
             array = cast(array, list);
             if outer {
                 // An empty array unnests to no row, and a `NULL` one keeps its row.

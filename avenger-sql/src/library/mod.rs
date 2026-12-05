@@ -71,7 +71,6 @@ pub use reference::{constructor_entry, entry, examples, forms, reference};
 
 use avenger_sql_syntax::FunctionRole;
 
-use crate::types::TypeOptions;
 use form::{Observed, Resolution};
 
 /// What a call of a function computes.
@@ -483,8 +482,6 @@ pub struct PlanContext<'a> {
     pub time_zone: &'a str,
     /// The default locale of the format and parse functions.
     pub locale: Option<&'a str>,
-    /// How GoogleSQL's types map to Arrow types.
-    pub type_options: TypeOptions,
 }
 
 /// The arguments of a call, bound to the arguments of its form and cast to their types.
@@ -1217,8 +1214,7 @@ impl Function {
         if want == Ty::Any {
             return Ok(planned);
         }
-        let options = call.context.type_options;
-        let differs = |ty: &DataType| !exact(ty, &want, options);
+        let differs = |ty: &DataType| !exact(ty, &want);
         let fields = |args: &[Expr]| -> Result<Vec<FieldRef>, CallError> {
             args.iter()
                 .map(|arg| Ok(arg.to_field(call.context.schema)?.1))
@@ -1228,7 +1224,7 @@ impl Function {
             Planned::Scalar(expr) => {
                 let ty = call.type_of(&expr)?;
                 match differs(&ty) {
-                    true => Planned::Scalar(cast(expr, want.arrow(options))),
+                    true => Planned::Scalar(cast(expr, want.arrow())),
                     false => Planned::Scalar(expr),
                 }
             }
@@ -1236,7 +1232,7 @@ impl Function {
                 func, args, filter, ..
             } => {
                 let ty = func.return_field(&fields(&args)?)?.data_type().clone();
-                let result = differs(&ty).then(|| want.arrow(options));
+                let result = differs(&ty).then(|| want.arrow());
                 Planned::Aggregate {
                     func,
                     args,
@@ -1255,7 +1251,7 @@ impl Function {
                         udaf.return_field(&inputs)?.data_type().clone()
                     }
                 };
-                let result = differs(&ty).then(|| want.arrow(options));
+                let result = differs(&ty).then(|| want.arrow());
                 Planned::Window { func, args, result }
             }
         })
@@ -1406,17 +1402,17 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
         return Ok(expr);
     };
     let current = expr.get_type(context.schema)?;
-    if exact(&current, &ty, context.type_options) {
+    if exact(&current, &ty) {
         return Ok(expr);
     }
     // A `NULL` of an array or a struct takes its type from the cast below.
-    Ok(cast(expr, ty.arrow(context.type_options)))
+    Ok(cast(expr, ty.arrow()))
 }
 
 /// Whether a value of the Arrow type `current` has the type `ty` as the library maps it to Arrow:
 /// a scalar type exactly, as an `INT32` column isn't an `INT64` until a cast, bytes and strings of
 /// any layout, and an array, a struct or an interval as its GoogleSQL type.
-pub(crate) fn exact(current: &DataType, ty: &Ty, options: TypeOptions) -> bool {
+pub(crate) fn exact(current: &DataType, ty: &Ty) -> bool {
     match ty {
         // Bytes and strings of any layout are `BYTES` and `STRING` as they are: the charts and
         // fragments of avenger's functions keep their views and the extensions of their fields,
@@ -1433,7 +1429,7 @@ pub(crate) fn exact(current: &DataType, ty: &Ty, options: TypeOptions) -> bool {
         Ty::Array(_) | Ty::Struct(_) | Ty::Interval | Ty::Any | Ty::Var(_) | Ty::Null => {
             Ty::of_arrow(current).as_ref() == Some(ty)
         }
-        _ => *current == ty.arrow(options),
+        _ => *current == ty.arrow(),
     }
 }
 

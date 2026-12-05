@@ -41,9 +41,8 @@ fn copy() -> tempfile::TempDir {
 /// The loader and the analysis of the project at `root`, after its first load.
 async fn live(root: &Path) -> (Loader, Analysis, LoadState) {
     let files = ProjectFiles::find(root).await.unwrap();
-    let ctx = SessionContext::new();
-    let mut analysis = Analysis::new(&files, &ctx).await.unwrap();
-    let (loader, state) = Loader::load(files, ctx).await.unwrap();
+    let mut analysis = Analysis::new(&files).await.unwrap();
+    let (loader, state) = Loader::load(files, SessionContext::new()).await.unwrap();
     analysis.apply(&state);
     (loader, analysis, state)
 }

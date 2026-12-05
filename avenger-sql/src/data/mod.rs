@@ -52,7 +52,6 @@ pub use table::{file_table, file_urls, FileUrl};
 use crate::{
     analysis::{Diagnostic, Model},
     catalog::Reference,
-    types::TypeOptions,
 };
 
 /// The format of files, the value of the option `format`.
@@ -250,12 +249,10 @@ pub struct FileRead {
 }
 
 /// The files that the external tables and the `LOAD DATA` statements of the data script `root`
-/// read, in the order of the text, with the types of their column lists by `types`, the
-/// [`type_options`](crate::catalog::Catalog::type_options) of the catalog of the analysis, so that
-/// its [`files`](crate::catalog::Catalog::files) finds them. A statement
-/// whose options have errors reads none. A loader reads the schemas of these files before the
+/// read, in the order of the text, which the [`files`](crate::catalog::Catalog::files) of the
+/// catalog of the analysis finds. A statement whose options have errors reads none. A loader reads the schemas of these files before the
 /// analysis, as a catalog fetches the tables of [`crate::catalog::references`].
-pub fn file_reads(root: &SyntaxNode, types: TypeOptions) -> Vec<FileRead> {
+pub fn file_reads(root: &SyntaxNode) -> Vec<FileRead> {
     let mut reads = Vec::new();
     for node in root.descendants() {
         let (path, statement) =
@@ -269,7 +266,7 @@ pub fn file_reads(root: &SyntaxNode, types: TypeOptions) -> Vec<FileRead> {
         let (Some(names), Some(statement)) = (path.and_then(|path| path.names()), statement) else {
             continue;
         };
-        let options = file_options(&statement, types, &mut Vec::new());
+        let options = file_options(&statement, &mut Vec::new());
         if let (Some(files), Some(uris)) = (options.files, options.uris) {
             reads.push(FileRead {
                 names,

@@ -12,7 +12,7 @@ use arrow::{
 use avenger_sql::{
     analysis::Options,
     analyze_data,
-    catalog::{references, Catalog, SessionCatalog},
+    catalog::{references, SessionCatalog},
     data::{
         file_reads, file_table, file_urls, lower, Compression, DataAnalysis, Files, Format,
         LoweringError, Registered, Registration,
@@ -92,10 +92,9 @@ impl Project {
         let base = SessionCatalog::load(&self.ctx, &references(&root))
             .await
             .unwrap();
-        let types = base.type_options();
         let mut catalog = ProjectCatalog::new(Arc::new(base));
         let state = self.ctx.state();
-        for read in file_reads(&root, types) {
+        for read in file_reads(&root) {
             let table = file_table(&state, &read.files, BASE).await;
             catalog = catalog.with_files(read.files, table);
         }
@@ -1017,9 +1016,7 @@ async fn parent_directories() {
     std::fs::write(dir.join("shared/sales.csv"), SALES_CSV).unwrap();
     let text = "CREATE EXTERNAL TABLE sales
         OPTIONS (format = 'CSV', uris = ['./../shared/sales.csv']);";
-    let files = file_reads(&parse_data(text).syntax(), Default::default())
-        .remove(0)
-        .files;
+    let files = file_reads(&parse_data(text).syntax()).remove(0).files;
     let ctx = SessionContext::new();
     let base = format!("{}/", url_of(&dir.join("project")));
     let table = file_table(&ctx.state(), &files, &base).await.unwrap();
@@ -1223,9 +1220,7 @@ async fn the_first_json_file_with_rows_tells_arrays_from_lines() {
 #[tokio::test]
 async fn files_that_no_statement_writes_are_errors() {
     let text = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/sales.csv']);";
-    let files = file_reads(&parse_data(text).syntax(), Default::default())
-        .remove(0)
-        .files;
+    let files = file_reads(&parse_data(text).syntax()).remove(0).files;
     let project = Project::new(&[("data/sales.csv", SALES_CSV)]).await;
     let state = project.ctx.state();
     let without_options = Files {

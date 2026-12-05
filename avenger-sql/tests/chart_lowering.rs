@@ -8,7 +8,7 @@ use arrow::util::pretty::pretty_format_batches;
 use avenger_sql::{
     analysis::{Analysis, Options},
     analyze,
-    catalog::{references, Catalog, SessionCatalog},
+    catalog::{references, SessionCatalog},
     data::{file_reads, file_table, ScriptTables},
     library::Library,
     project::ProjectCatalog,
@@ -57,10 +57,9 @@ async fn analyze_chart(ctx: &SessionContext, text: &str) -> (Analysis, ProjectCa
     assert!(parse.ok(), "{:?}", parse.diagnostics());
     let root = parse.syntax();
     let base = SessionCatalog::load(ctx, &references(&root)).await.unwrap();
-    let types = base.type_options();
     let mut catalog = ProjectCatalog::new(Arc::new(base));
     let state = ctx.state();
-    for read in file_reads(&root, types) {
+    for read in file_reads(&root) {
         let table = file_table(&state, &read.files, BASE).await;
         catalog = catalog.with_files(read.files, table);
     }

@@ -40,7 +40,7 @@ fn files_catalog(parse: &avenger_sql_syntax::Parse) -> MemoryCatalog {
     )
     .unwrap();
     let table = Arc::new(MemTable::try_new(schema, vec![vec![row]]).unwrap());
-    let reads = avenger_sql::data::file_reads(&parse.syntax(), Default::default());
+    let reads = avenger_sql::data::file_reads(&parse.syntax());
     (reads.into_iter()).fold(MemoryCatalog::new(), |catalog, read| {
         catalog.with_files(read.files, table.clone())
     })

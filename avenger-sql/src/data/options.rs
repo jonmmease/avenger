@@ -12,7 +12,7 @@ use avenger_sql_syntax::{
 use datafusion::arrow::datatypes::{DataType, Field, Fields};
 
 use super::{Compression, CsvOptions, Files, Format, Partitions};
-use crate::{analysis::Diagnostic, types, types::TypeOptions};
+use crate::{analysis::Diagnostic, types};
 
 /// The GoogleSQL type of the value of an option.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -754,7 +754,6 @@ impl ColumnDef {
 /// The columns of `list`, with the errors of their types and of a name that repeats.
 pub(crate) fn column_list(
     list: &ast::ColumnList,
-    types: TypeOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<ColumnDef> {
     let mut columns: Vec<ColumnDef> = Vec::new();
@@ -765,7 +764,7 @@ pub(crate) fn column_list(
         let Some(text) = name.text() else {
             continue;
         };
-        let ty = match types::arrow_type(&ty, types) {
+        let ty = match types::arrow_type(&ty) {
             Ok(ty) => ty,
             Err(error) => {
                 diagnostics.push(Diagnostic::new(error.range, error.message));
@@ -840,7 +839,6 @@ pub(crate) struct FileOptions {
 /// partition columns.
 pub(crate) fn file_options(
     statement: &FileStatement,
-    types: TypeOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> FileOptions {
     let errors = diagnostics.len();
@@ -915,8 +913,7 @@ pub(crate) fn file_options(
             }
         }
     }
-    let columns =
-        (statement.columns.as_ref()).map(|list| column_list(list, types, reader.diagnostics));
+    let columns = (statement.columns.as_ref()).map(|list| column_list(list, reader.diagnostics));
     let skip = match reader
         .entry("skip_leading_rows")
         .map(|e| (e.value.clone(), e.value_range))
@@ -1005,7 +1002,7 @@ pub(crate) fn file_options(
         match clause.column_list() {
             None => Partitions::Inferred,
             Some(list) => {
-                let keys = column_list(&list, types, reader.diagnostics);
+                let keys = column_list(&list, reader.diagnostics);
                 for key in &keys {
                     let named = (columns.iter().flatten())
                         .any(|column| column.field.name().eq_ignore_ascii_case(key.field.name()));

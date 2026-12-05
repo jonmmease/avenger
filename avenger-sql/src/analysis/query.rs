@@ -936,12 +936,11 @@ impl Pass<'_> {
                 );
                 return Rows::failed(columns, vars);
             };
-            let arrow = ty.arrow(self.type_options);
-            let options = self.type_options;
+            let arrow = ty.arrow();
             let side = |col: &Col| -> Expr {
                 let expr = Expr::Column(col.column.clone());
                 match schema.field_from_column(&col.column) {
-                    Ok(field) if crate::library::exact(field.data_type(), &ty, options) => expr,
+                    Ok(field) if crate::library::exact(field.data_type(), &ty) => expr,
                     _ => cast(expr, arrow.clone()),
                 }
             };

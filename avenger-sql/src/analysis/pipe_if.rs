@@ -467,8 +467,14 @@ impl Pass<'_> {
         true
     }
 
-    /// The common type of each column of the branches, or `None` with an error at `at`.
-    fn common_types(&mut self, branches: &[(Rows, TextRange)], at: TextRange) -> Option<Vec<Ty>> {
+    /// The common type of each column of the branches, with the Arrow type of the column of the
+    /// node: the branches' Arrow type when they all have one, such as a host's `Utf8`, and else
+    /// the Arrow type of the common type. `None` with an error at `at`.
+    fn common_types(
+        &mut self,
+        branches: &[(Rows, TextRange)],
+        at: TextRange,
+    ) -> Option<Vec<(Ty, DataType)>> {
         let first = &branches[0].0.columns;
         let mut types = Vec::new();
         for (index, want) in first.iter().enumerate() {
@@ -477,8 +483,10 @@ impl Pass<'_> {
                 false => format!("Column {}", want.name),
             };
             let mut observed = Vec::new();
+            let mut arrows = Vec::new();
             for (branch, _) in branches {
                 let arrow = branch.ty(&branch.columns[index])?;
+                arrows.push(arrow.clone());
                 match Ty::of_arrow(&arrow) {
                     Some(ty) => observed.push((ty, false)),
                     None => {
@@ -493,7 +501,13 @@ impl Pass<'_> {
                 }
             }
             match supertype(&observed) {
-                Some(ty) => types.push(ty),
+                Some(ty) => {
+                    let arrow = match arrows.windows(2).all(|pair| pair[0] == pair[1]) {
+                        true => arrows.swap_remove(0),
+                        false => ty.arrow(),
+                    };
+                    types.push((ty, arrow));
+                }
                 None => {
                     let shown: Vec<String> = (observed.iter())
                         .filter(|(ty, _)| *ty != Ty::Null)
@@ -514,21 +528,25 @@ impl Pass<'_> {
     }
 
     /// The plan of the branch `branch` as the columns of the node: each column cast to its type
-    /// of `types`, under the qualifier `qualifier` and the name of its place, and when `ordered`,
+    /// of `types`, and to its Arrow type there, such as a string of another layout, under the qualifier `qualifier` and the name of its place, and when `ordered`,
     /// the number of each row in the order of the branch, `NULL` for a branch without one.
     fn conformed(
         &self,
         branch: &Rows,
-        types: &[Ty],
+        types: &[(Ty, DataType)],
         ordered: bool,
         qualifier: &TableReference,
     ) -> Result<LogicalPlan> {
         let plan = branch.plan.clone().expect("the plan of the branch");
         let scope = Scope::of(branch, CONDITION);
         let mut exprs: Vec<Expr> = (branch.columns.iter().zip(types).enumerate())
-            .map(|(index, (col, ty))| {
+            .map(|(index, (col, (ty, arrow)))| {
                 let value = Expr::Column(col.column.clone());
                 let value = self.coerce_to(value, ty, scope).expect("a typed column");
+                let value = match self.type_of(&value, scope) {
+                    Some(current) if current == *arrow => value,
+                    _ => cast(value, arrow.clone()),
+                };
                 value.alias_qualified(Some(qualifier.clone()), output_name(index))
             })
             .collect();
@@ -663,7 +681,7 @@ struct Parts<'a> {
     cases: &'a [Case],
     split: usize,
     arms: Option<&'a [LogicalPlan]>,
-    types: &'a [Ty],
+    types: &'a [(Ty, DataType)],
     ordered: bool,
 }
 

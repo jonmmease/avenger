@@ -10,7 +10,7 @@ use std::{
 use avenger_sql::{
     analysis::Options,
     analyze_data,
-    catalog::{references, Catalog, FilesTable, SessionCatalog},
+    catalog::{references, FilesTable, SessionCatalog},
     data::{
         file_reads, file_table, file_urls, lower, DataAnalysis, Files, Registered, Registration,
         ScriptTables,
@@ -653,12 +653,11 @@ impl LoadedProject {
         let module = |names: &[String]| module_text(&self.files, &self.modules, names);
         let base = (SessionCatalog::load(&self.ctx, &references).await?)
             .with_modules(&references, &module);
-        let types = base.type_options();
         let mut catalog = ProjectCatalog::new(Arc::new(base));
         let state = self.ctx.state();
         let base_url = self.files.source().base().as_str();
         let mut files: Vec<(Files, FilesTable)> = Vec::new();
-        for file_read in file_reads(root, types) {
+        for file_read in file_reads(root) {
             if (files.iter()).any(|(read, _)| *read == file_read.files) {
                 continue;
             }

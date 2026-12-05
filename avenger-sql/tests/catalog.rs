@@ -83,6 +83,4 @@ async fn a_session_catalog_loads_the_tables_that_a_script_names() {
         .map(|table| table.names.join("."))
         .collect();
     assert_eq!(tables, ["orders", "SALES.Q1", "datafusion.public.ORDERS"]);
-    // DataFusion's sessions map strings to views by default.
-    assert!(catalog.type_options().utf8_view);
 }

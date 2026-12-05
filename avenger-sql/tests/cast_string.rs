@@ -30,7 +30,7 @@ async fn casts_to_strings_write_values_as_googlesql_does() {
             analysis.diagnostics
         );
         let batches = analysis.run(&pass::session()).await.unwrap();
-        let column = batches[0].column(0).as_string::<i32>().clone();
+        let column = batches[0].column(0).as_string_view().clone();
         let found = match column.is_null(0) {
             true => "NULL".to_string(),
             false => column.value(0).to_string(),

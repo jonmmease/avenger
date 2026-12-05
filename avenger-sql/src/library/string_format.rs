@@ -73,11 +73,11 @@ pub(crate) fn format(call: &Call) -> Result<Expr, CallError> {
 }
 
 /// A value of a scalar type in the Arrow type that the printer reads: an integer of any width as
-/// an `INT64`, a float as a `FLOAT64`, and a string as a `Utf8`.
+/// an `INT64`, a float as a `FLOAT64`, and a string as a `Utf8View`.
 fn canonical(value: Expr, ty: &Ty) -> Expr {
     match ty {
         Ty::Int64 | Ty::Float64 | Ty::String | Ty::Bytes | Ty::Datetime | Ty::Timestamp => {
-            super::cast(value, ty.arrow(Default::default()))
+            super::cast(value, ty.arrow())
         }
         _ => value,
     }
@@ -344,7 +344,7 @@ fn print(steps: &[Step], values: &[ArrayRef], row: usize) -> Result<Option<Strin
             }
             Print::String if null => return Ok(None),
             Print::String => {
-                let string = value.as_string::<i32>().value(row);
+                let string = value.as_string_view().value(row);
                 let string = string.split('\0').next().unwrap_or_default();
                 element.format_text(width, precision, string)
             }

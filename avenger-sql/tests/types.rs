@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use avenger_sql::types::{arrow_type, googlesql_name, TypeOptions};
+use avenger_sql::types::{arrow_type, googlesql_name};
 use avenger_sql_syntax::ast::{self, AstNode};
 use datafusion::arrow::datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit};
 
@@ -19,8 +19,7 @@ fn ty(text: &str) -> ast::Type {
 }
 
 fn arrow(text: &str) -> DataType {
-    arrow_type(&ty(text), TypeOptions::default())
-        .unwrap_or_else(|error| panic!("{text}: {error:?}"))
+    arrow_type(&ty(text)).unwrap_or_else(|error| panic!("{text}: {error:?}"))
 }
 
 #[test]
@@ -35,7 +34,7 @@ fn each_type_maps_to_its_arrow_type() {
         ("BIGNUMERIC", DataType::Decimal256(76, 38)),
         ("BIGDECIMAL", DataType::Decimal256(76, 38)),
         ("BOOL", DataType::Boolean),
-        ("STRING", DataType::Utf8),
+        ("STRING", DataType::Utf8View),
         ("BYTES", DataType::Binary),
         ("DATE", DataType::Date32),
         ("TIME", DataType::Time64(TimeUnit::Microsecond)),
@@ -44,7 +43,7 @@ fn each_type_maps_to_its_arrow_type() {
         ("INTERVAL", DataType::Interval(IntervalUnit::MonthDayNano)),
         (
             "ARRAY<STRING>",
-            DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
+            DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true))),
         ),
         (
             "STRUCT<a INT64, TIMESTAMP>",
@@ -59,8 +58,6 @@ fn each_type_maps_to_its_arrow_type() {
         // The GoogleSQL name of the Arrow type names it again.
         assert_eq!(arrow(&googlesql_name(&expected)), expected, "{text}");
     }
-    let view = arrow_type(&ty("STRING"), TypeOptions { utf8_view: true }).unwrap();
-    assert_eq!(view, DataType::Utf8View);
 }
 
 #[test]
@@ -79,7 +76,7 @@ fn types_outside_avenger_sql_are_errors_at_their_text() {
     ];
     for (text, at, message) in cases {
         let declare = format!("DECLARE v {text}");
-        let error = arrow_type(&ty(text), TypeOptions::default()).expect_err(text);
+        let error = arrow_type(&ty(text)).expect_err(text);
         assert_eq!(&declare[error.range], at, "{text}: {error:?}");
         assert!(error.message.contains(message), "{text}: {error:?}");
     }

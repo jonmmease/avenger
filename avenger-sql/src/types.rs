@@ -10,7 +10,7 @@
 //! | `NUMERIC`, `DECIMAL` | `Decimal128(38, 9)` |
 //! | `BIGNUMERIC`, `BIGDECIMAL` | `Decimal256(76, 38)` |
 //! | `BOOL` | `Boolean` |
-//! | `STRING` | `Utf8`, or `Utf8View` when [`TypeOptions::utf8_view`] |
+//! | `STRING` | `Utf8View` |
 //! | `BYTES` | `Binary` |
 //! | `DATE` | `Date32` |
 //! | `TIME` | `Time64(Microsecond)` |
@@ -27,27 +27,7 @@
 use std::sync::Arc;
 
 use avenger_sql_syntax::{ast, ast::AstNode, TextRange};
-use datafusion::{
-    arrow::datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit},
-    config::ConfigOptions,
-};
-
-/// How GoogleSQL's types map to Arrow types where a session can choose.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct TypeOptions {
-    /// Whether `STRING` maps to `Utf8View` instead of `Utf8`.
-    pub utf8_view: bool,
-}
-
-impl TypeOptions {
-    /// The options of a session with the configuration `config`, whose SQL maps `STRING` to
-    /// `Utf8View` when it sets `datafusion.sql_parser.map_string_types_to_utf8view`.
-    pub fn of(config: &ConfigOptions) -> TypeOptions {
-        TypeOptions {
-            utf8_view: config.sql_parser.map_string_types_to_utf8view,
-        }
-    }
-}
+use datafusion::arrow::datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit};
 
 /// An error in a type that a query writes: the range of its text and its message.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,9 +64,9 @@ pub fn datetime() -> DataType {
 }
 
 /// The Arrow type of the type `ty`, or the error at its text.
-pub fn arrow_type(ty: &ast::Type, options: TypeOptions) -> Result<DataType, TypeError> {
+pub fn arrow_type(ty: &ast::Type) -> Result<DataType, TypeError> {
     match ty {
-        ast::Type::NamedType(named) => named_type(named, options),
+        ast::Type::NamedType(named) => named_type(named),
         ast::Type::ArrayType(array) => {
             let Some(element) = array.ty() else {
                 return Err(TypeError::new(
@@ -100,7 +80,7 @@ pub fn arrow_type(ty: &ast::Type, options: TypeOptions) -> Result<DataType, Type
                     "an array can't hold arrays, as in GoogleSQL",
                 ));
             }
-            let element = arrow_type(&element, options)?;
+            let element = arrow_type(&element)?;
             Ok(DataType::List(Arc::new(Field::new("item", element, true))))
         }
         ast::Type::StructType(structure) => {
@@ -115,7 +95,7 @@ pub fn arrow_type(ty: &ast::Type, options: TypeOptions) -> Result<DataType, Type
                     let Some(ty) = field.ty() else {
                         return Err(TypeError::new(field.range(), "a field needs a type"));
                     };
-                    Ok(Field::new(name, arrow_type(&ty, options)?, true))
+                    Ok(Field::new(name, arrow_type(&ty)?, true))
                 })
                 .collect::<Result<Fields, _>>()?;
             Ok(DataType::Struct(fields))
@@ -127,7 +107,7 @@ pub fn arrow_type(ty: &ast::Type, options: TypeOptions) -> Result<DataType, Type
     }
 }
 
-fn named_type(named: &ast::NamedType, options: TypeOptions) -> Result<DataType, TypeError> {
+fn named_type(named: &ast::NamedType) -> Result<DataType, TypeError> {
     if let Some(params) = named.type_params() {
         return Err(TypeError::new(
             params.range(),
@@ -147,8 +127,7 @@ fn named_type(named: &ast::NamedType, options: TypeOptions) -> Result<DataType, 
         "NUMERIC" | "DECIMAL" => DataType::Decimal128(38, 9),
         "BIGNUMERIC" | "BIGDECIMAL" => DataType::Decimal256(76, 38),
         "BOOL" => DataType::Boolean,
-        "STRING" if options.utf8_view => DataType::Utf8View,
-        "STRING" => DataType::Utf8,
+        "STRING" => DataType::Utf8View,
         "BYTES" => DataType::Binary,
         "DATE" => DataType::Date32,
         "TIME" => DataType::Time64(TimeUnit::Microsecond),
