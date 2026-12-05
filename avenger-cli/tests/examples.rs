@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use arrow::array::RecordBatch;
+use arrow::array::{AsArray, Float64Array, RecordBatch};
+use arrow::datatypes::{DataType, Float64Type};
 use avenger_app::app::AvengerApp;
 use avenger_chart::{
     events::{frame, types, Event},
@@ -19,7 +20,8 @@ use avenger_chart_app::ChartAppState;
 use avenger_cli::view::{Outcome, Section, Session};
 use avenger_common::time::Instant;
 use avenger_eventstream::window::{
-    ElementState, MouseButton, WindowCursorMoved, WindowEvent, WindowMouseInput,
+    ElementState, Key, MouseButton, NamedKey, WindowCursorMoved, WindowEvent, WindowKeyboardInput,
+    WindowMouseInput,
 };
 
 const DOCUMENT: &str = "reports/events.av.qmd";
@@ -108,6 +110,24 @@ impl Document {
         texts
     }
 
+    /// The numbers of the columns `columns` of the table `table` of the chart of the cell
+    /// `number`, each row rounded to whole numbers, sorted.
+    fn numbers(&self, number: usize, table: usize, columns: &[&str]) -> Vec<Vec<i64>> {
+        let table = &self.chart(number).tables()[table];
+        let columns: Vec<Float64Array> = (columns.iter())
+            .map(|column| {
+                let values = table.column_by_name(column).expect("the column");
+                let values = arrow::compute::cast(values, &DataType::Float64).unwrap();
+                values.as_primitive::<Float64Type>().clone()
+            })
+            .collect();
+        let mut rows: Vec<Vec<i64>> = (0..table.num_rows())
+            .map(|row| (columns.iter().map(|c| c.value(row).round() as i64)).collect())
+            .collect();
+        rows.sort();
+        rows
+    }
+
     /// Pushes `frames` to the session, one after the other, as a window does, and keeps the
     /// charts of the sections that each run changed.
     async fn push(&mut self, frames: Vec<RecordBatch>) {
@@ -170,6 +190,50 @@ impl Pointer {
         let input = WindowEvent::MouseInput(WindowMouseInput { state, button });
         self.app.update(&input, Instant::now()).await;
         self.app.state_mut().take_events()
+    }
+
+    /// Presses the key `key`, and gives the rows of the input.
+    async fn key(&mut self, key: NamedKey) -> Vec<Event> {
+        let input = WindowEvent::KeyboardInput(WindowKeyboardInput {
+            key: Key::Named(key),
+            state: ElementState::Pressed,
+            text: None,
+        });
+        self.app.update(&input, Instant::now()).await;
+        self.app.state_mut().take_events()
+    }
+
+    /// The place in the first plot of the position (`x`, `y`) of an image of 800 by 600.
+    fn image(&self, x: f32, y: f32) -> [f32; 2] {
+        let [left, top, width, height] = self.app.state().plots()[0].rect;
+        [left + x / 800.0 * width, top + (1.0 - y / 600.0) * height]
+    }
+
+    /// The frames of a press on the mark `mark` at `from` and of a move to `to`: a drag in
+    /// progress.
+    async fn pull(&mut self, mark: &str, from: [f32; 2], to: [f32; 2]) -> Vec<RecordBatch> {
+        let moved = self.to(from).await;
+        let pressed = self.button(ElementState::Pressed).await;
+        assert_eq!(pressed[0].mark.as_deref(), Some(mark));
+        vec![frame(&moved), frame(&pressed), frame(&self.to(to).await)]
+    }
+
+    /// The frames of a drag from `from`, on the mark `mark`, to `to`.
+    async fn drag(&mut self, mark: &str, from: [f32; 2], to: [f32; 2]) -> Vec<RecordBatch> {
+        let mut frames = self.pull(mark, from, to).await;
+        frames.push(frame(&self.button(ElementState::Released).await));
+        frames
+    }
+
+    /// The frames of a press and a release at `position`, whose last row is of the type
+    /// `kind`, on the mark `mark`.
+    async fn tap(&mut self, mark: &str, position: [f32; 2], kind: &str) -> Vec<RecordBatch> {
+        let moved = self.to(position).await;
+        let mut rows = self.button(ElementState::Pressed).await;
+        rows.extend(self.button(ElementState::Released).await);
+        let last = rows.last().unwrap();
+        assert_eq!((last.ty.as_str(), last.mark.as_deref()), (kind, Some(mark)));
+        vec![frame(&moved), frame(&rows)]
     }
 
     /// Moves the pointer over the first plot, on a grid of 4 pixels, until the row of its move
@@ -315,4 +379,117 @@ async fn the_bars_count_the_penguins_in_the_extent_of_a_drag() {
     let frames = vec![frame(&pointer.to(at(0.2)).await)];
     document.push(frames).await;
     assert_eq!(counts(&document), wide);
+}
+
+/// The annotation of an image: a drag on the image draws a rectangle, a click in a rectangle
+/// selects it and shows its handles, a drag of its body moves it, a drag of a handle resizes
+/// it, and the Delete key removes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rectangles_follow_the_drags_the_clicks_and_the_delete_key() {
+    let (_directory, root) = project();
+    let mut document = Document::open(&root).await;
+    let boxes = |document: &Document| document.numbers(7, 1, &["x0", "y0", "x1", "y1"]);
+    let handles = |document: &Document| document.chart(7).tables()[2].num_rows();
+    assert!(boxes(&document).is_empty());
+
+    // A drag on the image draws a rectangle, which follows the pointer and is not selected.
+    let mut pointer = Pointer::on(document.chart(7)).await;
+    let (from, to) = (pointer.image(100.0, 100.0), pointer.image(200.0, 150.0));
+    let frames = pointer.pull("photo", from, to).await;
+    document.push(frames).await;
+    assert_eq!(boxes(&document), [[100, 100, 200, 150]]);
+    let mut frames = vec![frame(&pointer.to(pointer.image(300.0, 300.0)).await)];
+    frames.push(frame(&pointer.button(ElementState::Released).await));
+    document.push(frames).await;
+    assert_eq!(boxes(&document), [[100, 100, 300, 300]]);
+    assert_eq!(handles(&document), 0);
+
+    // A second one, drawn from its top right corner, has its corners in order.
+    let (from, to) = (pointer.image(700.0, 500.0), pointer.image(500.0, 400.0));
+    let frames = pointer.drag("photo", from, to).await;
+    document.push(frames).await;
+    let drawn = [[100, 100, 300, 300], [500, 400, 700, 500]];
+    assert_eq!(boxes(&document), drawn);
+
+    // A click inside the first one, whose fill is faint, selects it.
+    let mut pointer = Pointer::on(document.chart(7)).await;
+    let inside = pointer.image(200.0, 200.0);
+    let frames = pointer.tap("boxes", inside, types::CLICK).await;
+    document.push(frames).await;
+    assert_eq!(boxes(&document), drawn);
+    assert_eq!(handles(&document), 4);
+
+    // A drag of its body moves it by the way of the pointer. Its keys are its corners at the
+    // press, which are floating-point numbers.
+    let mut pointer = Pointer::on(document.chart(7)).await;
+    let (from, to) = (pointer.image(200.0, 200.0), pointer.image(250.0, 220.0));
+    let frames = pointer.drag("boxes", from, to).await;
+    document.push(frames).await;
+    assert_eq!(
+        boxes(&document),
+        [[150, 120, 350, 320], [500, 400, 700, 500]]
+    );
+    assert_eq!(handles(&document), 4);
+
+    // A drag of the handle of its top right corner resizes it.
+    let mut pointer = Pointer::on(document.chart(7)).await;
+    let (from, to) = (pointer.image(350.0, 320.0), pointer.image(400.0, 400.0));
+    let frames = pointer.drag("handles", from, to).await;
+    document.push(frames).await;
+    assert_eq!(
+        boxes(&document),
+        [[150, 120, 400, 400], [500, 400, 700, 500]]
+    );
+    assert_eq!(handles(&document), 4);
+
+    // The Delete key removes the selected one, and the other stays.
+    let frames = vec![frame(&pointer.key(NamedKey::Delete).await)];
+    document.push(frames).await;
+    assert_eq!(boxes(&document), [[500, 400, 700, 500]]);
+    assert_eq!(handles(&document), 0);
+
+    // A press on the image selects none, so the key then removes none.
+    let mut pointer = Pointer::on(document.chart(7)).await;
+    let inside = pointer.image(600.0, 450.0);
+    let mut frames = pointer.tap("boxes", inside, types::CLICK).await;
+    let beside = pointer.image(100.0, 500.0);
+    frames.extend(pointer.tap("photo", beside, types::CLICK).await);
+    frames.push(frame(&pointer.key(NamedKey::Delete).await));
+    document.push(frames).await;
+    assert_eq!(boxes(&document), [[500, 400, 700, 500]]);
+    assert_eq!(handles(&document), 0);
+}
+
+/// The pen: each click adds a corner to the outline of a shape, a double click closes the
+/// shape, whose outline goes back to its first corner, and the next click starts a shape.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_clicks_of_the_pen_are_the_corners_of_its_shapes() {
+    let (_directory, root) = project();
+    let mut document = Document::open(&root).await;
+    let corners = |document: &Document| document.chart(8).tables()[1].num_rows();
+    assert_eq!(corners(&document), 0);
+
+    let mut pointer = Pointer::on(document.chart(8)).await;
+    for (count, [x, y]) in [[100.0, 100.0], [400.0, 100.0], [400.0, 300.0]]
+        .into_iter()
+        .enumerate()
+    {
+        let position = pointer.image(x, y);
+        let frames = pointer.tap("sheet", position, types::CLICK).await;
+        document.push(frames).await;
+        assert_eq!(corners(&document), count + 1);
+    }
+
+    // The second click at one place is a double click, which closes the shape: its outline
+    // has its three corners and its first corner again.
+    let position = pointer.image(400.0, 300.0);
+    let frames = pointer.tap("sheet", position, types::DOUBLE_CLICK).await;
+    document.push(frames).await;
+    assert_eq!(corners(&document), 4);
+
+    // The next click starts a shape.
+    let position = pointer.image(600.0, 500.0);
+    let frames = pointer.tap("sheet", position, types::CLICK).await;
+    document.push(frames).await;
+    assert_eq!(corners(&document), 5);
 }
