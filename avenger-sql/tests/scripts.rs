@@ -259,6 +259,14 @@ async fn window_functions_read_the_window_of_their_call() {
     )
     .await;
     assert_eq!(values(&shared), ["0.16666666666666666", "0.5", "1.0"]);
+    // An array or a struct literal is one value for the default of LAG.
+    let arrays = table(
+        "FROM t |> SELECT x, LAG([x], 1, [0]) OVER (ORDER BY x) AS a,
+            (LAG(STRUCT(x AS k), 1, STRUCT(0 AS k)) OVER (ORDER BY x)).k AS k
+        |> ORDER BY x |> SELECT a",
+    )
+    .await;
+    assert_eq!(values(&arrays), ["[0]", "[1]", "[2]"]);
 }
 
 /// The errors of a window function: of its body at its `CREATE`, and of a call at the call.
@@ -337,7 +345,8 @@ fn window_functions_check_their_bodies_and_their_calls() {
         ),
         "In moving_sum: avenger-sql takes the bounds of a window frame as integer literals"
     );
-    // A window call of the library takes one value for the offset of LAG, as in GoogleSQL.
+    // A window call of the library takes one value for the offset of LAG, as in GoogleSQL, and
+    // an array or a struct literal is one value.
     assert_eq!(
         error("FROM t |> SELECT LAG(x, x) OVER (ORDER BY x)"),
         "Argument 2 to LAG takes one value for the call: a literal, a variable, a query parameter, or a NOT AGGREGATE parameter of a window function"

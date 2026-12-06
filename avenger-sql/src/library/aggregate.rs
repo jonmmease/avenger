@@ -195,6 +195,11 @@ fn one_value(call: &Call, index: usize, function: &str) -> Result<Expr, CallErro
             Expr::Cast(cast) => fixed(&cast.expr),
             Expr::TryCast(cast) => fixed(&cast.expr),
             Expr::Negative(expr) => fixed(expr),
+            // An array or a struct literal, which the analysis plans as a constructor.
+            Expr::ScalarFunction(function) => {
+                matches!(function.name(), "make_array" | "struct" | "named_struct")
+                    && function.args.iter().all(fixed)
+            }
             _ => false,
         }
     }
