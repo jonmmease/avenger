@@ -862,6 +862,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "avenger-datafusion-group-rows"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "avenger-datafusion-shared",
+ "datafusion",
+ "futures",
+ "getrandom 0.3.4",
+ "tokio",
+]
+
+[[package]]
 name = "avenger-datafusion-if"
 version = "0.1.0"
 dependencies = [

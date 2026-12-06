@@ -54,6 +54,7 @@ members = [
     "avenger-datafusion-aggregate-state",
     "avenger-datafusion-shared",
     "avenger-datafusion-recursive",
+    "avenger-datafusion-group-rows",
     "avenger-datafusion-if",
     "avenger-datafusion-transforms",
     "avenger-streaming",
