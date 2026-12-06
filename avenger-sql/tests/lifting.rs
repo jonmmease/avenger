@@ -810,10 +810,12 @@ async fn a_window_function_over_a_window_of_a_mark_call_reads_one_window() {
 
 /// A call of a window function without `OVER` in a mark's channel takes the function's
 /// `mark_window`, as `stack(COUNT(*))` takes `position`, with the window's default order, and the
-/// stages print the window.
+/// stages print the window. Its `mark_title` titles the call by an argument, as `stack`'s first
+/// argument titles it.
 #[tokio::test]
 async fn a_window_function_takes_its_mark_window_without_over() {
-    let layers = "CREATE TEMP FUNCTION layers(v FLOAT64) OVER w OPTIONS (mark_window = 'position') AS (\
+    let layers = "CREATE TEMP FUNCTION layers(v FLOAT64) OVER w \
+                  OPTIONS (mark_window = 'position', mark_title = 'v') AS (\
                   STRUCT(SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - v AS start, \
                   SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS `end`));";
     // The values of each table, without the names of its columns and its fields.
@@ -840,6 +842,20 @@ async fn a_window_function_takes_its_mark_window_without_over() {
         ))
         .await;
         assert_eq!(values(&found), values(&stacked), "{mark}");
+        // The argument of `v` titles the call, as the argument of `stack` titles it.
+        let fields = |found: &[Chart]| -> Vec<String> {
+            (found.iter().flat_map(|chart| chart.tables()))
+                .flat_map(|batch| {
+                    batch
+                        .schema()
+                        .fields()
+                        .iter()
+                        .map(|f| f.name().clone())
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        assert_eq!(fields(&found), fields(&stacked), "{mark}");
         let printed = avenger_sql::lift(&session(), &called).await.unwrap().text;
         assert!(
             printed.contains(
@@ -848,6 +864,38 @@ async fn a_window_function_takes_its_mark_window_without_over() {
             "{printed}"
         );
         assert_eq!(values(&found), values(&charts(&printed).await), "{printed}");
+    }
+}
+
+/// The `mark_title` of a function titles its call in a mark's channel by its argument for the
+/// parameter, positional or named, and a call of a function without one by its text.
+#[tokio::test]
+async fn a_function_titles_its_call_by_its_mark_title() {
+    let functions = "CREATE TEMP FUNCTION twice(x FLOAT64, factor FLOAT64) AS (x * factor) \
+                     OPTIONS (mark_title = 'x'); \
+                     CREATE TEMP FUNCTION thrice(x FLOAT64) AS (x * 3);";
+    let fields = |found: &[Chart]| -> Vec<String> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .flat_map(|batch| {
+                (batch.schema().fields().iter())
+                    .map(|field| field.name().clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for (y, title) in [
+        ("twice(SUM(body_mass_g), 2)", "SUM(body_mass_g)"),
+        (
+            "twice(factor => 2, x => SUM(body_mass_g))",
+            "SUM(body_mass_g)",
+        ),
+        ("thrice(SUM(body_mass_g))", "thrice(SUM(body_mass_g))"),
+    ] {
+        let found = charts(&format!(
+            "{functions} {PENGUINS} |> AGGREGATE mark_bar(x => species, y => {y}) AS chart"
+        ))
+        .await;
+        assert_eq!(fields(&found), ["species", title], "{y}");
     }
 }
 

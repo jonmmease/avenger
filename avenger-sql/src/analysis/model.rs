@@ -299,6 +299,9 @@ pub enum Definition {
         /// The `mark_window` of the `OPTIONS` of a window function of the script, the window
         /// that a call without `OVER` takes in a mark's channel.
         mark_window: Option<String>,
+        /// The `mark_title` of the `OPTIONS` of a function of the script, the parameter whose
+        /// argument titles a call in a mark's channel.
+        mark_title: Option<String>,
     },
 }
 

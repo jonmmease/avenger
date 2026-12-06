@@ -204,6 +204,15 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         values: &["panel", "position", "series"],
     },
     FileOption {
+        name: "mark_title",
+        ty: OptionType::String,
+        required: false,
+        places: &[OptionPlace::Function],
+        formats: &[],
+        meaning: "The parameter whose argument titles a call in a mark's channel, as `stack(COUNT(*))` is titled `COUNT(*)`: a call of `f(v)` with `mark_title = 'v'` takes the title of its argument for `v`. Without it, the text of the call titles it.",
+        values: &[],
+    },
+    FileOption {
         name: "resolution",
         ty: OptionType::String,
         required: false,
@@ -897,19 +906,31 @@ pub(crate) fn selection_options(
     (description, resolution)
 }
 
-/// The options of a function: its `description`, and the `mark_window` of a window function in
-/// lower case, with the errors of the options.
+/// The options of a function, with the errors of the options.
+pub(crate) struct FunctionOptions {
+    pub description: Option<String>,
+    /// The `mark_window` of a window function, in lower case.
+    pub mark_window: Option<String>,
+    /// The `mark_title`, the name of a parameter, and the range of its value.
+    pub mark_title: Option<(String, TextRange)>,
+}
+
+/// The options of a function in `options`, with the errors of the options.
 pub(crate) fn function_options(
     options: Option<&ast::Options>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> (Option<String>, Option<String>) {
+) -> FunctionOptions {
     let mut reader = Reader::new(diagnostics);
     if let Some(options) = options {
         reader.read(options.syntax(), "a function");
     }
     let description = reader.description().map(|(text, _)| text);
     let mark_window = (reader.string("mark_window")).map(|(text, _)| text.to_ascii_lowercase());
-    (description, mark_window)
+    FunctionOptions {
+        description,
+        mark_window,
+        mark_title: reader.string("mark_title"),
+    }
 }
 
 /// A column of a column list, the range of its name, and its description.

@@ -348,6 +348,19 @@ fn window_functions_check_their_bodies_and_their_calls() {
         ),
         "Window function running takes OVER"
     );
+    // The parameter whose argument titles a call in a mark's channel.
+    assert_eq!(
+        error("CREATE TEMP FUNCTION g(v INT64) AS (v + 1) OPTIONS (mark_title = 'w')"),
+        "mark_title names no parameter of g: w"
+    );
+    assert_eq!(
+        error("CREATE TEMP FUNCTION f(v INT64, n INT64 NOT AGGREGATE) OVER w AS (v) OPTIONS (mark_title = 'n')"),
+        "mark_title names n, a NOT AGGREGATE parameter, which takes one value for the call"
+    );
+    assert_eq!(
+        error("CREATE TEMP TABLE FUNCTION t2(n INT64) OPTIONS (mark_title = 'n') AS (FROM t)"),
+        "Table function t2 goes in FROM, so mark_title titles none of its calls"
+    );
     // A module's private window function is not a function of the module's importer.
     assert_eq!(
         error("IMPORT MODULE windows; FROM t |> SELECT windows.running(x) OVER (ORDER BY x)"),

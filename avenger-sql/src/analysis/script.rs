@@ -257,6 +257,9 @@ pub(crate) struct TempFunction {
     /// function without `OVER` takes in a mark's channel, which the `mark_window` of its
     /// `OPTIONS` names.
     pub mark_window: Option<String>,
+    /// The parameter whose argument titles a call in a mark's channel, which the `mark_title` of
+    /// its `OPTIONS` names.
+    pub mark_title: Option<String>,
     pub body: ast::FunctionBody,
     /// Whether a call from outside its module sees it.
     pub public: bool,
@@ -1353,8 +1356,49 @@ impl Pass<'_> {
         let Some(body) = create.function_body() else {
             return;
         };
-        let (description, mark_window) =
-            crate::data::function_options(create.options().as_ref(), &mut self.diagnostics);
+        let crate::data::FunctionOptions {
+            description,
+            mark_window,
+            mark_title,
+        } = crate::data::function_options(create.options().as_ref(), &mut self.diagnostics);
+        // The parameter whose argument titles a call in a mark's channel: one that takes the
+        // values of the rows.
+        let mark_title = match mark_title {
+            Some((_, at)) if kind == Kind::Table => {
+                self.error(
+                    at,
+                    format!("Table function {name} goes in FROM, so mark_title titles none of its calls"),
+                );
+                None
+            }
+            Some((title, at)) => {
+                match params
+                    .iter()
+                    .find(|param| param.name.eq_ignore_ascii_case(&title))
+                {
+                    None => {
+                        self.error(
+                            at,
+                            format!("mark_title names no parameter of {name}: {title}"),
+                        );
+                        None
+                    }
+                    Some(param) if param.not_aggregate => {
+                        self.report(
+                            at,
+                            format!(
+                                "mark_title names {}, a NOT AGGREGATE parameter, which takes one value for the call",
+                                param.name
+                            ),
+                        )
+                        .help("mark_title names the parameter of the values that a call plots");
+                        None
+                    }
+                    Some(param) => Some(param.name.clone()),
+                }
+            }
+            None => None,
+        };
         let path = match module {
             Some(module) => format!("{}.{}", module.path, name.to_ascii_lowercase()),
             None => name.to_ascii_lowercase(),
@@ -1375,6 +1419,7 @@ impl Pass<'_> {
             returns,
             window,
             mark_window,
+            mark_title,
             body,
             public,
             module: module.map(|m| m.path.clone()),
@@ -1741,6 +1786,7 @@ impl Pass<'_> {
                 definition: function.definition,
                 description: function.description.clone(),
                 mark_window: function.mark_window.clone(),
+                mark_title: function.mark_title.clone(),
             },
         );
         if function.kind == Kind::Table {
@@ -2013,6 +2059,7 @@ impl Pass<'_> {
                 definition: function.definition,
                 description: function.description.clone(),
                 mark_window: function.mark_window.clone(),
+                mark_title: function.mark_title.clone(),
             },
         );
         // The arguments: values, which read only the script's variables, and tables.

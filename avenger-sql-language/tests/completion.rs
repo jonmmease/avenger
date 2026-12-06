@@ -703,25 +703,29 @@ fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
         labels(&completions, CompletionKind::Option),
         ["description", "resolution"]
     );
-    // A variable, a function, and a column take the one option `description`.
-    for text in [
-        "DECLARE n INT64 OPTIONS ($0);\nFROM penguins",
-        "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x);\nFROM penguins",
+    // A variable takes the one option `description`, a function its title in a mark's channel
+    // too, and a window function its window of a mark call too.
+    for (text, options) in [
+        (
+            "DECLARE n INT64 OPTIONS ($0);\nFROM penguins",
+            &["description"][..],
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x);\nFROM penguins",
+            &["description", "mark_title"],
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x INT64) OVER w OPTIONS ($0) AS (x);\nFROM penguins",
+            &["description", "mark_title", "mark_window"],
+        ),
     ] {
         let (completions, _) = complete(text);
         assert_eq!(
             labels(&completions, CompletionKind::Option),
-            ["description"],
+            options,
             "{text}"
         );
     }
-    // A window function takes its window of a mark call too, and its values.
-    let (completions, _) =
-        complete("CREATE TEMP FUNCTION f(x INT64) OVER w OPTIONS ($0) AS (x);\nFROM penguins");
-    assert_eq!(
-        labels(&completions, CompletionKind::Option),
-        ["description", "mark_window"]
-    );
     let (completions, _) =
         complete("DECLARE brush SELECTION OPTIONS (resolution = $0);\nFROM penguins");
     assert_eq!(

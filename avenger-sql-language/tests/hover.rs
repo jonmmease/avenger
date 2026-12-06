@@ -531,11 +531,11 @@ FROM penguins
 }
 
 #[test]
-fn hover_names_the_mark_window_of_a_window_function() {
+fn hover_names_the_mark_window_and_the_mark_title_of_a_function() {
     let document = document(
         "CREATE TEMP FUNCTION running(v FLOAT64) OVER w
     AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW))
-    OPTIONS (mark_window = 'series');
+    OPTIONS (mark_window = 'series', mark_title = 'v');
 FROM penguins
 |> AGGREGATE mark_line(x => species, y => running(COUNT(*)), color => island) AS chart",
     );
@@ -549,6 +549,7 @@ FROM penguins
     assert_eq!(
         markdown,
         "```googlesql\nCREATE TEMP FUNCTION running(v FLOAT64) OVER w\n```\n\nA temporary \
-         function. In a mark's channel, a call without `OVER` takes `OVER series`."
+         function. In a mark's channel, a call without `OVER` takes `OVER series`. In a mark's \
+         channel, its argument for `v` titles a call."
     );
 }

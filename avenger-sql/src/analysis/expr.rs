@@ -1761,6 +1761,7 @@ impl Pass<'_> {
                 definition: None,
                 description: None,
                 mark_window: None,
+                mark_title: None,
             },
         );
         if function.name == "lump" {
@@ -2088,7 +2089,9 @@ impl Pass<'_> {
                             node: lifting::channel_node(&value, &channel),
                             value: lifting::channel_value(&expr).clone(),
                             range: value.syntax().text_range(),
-                            text: lifting::channel_title(&value, &channel, self.library),
+                            text: lifting::channel_title(&value, &channel, &|call| {
+                                self.titling_argument(call)
+                            }),
                             full: lifting::channel_text(&value, &channel),
                             channel,
                         });
