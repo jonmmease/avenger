@@ -197,6 +197,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
         plan: &datafusion::logical_expr::LogicalPlan,
         session: &dyn datafusion::catalog::Session,
     ) -> Result<std::sync::Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+        use avenger_datafusion_group_rows::GroupRowsExtensionPlanner;
         use avenger_datafusion_recursive::RecursiveExtensionPlanner;
         use avenger_datafusion_shared::SharedExtensionPlanner;
         use avenger_datafusion_transforms::table_function::TableFunctionExtensionPlanner;
@@ -226,6 +227,7 @@ impl datafusion::execution::context::QueryPlanner for QueryPlanner {
             Arc::new(TableFunctionExtensionPlanner),
             Arc::new(SharedExtensionPlanner::default()),
             Arc::new(RecursiveExtensionPlanner),
+            Arc::new(GroupRowsExtensionPlanner),
         ])
         .create_physical_plan(&plan, session)
         .await
