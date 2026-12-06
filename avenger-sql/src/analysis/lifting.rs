@@ -18,8 +18,10 @@
 //! In a call that holds an aggregate, each channel that holds neither an aggregate nor a window
 //! on the aggregated rows is a key, and the call aggregates once for each combination of the
 //! operator's groups and its keys. A measure reads only keys, groups, and constants outside its
-//! aggregates. A window's level follows from what it reads: a window that reads an aggregate, or
-//! names `position` or `series`, runs on the aggregated rows, and any other runs on the rows.
+//! aggregates. A window's level follows from what it reads and where it sits: a window that reads
+//! an aggregate, names `position` or `series`, or sits outside the aggregates of a value that holds
+//! an aggregate beside it, as `RANK() OVER (...)` in `RANK() OVER (...) * 1000 + COUNT(*)`, runs on
+//! the aggregated rows, and any other runs on the rows.
 //! Each channel's column takes the text of its value, which titles its axis or its legend. The
 //! pass plans a branch for each such call over the operator's input, aggregated to one row for
 //! each group, and joins the branches on the groups.
@@ -318,6 +320,36 @@ fn outside(expr: &Expr, known: &[&Expr]) -> Expr {
         })
         .map(|transformed| transformed.data)
         .unwrap_or_else(|_| expr.clone())
+}
+
+/// The windows of `expr` outside its aggregates, when it holds an aggregate outside its windows:
+/// the windows beside an aggregate, which run on the aggregated rows.
+fn beside_aggregates(expr: &Expr) -> Vec<Expr> {
+    let mut aggregated = false;
+    let _ = expr.apply(|expr| {
+        Ok(match expr {
+            Expr::AggregateFunction(_) => {
+                aggregated = true;
+                TreeNodeRecursion::Stop
+            }
+            Expr::WindowFunction(_) => TreeNodeRecursion::Jump,
+            _ => TreeNodeRecursion::Continue,
+        })
+    });
+    let mut found = Vec::new();
+    if aggregated {
+        let _ = expr.apply(|expr| {
+            Ok(match expr {
+                Expr::AggregateFunction(_) => TreeNodeRecursion::Jump,
+                Expr::WindowFunction(_) => {
+                    found.push(expr.clone());
+                    TreeNodeRecursion::Continue
+                }
+                _ => TreeNodeRecursion::Continue,
+            })
+        });
+    }
+    found
 }
 
 /// Whether `expr` holds a window that names `position`, by its text or by a default window.
@@ -734,7 +766,12 @@ pub(crate) fn branch(
             })
             .collect()
     };
-    let late = |expr: &Expr| lifting.aggregating && (aggregates(expr) || names_late(expr));
+    let beside: Vec<Expr> = (values.iter().chain(&order))
+        .flat_map(|expr| beside_aggregates(expr))
+        .collect();
+    let late = |expr: &Expr| {
+        lifting.aggregating && (aggregates(expr) || names_late(expr) || beside.contains(expr))
+    };
     // The windows on the rows, innermost first, each stage over the columns of the one before. A
     // window over `panel` there orders by the keys that hold no window.
     let plain = |exprs: &[Expr]| -> Vec<Expr> {

@@ -15,7 +15,9 @@
 //! the names of their columns, and the keys and measures that its windows partition and order by.
 
 use avenger_sql_syntax::layout::{list, one_line, width, Doc, INDENT, PIPE_STEP};
-use avenger_sql_syntax::{ast, ast::AstNode, Offset as TextSize, SyntaxKind, TextRange};
+use avenger_sql_syntax::{
+    ast, ast::AstNode, Offset as TextSize, SyntaxKind, SyntaxNode, TextRange,
+};
 
 use super::Analysis;
 use crate::library::{DefaultWindow, FunctionKind, Library, WindowOrder};
@@ -195,7 +197,8 @@ pub(crate) fn parts(roots: &[ast::Expr], aggregating: bool, library: &Library) -
             let late = aggregating
                 && (holds_aggregate
                     || matches!(named.as_deref(), Some("position" | "series"))
-                    || default == Some(DefaultWindow::Position));
+                    || default == Some(DefaultWindow::Position)
+                    || beside_aggregate(root.syntax(), &call, library));
             parts.push(Part {
                 range: call.syntax().text_range(),
                 kind: match late {
@@ -216,6 +219,40 @@ pub(crate) fn parts(roots: &[ast::Expr], aggregating: bool, library: &Library) -
         }
     }
     parts
+}
+
+/// Whether the window `call` sits outside the aggregates of `root`, a channel value or an
+/// `ORDER BY` key that holds an aggregate outside its windows, so that it runs on the aggregated
+/// rows beside the aggregate.
+fn beside_aggregate(root: &SyntaxNode, call: &ast::CallExpr, library: &Library) -> bool {
+    let aggregate = |inner: &ast::CallExpr| {
+        inner.over_clause().is_none()
+            && function_kind(inner, library) == Some(FunctionKind::Aggregate)
+    };
+    let window = |inner: &ast::CallExpr| {
+        inner.over_clause().is_some()
+            || function(inner, library).is_some_and(|function| {
+                function.kind == FunctionKind::Window && function.default_window.is_some()
+            })
+    };
+    // The calls that hold `node` inside `root`.
+    let holding = |node: &SyntaxNode| -> Vec<ast::CallExpr> {
+        let mut calls = Vec::new();
+        let mut at = node.clone();
+        while &at != root {
+            let Some(parent) = at.parent() else {
+                break;
+            };
+            calls.extend(ast::CallExpr::cast(parent.clone()));
+            at = parent;
+        }
+        calls
+    };
+    if holding(call.syntax()).iter().any(aggregate) {
+        return false;
+    }
+    (root.descendants().filter_map(ast::CallExpr::cast))
+        .any(|inner| aggregate(&inner) && !holding(inner.syntax()).iter().any(window))
 }
 
 /// The arguments of `call` that `function` evaluates in its own scope: the `weight` and the
