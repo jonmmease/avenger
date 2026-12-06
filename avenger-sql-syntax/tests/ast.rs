@@ -232,6 +232,25 @@ fn statements_read_their_modifiers() {
         .collect();
     assert_eq!(parameters.len(), 2);
     assert!(parameters[0].not_kw().is_some());
+    assert!(parameters[0].options().is_none());
+    // A parameter's options follow its type, `DEFAULT`, and `NOT AGGREGATE`.
+    let parse = avenger_sql_syntax::parse(
+        "CREATE TEMP AGGREGATE FUNCTION f(x FLOAT64, start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center'])) AS (SUM(x))",
+    );
+    assert!(parse.ok());
+    let Some(ast::Stmt::CreateFunctionStmt(function)) =
+        parse.script().and_then(|script| script.stmts().next())
+    else {
+        panic!("not a CREATE FUNCTION");
+    };
+    let start = (function.param_list().expect("parameters").parameters())
+        .nth(1)
+        .expect("a second parameter");
+    assert!(start.default_kw().is_some() && start.not_kw().is_some());
+    let names: Vec<String> = (start.options().expect("options").option_entries())
+        .filter_map(|entry| entry.name().map(|name| name.syntax().text().to_string()))
+        .collect();
+    assert_eq!(names, ["values"]);
     assert!(function
         .function_body()
         .and_then(|body| body.expr())

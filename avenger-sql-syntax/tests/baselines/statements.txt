@@ -1,4 +1,4 @@
-SCRIPT@0..1415
+SCRIPT@0..1663
   WHITESPACE@0..1 "\n"
   DECLARE_STMT@1..31
     DECLARE_KW@1..8 "DECLARE"
@@ -478,429 +478,515 @@ SCRIPT@0..1415
       R_PAREN@689..690 ")"
   SEMICOLON@690..691 ";"
   WHITESPACE@691..692 "\n"
-  CREATE_FUNCTION_STMT@692..953
-    COMMENT@692..783 "-- A window function, ..."
-    WHITESPACE@783..784 "\n"
-    CREATE_KW@784..790 "CREATE"
-    WHITESPACE@790..791 " "
-    TEMP_KW@791..795 "TEMP"
-    WHITESPACE@795..796 " "
-    FUNCTION_KW@796..804 "FUNCTION"
-    WHITESPACE@804..805 " "
-    PATH@805..819
-      NAME_REF@805..819
-        WORD@805..819 "index_to_first"
-    PARAM_LIST@819..830
-      L_PAREN@819..820 "("
-      PARAMETER@820..829
-        NAME@820..821
-          WORD@820..821 "v"
-        WHITESPACE@821..822 " "
-        NAMED_TYPE@822..829
-          NAME_REF@822..829
-            WORD@822..829 "FLOAT64"
-      R_PAREN@829..830 ")"
-    WHITESPACE@830..831 " "
-    CALLER_WINDOW@831..837
-      OVER_KW@831..835 "OVER"
-      WHITESPACE@835..836 " "
-      NAME@836..837
-        WORD@836..837 "w"
-    WHITESPACE@837..838 " "
-    RETURNS_CLAUSE@838..853
-      RETURNS_KW@838..845 "RETURNS"
-      WHITESPACE@845..846 " "
-      NAMED_TYPE@846..853
-        NAME_REF@846..853
-          WORD@846..853 "FLOAT64"
-    WHITESPACE@853..858 "\n    "
-    FUNCTION_BODY@858..953
-      AS_KW@858..860 "AS"
-      WHITESPACE@860..861 " "
-      L_PAREN@861..862 "("
-      BIN_EXPR@862..952
-        BIN_EXPR@862..869
-          LITERAL@862..865
-            INTEGER@862..865 "100"
-          WHITESPACE@865..866 " "
-          STAR@866..867 "*"
-          WHITESPACE@867..868 " "
-          PATH_EXPR@868..869
-            PATH@868..869
-              NAME_REF@868..869
-                WORD@868..869 "v"
-        WHITESPACE@869..870 " "
-        SLASH@870..871 "/"
+  CREATE_FUNCTION_STMT@692..938
+    COMMENT@692..780 "-- Options of paramet ..."
+    WHITESPACE@780..781 "\n"
+    CREATE_KW@781..787 "CREATE"
+    WHITESPACE@787..788 " "
+    TEMP_KW@788..792 "TEMP"
+    WHITESPACE@792..793 " "
+    AGGREGATE_KW@793..802 "AGGREGATE"
+    WHITESPACE@802..803 " "
+    FUNCTION_KW@803..811 "FUNCTION"
+    WHITESPACE@811..812 " "
+    PATH@812..823
+      NAME_REF@812..823
+        WORD@812..823 "started_sum"
+    PARAM_LIST@823..926
+      L_PAREN@823..824 "("
+      WHITESPACE@824..829 "\n    "
+      PARAMETER@829..838
+        NAME@829..830
+          WORD@829..830 "x"
+        WHITESPACE@830..831 " "
+        NAMED_TYPE@831..838
+          NAME_REF@831..838
+            WORD@831..838 "FLOAT64"
+      COMMA@838..839 ","
+      WHITESPACE@839..844 "\n    "
+      PARAMETER@844..923
+        NAME@844..849
+          WORD@844..849 "start"
+        WHITESPACE@849..850 " "
+        NAMED_TYPE@850..856
+          NAME_REF@850..856
+            WORD@850..856 "STRING"
+        WHITESPACE@856..857 " "
+        DEFAULT_KW@857..864 "DEFAULT"
+        WHITESPACE@864..865 " "
+        LITERAL@865..871
+          STRING@865..871 "'zero'"
         WHITESPACE@871..872 " "
-        CALL_EXPR@872..952
-          PATH@872..883
-            NAME_REF@872..883
-              WORD@872..883 "FIRST_VALUE"
-          ARG_LIST@883..886
-            L_PAREN@883..884 "("
-            ARG@884..885
-              PATH_EXPR@884..885
-                PATH@884..885
-                  NAME_REF@884..885
-                    WORD@884..885 "v"
-            R_PAREN@885..886 ")"
-          WHITESPACE@886..887 " "
-          OVER_CLAUSE@887..952
-            OVER_KW@887..891 "OVER"
-            WHITESPACE@891..892 " "
-            WINDOW_SPEC@892..952
-              L_PAREN@892..893 "("
-              NAME_REF@893..894
-                WORD@893..894 "w"
-              WHITESPACE@894..895 " "
-              FRAME@895..951
-                ROWS_KW@895..899 "ROWS"
-                WHITESPACE@899..900 " "
-                BETWEEN_KW@900..907 "BETWEEN"
-                WHITESPACE@907..908 " "
-                FRAME_BOUND@908..927
-                  UNBOUNDED_KW@908..917 "UNBOUNDED"
-                  WHITESPACE@917..918 " "
-                  PRECEDING_KW@918..927 "PRECEDING"
-                WHITESPACE@927..928 " "
-                AND_KW@928..931 "AND"
-                WHITESPACE@931..932 " "
-                FRAME_BOUND@932..951
-                  UNBOUNDED_KW@932..941 "UNBOUNDED"
-                  WHITESPACE@941..942 " "
-                  FOLLOWING_KW@942..951 "FOLLOWING"
-              R_PAREN@951..952 ")"
-      R_PAREN@952..953 ")"
-  SEMICOLON@953..954 ";"
-  WHITESPACE@954..955 "\n"
-  CREATE_FUNCTION_STMT@955..1129
-    CREATE_KW@955..961 "CREATE"
-    WHITESPACE@961..962 " "
-    TEMP_KW@962..966 "TEMP"
-    WHITESPACE@966..967 " "
-    FUNCTION_KW@967..975 "FUNCTION"
-    WHITESPACE@975..976 " "
-    PATH@976..986
-      NAME_REF@976..986
-        WORD@976..986 "pct_change"
-    PARAM_LIST@986..1026
-      L_PAREN@986..987 "("
-      PARAMETER@987..996
-        NAME@987..988
-          WORD@987..988 "v"
-        WHITESPACE@988..989 " "
-        NAMED_TYPE@989..996
-          NAME_REF@989..996
-            WORD@989..996 "FLOAT64"
-      COMMA@996..997 ","
-      WHITESPACE@997..998 " "
-      PARAMETER@998..1025
-        NAME@998..1005
-          WORD@998..1005 "periods"
-        WHITESPACE@1005..1006 " "
-        NAMED_TYPE@1006..1011
-          NAME_REF@1006..1011
-            WORD@1006..1011 "INT64"
-        WHITESPACE@1011..1012 " "
-        NOT_KW@1012..1015 "NOT"
-        WHITESPACE@1015..1016 " "
-        AGGREGATE_KW@1016..1025 "AGGREGATE"
-      R_PAREN@1025..1026 ")"
-    WHITESPACE@1026..1027 " "
-    CALLER_WINDOW@1027..1033
-      OVER_KW@1027..1031 "OVER"
-      WHITESPACE@1031..1032 " "
-      NAME@1032..1033
-        WORD@1032..1033 "w"
-    WHITESPACE@1033..1038 "\n    "
-    FUNCTION_BODY@1038..1096
-      AS_KW@1038..1040 "AS"
-      WHITESPACE@1040..1041 " "
-      L_PAREN@1041..1042 "("
-      BIN_EXPR@1042..1095
-        PAREN_EXPR@1042..1070
-          L_PAREN@1042..1043 "("
-          BIN_EXPR@1043..1069
-            PATH_EXPR@1043..1044
-              PATH@1043..1044
-                NAME_REF@1043..1044
-                  WORD@1043..1044 "v"
-            WHITESPACE@1044..1045 " "
-            MINUS@1045..1046 "-"
-            WHITESPACE@1046..1047 " "
-            CALL_EXPR@1047..1069
-              PATH@1047..1050
-                NAME_REF@1047..1050
-                  WORD@1047..1050 "LAG"
-              ARG_LIST@1050..1062
-                L_PAREN@1050..1051 "("
-                ARG@1051..1052
-                  PATH_EXPR@1051..1052
-                    PATH@1051..1052
-                      NAME_REF@1051..1052
-                        WORD@1051..1052 "v"
-                COMMA@1052..1053 ","
-                WHITESPACE@1053..1054 " "
-                ARG@1054..1061
-                  PATH_EXPR@1054..1061
-                    PATH@1054..1061
-                      NAME_REF@1054..1061
-                        WORD@1054..1061 "periods"
-                R_PAREN@1061..1062 ")"
-              WHITESPACE@1062..1063 " "
-              OVER_CLAUSE@1063..1069
-                OVER_KW@1063..1067 "OVER"
-                WHITESPACE@1067..1068 " "
-                NAME_REF@1068..1069
-                  WORD@1068..1069 "w"
-          R_PAREN@1069..1070 ")"
-        WHITESPACE@1070..1071 " "
-        SLASH@1071..1072 "/"
-        WHITESPACE@1072..1073 " "
-        CALL_EXPR@1073..1095
-          PATH@1073..1076
-            NAME_REF@1073..1076
-              WORD@1073..1076 "LAG"
-          ARG_LIST@1076..1088
-            L_PAREN@1076..1077 "("
-            ARG@1077..1078
-              PATH_EXPR@1077..1078
-                PATH@1077..1078
-                  NAME_REF@1077..1078
-                    WORD@1077..1078 "v"
-            COMMA@1078..1079 ","
-            WHITESPACE@1079..1080 " "
-            ARG@1080..1087
-              PATH_EXPR@1080..1087
-                PATH@1080..1087
-                  NAME_REF@1080..1087
-                    WORD@1080..1087 "periods"
-            R_PAREN@1087..1088 ")"
-          WHITESPACE@1088..1089 " "
-          OVER_CLAUSE@1089..1095
-            OVER_KW@1089..1093 "OVER"
-            WHITESPACE@1093..1094 " "
-            NAME_REF@1094..1095
-              WORD@1094..1095 "w"
-      R_PAREN@1095..1096 ")"
-    WHITESPACE@1096..1097 " "
-    OPTIONS@1097..1129
-      OPTIONS_KW@1097..1104 "OPTIONS"
-      WHITESPACE@1104..1105 " "
-      L_PAREN@1105..1106 "("
-      OPTION_ENTRY@1106..1128
-        NAME@1106..1117
-          WORD@1106..1117 "description"
+        NOT_KW@872..875 "NOT"
+        WHITESPACE@875..876 " "
+        AGGREGATE_KW@876..885 "AGGREGATE"
+        WHITESPACE@885..886 " "
+        OPTIONS@886..923
+          OPTIONS_KW@886..893 "OPTIONS"
+          WHITESPACE@893..894 " "
+          L_PAREN@894..895 "("
+          OPTION_ENTRY@895..922
+            NAME@895..901
+              WORD@895..901 "values"
+            WHITESPACE@901..902 " "
+            EQ@902..903 "="
+            WHITESPACE@903..904 " "
+            ARRAY_EXPR@904..922
+              L_BRACK@904..905 "["
+              LITERAL@905..911
+                STRING@905..911 "'zero'"
+              COMMA@911..912 ","
+              WHITESPACE@912..913 " "
+              LITERAL@913..921
+                STRING@913..921 "'center'"
+              R_BRACK@921..922 "]"
+          R_PAREN@922..923 ")"
+      COMMA@923..924 ","
+      WHITESPACE@924..925 "\n"
+      R_PAREN@925..926 ")"
+    WHITESPACE@926..927 " "
+    FUNCTION_BODY@927..938
+      AS_KW@927..929 "AS"
+      WHITESPACE@929..930 " "
+      L_PAREN@930..931 "("
+      CALL_EXPR@931..937
+        PATH@931..934
+          NAME_REF@931..934
+            WORD@931..934 "SUM"
+        ARG_LIST@934..937
+          L_PAREN@934..935 "("
+          ARG@935..936
+            PATH_EXPR@935..936
+              PATH@935..936
+                NAME_REF@935..936
+                  WORD@935..936 "x"
+          R_PAREN@936..937 ")"
+      R_PAREN@937..938 ")"
+  SEMICOLON@938..939 ";"
+  WHITESPACE@939..940 "\n"
+  CREATE_FUNCTION_STMT@940..1201
+    COMMENT@940..1031 "-- A window function, ..."
+    WHITESPACE@1031..1032 "\n"
+    CREATE_KW@1032..1038 "CREATE"
+    WHITESPACE@1038..1039 " "
+    TEMP_KW@1039..1043 "TEMP"
+    WHITESPACE@1043..1044 " "
+    FUNCTION_KW@1044..1052 "FUNCTION"
+    WHITESPACE@1052..1053 " "
+    PATH@1053..1067
+      NAME_REF@1053..1067
+        WORD@1053..1067 "index_to_first"
+    PARAM_LIST@1067..1078
+      L_PAREN@1067..1068 "("
+      PARAMETER@1068..1077
+        NAME@1068..1069
+          WORD@1068..1069 "v"
+        WHITESPACE@1069..1070 " "
+        NAMED_TYPE@1070..1077
+          NAME_REF@1070..1077
+            WORD@1070..1077 "FLOAT64"
+      R_PAREN@1077..1078 ")"
+    WHITESPACE@1078..1079 " "
+    CALLER_WINDOW@1079..1085
+      OVER_KW@1079..1083 "OVER"
+      WHITESPACE@1083..1084 " "
+      NAME@1084..1085
+        WORD@1084..1085 "w"
+    WHITESPACE@1085..1086 " "
+    RETURNS_CLAUSE@1086..1101
+      RETURNS_KW@1086..1093 "RETURNS"
+      WHITESPACE@1093..1094 " "
+      NAMED_TYPE@1094..1101
+        NAME_REF@1094..1101
+          WORD@1094..1101 "FLOAT64"
+    WHITESPACE@1101..1106 "\n    "
+    FUNCTION_BODY@1106..1201
+      AS_KW@1106..1108 "AS"
+      WHITESPACE@1108..1109 " "
+      L_PAREN@1109..1110 "("
+      BIN_EXPR@1110..1200
+        BIN_EXPR@1110..1117
+          LITERAL@1110..1113
+            INTEGER@1110..1113 "100"
+          WHITESPACE@1113..1114 " "
+          STAR@1114..1115 "*"
+          WHITESPACE@1115..1116 " "
+          PATH_EXPR@1116..1117
+            PATH@1116..1117
+              NAME_REF@1116..1117
+                WORD@1116..1117 "v"
         WHITESPACE@1117..1118 " "
-        EQ@1118..1119 "="
+        SLASH@1118..1119 "/"
         WHITESPACE@1119..1120 " "
-        LITERAL@1120..1128
-          STRING@1120..1128 "'change'"
-      R_PAREN@1128..1129 ")"
-  SEMICOLON@1129..1130 ";"
-  WHITESPACE@1130..1131 "\n"
-  CREATE_FUNCTION_STMT@1131..1292
-    CREATE_KW@1131..1137 "CREATE"
-    WHITESPACE@1137..1138 " "
-    TEMP_KW@1138..1142 "TEMP"
-    WHITESPACE@1142..1143 " "
-    TABLE_KW@1143..1148 "TABLE"
-    WHITESPACE@1148..1149 " "
-    FUNCTION_KW@1149..1157 "FUNCTION"
-    WHITESPACE@1157..1158 " "
-    PATH@1158..1164
-      NAME_REF@1158..1164
-        WORD@1158..1164 "recent"
-    PARAM_LIST@1164..1205
-      L_PAREN@1164..1165 "("
-      PARAMETER@1165..1195
-        NAME@1165..1170
-          WORD@1165..1170 "input"
-        WHITESPACE@1170..1171 " "
-        TABLE_TYPE@1171..1195
-          TABLE_KW@1171..1176 "TABLE"
-          LT@1176..1177 "<"
-          STRUCT_FIELD@1177..1185
-            NAME@1177..1180
-              WORD@1177..1180 "day"
-            WHITESPACE@1180..1181 " "
-            NAMED_TYPE@1181..1185
-              NAME_REF@1181..1185
-                WORD@1181..1185 "DATE"
-          COMMA@1185..1186 ","
-          WHITESPACE@1186..1187 " "
-          STRUCT_FIELD@1187..1194
-            NAME@1187..1188
-              WORD@1187..1188 "v"
-            WHITESPACE@1188..1189 " "
-            NAMED_TYPE@1189..1194
-              NAME_REF@1189..1194
-                WORD@1189..1194 "INT64"
-          GT@1194..1195 ">"
-      COMMA@1195..1196 ","
-      WHITESPACE@1196..1197 " "
-      PARAMETER@1197..1204
-        NAME@1197..1198
-          WORD@1197..1198 "n"
-        WHITESPACE@1198..1199 " "
-        NAMED_TYPE@1199..1204
-          NAME_REF@1199..1204
-            WORD@1199..1204 "INT64"
-      R_PAREN@1204..1205 ")"
-    WHITESPACE@1205..1210 "\n    "
-    RETURNS_CLAUSE@1210..1242
-      RETURNS_KW@1210..1217 "RETURNS"
-      WHITESPACE@1217..1218 " "
-      TABLE_TYPE@1218..1242
-        TABLE_KW@1218..1223 "TABLE"
-        LT@1223..1224 "<"
-        STRUCT_FIELD@1224..1232
-          NAME@1224..1227
-            WORD@1224..1227 "day"
-          WHITESPACE@1227..1228 " "
-          NAMED_TYPE@1228..1232
-            NAME_REF@1228..1232
-              WORD@1228..1232 "DATE"
-        COMMA@1232..1233 ","
-        WHITESPACE@1233..1234 " "
-        STRUCT_FIELD@1234..1241
-          NAME@1234..1235
-            WORD@1234..1235 "v"
-          WHITESPACE@1235..1236 " "
-          NAMED_TYPE@1236..1241
-            NAME_REF@1236..1241
-              WORD@1236..1241 "INT64"
-        GT@1241..1242 ">"
-    WHITESPACE@1242..1247 "\n    "
-    FUNCTION_BODY@1247..1292
-      AS_KW@1247..1249 "AS"
-      WHITESPACE@1249..1250 " "
-      QUERY@1250..1292
-        FROM_CLAUSE@1250..1260
-          FROM_KW@1250..1254 "FROM"
-          WHITESPACE@1254..1255 " "
-          TABLE_SOURCE@1255..1260
-            PATH@1255..1260
-              NAME_REF@1255..1260
-                WORD@1255..1260 "input"
-        WHITESPACE@1260..1261 " "
-        PIPE_ORDER_BY@1261..1281
-          PIPE@1261..1263 "|>"
-          WHITESPACE@1263..1264 " "
-          ORDER_BY@1264..1281
-            ORDER_KW@1264..1269 "ORDER"
-            WHITESPACE@1269..1270 " "
-            BY_KW@1270..1272 "BY"
-            WHITESPACE@1272..1273 " "
-            ORDER_KEY@1273..1281
-              PATH_EXPR@1273..1276
-                PATH@1273..1276
-                  NAME_REF@1273..1276
-                    WORD@1273..1276 "day"
-              WHITESPACE@1276..1277 " "
-              DESC_KW@1277..1281 "DESC"
-        WHITESPACE@1281..1282 " "
-        PIPE_LIMIT@1282..1292
-          PIPE@1282..1284 "|>"
-          WHITESPACE@1284..1285 " "
-          LIMIT_KW@1285..1290 "LIMIT"
-          WHITESPACE@1290..1291 " "
-          PATH_EXPR@1291..1292
-            PATH@1291..1292
-              NAME_REF@1291..1292
-                WORD@1291..1292 "n"
-  SEMICOLON@1292..1293 ";"
-  WHITESPACE@1293..1294 "\n"
-  CREATE_FUNCTION_STMT@1294..1357
-    CREATE_KW@1294..1300 "CREATE"
-    WHITESPACE@1300..1301 " "
-    TABLE_KW@1301..1306 "TABLE"
-    WHITESPACE@1306..1307 " "
-    FUNCTION_KW@1307..1315 "FUNCTION"
-    WHITESPACE@1315..1316 " "
-    PATH@1316..1324
-      NAME_REF@1316..1324
-        WORD@1316..1324 "any_rows"
-    PARAM_LIST@1324..1341
-      L_PAREN@1324..1325 "("
-      PARAMETER@1325..1340
-        NAME@1325..1330
-          WORD@1325..1330 "input"
-        WHITESPACE@1330..1331 " "
-        ANY_TABLE@1331..1340
-          ANY_KW@1331..1334 "ANY"
-          WHITESPACE@1334..1335 " "
-          TABLE_KW@1335..1340 "TABLE"
-      R_PAREN@1340..1341 ")"
-    WHITESPACE@1341..1342 " "
-    FUNCTION_BODY@1342..1357
-      AS_KW@1342..1344 "AS"
-      WHITESPACE@1344..1345 " "
-      QUERY@1345..1357
-        PAREN_QUERY@1345..1357
-          L_PAREN@1345..1346 "("
-          QUERY@1346..1356
-            FROM_CLAUSE@1346..1356
-              FROM_KW@1346..1350 "FROM"
-              WHITESPACE@1350..1351 " "
-              TABLE_SOURCE@1351..1356
-                PATH@1351..1356
-                  NAME_REF@1351..1356
-                    WORD@1351..1356 "input"
-          R_PAREN@1356..1357 ")"
-  SEMICOLON@1357..1358 ";"
-  WHITESPACE@1358..1359 "\n"
-  QUERY@1359..1413
-    FROM_CLAUSE@1359..1385
-      FROM_KW@1359..1363 "FROM"
-      WHITESPACE@1363..1364 " "
-      TVF_SOURCE@1364..1385
-        PATH@1364..1370
-          NAME_REF@1364..1370
-            WORD@1364..1370 "recent"
-        ARG_LIST@1370..1385
-          L_PAREN@1370..1371 "("
-          TABLE_ARG@1371..1380
-            TABLE_KW@1371..1376 "TABLE"
-            WHITESPACE@1376..1377 " "
-            PATH@1377..1380
-              NAME_REF@1377..1380
-                WORD@1377..1380 "big"
-          COMMA@1380..1381 ","
-          WHITESPACE@1381..1382 " "
-          ARG@1382..1384
-            LITERAL@1382..1384
-              INTEGER@1382..1384 "10"
-          R_PAREN@1384..1385 ")"
+        CALL_EXPR@1120..1200
+          PATH@1120..1131
+            NAME_REF@1120..1131
+              WORD@1120..1131 "FIRST_VALUE"
+          ARG_LIST@1131..1134
+            L_PAREN@1131..1132 "("
+            ARG@1132..1133
+              PATH_EXPR@1132..1133
+                PATH@1132..1133
+                  NAME_REF@1132..1133
+                    WORD@1132..1133 "v"
+            R_PAREN@1133..1134 ")"
+          WHITESPACE@1134..1135 " "
+          OVER_CLAUSE@1135..1200
+            OVER_KW@1135..1139 "OVER"
+            WHITESPACE@1139..1140 " "
+            WINDOW_SPEC@1140..1200
+              L_PAREN@1140..1141 "("
+              NAME_REF@1141..1142
+                WORD@1141..1142 "w"
+              WHITESPACE@1142..1143 " "
+              FRAME@1143..1199
+                ROWS_KW@1143..1147 "ROWS"
+                WHITESPACE@1147..1148 " "
+                BETWEEN_KW@1148..1155 "BETWEEN"
+                WHITESPACE@1155..1156 " "
+                FRAME_BOUND@1156..1175
+                  UNBOUNDED_KW@1156..1165 "UNBOUNDED"
+                  WHITESPACE@1165..1166 " "
+                  PRECEDING_KW@1166..1175 "PRECEDING"
+                WHITESPACE@1175..1176 " "
+                AND_KW@1176..1179 "AND"
+                WHITESPACE@1179..1180 " "
+                FRAME_BOUND@1180..1199
+                  UNBOUNDED_KW@1180..1189 "UNBOUNDED"
+                  WHITESPACE@1189..1190 " "
+                  FOLLOWING_KW@1190..1199 "FOLLOWING"
+              R_PAREN@1199..1200 ")"
+      R_PAREN@1200..1201 ")"
+  SEMICOLON@1201..1202 ";"
+  WHITESPACE@1202..1203 "\n"
+  CREATE_FUNCTION_STMT@1203..1377
+    CREATE_KW@1203..1209 "CREATE"
+    WHITESPACE@1209..1210 " "
+    TEMP_KW@1210..1214 "TEMP"
+    WHITESPACE@1214..1215 " "
+    FUNCTION_KW@1215..1223 "FUNCTION"
+    WHITESPACE@1223..1224 " "
+    PATH@1224..1234
+      NAME_REF@1224..1234
+        WORD@1224..1234 "pct_change"
+    PARAM_LIST@1234..1274
+      L_PAREN@1234..1235 "("
+      PARAMETER@1235..1244
+        NAME@1235..1236
+          WORD@1235..1236 "v"
+        WHITESPACE@1236..1237 " "
+        NAMED_TYPE@1237..1244
+          NAME_REF@1237..1244
+            WORD@1237..1244 "FLOAT64"
+      COMMA@1244..1245 ","
+      WHITESPACE@1245..1246 " "
+      PARAMETER@1246..1273
+        NAME@1246..1253
+          WORD@1246..1253 "periods"
+        WHITESPACE@1253..1254 " "
+        NAMED_TYPE@1254..1259
+          NAME_REF@1254..1259
+            WORD@1254..1259 "INT64"
+        WHITESPACE@1259..1260 " "
+        NOT_KW@1260..1263 "NOT"
+        WHITESPACE@1263..1264 " "
+        AGGREGATE_KW@1264..1273 "AGGREGATE"
+      R_PAREN@1273..1274 ")"
+    WHITESPACE@1274..1275 " "
+    CALLER_WINDOW@1275..1281
+      OVER_KW@1275..1279 "OVER"
+      WHITESPACE@1279..1280 " "
+      NAME@1280..1281
+        WORD@1280..1281 "w"
+    WHITESPACE@1281..1286 "\n    "
+    FUNCTION_BODY@1286..1344
+      AS_KW@1286..1288 "AS"
+      WHITESPACE@1288..1289 " "
+      L_PAREN@1289..1290 "("
+      BIN_EXPR@1290..1343
+        PAREN_EXPR@1290..1318
+          L_PAREN@1290..1291 "("
+          BIN_EXPR@1291..1317
+            PATH_EXPR@1291..1292
+              PATH@1291..1292
+                NAME_REF@1291..1292
+                  WORD@1291..1292 "v"
+            WHITESPACE@1292..1293 " "
+            MINUS@1293..1294 "-"
+            WHITESPACE@1294..1295 " "
+            CALL_EXPR@1295..1317
+              PATH@1295..1298
+                NAME_REF@1295..1298
+                  WORD@1295..1298 "LAG"
+              ARG_LIST@1298..1310
+                L_PAREN@1298..1299 "("
+                ARG@1299..1300
+                  PATH_EXPR@1299..1300
+                    PATH@1299..1300
+                      NAME_REF@1299..1300
+                        WORD@1299..1300 "v"
+                COMMA@1300..1301 ","
+                WHITESPACE@1301..1302 " "
+                ARG@1302..1309
+                  PATH_EXPR@1302..1309
+                    PATH@1302..1309
+                      NAME_REF@1302..1309
+                        WORD@1302..1309 "periods"
+                R_PAREN@1309..1310 ")"
+              WHITESPACE@1310..1311 " "
+              OVER_CLAUSE@1311..1317
+                OVER_KW@1311..1315 "OVER"
+                WHITESPACE@1315..1316 " "
+                NAME_REF@1316..1317
+                  WORD@1316..1317 "w"
+          R_PAREN@1317..1318 ")"
+        WHITESPACE@1318..1319 " "
+        SLASH@1319..1320 "/"
+        WHITESPACE@1320..1321 " "
+        CALL_EXPR@1321..1343
+          PATH@1321..1324
+            NAME_REF@1321..1324
+              WORD@1321..1324 "LAG"
+          ARG_LIST@1324..1336
+            L_PAREN@1324..1325 "("
+            ARG@1325..1326
+              PATH_EXPR@1325..1326
+                PATH@1325..1326
+                  NAME_REF@1325..1326
+                    WORD@1325..1326 "v"
+            COMMA@1326..1327 ","
+            WHITESPACE@1327..1328 " "
+            ARG@1328..1335
+              PATH_EXPR@1328..1335
+                PATH@1328..1335
+                  NAME_REF@1328..1335
+                    WORD@1328..1335 "periods"
+            R_PAREN@1335..1336 ")"
+          WHITESPACE@1336..1337 " "
+          OVER_CLAUSE@1337..1343
+            OVER_KW@1337..1341 "OVER"
+            WHITESPACE@1341..1342 " "
+            NAME_REF@1342..1343
+              WORD@1342..1343 "w"
+      R_PAREN@1343..1344 ")"
+    WHITESPACE@1344..1345 " "
+    OPTIONS@1345..1377
+      OPTIONS_KW@1345..1352 "OPTIONS"
+      WHITESPACE@1352..1353 " "
+      L_PAREN@1353..1354 "("
+      OPTION_ENTRY@1354..1376
+        NAME@1354..1365
+          WORD@1354..1365 "description"
+        WHITESPACE@1365..1366 " "
+        EQ@1366..1367 "="
+        WHITESPACE@1367..1368 " "
+        LITERAL@1368..1376
+          STRING@1368..1376 "'change'"
+      R_PAREN@1376..1377 ")"
+  SEMICOLON@1377..1378 ";"
+  WHITESPACE@1378..1379 "\n"
+  CREATE_FUNCTION_STMT@1379..1540
+    CREATE_KW@1379..1385 "CREATE"
     WHITESPACE@1385..1386 " "
-    PIPE_EXTEND@1386..1413
-      PIPE@1386..1388 "|>"
-      WHITESPACE@1388..1389 " "
-      EXTEND_KW@1389..1395 "EXTEND"
-      WHITESPACE@1395..1396 " "
-      SELECT_ITEM@1396..1413
-        CALL_EXPR@1396..1408
-          PATH@1396..1402
-            NAME_REF@1396..1402
-              WORD@1396..1402 "scaled"
-          ARG_LIST@1402..1408
-            L_PAREN@1402..1403 "("
-            ARG@1403..1404
-              PATH_EXPR@1403..1404
-                PATH@1403..1404
-                  NAME_REF@1403..1404
-                    WORD@1403..1404 "v"
-            COMMA@1404..1405 ","
-            WHITESPACE@1405..1406 " "
-            ARG@1406..1407
-              LITERAL@1406..1407
-                INTEGER@1406..1407 "2"
-            R_PAREN@1407..1408 ")"
-        WHITESPACE@1408..1409 " "
-        ALIAS@1409..1413
-          AS_KW@1409..1411 "AS"
-          WHITESPACE@1411..1412 " "
-          NAME@1412..1413
-            WORD@1412..1413 "w"
-  SEMICOLON@1413..1414 ";"
-  WHITESPACE@1414..1415 "\n"
+    TEMP_KW@1386..1390 "TEMP"
+    WHITESPACE@1390..1391 " "
+    TABLE_KW@1391..1396 "TABLE"
+    WHITESPACE@1396..1397 " "
+    FUNCTION_KW@1397..1405 "FUNCTION"
+    WHITESPACE@1405..1406 " "
+    PATH@1406..1412
+      NAME_REF@1406..1412
+        WORD@1406..1412 "recent"
+    PARAM_LIST@1412..1453
+      L_PAREN@1412..1413 "("
+      PARAMETER@1413..1443
+        NAME@1413..1418
+          WORD@1413..1418 "input"
+        WHITESPACE@1418..1419 " "
+        TABLE_TYPE@1419..1443
+          TABLE_KW@1419..1424 "TABLE"
+          LT@1424..1425 "<"
+          STRUCT_FIELD@1425..1433
+            NAME@1425..1428
+              WORD@1425..1428 "day"
+            WHITESPACE@1428..1429 " "
+            NAMED_TYPE@1429..1433
+              NAME_REF@1429..1433
+                WORD@1429..1433 "DATE"
+          COMMA@1433..1434 ","
+          WHITESPACE@1434..1435 " "
+          STRUCT_FIELD@1435..1442
+            NAME@1435..1436
+              WORD@1435..1436 "v"
+            WHITESPACE@1436..1437 " "
+            NAMED_TYPE@1437..1442
+              NAME_REF@1437..1442
+                WORD@1437..1442 "INT64"
+          GT@1442..1443 ">"
+      COMMA@1443..1444 ","
+      WHITESPACE@1444..1445 " "
+      PARAMETER@1445..1452
+        NAME@1445..1446
+          WORD@1445..1446 "n"
+        WHITESPACE@1446..1447 " "
+        NAMED_TYPE@1447..1452
+          NAME_REF@1447..1452
+            WORD@1447..1452 "INT64"
+      R_PAREN@1452..1453 ")"
+    WHITESPACE@1453..1458 "\n    "
+    RETURNS_CLAUSE@1458..1490
+      RETURNS_KW@1458..1465 "RETURNS"
+      WHITESPACE@1465..1466 " "
+      TABLE_TYPE@1466..1490
+        TABLE_KW@1466..1471 "TABLE"
+        LT@1471..1472 "<"
+        STRUCT_FIELD@1472..1480
+          NAME@1472..1475
+            WORD@1472..1475 "day"
+          WHITESPACE@1475..1476 " "
+          NAMED_TYPE@1476..1480
+            NAME_REF@1476..1480
+              WORD@1476..1480 "DATE"
+        COMMA@1480..1481 ","
+        WHITESPACE@1481..1482 " "
+        STRUCT_FIELD@1482..1489
+          NAME@1482..1483
+            WORD@1482..1483 "v"
+          WHITESPACE@1483..1484 " "
+          NAMED_TYPE@1484..1489
+            NAME_REF@1484..1489
+              WORD@1484..1489 "INT64"
+        GT@1489..1490 ">"
+    WHITESPACE@1490..1495 "\n    "
+    FUNCTION_BODY@1495..1540
+      AS_KW@1495..1497 "AS"
+      WHITESPACE@1497..1498 " "
+      QUERY@1498..1540
+        FROM_CLAUSE@1498..1508
+          FROM_KW@1498..1502 "FROM"
+          WHITESPACE@1502..1503 " "
+          TABLE_SOURCE@1503..1508
+            PATH@1503..1508
+              NAME_REF@1503..1508
+                WORD@1503..1508 "input"
+        WHITESPACE@1508..1509 " "
+        PIPE_ORDER_BY@1509..1529
+          PIPE@1509..1511 "|>"
+          WHITESPACE@1511..1512 " "
+          ORDER_BY@1512..1529
+            ORDER_KW@1512..1517 "ORDER"
+            WHITESPACE@1517..1518 " "
+            BY_KW@1518..1520 "BY"
+            WHITESPACE@1520..1521 " "
+            ORDER_KEY@1521..1529
+              PATH_EXPR@1521..1524
+                PATH@1521..1524
+                  NAME_REF@1521..1524
+                    WORD@1521..1524 "day"
+              WHITESPACE@1524..1525 " "
+              DESC_KW@1525..1529 "DESC"
+        WHITESPACE@1529..1530 " "
+        PIPE_LIMIT@1530..1540
+          PIPE@1530..1532 "|>"
+          WHITESPACE@1532..1533 " "
+          LIMIT_KW@1533..1538 "LIMIT"
+          WHITESPACE@1538..1539 " "
+          PATH_EXPR@1539..1540
+            PATH@1539..1540
+              NAME_REF@1539..1540
+                WORD@1539..1540 "n"
+  SEMICOLON@1540..1541 ";"
+  WHITESPACE@1541..1542 "\n"
+  CREATE_FUNCTION_STMT@1542..1605
+    CREATE_KW@1542..1548 "CREATE"
+    WHITESPACE@1548..1549 " "
+    TABLE_KW@1549..1554 "TABLE"
+    WHITESPACE@1554..1555 " "
+    FUNCTION_KW@1555..1563 "FUNCTION"
+    WHITESPACE@1563..1564 " "
+    PATH@1564..1572
+      NAME_REF@1564..1572
+        WORD@1564..1572 "any_rows"
+    PARAM_LIST@1572..1589
+      L_PAREN@1572..1573 "("
+      PARAMETER@1573..1588
+        NAME@1573..1578
+          WORD@1573..1578 "input"
+        WHITESPACE@1578..1579 " "
+        ANY_TABLE@1579..1588
+          ANY_KW@1579..1582 "ANY"
+          WHITESPACE@1582..1583 " "
+          TABLE_KW@1583..1588 "TABLE"
+      R_PAREN@1588..1589 ")"
+    WHITESPACE@1589..1590 " "
+    FUNCTION_BODY@1590..1605
+      AS_KW@1590..1592 "AS"
+      WHITESPACE@1592..1593 " "
+      QUERY@1593..1605
+        PAREN_QUERY@1593..1605
+          L_PAREN@1593..1594 "("
+          QUERY@1594..1604
+            FROM_CLAUSE@1594..1604
+              FROM_KW@1594..1598 "FROM"
+              WHITESPACE@1598..1599 " "
+              TABLE_SOURCE@1599..1604
+                PATH@1599..1604
+                  NAME_REF@1599..1604
+                    WORD@1599..1604 "input"
+          R_PAREN@1604..1605 ")"
+  SEMICOLON@1605..1606 ";"
+  WHITESPACE@1606..1607 "\n"
+  QUERY@1607..1661
+    FROM_CLAUSE@1607..1633
+      FROM_KW@1607..1611 "FROM"
+      WHITESPACE@1611..1612 " "
+      TVF_SOURCE@1612..1633
+        PATH@1612..1618
+          NAME_REF@1612..1618
+            WORD@1612..1618 "recent"
+        ARG_LIST@1618..1633
+          L_PAREN@1618..1619 "("
+          TABLE_ARG@1619..1628
+            TABLE_KW@1619..1624 "TABLE"
+            WHITESPACE@1624..1625 " "
+            PATH@1625..1628
+              NAME_REF@1625..1628
+                WORD@1625..1628 "big"
+          COMMA@1628..1629 ","
+          WHITESPACE@1629..1630 " "
+          ARG@1630..1632
+            LITERAL@1630..1632
+              INTEGER@1630..1632 "10"
+          R_PAREN@1632..1633 ")"
+    WHITESPACE@1633..1634 " "
+    PIPE_EXTEND@1634..1661
+      PIPE@1634..1636 "|>"
+      WHITESPACE@1636..1637 " "
+      EXTEND_KW@1637..1643 "EXTEND"
+      WHITESPACE@1643..1644 " "
+      SELECT_ITEM@1644..1661
+        CALL_EXPR@1644..1656
+          PATH@1644..1650
+            NAME_REF@1644..1650
+              WORD@1644..1650 "scaled"
+          ARG_LIST@1650..1656
+            L_PAREN@1650..1651 "("
+            ARG@1651..1652
+              PATH_EXPR@1651..1652
+                PATH@1651..1652
+                  NAME_REF@1651..1652
+                    WORD@1651..1652 "v"
+            COMMA@1652..1653 ","
+            WHITESPACE@1653..1654 " "
+            ARG@1654..1655
+              LITERAL@1654..1655
+                INTEGER@1654..1655 "2"
+            R_PAREN@1655..1656 ")"
+        WHITESPACE@1656..1657 " "
+        ALIAS@1657..1661
+          AS_KW@1657..1659 "AS"
+          WHITESPACE@1659..1660 " "
+          NAME@1660..1661
+            WORD@1660..1661 "w"
+  SEMICOLON@1661..1662 ";"
+  WHITESPACE@1662..1663 "\n"

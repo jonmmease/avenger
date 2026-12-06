@@ -38,6 +38,17 @@ CREATE TEMP TABLE FUNCTION evens(k INT64) AS (
     FROM t
     |> WHERE mod(x, k) = 0
 );
+CREATE TEMP FUNCTION shifted(
+    x float64,
+    amount float64 DEFAULT 0 OPTIONS (description = 'The shift'),
+) AS (x + amount);
+CREATE TEMP AGGREGATE FUNCTION spread(
+    x FLOAT64,
+    start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (
+        values = ['zero', 'center', 'normalize'],
+        description = 'How the stacks start',
+    ),
+) AS (sum(x));
 FROM evens(2) AS e
 |> JOIN (
     FROM u

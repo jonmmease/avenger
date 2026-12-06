@@ -1174,7 +1174,8 @@ impl Parser<'_> {
     }
 
     /// `name type`, `name ANY TYPE`, `name TABLE<columns>`, or `name ANY TABLE`, `DEFAULT value`,
-    /// and `NOT AGGREGATE`. The validation pass checks them against the kind of the function.
+    /// `NOT AGGREGATE`, and `OPTIONS (...)`. The validation pass checks them against the kind of
+    /// the function.
     fn parameter(&mut self, table: bool) {
         let marker = self.start();
         // GoogleSQL's parameters without names, such as `(STRING, INT64)`, and its templated
@@ -1245,6 +1246,7 @@ impl Parser<'_> {
             self.expr();
         }
         self.eat_keywords(&["NOT", "AGGREGATE"]);
+        self.options();
         marker.complete(self, PARAMETER);
     }
 

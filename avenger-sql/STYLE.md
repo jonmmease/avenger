@@ -33,7 +33,7 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
   );
   ```
 
-- A column list in which a column has `OPTIONS` puts each column on a line of its own, followed by a comma, so each description starts a line.
+- A column list in which a column has `OPTIONS`, and a parameter list in which a parameter has `OPTIONS`, put each item on a line of its own, followed by a comma, so each description starts a line.
 
   ```sql
   CREATE TABLE carriers (
