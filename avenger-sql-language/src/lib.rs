@@ -460,7 +460,7 @@ impl Document {
     }
 
     /// The root of the syntax tree, made for each request.
-    fn root(&self) -> SyntaxNode {
+    pub fn root(&self) -> SyntaxNode {
         self.parse.syntax()
     }
 

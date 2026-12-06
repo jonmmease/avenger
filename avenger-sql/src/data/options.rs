@@ -836,19 +836,25 @@ pub fn option_literals(list: &SyntaxNode) -> Vec<(String, String, String)> {
         let Some(option) = name.text().and_then(|text| file_option(&text)) else {
             continue;
         };
-        let literal = match value(&expr) {
-            Ok(Value::String(text)) => quote(&text),
-            Ok(Value::Int(value)) => value.to_string(),
-            Ok(Value::Bool(true)) => "TRUE".to_string(),
-            Ok(Value::Bool(false)) => "FALSE".to_string(),
-            Ok(Value::Strings(strings)) => {
+        let Ok(value) = value(&expr) else {
+            continue;
+        };
+        let literal = match &value {
+            Value::String(text) => quote(text),
+            Value::Int(value) => value.to_string(),
+            Value::Bool(true) => "TRUE".to_string(),
+            Value::Bool(false) => "FALSE".to_string(),
+            Value::Strings(strings) => {
                 let strings: Vec<String> = strings.iter().map(|(text, _)| quote(text)).collect();
                 format!("[{}]", strings.join(", "))
             }
-            Ok(Value::Null) | Err(_) => continue,
+            Value::Null => continue,
         };
-        let ty = type_name(&value(&expr).expect("a value of an option"));
-        options.push((option.name.to_string(), ty.to_string(), literal));
+        options.push((
+            option.name.to_string(),
+            type_name(&value).to_string(),
+            literal,
+        ));
     }
     options
 }

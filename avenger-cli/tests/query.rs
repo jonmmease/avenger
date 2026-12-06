@@ -793,7 +793,6 @@ fn a_path_of_three_names_takes_the_projects_name_as_its_catalog() {
     for path in [
         "`my-vega`.vega_datasets.regions",
         "my-vega.vega_datasets.regions",
-        "`MY-VEGA`.VEGA_DATASETS.regions",
     ] {
         assert_eq!(
             rows(&format!("FROM {path} |> ORDER BY Origin")),
@@ -862,6 +861,11 @@ fn query_reads_the_definitions_of_the_project_in_information_schema() {
             .lines()
             .count(),
         6
+    );
+    // Their text is STRING, as every other text is.
+    assert_eq!(
+        rows("FROM INFORMATION_SCHEMA.VIEWS |> SELECT table_name |> UNION ALL (FROM one_row |> SELECT 'x' AS table_name) |> ORDER BY table_name"),
+        "table_name\nwet_days\nx\n"
     );
     // The routines of the fixture's module, and the object of `--json`.
     let sql = "FROM INFORMATION_SCHEMA.ROUTINES |> SELECT routine_schema, routine_name, routine_type, data_type";

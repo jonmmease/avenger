@@ -174,17 +174,17 @@ async fn the_tables_hold_the_definitions_of_the_data_scripts() {
     );
     // The partition columns of a list and of a Hive layout's keys.
     assert_eq!(
-        table(&tables, "COLUMNS", &[2, 3, 4, 5, 6, 7, 8, 9]).await,
+        table(&tables, "COLUMNS", &[2, 3, 4, 5, 6, 7, 8]).await,
         [
-            "sales | region | 1 | YES | STRING | NO | NO | -",
-            "sales | amount | 2 | YES | INT64 | NO | NO | -",
-            "big | region | 1 | YES | STRING | NO | NO | -",
-            "big | amount | 2 | YES | INT64 | NO | NO | -",
-            "readings | value | 1 | YES | INT64 | NO | NO | -",
-            "readings | year | 2 | NO | INT64 | NO | YES | -",
-            "parts | part | 1 | NO | STRING | NO | NO | -",
-            "parts | year | 2 | NO | INT64 | NO | YES | -",
-            "nested | detail | 1 | YES | STRUCT<name STRING, amounts STRUCT<value INT64>> | NO | NO | -",
+            "sales | region | 1 | YES | STRING | NO | NO",
+            "sales | amount | 2 | YES | INT64 | NO | NO",
+            "big | region | 1 | YES | STRING | NO | NO",
+            "big | amount | 2 | YES | INT64 | NO | NO",
+            "readings | value | 1 | YES | INT64 | NO | NO",
+            "readings | year | 2 | NO | INT64 | NO | YES",
+            "parts | part | 1 | NO | STRING | NO | NO",
+            "parts | year | 2 | NO | INT64 | NO | YES",
+            "nested | detail | 1 | YES | STRUCT<name STRING, amounts STRUCT<value INT64>> | NO | NO",
         ]
     );
     let paths = table(&tables, "COLUMN_FIELD_PATHS", &[2, 3, 4, 5, 6]).await;

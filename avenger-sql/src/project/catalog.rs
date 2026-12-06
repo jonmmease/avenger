@@ -239,13 +239,10 @@ impl Catalog for ProjectCatalog {
     }
 
     fn catalog_name(&self) -> Option<String> {
-        self.name.clone().or_else(|| self.base.catalog_name())
+        self.name.clone()
     }
 
     fn information_schema(&self) -> Vec<Table> {
-        match self.information_schema.is_empty() {
-            true => self.base.information_schema(),
-            false => self.information_schema.clone(),
-        }
+        self.information_schema.clone()
     }
 }

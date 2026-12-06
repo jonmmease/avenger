@@ -857,6 +857,9 @@ impl Pass<'_> {
             return Rows::failed(Vec::new(), Vec::new());
         }
         let view = &names[names.len() - 1];
+        let views: Vec<String> = (tables.iter())
+            .filter_map(|table| table.names.last().cloned())
+            .collect();
         let table = (tables.into_iter()).find(|table| {
             table
                 .names
@@ -864,9 +867,6 @@ impl Pass<'_> {
                 .is_some_and(|last| last.eq_ignore_ascii_case(view))
         });
         let (Some(scope), Some(table)) = (scope, table) else {
-            let views: Vec<String> = (self.catalog.information_schema().iter())
-                .filter_map(|table| table.names.last().cloned())
-                .collect();
             self.report(path_range, format!("Table not found: {path}"))
                 .help(format!(
                     "The tables of INFORMATION_SCHEMA are {}, at INFORMATION_SCHEMA.TABLE for the whole project, or at schema.INFORMATION_SCHEMA.TABLE for one schema",

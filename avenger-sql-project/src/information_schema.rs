@@ -16,14 +16,14 @@ use avenger_sql::{
     data::{option_literals, partition_keys, Definition, DefinitionKind, Files, Partitions},
     types::{arrow_type, googlesql_name},
 };
-use avenger_sql_language::FileRole;
+use avenger_sql_language::{quote, FileRole};
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt, FunctionKind, Scope},
     SyntaxKind, SyntaxNode, TextRange,
 };
 use datafusion::{
     arrow::{
-        array::{ArrayRef, Int64Array, RecordBatch, StringArray},
+        array::{ArrayRef, Int64Array, RecordBatch, StringViewArray},
         datatypes::{DataType, Field, Schema},
     },
     datasource::MemTable,
@@ -59,8 +59,7 @@ pub fn tables(
         let Some(script) = document.data_analysis() else {
             continue;
         };
-        let parse = avenger_sql_syntax::parse_data(document.text());
-        let root = parse.syntax();
+        let root = document.root();
         for definition in script.exported() {
             let Some(statement) = statement(&root, definition.range) else {
                 continue;
@@ -75,10 +74,10 @@ pub fn tables(
         })
         .collect();
     for (path, names) in &modules {
-        let Some(text) = (analysis.project().document(path)).map(|d| d.text().to_string()) else {
+        let Some(root) = analysis.project().document(path).map(|d| d.root()) else {
             continue;
         };
-        rows.module(analysis, path, names, &text);
+        rows.module(analysis, path, names, root);
     }
     rows.finish()
 }
@@ -147,7 +146,7 @@ impl TableRows {
         let fields: Vec<Field> = (self.columns.iter())
             .map(|column| match INTEGERS.contains(column) {
                 true => Field::new(*column, DataType::Int64, true),
-                false => Field::new(*column, DataType::Utf8, true),
+                false => Field::new(*column, DataType::Utf8View, true),
             })
             .collect();
         let schema = Arc::new(Schema::new(fields));
@@ -160,12 +159,14 @@ impl TableRows {
                             Value::Text(_) => None,
                         },
                     ))),
-                    false => Arc::new(StringArray::from_iter(self.rows.iter().map(
-                        |row| match &row[index] {
-                            Value::Text(text) => text.clone(),
-                            Value::Int(value) => Some(value.to_string()),
-                        },
-                    ))),
+                    false => {
+                        Arc::new(StringViewArray::from_iter(self.rows.iter().map(
+                            |row| match &row[index] {
+                                Value::Text(text) => text.clone(),
+                                Value::Int(value) => Some(value.to_string()),
+                            },
+                        )))
+                    }
                 }
             })
             .collect();
@@ -252,7 +253,6 @@ impl Rows {
                     "data_type",
                     "is_hidden",
                     "is_partitioning_column",
-                    "column_default",
                 ],
             ),
             column_field_paths: TableRows::new(
@@ -442,7 +442,6 @@ impl Rows {
                 googlesql_name(field.data_type()).into(),
                 "NO".into(),
                 yes(partition),
-                Value::Text(None),
             ]);
             self.columns.push(row);
             let description = (definition.column_descriptions.iter())
@@ -469,11 +468,10 @@ impl Rows {
         }
     }
 
-    /// Adds the rows of the module at `path`, at the module path `names`, whose text is `text`,
-    /// with the types of its public functions and constants from `analysis`.
-    fn module(&mut self, analysis: &mut Analysis, path: &str, names: &[String], text: &str) {
-        let parse = avenger_sql_syntax::parse_module(text);
-        let Some(module) = parse.module() else {
+    /// Adds the rows of the module at `path`, at the module path `names`, whose syntax is
+    /// `root`, with the types of its public functions and constants from `analysis`.
+    fn module(&mut self, analysis: &mut Analysis, path: &str, names: &[String], root: SyntaxNode) {
+        let Some(module) = ast::Module::cast(root) else {
             return;
         };
         let module_name = names.join(".");
@@ -610,7 +608,7 @@ impl Rows {
         let probe = format!(
             "{}\nFROM one_row |> SELECT m.{} AS value",
             import(names),
-            quoted(&name)
+            quote(&name)
         );
         let data_type = probe_type(analysis, &probe);
         let definition = create.expr().map(|expr| expr.syntax().text().to_string());
@@ -805,14 +803,9 @@ fn member_name(path: Option<ast::Path>) -> Option<String> {
     path?.names()?.pop()
 }
 
-/// `name` in backticks, so a probe reads any name.
-fn quoted(name: &str) -> String {
-    format!("`{}`", name.replace('`', "\\`"))
-}
-
 /// The `IMPORT MODULE` of a probe of the module at `names`, with the alias `m`.
 fn import(names: &[String]) -> String {
-    let path: Vec<String> = names.iter().map(|name| quoted(name)).collect();
+    let path: Vec<String> = names.iter().map(|name| quote(name)).collect();
     format!("IMPORT MODULE {} AS m;", path.join("."))
 }
 
@@ -833,7 +826,7 @@ fn function_type(
             Param::Other(_) => return None,
         }
     }
-    let call = format!("m.{}({})", quoted(name), args.join(", "));
+    let call = format!("m.{}({})", quote(name), args.join(", "));
     let operator = match kind {
         FunctionKind::Aggregate => "AGGREGATE",
         _ => "SELECT",

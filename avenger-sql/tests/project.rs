@@ -1227,16 +1227,16 @@ fn a_read_of_the_projects_catalog_depends_on_the_script_that_defines_the_table()
 /// schema, name)` of each of `rows`.
 fn information_tables(rows: &[(&str, &str, &str)]) -> avenger_sql::catalog::Table {
     use datafusion::{
-        arrow::array::StringArray, arrow::record_batch::RecordBatch, datasource::MemTable,
+        arrow::array::StringViewArray, arrow::record_batch::RecordBatch, datasource::MemTable,
     };
     let schema = Arc::new(Schema::new(
         ["table_catalog", "table_schema", "table_name"]
-            .map(|name| Field::new(name, DataType::Utf8, true))
+            .map(|name| Field::new(name, DataType::Utf8View, true))
             .to_vec(),
     ));
     let column = |index: usize| -> Arc<dyn datafusion::arrow::array::Array> {
         let values = rows.iter().map(|row| [row.0, row.1, row.2][index]);
-        Arc::new(StringArray::from_iter_values(values))
+        Arc::new(StringViewArray::from_iter_values(values))
     };
     let batch = RecordBatch::try_new(schema.clone(), (0..3).map(column).collect()).unwrap();
     avenger_sql::catalog::Table {

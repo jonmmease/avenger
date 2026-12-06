@@ -156,8 +156,7 @@ pub async fn run(source: Source, options: &Options, output: &Output) -> Result<S
     check(options, output)?;
     let target = match source {
         Source::Text(text) => {
-            let opened = open(options.project.as_deref()).await?;
-            query_target(opened, text, PathBuf::from(QUERY_PATH), true).await?
+            definitions_target(open(options.project.as_deref()).await?, text).await?
         }
         Source::File(file) => file_target(&file).await?,
     };

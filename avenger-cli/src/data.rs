@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use avenger_sql_project::Status as LoadStatus;
+use avenger_sql_project::{add::string_literal, Status as LoadStatus};
 use serde_json::json;
 
 use crate::{
@@ -54,8 +54,8 @@ pub async fn schema(
         };
         let test = format!(
             "(table_schema = {} AND table_name = {})",
-            literal(&schema),
-            literal(&table)
+            string_literal(&schema),
+            string_literal(&table)
         );
         if !tables.contains(&test) {
             tables.push(test);
@@ -134,11 +134,6 @@ fn quoted(text: &str) -> String {
         false => format!("\"{text}\""),
         true => format!("'{}'", text.replace('\'', r"'\''")),
     }
-}
-
-/// The SQL literal of the string `text`.
-fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\\', r"\\").replace('\'', r"\'"))
 }
 
 /// The error of a table that the project lacks, `error`, with the data scripts that did not
