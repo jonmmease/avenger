@@ -462,6 +462,10 @@ impl Pass<'_> {
                 self.unnest_onto(one, unnest, false, range)
             }
             ast::Source::TvfSource(source) => self.table_function(source),
+            ast::Source::GroupRowsSource(_) => {
+                self.error(range, "avenger-sql doesn't read GROUP ROWS yet");
+                Rows::failed(Vec::new(), Vec::new())
+            }
         }
     }
 

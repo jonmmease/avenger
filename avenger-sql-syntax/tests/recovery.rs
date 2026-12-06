@@ -224,6 +224,28 @@ fn standard_queries_with_aggregates_or_grouping_have_no_rewrite() {
     }
 }
 
+/// GoogleSQL's long form of the rows of a group, `WITH g() AS GROUP ROWS`, is a standard
+/// `WITH`, whose help names the short form.
+#[test]
+fn the_long_form_of_group_rows_helps_to_the_short_form() {
+    for (text, help) in [
+        (
+            "FROM t |> AGGREGATE (WITH g() AS GROUP ROWS FROM g() |> AGGREGATE COUNT(*)) AS n",
+            "`(FROM GROUP ROWS |> AGGREGATE COUNT(*))`",
+        ),
+        (
+            "WITH u AS (FROM t) FROM u",
+            "`FROM t |> WITH u AS (FROM v) |> JOIN u USING (k)`",
+        ),
+    ] {
+        let parse = parse(text);
+        let diagnostic = &parse.diagnostics()[0];
+        assert_eq!(diagnostic.code, DiagnosticCode::NotPipeSyntax, "{text}");
+        let found = diagnostic.help.as_deref().unwrap_or_default();
+        assert!(found.contains(help), "{text}: {found}");
+    }
+}
+
 #[test]
 fn fixes_repair_the_text() {
     for (text, fixed) in [
