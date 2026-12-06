@@ -21,7 +21,7 @@ mod common;
 pub mod values;
 
 #[allow(unused_imports)]
-pub use common::{charts, penguins, session};
+pub use common::{charts, penguins, session, session_with};
 
 /// A table of `batch`.
 fn table(batch: RecordBatch) -> Arc<MemTable> {

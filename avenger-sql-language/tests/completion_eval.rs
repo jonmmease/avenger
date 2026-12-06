@@ -168,7 +168,8 @@ fn first_valid(reasons: impl IntoIterator<Item = Option<String>>) -> Option<Stri
 /// `vars`.
 fn literal(ty: &Ty, vars: &[(String, Vec<Ty>)]) -> String {
     match ty {
-        Ty::Float64 => "1.5".to_string(),
+        // A fraction, which a percentile also takes.
+        Ty::Float64 => "0.5".to_string(),
         Ty::Numeric => "NUMERIC '1'".to_string(),
         Ty::BigNumeric => "BIGNUMERIC '1'".to_string(),
         Ty::Bool => "TRUE".to_string(),

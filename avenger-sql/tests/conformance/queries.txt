@@ -269,3 +269,13 @@ FROM sales |> SELECT PREV(units) AS p
 FROM sales |> MATCH_RECOGNIZE(ORDER BY month MEASURES COUNT(*) AS n PATTERN (a) DEFINE a AS TRUE OPTIONS (use_longest_match = 1))
 ## pipe-as-value-table
 FROM UNNEST([STRUCT(1 AS x, 'a' AS s), STRUCT(2, 'b')]) |> AS l |> JOIN (FROM UNNEST([STRUCT(1 AS x, 'c' AS s), STRUCT(2, 'd')])) AS r ON l.x = r.x |> SELECT l.x, l.s AS left_s, r.s AS right_s
+## percentile-cont-groups
+FROM penguins |> AGGREGATE PERCENTILE_CONT(body_mass_g, 0.5) AS median, PERCENTILE_CONT(body_mass_g, 0.29) AS p29, PERCENTILE_CONT(body_mass_g, 0 RESPECT NULLS) AS least GROUP BY species |> ORDER BY species
+## percentile-windows
+FROM penguins |> EXTEND PERCENTILE_CONT(bill_length_mm, 0.9) OVER (PARTITION BY island) AS cont, PERCENTILE_DISC(sex, 0.5 RESPECT NULLS) OVER (PARTITION BY island) AS disc |> AGGREGATE ANY_VALUE(cont) AS cont, ANY_VALUE(disc) AS disc GROUP BY island |> ORDER BY island
+## percentile-disc-dates
+FROM sales |> EXTEND PERCENTILE_DISC(month, 0.25) OVER (PARTITION BY region) AS early |> AGGREGATE ANY_VALUE(early) AS early GROUP BY region |> ORDER BY region
+## error-percentile-range
+FROM sales |> AGGREGATE PERCENTILE_CONT(units, 1.5) AS p
+## error-percentile-window-order
+FROM sales |> EXTEND PERCENTILE_DISC(units, 0.5) OVER (ORDER BY month) AS p

@@ -143,8 +143,13 @@ fn clauses(function: &Function) -> Vec<&'static str> {
     if clauses.limit {
         out.push("`LIMIT`");
     }
-    if clauses.over == Over::Optional {
-        out.push("`OVER`");
+    match clauses.over {
+        Over::Optional {
+            order_by: Need::Forbidden,
+            frame: false,
+        } => out.push("`OVER` with only `PARTITION BY`"),
+        Over::Optional { .. } => out.push("`OVER`"),
+        _ => {}
     }
     out
 }

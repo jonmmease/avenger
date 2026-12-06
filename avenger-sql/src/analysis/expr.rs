@@ -1298,7 +1298,7 @@ impl Pass<'_> {
         let args = (operands.into_iter())
             .map(|(expr, _)| (None, Arg::Value(expr)))
             .collect();
-        match function.plan_resolved(args, false, false, self.context(schema)) {
+        match function.plan_resolved(args, false, false, None, self.context(schema)) {
             Ok((Planned::Scalar(expr), resolved)) => {
                 self.model.calls.push(CallForm {
                     range,
@@ -2300,7 +2300,7 @@ impl Pass<'_> {
         }
         let schema = scope.schema?;
         let (planned, resolved) =
-            match function.plan_resolved(args, star, safe, self.context(schema)) {
+            match function.plan_resolved(args, star, safe, null_treatment, self.context(schema)) {
                 Ok(planned) => planned,
                 Err(error) => {
                     self.error(error_range(&error, &ranges, name_range), error.message);
@@ -2691,8 +2691,10 @@ impl Pass<'_> {
             (None, None) => Some(Vec::new()),
         };
         let (order_need, frame_allowed) = match clause {
-            Over::Required { order_by, frame } => (order_by, frame),
-            _ => (Need::Allowed, true),
+            Over::Required { order_by, frame } | Over::Optional { order_by, frame } => {
+                (order_by, frame)
+            }
+            Over::Forbidden => (Need::Allowed, true),
         };
         let frame = match &spec.frame {
             Some(frame) if !frame_allowed => {
@@ -2782,8 +2784,10 @@ impl Pass<'_> {
             }
         }
         let (order_need, frame_allowed) = match clause {
-            Over::Required { order_by, frame } => (order_by, frame),
-            _ => (Need::Allowed, true),
+            Over::Required { order_by, frame } | Over::Optional { order_by, frame } => {
+                (order_by, frame)
+            }
+            Over::Forbidden => (Need::Allowed, true),
         };
         let frame = match spec.as_ref().and_then(|spec| spec.frame()) {
             Some(frame) if !frame_allowed => {

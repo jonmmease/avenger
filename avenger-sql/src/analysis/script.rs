@@ -1509,8 +1509,17 @@ impl Pass<'_> {
                     }
                 }
                 Kind::Scalar | Kind::Aggregate => {
-                    let args = (typed.into_iter())
-                        .map(|(_, ty)| cast(Expr::Literal(ScalarValue::Null, None), ty))
+                    // A `NOT AGGREGATE` parameter is a placeholder, one value for the call, which
+                    // a place that takes one, as the percentile of `PERCENTILE_CONT`, takes.
+                    let args = (function.params.iter().zip(typed))
+                        .map(|(param, (name, ty))| match param.not_aggregate {
+                            true => {
+                                let id = format!("${name}");
+                                let field = Arc::new(Field::new(id.clone(), ty, true));
+                                Expr::Placeholder(Placeholder::new_with_field(id, Some(field)))
+                            }
+                            false => cast(Expr::Literal(ScalarValue::Null, None), ty),
+                        })
                         .collect();
                     let Some(planned) = self.body(&function, args, scope) else {
                         return;

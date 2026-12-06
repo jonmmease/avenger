@@ -41,6 +41,7 @@ mod like;
 pub(crate) mod match_recognize;
 mod math;
 pub(crate) mod operator;
+pub(crate) mod percentile;
 pub(crate) mod random;
 mod re2;
 mod reference;
@@ -59,7 +60,8 @@ use datafusion::{
     arrow::datatypes::{DataType, FieldRef},
     common::{DFSchema, ScalarValue},
     logical_expr::{
-        function::WindowUDFFieldArgs, AggregateUDF, Expr, ExprSchemable, WindowFunctionDefinition,
+        expr::NullTreatment, function::WindowUDFFieldArgs, AggregateUDF, Expr, ExprSchemable,
+        WindowFunctionDefinition,
     },
 };
 
@@ -352,8 +354,9 @@ pub enum Need {
 pub enum Over {
     /// No `OVER`: a scalar function, or an aggregate that only groups.
     Forbidden,
-    /// An aggregate, which a call can also compute over a window.
-    Optional,
+    /// An aggregate, which a call can also compute over a window, whose `OVER` takes an
+    /// `ORDER BY` as `order_by` says, and a frame when `frame` holds.
+    Optional { order_by: Need, frame: bool },
     /// A window function, whose `OVER` takes an `ORDER BY` as `order_by` says, and a frame when
     /// `frame` holds.
     Required { order_by: Need, frame: bool },
@@ -497,6 +500,8 @@ pub struct Call<'a> {
     pub safe: bool,
     /// Whether the call's only argument is `*`, as in `COUNT(*)`.
     pub star: bool,
+    /// `IGNORE NULLS` or `RESPECT NULLS`, when the call writes one.
+    pub nulls: Option<NullTreatment>,
     pub context: PlanContext<'a>,
     /// The name of the function as the call writes it, which a constructor's errors give.
     pub name: String,
@@ -682,7 +687,10 @@ impl Function {
     pub(crate) fn aggregate(name: &str, summary: &str) -> Self {
         let clauses = Clauses {
             having: true,
-            over: Over::Optional,
+            over: Over::Optional {
+                order_by: Need::Allowed,
+                frame: true,
+            },
             ..Clauses::NONE
         };
         Self::new(name, FunctionKind::Aggregate, summary, clauses)
@@ -782,6 +790,17 @@ impl Function {
     /// An aggregate that takes no `OVER` clause and no `HAVING MAX` or `HAVING MIN`.
     pub(crate) fn without_window(mut self) -> Self {
         self.clauses.over = Over::Forbidden;
+        self.clauses.having = false;
+        self
+    }
+
+    /// An aggregate whose `OVER` takes only a `PARTITION BY`, and which takes no `HAVING MAX` or
+    /// `HAVING MIN`, as GoogleSQL's `PERCENTILE_CONT`.
+    pub(crate) fn whole_window(mut self) -> Self {
+        self.clauses.over = Over::Optional {
+            order_by: Need::Forbidden,
+            frame: false,
+        };
         self.clauses.having = false;
         self
     }
@@ -946,17 +965,19 @@ impl Function {
         safe: bool,
         context: PlanContext,
     ) -> Result<Planned, CallError> {
-        self.plan_resolved(args, star, safe, context)
+        self.plan_resolved(args, star, safe, None, context)
             .map(|(planned, _)| planned)
     }
 
     /// Plans a call as [`Function::plan`] does, and returns the form that resolution picked,
-    /// with the types to which it coerced the arguments.
+    /// with the types to which it coerced the arguments. `nulls` is the call's `IGNORE NULLS` or
+    /// `RESPECT NULLS`.
     pub fn plan_resolved(
         &self,
         args: Vec<(Option<String>, Arg)>,
         star: bool,
         safe: bool,
+        nulls: Option<NullTreatment>,
         context: PlanContext,
     ) -> Result<(Planned, Resolved), CallError> {
         if safe && !self.safe {
@@ -1025,7 +1046,8 @@ impl Function {
                 })
                 .collect(),
         };
-        let call = self.call(form, args, &binding, resolution, star, safe, context)?;
+        let mut call = self.call(form, args, &binding, resolution, star, safe, context)?;
+        call.nulls = nulls;
         let planned = (form.mapping)(&call)?;
         Ok((self.typed(form, &call, planned)?, resolved))
     }
@@ -1211,6 +1233,7 @@ impl Function {
             resolution,
             safe,
             star,
+            nulls: None,
             context,
             name: self.name.clone(),
         })

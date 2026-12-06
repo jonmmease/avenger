@@ -2,3 +2,4 @@
 # query of queries.txt, a tab, and the reason.
 error-function-signature	avenger names the missing argument of a call, where GoogleSQL lists the signatures
 select-as-struct-value	GoogleSQL's execute_query prints the column of a value table as `value`, which avenger names `$col_1` as any column without a name
+error-percentile-window-order	avenger names the function in the errors of its window as the call writes it, where GoogleSQL writes the name in lowercase

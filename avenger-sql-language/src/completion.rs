@@ -991,10 +991,16 @@ impl Document {
                     .and_then(|over| over.parent())
                     .and_then(|call| self.called(&call));
                 match function.map(|called| called.function.clauses.over) {
-                    Some(Over::Required { order_by, .. }) if kind == SyntaxKind::ORDER_KW => {
+                    Some(Over::Required { order_by, .. } | Over::Optional { order_by, .. })
+                        if kind == SyntaxKind::ORDER_KW =>
+                    {
                         order_by != Need::Forbidden
                     }
-                    Some(Over::Required { frame, .. }) if kind != SyntaxKind::ORDER_KW => frame,
+                    Some(Over::Required { frame, .. } | Over::Optional { frame, .. })
+                        if kind != SyntaxKind::ORDER_KW =>
+                    {
+                        frame
+                    }
                     _ => true,
                 }
             }
