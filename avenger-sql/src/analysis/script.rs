@@ -239,6 +239,9 @@ pub(crate) struct Param {
     pub name: String,
     pub ty: ParamTy,
     pub not_aggregate: bool,
+    /// The value of a call that omits the argument, a literal in the parameter's type, which its
+    /// `DEFAULT` gives.
+    pub default: Option<Expr>,
 }
 
 /// The clause of the body of a function in the check of the body at its definition.
@@ -1340,10 +1343,18 @@ impl Pass<'_> {
                 Some(ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_)) => ParamTy::Table,
                 None => return,
             };
+            let default = match parameter.expr() {
+                Some(default) => match self.param_default(&default, &ty) {
+                    Some(default) => Some(default),
+                    None => return,
+                },
+                None => None,
+            };
             params.push(Param {
                 name: param_name,
                 ty,
                 not_aggregate: parameter.aggregate_kw().is_some(),
+                default,
             });
         }
         let returns = match create.returns_clause().and_then(|returns| returns.ty()) {
@@ -1733,14 +1744,61 @@ impl Pass<'_> {
             .map(|(_, arg)| arg.clone())
     }
 
-    /// The arguments of a call of `function`, by the place or the name of each parameter, or
-    /// `None` with an error.
+    /// The default of a parameter of the type `ty`: a literal, as GoogleSQL takes one, an array or
+    /// a struct of literals, or a cast of one, in the parameter's type, or `None` with an error.
+    fn param_default(&mut self, default: &ast::Expr, ty: &ParamTy) -> Option<Expr> {
+        fn literal(expr: &Expr) -> bool {
+            match expr {
+                Expr::Literal(..) => true,
+                Expr::Cast(cast) => literal(&cast.expr),
+                Expr::TryCast(cast) => literal(&cast.expr),
+                Expr::Negative(expr) => literal(expr),
+                // An array or a struct literal, which the analysis plans as a constructor.
+                Expr::ScalarFunction(function) => {
+                    matches!(function.name(), "make_array" | "struct" | "named_struct")
+                        && function.args.iter().all(literal)
+                }
+                _ => false,
+            }
+        }
+        let range = default.syntax().text_range();
+        let empty = DFSchema::empty();
+        let scope = Scope::constant(&empty, "a parameter's default");
+        let value = self.expr(default, scope)?;
+        if !literal(&value) {
+            self.error(range, "Function parameter default value must be a literal");
+            return None;
+        }
+        match ty {
+            ParamTy::Value(want) => {
+                let found = self
+                    .type_of(&value, scope)
+                    .and_then(|ty| Ty::of_arrow(&ty))?;
+                if coercion(&found, true, want).is_none() {
+                    self.error(
+                        range,
+                        format!(
+                            "Default argument value does not match the argument type. Got: {found}, expected: {want}"
+                        ),
+                    );
+                    return None;
+                }
+                self.coerce_to(value, want, scope)
+            }
+            ParamTy::Any => Some(value),
+            // The validation pass reports the default of a table.
+            ParamTy::Table => None,
+        }
+    }
+
+    /// The arguments of a call of `function`, by the place or the name of each parameter, with
+    /// `None` for an omitted argument of a parameter with a default, or `None` with an error.
     fn bind<T: Clone>(
         &mut self,
         function: &TempFunction,
         args: Vec<(Option<String>, T, TextRange)>,
         range: TextRange,
-    ) -> Option<Vec<(T, TextRange)>> {
+    ) -> Option<Vec<Option<(T, TextRange)>>> {
         let mut bound: Vec<Option<(T, TextRange)>> = vec![None; function.params.len()];
         let mut next = 0;
         for (name, arg, at) in args {
@@ -1778,7 +1836,9 @@ impl Pass<'_> {
             }
             bound[index] = Some((arg, at));
         }
-        if let Some(missing) = bound.iter().position(Option::is_none) {
+        let missing = (bound.iter().zip(&function.params))
+            .position(|(arg, param)| arg.is_none() && param.default.is_none());
+        if let Some(missing) = missing {
             self.error(
                 range,
                 format!(
@@ -1788,12 +1848,7 @@ impl Pass<'_> {
             );
             return None;
         }
-        Some(
-            bound
-                .into_iter()
-                .map(|arg| arg.expect("an argument"))
-                .collect(),
-        )
+        Some(bound)
     }
 
     /// A call of the temporary scalar or aggregate function `function`.
@@ -1936,7 +1991,12 @@ impl Pass<'_> {
         // Each argument in the type of its parameter.
         let mut values = Vec::new();
         let mut types = Vec::new();
-        for ((value, at), param) in bound.into_iter().zip(&function.params) {
+        for (arg, param) in bound.into_iter().zip(&function.params) {
+            // An omitted argument takes the parameter's default, a literal of its type.
+            let (value, at, given) = match arg {
+                Some((value, at)) => (value, at, true),
+                None => (param.default.clone().expect("a default"), range, false),
+            };
             let found = self
                 .type_of(&value, scope)
                 .and_then(|ty| Ty::of_arrow(&ty))?;
@@ -1962,6 +2022,7 @@ impl Pass<'_> {
                 }
             };
             if param.not_aggregate
+                && given
                 && !matches!(
                     value,
                     Expr::Literal(..) | Expr::Placeholder(_) | Expr::Cast(_)
@@ -2179,8 +2240,16 @@ impl Pass<'_> {
             args.into_iter().map(|(_, value, _)| Some(value)).collect();
         let mut bindings = Vec::new();
         let mut tables = Vec::new();
-        for ((index, at), param) in bound.into_iter().zip(&function.params) {
-            match (values[index].take().expect("a bound argument"), &param.ty) {
+        for (arg, param) in bound.into_iter().zip(&function.params) {
+            // An omitted argument takes the parameter's default, a literal of its type.
+            let (value, at) = match arg {
+                Some((index, at)) => (values[index].take().expect("a bound argument"), at),
+                None => (
+                    Value::Expr(param.default.clone().expect("a default")),
+                    range,
+                ),
+            };
+            match (value, &param.ty) {
                 (Value::Table(rows), ParamTy::Table) => tables.push(WithName {
                     name: param.name.clone(),
                     definition: at,

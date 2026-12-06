@@ -1134,6 +1134,16 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "NOT AGGREGATE",
     ),
     (
+        "CREATE TEMP FUNCTION f(x INT64 DEFAULT 1, y INT64) AS (x + y)",
+        "Function parameter with a default value cannot be followed by non-default parameters",
+        "y INT64",
+    ),
+    (
+        "CREATE TEMP TABLE FUNCTION f(t ANY TABLE DEFAULT 1) AS (FROM t)",
+        "a table parameter takes no DEFAULT",
+        "DEFAULT",
+    ),
+    (
         "CREATE TEMP AGGREGATE FUNCTION f(x INT64) OVER w AS (SUM(x))",
         "an AGGREGATE FUNCTION takes no OVER",
         "OVER w",
