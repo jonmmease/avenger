@@ -677,6 +677,39 @@ async fn windows_over_a_panel_and_over_a_series() {
     }
 }
 
+/// A window outside the aggregates of a channel value that holds an aggregate runs on the
+/// aggregated rows beside it, as a window runs after a `GROUP BY`, and its stages print it there.
+#[tokio::test]
+async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
+    let rank = "RANK() OVER (PARTITION BY island ORDER BY species)";
+    let lifted = format!(
+        "{PENGUINS} |> AGGREGATE mark_line(x => species, y => {rank} * 1000 + COUNT(*), \
+         color => island) AS chart"
+    );
+    same(
+        &lifted,
+        &format!(
+            "{PENGUINS} |> AGGREGATE COUNT(*) AS `COUNT(*)` GROUP BY species, island \
+             |> EXTEND {rank} * 1000 + `COUNT(*)` AS `{rank} * 1000 + COUNT(*)` \
+             |> AGGREGATE mark_line(x => species, y => `{rank} * 1000 + COUNT(*)`, \
+             color => island) AS chart"
+        ),
+    )
+    .await;
+    let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
+    assert_eq!(charts(&lifted).await, charts(&printed).await, "{printed}");
+    // On the aggregated rows, a window reads only the keys and the groups.
+    let message = error(&format!(
+        "{PENGUINS} |> AGGREGATE mark_line(x => species, \
+         y => LAG(body_mass_g) OVER (ORDER BY species) + COUNT(*)) AS chart"
+    ))
+    .await;
+    assert!(
+        message.contains("reads the column body_mass_g outside its aggregates"),
+        "{message}"
+    );
+}
+
 #[tokio::test]
 async fn a_discretizer_of_an_aggregate_bins_the_aggregated_rows() {
     same(
