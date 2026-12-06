@@ -926,3 +926,35 @@ CREATE PRIVATE FUNCTION g() AS (nope);
         "the model keeps the names of the body of g"
     );
 }
+
+#[tokio::test]
+async fn a_module_takes_allowed_references_builtin_only() {
+    const BUILTIN: &str = "MODULE gl5;\nCREATE PUBLIC FUNCTION a(x INT64) OPTIONS (allowed_references = 'builtin') AS (ABS(x));\n";
+    let script = "IMPORT MODULE gl5; FROM UNNEST([1]) |> SELECT gl5.a(-2) AS v";
+    assert_eq!(names_value(&[("gl5", BUILTIN)], script).await, "2", "D12");
+    const MODULE: &str = "MODULE gl6 OPTIONS (allowed_references = 'BUILTIN');\nCREATE PUBLIC FUNCTION a() AS (1);\n";
+    let script = "IMPORT MODULE gl6; FROM UNNEST([1]) |> SELECT gl6.a() AS v";
+    assert_eq!(names_value(&[("gl6", MODULE)], script).await, "1");
+    let rejected = "avenger-sql doesn't support BigQuery's option allowed_references: a module's function reads only its module, the public items of its imports, and the library";
+    let global = [
+        "MODULE gl1;\nCREATE PUBLIC FUNCTION u(x INT64) OPTIONS (allowed_references = 'global') AS (x);\n",
+        "MODULE gl1 OPTIONS (allowed_references = 'global');\nCREATE PUBLIC FUNCTION u(x INT64) AS (x);\n",
+    ];
+    for module in global {
+        let script = "IMPORT MODULE gl1; FROM UNNEST([1]) |> SELECT gl1.u(1) AS v";
+        assert_eq!(
+            names_error(&[("gl1", module)], script).0,
+            format!("In module gl1: {rejected}"),
+            "{module}"
+        );
+    }
+    // A table's options have no such option.
+    let (message, _) = names_error(
+        &[],
+        "CREATE TEMP EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'], allowed_references = 'builtin'); FROM t |> SELECT 1 AS a",
+    );
+    assert!(
+        message.starts_with("Unknown option allowed_references"),
+        "{message}"
+    );
+}

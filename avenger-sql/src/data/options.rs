@@ -257,11 +257,13 @@ impl fmt::Display for OptionValue {
     }
 }
 
-/// An option of BigQuery that a data script rejects as unsupported.
+/// An option of BigQuery or GoogleSQL that a script rejects as unsupported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsupportedOption {
     pub name: &'static str,
-    pub place: OptionPlace,
+    /// The places of the lists that take it. An option of the files or of a table is one of each
+    /// list, and another option is one of the lists of its places only.
+    pub places: &'static [OptionPlace],
     /// Why a data script doesn't take it.
     pub reason: &'static str,
     /// The values that a data script accepts anyway, because they are what it does without the
@@ -282,7 +284,7 @@ const fn accepting(
 ) -> UnsupportedOption {
     UnsupportedOption {
         name,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         reason,
         accepts,
     }
@@ -291,7 +293,7 @@ const fn accepting(
 const fn table_unsupported(name: &'static str, reason: &'static str) -> UnsupportedOption {
     UnsupportedOption {
         name,
-        place: OptionPlace::Table,
+        places: &[OptionPlace::Table],
         reason,
         accepts: &[],
     }
@@ -301,13 +303,21 @@ const fn table_unsupported(name: &'static str, reason: &'static str) -> Unsuppor
 const TIME_FORMATS: &str =
     "its format elements differ from the formats that DataFusion's CSV and JSON readers take";
 
-/// The options of BigQuery's external tables, loads, and tables that a data script rejects.
+/// The options of BigQuery's external tables, loads, and tables that a data script rejects, and
+/// the options of GoogleSQL's modules and functions that a script rejects.
 pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     accepting(
         "allow_jagged_rows",
         "DataFusion's CSV reader reads rows of equal length",
         &[OptionValue::Bool(false)],
     ),
+    // A module's function reads what GoogleSQL's default scope, 'builtin', gives it.
+    UnsupportedOption {
+        name: "allowed_references",
+        places: &[OptionPlace::Module, OptionPlace::Function],
+        reason: "a module's function reads only its module, the public items of its imports, and the library",
+        accepts: &[OptionValue::String("BUILTIN")],
+    },
     unsupported(
         "bigtable_options",
         "a data script reads files, not Bigtable",
@@ -407,7 +417,7 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     ),
     UnsupportedOption {
         name: "require_partition_filter",
-        place: OptionPlace::Table,
+        places: &[OptionPlace::Table],
         reason: "a query can read every partition of a table",
         accepts: &[OptionValue::Bool(false)],
     },
@@ -668,7 +678,15 @@ impl<'a> Reader<'a> {
             };
             let name_range = name.range();
             let Some(option) = file_option(&text) else {
-                match unsupported_option(&text) {
+                let data = |places: &[OptionPlace]| {
+                    (places.iter())
+                        .any(|place| matches!(place, OptionPlace::Files | OptionPlace::Table))
+                };
+                let unsupported = unsupported_option(&text).filter(|unsupported| {
+                    data(unsupported.places)
+                        || (unsupported.places.iter()).any(|place| places.contains(place))
+                });
+                match unsupported {
                     Some(unsupported) => {
                         let accepted = value(&expr).is_ok_and(|value| {
                             (unsupported.accepts.iter()).any(|accepted| accepted.matches(&value))
