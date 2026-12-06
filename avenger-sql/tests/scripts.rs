@@ -808,3 +808,121 @@ fn a_hidden_name_has_a_help_of_why() {
         );
     }
 }
+
+/// The cases where a body reads an item that its module defines later, or that reads it back.
+const ORDER_FREE: &[Case] = &[
+    ("C2", &[("fwd", "MODULE fwd;\nCREATE PUBLIC FUNCTION b() AS (a() + 1);\nCREATE PUBLIC FUNCTION a() AS (1);\n")], "IMPORT MODULE fwd; FROM UNNEST([1]) |> SELECT fwd.b() AS v", Ok("2")),
+    ("C4", &[("consf", "MODULE consf;\nCREATE PUBLIC FUNCTION g(x INT64) AS (x + c);\nCREATE PRIVATE CONSTANT c = 2;\n")], "IMPORT MODULE consf; FROM UNNEST([1]) |> SELECT consf.g(1) AS v", Ok("3")),
+    ("C6", &[("ccf", "MODULE ccf;\nCREATE PUBLIC CONSTANT b = a + 1;\nCREATE PRIVATE CONSTANT a = 2;\n")], "IMPORT MODULE ccf; FROM UNNEST([1]) |> SELECT ccf.b AS v", Ok("3")),
+    ("C19", &[("late", "MODULE late;\nCREATE PUBLIC FUNCTION g() AS (deep.f(1));\nIMPORT MODULE deep;\n")], "IMPORT MODULE late; FROM UNNEST([1]) |> SELECT late.g() AS v", Ok("2")),
+    ("C41", &[("lateabs", "MODULE lateabs;\nCREATE PUBLIC FUNCTION g(x INT64) AS (ABS(x));\nCREATE PRIVATE FUNCTION abs(x INT64) AS (x * 100);\n")], "IMPORT MODULE lateabs; FROM UNNEST([1]) |> SELECT lateabs.g(-2) AS v", Ok("-200")),
+    ("C45", &[("cp", "MODULE cp;\nCREATE PUBLIC FUNCTION g(a INT64) AS (a + b);\nCREATE PRIVATE CONSTANT b = a + 1;\nCREATE PRIVATE CONSTANT a = 100;\n")], "IMPORT MODULE cp; FROM UNNEST([1]) |> SELECT cp.g(1) AS v", Ok("102")),
+    ("C47 table", &[("tfwd", "MODULE tfwd;\nCREATE PUBLIC TABLE FUNCTION t(n INT64) AS (FROM u(n) |> SELECT v + 1 AS v);\nCREATE PRIVATE TABLE FUNCTION u(n INT64) AS (FROM UNNEST([1]) |> SELECT n AS v);\n")], "IMPORT MODULE tfwd; FROM tfwd.t(3) |> SELECT v", Ok("4")),
+    ("D7", &[("rec", "MODULE rec;\nCREATE PUBLIC FUNCTION a(x INT64) AS (IF(x <= 0, 0, a(x - 1)));\n")], "IMPORT MODULE rec; FROM UNNEST([1]) |> SELECT rec.a(2) AS v", Err("In module rec: The function rec.a is recursive")),
+    ("C42", &[("mut", "MODULE mut;\nCREATE PUBLIC FUNCTION a(x INT64) AS (IF(x <= 0, 0, b(x - 1)));\nCREATE PRIVATE FUNCTION b(x INT64) AS (a(x));\n")], "IMPORT MODULE mut; FROM UNNEST([1]) |> SELECT mut.a(2) AS v", Err("In module mut: Recursive dependencies detected when resolving function mut.a, which include objects (mut.a, mut.b, mut.a)")),
+    ("C43", &[("ccyc", "MODULE ccyc;\nCREATE PUBLIC CONSTANT a = b + 1;\nCREATE PRIVATE CONSTANT b = a + 1;\n")], "IMPORT MODULE ccyc; FROM UNNEST([1]) |> SELECT ccyc.a AS v", Err("In module ccyc: Recursive dependencies detected when resolving constant ccyc.a, which include objects (ccyc.a, ccyc.b, ccyc.a)")),
+    ("C44", &[("fcyc", "MODULE fcyc;\nCREATE PUBLIC CONSTANT a = f();\nCREATE PRIVATE FUNCTION f() AS (a + 1);\n")], "IMPORT MODULE fcyc; FROM UNNEST([1]) |> SELECT fcyc.a AS v", Err("In module fcyc: Recursive dependencies detected when resolving constant fcyc.a, which include objects (fcyc.a, fcyc.f, fcyc.a)")),
+    ("C46", &[("lb", "MODULE lb;\nCREATE PUBLIC FUNCTION g() AS (bad() + 1);\nCREATE PRIVATE FUNCTION bad() AS (nosuchfn());\n")], "IMPORT MODULE lb; FROM UNNEST([1]) |> SELECT lb.g() AS v", Err("In module lb: Function not found: nosuchfn")),
+    ("C48 templated", &[("tcyc", "MODULE tcyc;\nCREATE PUBLIC CONSTANT a = f(1);\nCREATE PRIVATE FUNCTION f(x ANY TYPE) AS (x + a);\n")], "IMPORT MODULE tcyc; FROM UNNEST([1]) |> SELECT tcyc.a AS v", Err("In module tcyc: In f: Recursive dependencies detected when resolving constant tcyc.a, which include objects (tcyc.a, tcyc.f, tcyc.a)")),
+    ("C49 templated", &[("trec", "MODULE trec;\nCREATE PUBLIC FUNCTION a(x ANY TYPE) AS (IF(x <= 0, 0, a(x - 1)));\n")], "IMPORT MODULE trec; FROM UNNEST([1]) |> SELECT trec.a(2) AS v", Err("In a: The function trec.a is recursive")),
+];
+
+#[tokio::test]
+async fn a_module_reads_its_items_in_any_order() {
+    check_cases(ORDER_FREE).await;
+}
+
+#[test]
+fn an_invalid_item_has_one_error() {
+    for (name, modules, script, expected) in ORDER_FREE {
+        if expected.is_ok() {
+            continue;
+        }
+        let analysis = pass::analysis_in(&names_catalog(modules), script);
+        let messages: Vec<&str> = (analysis.diagnostics.iter())
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages.len(), 1, "{name}: {messages:?}");
+    }
+}
+
+#[test]
+fn a_module_has_the_types_of_functions_that_call_later_items() {
+    use avenger_sql::{
+        analysis::{MemberKind, Options},
+        analyze_module,
+        library::Library,
+    };
+    use datafusion::arrow::datatypes::DataType;
+    let text = "MODULE fwd;
+CREATE PUBLIC FUNCTION b() AS (a() + c);
+CREATE PUBLIC FUNCTION a() AS (1.5);
+CREATE PRIVATE CONSTANT c = d + 1;
+CREATE PRIVATE CONSTANT d = 2;
+";
+    let parse = avenger_sql_syntax::parse_module(text);
+    let analysis = analyze_module(
+        &parse.syntax(),
+        &catalog(),
+        &Library::new(),
+        &Options::default(),
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let members: Vec<(&str, MemberKind, Option<DataType>)> = (analysis.members.iter())
+        .map(|member| (member.name.as_str(), member.kind, member.ty.clone()))
+        .collect();
+    use MemberKind::{Constant, Function};
+    assert_eq!(
+        members,
+        [
+            ("b", Function, Some(DataType::Float64)),
+            ("a", Function, Some(DataType::Float64)),
+            ("c", Constant, Some(DataType::Int64)),
+            ("d", Constant, Some(DataType::Int64)),
+        ]
+    );
+}
+
+/// The analysis of the module `text`.
+fn module_analysis(text: &str) -> avenger_sql::analysis::ModuleAnalysis {
+    use avenger_sql::{analysis::Options, analyze_module, library::Library};
+    let parse = avenger_sql_syntax::parse_module(text);
+    analyze_module(
+        &parse.syntax(),
+        &catalog(),
+        &Library::new(),
+        &Options::default(),
+    )
+}
+
+#[test]
+fn an_item_that_a_call_reads_first_has_its_errors_and_names_at_its_text() {
+    // `t` plans its body at its call in `top`, where it reads `g` first.
+    let text = "MODULE p;
+CREATE PUBLIC FUNCTION top() AS (t(1));
+CREATE PRIVATE FUNCTION t(x ANY TYPE) AS (x + g());
+CREATE PRIVATE FUNCTION g() AS (nope);
+";
+    let analysis = module_analysis(text);
+    let [error] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(error.message, "Unrecognized name: nope");
+    assert_eq!(&text[error.range], "nope");
+    let text = text.replace("(nope)", "(abs(-2))");
+    let analysis = module_analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let abs = (text.find("abs").unwrap() as u32).into();
+    assert!(
+        (analysis.model.names.iter()).any(|name| name.range.start() == abs),
+        "the model keeps the names of the body of g"
+    );
+}

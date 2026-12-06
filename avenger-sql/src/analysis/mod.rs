@@ -1622,6 +1622,13 @@ pub(crate) struct Pass<'a> {
     constants: Vec<script::Constant>,
     /// The imports of the script and of the imported modules.
     imports: Vec<script::ScopeImport>,
+    /// The functions and the constants of the imported modules, from their declarations, with
+    /// whether the pass has resolved them.
+    pending: Vec<script::Pending>,
+    /// The pending items that the pass resolves, outermost first.
+    resolving: Vec<usize>,
+    /// What the resolutions of the pending items of the modules add, until their modules end.
+    resolved: script::Resolved,
     /// The arguments of the parameters of the body of a function that the pass inlines.
     params: Vec<(String, datafusion::logical_expr::Expr)>,
     /// The keys of the imports of the modules whose bodies the pass plans, innermost last. A
@@ -1742,6 +1749,9 @@ impl<'a> Pass<'a> {
             functions: Vec::new(),
             constants: Vec::new(),
             imports: Vec::new(),
+            pending: Vec::new(),
+            resolving: Vec::new(),
+            resolved: script::Resolved::default(),
             params: Vec::new(),
             module_context: Vec::new(),
             importing: Vec::new(),

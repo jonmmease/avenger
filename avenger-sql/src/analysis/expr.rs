@@ -883,6 +883,9 @@ impl Pass<'_> {
             }
         }
         if found.is_none() {
+            if !self.resolve_constant(&names, refs[0].syntax().text_range()) {
+                return None;
+            }
             for count in (1..=names.len()).rev() {
                 if let Some(constant) = self.module_constant(&names[..count]) {
                     let at = TextRange::new(

@@ -5,7 +5,11 @@
 use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode};
 use datafusion::arrow::datatypes::DataType;
 
-use super::{model::Model, script::InModule, Diagnostic, Options, Pass};
+use super::{
+    model::Model,
+    script::{InModule, Item},
+    Diagnostic, Options, Pass,
+};
 use crate::{catalog::Catalog, library::Library};
 
 /// The key under which the pass plans the module, which no import takes, since an import's key
@@ -77,6 +81,7 @@ pub fn analyze_module(
     pass.in_module(|pass| pass.module_body(&module, &context));
     let functions = (pass.functions.iter())
         .filter(|function| function.module.as_deref() == Some(KEY))
+        .filter(|function| !pass.invalid(Item::Function, KEY, &function.name))
         .map(|function| Member {
             name: function.name.clone(),
             kind: MemberKind::Function,
@@ -86,15 +91,18 @@ pub fn analyze_module(
         });
     let empty = datafusion::common::DFSchema::empty();
     let scope = super::expr::Scope::constant(&empty, "a constant");
-    let constants = (pass.constants.iter())
+    // The constants in the order of the text, which is not the order in which they resolve.
+    let mut constants: Vec<&super::script::Constant> = (pass.constants.iter())
         .filter(|constant| constant.module == KEY)
-        .map(|constant| Member {
-            name: constant.name.clone(),
-            kind: MemberKind::Constant,
-            public: constant.public,
-            description: constant.description.clone(),
-            ty: pass.type_of(&constant.expr, scope),
-        });
+        .collect();
+    constants.sort_by_key(|constant| pass.declared_at(Item::Constant, KEY, &constant.name));
+    let constants = constants.into_iter().map(|constant| Member {
+        name: constant.name.clone(),
+        kind: MemberKind::Constant,
+        public: constant.public,
+        description: constant.description.clone(),
+        ty: pass.type_of(&constant.expr, scope),
+    });
     let members = functions.chain(constants).collect();
     ModuleAnalysis {
         members,
