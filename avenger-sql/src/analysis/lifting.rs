@@ -679,7 +679,8 @@ impl Pass<'_> {
             parts: print::parts(&roots, aggregating, library, &|call| {
                 (call.path().and_then(|path| path.names()))
                     .and_then(|names| self.temp_function(&names))
-                    .is_some_and(|function| function.kind == super::script::Kind::Window)
+                    .filter(|function| function.kind == super::script::Kind::Window)
+                    .map(|function| function.mark_window)
             }),
             position: indices(&partitions.position),
             series: indices(&partitions.series),

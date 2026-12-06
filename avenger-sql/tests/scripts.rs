@@ -331,6 +331,23 @@ fn window_functions_check_their_bodies_and_their_calls() {
         call("FROM t |> SELECT pct_change(LAG(x) OVER (ORDER BY x), 1) OVER (ORDER BY x)"),
         "Analytic function LAG not allowed in an aggregate's argument"
     );
+    // The window of a mark call that a call without OVER takes in a mark's channel.
+    assert_eq!(
+        error("CREATE TEMP FUNCTION g(v INT64) OPTIONS (mark_window = 'position') AS (v + 1)"),
+        "mark_window is an option of a window function, whose parameters an OVER and the name of its window follow"
+    );
+    assert_eq!(
+        error("CREATE TEMP FUNCTION f(v INT64) OVER w OPTIONS (mark_window = 'rows') AS (v)"),
+        "Unknown mark_window 'rows': it is one of panel, position, series"
+    );
+    assert_eq!(
+        error(
+            "CREATE TEMP FUNCTION running(v INT64) OVER w OPTIONS (mark_window = 'series')
+                AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW));
+            FROM t |> SELECT running(x)"
+        ),
+        "Window function running takes OVER"
+    );
     // A module's private window function is not a function of the module's importer.
     assert_eq!(
         error("IMPORT MODULE windows; FROM t |> SELECT windows.running(x) OVER (ORDER BY x)"),

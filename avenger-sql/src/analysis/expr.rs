@@ -1760,6 +1760,7 @@ impl Pass<'_> {
                 role: function.role(),
                 definition: None,
                 description: None,
+                mark_window: None,
             },
         );
         if function.name == "lump" {

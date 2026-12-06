@@ -49,6 +49,9 @@ pub enum OptionPlace {
     Column,
     /// The options of a function: the `OPTIONS (...)` of a `CREATE FUNCTION`.
     Function,
+    /// The options of a window function: the `OPTIONS (...)` of a `CREATE FUNCTION` whose
+    /// parameters an `OVER` follows.
+    WindowFunction,
     /// The options of a module: the `OPTIONS (...)` of its `MODULE` statement.
     Module,
     /// The options of a variable: the `OPTIONS (...)` of a `DECLARE` of a type other than
@@ -190,6 +193,15 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         formats: &Format::ALL,
         meaning: "The description of the definition, which hover and completion show.",
         values: &[],
+    },
+    FileOption {
+        name: "mark_window",
+        ty: OptionType::String,
+        required: false,
+        places: &[OptionPlace::WindowFunction],
+        formats: &[],
+        meaning: "The window that a call of a window function without `OVER` takes in a mark's channel: 'panel', 'position', or 'series', as `stack(COUNT(*))` takes 'position'. Without it, a call takes `OVER` everywhere.",
+        values: &["panel", "position", "series"],
     },
     FileOption {
         name: "resolution",
@@ -421,7 +433,14 @@ pub fn option_places(list: &SyntaxNode) -> Option<&'static [OptionPlace]> {
             &[OptionPlace::Table]
         }
         (OPTIONS, COLUMN_DEF | ALTER_COLUMN) => &[OptionPlace::Column],
-        (OPTIONS, CREATE_FUNCTION_STMT) => &[OptionPlace::Function],
+        (OPTIONS, CREATE_FUNCTION_STMT) => {
+            let window = ast::CreateFunctionStmt::cast(parent)
+                .is_some_and(|create| create.caller_window().is_some());
+            match window {
+                true => &[OptionPlace::Function, OptionPlace::WindowFunction],
+                false => &[OptionPlace::Function],
+            }
+        }
         (OPTIONS, MODULE_STMT) => &[OptionPlace::Module],
         (OPTIONS, CREATE_CONSTANT_STMT) => &[OptionPlace::Constant],
         (OPTIONS, DECLARE_STMT) => {
@@ -682,7 +701,11 @@ impl<'a> Reader<'a> {
                         "{} is an option of files, which {what} doesn't read",
                         option.name
                     ),
-                    // The first place of every option is the table, the files, or a
+                    OptionPlace::WindowFunction => format!(
+                        "{} is an option of a window function, whose parameters an OVER and the name of its window follow",
+                        option.name
+                    ),
+                    // The first place of every other option is the table, the files, or a
                     // selection.
                     _ => format!("{} is an option of a DECLARE ... SELECTION", option.name),
                 };
@@ -872,6 +895,21 @@ pub(crate) fn selection_options(
     let description = reader.description().map(|(text, _)| text);
     let resolution = reader.string("resolution").map(|(text, _)| text);
     (description, resolution)
+}
+
+/// The options of a function: its `description`, and the `mark_window` of a window function in
+/// lower case, with the errors of the options.
+pub(crate) fn function_options(
+    options: Option<&ast::Options>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Option<String>, Option<String>) {
+    let mut reader = Reader::new(diagnostics);
+    if let Some(options) = options {
+        reader.read(options.syntax(), "a function");
+    }
+    let description = reader.description().map(|(text, _)| text);
+    let mark_window = (reader.string("mark_window")).map(|(text, _)| text.to_ascii_lowercase());
+    (description, mark_window)
 }
 
 /// A column of a column list, the range of its name, and its description.

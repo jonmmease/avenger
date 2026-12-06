@@ -253,6 +253,10 @@ pub(crate) struct TempFunction {
     pub returns: Option<Ty>,
     /// The name of the caller's window of a window function, which its `OVER` gives.
     pub window: Option<String>,
+    /// The window of a mark call, `panel`, `position`, or `series`, that a call of a window
+    /// function without `OVER` takes in a mark's channel, which the `mark_window` of its
+    /// `OPTIONS` names.
+    pub mark_window: Option<String>,
     pub body: ast::FunctionBody,
     /// Whether a call from outside its module sees it.
     pub public: bool,
@@ -1349,11 +1353,8 @@ impl Pass<'_> {
         let Some(body) = create.function_body() else {
             return;
         };
-        let description = crate::data::description(
-            create.options().as_ref(),
-            "a function",
-            &mut self.diagnostics,
-        );
+        let (description, mark_window) =
+            crate::data::function_options(create.options().as_ref(), &mut self.diagnostics);
         let path = match module {
             Some(module) => format!("{}.{}", module.path, name.to_ascii_lowercase()),
             None => name.to_ascii_lowercase(),
@@ -1373,6 +1374,7 @@ impl Pass<'_> {
             params,
             returns,
             window,
+            mark_window,
             body,
             public,
             module: module.map(|m| m.path.clone()),
@@ -1738,6 +1740,7 @@ impl Pass<'_> {
                 role: function.kind.role(),
                 definition: function.definition,
                 description: function.description.clone(),
+                mark_window: function.mark_window.clone(),
             },
         );
         if function.kind == Kind::Table {
@@ -1758,16 +1761,26 @@ impl Pass<'_> {
             return None;
         }
         let over = call.over_clause();
+        // In a mark's channel, a call without `OVER` takes the function's window of a mark call.
+        let in_mark = scope.marked && self.categories.is_none();
+        let mark_window = (function.mark_window.clone()).filter(|_| in_mark && over.is_none());
         match (function.kind, &over) {
-            (Kind::Window, None) => {
+            (Kind::Window, None) if mark_window.is_none() => {
+                let help = match &function.mark_window {
+                    Some(window) => format!(
+                        "outside a mark's channel, the OVER of a call gives the rows that it reads, as `{}(...) OVER (PARTITION BY ... ORDER BY ...)`; its mark_window, {window}, is the window of a call in a mark's channel",
+                        function.name
+                    ),
+                    None => format!(
+                        "the OVER of a call gives the rows that it reads, as `{}(...) OVER (PARTITION BY ... ORDER BY ...)`",
+                        function.name
+                    ),
+                };
                 self.report(
                     range,
                     format!("Window function {} takes OVER", function.name),
                 )
-                .help(format!(
-                    "the OVER of a call gives the rows that it reads, as `{}(...) OVER (PARTITION BY ... ORDER BY ...)`",
-                    function.name
-                ));
+                .help(help);
                 return None;
             }
             (Kind::Scalar, Some(over)) => {
@@ -1886,7 +1899,7 @@ impl Pass<'_> {
         }
         // The window of a window function's call, in the caller's scope, which its body reads by
         // its name. Another function's body reads no window of a call.
-        let (caller, body_scope) = match (function.kind, &over) {
+        let caller = match (function.kind, &over) {
             (Kind::Window, Some(over)) => {
                 let clause = Over::Required {
                     order_by: Need::Allowed,
@@ -1898,21 +1911,31 @@ impl Pass<'_> {
                 if lifting::names_mark_window(&window.partition) {
                     window.order.push(lifting::mark_default_order());
                 }
-                let caller = CallerWindow {
+                Some(CallerWindow {
                     name: function.window.clone().unwrap_or_default(),
                     partition: window.partition,
                     order: window.order,
                     at_create: false,
-                };
-                let body_scope = Scope {
-                    aggregates: false,
-                    windows: true,
-                    marked: false,
-                    ..scope
-                };
-                (Some(caller), body_scope)
+                })
             }
-            _ => (None, scope),
+            (Kind::Window, None) => Some(CallerWindow {
+                name: function.window.clone().unwrap_or_default(),
+                partition: vec![lifting::mark_window(
+                    mark_window.as_deref().unwrap_or_default(),
+                )],
+                order: vec![lifting::mark_default_order()],
+                at_create: false,
+            }),
+            _ => None,
+        };
+        let body_scope = match caller {
+            Some(_) => Scope {
+                aggregates: false,
+                windows: true,
+                marked: false,
+                ..scope
+            },
+            None => scope,
         };
         // A body is not in the clause of a `MATCH_RECOGNIZE` that calls it, as in GoogleSQL.
         let frames = std::mem::take(&mut self.match_recognize);
@@ -1989,6 +2012,7 @@ impl Pass<'_> {
                 role: function.kind.role(),
                 definition: function.definition,
                 description: function.description.clone(),
+                mark_window: function.mark_window.clone(),
             },
         );
         // The arguments: values, which read only the script's variables, and tables.

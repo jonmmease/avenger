@@ -715,6 +715,13 @@ fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
             "{text}"
         );
     }
+    // A window function takes its window of a mark call too, and its values.
+    let (completions, _) =
+        complete("CREATE TEMP FUNCTION f(x INT64) OVER w OPTIONS ($0) AS (x);\nFROM penguins");
+    assert_eq!(
+        labels(&completions, CompletionKind::Option),
+        ["description", "mark_window"]
+    );
     let (completions, _) =
         complete("DECLARE brush SELECTION OPTIONS (resolution = $0);\nFROM penguins");
     assert_eq!(

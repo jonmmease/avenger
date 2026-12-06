@@ -111,6 +111,11 @@ pub(crate) struct PrintedWindow {
     pub reads_rows: bool,
 }
 
+/// Whether a call calls a window function of the script: `Some` with the function's window of a
+/// mark call, `panel`, `position`, or `series`, which a call without `OVER` takes in a mark's
+/// channel.
+pub(crate) type ScriptWindow<'a> = dyn Fn(&ast::CallExpr) -> Option<Option<String>> + 'a;
+
 /// The function of the library that `call` calls, when its name has one part, and not a
 /// constructor of a chart's option, which the parameter of its argument names.
 fn function<'l>(
@@ -127,14 +132,14 @@ fn function<'l>(
 
 /// The aggregates and windows of `roots`, the channel values and the `ORDER BY` keys of a call
 /// that `aggregating` says aggregates, by `library`, and the calls that `script_window` says call
-/// a window function of the script, each one window that reads the order of its rows. The
-/// arguments that `lump` evaluates in its own scope, `weight` and `keep`, hold no part of the
-/// call.
+/// a window function of the script, each one window that reads the order of its rows, with the
+/// function's window of a mark call, which a call without `OVER` takes. The arguments that `lump`
+/// evaluates in its own scope, `weight` and `keep`, hold no part of the call.
 pub(crate) fn parts(
     roots: &[ast::Expr],
     aggregating: bool,
     library: &Library,
-    script_window: &dyn Fn(&ast::CallExpr) -> bool,
+    script_window: &ScriptWindow,
 ) -> Vec<Part> {
     let mut parts = Vec::new();
     for root in roots {
@@ -150,10 +155,12 @@ pub(crate) fn parts(
                 continue;
             };
             let over = call.over_clause();
-            // A window function of the script takes its window from its call, and its body
-            // reads the order of the call's rows.
+            // A window function of the script takes its window from its call, or in a mark's
+            // channel its window of a mark call, and its body reads the order of the call's rows.
+            let script = script_window(&call);
+            let mark_window = script.clone().flatten().filter(|_| over.is_none());
             let (own, kind, default_window, window_order) = match function(&call, library) {
-                _ if over.is_some() && script_window(&call) => {
+                _ if script.is_some() && (over.is_some() || mark_window.is_some()) => {
                     (Vec::new(), FunctionKind::Window, None, WindowOrder::Rows)
                 }
                 Some(function) => (
@@ -165,8 +172,9 @@ pub(crate) fn parts(
                 None => continue,
             };
             skipped.extend(own.iter().copied());
-            let window =
-                over.is_some() || (kind == FunctionKind::Window && default_window.is_some());
+            let window = over.is_some()
+                || mark_window.is_some()
+                || (kind == FunctionKind::Window && default_window.is_some());
             if !window {
                 if kind == FunctionKind::Aggregate {
                     parts.push(Part {
@@ -186,7 +194,8 @@ pub(crate) fn parts(
                 .or_else(|| spec.as_ref().and_then(|spec| spec.name_ref()))
                 .and_then(|name| name.text())
                 .map(|name| name.to_ascii_lowercase())
-                .filter(|name| matches!(name.as_str(), "panel" | "position" | "series"));
+                .filter(|name| matches!(name.as_str(), "panel" | "position" | "series"))
+                .or(mark_window);
             let order: Vec<TextRange> = (spec.as_ref().and_then(|spec| spec.order_by()))
                 .iter()
                 .flat_map(|order| order.order_keys())
@@ -215,7 +224,7 @@ pub(crate) fn parts(
                 && (holds_aggregate
                     || matches!(named.as_deref(), Some("position" | "series"))
                     || default == Some(DefaultWindow::Position)
-                    || beside_aggregate(root.syntax(), &call, library));
+                    || beside_aggregate(root.syntax(), &call, library, script_window));
             parts.push(Part {
                 range: call.syntax().text_range(),
                 kind: match late {
@@ -241,13 +250,19 @@ pub(crate) fn parts(
 /// Whether the window `call` sits outside the aggregates of `root`, a channel value or an
 /// `ORDER BY` key that holds an aggregate outside its windows, so that it runs on the aggregated
 /// rows beside the aggregate.
-fn beside_aggregate(root: &SyntaxNode, call: &ast::CallExpr, library: &Library) -> bool {
+fn beside_aggregate(
+    root: &SyntaxNode,
+    call: &ast::CallExpr,
+    library: &Library,
+    script_window: &ScriptWindow,
+) -> bool {
     let aggregate = |inner: &ast::CallExpr| {
         inner.over_clause().is_none()
             && function_kind(inner, library) == Some(FunctionKind::Aggregate)
     };
     let window = |inner: &ast::CallExpr| {
         inner.over_clause().is_some()
+            || script_window(inner).flatten().is_some()
             || function(inner, library).is_some_and(|function| {
                 function.kind == FunctionKind::Window && function.default_window.is_some()
             })

@@ -159,6 +159,7 @@ impl Document {
                 name: function_name,
                 definition,
                 description,
+                mark_window,
                 ..
             } => match (definition, self.library.get(function_name)) {
                 (Some(definition), _) => {
@@ -170,6 +171,7 @@ impl Document {
                     let mut markdown = format!("```googlesql\n{header}\n```");
                     describe(&mut markdown, description.as_deref());
                     markdown.push_str("\n\nA temporary function.");
+                    mark_window_note(&mut markdown, mark_window.as_deref());
                     markdown
                 }
                 (None, Some(function)) => {
@@ -187,6 +189,7 @@ impl Document {
                     let mut markdown = format!("```googlesql\n{function_name}\n```");
                     describe(&mut markdown, description.as_deref());
                     markdown.push_str("\n\nA function of a module.");
+                    mark_window_note(&mut markdown, mark_window.as_deref());
                     markdown
                 }
             },
@@ -422,6 +425,16 @@ fn call_range(root: &SyntaxNode, range: TextRange) -> Option<TextRange> {
 }
 
 /// The text of a `CREATE FUNCTION` before its body, on one line.
+/// Adds to `markdown` the window of a mark call, `mark_window`, that a call of a window function
+/// without `OVER` takes in a mark's channel.
+fn mark_window_note(markdown: &mut String, mark_window: Option<&str>) {
+    if let Some(window) = mark_window {
+        markdown.push_str(&format!(
+            " In a mark's channel, a call without `OVER` takes `OVER {window}`."
+        ));
+    }
+}
+
 pub(crate) fn create_header(create: &ast::CreateFunctionStmt) -> String {
     let text = create.syntax().to_string();
     let start = create.syntax().text_range().start();

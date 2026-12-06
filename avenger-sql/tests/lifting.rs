@@ -808,6 +808,49 @@ async fn a_window_function_over_a_window_of_a_mark_call_reads_one_window() {
     }
 }
 
+/// A call of a window function without `OVER` in a mark's channel takes the function's
+/// `mark_window`, as `stack(COUNT(*))` takes `position`, with the window's default order, and the
+/// stages print the window.
+#[tokio::test]
+async fn a_window_function_takes_its_mark_window_without_over() {
+    let layers = "CREATE TEMP FUNCTION layers(v FLOAT64) OVER w OPTIONS (mark_window = 'position') AS (\
+                  STRUCT(SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - v AS start, \
+                  SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS `end`));";
+    // The values of each table, without the names of its columns and its fields.
+    let values = |found: &[Chart]| -> Vec<String> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .flat_map(|batch| batch.columns().to_vec())
+            .map(|column| {
+                datafusion::arrow::util::pretty::pretty_format_columns("c", &[column])
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+    // A path fills the keys that a series lacks with zero before it stacks.
+    for mark in ["mark_bar", "mark_area"] {
+        let called = format!(
+            "{layers} {PENGUINS} |> AGGREGATE {mark}(x => species, y => layers(COUNT(*)), \
+             color => island) AS chart"
+        );
+        let found = charts(&called).await;
+        let stacked = charts(&format!(
+            "{PENGUINS} |> AGGREGATE {mark}(x => species, y => stack(COUNT(*)), \
+             color => island) AS chart"
+        ))
+        .await;
+        assert_eq!(values(&found), values(&stacked), "{mark}");
+        let printed = avenger_sql::lift(&session(), &called).await.unwrap().text;
+        assert!(
+            printed.contains(
+                "layers(`COUNT(*)`) OVER (PARTITION BY `species` ORDER BY `island` DESC NULLS FIRST)"
+            ),
+            "{printed}"
+        );
+        assert_eq!(values(&found), values(&charts(&printed).await), "{printed}");
+    }
+}
+
 #[tokio::test]
 async fn a_discretizer_of_an_aggregate_bins_the_aggregated_rows() {
     same(

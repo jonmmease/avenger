@@ -303,6 +303,7 @@ pub(crate) fn option_hover(name: &str) -> Option<String> {
                         OptionPlace::Table => &["a table", "a view", "a schema"][..],
                         OptionPlace::Column => &["a column"],
                         OptionPlace::Function => &["a function"],
+                        OptionPlace::WindowFunction => &["a window function"],
                         OptionPlace::Module => &["a module"],
                         OptionPlace::Variable => &["a variable"],
                         OptionPlace::Selection => &["a selection"],
