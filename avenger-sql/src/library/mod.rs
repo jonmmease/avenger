@@ -1198,6 +1198,13 @@ impl Function {
                 false => slots[index] = Some((at, arg)),
             }
         }
+        conform_layouts(
+            &form.signature,
+            &resolution,
+            &mut slots,
+            &mut rest,
+            &context,
+        )?;
         Ok(Call {
             slots,
             rest,
@@ -1410,6 +1417,49 @@ fn coerce(expr: Expr, ty: Option<Ty>, context: &PlanContext) -> Result<Expr, Cal
     Ok(cast(expr, ty.arrow()))
 }
 
+/// The values of `slots` and `rest`, the arguments of a call of `signature`, that take one type
+/// variable, as `IF` takes its two results, cast to the Arrow type of its type in `resolution`
+/// when they have two layouts of it, such as a host's `Utf8` and a literal's `Utf8View`: a plan
+/// takes the layout of a `CASE` from its first result.
+fn conform_layouts(
+    signature: &Signature,
+    resolution: &Resolution,
+    slots: &mut [Option<(usize, Arg)>],
+    rest: &mut [(usize, Arg)],
+    context: &PlanContext,
+) -> Result<(), CallError> {
+    let repeated = signature.repeated();
+    for (var, ty) in &resolution.vars {
+        let takes = |index: usize| matches!(&signature.args[index].accept, Accept::Value(Ty::Var(name)) if name == var);
+        let slotted = (slots.iter_mut().enumerate())
+            .filter(|(index, _)| takes(*index))
+            .filter_map(|(_, slot)| slot.as_mut().map(|(_, arg)| arg));
+        let repeats = (rest.iter_mut())
+            .filter(|_| repeated.is_some_and(takes))
+            .map(|(_, arg)| arg);
+        let mut values: Vec<&mut Expr> = (slotted.chain(repeats))
+            .filter_map(|arg| match arg {
+                Arg::Value(expr) => Some(expr),
+                _ => None,
+            })
+            .collect();
+        let arrows = (values.iter())
+            .map(|value| value.get_type(context.schema))
+            .collect::<Result<Vec<_>, _>>()?;
+        if arrows.windows(2).all(|pair| pair[0] == pair[1]) {
+            continue;
+        }
+        let arrow = ty.arrow();
+        for (value, current) in values.iter_mut().zip(arrows) {
+            if current != arrow {
+                let taken = std::mem::replace(*value, Expr::Literal(ScalarValue::Null, None));
+                **value = cast(taken, arrow.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether a value of the Arrow type `current` has the type `ty` as the library maps it to Arrow:
 /// a scalar type exactly, as an `INT32` column isn't an `INT64` until a cast, bytes and strings of
 /// any layout, and an array, a struct or an interval as its GoogleSQL type.
@@ -1418,7 +1468,8 @@ pub(crate) fn exact(current: &DataType, ty: &Ty) -> bool {
         // Bytes and strings of any layout are `BYTES` and `STRING` as they are: the charts and
         // fragments of avenger's functions keep their views and the extensions of their fields,
         // and a column keeps its layout, so an argument stays the column that an `ORDER BY` of
-        // the call names.
+        // the call names, unless another argument of its type variable has another layout, as
+        // `conform_layouts` casts them.
         Ty::Bytes | Ty::Chart => matches!(
             current,
             DataType::Binary | DataType::BinaryView | DataType::LargeBinary
