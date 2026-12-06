@@ -278,3 +278,130 @@ fn an_in_subquery_over_group_rows_has_a_help() {
         "{help}"
     );
 }
+
+/// A SQL aggregate function whose body counts the distinct names of the rows of its call whose
+/// amount is above a constant.
+const BIG: &str = "CREATE TEMP AGGREGATE FUNCTION big(name STRING, amount INT64, \
+                   threshold INT64 NOT AGGREGATE) AS (\
+                   (FROM GROUP ROWS |> WHERE amount > threshold |> AGGREGATE COUNT(DISTINCT name)));";
+
+#[tokio::test]
+async fn an_aggregate_function_reads_the_rows_of_its_call() {
+    for (text, want) in [
+        (
+            format!("{BIG} FROM sales |> AGGREGATE big(isl, m, 2) AS n GROUP BY sp"),
+            vec!["sp n", "A 0", "B 2"],
+        ),
+        // Without GROUP BY, with another constant of the NOT AGGREGATE parameter.
+        (
+            format!("{BIG} FROM sales |> AGGREGATE big(isl, m, 4) AS n"),
+            vec!["n", "1"],
+        ),
+        // Arguments that are expressions, beside an aggregate.
+        (
+            format!("{BIG} FROM sales |> AGGREGATE big(LOWER(sp), m * 2, 2) AS n, COUNT(*) AS c GROUP BY isl"),
+            vec!["isl n c", "x 1 2", "y 2 2"],
+        ),
+        // A parameter of any type takes the type of its argument.
+        (
+            "CREATE TEMP AGGREGATE FUNCTION least_of(v ANY TYPE) AS (\
+             (FROM GROUP ROWS |> ORDER BY v |> SELECT v |> LIMIT 1)); \
+             FROM sales |> AGGREGATE least_of(m) AS l, least_of(isl) AS i GROUP BY sp"
+                .to_string(),
+            vec!["sp l i", "A 1 x", "B 3 x"],
+        ),
+        // An alias of the rows of the call.
+        (
+            "CREATE TEMP AGGREGATE FUNCTION total(v INT64) AS (\
+             (FROM GROUP ROWS AS r |> AGGREGATE SUM(r.v))); \
+             FROM sales |> AGGREGATE total(m) AS t GROUP BY sp"
+                .to_string(),
+            vec!["sp t", "A 3", "B 8"],
+        ),
+    ] {
+        check(&text, &want).await;
+    }
+}
+
+#[test]
+fn the_errors_of_group_rows_in_an_aggregate_function() {
+    for (text, message, at) in [
+        // The check of the body at its definition: an operator drops the column of a parameter.
+        (
+            "CREATE TEMP AGGREGATE FUNCTION f(name STRING, amount INT64) AS (\
+             (FROM GROUP ROWS |> SELECT name |> WHERE amount > 0 |> AGGREGATE COUNT(*)));"
+                .to_string(),
+            "Unrecognized name: amount",
+            "amount",
+        ),
+        // The rows of the call hold no column of the caller.
+        (
+            "CREATE TEMP AGGREGATE FUNCTION f(amount INT64) AS (\
+             (FROM GROUP ROWS |> SELECT sp |> LIMIT 1));"
+                .to_string(),
+            "Unrecognized name: sp",
+            "sp",
+        ),
+        (
+            format!("{BIG} FROM sales |> AGGREGATE big(isl, m, 2) OVER () AS n"),
+            "Function big reads GROUP ROWS, so a call takes no OVER",
+            "OVER ()",
+        ),
+        (
+            format!(
+                "{BIG} FROM sales |> AGGREGATE mark_bar(x => sp, y => big(isl, m, 2)) AS chart GROUP BY isl"
+            ),
+            "In big: GROUP ROWS is not allowed in a mark's channel",
+            "big(isl, m, 2)",
+        ),
+        // A scalar function's body has no rows of a group.
+        (
+            "CREATE TEMP FUNCTION f(amount INT64) AS ((FROM GROUP ROWS |> AGGREGATE COUNT(*)));"
+                .to_string(),
+            "GROUP ROWS is not allowed in the function's body",
+            "GROUP ROWS",
+        ),
+    ] {
+        let (found, found_at) = error(&text);
+        assert_eq!(found, message, "{text}");
+        assert_eq!(found_at, at, "{text}");
+    }
+    let analysis = pass::analysis(
+        "CREATE TEMP AGGREGATE FUNCTION f(name STRING, amount INT64) AS (\
+         (FROM GROUP ROWS |> SELECT name |> WHERE amount > 0 |> AGGREGATE COUNT(*)));",
+    );
+    let help = analysis.diagnostics[0].help.as_deref().unwrap_or_default();
+    assert!(help.contains("an operator of the subquery"), "{help}");
+}
+
+#[test]
+fn a_module_checks_the_group_rows_of_its_aggregate_functions() {
+    use avenger_sql::{analysis::Options, analyze_module, library::Library};
+    let analyze = |text: &str| {
+        let parse = avenger_sql_syntax::parse_module(text);
+        assert!(parse.ok(), "{text}: {:?}", parse.diagnostics());
+        analyze_module(
+            &parse.syntax(),
+            &pass::catalog(),
+            &Library::new(),
+            &Options::default(),
+        )
+    };
+    let analysis = analyze(
+        "MODULE m;
+CREATE PUBLIC AGGREGATE FUNCTION total(v INT64) AS ((FROM GROUP ROWS |> AGGREGATE SUM(v)));",
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let analysis = analyze(
+        "MODULE m;
+CREATE PUBLIC AGGREGATE FUNCTION total(v INT64) AS ((FROM GROUP ROWS |> SELECT 1 AS one |> AGGREGATE SUM(v)));",
+    );
+    let messages: Vec<&str> = (analysis.diagnostics.iter())
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(messages, ["Unrecognized name: v"]);
+}

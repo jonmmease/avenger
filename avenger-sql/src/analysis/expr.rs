@@ -752,8 +752,13 @@ impl Pass<'_> {
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
         let names: Vec<String> = refs.iter().map(|name| name.text()).collect::<Option<_>>()?;
         let first = names.first()?.clone();
-        // A parameter of the body of a function that the pass inlines.
-        if let Some(arg) = self.param_arg(&first) {
+        // A parameter of the body of a function that the pass inlines. Inside a subquery over the
+        // body's `GROUP ROWS`, an aggregate parameter is a column of the rows.
+        let param = match self.group_rows_param(&first) {
+            true => None,
+            false => self.param_arg(&first),
+        };
+        if let Some(arg) = param {
             let mut expr = arg;
             for (name, name_ref) in names.iter().zip(&refs).skip(1) {
                 expr = self.field(expr, name, name_ref.syntax().text_range(), scope)?;
@@ -900,6 +905,13 @@ impl Pass<'_> {
                 let at = refs[0].syntax().text_range();
                 self.report(at, super::pipe_if::ENDED)
                     .help(format!("add `|> AS {first}` after the IF"));
+                return None;
+            }
+            if self.group_rows_param(&first) {
+                self.report(refs[0].syntax().text_range(), format!("Unrecognized name: {first}"))
+                    .help(format!(
+                        "inside a subquery over GROUP ROWS, `{first}` is a column of the rows of the call, which an operator of the subquery before this place drops"
+                    ));
                 return None;
             }
             let names = self.scope_names(scope, names.len() > 1);

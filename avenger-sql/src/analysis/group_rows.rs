@@ -20,7 +20,7 @@ use datafusion::{
     common::{
         plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
-        Column, JoinType, NullEquality, Result,
+        Column, DFSchema, JoinType, NullEquality, Result,
     },
     logical_expr::{expr::Exists, Expr, LogicalPlan, LogicalPlanBuilder},
 };
@@ -62,9 +62,35 @@ pub(super) struct Frame {
     /// The group expressions, which the keys of a group hold as the columns `__group_0` and so
     /// on, or `None` for one that failed.
     keys: Vec<Option<Expr>>,
-    pub keys_leaf: String,
+    keys_leaf: String,
     keys_schema: Option<SchemaRef>,
     pub subqueries: Vec<Recorded>,
+    /// For the body of a SQL aggregate function, whose `GROUP ROWS` is the rows of its call.
+    body: Option<Body>,
+}
+
+/// The `GROUP ROWS` of the body of a SQL aggregate function: a column for each aggregate
+/// parameter, named after it, whose value is the argument of the call.
+struct Body {
+    /// The parameters' names.
+    params: Vec<String>,
+    /// The arguments, each under the name of its parameter, over the input of the caller.
+    columns: Vec<Expr>,
+    /// The schema of the input of the caller, or `None` after an error.
+    schema: Option<DFSchema>,
+    /// The clause of the body's scope, which holds a subquery of the body, and whether a
+    /// subquery over `GROUP ROWS` runs there: in the items of a pipe `AGGREGATE`, or in the
+    /// check of the body at its definition.
+    clause: &'static str,
+    runs: bool,
+}
+
+/// The frame of the `GROUP ROWS` of the body of a call of a SQL aggregate function, and the
+/// index of the frame of the caller's aggregate, which runs the subqueries over it. The check of
+/// the body at its definition has no caller.
+pub(super) struct BodyRows {
+    frame: Frame,
+    caller: Option<usize>,
 }
 
 /// A subquery over `GROUP ROWS`, and the expression that stands for it in the items.
@@ -127,6 +153,7 @@ impl Pass<'_> {
             keys_leaf,
             keys_schema,
             subqueries: Vec::new(),
+            body: None,
         });
     }
 
@@ -146,18 +173,28 @@ impl Pass<'_> {
             self.error(range, NOT_SUPPORTED);
             return failed();
         };
-        if outer.clause != AGGREGATE_ITEMS {
-            let message = format!("GROUP ROWS is not allowed in {}", outer.clause);
+        let clause = outer.clause;
+        let depth = self.outers.len() - 1;
+        let index = (self.group_rows.iter()).rposition(|frame| frame.depth == depth);
+        let body = index.and_then(|index| self.group_rows[index].body.as_ref());
+        let allowed = match body {
+            Some(body) => clause == body.clause && body.runs,
+            None => clause == AGGREGATE_ITEMS,
+        };
+        if !allowed {
+            let message = format!("GROUP ROWS is not allowed in {clause}");
             self.error(range, message);
             return failed();
         }
-        let depth = self.outers.len() - 1;
-        let Some(index) = (self.group_rows.iter()).rposition(|frame| frame.depth == depth) else {
+        let Some(index) = index else {
             self.error(range, NOT_SUPPORTED);
             return failed();
         };
-        let input = self.group_rows[index].input.clone();
         let alias = alias_name(source.alias());
+        if self.group_rows[index].body.is_some() {
+            return self.body_rows(index, alias, range);
+        }
+        let input = self.group_rows[index].input.clone();
         let Some(plan) = input.plan.clone() else {
             return match alias {
                 Some(alias) => self.close(input, Some(alias), false, range),
@@ -206,6 +243,140 @@ impl Pass<'_> {
             Some(alias) => self.close(rows, Some(alias), false, range),
             None => rows,
         }
+    }
+
+    /// The rows of the `GROUP ROWS` of the body of the frame at `index`: a leaf with a column for
+    /// each aggregate parameter, under the range variable of `alias` when it has one.
+    fn body_rows(
+        &mut self,
+        index: usize,
+        alias: Option<(String, TextRange)>,
+        range: TextRange,
+    ) -> Rows {
+        let body = self.group_rows[index].body.as_ref().expect("a body");
+        let (params, columns, schema) = (
+            body.params.clone(),
+            body.columns.clone(),
+            body.schema.clone(),
+        );
+        let leaf = self.qualifiers.fresh("__group_rows").table().to_string();
+        let col = |name: &String, column: Column| Col {
+            name: name.clone(),
+            column,
+            definition: None,
+            description: None,
+        };
+        let scan = schema.map(|schema| {
+            node::leaf_schema(&schema, &columns).and_then(|data| node::leaf(&leaf, data))
+        });
+        let rows = match scan {
+            Some(Ok(scan)) => {
+                let cols = (params.iter())
+                    .map(|name| col(name, Column::new(Some(leaf.clone()), name)))
+                    .collect();
+                if let Some(outer) = self.outers.last_mut() {
+                    outer.group_rows = Some(Read {
+                        frame: index,
+                        leaf,
+                        columns,
+                    });
+                }
+                Rows::new(scan, cols, Vec::new())
+            }
+            Some(Err(error)) => {
+                self.datafusion_error(range, error);
+                return Rows::failed(Vec::new(), Vec::new());
+            }
+            None => {
+                let cols = params.iter().map(|name| col(name, Column::from_name(name)));
+                Rows::failed(cols.collect(), Vec::new())
+            }
+        };
+        match alias {
+            Some(alias) => self.close(rows, Some(alias), false, range),
+            None => rows,
+        }
+    }
+
+    /// The frame of the `GROUP ROWS` of `body`, the body of a SQL aggregate function, whose
+    /// aggregate parameters take the arguments of `params`, for a call in `scope`, or `None` for
+    /// a body without `GROUP ROWS`. The check of the body at its definition plans it in the
+    /// clause `check`.
+    pub(super) fn begin_body_rows(
+        &mut self,
+        body: &SyntaxNode,
+        params: Vec<(String, Expr)>,
+        scope: super::expr::Scope,
+        check: &str,
+    ) -> Option<BodyRows> {
+        let reads = (body.descendants()).any(|node| node.kind() == SyntaxKind::GROUP_ROWS_SOURCE);
+        if !reads {
+            return None;
+        }
+        let depth = self.outers.len();
+        let caller = (scope.clause == AGGREGATE_ITEMS)
+            .then(|| (self.group_rows.iter()).rposition(|frame| frame.depth == depth))
+            .flatten();
+        let runs = caller.is_some() || scope.clause == check;
+        let (names, columns) = (params.into_iter())
+            .map(|(name, arg)| (name.clone(), arg.alias(name)))
+            .unzip();
+        let frame = Frame {
+            depth: 0,
+            input: Rows::failed(Vec::new(), Vec::new()),
+            keys: Vec::new(),
+            keys_leaf: self.qualifiers.fresh("__group_keys").table().to_string(),
+            keys_schema: None,
+            subqueries: Vec::new(),
+            body: Some(Body {
+                params: names,
+                columns,
+                schema: scope.schema.cloned(),
+                clause: scope.clause,
+                runs,
+            }),
+        };
+        Some(BodyRows { frame, caller })
+    }
+
+    /// The result of `plan`, which plans the body of a function apart from the frames of the
+    /// caller, with `rows`, the frame of the body's `GROUP ROWS`. The subqueries over it go to
+    /// the frame of the caller's aggregate.
+    pub(super) fn with_body_rows<R>(
+        &mut self,
+        rows: Option<BodyRows>,
+        plan: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let saved = std::mem::take(&mut self.group_rows);
+        let caller = rows.map(|rows| {
+            self.group_rows.push(rows.frame);
+            rows.caller
+        });
+        let result = plan(self);
+        let frame = caller.and_then(|_| self.group_rows.pop());
+        self.group_rows = saved;
+        if let (Some(mut frame), Some(Some(caller))) = (frame, caller) {
+            let target = &mut self.group_rows[caller];
+            for mut recorded in frame.subqueries.drain(..) {
+                recorded.subquery.name = format!("__value_{}", target.subqueries.len());
+                target.subqueries.push(recorded);
+            }
+        }
+        result
+    }
+
+    /// Whether `name` is an aggregate parameter of a function whose `GROUP ROWS` the subquery
+    /// that the pass plans reads. Inside the subquery, the name is a column of the rows and not
+    /// the argument of the call.
+    pub(crate) fn group_rows_param(&self, name: &str) -> bool {
+        (self.outers.iter())
+            .filter_map(|outer| outer.group_rows.as_ref())
+            .filter_map(|read| self.group_rows.get(read.frame)?.body.as_ref())
+            .any(|body| {
+                body.params
+                    .iter()
+                    .any(|param| param.eq_ignore_ascii_case(name))
+            })
     }
 
     /// The name `names` at `at`, which reads `expr` of the input of the aggregate of `read` from
