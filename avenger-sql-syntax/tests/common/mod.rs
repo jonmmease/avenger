@@ -324,6 +324,8 @@ pub const EXPRESSIONS: &[&str] = &[
     "a IS NOT UNKNOWN",
     "EXISTS (FROM u |> WHERE u.k = t.k)",
     "(FROM u |> AGGREGATE MAX(v)) > 3",
+    "(FROM GROUP ROWS |> AGGREGATE MAX(v)) > 3",
+    "EXISTS (FROM GROUP ROWS AS g TABLESAMPLE BERNOULLI (50 PERCENT) |> WHERE g.v > 0)",
     "CASE WHEN a THEN 1 WHEN b THEN 2 ELSE 3 END = 1",
     "CASE x WHEN 1 THEN TRUE END",
     "CAST(x AS NUMERIC(10, 2)) > 0",
@@ -1084,6 +1086,26 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
 /// Scripts that the validation pass rejects, with the message and the text of the first
 /// diagnostic: the checks that GoogleSQL makes after its parser.
 pub const VALIDATED: &[(&str, &str, &str)] = &[
+    (
+        "FROM t |> WHERE EXISTS (FROM u JOIN GROUP ROWS g USING (k))",
+        "GROUP ROWS must be the left-most thing in the FROM clause",
+        "GROUP ROWS g",
+    ),
+    (
+        "FROM t |> WHERE EXISTS (FROM (u JOIN GROUP ROWS USING (k)))",
+        "GROUP ROWS must be the left-most thing in the FROM clause",
+        "GROUP ROWS",
+    ),
+    (
+        "FROM t |> WHERE EXISTS (FROM u, GROUP ROWS)",
+        "GROUP ROWS must be the left-most thing in the FROM clause",
+        "GROUP ROWS",
+    ),
+    (
+        "FROM t |> WHERE EXISTS (FROM u |> JOIN GROUP ROWS USING (k))",
+        "GROUP ROWS must be the left-most thing in the FROM clause",
+        "GROUP ROWS",
+    ),
     ("FROM t |> SELECT `` ", "can't be empty", "``"),
     (
         "FROM t |> CROSS JOIN u ON true",

@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use avenger_datafusion_group_rows::{self as group_rows, GroupRowsNode};
 use avenger_datafusion_if::{leaf_name, IfNode};
 use avenger_datafusion_recursive::{work_table_name, RecursiveNode};
 use avenger_selection_datafusion::{
@@ -554,7 +555,9 @@ impl<'a> Builder<'a> {
     /// expression: its term reads the work table that the query's execution fills, so no subplan
     /// that holds the scan of the work table is a node. The branches of an `IF` are cut as a term
     /// is, since they read the leaf that the choice of the branch fills, and only the chosen branch
-    /// runs. Its input and its selector are cut as any input is.
+    /// runs. Its input and its selector are cut as any input is. The subqueries of `GROUP ROWS`
+    /// are cut as a term is too, since they read the leaves that the node fills for each group,
+    /// and its input is cut as any input is.
     fn cut_below(
         &mut self,
         op: &LogicalPlan,
@@ -572,18 +575,24 @@ impl<'a> Builder<'a> {
                 return cut_scan(op, inputs.len() - 1);
             }
         }
-        let (term, branches) = match op {
-            LogicalPlan::RecursiveQuery(_) => (true, false),
+        // The index of the first input that is cut as a term: 0 for every input of a recursion,
+        // the first branch of an `IF`, whose inputs are its input, its selector, and its
+        // branches, and the first subquery of `GROUP ROWS`, whose first input is its input.
+        let terms = match op {
+            LogicalPlan::RecursiveQuery(_) => Some(0),
             LogicalPlan::Extension(extension) => {
                 let node = extension.node.as_any();
-                (node.is::<RecursiveNode>(), node.is::<IfNode>())
+                match (node.is::<RecursiveNode>(), node.is::<IfNode>()) {
+                    (true, _) => Some(0),
+                    (_, true) => Some(2),
+                    _ => node.is::<GroupRowsNode>().then_some(1),
+                }
             }
-            _ => (false, false),
+            _ => None,
         };
         let mut children = Vec::new();
         for (index, child) in op.inputs().into_iter().enumerate() {
-            // The inputs of an `IF` are its input, its selector, and its branches.
-            let recursive = recursive || term || (branches && index >= 2);
+            let recursive = recursive || terms.is_some_and(|first| index >= first);
             if !recursive && self.cuts(op, child)? {
                 let node = self.node(child)?;
                 inputs.push(node);
@@ -611,12 +620,13 @@ impl<'a> Builder<'a> {
     /// Whether a cut reads the scan `scan` alone as a node, inside a subquery expression or a
     /// recursive query: the scan of a source, with no filter and no fetch, of a graph that bakes
     /// or of a table that the store materializes. The work table of a recursion, avenger's or
-    /// DataFusion's, and the leaf of an `IF` are no sources.
+    /// DataFusion's, the leaf of an `IF`, and the leaves of `GROUP ROWS` are no sources.
     fn cuts_scan(&self, scan: &TableScan) -> bool {
         let source = |provider: Arc<dyn TableProvider>| {
             let any = provider.as_ref() as &dyn std::any::Any;
             work_table_name(provider.as_ref()).is_none()
                 && leaf_name(provider.as_ref()).is_none()
+                && group_rows::leaf_name(provider.as_ref()).is_none()
                 && !any.is::<CteWorkTable>()
         };
         scan.source.as_ref().downcast_ref::<CutSource>().is_none()

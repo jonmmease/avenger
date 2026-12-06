@@ -44,6 +44,37 @@ fn commas_and_joins_associate_to_the_left() {
 }
 
 #[test]
+fn group_rows_is_a_source_with_an_alias() {
+    for (text, alias) in [
+        ("FROM GROUP ROWS", None),
+        ("FROM GROUP ROWS g", Some("g")),
+        ("from group rows AS g", Some("AS g")),
+    ] {
+        let root = accepts(text);
+        let source = root
+            .descendants()
+            .find_map(ast::GroupRowsSource::cast)
+            .unwrap();
+        assert!(
+            source.group_kw().is_some() && source.rows_kw().is_some(),
+            "{text}"
+        );
+        let found = source.alias().map(|alias| alias.to_string());
+        assert_eq!(found.as_deref(), alias, "{text}");
+    }
+    // As in GoogleSQL, a `PIVOT` and a `TABLESAMPLE` follow the source and its alias.
+    let root = accepts("FROM GROUP ROWS g TABLESAMPLE BERNOULLI (10 PERCENT)");
+    let sample = root
+        .descendants()
+        .find_map(ast::SampleSource::cast)
+        .unwrap();
+    assert!(matches!(
+        sample.source(),
+        Some(ast::Source::GroupRowsSource(_))
+    ));
+}
+
+#[test]
 fn forms_hold_their_parts() {
     let expr = condition("ANY_VALUE(x HAVING MAX y) = STRING_AGG(s IGNORE NULLS)");
     assert_eq!(text_of(&expr, HAVING_CLAUSE), "HAVING MAX y");

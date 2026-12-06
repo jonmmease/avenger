@@ -68,6 +68,14 @@ fn a_name_takes_the_role_of_its_node() {
 }
 
 #[test]
+fn group_rows_is_keywords_and_its_alias_a_definition() {
+    let text = "FROM t |> AGGREGATE (FROM GROUP ROWS AS g |> AGGREGATE MAX(g.v)) AS m";
+    assert_eq!(class_of(text, "GROUP"), (Highlight::Keyword, false));
+    assert_eq!(class_of(text, "ROWS"), (Highlight::Keyword, false));
+    assert_eq!(class_of(text, "g"), (name(NameRole::Alias), true));
+}
+
+#[test]
 fn definitions_are_marked() {
     let text = "DECLARE n INT64 DEFAULT 1; \
                 CREATE TEMP FUNCTION add(a INT64) AS (a + n); \

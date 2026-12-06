@@ -322,6 +322,7 @@ Source =
 | SubquerySource
 | UnnestSource
 | TvfSource
+| GroupRowsSource
 | ParenJoin
 | Join
 | PivotSource
@@ -347,6 +348,13 @@ UnnestSource =
 /// A table function call: `[LATERAL] path(arguments) [[AS] alias]`
 TvfSource =
   'lateral'? Path ArgList Alias?
+
+// As in GoogleSQL, `GROUP ROWS` is the left-most source of its `FROM` and is not the right side
+// of a join: a check of the validation pass.
+/// `GROUP ROWS [[AS] alias]`, the rows of the group of an aggregate, in a subquery of the
+/// aggregate's items.
+GroupRowsSource =
+  'group' 'rows' Alias?
 
 /// `(join)`, a join in parentheses, which holds no commas.
 ParenJoin =

@@ -235,6 +235,7 @@ impl Validator {
                 }
             }
             UNNEST_SOURCE => self.unnest(cast::<ast::UnnestSource>(node)),
+            GROUP_ROWS_SOURCE => self.group_rows(node),
             JOIN => self.join(cast::<ast::Join>(node)),
             PIPE_JOIN => {
                 let join = cast::<ast::PipeJoin>(node);
@@ -577,6 +578,35 @@ impl Validator {
                 name.range(),
                 "UNNEST takes one named argument, `mode`",
             );
+        }
+    }
+
+    /// As in GoogleSQL, `GROUP ROWS` is the left-most source of its `FROM`: it is not the right
+    /// side of a join, in parentheses or not, or of a pipe `JOIN`.
+    fn group_rows(&mut self, node: &SyntaxNode) {
+        let mut source = node.clone();
+        while let Some(parent) = source.parent() {
+            let right = match parent.kind() {
+                PIVOT_SOURCE
+                | UNPIVOT_SOURCE
+                | SAMPLE_SOURCE
+                | MATCH_RECOGNIZE_SOURCE
+                | PAREN_JOIN => false,
+                JOIN => cast::<ast::Join>(&parent)
+                    .lhs()
+                    .is_none_or(|lhs| lhs.syntax() != &source),
+                PIPE_JOIN => true,
+                _ => return,
+            };
+            if right {
+                self.error(
+                    DiagnosticCode::Expected,
+                    node.text_range(),
+                    "GROUP ROWS must be the left-most thing in the FROM clause",
+                );
+                return;
+            }
+            source = parent;
         }
     }
 

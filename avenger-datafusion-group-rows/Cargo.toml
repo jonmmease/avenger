@@ -1,0 +1,21 @@
+[package]
+name = "avenger-datafusion-group-rows"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "GoogleSQL's GROUP ROWS for Apache DataFusion: subqueries that run once over the rows of each group of an aggregate"
+readme = "README.md"
+
+[dependencies]
+avenger-datafusion-shared = { path = "../avenger-datafusion-shared" }
+datafusion = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+
+# DataFusion's randomness on wasm32 comes from the browser.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+[dev-dependencies]
+datafusion = { workspace = true, features = ["sql"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

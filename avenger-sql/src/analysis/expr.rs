@@ -25,8 +25,8 @@ use datafusion::{
         expr::{
             AggregateFunction, Case, Exists, InSubquery, NullTreatment, Placeholder, WindowFunction,
         },
-        Expr, ExprSchemable, LogicalPlanBuilder, SortExpr, Subquery, TryCast, WindowFrame,
-        WindowFrameBound, WindowFrameUnits, WindowFunctionDefinition,
+        Expr, ExprSchemable, LogicalPlan, LogicalPlanBuilder, SortExpr, Subquery, TryCast,
+        WindowFrame, WindowFrameBound, WindowFrameUnits, WindowFunctionDefinition,
     },
 };
 
@@ -360,13 +360,16 @@ impl Pass<'_> {
             ast::Expr::ParenExpr(paren) => self.child(paren.expr(), scope),
             ast::Expr::CallExpr(call) => self.call(call, scope),
             ast::Expr::SubqueryExpr(subquery) => {
-                let rows = self.subquery_rows(subquery.paren_query()?, scope)?;
+                let (rows, read) = self.subquery_rows(subquery.paren_query()?, scope)?;
                 if rows.columns.len() != 1 {
                     self.error(
                         range,
                         "Scalar subquery cannot have more than one column unless using SELECT AS STRUCT to build STRUCT values",
                     );
                     return None;
+                }
+                if let Some(read) = read {
+                    return self.group_rows_value(rows, read, range);
                 }
                 let subquery = self.subquery_of(rows, range, false)?;
                 // A query over no row gives NULL, and DataFusion takes the nullability of a
@@ -380,12 +383,18 @@ impl Pass<'_> {
                 }
             }
             ast::Expr::ExistsExpr(exists) => {
-                let rows = self.subquery_rows(exists.paren_query()?, scope)?;
+                let (rows, read) = self.subquery_rows(exists.paren_query()?, scope)?;
+                if let Some(read) = read {
+                    return self.group_rows_exists(rows, read, range);
+                }
                 let subquery = self.subquery_of(rows, range, true)?;
                 Some(Expr::Exists(Exists::new(subquery, false)))
             }
             ast::Expr::ArraySubqueryExpr(array) => {
-                let rows = self.subquery_rows(array.paren_query()?, scope)?;
+                let (rows, read) = self.subquery_rows(array.paren_query()?, scope)?;
+                if let Some(read) = read {
+                    return self.group_rows_array(rows, read, range);
+                }
                 self.array_subquery(rows, range)
             }
         }
@@ -617,7 +626,15 @@ impl Pass<'_> {
 
     /// The rows of the query in parentheses `paren`, a subquery of an expression in `scope`, which
     /// reads the columns of `scope` as outer references.
-    fn subquery_rows(&mut self, paren: ast::ParenQuery, scope: Scope) -> Option<Rows> {
+    /// The subquery reads the rows of the group of an aggregate when it gives a [`Read`] of
+    /// `GROUP ROWS`.
+    ///
+    /// [`Read`]: super::group_rows::Read
+    fn subquery_rows(
+        &mut self,
+        paren: ast::ParenQuery,
+        scope: Scope,
+    ) -> Option<(Rows, Option<super::group_rows::Read>)> {
         let query = paren.query()?;
         let mut outer = Outer::of(scope);
         outer.match_recognize = self.mr_correlated_clause();
@@ -625,8 +642,8 @@ impl Pass<'_> {
         self.subqueries += 1;
         let rows = self.query(&query);
         self.subqueries -= 1;
-        self.outers.pop();
-        Some(rows)
+        let outer = self.outers.pop().expect("the outer of the subquery");
+        Some((rows, outer.group_rows))
     }
 
     /// The subquery of the rows `rows`: whether they have rows when `exists`, and otherwise the
@@ -679,6 +696,21 @@ impl Pass<'_> {
     /// `ARRAY(query)`: the array of the values of the query's one column, in its order, and an
     /// empty array for no rows.
     fn array_subquery(&mut self, rows: Rows, range: TextRange) -> Option<Expr> {
+        let (plan, list) = self.array_values(rows, range)?;
+        let empty = cast(make_array(Vec::new()), list.clone());
+        Some(cast(
+            core::coalesce(vec![Expr::ScalarSubquery(subquery(plan)), empty]),
+            list,
+        ))
+    }
+
+    /// The plan of the array of the values of the one column of `rows`, in their order, of one
+    /// row whose value is `NULL` for no rows, and the type of the array.
+    pub(crate) fn array_values(
+        &mut self,
+        rows: Rows,
+        range: TextRange,
+    ) -> Option<(LogicalPlan, DataType)> {
         if rows.columns.len() != 1 {
             self.error(
                 range,
@@ -704,18 +736,13 @@ impl Pass<'_> {
         let plan = LogicalPlanBuilder::from(plan)
             .aggregate(Vec::<Expr>::new(), vec![values.alias("$array")])
             .and_then(|b| b.build());
-        let plan = match plan {
-            Ok(plan) => plan,
+        match plan {
+            Ok(plan) => Some((plan, list)),
             Err(error) => {
                 self.datafusion_error(range, error);
-                return None;
+                None
             }
-        };
-        let empty = cast(make_array(Vec::new()), list.clone());
-        Some(cast(
-            core::coalesce(vec![Expr::ScalarSubquery(subquery(plan)), empty]),
-            list,
-        ))
+        }
     }
 
     /// The plan of a path: a range variable and its column, a column, a field of a value table,
@@ -725,8 +752,13 @@ impl Pass<'_> {
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
         let names: Vec<String> = refs.iter().map(|name| name.text()).collect::<Option<_>>()?;
         let first = names.first()?.clone();
-        // A parameter of the body of a function that the pass inlines.
-        if let Some(arg) = self.param_arg(&first) {
+        // A parameter of the body of a function that the pass inlines. Inside a subquery over the
+        // body's `GROUP ROWS`, an aggregate parameter is a column of the rows.
+        let param = match self.group_rows_param(&first) {
+            true => None,
+            false => self.param_arg(&first),
+        };
+        if let Some(arg) = param {
             let mut expr = arg;
             for (name, name_ref) in names.iter().zip(&refs).skip(1) {
                 expr = self.field(expr, name, name_ref.syntax().text_range(), scope)?;
@@ -751,9 +783,25 @@ impl Pass<'_> {
         for (level_depth, level) in levels.enumerate() {
             found = match self.lookup(&names, &refs, level) {
                 Lookup::Found(expr, rest) if level_depth > 0 => {
-                    match outer_reference(expr, level.schema) {
-                        Some(expr) => Lookup::Found(expr, rest),
-                        None => Lookup::Failed,
+                    let outer = &outers[outers.len() - level_depth];
+                    // A subquery over `GROUP ROWS` runs for each group, apart from the queries
+                    // around its aggregate, and reads the keys of the group.
+                    let crossed = (outers[outers.len() + 1 - level_depth..].iter())
+                        .any(|outer| outer.group_rows.is_some());
+                    if crossed {
+                        self.error(path.syntax().text_range(), super::group_rows::ENCLOSING);
+                        Lookup::Failed
+                    } else if let Some(read) = &outer.group_rows {
+                        let at = path.syntax().text_range();
+                        match self.group_key(expr, read, &names[..rest], at, scope.clause) {
+                            Some(expr) => Lookup::Found(expr, rest),
+                            None => Lookup::Failed,
+                        }
+                    } else {
+                        match outer_reference(expr, level.schema) {
+                            Some(expr) => Lookup::Found(expr, rest),
+                            None => Lookup::Failed,
+                        }
                     }
                 }
                 lookup => lookup,
@@ -857,6 +905,17 @@ impl Pass<'_> {
                 let at = refs[0].syntax().text_range();
                 self.report(at, super::pipe_if::ENDED)
                     .help(format!("add `|> AS {first}` after the IF"));
+                return None;
+            }
+            if self.group_rows_param(&first) {
+                let op = super::group_rows::dropping_operator(refs[0].syntax(), &first)
+                    .map_or("an operator of the subquery".to_string(), |op| {
+                        format!("the {op}")
+                    });
+                self.report(refs[0].syntax().text_range(), format!("Unrecognized name: {first}"))
+                    .help(format!(
+                        "inside a subquery over GROUP ROWS, `{first}` is a column of the rows of the call, which {op} before this place drops"
+                    ));
                 return None;
             }
             let names = self.scope_names(scope, names.len() > 1);
@@ -1282,7 +1341,16 @@ impl Pass<'_> {
             ast::InSet::InQuery(query) => {
                 let rows = self.subquery_rows(query.paren_query()?, scope);
                 let (value, value_range) = value?.pop()?;
-                let rows = rows?;
+                let rows = match rows? {
+                    (_, Some(_)) => {
+                        self.report(range, super::group_rows::IN).help(
+                            "test whether the rows of the group hold the value with \
+                             `EXISTS(FROM GROUP ROWS |> WHERE column = value)`",
+                        );
+                        return None;
+                    }
+                    (rows, None) => rows,
+                };
                 if rows.columns.len() != 1 {
                     self.error(
                         range,
@@ -3049,6 +3117,11 @@ pub(crate) struct Outer {
     /// The clause of a `MATCH_RECOGNIZE` whose expression holds the subquery, `DEFINE` or
     /// `MEASURES`, whose columns the subquery can't read.
     pub match_recognize: Option<super::match_recognize::Clause>,
+    /// The clause whose expression holds the subquery, such as `pipe WHERE clause`.
+    pub clause: &'static str,
+    /// The `GROUP ROWS` that the subquery reads, when it reads the rows of the group of the
+    /// pipe `AGGREGATE` whose item holds it.
+    pub group_rows: Option<super::group_rows::Read>,
 }
 
 impl Outer {
@@ -3058,6 +3131,8 @@ impl Outer {
             vars: scope.vars.to_vec(),
             schema: scope.schema.cloned(),
             match_recognize: None,
+            clause: scope.clause,
+            group_rows: None,
         }
     }
 }

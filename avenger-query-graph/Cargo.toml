@@ -13,6 +13,7 @@ avenger-chart = { path = "../avenger-chart" }
 avenger-chart-datafusion = { path = "../avenger-chart-datafusion" }
 avenger-common = { path = "../avenger-common" }
 # The node of a pipe `IF`, whose branches are cut as a recursive term is.
+avenger-datafusion-group-rows = { path = "../avenger-datafusion-group-rows" }
 avenger-datafusion-if = { path = "../avenger-datafusion-if" }
 avenger-datafusion-recursive = { path = "../avenger-datafusion-recursive" }
 avenger-selection = { path = "../avenger-selection" }

@@ -192,6 +192,9 @@
 (named_window
   (name) @label)
 
+(caller_window
+  (name) @label)
+
 (parameter
   (name) @variable.parameter)
 
