@@ -644,3 +644,71 @@ async fn rand_is_a_new_number_of_chance_for_each_row_and_each_run() {
     assert!(first.windows(2).any(|pair| pair[0] != pair[1]), "{first:?}");
     assert_ne!(first, numbers().await);
 }
+
+#[tokio::test]
+async fn error_fails_only_for_the_rows_that_reach_it() {
+    // Every row passes the condition, so no row reaches `ERROR`, and it takes the type INT64.
+    assert_eq!(
+        pass::rows("FROM UNNEST([1, 2]) AS x |> SELECT IF(x > -1, x, ERROR('no')) AS v").await,
+        ["+---+", "+---+", "+---+", "| 1 |", "| 2 |", "| v |"],
+    );
+    // The same in a `CASE` of several branches, and with `ERROR` in the first branch of `IF`.
+    for text in [
+        "FROM UNNEST([0, 1]) AS x |> SELECT CASE WHEN x > 0 THEN x WHEN x = 0 THEN 0 ELSE ERROR('no') END AS v",
+        "FROM UNNEST([0, 1]) AS x |> SELECT IF(x < 0, ERROR('no'), x) AS v",
+    ] {
+        assert_eq!(
+            pass::rows(text).await,
+            ["+---+", "+---+", "+---+", "| 0 |", "| 1 |", "| v |"],
+            "{text}"
+        );
+    }
+    // In a STRING branch, `ERROR` takes the type STRING.
+    assert_eq!(
+        pass::rows("FROM UNNEST([1]) AS x |> SELECT IF(x > 0, 'ok', ERROR('no')) AS v").await,
+        ["+----+", "+----+", "+----+", "| ok |", "| v  |"],
+    );
+    // A query over zero rows doesn't fail.
+    let text = "FROM UNNEST(ARRAY<INT64>[]) AS x |> SELECT ERROR('no') AS v";
+    let batches = pass::run(text).await.expect(text);
+    assert_eq!(
+        batches.iter().map(|batch| batch.num_rows()).sum::<usize>(),
+        0
+    );
+    // GoogleSQL's errors of these queries, from `execute_query`.
+    let cases = [
+        (
+            "FROM UNNEST([1, -2]) AS x |> SELECT IF(x > -1, x, ERROR('no')) AS v",
+            "no",
+        ),
+        (
+            "FROM UNNEST([1]) AS x |> SELECT ERROR(CONCAT('bad ', CAST(x AS STRING))) AS v",
+            "bad 1",
+        ),
+        (
+            "FROM UNNEST([1]) AS x |> SELECT ERROR(CAST(NULL AS STRING)) AS v",
+            "ERROR function called with NULL value",
+        ),
+    ];
+    for (text, message) in cases {
+        let errors = pass::run(text).await.expect_err(text);
+        assert!(
+            errors.iter().any(|error| error.contains(message)),
+            "{text}: {errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn is_nan_takes_integers_and_nulls() {
+    assert_eq!(
+        pass::rows("FROM UNNEST([1]) AS x |> SELECT IS_NAN(x) AS a, IS_NAN(NULL) AS b").await,
+        [
+            "+-------+---+",
+            "+-------+---+",
+            "+-------+---+",
+            "| a     | b |",
+            "| false |   |"
+        ],
+    );
+}

@@ -96,6 +96,16 @@ pub(super) fn functions() -> Vec<Function> {
             .safe()
             .example("SQRT(16)", "4.0")
             .example("SAFE.SQRT(-1)", "NULL"),
+        Function::scalar(
+            "IS_NAN",
+            "Returns whether a number is NaN, the float that is not a number.",
+        )
+        .description("An infinity is a number, so `IS_NAN` returns `false` for it.")
+        .param("x", "The number, which an `INT64` or a `NUMERIC` gives as a `FLOAT64`.")
+        .form("(x: FLOAT64) -> BOOL", |call| Ok(f::isnan(call.arg(0))))
+        .safe()
+        .example("IS_NAN(CAST('NaN' AS FLOAT64))", "TRUE")
+        .example("IS_NAN(2.5)", "FALSE"),
         float_unary("EXP", "Returns e raised to the power of a number.", f::exp)
             .example("EXP(0)", "1.0")
             .example("EXP(1)", "2.718281828459045"),

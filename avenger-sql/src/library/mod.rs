@@ -1594,6 +1594,7 @@ impl Library {
             .chain(aggregate::window_functions())
             .chain(array::functions())
             .chain(conditional::functions())
+            .chain(error::functions())
             .chain(datetime::functions())
             .chain(match_recognize::functions())
             .chain(math::functions())

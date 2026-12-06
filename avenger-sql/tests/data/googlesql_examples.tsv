@@ -147,3 +147,7 @@ FROM_HEX('abc')	"Crw="
 TO_BASE64(b'\xde\xad\xbe\xef')	"3q2+7w=="
 FROM_BASE64('3q2+7w==')	"3q2+7w=="
 FROM_BASE64('3q2+ 7w')	"3q2+7w=="
+IS_NAN(CAST('NaN' AS FLOAT64))	true
+IS_NAN(2.5)	false
+IF(2 > 1, 'ok', ERROR('no'))	"ok"
+SAFE.ERROR('no')	null

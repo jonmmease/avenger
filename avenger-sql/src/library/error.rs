@@ -1,7 +1,8 @@
 //! GoogleSQL's errors at run time: `$error_when(invalid, value, message, args...)` returns `value`,
 //! and fails with `message` where `invalid` holds, as GoogleSQL's functions fail on an argument
 //! out of their domain, such as `SQRT(-1)`. The message takes the text of each argument after it
-//! at a `{}`, from the first row that fails, as GoogleSQL writes them.
+//! at a `{}`, from the first row that fails, as GoogleSQL writes them. GoogleSQL's `ERROR` is
+//! `$error_when` of each row.
 //!
 //! DataFusion's constant folding leaves a call that fails in place, so the error happens when the
 //! query runs, and a branch of a `CASE` that no row takes doesn't fail.
@@ -19,7 +20,34 @@ use datafusion::{
     },
 };
 
-use super::{lit_str, null_when, Call};
+use datafusion::{functions::expr_fn as f, logical_expr::lit};
+
+use super::{lit_str, null_when, Call, Function};
+
+/// GoogleSQL's `ERROR`.
+pub(super) fn functions() -> Vec<Function> {
+    vec![Function::scalar("ERROR", "Fails the query with a message.")
+        .description(
+            "The query fails when a row reaches the call, so a branch of `IF` or `CASE` that no \
+             row takes doesn't fail. The call takes the type of its place, as `NULL` does, and \
+             `SAFE.ERROR` returns `NULL`.",
+        )
+        .param("message", "The message of the error.")
+        .form("(message: STRING) -> ANY", |call| {
+            let null = Expr::Literal(ScalarValue::Null, None);
+            if call.safe {
+                return Ok(null);
+            }
+            let message = f::coalesce(vec![
+                call.arg(0),
+                lit_str("ERROR function called with NULL value"),
+            ]);
+            Ok(error_when(lit(true), null, "{}", vec![message]))
+        })
+        .safe()
+        .example("IF(2 > 1, 'ok', ERROR('no'))", "'ok'")
+        .example("SAFE.ERROR('no')", "NULL")]
+}
 
 /// `value`, and where `invalid` holds, the error `message` for a call, or `NULL` for its `SAFE.`
 /// form, as GoogleSQL's functions fail on an argument out of their domain.
