@@ -1047,6 +1047,14 @@ impl Parser<'_> {
         let table = kind == FunctionKind::Table;
         self.paren_list(|p| p.parameter(table), true);
         list.complete(self, PARAM_LIST);
+        // The caller's window of a window function. An aggregate or a table function takes none,
+        // as the validation pass checks.
+        if self.at_keyword("OVER") {
+            let window = self.start();
+            self.bump_keyword();
+            self.name(NameRole::Window);
+            window.complete(self, CALLER_WINDOW);
+        }
         match kind {
             FunctionKind::Table => {
                 if self.at_keyword("RETURNS") {
@@ -1072,7 +1080,7 @@ impl Parser<'_> {
                 self.query();
                 body.complete(self, FUNCTION_BODY);
             }
-            FunctionKind::Scalar | FunctionKind::Aggregate => {
+            FunctionKind::Scalar | FunctionKind::Aggregate | FunctionKind::Window => {
                 if self.at_keyword("RETURNS") {
                     let returns = self.start();
                     self.bump_keyword();

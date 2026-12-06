@@ -326,6 +326,8 @@ impl CreateStmt for CreateSchemaStmt {}
 pub enum FunctionKind {
     Scalar,
     Aggregate,
+    /// A `CREATE FUNCTION` with the caller's window, `OVER name`.
+    Window,
     Table,
 }
 
@@ -335,6 +337,8 @@ impl CreateFunctionStmt {
             FunctionKind::Aggregate
         } else if self.table_kw().is_some() {
             FunctionKind::Table
+        } else if self.caller_window().is_some() {
+            FunctionKind::Window
         } else {
             FunctionKind::Scalar
         }

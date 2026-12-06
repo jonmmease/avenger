@@ -246,6 +246,11 @@ CREATE TEMPORARY TABLE IF NOT EXISTS shaped (a INT64 NOT NULL, b ARRAY<STRING>)
 CREATE TEMP FUNCTION scaled(x FLOAT64, k ANY TYPE) RETURNS FLOAT64 AS (x * k)
     OPTIONS (description = 'scales');
 CREATE TEMP AGGREGATE FUNCTION mean_over(x FLOAT64, d FLOAT64 NOT AGGREGATE) AS (AVG(x) / d);
+-- A window function, beyond GoogleSQL, whose parser rejects the OVER after the parameters.
+CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
+    AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
+CREATE TEMP FUNCTION pct_change(v FLOAT64, periods INT64 NOT AGGREGATE) OVER w
+    AS ((v - LAG(v, periods) OVER w) / LAG(v, periods) OVER w) OPTIONS (description = 'change');
 CREATE TEMP TABLE FUNCTION recent(input TABLE<day DATE, v INT64>, n INT64)
     RETURNS TABLE<day DATE, v INT64>
     AS FROM input |> ORDER BY day DESC |> LIMIT n;
@@ -258,7 +263,8 @@ pub const MODULE: &str = "MODULE charts.scales OPTIONS (description = 'scales');
 IMPORT MODULE charts.math AS math;
 CREATE PRIVATE CONSTANT base = 10;
 CREATE PUBLIC CONSTANT unit = 'px' OPTIONS (description = 'the unit of a size');
-CREATE PUBLIC FUNCTION scaled(x FLOAT64, k ANY TYPE) AS (math.round(x * k / base));";
+CREATE PUBLIC FUNCTION scaled(x FLOAT64, k ANY TYPE) AS (math.round(x * k / base));
+CREATE PUBLIC FUNCTION change(v FLOAT64) OVER w AS (v - LAG(v) OVER w);";
 
 /// A data script that holds every statement and clause of a data script.
 pub const DATA: &str = "
@@ -1097,8 +1103,23 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
     ),
     (
         "CREATE TEMP FUNCTION f(x INT64 NOT AGGREGATE) AS (x)",
-        "belongs to a parameter of an AGGREGATE",
+        "belongs to a parameter of an AGGREGATE FUNCTION or of a window function",
         "NOT AGGREGATE",
+    ),
+    (
+        "CREATE TEMP TABLE FUNCTION f(x INT64 NOT AGGREGATE) AS (FROM t)",
+        "belongs to a parameter of an AGGREGATE FUNCTION or of a window function",
+        "NOT AGGREGATE",
+    ),
+    (
+        "CREATE TEMP AGGREGATE FUNCTION f(x INT64) OVER w AS (SUM(x))",
+        "an AGGREGATE FUNCTION takes no OVER",
+        "OVER w",
+    ),
+    (
+        "CREATE TEMP TABLE FUNCTION f(x INT64) OVER w AS (FROM t)",
+        "a TABLE FUNCTION takes no OVER",
+        "OVER w",
     ),
     (
         "CREATE TABLE FUNCTION f() RETURNS TABLE<INT64> AS FROM t",

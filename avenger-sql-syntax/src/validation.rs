@@ -18,7 +18,8 @@
 //!   `DECLARE` takes a type or a `DEFAULT`;
 //! - that a `CREATE TABLE` takes columns or a query, and in a data script a query;
 //! - the parameters of functions: a table parameter belongs to a table function, `NOT AGGREGATE`
-//!   to an aggregate function, and the columns of `TABLE<...>` each take a name;
+//!   to an aggregate function or a window function, and the columns of `TABLE<...>` each take a
+//!   name, and an aggregate or a table function takes no caller's window, `OVER name`;
 //! - sources: a table function's name has no dashes, `LATERAL` goes before a query or a table
 //!   function call, `UNNEST` takes only the named argument `mode`, a cross join takes no
 //!   condition, and a `RIGHT` or `FULL` join after a comma join needs parentheses;
@@ -221,6 +222,7 @@ impl Validator {
                 }
             }
             PARAMETER => self.parameter(cast::<ast::Parameter>(node)),
+            CALLER_WINDOW => self.caller_window(cast::<ast::CallerWindow>(node)),
             TABLE_TYPE => self.table_type(node),
             TVF_SOURCE => self.tvf_source(cast::<ast::TvfSource>(node)),
             TABLE_SOURCE => {
@@ -495,14 +497,37 @@ impl Validator {
             }
         }
         if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
-            if kind != FunctionKind::Aggregate {
+            if !matches!(kind, FunctionKind::Aggregate | FunctionKind::Window) {
                 self.error(
                     DiagnosticCode::InvalidStatement,
                     range,
-                    "NOT AGGREGATE belongs to a parameter of an AGGREGATE FUNCTION",
+                    "NOT AGGREGATE belongs to a parameter of an AGGREGATE FUNCTION or of a window function",
                 );
             }
         }
+    }
+
+    /// The caller's window, `OVER name`, makes a `CREATE FUNCTION` a window function, and an
+    /// aggregate or a table function takes none.
+    fn caller_window(&mut self, window: ast::CallerWindow) {
+        let Some(function) = window
+            .syntax()
+            .parent()
+            .and_then(ast::CreateFunctionStmt::cast)
+        else {
+            return;
+        };
+        let kind = match function.function_kind() {
+            FunctionKind::Aggregate => "an AGGREGATE FUNCTION",
+            FunctionKind::Table => "a TABLE FUNCTION",
+            FunctionKind::Scalar | FunctionKind::Window => return,
+        };
+        self.error(
+            DiagnosticCode::InvalidStatement,
+            window.syntax().text_range(),
+            &format!("{kind} takes no OVER"),
+        )
+        .help("OVER after the parameters of a CREATE FUNCTION makes a window function, whose body reads the window of its call");
     }
 
     /// The columns of a table each take a name and a type.

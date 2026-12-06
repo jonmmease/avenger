@@ -30,6 +30,10 @@ OPTIONS (
     |> SELECT n + 1 AS n, at_time_ms
 );
 CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
+CREATE TEMP FUNCTION change(v float64, n int64 NOT AGGREGATE) OVER w AS (v - lag(v, n) OVER w);
+CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64 OPTIONS (
+    description = 'Each value as a percent of the first value of its series',
+) AS (100 * v / first_value(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
 CREATE TEMP TABLE FUNCTION evens(k INT64) AS (
     FROM t
     |> WHERE mod(x, k) = 0

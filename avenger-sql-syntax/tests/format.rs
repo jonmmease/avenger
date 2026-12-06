@@ -208,6 +208,8 @@ set falls = falls + 1 options(every=1000, enabled=falling and not paused);
 SET falls = falls + 1 OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused AND level < 20, immediate = TRUE, events = TRUE);
 CREATE TEMP TABLE steps (n INT64, at_time_ms INT64) OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused, immediate = TRUE) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n, at_time_ms);
 CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
+create temp function change(v float64, n int64 not aggregate) over w as (v - lag(v, n) over w);
+CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64 OPTIONS (description = 'Each value as a percent of the first value of its series') AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
 CREATE TEMP TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
 FROM evens(2) AS e |> JOIN (FROM u |> WHERE b > 0) AS u ON e.x = u.x |> CALL impute(x, [g], y, value => 0)
 |> UNION ALL (FROM v), (FROM w |> WHERE c);
