@@ -1,5 +1,6 @@
 //! Strings of two Arrow layouts, a host's `Utf8` and avenger-sql's `Utf8View`, meet in one in
-//! each node whose inputs share one schema: a set operation, a pipe `IF`, and a recursive union.
+//! each node whose inputs share one schema, a set operation, a pipe `IF`, and a recursive union,
+//! and in each expression whose values take one type, such as the results of `IF` and `CASE`.
 //! The column `s` of the table `t` is a host's `Utf8`, and a string literal is a `Utf8View`.
 
 mod pass;
@@ -67,4 +68,36 @@ async fn a_pipe_if_and_a_recursive_union_take_strings_of_both_layouts() {
     assert_eq!(strings(text).await, some(&["z", "z", "z"]));
     let text = "FROM t |> WHERE s = 'a' |> SELECT s |> RECURSIVE UNION ALL (|> WHERE LENGTH(s) < 3 |> SELECT CONCAT(s, 'a') AS s)";
     assert_eq!(strings(text).await, some(&["a", "aa", "aaa"]));
+}
+
+#[tokio::test]
+async fn a_conditional_takes_strings_of_both_layouts() {
+    let mut picked = vec![None];
+    picked.extend(some(&["a", "z"]));
+    for text in [
+        "FROM t |> SELECT IF(s = 'b', 'z', s) AS v",
+        "FROM t |> SELECT IF(s <> 'b' OR s IS NULL, s, 'z') AS v",
+        "FROM t |> SELECT CASE WHEN s = 'b' THEN 'z' ELSE s END AS v",
+        "FROM t |> SELECT CASE WHEN s <> 'b' OR s IS NULL THEN s ELSE 'z' END AS v",
+        "FROM t |> SELECT CASE WHEN s = 'b' THEN 'z' WHEN TRUE THEN s END AS v",
+        "FROM t |> SELECT CASE s WHEN 'b' THEN 'z' ELSE s END AS v",
+    ] {
+        assert_eq!(strings(text).await, picked, "{text}");
+    }
+    for text in [
+        "FROM t |> SELECT COALESCE(s, 'z') AS v",
+        "FROM t |> SELECT IFNULL(s, 'z') AS v",
+    ] {
+        assert_eq!(strings(text).await, some(&["a", "b", "z"]), "{text}");
+    }
+    // A CASE without an ELSE has a NULL of its results' layout.
+    let text = "FROM t |> SELECT CASE WHEN s = 'a' THEN s END AS v";
+    assert_eq!(strings(text).await, [None, None, Some("a".into())]);
+    let text = "FROM t |> SELECT NULLIF(s, 'b') AS v";
+    assert_eq!(strings(text).await, [None, None, Some("a".into())]);
+    let text = "FROM t |> SELECT [s, 'z'][OFFSET(0)] AS v";
+    assert_eq!(
+        strings(text).await,
+        [None, Some("a".into()), Some("b".into())]
+    );
 }

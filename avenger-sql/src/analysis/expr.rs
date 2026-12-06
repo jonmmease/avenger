@@ -234,8 +234,12 @@ impl Pass<'_> {
             );
             return None;
         };
+        let arrows: Vec<DataType> = (values.iter())
+            .map(|value| self.type_of(value, scope))
+            .collect::<Option<_>>()?;
+        let arrow = common_arrow(&ty, &arrows);
         let values = (values.into_iter())
-            .map(|value| self.coerce_to(value, &ty, scope))
+            .map(|value| self.conform_to(value, &ty, &arrow, scope))
             .collect::<Option<_>>()?;
         Some((values, ty))
     }
@@ -1408,7 +1412,14 @@ impl Pass<'_> {
         let (mut values, ty) = self.common(values, range, "The results of CASE", scope)?;
         let otherwise = match otherwise {
             Some(_) => values.pop().expect("the ELSE value"),
-            None => cast(Expr::Literal(ScalarValue::Null, None), ty.arrow()),
+            // A NULL of the results' layout, such as a host's `Utf8`.
+            None => {
+                let arrow = (values.first()).and_then(|value| self.type_of(value, scope));
+                cast(
+                    Expr::Literal(ScalarValue::Null, None),
+                    arrow.unwrap_or(ty.arrow()),
+                )
+            }
         };
         let when_then = (conditions.into_iter().zip(values))
             .map(|(when, then)| (Box::new(when), Box::new(then)))
@@ -3117,13 +3128,17 @@ pub(super) fn string_literal(expr: &ast::Expr) -> Option<TextRange> {
     }
 }
 
-/// The Arrow type of a column of a node whose inputs have one schema, such as a set operation,
-/// whose inputs' columns have the common type `ty` and the Arrow types `arrows`: theirs when
-/// they all have one, such as a host's `Utf8`, and else the Arrow type of `ty`, so the inputs
-/// of two layouts of one type meet in one.
+/// The Arrow type of values of the common type `ty` and the Arrow types `arrows`, such as the
+/// columns of the inputs of a set operation or the results of a `CASE`: theirs when they all
+/// have one of `ty`, such as a host's `Utf8`, and else the Arrow type of `ty`, so values of two
+/// layouts of one type meet in one.
 pub(crate) fn common_arrow(ty: &Ty, arrows: &[DataType]) -> DataType {
     match arrows.split_first() {
-        Some((first, rest)) if rest.iter().all(|arrow| arrow == first) => first.clone(),
+        Some((first, rest))
+            if library::exact(first, ty) && rest.iter().all(|arrow| arrow == first) =>
+        {
+            first.clone()
+        }
         _ => ty.arrow(),
     }
 }
