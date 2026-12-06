@@ -118,6 +118,8 @@ fn the_table_of_options_holds_the_options_of_files_tables_and_selections() {
             "compression",
             "hive_partition_uri_prefix",
             "description",
+            "mark_window",
+            "mark_title",
             "resolution",
         ]
     );
