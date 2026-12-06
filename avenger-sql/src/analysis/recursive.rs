@@ -20,7 +20,7 @@ use avenger_sql_syntax::{
 use datafusion::{
     arrow::datatypes::DataType,
     common::{tree_node::TreeNodeRecursion, Column, DFSchema, ScalarValue},
-    logical_expr::{lit, Expr, ExprSchemable, LogicalPlan, LogicalPlanBuilder},
+    logical_expr::{lit, Expr, LogicalPlan, LogicalPlanBuilder},
 };
 
 use super::{
@@ -358,13 +358,9 @@ impl Pass<'_> {
                 );
                 return failed();
             }
-            let value = (self.coerce_to(Expr::Column(col.column.clone()), &want_ty, scope))
-                .expect("a typed column");
             // The node takes the layout of the base's column too, such as `Utf8View`.
-            let value = match term.schema().and_then(|schema| value.get_type(schema).ok()) {
-                Some(ty) if ty == want => value,
-                _ => cast(value, want),
-            };
+            let value = (self.conform_to(Expr::Column(col.column.clone()), &want_ty, &want, scope))
+                .expect("a typed column");
             exprs.push(value.alias(field));
         }
         let node_depth = (depth.as_ref()).map(|depth| Depth {

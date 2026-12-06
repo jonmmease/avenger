@@ -146,12 +146,14 @@ impl Pass<'_> {
                 _ => format!("Column {name}"),
             };
             let mut observed = Vec::new();
+            let mut arrows = Vec::new();
             for ((rows, _, _), columns) in inputs.iter().zip(&layout.columns) {
                 let Some(index) = columns[position] else {
                     observed.push((Ty::Null, true));
                     continue;
                 };
                 let arrow = rows.ty(&rows.columns[index]).expect("a column of the plan");
+                arrows.push(arrow.clone());
                 match Ty::of_arrow(&arrow) {
                     Some(ty) => observed.push((ty, false)),
                     None => {
@@ -164,7 +166,10 @@ impl Pass<'_> {
                 }
             }
             match supertype(&observed) {
-                Some(ty) => types.push(ty),
+                Some(ty) => {
+                    let arrow = super::expr::common_arrow(&ty, &arrows);
+                    types.push((ty, arrow));
+                }
                 None => {
                     let shown: Vec<String> = (observed.iter())
                         .filter(|(ty, _)| *ty != Ty::Null)
@@ -189,12 +194,12 @@ impl Pass<'_> {
             };
             let scope = Scope::of(rows, "set operation");
             let exprs: Vec<Expr> = (columns.iter().zip(&types).enumerate())
-                .map(|(position, (index, ty))| {
+                .map(|(position, (index, (ty, arrow)))| {
                     let value = match index {
                         Some(index) => Expr::Column(rows.columns[*index].column.clone()),
                         None => Expr::Literal(ScalarValue::Null, None),
                     };
-                    let value = self.coerce_to(value, ty, scope).expect("a typed column");
+                    let value = (self.conform_to(value, ty, arrow, scope)).expect("a typed column");
                     value.alias(format!("$set{}", position + 1))
                 })
                 .collect();

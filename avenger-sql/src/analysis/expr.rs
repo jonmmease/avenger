@@ -197,6 +197,23 @@ impl Pass<'_> {
         Some(cast(expr, ty.arrow()))
     }
 
+    /// `expr` cast to `ty`, and then to the Arrow type `arrow` when it has another, such as a
+    /// string of another layout: a column of an input of a node whose inputs have one schema,
+    /// as [`common_arrow`] gives its Arrow types.
+    pub(crate) fn conform_to(
+        &self,
+        expr: Expr,
+        ty: &Ty,
+        arrow: &DataType,
+        scope: Scope,
+    ) -> Option<Expr> {
+        let expr = self.coerce_to(expr, ty, scope)?;
+        match self.type_of(&expr, scope) {
+            Some(current) if current == *arrow => Some(expr),
+            _ => Some(cast(expr, arrow.clone())),
+        }
+    }
+
     /// `values` cast to their common type, or `None` with an error at `range` when they have
     /// none, as `what` names them.
     fn common(
@@ -3097,6 +3114,17 @@ pub(super) fn string_literal(expr: &ast::Expr) -> Option<TextRange> {
             Some(literal.syntax().text_range())
         }
         _ => None,
+    }
+}
+
+/// The Arrow type of a column of a node whose inputs have one schema, such as a set operation,
+/// whose inputs' columns have the common type `ty` and the Arrow types `arrows`: theirs when
+/// they all have one, such as a host's `Utf8`, and else the Arrow type of `ty`, so the inputs
+/// of two layouts of one type meet in one.
+pub(crate) fn common_arrow(ty: &Ty, arrows: &[DataType]) -> DataType {
+    match arrows.split_first() {
+        Some((first, rest)) if rest.iter().all(|arrow| arrow == first) => first.clone(),
+        _ => ty.arrow(),
     }
 }
 

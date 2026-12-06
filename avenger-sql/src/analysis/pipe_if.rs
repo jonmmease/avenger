@@ -502,10 +502,7 @@ impl Pass<'_> {
             }
             match supertype(&observed) {
                 Some(ty) => {
-                    let arrow = match arrows.windows(2).all(|pair| pair[0] == pair[1]) {
-                        true => arrows.swap_remove(0),
-                        false => ty.arrow(),
-                    };
+                    let arrow = super::expr::common_arrow(&ty, &arrows);
                     types.push((ty, arrow));
                 }
                 None => {
@@ -542,11 +539,7 @@ impl Pass<'_> {
         let mut exprs: Vec<Expr> = (branch.columns.iter().zip(types).enumerate())
             .map(|(index, (col, (ty, arrow)))| {
                 let value = Expr::Column(col.column.clone());
-                let value = self.coerce_to(value, ty, scope).expect("a typed column");
-                let value = match self.type_of(&value, scope) {
-                    Some(current) if current == *arrow => value,
-                    _ => cast(value, arrow.clone()),
-                };
+                let value = (self.conform_to(value, ty, arrow, scope)).expect("a typed column");
                 value.alias_qualified(Some(qualifier.clone()), output_name(index))
             })
             .collect();
