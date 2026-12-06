@@ -735,18 +735,59 @@ async fn a_window_function_in_a_channel_takes_its_own_window() {
     };
     assert_eq!(called.len(), 1);
     assert_eq!(rows(&called), rows(&written));
-    // Each call of its body would take its own default order of a window of the mark call.
-    let message = error(&format!(
-        "{change} {PENGUINS} |> AGGREGATE mark_line(x => species, \
-         y => change(COUNT(*)) OVER series, color => island) AS chart"
-    ))
-    .await;
-    assert!(
-        message.contains(
-            "Window function change takes no window of a mark call: panel, position, or series"
+}
+
+/// A window function over a window of a mark call takes the window's default order, whether or
+/// not each window call of its body reads the order of its rows, so that its body reads one window,
+/// which the stages print.
+#[tokio::test]
+async fn a_window_function_over_a_window_of_a_mark_call_reads_one_window() {
+    // The running sum reads the order of its rows only through its RANGE frame, which a window
+    // of a mark call without the default order would end at the last row of its partition.
+    let step = "CREATE TEMP FUNCTION step(v INT64) OVER w AS (\
+                SUM(v) OVER (w RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - LAG(v, 1, 0) OVER w);";
+    let rows = |found: &[Chart]| -> Vec<_> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .map(|batch| batch.columns().to_vec())
+            .collect()
+    };
+    for (named, window, printed_window) in [
+        (
+            "panel",
+            "OVER (ORDER BY species, island DESC)",
+            "OVER (ORDER BY `species` ASC NULLS LAST, `island` DESC NULLS FIRST)",
         ),
-        "{message}"
-    );
+        (
+            "position",
+            "OVER (PARTITION BY species ORDER BY island DESC)",
+            "OVER (PARTITION BY `species` ORDER BY `island` DESC NULLS FIRST)",
+        ),
+        (
+            "series",
+            "OVER (PARTITION BY island ORDER BY species)",
+            "OVER (PARTITION BY `island` ORDER BY `species` ASC NULLS LAST)",
+        ),
+    ] {
+        let lifted = format!(
+            "{step} {PENGUINS} |> AGGREGATE mark_line(x => species, \
+             y => step(COUNT(*)) OVER {named}, color => island) AS chart"
+        );
+        let called = charts(&lifted).await;
+        let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
+        assert!(
+            printed.contains(&format!("step(`COUNT(*)`) {printed_window}")),
+            "{printed}"
+        );
+        assert_eq!(rows(&called), rows(&charts(&printed).await), "{printed}");
+        let frame = window.replace(')', " RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)");
+        let written = charts(&format!(
+            "{PENGUINS} |> AGGREGATE mark_line(x => species, \
+             y => SUM(COUNT(*)) {frame} - LAG(COUNT(*), 1, 0) {window}, \
+             color => island) AS chart"
+        ))
+        .await;
+        assert_eq!(rows(&called), rows(&written), "{named}");
+    }
 }
 
 #[tokio::test]

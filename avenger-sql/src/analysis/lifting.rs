@@ -29,7 +29,8 @@
 //! The three windows of a call, `panel`, `position`, and `series`, partition by the groups, and
 //! by the position keys or the series keys. A window over one of them that reads the order of its
 //! rows takes the window's default order after its own, where GoogleSQL leaves the order
-//! unspecified or requires one.
+//! unspecified or requires one. A call of a window function of the script always takes it, so that
+//! each window call of its body reads one window, the window of the call.
 
 use avenger_chart::functions::{channel_function, Kind};
 use avenger_datafusion_transforms::impute::{self, ImputeCall, Named};
@@ -90,6 +91,21 @@ pub(crate) fn mark_window(name: &str) -> Expr {
 /// Whether `partition` names a window of a mark call, as [`mark_window`] gives it.
 pub(crate) fn names_mark_window(partition: &[Expr]) -> bool {
     partition_window(partition).is_some()
+}
+
+/// The key that stands for the default order of a window of a mark call in the order of a window
+/// that names it, which takes the default order whether or not its function reads the order of its
+/// rows, until the branch resolves it.
+pub(crate) fn mark_default_order() -> SortExpr {
+    SortExpr::new(
+        Expr::Column(Column::new(Some(MARK_WINDOW), "default_order")),
+        true,
+        false,
+    )
+}
+
+fn is_mark_default_order(key: &SortExpr) -> bool {
+    key == &mark_default_order()
 }
 
 /// The window of the mark call that the partition of `window` names.
@@ -417,7 +433,9 @@ impl Windows {
             let reads_rows =
                 self.rows.contains(&function) || (frame.units == WindowFrameUnits::Rows && !whole);
             let mut order = window.params.order_by.clone();
-            if reads_rows {
+            let marked = order.iter().any(is_mark_default_order);
+            order.retain(|key| !is_mark_default_order(key));
+            if reads_rows || marked {
                 let default: Vec<SortExpr> = match name.as_str() {
                     "panel" => (staged.position.iter().map(ascending))
                         .chain(staged.series.iter().map(series))
@@ -658,7 +676,11 @@ impl Pass<'_> {
                 .iter()
                 .map(|node| node.syntax().text_range())
                 .collect(),
-            parts: print::parts(&roots, aggregating, library),
+            parts: print::parts(&roots, aggregating, library, &|call| {
+                (call.path().and_then(|path| path.names()))
+                    .and_then(|names| self.temp_function(&names))
+                    .is_some_and(|function| function.kind == super::script::Kind::Window)
+            }),
             position: indices(&partitions.position),
             series: indices(&partitions.series),
             other: indices(&partitions.other),

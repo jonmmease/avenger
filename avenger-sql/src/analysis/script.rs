@@ -1892,19 +1892,11 @@ impl Pass<'_> {
                     order_by: Need::Allowed,
                     frame: false,
                 };
-                let window = self.over(over, &function.name, clause, scope)?;
-                // Each call of the body would take its own default order of a window of a mark
-                // call, which one window of the call can't print.
+                let mut window = self.over(over, &function.name, clause, scope)?;
+                // A window of a mark call takes its default order for each window call of the
+                // body, so that the body reads one window, which the printer of the stages writes.
                 if lifting::names_mark_window(&window.partition) {
-                    self.report(
-                        over.syntax().text_range(),
-                        format!(
-                            "Window function {} takes no window of a mark call: panel, position, or series",
-                            function.name
-                        ),
-                    )
-                    .help("write the PARTITION BY and the ORDER BY of the window, as `OVER (PARTITION BY island ORDER BY species)`");
-                    return None;
+                    window.order.push(lifting::mark_default_order());
                 }
                 let caller = CallerWindow {
                     name: function.window.clone().unwrap_or_default(),

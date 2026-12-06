@@ -126,9 +126,16 @@ fn function<'l>(
 }
 
 /// The aggregates and windows of `roots`, the channel values and the `ORDER BY` keys of a call
-/// that `aggregating` says aggregates, by `library`. The arguments that `lump` evaluates in its
-/// own scope, `weight` and `keep`, hold no part of the call.
-pub(crate) fn parts(roots: &[ast::Expr], aggregating: bool, library: &Library) -> Vec<Part> {
+/// that `aggregating` says aggregates, by `library`, and the calls that `script_window` says call
+/// a window function of the script, each one window that reads the order of its rows. The
+/// arguments that `lump` evaluates in its own scope, `weight` and `keep`, hold no part of the
+/// call.
+pub(crate) fn parts(
+    roots: &[ast::Expr],
+    aggregating: bool,
+    library: &Library,
+    script_window: &dyn Fn(&ast::CallExpr) -> bool,
+) -> Vec<Part> {
     let mut parts = Vec::new();
     for root in roots {
         let mut skipped: Vec<TextRange> = Vec::new();
@@ -142,16 +149,26 @@ pub(crate) fn parts(roots: &[ast::Expr], aggregating: bool, library: &Library) -
             let Some(call) = ast::CallExpr::cast(node.clone()) else {
                 continue;
             };
-            let Some(function) = function(&call, library) else {
-                continue;
-            };
-            let own = own_scope(&call, function);
-            skipped.extend(own.iter().copied());
             let over = call.over_clause();
-            let window = over.is_some()
-                || (function.kind == FunctionKind::Window && function.default_window.is_some());
+            // A window function of the script takes its window from its call, and its body
+            // reads the order of the call's rows.
+            let (own, kind, default_window, window_order) = match function(&call, library) {
+                _ if over.is_some() && script_window(&call) => {
+                    (Vec::new(), FunctionKind::Window, None, WindowOrder::Rows)
+                }
+                Some(function) => (
+                    own_scope(&call, function),
+                    function.kind,
+                    function.default_window,
+                    function.window_order,
+                ),
+                None => continue,
+            };
+            skipped.extend(own.iter().copied());
+            let window =
+                over.is_some() || (kind == FunctionKind::Window && default_window.is_some());
             if !window {
-                if function.kind == FunctionKind::Aggregate {
+                if kind == FunctionKind::Aggregate {
                     parts.push(Part {
                         range: call.syntax().text_range(),
                         kind: PartKind::Aggregate,
@@ -182,8 +199,8 @@ pub(crate) fn parts(roots: &[ast::Expr], aggregating: bool, library: &Library) -
                     && !(text.contains("UNBOUNDED PRECEDING")
                         && text.contains("UNBOUNDED FOLLOWING"))
             });
-            let default = over.is_none().then_some(function.default_window).flatten();
-            let reads_rows = function.window_order == WindowOrder::Rows || bounded_rows;
+            let default = over.is_none().then_some(default_window).flatten();
+            let reads_rows = window_order == WindowOrder::Rows || bounded_rows;
             let holds_aggregate = (call.syntax().descendants().skip(1))
                 .filter(|node| {
                     !own.iter()
