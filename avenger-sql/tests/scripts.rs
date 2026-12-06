@@ -539,3 +539,138 @@ CREATE PUBLIC CONSTANT name = 'wrapper';
         ["In module ping: In module pong: Module ping imports itself: ping imports pong imports ping"]
     );
 }
+
+/// The modules of the tests of the names that scripts and module bodies read.
+const DEEP: &str = "MODULE deep;
+CREATE PUBLIC FUNCTION f(x INT64) AS (x + 1);
+CREATE PUBLIC CONSTANT dk = 100;
+";
+
+const MID: &str = "MODULE mid;
+IMPORT MODULE deep;
+CREATE PRIVATE FUNCTION priv(x INT64) AS (x * 10);
+CREATE PUBLIC FUNCTION pub(x INT64) AS (priv(x) + deep.f(0));
+CREATE PRIVATE CONSTANT k = 5;
+CREATE PUBLIC CONSTANT pk = 6;
+";
+
+/// The catalog of the tests of names: `deep`, `mid`, and the modules `extra` names by their
+/// paths.
+fn names_catalog(extra: &[(&str, &str)]) -> MemoryCatalog {
+    let mut catalog = pass::catalog()
+        .with_module(&["deep"], DEEP)
+        .with_module(&["mid"], MID);
+    for (path, text) in extra {
+        let names: Vec<&str> = path.split('.').collect();
+        catalog = catalog.with_module(&names, text);
+    }
+    catalog
+}
+
+/// The value of the one row and column of `text`, a script that reads the modules `extra`.
+async fn names_value(extra: &[(&str, &str)], text: &str) -> String {
+    let catalog = names_catalog(extra);
+    let batches = pass::run_in(&pass::session(), &catalog, text)
+        .await
+        .unwrap_or_else(|errors| panic!("{text}: {errors:?}"));
+    let table = datafusion::arrow::util::pretty::pretty_format_batches(&batches)
+        .unwrap()
+        .to_string();
+    let values = values(&table);
+    assert_eq!(values.len(), 1, "{text}: {table}");
+    values[0].clone()
+}
+
+/// The message and the help of the first error of `text`, a script that reads the modules
+/// `extra`.
+fn names_error(extra: &[(&str, &str)], text: &str) -> (String, Option<String>) {
+    let analysis = pass::analysis_in(&names_catalog(extra), text);
+    let diagnostic =
+        (analysis.diagnostics.first()).unwrap_or_else(|| panic!("{text} has no error"));
+    (diagnostic.message.clone(), diagnostic.help.clone())
+}
+
+#[test]
+fn the_aliases_of_a_scope_are_unique() {
+    let (message, help) = names_error(
+        &[],
+        "IMPORT MODULE mid AS x; IMPORT MODULE deep AS x; FROM UNNEST([1]) AS y |> SELECT x.f(1) AS v",
+    );
+    assert_eq!(
+        message,
+        "IMPORT MODULE statements must have unique aliases, but found duplicate alias x"
+    );
+    assert_eq!(
+        help.as_deref(),
+        Some("`x` already names the import of the module mid")
+    );
+    // One module twice under one alias, in a script and in a module.
+    let (message, _) = names_error(
+        &[],
+        "IMPORT MODULE mid; IMPORT MODULE mid; FROM UNNEST([1]) AS y |> SELECT mid.pub(1) AS v",
+    );
+    assert_eq!(
+        message,
+        "IMPORT MODULE statements must have unique aliases, but found duplicate alias mid"
+    );
+    let al3 = "MODULE al3;\nIMPORT MODULE deep AS d;\nIMPORT MODULE mid AS d;\nCREATE PUBLIC FUNCTION g() AS (1);\n";
+    let (message, _) = names_error(
+        &[("al3", al3)],
+        "IMPORT MODULE al3; FROM UNNEST([1]) AS y |> SELECT al3.g() AS v",
+    );
+    assert_eq!(
+        message,
+        "In module al3: IMPORT MODULE statements must have unique aliases, but found duplicate alias d"
+    );
+}
+
+#[tokio::test]
+async fn a_module_imported_directly_and_through_another_is_one_module() {
+    let value = names_value(
+        &[],
+        "IMPORT MODULE mid; IMPORT MODULE deep; FROM UNNEST([1]) AS y |> SELECT mid.pub(1) + deep.f(1) AS v",
+    )
+    .await;
+    assert_eq!(value, "13");
+}
+
+#[test]
+fn the_constants_and_functions_of_a_module_are_unique() {
+    let cases = [
+        (
+            "MODULE m;\nCREATE PUBLIC CONSTANT c = 1;\nCREATE PUBLIC CONSTANT c = 2;\n",
+            "m.c",
+            "In module m: Constants must have unique names, but found duplicate name c",
+        ),
+        (
+            "MODULE m;\nCREATE PUBLIC CONSTANT c = 1;\nCREATE PUBLIC CONSTANT C = 2;\n",
+            "m.c",
+            "In module m: Constants must have unique names, but found duplicate name C",
+        ),
+        (
+            "MODULE m;\nIMPORT MODULE deep AS c;\nCREATE PUBLIC CONSTANT c = 1;\n",
+            "m.c",
+            "In module m: Named constant 'c' conflicts with an imported module with the same alias",
+        ),
+        (
+            "MODULE m;\nCREATE PUBLIC CONSTANT c = 1;\nIMPORT MODULE deep AS c;\n",
+            "m.c",
+            "In module m: Module name 'c' conflicts with a named constant with the same name",
+        ),
+        (
+            "MODULE m;\nCREATE PUBLIC FUNCTION f() AS (1);\nCREATE PRIVATE FUNCTION f() AS (2);\n",
+            "m.f()",
+            "In module m: Modules do not support function overloads yet but found multiple CREATE FUNCTION statements for function f",
+        ),
+        (
+            "MODULE m;\nCREATE PUBLIC FUNCTION f() AS (1);\nCREATE PUBLIC FUNCTION F() AS (2);\n",
+            "m.f()",
+            "In module m: Modules do not support function overloads yet but found multiple CREATE FUNCTION statements for function F",
+        ),
+    ];
+    for (module, read, expected) in cases {
+        let script = format!("IMPORT MODULE m; FROM UNNEST([1]) AS y |> SELECT {read} AS v");
+        let (message, _) = names_error(&[("m", module)], &script);
+        assert_eq!(message, expected, "{module}");
+    }
+}

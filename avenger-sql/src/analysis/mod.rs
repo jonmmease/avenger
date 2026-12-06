@@ -1619,6 +1619,8 @@ pub(crate) struct Pass<'a> {
     functions: Vec<script::TempFunction>,
     /// The constants of the imported modules under their paths.
     constants: Vec<script::Constant>,
+    /// The imports of the script and of the imported modules.
+    imports: Vec<script::ScopeImport>,
     /// The arguments of the parameters of the body of a function that the pass inlines.
     params: Vec<(String, datafusion::logical_expr::Expr)>,
     /// The paths of the modules whose bodies the pass plans, innermost last, in which a name of a
@@ -1738,6 +1740,7 @@ impl<'a> Pass<'a> {
             temp_tables: Vec::new(),
             functions: Vec::new(),
             constants: Vec::new(),
+            imports: Vec::new(),
             params: Vec::new(),
             module_context: Vec::new(),
             importing: Vec::new(),

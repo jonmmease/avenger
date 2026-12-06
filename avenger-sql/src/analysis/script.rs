@@ -308,6 +308,17 @@ pub(crate) struct InModule {
     pub import: Option<TextRange>,
 }
 
+/// An `IMPORT MODULE` of a script or of a module.
+#[derive(Clone, Debug)]
+pub(crate) struct ScopeImport {
+    /// The path of the import of the module that imports, or `None` for the script.
+    pub scope: Option<String>,
+    /// The alias, in lower case.
+    pub alias: String,
+    /// The path of the imported module, as the `IMPORT` writes it.
+    pub module: String,
+}
+
 impl Pass<'_> {
     /// The plan of the value `expr` in one row, as its column `$value`.
     fn value_plan(
@@ -1422,7 +1433,13 @@ impl Pass<'_> {
             return;
         }
         if existing.is_some() && !create.or_replace() {
-            self.error(range, format!("Function {name} already exists"));
+            let message = match module {
+                Some(_) => format!(
+                    "Modules do not support function overloads yet but found multiple CREATE FUNCTION statements for function {name}"
+                ),
+                None => format!("Function {name} already exists"),
+            };
+            self.error(range, message);
             return;
         }
         let mut function = TempFunction {
@@ -2381,9 +2398,30 @@ impl Pass<'_> {
             self.error(path_range, format!("Module not found: {}", names.join(".")));
             return;
         };
-        let alias = (alias_name(import.alias()).map(|(name, _)| name))
-            .unwrap_or_else(|| names.last().cloned().unwrap_or_default())
-            .to_ascii_lowercase();
+        let alias = import_alias(import, &names).to_ascii_lowercase();
+        let scope = parent.map(|parent| parent.path.clone());
+        let module = names.join(".");
+        if let Some(first) =
+            (self.imports.iter()).find(|other| other.scope == scope && other.alias == alias)
+        {
+            let help = format!(
+                "`{alias}` already names the import of the module {}",
+                first.module
+            );
+            self.report(
+                path_range,
+                format!(
+                    "IMPORT MODULE statements must have unique aliases, but found duplicate alias {alias}"
+                ),
+            )
+            .help(help);
+            return;
+        }
+        self.imports.push(ScopeImport {
+            scope,
+            alias: alias.clone(),
+            module,
+        });
         let key = match parent {
             Some(parent) => format!("{}.{alias}", parent.path),
             None => alias,
@@ -2430,7 +2468,8 @@ impl Pass<'_> {
     }
 
     /// The statements of the module `module` of the import `context`, and the module's
-    /// description.
+    /// description. The aliases of its imports and the names of its constants differ, without
+    /// regard to case.
     pub(super) fn module_body(
         &mut self,
         module: &ast::Module,
@@ -2441,9 +2480,32 @@ impl Pass<'_> {
         let description =
             crate::data::description(options.as_ref(), "a module", &mut self.diagnostics);
         self.module_context.push(key.clone());
+        // The names of the module's imports and constants, in lower case, which must differ.
+        let mut aliases: Vec<String> = Vec::new();
+        let mut constants: Vec<String> = Vec::new();
         for stmt in module.stmts() {
             match stmt {
-                ast::Stmt::ImportStmt(inner) => self.import(&inner, Some(context)),
+                ast::Stmt::ImportStmt(inner) => {
+                    let names = (inner.path()).and_then(|path| path.names());
+                    let alias = names.as_ref().map(|names| import_alias(&inner, names));
+                    if let Some(alias) = alias {
+                        if constants.contains(&alias.to_ascii_lowercase()) {
+                            let range = (inner.path())
+                                .map_or(inner.syntax().text_range(), |path| {
+                                    path.syntax().text_range()
+                                });
+                            self.error(
+                                range,
+                                format!(
+                                    "Module name '{alias}' conflicts with a named constant with the same name"
+                                ),
+                            );
+                            continue;
+                        }
+                        aliases.push(alias.to_ascii_lowercase());
+                    }
+                    self.import(&inner, Some(context))
+                }
                 ast::Stmt::CreateFunctionStmt(create) => {
                     self.create_function(&create, Some(context))
                 }
@@ -2454,6 +2516,31 @@ impl Pass<'_> {
                     ) else {
                         continue;
                     };
+                    let text = name.join(".");
+                    let lower = text.to_ascii_lowercase();
+                    let range = (constant.name_path())
+                        .map_or(constant.syntax().text_range(), |path| {
+                            path.syntax().text_range()
+                        });
+                    if constants.contains(&lower) {
+                        self.error(
+                            range,
+                            format!(
+                                "Constants must have unique names, but found duplicate name {text}"
+                            ),
+                        );
+                        continue;
+                    }
+                    constants.push(lower.clone());
+                    if aliases.contains(&lower) {
+                        self.error(
+                            range,
+                            format!(
+                                "Named constant '{text}' conflicts with an imported module with the same alias"
+                            ),
+                        );
+                        continue;
+                    }
                     let description = crate::data::description(
                         constant.options().as_ref(),
                         "a constant",
@@ -2515,4 +2602,11 @@ impl Pass<'_> {
         }
         result
     }
+}
+
+/// The alias of the import `import` of the module at `names`: the alias that it writes, or the
+/// last name of the path.
+fn import_alias(import: &ast::ImportStmt, names: &[String]) -> String {
+    (alias_name(import.alias()).map(|(name, _)| name))
+        .unwrap_or_else(|| names.last().cloned().unwrap_or_default())
 }
