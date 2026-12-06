@@ -120,6 +120,8 @@ fn the_table_of_options_holds_the_options_of_files_tables_and_selections() {
             "description",
             "mark_window",
             "mark_title",
+            "examples",
+            "values",
             "resolution",
         ]
     );

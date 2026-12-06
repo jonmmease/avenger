@@ -41,10 +41,10 @@ CREATE TEMP TABLE hidden AS (FROM shop.sales)",
     (
         "modules/util.av.sqlm",
         "MODULE util OPTIONS (description = 'Helpers');
-CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles');
+CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles', examples = [('twice(2)', '4')]);
 CREATE PUBLIC FUNCTION add_any(x ANY TYPE, y ANY TYPE) AS (x + y);
 CREATE PUBLIC AGGREGATE FUNCTION total(x FLOAT64) AS (SUM(x));
-CREATE PUBLIC FUNCTION change(v FLOAT64, n INT64 NOT AGGREGATE) OVER w AS (v - LAG(v, n) OVER w) OPTIONS (mark_window = 'series');
+CREATE PUBLIC FUNCTION change(v FLOAT64, n INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (v - LAG(v, n) OVER w) OPTIONS (mark_window = 'series');
 CREATE PUBLIC TABLE FUNCTION above(t ANY TABLE, n INT64) AS (FROM t |> WHERE amount > n);
 CREATE PRIVATE FUNCTION secret() AS (1);
 CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten');
@@ -236,12 +236,14 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     );
     assert_eq!(
         rows(&tables, "ROUTINES").await[0][11],
-        "CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles')"
+        "CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles', examples = [('twice(2)', '4')])"
     );
     assert_eq!(
         table(&tables, "ROUTINE_OPTIONS", &[2, 3, 4, 5]).await,
         [
             r#"twice | description | STRING | "Doubles""#,
+            r#"twice | examples | ARRAY<STRUCT<STRING, STRING>> | [("twice(2)", "4")]"#,
+            // A parameter's options are no options of its function.
             r#"change | mark_window | STRING | "series""#,
         ]
     );

@@ -7,7 +7,10 @@ use avenger_sql::{
     analysis::{
         match_recognize_part, Column, Definition, OperatorScope, Place, PlaceKind, RangeVariable,
     },
-    data::{options_description, Compression, DefinitionKind, FileOption, Format, OptionType},
+    data::{
+        options_description, options_values, Compression, DefinitionKind, FileOption, Format,
+        OptionType,
+    },
     library::{entry, Accept, Arity, Family, FormArg, Function, FunctionKind, Need, Over},
     types::googlesql_name,
 };
@@ -23,7 +26,9 @@ use crate::{
     data::{self, FileString, OptionList},
     escape,
     hover::{callee, create_header},
-    quote, statements, token_before, Document, Offset,
+    quote,
+    signature::temporary_function,
+    statements, token_before, Document, Offset,
 };
 
 /// The items of a completion, and the ranges of the text that an item replaces.
@@ -1119,6 +1124,10 @@ impl Document {
         ) {
             return;
         }
+        if let Some(parameter) = self.temporary_parameter(before) {
+            push_parameter_values(&parameter, items);
+            return;
+        }
         let Some((list, function)) = self.argument_list(before) else {
             return;
         };
@@ -1244,6 +1253,60 @@ impl Document {
         }
     }
 
+    /// The parameter of a temporary function whose argument starts after `before`: by its name
+    /// after `=>`, or by its place. A constructor of a chart's option comes before a temporary
+    /// function of its name, as in signature help.
+    fn temporary_parameter(&self, before: &SyntaxToken) -> Option<ast::Parameter> {
+        let list = (before.parent_ancestors())
+            .find(|node| {
+                matches!(
+                    node.kind(),
+                    SyntaxKind::ARG_LIST
+                        | SyntaxKind::QUERY
+                        | SyntaxKind::WINDOW_SPEC
+                        | SyntaxKind::ARRAY_EXPR
+                )
+            })
+            .and_then(ast::ArgList::cast)?;
+        let call = list.syntax().parent()?;
+        if (self.called(&call)).is_some_and(|called| called.fills.is_some()) {
+            return None;
+        }
+        let name = callee(&call)?;
+        let create = temporary_function(&self.root(), &name, before.text_range().start())?;
+        let mut parameters: Vec<ast::Parameter> = create.param_list()?.parameters().collect();
+        // A pipe `CALL`'s input binds the first table parameter, which no argument then does.
+        let table = (parameters.iter()).position(|parameter| {
+            matches!(
+                parameter.param_type(),
+                Some(ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_))
+            )
+        });
+        if let Some(table) = table.filter(|_| call.kind() == SyntaxKind::PIPE_CALL) {
+            parameters.remove(table);
+        }
+        let mut parameters = parameters.into_iter();
+        match before.kind() {
+            SyntaxKind::FAT_ARROW => {
+                let named = (before.parent())
+                    .and_then(ast::NamedArg::cast)
+                    .and_then(|named| named.name_ref()?.text())?;
+                parameters.find(|parameter| {
+                    (parameter.name().and_then(|name| name.text()))
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&named))
+                })
+            }
+            _ => {
+                let end = before.text_range().end();
+                let position = (list.arguments())
+                    .filter(|argument| matches!(argument, ast::Argument::Arg(_)))
+                    .filter(|argument| argument.syntax().text_range().end() <= end)
+                    .count();
+                parameters.nth(position)
+            }
+        }
+    }
+
     /// The argument list that holds `before` directly, not in a subquery, a window, or an array of
     /// an argument, of a call of a function of the library, and the function.
     fn argument_list(&self, before: &SyntaxToken) -> Option<(ast::ArgList, &Function)> {
@@ -1351,6 +1414,26 @@ fn push_option_values(option: &FileOption, in_string: bool, items: &mut Items) {
                 rank::KEYWORD,
             );
         }
+    }
+}
+
+/// The `values` of a temporary function's `parameter`, as its `OPTIONS` write them.
+fn push_parameter_values(parameter: &ast::Parameter, items: &mut Items) {
+    let Some(options) = parameter.options() else {
+        return;
+    };
+    let name = (parameter.name().and_then(|name| name.text())).unwrap_or_default();
+    let documentation = options_description(&options);
+    for value in options_values(&options) {
+        items.push(CompletionItem {
+            filter: None,
+            sort: sort(rank::ARGUMENT, &value),
+            insert: value.clone(),
+            label: value,
+            kind: CompletionKind::EnumValue,
+            detail: Some(format!("a value of `{name}`")),
+            documentation: documentation.clone(),
+        });
     }
 }
 

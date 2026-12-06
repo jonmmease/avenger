@@ -553,3 +553,24 @@ FROM penguins
          channel, its argument for `v` titles a call."
     );
 }
+
+#[test]
+fn hover_of_a_temporary_function_documents_its_parameters_options() {
+    let document = document(
+        "CREATE TEMP FUNCTION shift(
+    x INT64,
+    step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves'),
+) OPTIONS (description = 'Moves x') AS (x);
+FROM penguins |> SELECT shift(1, 'up') AS y",
+    );
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (_, markdown) = hover(&document, "shift", 1).unwrap();
+    assert_eq!(
+        markdown,
+        "```googlesql\nCREATE TEMP FUNCTION shift(x INT64, step STRING DEFAULT 'none') OPTIONS (description = 'Moves x')\n```\n\nMoves x\n\n+ `step`: How x moves\n\n  Values: 'none', 'up'\n\nA temporary function."
+    );
+}

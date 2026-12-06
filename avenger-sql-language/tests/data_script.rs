@@ -400,7 +400,7 @@ fn options_complete_by_the_format_of_their_statement() {
         ),
         (
             "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x)",
-            &["description", "mark_title"],
+            &["description", "examples", "mark_title"],
         ),
         (
             "CREATE EXTERNAL TABLE p WITH PARTITION COLUMNS (year INT64 OPTIONS ($0))

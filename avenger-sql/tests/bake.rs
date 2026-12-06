@@ -330,3 +330,54 @@ async fn a_plan_with_group_rows_runs_in_a_baked_session() {
         "{expected:#?}"
     );
 }
+
+#[tokio::test]
+async fn the_check_of_a_parameters_values_travels_with_a_baked_plan() {
+    use avenger_sql::{
+        analysis::variable_placeholder,
+        bake::{variable_placeholders, Bound},
+    };
+    use datafusion::common::{ParamValues, ScalarValue};
+    use std::collections::HashMap;
+    // The variable is a one-value argument of the window function and of the table function,
+    // which their results check when the plan runs.
+    let text = "DECLARE k INT64 DEFAULT 1;
+CREATE TEMP FUNCTION lagged(v INT64, k INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (LAG(v, k) OVER w);
+CREATE TEMP TABLE FUNCTION upto(n INT64 OPTIONS (values = [1, 2])) AS (FROM UNNEST([1, 2, 3]) AS x |> WHERE x <= n);
+FROM upto(k) |> SELECT x, lagged(x, k) OVER (ORDER BY x) AS y";
+    let session = pass::session();
+    let analysis = pass::analysis(text);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
+    let query = (analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await)
+        .unwrap();
+    let variables = HashMap::from([(
+        "$__var_k".to_string(),
+        Bound::Placeholder(variable_placeholder("k")),
+    )]);
+    let sent = bake_plan(query.plan.clone(), &variables, &session.state()).unwrap();
+    let read: Vec<String> = variable_placeholders(&sent).into_iter().collect();
+    assert_eq!(read, ["__var_k"]);
+    let tables = tables(&sent);
+    let hosts = Hosts::of(session.state().config());
+    let bytes = PlanCodec::new(hosts, tables.clone()).encode(&sent).unwrap();
+    let runner = baked_session().unwrap();
+    let hosts = Hosts::of(runner.state().config());
+    let decoded = PlanCodec::new(hosts, tables)
+        .decode(&bytes, &runner.task_ctx())
+        .unwrap();
+    let run = |k: i64| {
+        let params = ParamValues::from(vec![("__var_k", ScalarValue::from(k))]);
+        let bound = decoded.clone().with_param_values(params).unwrap();
+        DataFrame::new(runner.state(), bound).collect()
+    };
+    let batches = run(1).await.unwrap();
+    let table = pretty_format_batches(&batches).unwrap().to_string();
+    assert!(table.contains("| 1 |   |"), "{table}");
+    let batches = run(2).await.unwrap();
+    let rows: usize = batches.iter().map(|batch| batch.num_rows()).sum();
+    assert_eq!(rows, 2);
+    let error = run(3).await.unwrap_err().to_string();
+    assert!(error.contains("`n` takes one of 1, 2"), "{error}");
+}

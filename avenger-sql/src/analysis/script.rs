@@ -242,6 +242,9 @@ pub(crate) struct Param {
     /// The value of a call that omits the argument, a literal in the parameter's type, which its
     /// `DEFAULT` gives.
     pub default: Option<Expr>,
+    /// The values that an argument can take, in the parameter's type, which the `values` of its
+    /// `OPTIONS` gives.
+    pub values: Option<Vec<ScalarValue>>,
 }
 
 /// The clause of the body of a function in the check of the body at its definition.
@@ -1430,11 +1433,26 @@ impl Pass<'_> {
                 },
                 None => None,
             };
+            let options =
+                crate::data::parameter_options(parameter.options().as_ref(), &mut self.diagnostics);
+            let values = match options.values {
+                Some((exprs, at)) => Some(self.param_values(&exprs, at, &ty)?),
+                None => None,
+            };
+            // A call that omits the argument takes the default, so the default is one of the
+            // values, and the call needs no check.
+            if let (Some(values), Some(default), Some(at)) = (&values, &default, parameter.expr()) {
+                if !literal_value(default).is_some_and(|default| values.contains(&default)) {
+                    self.error(at.syntax().text_range(), takes_one_of(&param_name, values));
+                    return None;
+                }
+            }
             params.push(Param {
                 name: param_name,
                 ty,
                 not_aggregate: parameter.aggregate_kw().is_some(),
                 default,
+                values,
             });
         }
         let returns = match create.returns_clause().and_then(|returns| returns.ty()) {
@@ -2000,6 +2018,73 @@ impl Pass<'_> {
         }
     }
 
+    /// The `values` of a parameter of the type `ty`, the elements `exprs` of the option's value at
+    /// `at`, in the parameter's type, or `None` with an error: literals, none of them `NULL`, and
+    /// none twice.
+    fn param_values(
+        &mut self,
+        exprs: &[ast::Expr],
+        at: TextRange,
+        ty: &ParamTy,
+    ) -> Option<Vec<ScalarValue>> {
+        let want = match ty {
+            ParamTy::Value(want) => want,
+            ParamTy::Any => {
+                self.error(
+                    at,
+                    "Option values belongs to a parameter of a type, not of ANY TYPE",
+                );
+                return None;
+            }
+            ParamTy::Table => {
+                self.error(
+                    at,
+                    "Option values belongs to a parameter of a value, not of a table",
+                );
+                return None;
+            }
+        };
+        if exprs.is_empty() {
+            self.error(at, "Option values takes one value or more");
+            return None;
+        }
+        let empty = DFSchema::empty();
+        let scope = Scope::constant(&empty, "a parameter's values");
+        let mut values: Vec<ScalarValue> = Vec::new();
+        for expr in exprs {
+            let range = expr.syntax().text_range();
+            let planned = self.expr(expr, scope)?;
+            let found = self
+                .type_of(&planned, scope)
+                .and_then(|ty| Ty::of_arrow(&ty))?;
+            if coercion(&found, true, want).is_none() {
+                self.error(
+                    range,
+                    format!("A value of the option values is of type {found}, not {want}"),
+                );
+                return None;
+            }
+            let coerced = self.coerce_to(planned, want, scope)?;
+            let Some(value) = literal_value(&coerced) else {
+                self.error(range, "A value of the option values is a literal");
+                return None;
+            };
+            if value.is_null() {
+                self.error(range, "The option values takes no NULL");
+                return None;
+            }
+            if values.contains(&value) {
+                self.error(
+                    range,
+                    format!("The option values takes {} twice", value_text(&value)),
+                );
+                return None;
+            }
+            values.push(value);
+        }
+        Some(values)
+    }
+
     /// The arguments of a call of `function`, by the place or the name of each parameter, with
     /// `None` for an omitted argument of a parameter with a default, or `None` with an error.
     fn bind<T: Clone>(
@@ -2233,6 +2318,8 @@ impl Pass<'_> {
         // Each argument in the type of its parameter.
         let mut values = Vec::new();
         let mut types = Vec::new();
+        // The one-value arguments that the call's result checks against their parameters' values.
+        let mut guards: Vec<(Expr, &Param)> = Vec::new();
         for (arg, param) in bound.into_iter().zip(&function.params) {
             // An omitted argument takes the parameter's default, a literal of its type.
             let (value, at, given) = match arg {
@@ -2263,22 +2350,35 @@ impl Pass<'_> {
                     return None;
                 }
             };
-            if param.not_aggregate
-                && given
-                && !matches!(
-                    value,
-                    Expr::Literal(..) | Expr::Placeholder(_) | Expr::Cast(_)
-                )
-            {
+            if param.not_aggregate && given && !one_value(&value) {
                 self.error(
                     at,
                     format!(
-                        "The argument {} of {} is a constant",
+                        "The argument {} of {} takes one value for the call: a literal, a variable, or a query parameter",
                         param.name, function.name
                     ),
                 );
                 return None;
             }
+            // An argument outside the parameter's values: a literal is an error of the call, and
+            // any other value fails the query when it runs. A one-value argument stays in the
+            // body as it is, where a place that takes one value reads it, and the call's result
+            // checks it.
+            let value = match (&param.values, given) {
+                (Some(allowed), true) => match literal_value(&value) {
+                    Some(literal) if allowed.contains(&literal) => value,
+                    Some(_) => {
+                        self.error(at, takes_one_of(&param.name, allowed));
+                        return None;
+                    }
+                    None if param.not_aggregate => {
+                        guards.push((value.clone(), param));
+                        value
+                    }
+                    None => values_guard(value.clone(), allowed, &param.name, value),
+                },
+                _ => value,
+            };
             values.push(value);
         }
         if self.call_depth > 32 {
@@ -2346,7 +2446,11 @@ impl Pass<'_> {
         self.call_depth -= 1;
         self.caller_window = saved_window;
         self.match_recognize = frames;
-        let body = body?;
+        let mut body = body?;
+        for (arg, param) in guards {
+            let allowed = param.values.as_deref().unwrap_or_default();
+            body = values_guard(arg, allowed, &param.name, body);
+        }
         let result = self
             .type_of(&body, scope)
             .map(|ty| types::googlesql_name(&ty))
@@ -2501,8 +2605,11 @@ impl Pass<'_> {
             args.into_iter().map(|(_, value, _)| Some(value)).collect();
         let mut bindings = Vec::new();
         let mut tables = Vec::new();
+        // The arguments that the call checks once against their parameters' values.
+        let mut guards: Vec<(Expr, &Param)> = Vec::new();
         for (arg, param) in bound.into_iter().zip(&function.params) {
-            // An omitted argument takes the parameter's default, a literal of its type.
+            // An omitted argument takes the parameter's default, a literal of its type, which
+            // is one of the parameter's values.
             let (value, at) = match arg {
                 Some((index, at)) => (values[index].take().expect("a bound argument"), at),
                 None => (
@@ -2510,6 +2617,7 @@ impl Pass<'_> {
                     range,
                 ),
             };
+            let given = at != range;
             match (value, &param.ty) {
                 (Value::Table(rows), ParamTy::Table) => tables.push(WithName {
                     name: param.name.clone(),
@@ -2520,10 +2628,20 @@ impl Pass<'_> {
                 (Value::Expr(expr), ParamTy::Value(want)) => {
                     let empty = DFSchema::empty();
                     let scope = Scope::constant(&empty, "a table function's argument");
-                    match self.value_of_type(expr, &want.arrow(), at, scope) {
-                        Some(value) => bindings.push((param.name.clone(), value)),
-                        None => return failed,
+                    let Some(value) = self.value_of_type(expr, &want.arrow(), at, scope) else {
+                        return failed;
+                    };
+                    if let (Some(allowed), true) = (&param.values, given) {
+                        match literal_value(&value) {
+                            Some(literal) if allowed.contains(&literal) => {}
+                            Some(_) => {
+                                self.error(at, takes_one_of(&param.name, allowed));
+                                return failed;
+                            }
+                            None => guards.push((value.clone(), param)),
+                        }
                     }
+                    bindings.push((param.name.clone(), value));
                 }
                 (Value::Expr(expr), ParamTy::Any) => bindings.push((param.name.clone(), expr)),
                 _ => {
@@ -2546,12 +2664,16 @@ impl Pass<'_> {
         let prefix = format!("In {}: ", function.name);
         let member = self.member_index(&function);
         self.resolving.extend(member);
-        let rows = self.inlined(&prefix, range, |pass| {
+        let mut rows = self.inlined(&prefix, range, |pass| {
             pass.plan_table_body(&function, &query, bindings, tables)
         });
         if member.is_some() {
             self.resolving.pop();
         }
+        rows.plan = match (rows.plan.take(), guards.is_empty()) {
+            (Some(plan), false) => checked_once(plan, &guards),
+            (plan, _) => plan,
+        };
         let alias =
             alias_name(alias).or_else(|| Some((function.name.clone(), path.syntax().text_range())));
         self.close(rows, alias, false, range)
@@ -3099,4 +3221,75 @@ fn name_range(stmt: &ast::Stmt) -> TextRange {
     path.map_or(stmt.syntax().text_range(), |path| {
         path.syntax().text_range()
     })
+}
+
+/// Whether `value`, an argument in its parameter's type, is one value for the call: a literal,
+/// a variable or a query parameter, or a cast or a negation of one.
+fn one_value(value: &Expr) -> bool {
+    match value {
+        Expr::Literal(..) | Expr::Placeholder(_) => true,
+        Expr::Cast(cast) => one_value(&cast.expr),
+        Expr::TryCast(cast) => one_value(&cast.expr),
+        Expr::Negative(expr) => one_value(expr),
+        _ => false,
+    }
+}
+
+/// The value of `expr` when it is a literal, or a cast or a negation of one, as the analysis
+/// plans a literal in the type of a parameter.
+fn literal_value(expr: &Expr) -> Option<ScalarValue> {
+    match expr {
+        Expr::Literal(value, _) => Some(value.clone()),
+        Expr::Cast(cast) => literal_value(&cast.expr)?
+            .cast_to(cast.field.data_type())
+            .ok(),
+        Expr::TryCast(cast) => literal_value(&cast.expr)?
+            .cast_to(cast.field.data_type())
+            .ok(),
+        Expr::Negative(expr) => literal_value(expr)?.arithmetic_negate().ok(),
+        _ => None,
+    }
+}
+
+/// The text of `value` in a message, as a GoogleSQL literal writes it.
+fn value_text(value: &ScalarValue) -> String {
+    match value.try_as_str().flatten() {
+        Some(text) => format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'")),
+        None => value.to_string(),
+    }
+}
+
+/// The error of an argument of the parameter `name` outside its values `allowed`, as the
+/// library's check of a parameter's values writes it.
+fn takes_one_of(name: &str, allowed: &[ScalarValue]) -> String {
+    let values: Vec<String> = allowed.iter().map(value_text).collect();
+    format!("`{name}` takes one of {}", values.join(", "))
+}
+
+/// `result`, which fails the query with the error of the parameter `name` where `arg` is not one
+/// of `allowed`, a `NULL` included.
+fn values_guard(arg: Expr, allowed: &[ScalarValue], name: &str, result: Expr) -> Expr {
+    use datafusion::{functions::expr_fn::coalesce, logical_expr::lit};
+    let listed = (allowed.iter()).map(|value| Expr::Literal(value.clone(), None));
+    let invalid = Expr::Not(Box::new(coalesce(vec![
+        arg.in_list(listed.collect(), false),
+        lit(false),
+    ])));
+    let message = crate::library::lit_str(&takes_one_of(name, allowed));
+    crate::library::error::error_when(invalid, result, "{}", vec![message])
+}
+
+/// The rows of `plan`, after one row that checks each argument of `guards` against its
+/// parameter's values, so that the query fails once for an argument outside them, whatever rows
+/// `plan` gives. The row has no columns, so the rows keep the columns of `plan`.
+fn checked_once(plan: LogicalPlan, guards: &[(Expr, &Param)]) -> Option<LogicalPlan> {
+    use datafusion::logical_expr::lit;
+    let check = (guards.iter()).fold(lit(true), |check, (arg, param)| {
+        let allowed = param.values.as_deref().unwrap_or_default();
+        values_guard(arg.clone(), allowed, &param.name, check)
+    });
+    (LogicalPlanBuilder::empty(true).filter(check))
+        .and_then(|row| row.cross_join(plan))
+        .and_then(|rows| rows.build())
+        .ok()
 }

@@ -15,7 +15,7 @@ use avenger_sql_syntax::{
 
 use crate::{
     completion::{CompletionItem, CompletionKind, Completions},
-    hover::{create_header, describe, typed, Hover},
+    hover::{create_header, describe, parameter_notes, typed, Hover},
     navigation::check_name,
     project::{FileRole, ProjectLink, ProjectReference},
     quote,
@@ -362,6 +362,9 @@ impl Project {
             &mut markdown,
             options.as_ref().and_then(options_description).as_deref(),
         );
+        if let Statement::Function(create) = &member.statement {
+            parameter_notes(&mut markdown, create);
+        }
         markdown.push_str(&format!(
             "\n\n{kind} of the module `{module}`, in `{}`.",
             found.module

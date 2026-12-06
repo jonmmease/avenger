@@ -319,10 +319,14 @@ fn window_functions_check_their_bodies_and_their_calls() {
         call("FROM t |> SELECT g(x) OVER (ORDER BY x)"),
         "Function g is not a window function, so it takes no OVER"
     );
-    assert_eq!(
-        call("FROM t |> SELECT pct_change(x, x) OVER (ORDER BY x)"),
-        "The argument periods of pct_change is a constant"
-    );
+    // A `NOT AGGREGATE` argument is one value for the call, and a cast of a column is none.
+    for argument in ["x", "CAST(x AS INT64)"] {
+        assert_eq!(
+            call(&format!("FROM t |> SELECT pct_change(x, {argument}) OVER (ORDER BY x)")),
+            "The argument periods of pct_change takes one value for the call: a literal, a variable, or a query parameter",
+            "{argument}"
+        );
+    }
     assert_eq!(
         call("FROM t |> SELECT pct_change(x, 1) OVER ()"),
         "In pct_change: Window ORDER BY is required for analytic function LAG"
@@ -1405,4 +1409,153 @@ async fn a_module_takes_allowed_references_builtin_only() {
         message.starts_with("Unknown option allowed_references"),
         "{message}"
     );
+}
+
+/// The functions of the tests of the values of parameters.
+const VALUED: &str = "
+CREATE TEMP FUNCTION shift(x INT64, step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves')) AS (IF(step = 'up', x + 1, x));
+CREATE TEMP FUNCTION lagged(v INT64, k INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (LAG(v, k) OVER w);
+CREATE TEMP TABLE FUNCTION upto(n INT64 OPTIONS (values = [1, 2])) AS (FROM UNNEST([1, 2, 3]) AS x |> WHERE x <= n);
+CREATE TEMP AGGREGATE FUNCTION scaled(x INT64 OPTIONS (values = [1, 2]), scale INT64 NOT AGGREGATE OPTIONS (values = [1, 10])) AS (SUM(x) * scale);
+";
+
+#[test]
+fn the_options_of_a_parameter_are_checked_at_its_create() {
+    let cases = [
+        (
+            "CREATE TEMP FUNCTION f(x ANY TYPE OPTIONS (values = [1])) AS (x)",
+            "Option values belongs to a parameter of a type, not of ANY TYPE",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = [])) AS (x)",
+            "Option values takes one value or more",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = ['a', NULL])) AS (x)",
+            "The option values takes no NULL",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = ['a', 'b', 'a'])) AS (x)",
+            "The option values takes 'a' twice",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = ['a', 1])) AS (x)",
+            "A value of the option values is of type INT64, not STRING",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = [UPPER('a')])) AS (x)",
+            "A value of the option values is a literal",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = 'a')) AS (x)",
+            "Option values takes ARRAY of the parameter's type; found STRING",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING DEFAULT 'c' OPTIONS (values = ['a', 'b'])) AS (x)",
+            "`x` takes one of 'a', 'b'",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (colour = 'red')) AS (x)",
+            "Unknown option colour",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (examples = [('1', '1')])) AS (x)",
+            "examples is an option of a function, which goes in the OPTIONS (...) of its CREATE FUNCTION",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING) OPTIONS (values = ['a']) AS (x)",
+            "values is an option of a parameter, which goes in the OPTIONS (...) after the parameter's type",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING) OPTIONS (examples = ['f(1)']) AS (x)",
+            "Option examples takes a literal of ARRAY<STRUCT<STRING, STRING>>",
+        ),
+    ];
+    for (text, message) in cases {
+        assert!(error(text).starts_with(message), "{text}: {}", error(text));
+    }
+    // A function's examples are pairs of strings, as tuples or structs.
+    let text = "CREATE TEMP FUNCTION twice(x INT64) OPTIONS (examples = [('twice(2)', '4'), STRUCT('twice(3)' AS query, '6' AS result)]) AS (x * 2); FROM one_row |> SELECT twice(1) AS y";
+    assert!(pass::analysis_in(&catalog(), text).diagnostics.is_empty());
+}
+
+#[tokio::test]
+async fn an_argument_outside_its_parameters_values_is_an_error() {
+    // A literal is an error of the call, which compares strings with their case.
+    for call in ["shift(1, 'down')", "shift(1, 'UP')", "shift(1, NULL)"] {
+        assert_eq!(
+            error(&format!("{VALUED} FROM one_row |> SELECT {call} AS y")),
+            "`step` takes one of 'none', 'up'",
+            "{call}"
+        );
+    }
+    assert_eq!(
+        error(&format!("{VALUED} FROM upto(3)")),
+        "`n` takes one of 1, 2"
+    );
+    // The values and the default of the parameters give rows.
+    let text = format!("{VALUED} FROM UNNEST([1, 2]) AS x |> SELECT shift(x) AS a, shift(x, 'up') AS b, lagged(x, 1) OVER (ORDER BY x) AS c");
+    assert_eq!(
+        table(&text).await,
+        "+---+---+---+\n| a | b | c |\n+---+---+---+\n| 1 | 2 |   |\n| 2 | 3 | 1 |\n+---+---+---+"
+    );
+    assert_eq!(
+        values(&table(&format!("{VALUED} FROM upto(2)")).await),
+        ["1", "2"]
+    );
+    let text = format!("{VALUED} FROM UNNEST([1, 2]) AS x |> AGGREGATE scaled(x, 10) AS t");
+    assert_eq!(values(&table(&text).await), ["30"]);
+    assert_eq!(
+        error(&format!(
+            "{VALUED} FROM UNNEST([1, 2]) AS x |> AGGREGATE scaled(x, 3) AS t"
+        )),
+        "`scale` takes one of 1, 10"
+    );
+    // Any other argument fails the query when it runs: a column, a NULL of a column, and a
+    // variable of a one-value parameter, of a window function or of a table function, whose rows
+    // are none.
+    let failing = [
+        (
+            "FROM UNNEST(['up', 'down']) AS d |> SELECT shift(1, d) AS y",
+            "`step` takes one of 'none', 'up'",
+        ),
+        (
+            "FROM UNNEST(['up', NULL]) AS d |> SELECT shift(1, d) AS y",
+            "`step` takes one of 'none', 'up'",
+        ),
+        (
+            "FROM UNNEST([1, 2]) AS x |> SELECT lagged(x, k) OVER (ORDER BY x) AS y",
+            "`k` takes one of 1, 2",
+        ),
+        ("FROM upto(k)", "`n` takes one of 1, 2"),
+        ("FROM upto(k) |> WHERE x > 5", "`n` takes one of 1, 2"),
+        // The value of each row of an aggregate's argument, and a variable of its one value.
+        (
+            "FROM UNNEST([1, 3]) AS x |> AGGREGATE scaled(x, 1) AS t",
+            "`x` takes one of 1, 2",
+        ),
+        (
+            "FROM UNNEST([1, 2]) AS x |> AGGREGATE scaled(x, k) AS t",
+            "`scale` takes one of 1, 10",
+        ),
+    ];
+    for (query, message) in failing {
+        let text = format!("DECLARE k INT64 DEFAULT 3; {VALUED} {query}");
+        let errors = pass::run_in(&pass::session(), &catalog(), &text)
+            .await
+            .expect_err(query);
+        assert!(
+            errors.iter().any(|error| error.contains(message)),
+            "{query}: {errors:?}"
+        );
+    }
+    // A variable inside the values gives rows.
+    let text = format!("DECLARE k INT64 DEFAULT 2; {VALUED} FROM UNNEST([1, 2, 3]) AS x |> SELECT lagged(x, k) OVER (ORDER BY x) AS y");
+    assert_eq!(values(&table(&text).await), ["", "", "1"]);
+    let text = format!("DECLARE k INT64 DEFAULT 1; {VALUED} FROM upto(k)");
+    assert_eq!(values(&table(&text).await), ["1"]);
+    let text = format!(
+        "DECLARE k INT64 DEFAULT 10; {VALUED} FROM UNNEST([1, 2, 2]) AS x |> AGGREGATE scaled(x, k) AS t GROUP BY x |> ORDER BY t"
+    );
+    assert_eq!(values(&table(&text).await), ["1 | 10", "2 | 40"]);
 }

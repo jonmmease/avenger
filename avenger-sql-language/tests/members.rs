@@ -17,7 +17,7 @@ const WEATHER: &str = "MODULE weather;
 CREATE PRIVATE FUNCTION threshold() AS (10.0);
 
 -- Whether a day is warm.
-CREATE PUBLIC FUNCTION warm(t FLOAT64) AS (t >= threshold());
+CREATE PUBLIC FUNCTION warm(t FLOAT64 OPTIONS (description = 'The temperature of the day')) AS (t >= threshold());
 
 CREATE PUBLIC CONSTANT freezing = 0.0 OPTIONS (description = 'The freezing point of water');
 
@@ -128,6 +128,8 @@ fn a_member_s_hover_gives_its_header_its_module_and_its_comment() {
     assert_eq!(hover.range, range(&project, PLAIN, "warm", 0));
     for part in [
         "warm(t FLOAT64)",
+        // A parameter's options document it after the header, and the header leaves them out.
+        "+ `t`: The temperature of the day",
         "module `weather`",
         MODULE,
         "Whether a day is warm.",

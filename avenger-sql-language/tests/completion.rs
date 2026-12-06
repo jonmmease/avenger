@@ -783,11 +783,15 @@ fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
         ),
         (
             "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x);\nFROM penguins",
-            &["description", "mark_title"],
+            &["description", "examples", "mark_title"],
         ),
         (
             "CREATE TEMP FUNCTION f(x INT64) OVER w OPTIONS ($0) AS (x);\nFROM penguins",
-            &["description", "mark_title", "mark_window"],
+            &["description", "examples", "mark_title", "mark_window"],
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x INT64 OPTIONS ($0)) AS (x);\nFROM penguins",
+            &["description", "values"],
         ),
     ] {
         let (completions, _) = complete(text);
@@ -994,5 +998,42 @@ fn an_item_documents_the_description_of_its_table_or_its_column() {
             .documentation
             .as_deref(),
         Some("The penguins of the Palmer archipelago")
+    );
+}
+
+#[test]
+fn an_argument_of_a_temporary_function_completes_its_parameters_values() {
+    let script = |call: &str| {
+        format!(
+            "CREATE TEMP FUNCTION shift(x INT64, step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves')) AS (x);
+FROM penguins |> SELECT {call}"
+        )
+    };
+    for call in [
+        "shift(1, $0)",
+        "shift(1, step => $0)",
+        "shift(x => 1, step => $0)",
+    ] {
+        let (completions, _) = complete(&script(call));
+        assert_eq!(
+            labels(&completions, CompletionKind::EnumValue),
+            ["'none'", "'up'"],
+            "{call}"
+        );
+        let up = item(&completions, "'up'").unwrap();
+        assert_eq!(up.detail.as_deref(), Some("a value of `step`"));
+        assert_eq!(up.documentation.as_deref(), Some("How x moves"));
+    }
+    // The first parameter takes no values.
+    let (completions, _) = complete(&script("shift($0)"));
+    assert!(labels(&completions, CompletionKind::EnumValue).is_empty());
+    // A pipe `CALL`'s input binds the table parameter, so the first argument is the next one.
+    let (completions, _) = complete(
+        "CREATE TEMP TABLE FUNCTION pick(t ANY TABLE, side STRING OPTIONS (values = ['left', 'right'])) AS (FROM t);
+FROM penguins |> CALL pick($0)",
+    );
+    assert_eq!(
+        labels(&completions, CompletionKind::EnumValue),
+        ["'left'", "'right'"]
     );
 }

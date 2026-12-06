@@ -43,11 +43,12 @@ pub(crate) use lowering::script_tables;
 pub use lowering::{lower, schema_name, LoweringError, Registered, Registration, ScriptTables};
 pub(crate) use options::{
     column_list, declares_selection, description, file_options, function_options,
-    selection_options, set_description, ColumnDef, FileStatement, FunctionOptions,
+    parameter_options, selection_options, set_description, ColumnDef, FileStatement,
+    FunctionOptions,
 };
 pub use options::{
     file_option, option_format, option_literals, option_places, options_description,
-    unsupported_option, uri_kind, FileOption, OptionPlace, OptionType, OptionValue,
+    options_values, unsupported_option, uri_kind, FileOption, OptionPlace, OptionType, OptionValue,
     UnsupportedOption, UriKind, FILE_OPTIONS, UNSUPPORTED_OPTIONS,
 };
 pub use table::{file_table, file_urls, partition_keys, FileUrl};
