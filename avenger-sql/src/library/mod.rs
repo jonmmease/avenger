@@ -376,6 +376,8 @@ pub struct Clauses {
     pub having: bool,
     /// `LIMIT n`, which keeps the first values of an aggregate in its order.
     pub limit: bool,
+    /// The `WHERE` modifier, which selects the rows that an aggregate reads, with `OVER` too.
+    pub where_modifier: bool,
     pub over: Over,
 }
 
@@ -387,6 +389,7 @@ impl Clauses {
         order_by: false,
         having: false,
         limit: false,
+        where_modifier: false,
         over: Over::Forbidden,
     };
 }
@@ -687,6 +690,7 @@ impl Function {
     pub(crate) fn aggregate(name: &str, summary: &str) -> Self {
         let clauses = Clauses {
             having: true,
+            where_modifier: true,
             over: Over::Optional {
                 order_by: Need::Allowed,
                 frame: true,
@@ -784,6 +788,12 @@ impl Function {
     pub(crate) fn chart_param(mut self, name: &str, doc: &str, takes: Takes) -> Self {
         self = self.param(name, doc);
         self.params.last_mut().expect("the parameter").takes = takes;
+        self
+    }
+
+    /// An aggregate that takes no `WHERE` modifier.
+    pub(crate) fn without_where(mut self) -> Self {
+        self.clauses.where_modifier = false;
         self
     }
 

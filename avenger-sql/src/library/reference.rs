@@ -134,6 +134,9 @@ fn clauses(function: &Function) -> Vec<&'static str> {
     if clauses.null_treatment {
         out.push("`IGNORE NULLS` and `RESPECT NULLS`");
     }
+    if clauses.where_modifier {
+        out.push("the `WHERE` modifier");
+    }
     if clauses.order_by {
         out.push("`ORDER BY`");
     }

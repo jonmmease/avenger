@@ -1878,6 +1878,34 @@ impl Pass<'_> {
             );
             return None;
         }
+        if let Some(condition) = call.arg_list().and_then(|list| list.call_where()) {
+            let at = condition.syntax().text_range();
+            match function.kind {
+                Kind::Scalar => {
+                    self.error(
+                        at,
+                        "WHERE in arguments is not supported on scalar functions",
+                    );
+                }
+                Kind::Aggregate => {
+                    self.report(
+                        at,
+                        format!(
+                            "Aggregate function {} is a SQL function, so it takes no WHERE modifier",
+                            function.name
+                        ),
+                    )
+                    .help("a pipe WHERE before the AGGREGATE selects the rows of each of its aggregates, as `|> WHERE condition |> AGGREGATE f(x)`");
+                }
+                Kind::Window | Kind::Table => {
+                    self.error(
+                        at,
+                        "WHERE modifier is not supported for non-aggregate function calls",
+                    );
+                }
+            }
+            return None;
+        }
         if function.kind == Kind::Aggregate && !scope.aggregates {
             self.error(
                 range,

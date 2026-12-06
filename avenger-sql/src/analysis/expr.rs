@@ -129,6 +129,9 @@ impl<'r> Scope<'r> {
 /// The clause of the arguments of an aggregate or a window function.
 pub(crate) const ARGUMENT: &str = "an aggregate's argument";
 
+/// The clause of the `WHERE` modifier of an aggregate call.
+pub(crate) const WHERE_MODIFIER: &str = "WHERE modifier";
+
 /// The clause of the items of a pipe `AGGREGATE`.
 pub(crate) const AGGREGATE_ITEMS: &str = "pipe AGGREGATE";
 
@@ -1935,7 +1938,38 @@ impl Pass<'_> {
                 );
                 ok = false;
             }
+            if let (Some(condition), false) = (list.call_where(), clauses.where_modifier) {
+                let message = match function.kind {
+                    library::FunctionKind::Scalar => {
+                        "WHERE in arguments is not supported on scalar functions".to_string()
+                    }
+                    library::FunctionKind::Aggregate => {
+                        format!("{fname} Function does not support WHERE modifier")
+                    }
+                    library::FunctionKind::Window | library::FunctionKind::Table => {
+                        "WHERE modifier is not supported for non-aggregate function calls"
+                            .to_string()
+                    }
+                };
+                self.error(condition.syntax().text_range(), message);
+                ok = false;
+            }
         }
+        // The `WHERE` modifier, a condition on the rows of the input, which calls no aggregate and
+        // no window.
+        let condition = (list.as_ref().and_then(|list| list.call_where()))
+            .filter(|_| clauses.where_modifier)
+            .map(|condition| {
+                let where_scope = Scope {
+                    clause: WHERE_MODIFIER,
+                    aggregates: false,
+                    windows: false,
+                    marked: false,
+                    ..scope
+                };
+                let expr = condition.expr()?;
+                self.condition(&expr, where_scope, WHERE_MODIFIER)
+            });
         // `HAVING MAX x` or `HAVING MIN x`, and `LIMIT n`.
         let having = (list.as_ref().and_then(|list| list.having_clause())).map(|having| {
             let value = having
@@ -2298,6 +2332,13 @@ impl Pass<'_> {
         if !ok {
             return None;
         }
+        let condition = match condition {
+            Some(condition) => Some(condition?),
+            None => None,
+        };
+        if let Some(condition) = &condition {
+            self.mr_modifier(condition);
+        }
         let schema = scope.schema?;
         let (planned, resolved) =
             match function.plan_resolved(args, star, safe, null_treatment, self.context(schema)) {
@@ -2323,6 +2364,20 @@ impl Pass<'_> {
         let typed = |expr: Expr, result: Option<DataType>| match result {
             Some(ty) => cast(expr, ty),
             None => expr,
+        };
+        // A call that plans no aggregate takes no `WHERE` modifier.
+        if condition.is_some() && !matches!(planned, Planned::Aggregate { .. }) {
+            self.error(
+                range,
+                "WHERE modifier is not supported for non-aggregate function calls",
+            );
+            return None;
+        }
+        // The rows that the aggregate reads: those of its own filter, as of `COUNTIF`, that the
+        // `WHERE` modifier selects.
+        let selected = |filter: Option<Expr>| match (filter, condition.clone()) {
+            (Some(filter), Some(condition)) => Some(filter.and(condition)),
+            (filter, condition) => filter.or(condition),
         };
         match planned {
             Planned::Scalar(expr) => match fills {
@@ -2360,7 +2415,7 @@ impl Pass<'_> {
                             return None;
                         }
                         function.params.distinct = distinct;
-                        function.params.filter = filter.map(Box::new);
+                        function.params.filter = selected(filter).map(Box::new);
                     }
                     Some(typed(window, result))
                 }
@@ -2373,7 +2428,7 @@ impl Pass<'_> {
                         self.error(range, message);
                         return None;
                     }
-                    let mut filter = filter;
+                    let mut filter = selected(filter);
                     if let Some((max, value)) = having {
                         let value = value?;
                         let Some(groups) = scope.groups else {
@@ -2383,12 +2438,13 @@ impl Pass<'_> {
                             );
                             return None;
                         };
-                        // The rows of the greatest or the least value of the group.
+                        // The rows of the greatest or the least value of the rows of the group that
+                        // the `WHERE` modifier selects.
                         let extreme = match max {
                             true => datafusion::functions_aggregate::min_max::max_udaf(),
                             false => datafusion::functions_aggregate::min_max::min_udaf(),
                         };
-                        let extreme = Window {
+                        let mut extreme = Window {
                             partition: groups.to_vec(),
                             order: Vec::new(),
                             frame: WindowFrame::new(None),
@@ -2398,6 +2454,9 @@ impl Pass<'_> {
                             vec![value.clone()],
                             None,
                         );
+                        if let Expr::WindowFunction(window) = &mut extreme {
+                            window.params.filter = condition.clone().map(Box::new);
+                        }
                         let condition = value.eq(extreme);
                         filter = Some(match filter {
                             Some(filter) => filter.and(condition),
@@ -2456,6 +2515,7 @@ impl Pass<'_> {
                             &order,
                             &order_nodes,
                             order_range,
+                            list.as_ref().and_then(|list| list.call_where()).as_ref(),
                             scope.groups,
                             range,
                         ) {

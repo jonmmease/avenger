@@ -71,6 +71,9 @@ pub(crate) struct PrintedCall {
     pub aggregating: bool,
     /// Whether the branch filled the keys that a stacked path's series lack with zero.
     pub filled: bool,
+    /// The call's `WHERE` modifier and its condition, which a pipe `WHERE` before the stages
+    /// prints.
+    pub condition: Option<(TextRange, TextRange)>,
 }
 
 /// A channel value, inside its channel function and `datum` or `value`, the name of its column,
@@ -537,6 +540,11 @@ impl PrintedCall {
         root: &avenger_sql_syntax::SyntaxNode,
     ) -> (Vec<String>, Doc) {
         let mut stages = Vec::new();
+        // The rows that the call's `WHERE` modifier selects, before its windows and aggregates.
+        if let Some((clause, condition)) = self.condition {
+            stages.push(format!("|> WHERE {}", one_line(&writer.at(condition))));
+            writer.replace(clause, String::new());
+        }
         let mut extended: Vec<String> = Vec::new();
         let by_size = |kind: PartKind| {
             let mut parts: Vec<&Part> =
@@ -755,6 +763,7 @@ impl Writer<'_> {
             let clauses: Vec<Doc> = [
                 list.null_treatment()
                     .map(|clause| clause.syntax().text_range()),
+                list.call_where().map(|clause| clause.syntax().text_range()),
                 list.having_clause()
                     .map(|clause| clause.syntax().text_range()),
                 list.order_by().map(|clause| clause.syntax().text_range()),
@@ -762,7 +771,10 @@ impl Writer<'_> {
             ]
             .into_iter()
             .flatten()
-            .map(|range| Doc::text(one_line(&self.at(range))))
+            .map(|range| one_line(&self.at(range)))
+            // A `WHERE` modifier that a pipe `WHERE` replaced prints as nothing.
+            .filter(|clause| !clause.is_empty())
+            .map(Doc::text)
             .collect();
             let open = format!("{}(", one_line(&self.at(path.syntax().text_range())));
             return avenger_sql_syntax::layout::list(open, items, clauses, ")", step);
@@ -804,7 +816,9 @@ impl Analysis {
     /// The script `text`, whose analysis this is, as the script that its lifted calls plan:
     /// each pipe `AGGREGATE` that holds a mark call with statistics in its channels becomes the
     /// staged pipe query that a user could type for it, and the rest of the text stays as
-    /// written. `None` for a script with an error.
+    /// written, as does an `AGGREGATE` with groups and a mark call with a `WHERE` modifier, whose
+    /// groups without selected rows have charts that no staged query gives. `None` for a script
+    /// with an error.
     pub fn lift(&self, text: &str) -> Option<Lifted> {
         if !self.diagnostics.is_empty() {
             return None;
@@ -816,7 +830,7 @@ impl Analysis {
         let mut generated = Vec::new();
         let mut at = TextSize::from(0);
         for operator in operators {
-            if operator.range.start() < at {
+            if operator.range.start() < at || !operator.printable() {
                 continue;
             }
             out.push_str(&text[TextRange::new(at, operator.range.start())]);
@@ -834,6 +848,15 @@ impl Analysis {
 }
 
 impl LiftedOperator {
+    /// Whether staged pipe operators give the operator's rows: not with groups and a mark call
+    /// with a `WHERE` modifier, where a group whose rows the condition leaves out keeps a chart
+    /// without rows.
+    fn printable(&self) -> bool {
+        let filtered =
+            (self.items.iter().flat_map(|item| &item.calls)).any(|call| call.condition.is_some());
+        self.groups.is_empty() || !filtered
+    }
+
     /// The stages of the operator, one operator to a line, in the layout of nested calls, where
     /// `root` is the syntax of `text`.
     fn print(&self, text: &str, root: &avenger_sql_syntax::SyntaxNode) -> String {

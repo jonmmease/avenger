@@ -946,6 +946,7 @@ impl Document {
             let clauses = &function.clauses;
             match kind {
                 SyntaxKind::IGNORE_KW | SyntaxKind::RESPECT_KW => return clauses.null_treatment,
+                SyntaxKind::WHERE_KW => return clauses.where_modifier,
                 SyntaxKind::HAVING_KW => return clauses.having,
                 SyntaxKind::LIMIT_KW => return clauses.limit,
                 SyntaxKind::ORDER_KW => return clauses.order_by,

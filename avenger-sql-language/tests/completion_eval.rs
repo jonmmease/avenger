@@ -311,6 +311,7 @@ fn judge(env: &Env, prefix: &str, insert: &str, after: &str, whole: bool) -> Opt
 const CALL_CLAUSES: &[(&str, &str)] = &[
     ("IGNORE", " NULLS"),
     ("RESPECT", " NULLS"),
+    ("WHERE", " TRUE"),
     ("HAVING", " MAX 1"),
     ("LIMIT", " 1"),
 ];

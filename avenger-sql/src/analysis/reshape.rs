@@ -110,6 +110,17 @@ impl Pass<'_> {
             .map(|aliased| {
                 let scope = Scope::of(&rows, "PIVOT").aggregates();
                 let expr = aliased.expr().and_then(|e| {
+                    let condition = match &e {
+                        ast::Expr::CallExpr(call) => call.arg_list().and_then(|l| l.call_where()),
+                        _ => None,
+                    };
+                    if let Some(condition) = condition {
+                        self.error(
+                            condition.syntax().text_range(),
+                            "PIVOT expression cannot use aggregate filtering WHERE clause",
+                        );
+                        return None;
+                    }
                     let planned = self.expr(&e, scope)?;
                     // A call of a function that plans to its argument, as `CONCAT(SUM(x))`,
                     // is no aggregate call, though its plan is one.

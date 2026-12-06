@@ -279,3 +279,15 @@ FROM sales |> EXTEND PERCENTILE_DISC(month, 0.25) OVER (PARTITION BY region) AS 
 FROM sales |> AGGREGATE PERCENTILE_CONT(units, 1.5) AS p
 ## error-percentile-window-order
 FROM sales |> EXTEND PERCENTILE_DISC(units, 0.5) OVER (ORDER BY month) AS p
+## where-modifier-groups
+FROM penguins |> AGGREGATE COUNT(* WHERE sex = 'MALE') AS males, AVG(body_mass_g WHERE bill_length_mm > 40) AS mean, COUNT(DISTINCT island WHERE body_mass_g > 4000) AS islands, ANY_VALUE(island WHERE sex = 'FEMALE' HAVING MAX body_mass_g) AS heaviest GROUP BY species |> ORDER BY species
+## where-modifier-windows
+FROM sales |> EXTEND SUM(units WHERE price > 2) OVER (PARTITION BY region ORDER BY month) AS running |> SELECT region, month, running |> ORDER BY region, month
+## error-where-modifier-aggregate
+FROM sales |> AGGREGATE SUM(units WHERE SUM(units) > 1) AS s
+## error-where-modifier-type
+FROM sales |> AGGREGATE SUM(units WHERE units) AS s
+## error-where-modifier-scalar
+FROM sales |> SELECT ABS(units WHERE units > 1) AS s
+## error-where-modifier-navigation
+FROM sales |> EXTEND LAG(units WHERE units > 1) OVER (ORDER BY month) AS s
