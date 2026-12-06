@@ -79,6 +79,8 @@ fn forms_hold_their_parts() {
     let expr = condition("ANY_VALUE(x HAVING MAX y) = STRING_AGG(s IGNORE NULLS)");
     assert_eq!(text_of(&expr, HAVING_CLAUSE), "HAVING MAX y");
     assert_eq!(text_of(&expr, NULL_TREATMENT), "IGNORE NULLS");
+    let expr = condition("SUM(x WHERE y > 1 HAVING MAX y) = 1");
+    assert_eq!(text_of(&expr, CALL_WHERE), "WHERE y > 1");
     let expr = condition("CASE WHEN a THEN 1 ELSE 2 END = 1");
     assert_eq!(text_of(&expr, WHEN_CLAUSE), "WHEN a THEN 1");
     let expr = condition("CURRENT_DATE > d");

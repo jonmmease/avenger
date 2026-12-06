@@ -788,7 +788,7 @@ impl Parser<'_> {
                 // `=>` follows names an argument, as in `order => k`, and starts no clause.
                 p.comma_list_until(Self::argument, |p| {
                     p.nth(1) != FAT_ARROW
-                        && ["IGNORE", "RESPECT", "HAVING", "ORDER", "LIMIT"]
+                        && ["IGNORE", "RESPECT", "WHERE", "HAVING", "ORDER", "LIMIT"]
                             .iter()
                             .any(|keyword| p.keyword_at(0, keyword))
                 });
@@ -799,6 +799,12 @@ impl Parser<'_> {
                 p.expect_keyword("NULLS");
                 treatment.complete(p, NULL_TREATMENT);
             }
+            if p.at_keyword("WHERE") {
+                let condition = p.start();
+                p.bump_keyword();
+                p.expr();
+                condition.complete(p, CALL_WHERE);
+            }
             if p.at_keyword("HAVING") {
                 let having = p.start();
                 p.bump_keyword();
@@ -806,12 +812,12 @@ impl Parser<'_> {
                 p.expr();
                 having.complete(p, HAVING_CLAUSE);
             }
-            if p.keyword_at(0, "GROUP") || p.keyword_at(0, "WHERE") {
+            if p.keyword_at(0, "GROUP") {
                 let range = p.range();
                 p.error(
                     DiagnosticCode::Unsupported,
                     range,
-                    "avenger-sql doesn't support WHERE or GROUP BY in an aggregate call",
+                    "avenger-sql doesn't support GROUP BY in an aggregate call",
                 );
                 p.skip_until(|p| {
                     p.current() == R_PAREN || p.at_keyword("ORDER") || p.at_keyword("LIMIT")

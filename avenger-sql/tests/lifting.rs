@@ -254,6 +254,103 @@ async fn a_flat_mark_beside_a_lifted_one_reads_the_rows() {
 }
 
 #[tokio::test]
+async fn the_where_modifier_selects_the_rows_of_a_mark_before_its_channels() {
+    // A mark without statistics draws the rows that the condition selects.
+    same(
+        &format!(
+            "{PENGUINS} |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g \
+             WHERE sex = 'MALE') AS chart"
+        ),
+        &format!(
+            "{PENGUINS} |> WHERE sex = 'MALE' \
+             |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g) AS chart"
+        ),
+    )
+    .await;
+    // The aggregates of the channels read only those rows.
+    same(
+        &format!(
+            "{PENGUINS} |> AGGREGATE mark_bar(x => species, y => AVG(body_mass_g) \
+             WHERE sex = 'MALE') AS chart GROUP BY island |> ORDER BY island"
+        ),
+        &format!(
+            "{PENGUINS} |> WHERE sex = 'MALE' \
+             |> AGGREGATE AVG(body_mass_g) AS `AVG(body_mass_g)` GROUP BY island, species \
+             |> AGGREGATE mark_bar(x => species, y => `AVG(body_mass_g)`) AS chart GROUP BY island \
+             |> ORDER BY island"
+        ),
+    )
+    .await;
+    // A group without such rows keeps its chart, which draws no rows, as without statistics.
+    for mark in [
+        "mark_bar(x => sex, y => COUNT(*) WHERE species = 'Gentoo')",
+        "mark_symbol(x => sex, y => body_mass_g WHERE species = 'Gentoo')",
+    ] {
+        let found = charts(&format!(
+            "{PENGUINS} |> AGGREGATE {mark} AS chart GROUP BY island |> ORDER BY island"
+        ))
+        .await;
+        let rows: Vec<usize> = (found.iter())
+            .map(|chart| chart.tables().iter().map(|batch| batch.num_rows()).sum())
+            .collect();
+        // Biscoe, Dream, and Torgersen: only Biscoe has Gentoo penguins.
+        assert_eq!(rows.len(), 3, "{mark}");
+        assert!(rows[0] > 0 && rows[1..] == [0, 0], "{mark}: {rows:?}");
+    }
+    // No staged query gives those charts, so the printout keeps the operator as written.
+    let grouped = format!(
+        "{PENGUINS} |> AGGREGATE mark_bar(x => sex, y => COUNT(*) WHERE species = 'Gentoo') AS chart \
+         GROUP BY island"
+    );
+    let printed = avenger_sql::lift(&session(), &grouped).await.unwrap().text;
+    assert_eq!(printed, grouped);
+    // The condition of one call selects the rows of that call, and not those of another call of
+    // the item or of another item, in the plan and in the printout.
+    let layered = format!(
+        "{PENGUINS} |> AGGREGATE layer(mark_symbol(x => species, y => AVG(body_mass_g) \
+         WHERE sex = 'MALE'), mark_bar(x => species, y => AVG(body_mass_g))) AS chart, \
+         COUNT(*) AS n"
+    );
+    same(&layered, &layered).await;
+    let found = charts(&layered).await;
+    let males = charts(&format!(
+        "{PENGUINS} |> WHERE sex = 'MALE' \
+         |> AGGREGATE mark_symbol(x => species, y => AVG(body_mass_g)) AS chart"
+    ))
+    .await;
+    let all = charts(&format!(
+        "{PENGUINS} |> AGGREGATE mark_bar(x => species, y => AVG(body_mass_g)) AS chart"
+    ))
+    .await;
+    assert_eq!(
+        found[0].tables(),
+        [males[0].tables(), all[0].tables()].concat()
+    );
+    let batches = avenger_sql::sql(&session(), &format!("{layered} |> SELECT n"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let n = datafusion::arrow::util::pretty::pretty_format_batches(&batches)
+        .unwrap()
+        .to_string();
+    assert!(n.contains("| 342 |"), "{n}");
+    // So do the windows of a stack.
+    same(
+        &format!(
+            "{PENGUINS} |> AGGREGATE mark_bar(x => island, y => stack(COUNT(*)), color => species \
+             WHERE body_mass_g > 4000) AS chart"
+        ),
+        &format!(
+            "{PENGUINS} |> WHERE body_mass_g > 4000 \
+             |> AGGREGATE mark_bar(x => island, y => stack(COUNT(*)), color => species) AS chart"
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn the_errors_of_a_lifted_call() {
     for (query, expected) in [
         (

@@ -496,6 +496,26 @@ impl Validator {
                     "a table parameter belongs to a TABLE FUNCTION",
                 );
             }
+            if let (true, Some(default)) = (table, parameter.default_kw()) {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    default.text_range(),
+                    "a table parameter takes no DEFAULT",
+                );
+            }
+        }
+        // As in GoogleSQL, the parameters with defaults are the last.
+        let defaulted = std::iter::successors(parameter.syntax().prev_sibling(), |node| {
+            node.prev_sibling()
+        })
+        .filter_map(ast::Parameter::cast)
+        .any(|before| before.default_kw().is_some());
+        if defaulted && parameter.default_kw().is_none() {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                parameter.range(),
+                "Function parameter with a default value cannot be followed by non-default parameters",
+            );
         }
         if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
             if !matches!(kind, FunctionKind::Aggregate | FunctionKind::Window) {

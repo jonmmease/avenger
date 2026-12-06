@@ -269,3 +269,25 @@ FROM sales |> SELECT PREV(units) AS p
 FROM sales |> MATCH_RECOGNIZE(ORDER BY month MEASURES COUNT(*) AS n PATTERN (a) DEFINE a AS TRUE OPTIONS (use_longest_match = 1))
 ## pipe-as-value-table
 FROM UNNEST([STRUCT(1 AS x, 'a' AS s), STRUCT(2, 'b')]) |> AS l |> JOIN (FROM UNNEST([STRUCT(1 AS x, 'c' AS s), STRUCT(2, 'd')])) AS r ON l.x = r.x |> SELECT l.x, l.s AS left_s, r.s AS right_s
+## percentile-cont-groups
+FROM penguins |> AGGREGATE PERCENTILE_CONT(body_mass_g, 0.5) AS median, PERCENTILE_CONT(body_mass_g, 0.29) AS p29, PERCENTILE_CONT(body_mass_g, 0 RESPECT NULLS) AS least GROUP BY species |> ORDER BY species
+## percentile-windows
+FROM penguins |> EXTEND PERCENTILE_CONT(bill_length_mm, 0.9) OVER (PARTITION BY island) AS cont, PERCENTILE_DISC(sex, 0.5 RESPECT NULLS) OVER (PARTITION BY island) AS disc |> AGGREGATE ANY_VALUE(cont) AS cont, ANY_VALUE(disc) AS disc GROUP BY island |> ORDER BY island
+## percentile-disc-dates
+FROM sales |> EXTEND PERCENTILE_DISC(month, 0.25) OVER (PARTITION BY region) AS early |> AGGREGATE ANY_VALUE(early) AS early GROUP BY region |> ORDER BY region
+## error-percentile-range
+FROM sales |> AGGREGATE PERCENTILE_CONT(units, 1.5) AS p
+## error-percentile-window-order
+FROM sales |> EXTEND PERCENTILE_DISC(units, 0.5) OVER (ORDER BY month) AS p
+## where-modifier-groups
+FROM penguins |> AGGREGATE COUNT(* WHERE sex = 'MALE') AS males, AVG(body_mass_g WHERE bill_length_mm > 40) AS mean, COUNT(DISTINCT island WHERE body_mass_g > 4000) AS islands, ANY_VALUE(island WHERE sex = 'FEMALE' HAVING MAX body_mass_g) AS heaviest GROUP BY species |> ORDER BY species
+## where-modifier-windows
+FROM sales |> EXTEND SUM(units WHERE price > 2) OVER (PARTITION BY region ORDER BY month) AS running |> SELECT region, month, running |> ORDER BY region, month
+## error-where-modifier-aggregate
+FROM sales |> AGGREGATE SUM(units WHERE SUM(units) > 1) AS s
+## error-where-modifier-type
+FROM sales |> AGGREGATE SUM(units WHERE units) AS s
+## error-where-modifier-scalar
+FROM sales |> SELECT ABS(units WHERE units > 1) AS s
+## error-where-modifier-navigation
+FROM sales |> EXTEND LAG(units WHERE units > 1) OVER (ORDER BY month) AS s

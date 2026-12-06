@@ -118,7 +118,7 @@ fn completion_leaves_out_the_forms_that_avenger_sql_rejects() {
     none("FROM t |> UNION ALL (", &["SELECT", "WITH"]);
     none("CREATE TEMP ", &["CONSTANT"]);
     none("CREATE ", &["PUBLIC", "PRIVATE"]);
-    none("FROM t |> AGGREGATE COUNT(x ", &["GROUP", "WHERE"]);
+    none("FROM t |> AGGREGATE COUNT(x ", &["GROUP"]);
     none("FROM t |> LIMIT ", &["ALL"]);
     none(
         "CREATE TEMP FUNCTION f(x INT64) RETURNS INT64 ",

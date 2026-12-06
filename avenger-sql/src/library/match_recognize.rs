@@ -88,6 +88,7 @@ fn end(name: &str, position: &str, udaf: fn() -> Arc<AggregateUDF>) -> Function 
             })
         })
         .without_window()
+        .without_where()
 }
 
 /// `MATCH_NUMBER`, `MATCH_ROW_NUMBER` or `CLASSIFIER`, a value of the match or of its row of the

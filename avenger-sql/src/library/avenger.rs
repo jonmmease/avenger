@@ -533,6 +533,8 @@ fn widget(spec: &'static WidgetFunction) -> Function {
         .param(TARGET, TARGET_DOC)
         .param(COLUMN, COLUMN_DOC);
     function.clauses.over = super::Over::Forbidden;
+    // A widget reads every row of its group, which gives its items and its extent.
+    function = function.without_where();
     function.clauses.having = false;
     let mut args = vec![any(TARGET, true), any(COLUMN, false)];
     for param in spec.params {

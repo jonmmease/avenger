@@ -1173,8 +1173,8 @@ impl Parser<'_> {
         marker.complete(self, PARAMETER);
     }
 
-    /// `name type`, `name ANY TYPE`, `name TABLE<columns>`, or `name ANY TABLE`, and `NOT
-    /// AGGREGATE`. The validation pass checks them against the kind of the function.
+    /// `name type`, `name ANY TYPE`, `name TABLE<columns>`, or `name ANY TABLE`, `DEFAULT value`,
+    /// and `NOT AGGREGATE`. The validation pass checks them against the kind of the function.
     fn parameter(&mut self, table: bool) {
         let marker = self.start();
         // GoogleSQL's parameters without names, such as `(STRING, INT64)`, and its templated
@@ -1241,8 +1241,8 @@ impl Parser<'_> {
             return self
                 .unsupported_parameter(marker, "avenger-sql's parameters have no type aliases");
         }
-        if self.at_keyword("DEFAULT") {
-            return self.unsupported_parameter(marker, "avenger-sql's parameters have no defaults");
+        if self.eat_keyword("DEFAULT") {
+            self.expr();
         }
         self.eat_keywords(&["NOT", "AGGREGATE"]);
         marker.complete(self, PARAMETER);

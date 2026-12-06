@@ -377,6 +377,8 @@ const OMITTED: &[(&str, &str, &str)] = &[
     ("REGEXP_EXTRACT", "BYTES", "the regular expressions of DataFusion take strings"),
     ("REGEXP_REPLACE", "BYTES", "the regular expressions of DataFusion take strings"),
     ("REGEXP_EXTRACT", "INT64", "the position and the occurrence of a match have no mapping"),
+    ("PERCENTILE_CONT", "NUMERIC", "the exact percentiles take FLOAT64 percentiles"),
+    ("PERCENTILE_DISC", "NUMERIC", "the exact percentiles take FLOAT64 percentiles"),
 ];
 
 #[test]

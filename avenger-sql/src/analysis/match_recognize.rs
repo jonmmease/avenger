@@ -45,7 +45,7 @@ use datafusion::{
 };
 
 use super::{
-    expr::{direction, Scope, ARGUMENT},
+    expr::{direction, Scope, ARGUMENT, WHERE_MODIFIER},
     model::{match_recognize_part, Definition, MatchRecognizePart, PlaceKind},
     rows::{self, plan_name, Col, Item, RangeVar, Rows},
     Pass,
@@ -101,6 +101,9 @@ pub(crate) struct Frame {
     pub position: Option<Column>,
     /// The fields of the input's value tables, which a variable doesn't read.
     pub value_fields: Vec<String>,
+    /// In `MEASURES`, the `WHERE` modifiers of its aggregates, which select rows of the range of
+    /// their aggregate and choose no range.
+    pub modifiers: Vec<Expr>,
 }
 
 /// The rows that an aggregate of `MEASURES` reads: the match's, or a variable's.
@@ -167,6 +170,17 @@ impl Pass<'_> {
         (self.match_recognize.last()).filter(|frame| frame.depth == self.outers.len())
     }
 
+    /// Records `modifier`, the `WHERE` modifier of an aggregate, when the pass plans `MEASURES`
+    /// directly, so its columns choose no range.
+    pub(crate) fn mr_modifier(&mut self, modifier: &Expr) {
+        let depth = self.outers.len();
+        if let Some(frame) = (self.match_recognize.last_mut())
+            .filter(|frame| frame.depth == depth && frame.clause == Clause::Measures)
+        {
+            frame.modifiers.push(modifier.clone());
+        }
+    }
+
     /// The clause of the frame that the pass plans directly, `DEFINE` or `MEASURES`, which a
     /// subquery in it can't read the columns of.
     pub(crate) fn mr_correlated_clause(&self) -> Option<Clause> {
@@ -213,6 +227,16 @@ impl Pass<'_> {
             self.error(range, message);
             return Some(None);
         };
+        // An aggregate of `MEASURES` reads the columns of a variable in its arguments and in its
+        // `WHERE` modifier.
+        if scope.clause == WHERE_MODIFIER {
+            self.report(
+                range,
+                format!("Pattern variable {} cannot qualify a column of a WHERE modifier", names[0]),
+            )
+            .help("the condition reads the columns of each row of the aggregate's range, which its arguments choose, so write the column without the variable");
+            return Some(None);
+        }
         if clause == Clause::Define || scope.clause != ARGUMENT {
             self.error(range, "Cannot access columns through pattern variables.");
             return Some(None);
@@ -386,7 +410,7 @@ impl Pass<'_> {
                     self.error(range, message);
                     return false;
                 }
-                if name != "MATCH_NUMBER" && scope.clause != ARGUMENT {
+                if name != "MATCH_NUMBER" && ![ARGUMENT, WHERE_MODIFIER].contains(&scope.clause) {
                     self.error(range, format!("Function {name} must be aggregated"));
                     return false;
                 }
@@ -491,6 +515,7 @@ impl Pass<'_> {
             groups: Vec::new(),
             position: None,
             value_fields: Vec::new(),
+            modifiers: Vec::new(),
         });
         let (partition, order, keys_ok) = self.mr_keys(&rows, clause, &partition_syntax);
         let (conditions, conditions_ok) =
@@ -905,6 +930,7 @@ impl Pass<'_> {
                 .filter(|var| var.value.is_some())
                 .flat_map(|var| var.columns.iter().map(|col| col.name.clone()))
                 .collect(),
+            modifiers: Vec::new(),
         });
         let mut ok = true;
         let mut planned_measures = Vec::new();
@@ -929,14 +955,25 @@ impl Pass<'_> {
                 _ => ok = false,
             }
         }
-        self.match_recognize.pop();
+        let frame = self.match_recognize.pop().expect("the frame of MEASURES");
         if !ok {
             return None;
         }
+        let modifiers: Vec<Expr> = (frame.modifiers.into_iter())
+            .map(|modifier| of_match(modifier, columns))
+            .collect();
         let mut items_exprs = Vec::new();
         for (expr, at) in planned_measures {
             let expr = of_match(expr, columns);
-            match self.ranged(expr, &matched.copies, matched.variables, columns, at) {
+            let ranged = self.ranged(
+                expr,
+                &matched.copies,
+                matched.variables,
+                &modifiers,
+                columns,
+                at,
+            );
+            match ranged {
                 Some(expr) => items_exprs.push((expr, at)),
                 None => ok = false,
             }
@@ -1383,12 +1420,14 @@ impl Pass<'_> {
 
     /// `expr`, a measure, with each aggregate reading the rows of its range: the rows of one
     /// variable when it reads that variable's columns, and the rows of the match otherwise, or
-    /// `None` after GoogleSQL's error for an aggregate of two ranges.
+    /// `None` after GoogleSQL's error for an aggregate of two ranges. The columns of `modifiers`,
+    /// the `WHERE` modifiers of the aggregates, choose no range, as in GoogleSQL.
     fn ranged(
         &mut self,
         expr: Expr,
         copies: &[RangeVar],
         variables: &[(String, TextRange)],
+        modifiers: &[Expr],
         columns: &MatchColumns,
         at: TextRange,
     ) -> Option<Expr> {
@@ -1422,6 +1461,9 @@ impl Pass<'_> {
             }
             for part in parts {
                 let _ = part.apply(|e| {
+                    if modifiers.contains(e) {
+                        return Ok(TreeNodeRecursion::Jump);
+                    }
                     if let Expr::Column(column) = e {
                         if let Some(found) = range_of(column) {
                             match range {

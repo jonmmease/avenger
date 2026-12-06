@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use datafusion::{
     arrow::datatypes::DataType,
+    common::ScalarValue,
     functions_aggregate::{
         any_value::any_value_udaf,
         array_agg::array_agg_udaf,
@@ -24,16 +25,33 @@ use datafusion::{
         rank::{dense_rank_udwf, percent_rank_udwf, rank_udwf},
         row_number::row_number_udwf,
     },
-    logical_expr::{AggregateUDF, Expr, WindowFunctionDefinition, WindowUDF},
+    logical_expr::{expr::NullTreatment, AggregateUDF, Expr, WindowFunctionDefinition, WindowUDF},
 };
 
-use super::{cast, lit_i64, lit_str, Call, CallError, Function, Need, Planned, WindowOrder};
+use super::{
+    cast, lit_i64, lit_str,
+    percentile::{self, Kind},
+    Call, CallError, Function, Need, Planned, WindowOrder,
+};
 
 /// The example table of the aggregates, `x` of `[1, 2, 2, 3, NULL]`.
 const NUMBERS: &str = "FROM UNNEST([1, 2, 2, 3, NULL]) AS x";
 
 /// The rows of the examples of the spreads of values.
 const SPREAD: &str = "FROM UNNEST([1, 3, 5, NULL]) AS x";
+
+/// The rows of the examples of the percentiles.
+const SKEWED: &str = "FROM UNNEST([1, 2, 3, 40]) AS x";
+
+/// What the `NULL`s of a percentile do, for the descriptions of `PERCENTILE_CONT` and
+/// `PERCENTILE_DISC`.
+const PERCENTILE_NULLS: &str = "`IGNORE NULLS`, the default, leaves out the `NULL` values, and `RESPECT NULLS` sorts them before the other values. `NaN` sorts before the numbers.";
+
+/// Where `PERCENTILE_CONT` and `PERCENTILE_DISC` differ from GoogleSQL's.
+const PERCENTILE_NOTE: &str = "Takes a `FLOAT64` percentile, but not a `NUMERIC` or `BIGNUMERIC` percentile, which GoogleSQL computes exactly as a decimal.";
+
+/// The parameter of the percentile of `PERCENTILE_CONT` and `PERCENTILE_DISC`.
+const PERCENTILE: &str = "The percentile, from 0 to 1, which is one value for the call: a literal, a variable, or a query parameter.";
 
 pub(super) fn functions() -> Vec<Function> {
     vec![
@@ -100,6 +118,36 @@ pub(super) fn functions() -> Vec<Function> {
             .order_by()
             .limit()
             .example(&format!("{NUMBERS} |> AGGREGATE ARRAY_AGG(x IGNORE NULLS ORDER BY x DESC) AS values"), "values\n[3, 2, 2, 1]"),
+        Function::aggregate("PERCENTILE_CONT", "Returns the value at a percentile of the values, interpolated between the two values nearest to it.")
+            .description(&format!("The percentile 0.5 gives the median. The percentile falls at the position `percentile * (count - 1)` of the sorted values, from 0, and between two values, the result weighs each by the nearness of the position to it. {PERCENTILE_NULLS} With `RESPECT NULLS`, a position on a `NULL` gives `NULL`, and a position between a `NULL` and a value gives the value. Returns `NULL` when the group has no value. Its `OVER` takes only a `PARTITION BY`."))
+            .note(PERCENTILE_NOTE)
+            .param("value", "The value of each row.")
+            .param("percentile", PERCENTILE)
+            .form("(value: FLOAT64, percentile: FLOAT64) -> FLOAT64", |call| {
+                let percentile = percentile_arg(call, "PERCENTILE_CONT")?;
+                let udaf = percentile::udaf(Kind::Cont, respects_nulls(call));
+                Ok(aggregate(udaf, vec![call.arg(0), percentile]))
+            })
+            .null_treatment()
+            .whole_window()
+            .example(&format!("{SKEWED} |> AGGREGATE PERCENTILE_CONT(x, 0.5) AS median, PERCENTILE_CONT(x, 0.25) AS lower_quartile"), "median | lower_quartile\n2.5 | 1.75")
+            .example("FROM UNNEST([1, 2, NULL, 40]) AS x |> AGGREGATE PERCENTILE_CONT(x, 0.5) AS ignoring, PERCENTILE_CONT(x, 0.5 RESPECT NULLS) AS respecting", "ignoring | respecting\n2.0 | 1.5")
+            .example(&format!("{SKEWED} |> EXTEND PERCENTILE_CONT(x, 0.5) OVER () AS median"), "x | median\n1 | 2.5\n2 | 2.5\n3 | 2.5\n40 | 2.5"),
+        Function::aggregate("PERCENTILE_DISC", "Returns the first of the sorted values at which the fraction of the values up to it reaches a percentile.")
+            .description(&format!("The result is a value of the group, the one at the position `ceil(percentile * count) - 1` of the sorted values, from 0, and the least value for the percentile 0. It takes values of any type that sorts, and returns a value of their type. {PERCENTILE_NULLS} With `RESPECT NULLS`, a position on a `NULL` gives `NULL`. Returns `NULL` when the group has no value. Its `OVER` takes only a `PARTITION BY`."))
+            .note(PERCENTILE_NOTE)
+            .param("value", "The value of each row.")
+            .param("percentile", PERCENTILE)
+            .form("(value: T, percentile: FLOAT64) -> T where T: ANY", |call| {
+                let percentile = percentile_arg(call, "PERCENTILE_DISC")?;
+                let udaf = percentile::udaf(Kind::Disc, respects_nulls(call));
+                Ok(aggregate(udaf, vec![call.arg(0), percentile]))
+            })
+            .null_treatment()
+            .whole_window()
+            .example(&format!("{SKEWED} |> AGGREGATE PERCENTILE_DISC(x, 0.5) AS median, PERCENTILE_DISC(x, 0.25) AS lower_quartile"), "median | lower_quartile\n2 | 1")
+            .example("FROM UNNEST(['b', 'a', 'c']) AS s |> AGGREGATE PERCENTILE_DISC(s, 0.5) AS median", "median\n'b'")
+            .example(&format!("{SKEWED} |> EXTEND PERCENTILE_DISC(x, 0.5) OVER () AS median"), "x | median\n1 | 2\n2 | 2\n3 | 2\n40 | 2"),
         Function::aggregate("GROUPING", "Returns whether a group expression is aggregated over in a row of grouping sets.")
             .description("In an aggregate with `ROLLUP`, `CUBE` or `GROUPING SETS`, returns 1 for a row whose grouping set leaves the expression out, so its value is `NULL` for all its values, and 0 for a row grouped by it.")
             .param("groupby_expression", "An expression of the `GROUP BY`.")
@@ -214,6 +262,51 @@ fn one_value(call: &Call, index: usize, function: &str) -> Result<Expr, CallErro
         ));
     }
     Ok(value)
+}
+
+/// The percentile of a call of `function`, its second argument: one value for the call, which is
+/// not `NULL` and is from 0 to 1 when it is a literal. A variable or a query parameter takes the
+/// same checks when the plan runs.
+fn percentile_arg(call: &Call, function: &str) -> Result<Expr, CallError> {
+    /// The value of a literal, through its casts.
+    fn literal(expr: &Expr) -> Option<Option<f64>> {
+        match expr {
+            Expr::Literal(value, _) => match value.cast_to(&DataType::Float64).ok()? {
+                ScalarValue::Float64(value) => Some(value),
+                _ => None,
+            },
+            Expr::Cast(cast) => literal(&cast.expr),
+            Expr::TryCast(cast) => literal(&cast.expr),
+            Expr::Negative(expr) => literal(expr).map(|value| value.map(|value| -value)),
+            _ => None,
+        }
+    }
+    let value = one_value(call, 1, function)?;
+    // A decimal percentile, which the form casts to a float.
+    if let Expr::Cast(cast) = &value {
+        if matches!(
+            call.type_of(&cast.expr)?,
+            DataType::Decimal128(..) | DataType::Decimal256(..)
+        ) {
+            return Err(call.error_at(
+                1,
+                format!("{function} takes a FLOAT64 percentile, not a NUMERIC or BIGNUMERIC percentile: write it as a FLOAT64"),
+            ));
+        }
+    }
+    match literal(&value) {
+        Some(None) => Err(call.error_at(1, format!("Argument 2 to {function} must be non-NULL"))),
+        Some(Some(percentile)) if !(0.0..=1.0).contains(&percentile) => Err(call.error_at(
+            1,
+            format!("Argument 2 to {function} must be between 0 and 1"),
+        )),
+        _ => Ok(value),
+    }
+}
+
+/// Whether a call writes `RESPECT NULLS`, where a percentile leaves the `NULL`s out by default.
+fn respects_nulls(call: &Call) -> bool {
+    call.nulls == Some(NullTreatment::RespectNulls)
 }
 
 /// `LAG(value [, offset [, default_value]])` or `LEAD`.

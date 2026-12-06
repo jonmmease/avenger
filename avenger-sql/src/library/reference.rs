@@ -134,6 +134,9 @@ fn clauses(function: &Function) -> Vec<&'static str> {
     if clauses.null_treatment {
         out.push("`IGNORE NULLS` and `RESPECT NULLS`");
     }
+    if clauses.where_modifier {
+        out.push("the `WHERE` modifier");
+    }
     if clauses.order_by {
         out.push("`ORDER BY`");
     }
@@ -143,8 +146,13 @@ fn clauses(function: &Function) -> Vec<&'static str> {
     if clauses.limit {
         out.push("`LIMIT`");
     }
-    if clauses.over == Over::Optional {
-        out.push("`OVER`");
+    match clauses.over {
+        Over::Optional {
+            order_by: Need::Forbidden,
+            frame: false,
+        } => out.push("`OVER` with only `PARTITION BY`"),
+        Over::Optional { .. } => out.push("`OVER`"),
+        _ => {}
     }
     out
 }

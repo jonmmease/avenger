@@ -207,11 +207,13 @@ OptionEntry =
 ParamList =
   '(' (Parameter (',' Parameter)* ','?)? ')'
 
-// A table parameter belongs to a table function, and `NOT AGGREGATE` to a parameter of an
-// aggregate function or, beyond GoogleSQL, of a window function: checks of the validation pass.
-/// `name type [NOT AGGREGATE]`
+// A table parameter belongs to a table function, and takes no default, a parameter without a
+// default follows none with one, and `NOT AGGREGATE` belongs to a parameter of an aggregate
+// function or, beyond GoogleSQL, of a window function: checks of the validation pass. The
+// analysis checks that a default is a literal of the parameter's type.
+/// `name type [DEFAULT value] [NOT AGGREGATE]`
 Parameter =
-  Name ParamType ('not' 'aggregate')?
+  Name ParamType ('default' Expr)? ('not' 'aggregate')?
 
 ParamType =
   Type
@@ -970,11 +972,11 @@ CallExpr =
   Path ArgList? OverClause?
 
 // A `*` is a call's only argument: a check of the validation pass.
-/// `([DISTINCT] arguments [{IGNORE | RESPECT} NULLS] [HAVING {MAX | MIN} x] [ORDER BY ...]
-/// [LIMIT n])` of a call, or the arguments of a table function call.
+/// `([DISTINCT] arguments [{IGNORE | RESPECT} NULLS] [WHERE condition] [HAVING {MAX | MIN} x]
+/// [ORDER BY ...] [LIMIT n])` of a call, or the arguments of a table function call.
 ArgList =
-  '(' 'distinct'? StarArg? (Argument (',' Argument)* ','?)? NullTreatment? HavingClause? OrderBy?
-  CallLimit? ')'
+  '(' 'distinct'? StarArg? (Argument (',' Argument)* ','?)? NullTreatment? CallWhere?
+  HavingClause? OrderBy? CallLimit? ')'
 
 Argument =
   Arg
@@ -1005,6 +1007,10 @@ NamedTableArg =
 /// `{IGNORE | RESPECT} NULLS`
 NullTreatment =
   ('ignore' | 'respect') 'nulls'
+
+/// `WHERE condition` of an aggregate call, which selects the rows that the aggregate reads.
+CallWhere =
+  'where' Expr
 
 /// `HAVING {MAX | MIN} expression` of an aggregate call.
 HavingClause =

@@ -340,6 +340,7 @@ pub const EXPRESSIONS: &[&str] = &[
     "IF(a, b, c) AND LEFT(s, 2) = 'ab'",
     "SAFE.PARSE_DATE('%Y', s) IS NULL",
     "ANY_VALUE(x HAVING MAX y) = 1",
+    "SUM(x WHERE y > 1) + COUNT(* WHERE b) + ANY_VALUE(x IGNORE NULLS WHERE b HAVING MIN y) = 1",
     "STRING_AGG(DISTINCT s, ',' IGNORE NULLS ORDER BY s DESC LIMIT 3) = ''",
     "LAST_VALUE(x IGNORE NULLS) OVER (PARTITION BY k ORDER BY t ROWS BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING) > 0",
     "SUM(x) OVER (w RANGE 3 PRECEDING) > 0",
@@ -1132,6 +1133,16 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "CREATE TEMP TABLE FUNCTION f(x INT64 NOT AGGREGATE) AS (FROM t)",
         "belongs to a parameter of an AGGREGATE FUNCTION or of a window function",
         "NOT AGGREGATE",
+    ),
+    (
+        "CREATE TEMP FUNCTION f(x INT64 DEFAULT 1, y INT64) AS (x + y)",
+        "Function parameter with a default value cannot be followed by non-default parameters",
+        "y INT64",
+    ),
+    (
+        "CREATE TEMP TABLE FUNCTION f(t ANY TABLE DEFAULT 1) AS (FROM t)",
+        "a table parameter takes no DEFAULT",
+        "DEFAULT",
     ),
     (
         "CREATE TEMP AGGREGATE FUNCTION f(x INT64) OVER w AS (SUM(x))",

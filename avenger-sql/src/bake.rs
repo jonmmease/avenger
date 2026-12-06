@@ -73,11 +73,14 @@ impl HostCodec for Host {
     }
 
     fn encode_udaf(&self, udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
-        transforms::encode_udaf(udaf).or_else(|| crate::functions::codec::encode_udaf(udaf))
+        (crate::library::codec::encode_udaf(udaf))
+            .or_else(|| transforms::encode_udaf(udaf))
+            .or_else(|| crate::functions::codec::encode_udaf(udaf))
     }
 
     fn decode_udaf(&self, name: &str, bytes: &[u8]) -> Option<Result<Arc<AggregateUDF>>> {
-        (transforms::decode_udaf(name, bytes))
+        (crate::library::codec::decode_udaf(name, bytes))
+            .or_else(|| transforms::decode_udaf(name, bytes))
             .or_else(|| crate::functions::codec::decode_udaf(name, bytes))
     }
 

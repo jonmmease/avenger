@@ -334,6 +334,11 @@ fn a_window_completes_the_clauses_that_its_function_takes() {
         !after_key.iter().any(|k| k == "AS" || k == "WINDOW"),
         "{after_key:?}"
     );
+    // The window of `PERCENTILE_CONT`, an aggregate, takes only a `PARTITION BY`.
+    assert_eq!(
+        keywords("FROM penguins |> EXTEND PERCENTILE_CONT(body_mass_g, 0.5) OVER ($0"),
+        ["PARTITION BY"]
+    );
     // Statements start after a `;`.
     let after_condition = keywords("FROM penguins |> WHERE species = 'Adelie' $0");
     assert!(

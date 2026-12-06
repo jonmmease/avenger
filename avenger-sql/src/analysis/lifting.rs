@@ -38,7 +38,7 @@ use avenger_sql_syntax::{ast, ast::AstNode, TextRange};
 use datafusion::{
     common::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
-        Column, DFSchema, ExprSchema, Result,
+        Column, DFSchema, ExprSchema, Result, ScalarValue,
     },
     logical_expr::{
         expr::{AggregateFunction, ScalarFunction, WindowFunction},
@@ -541,8 +541,9 @@ impl Pass<'_> {
 
     /// Records `mark`, the planned call `name` at `range` of a mark in an item of a pipe
     /// `AGGREGATE` grouped by `groups`, when its channels or its `ORDER BY` hold an aggregate or a
-    /// window, after checking the grain of the call. `written` holds its channel values, and
-    /// `order` the keys of its `ORDER BY` at `order_range`. Returns whether the call has no error.
+    /// window, after checking the grain of the call. `written` holds its channel values, `order`
+    /// the keys of its `ORDER BY` at `order_range`, and `condition` its `WHERE` modifier. Returns
+    /// whether the call has no error.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lift(
         &mut self,
@@ -552,6 +553,7 @@ impl Pass<'_> {
         order: &[SortExpr],
         order_nodes: &[ast::Expr],
         order_range: Option<TextRange>,
+        condition: Option<&ast::CallWhere>,
         groups: Option<&[Expr]>,
         range: TextRange,
     ) -> bool {
@@ -715,6 +717,10 @@ impl Pass<'_> {
             reversed: partitions.reversed,
             aggregating,
             filled: false,
+            condition: condition.and_then(|condition| {
+                let expr = condition.expr()?;
+                Some((condition.syntax().text_range(), expr.syntax().text_range()))
+            }),
         };
         self.liftings.push(Lifting {
             mark: mark.clone(),
@@ -777,11 +783,15 @@ fn replaced(exprs: Vec<Expr>, from: &[Expr], to: &[Expr]) -> Result<Vec<Expr>> {
         .collect()
 }
 
-/// The branch of `lifting` over `input`, grouped by `groups`, aliased `alias`: the windows on the
-/// rows, an aggregate by the groups and the call's keys when the call aggregates, the zero fill of
-/// a stacked path, the windows on the aggregated rows, a projection of each channel's value under
-/// its name, and the mark aggregated by the groups. Its columns are `__group_0`, `__group_1`, and
-/// so on, then `__mark`.
+/// The column of the rows of a branch that its mark reads, beside a row of each group that the
+/// `WHERE` modifier of the call leaves without rows.
+const KEPT: &str = "__kept";
+
+/// The branch of `lifting` over `input`, grouped by `groups`, aliased `alias`: the rows that the
+/// call's `WHERE` modifier selects, the windows on the rows, an aggregate by the groups and the
+/// call's keys when the call aggregates, the zero fill of a stacked path, the windows on the
+/// aggregated rows, a projection of each channel's value under its name, and the mark aggregated
+/// by the groups. Its columns are `__group_0`, `__group_1`, and so on, then `__mark`.
 pub(crate) fn branch(
     input: LogicalPlan,
     groups: &[Expr],
@@ -849,7 +859,16 @@ pub(crate) fn branch(
         true => &["panel"],
         false => &["panel", "position", "series"],
     };
-    let mut plan = input;
+    // The rows that the `WHERE` modifier of the call selects, before the windows and the
+    // aggregates of its channels. The groups without such rows keep their rows of the
+    // aggregate, in which the mark reads no rows, as a mark without statistics does.
+    let restored = (mark.params.filter.is_some() && !groups.is_empty()).then(|| input.clone());
+    let mut plan = match &mark.params.filter {
+        Some(condition) => LogicalPlanBuilder::from(input)
+            .filter(condition.as_ref().clone())?
+            .build()?,
+        None => input,
+    };
     loop {
         let found: Vec<Expr> = (innermost_windows(&parts).into_iter())
             .filter(|window| !late(window))
@@ -947,9 +966,39 @@ pub(crate) fn branch(
     for (index, key) in staged_order.iter().enumerate() {
         projection.push(key.clone().alias(format!("__order_{index}")));
     }
+    let kept = (restored.is_some()).then(|| Expr::Column(Column::from_name(KEPT)));
+    if kept.is_some() {
+        projection.push(lit(true).alias(KEPT));
+    }
     let projected = LogicalPlanBuilder::from(plan)
         .project(projection)?
         .build()?;
+    // A row of each group of the input, which the mark does not read, beside the rows that it
+    // reads.
+    let projected = match restored {
+        Some(input) => {
+            let keys = LogicalPlanBuilder::from(input)
+                .aggregate(groups.to_vec(), Vec::<Expr>::new())?
+                .build()?;
+            let fields = projected.schema().fields();
+            let mut row: Vec<Expr> = (keys.schema().columns().into_iter().enumerate())
+                .map(|(index, column)| Expr::Column(column).alias(format!("__group_{index}")))
+                .collect();
+            // A value of each column that the mark does not read, which keeps whether the column
+            // can be `NULL`.
+            for field in &fields[groups.len()..fields.len() - 1] {
+                let value = match field.is_nullable() {
+                    true => ScalarValue::try_from(field.data_type())?,
+                    false => ScalarValue::new_default(field.data_type())?,
+                };
+                row.push(Expr::Literal(value, None).alias(field.name()));
+            }
+            row.push(lit(false).alias(KEPT));
+            let keys = LogicalPlanBuilder::from(keys).project(row)?.build()?;
+            LogicalPlanBuilder::from(projected).union(keys)?.build()?
+        }
+        None => projected,
+    };
     // The call over the projection's columns.
     let column = |value: &Expr| -> Option<Expr> {
         (named.iter())
@@ -973,7 +1022,7 @@ pub(crate) fn branch(
         mark.func.clone(),
         args,
         mark.params.distinct,
-        mark.params.filter.clone(),
+        kept.map(Box::new),
         order_by,
         mark.params.null_treatment,
     ));

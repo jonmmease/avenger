@@ -9,12 +9,12 @@ use avenger_format_datetime_googlesql::{Kind, Locale, Zone};
 use avenger_format_locales_d3::DateTimeLocaleSpec;
 use datafusion::{
     common::{exec_datafusion_err, Result},
-    logical_expr::ScalarUDF,
+    logical_expr::{AggregateUDF, ScalarUDF},
 };
 use prost::Message;
 
 use super::{
-    bytes, cast_string, datetime_format, encoding, error, interval, like, re2, string,
+    bytes, cast_string, datetime_format, encoding, error, interval, like, percentile, re2, string,
     string_format, subquery,
 };
 
@@ -193,6 +193,23 @@ pub(crate) fn decode_udf(name: &str, bytes: &[u8]) -> Option<Result<Arc<ScalarUD
         _ => return stateless().into_iter().find(|f| f.name() == name).map(Ok),
     };
     Some(decoded)
+}
+
+/// The bytes of the state of `udaf`, when it is one of the library's aggregates: whether a
+/// percentile respects the `NULL`s.
+pub(crate) fn encode_udaf(udaf: &AggregateUDF) -> Option<Result<Vec<u8>>> {
+    let inner = udaf.inner().as_ref() as &dyn Any;
+    let percentile = inner.downcast_ref::<percentile::Percentile>()?;
+    Some(Ok(vec![u8::from(percentile.respect_nulls)]))
+}
+
+/// The library's aggregate named `name` with the state `bytes`, when the library has one.
+pub(crate) fn decode_udaf(name: &str, bytes: &[u8]) -> Option<Result<Arc<AggregateUDF>>> {
+    let kind = percentile::Kind::of(name)?;
+    Some(match bytes {
+        [respect_nulls @ (0 | 1)] => Ok(percentile::udaf(kind, *respect_nulls == 1)),
+        _ => Err(invalid(format!("the state of {name}"))),
+    })
 }
 
 #[cfg(test)]

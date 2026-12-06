@@ -207,6 +207,7 @@ impl Pass<'_> {
             let clauses = list.distinct_kw().is_some()
                 || list.star_arg().is_some()
                 || list.null_treatment().is_some()
+                || list.call_where().is_some()
                 || list.order_by().is_some()
                 || list.having_clause().is_some()
                 || list.call_limit().is_some();
@@ -400,6 +401,13 @@ impl Pass<'_> {
             return rows.fail();
         };
         let path_range = path.syntax().text_range();
+        if let Some(condition) = op.arg_list().and_then(|list| list.call_where()) {
+            self.error(
+                condition.syntax().text_range(),
+                "WHERE modifier is not supported for non-aggregate function calls",
+            );
+            return rows.fail();
+        }
         // A temporary or module table function takes the pipe input as its first argument.
         let function = (self.temp_function(&names))
             .filter(|function| function.kind == super::script::Kind::Table);

@@ -191,6 +191,22 @@ impl Pass<'_> {
         range: TextRange,
     ) -> Option<Expr> {
         let list = call.arg_list();
+        let clauses = list.as_ref().is_some_and(|list| {
+            list.distinct_kw().is_some()
+                || list.star_arg().is_some()
+                || list.null_treatment().is_some()
+                || list.call_where().is_some()
+                || list.order_by().is_some()
+                || list.having_clause().is_some()
+                || list.call_limit().is_some()
+        });
+        if clauses || call.over_clause().is_some() {
+            self.error(
+                range,
+                "selected takes its selection and named arguments, and no other clause",
+            );
+            return None;
+        }
         let args = self.arguments(list.iter().flat_map(|list| list.arguments()), "selected")?;
         let reference = match args.positional.as_slice() {
             [(value, _)] => single_name(value),
