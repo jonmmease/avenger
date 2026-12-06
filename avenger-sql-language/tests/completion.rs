@@ -317,6 +317,33 @@ fn a_window_name_completes_from_the_window_clause() {
 }
 
 #[test]
+fn a_window_functions_body_completes_the_window_of_its_call() {
+    // The body's `OVER` takes the name of the declaration's, alone or with a frame.
+    for text in [
+        "CREATE TEMP FUNCTION f(v FLOAT64) OVER w AS (LAG(v) OVER $0)",
+        "CREATE TEMP FUNCTION f(v FLOAT64) OVER w AS (SUM(v) OVER ($0 ROWS UNBOUNDED PRECEDING))",
+    ] {
+        let (completions, _) = complete(text);
+        assert_eq!(
+            labels(&completions, CompletionKind::Window),
+            ["w"],
+            "{text}"
+        );
+    }
+    // The declaration's own `OVER` names the window, and a scalar function's body has none.
+    for text in [
+        "CREATE TEMP FUNCTION f(v FLOAT64) OVER $0 AS (v)",
+        "CREATE TEMP FUNCTION f(v FLOAT64) AS (LAG(v) OVER $0)",
+    ] {
+        let (completions, _) = complete(text);
+        assert!(
+            labels(&completions, CompletionKind::Window).is_empty(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn a_name_in_the_middle_of_a_word_replaces_the_whole_word() {
     let (document, offset) = at_cursor("FROM penguins |> WHERE bod$0y_mass_g > 1");
     let completions = document.completions(offset);

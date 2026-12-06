@@ -1430,8 +1430,25 @@ fn keyword(kind: SyntaxKind) -> String {
     }
 }
 
-/// The named windows of the `WINDOW` clause of the operator that holds `before`.
+/// The named windows of the `WINDOW` clause of the operator that holds `before`, and in the body of
+/// a window function, the window of its call.
 fn windows(before: &SyntaxToken, items: &mut Items) {
+    // The `OVER` of the declaration names the window, so it offers no name.
+    let declaring =
+        (before.parent_ancestors()).any(|node| node.kind() == SyntaxKind::CALLER_WINDOW);
+    let caller = (before.parent_ancestors())
+        .find_map(ast::CreateFunctionStmt::cast)
+        .and_then(|create| create.caller_window())
+        .and_then(|window| window.name())
+        .and_then(|name| name.text());
+    if let (false, Some(name)) = (declaring, caller) {
+        items.simple(
+            name,
+            CompletionKind::Window,
+            Some("the window of the call".to_string()),
+            rank::VARIABLE,
+        );
+    }
     let Some(clause) = (before.parent_ancestors())
         .find(|node| {
             matches!(
