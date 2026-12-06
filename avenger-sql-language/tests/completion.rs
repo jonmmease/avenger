@@ -231,6 +231,45 @@ fn keywords_complete_operators_and_statements() {
 }
 
 #[test]
+fn group_rows_completes_where_a_subquery_reads_the_rows_of_a_group() {
+    let keywords = |text: &str| {
+        let (completions, _) = complete(text);
+        let keywords = labels(&completions, CompletionKind::Keyword);
+        let group: Vec<String> = (keywords.iter())
+            .filter(|keyword| keyword.starts_with("GROUP"))
+            .map(|keyword| keyword.to_string())
+            .collect();
+        group
+    };
+    for text in [
+        "FROM penguins |> AGGREGATE (FROM $0) AS n GROUP BY species",
+        "FROM penguins |> AGGREGATE ARRAY(FROM $0) AS n GROUP BY species",
+        "FROM penguins |> AGGREGATE EXISTS(FROM $0) AS n GROUP BY species",
+        "CREATE TEMP AGGREGATE FUNCTION f(v INT64) AS ((FROM $0))",
+    ] {
+        assert_eq!(keywords(text), ["GROUP ROWS"], "{text}");
+    }
+    // Not the source of a query, of a subquery of another clause, of an argument, of a subquery
+    // of the subquery, after a comma or a join, or in the body of a scalar function.
+    for text in [
+        "FROM $0",
+        "FROM penguins |> WHERE EXISTS(FROM $0)",
+        "FROM penguins |> AGGREGATE SUM((FROM $0)) AS n GROUP BY species",
+        "FROM penguins |> AGGREGATE (FROM t |> WHERE EXISTS(FROM $0)) AS n GROUP BY species",
+        "FROM penguins, $0",
+        "FROM penguins |> JOIN $0",
+        "CREATE TEMP FUNCTION f(v INT64) AS ((FROM $0))",
+    ] {
+        assert_eq!(keywords(text), Vec::<String>::new(), "{text}");
+    }
+    // `GROUP BY` still completes in an aggregate.
+    assert_eq!(
+        keywords("FROM penguins |> AGGREGATE COUNT(*) AS n $0"),
+        ["GROUP BY"]
+    );
+}
+
+#[test]
 fn a_variable_completes_after_its_declare() {
     let text = "DECLARE lo INT64 DEFAULT 1;\nFROM penguins |> WHERE body_mass_g > $0;\nDECLARE hi INT64 DEFAULT 2";
     let (completions, _) = complete(text);

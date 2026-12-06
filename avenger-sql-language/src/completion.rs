@@ -314,7 +314,14 @@ impl Document {
                         .as_ref()
                         .is_none_or(|before| self.keyword_fits(kind, before))
                     {
-                        items.simple(keyword(kind), CompletionKind::Keyword, None, rank::KEYWORD)
+                        // After `FROM`, `GROUP` starts the source `GROUP ROWS`, not `GROUP BY`.
+                        let text = match before.as_ref().map(SyntaxToken::kind) {
+                            Some(SyntaxKind::FROM_KW) if kind == SyntaxKind::GROUP_KW => {
+                                "GROUP ROWS".to_string()
+                            }
+                            _ => keyword(kind),
+                        };
+                        items.simple(text, CompletionKind::Keyword, None, rank::KEYWORD)
                     }
                 }
                 // A `PIVOT` takes the call of an aggregate, which no word of an expression starts,
@@ -946,6 +953,20 @@ impl Document {
             }
         }
         match kind {
+            // `GROUP` after `FROM` starts `GROUP ROWS`. A source after a comma or a join can't
+            // be `GROUP ROWS`, so a `GROUP` there fits no source and no `GROUP BY`.
+            SyntaxKind::GROUP_KW if before.kind() == SyntaxKind::FROM_KW => group_rows_fit(before),
+            SyntaxKind::GROUP_KW => !(before.parent_ancestors())
+                .take_while(|node| node.kind() != SyntaxKind::QUERY)
+                .any(|node| {
+                    matches!(
+                        node.kind(),
+                        SyntaxKind::FROM_CLAUSE
+                            | SyntaxKind::JOIN
+                            | SyntaxKind::PAREN_JOIN
+                            | SyntaxKind::PIPE_JOIN
+                    )
+                }),
             // A `PIVOT` takes the call of an aggregate, which `NOT` doesn't start.
             SyntaxKind::NOT_KW => (self.model().place_at(before.text_range().end()))
                 .is_none_or(|place| place.kind != PlaceKind::Pivot),
@@ -1414,6 +1435,42 @@ fn struct_fields(ty: &DataType) -> Option<Vec<(String, String)>> {
         ),
         _ => None,
     }
+}
+
+/// Whether the `FROM` `before` can take the source `GROUP ROWS`: the `FROM` of a scalar, `ARRAY`,
+/// or `EXISTS` subquery in an item of a pipe `AGGREGATE`, outside the arguments of calls, or in the
+/// body of a SQL aggregate function, and not in a subquery of such a subquery.
+fn group_rows_fit(before: &SyntaxToken) -> bool {
+    let subquery = (before.parent())
+        .filter(|clause| clause.kind() == SyntaxKind::FROM_CLAUSE)
+        .and_then(|clause| clause.parent())
+        .filter(|query| query.kind() == SyntaxKind::QUERY)
+        .and_then(|query| query.parent())
+        .filter(|paren| paren.kind() == SyntaxKind::PAREN_QUERY)
+        .and_then(|paren| paren.parent())
+        .filter(|expr| {
+            matches!(
+                expr.kind(),
+                SyntaxKind::SUBQUERY_EXPR
+                    | SyntaxKind::ARRAY_SUBQUERY_EXPR
+                    | SyntaxKind::EXISTS_EXPR
+            )
+        });
+    let Some(subquery) = subquery else {
+        return false;
+    };
+    for node in subquery.ancestors().skip(1) {
+        match node.kind() {
+            SyntaxKind::AGGREGATE_ITEM => return true,
+            SyntaxKind::CREATE_FUNCTION_STMT => {
+                return ast::CreateFunctionStmt::cast(node)
+                    .is_some_and(|create| create.aggregate_kw().is_some())
+            }
+            SyntaxKind::QUERY | SyntaxKind::ARG_LIST => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The text of the keyword of `kind`, such as `BY` for `BY_KW`, with the `BY` that always follows
