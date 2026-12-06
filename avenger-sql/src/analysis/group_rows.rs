@@ -134,6 +134,43 @@ fn direct(source: &SyntaxNode) -> bool {
     })
 }
 
+/// The pipe operator before the name `at` in the query over `GROUP ROWS` around it that drops
+/// the column `name`: the last one before it that gives new columns, or a `DROP` or a `RENAME`
+/// of the name.
+pub(super) fn dropping_operator(at: &SyntaxNode, name: &str) -> Option<&'static str> {
+    use SyntaxKind::*;
+    let reads_group_rows = |query: &SyntaxNode| {
+        (query.children()).any(|from| {
+            from.kind() == FROM_CLAUSE
+                && from
+                    .children()
+                    .any(|source| source.kind() == GROUP_ROWS_SOURCE)
+        })
+    };
+    let op = (at.ancestors()).find(|node| {
+        node.parent()
+            .is_some_and(|query| query.kind() == QUERY && reads_group_rows(&query))
+    })?;
+    let names = |op: &SyntaxNode| {
+        (op.descendants_with_tokens())
+            .filter_map(|element| element.into_token())
+            .any(|token| token.text().trim_matches('`').eq_ignore_ascii_case(name))
+    };
+    std::iter::successors(op.prev_sibling(), SyntaxNode::prev_sibling).find_map(|op| {
+        match op.kind() {
+            PIPE_SELECT => Some("pipe SELECT"),
+            PIPE_AGGREGATE => Some("pipe AGGREGATE"),
+            PIPE_PIVOT => Some("pipe PIVOT"),
+            PIPE_UNPIVOT => Some("pipe UNPIVOT"),
+            PIPE_CALL => Some("pipe CALL"),
+            PIPE_MATCH_RECOGNIZE => Some("pipe MATCH_RECOGNIZE"),
+            PIPE_DROP if names(&op) => Some("pipe DROP"),
+            PIPE_RENAME if names(&op) => Some("pipe RENAME"),
+            _ => None,
+        }
+    })
+}
+
 impl Pass<'_> {
     /// Begins the frame of the items of an aggregate over `input` by the group expressions
     /// `keys`.

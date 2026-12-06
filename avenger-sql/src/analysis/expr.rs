@@ -908,9 +908,13 @@ impl Pass<'_> {
                 return None;
             }
             if self.group_rows_param(&first) {
+                let op = super::group_rows::dropping_operator(refs[0].syntax(), &first)
+                    .map_or("an operator of the subquery".to_string(), |op| {
+                        format!("the {op}")
+                    });
                 self.report(refs[0].syntax().text_range(), format!("Unrecognized name: {first}"))
                     .help(format!(
-                        "inside a subquery over GROUP ROWS, `{first}` is a column of the rows of the call, which an operator of the subquery before this place drops"
+                        "inside a subquery over GROUP ROWS, `{first}` is a column of the rows of the call, which {op} before this place drops"
                     ));
                 return None;
             }

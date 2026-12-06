@@ -392,7 +392,12 @@ FROM penguins
 FROM penguins
 |> AGGREGATE
   COUNT(*) AS n,
-  ARRAY(FROM GROUP ROWS |> WHERE body_mass_g > 4500 |> SELECT DISTINCT island |> ORDER BY island) AS heavy_islands,
+  ARRAY(
+    FROM GROUP ROWS
+    |> WHERE body_mass_g > 4500
+    |> SELECT DISTINCT island
+    |> ORDER BY island
+  ) AS heavy_islands,
   EXISTS(FROM GROUP ROWS AS p |> WHERE p.sex IS NULL) AS has_unknown_sex
   GROUP BY species
 ```

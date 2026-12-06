@@ -366,12 +366,30 @@ fn the_errors_of_group_rows_in_an_aggregate_function() {
         assert_eq!(found, message, "{text}");
         assert_eq!(found_at, at, "{text}");
     }
-    let analysis = pass::analysis(
-        "CREATE TEMP AGGREGATE FUNCTION f(name STRING, amount INT64) AS (\
-         (FROM GROUP ROWS |> SELECT name |> WHERE amount > 0 |> AGGREGATE COUNT(*)));",
-    );
-    let help = analysis.diagnostics[0].help.as_deref().unwrap_or_default();
-    assert!(help.contains("an operator of the subquery"), "{help}");
+}
+
+#[test]
+fn the_help_of_a_dropped_parameter_names_the_operator() {
+    for (text, op) in [
+        (
+            "|> SELECT name |> WHERE amount > 0 |> AGGREGATE COUNT(*)",
+            "the pipe SELECT",
+        ),
+        (
+            "|> DROP amount |> LIMIT 1 |> AGGREGATE SUM(amount)",
+            "the pipe DROP",
+        ),
+    ] {
+        let text = format!(
+            "CREATE TEMP AGGREGATE FUNCTION f(name STRING, amount INT64) AS ((FROM GROUP ROWS {text}));"
+        );
+        let analysis = pass::analysis(&text);
+        let help = analysis.diagnostics[0].help.as_deref().unwrap_or_default();
+        assert!(
+            help.contains(&format!("which {op} before this place drops")),
+            "{text}: {help}"
+        );
+    }
 }
 
 #[test]
