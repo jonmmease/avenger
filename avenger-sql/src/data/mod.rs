@@ -42,8 +42,8 @@ use datafusion::{
 pub(crate) use lowering::script_tables;
 pub use lowering::{lower, schema_name, LoweringError, Registered, Registration, ScriptTables};
 pub(crate) use options::{
-    column_list, declares_selection, description, file_options, selection_options, set_description,
-    ColumnDef, FileStatement,
+    column_list, declares_selection, description, file_options, function_options,
+    selection_options, set_description, ColumnDef, FileStatement, FunctionOptions,
 };
 pub use options::{
     file_option, option_format, option_literals, option_places, options_description,

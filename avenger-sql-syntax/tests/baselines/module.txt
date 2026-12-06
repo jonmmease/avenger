@@ -1,4 +1,4 @@
-MODULE@0..289
+MODULE@0..361
   MODULE_STMT@0..53
     MODULE_KW@0..6 "MODULE"
     WHITESPACE@6..7 " "
@@ -159,3 +159,63 @@ MODULE@0..289
           R_PAREN@286..287 ")"
       R_PAREN@287..288 ")"
   SEMICOLON@288..289 ";"
+  WHITESPACE@289..290 "\n"
+  CREATE_FUNCTION_STMT@290..360
+    CREATE_KW@290..296 "CREATE"
+    WHITESPACE@296..297 " "
+    PUBLIC_KW@297..303 "PUBLIC"
+    WHITESPACE@303..304 " "
+    FUNCTION_KW@304..312 "FUNCTION"
+    WHITESPACE@312..313 " "
+    PATH@313..319
+      NAME_REF@313..319
+        WORD@313..319 "change"
+    PARAM_LIST@319..330
+      L_PAREN@319..320 "("
+      PARAMETER@320..329
+        NAME@320..321
+          WORD@320..321 "v"
+        WHITESPACE@321..322 " "
+        NAMED_TYPE@322..329
+          NAME_REF@322..329
+            WORD@322..329 "FLOAT64"
+      R_PAREN@329..330 ")"
+    WHITESPACE@330..331 " "
+    CALLER_WINDOW@331..337
+      OVER_KW@331..335 "OVER"
+      WHITESPACE@335..336 " "
+      NAME@336..337
+        WORD@336..337 "w"
+    WHITESPACE@337..338 " "
+    FUNCTION_BODY@338..360
+      AS_KW@338..340 "AS"
+      WHITESPACE@340..341 " "
+      L_PAREN@341..342 "("
+      BIN_EXPR@342..359
+        PATH_EXPR@342..343
+          PATH@342..343
+            NAME_REF@342..343
+              WORD@342..343 "v"
+        WHITESPACE@343..344 " "
+        MINUS@344..345 "-"
+        WHITESPACE@345..346 " "
+        CALL_EXPR@346..359
+          PATH@346..349
+            NAME_REF@346..349
+              WORD@346..349 "LAG"
+          ARG_LIST@349..352
+            L_PAREN@349..350 "("
+            ARG@350..351
+              PATH_EXPR@350..351
+                PATH@350..351
+                  NAME_REF@350..351
+                    WORD@350..351 "v"
+            R_PAREN@351..352 ")"
+          WHITESPACE@352..353 " "
+          OVER_CLAUSE@353..359
+            OVER_KW@353..357 "OVER"
+            WHITESPACE@357..358 " "
+            NAME_REF@358..359
+              WORD@358..359 "w"
+      R_PAREN@359..360 ")"
+  SEMICOLON@360..361 ";"

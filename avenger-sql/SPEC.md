@@ -22,7 +22,8 @@ FROM penguins
 - `CREATE TEMP TABLE t AS (query)`, or `CREATE TEMP TABLE t (columns)`, names a table for the statements after it.
 - `CREATE TEMP TABLE t (columns) OPTIONS (every = 1000) AS (query)` runs the statement on a schedule, as a `SET` with `every` does, with the same options, and the table holds the rows of its latest run between the runs. "Tables on a schedule" below describes it.
 - `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO} TEMP TABLE` name a table of files for the statements after it, as in a data script below.
-- `CREATE TEMP [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query.
+- `CREATE TEMP [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query. A parameter of an aggregate function with `NOT AGGREGATE` takes one value for the call: a literal, a variable, or a query parameter.
+- `CREATE TEMP FUNCTION f(params) OVER w AS (...)` defines a window function, beyond GoogleSQL, and "Window functions" below describes it.
 - `IMPORT MODULE path [AS alias]` imports the public functions and constants of a module that the catalog holds. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions and constants.
 - Query parameters are `@name`.
 - `OPTIONS (description = '...')` describes a definition, and an editor shows the description on its names: after the name of `MODULE`, a function's `RETURNS` or body, a `DECLARE`'s type, as `DECLARE k INT64 OPTIONS (description = 'The least mass') DEFAULT 1`, and the value of `CREATE CONSTANT`. A `DECLARE` other than a selection's and a `CREATE CONSTANT` take `OPTIONS` beyond GoogleSQL. `description` is their one option, and a selection's other option is `resolution`.
@@ -112,6 +113,30 @@ FROM orders AS o JOIN customers AS c USING (customer_id)
 - Names are case-insensitive. Quote a name that is a reserved word, or has dashes outside a table path, in backticks.
 - A call can name its arguments, as in `f(x, step => 2)`. A parameter keeps its name when it is a reserved word, as `range` of `scale` does, by two rules beyond GoogleSQL. A word that `=>` follows is an argument's name, reserved or not. `SELECT` and `INTERVAL` that `(` follows are calls, as `select(...)` and `interval(...)` are, except that `INTERVAL (x) DAY` is an interval literal, since a date part follows the parentheses.
 - GoogleSQL's syntax outside the subset, such as DDL and DML statements, is an error that names it as unsupported.
+
+## Window functions
+
+A function whose parameters an `OVER` clause follows is a window function, beyond GoogleSQL. The clause names the window of each call, and the body's window calls read that window.
+
+```sql
+CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
+AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
+
+FROM penguins
+|> SELECT
+  species,
+  bill_length_mm,
+  index_to_first(body_mass_g) OVER (PARTITION BY species ORDER BY bill_length_mm) AS indexed,
+```
+
+- A call takes `OVER`, with a `PARTITION BY` and an `ORDER BY` or the name of a window of its query, and no frame. The body takes them in place of `w`, so the call gives the rows of the body written out in the query. In a mark's channel, a call takes its own `PARTITION BY` and `ORDER BY`, or a window of the mark call, `panel`, `position`, or `series`, as in `index_to_first(COUNT(*)) OVER series`, which gives its partition and always its order, so every window call of the body reads the same rows in the same order. A scalar function takes no `OVER`, and an aggregate or a table function has no `OVER` clause.
+- `OPTIONS (mark_window = 'position')` gives the window of a call without `OVER` in a mark's channel: `panel`, `position`, or `series`, as `stack(COUNT(*))` takes `position`. A function that stacks its rows, with `mark_window = 'position'`, is called as `my_stack(COUNT(*))` in `mark_bar(x => species, y => my_stack(COUNT(*)), color => island)`. Outside a mark's channel, a call takes `OVER`, and an explicit `OVER` takes the place of the option. The option is an error on a function that is not a window function.
+- `OPTIONS (mark_title = 'v')` on a function names the parameter whose argument titles a call in a mark's channel, as the argument of `stack` titles `stack(COUNT(*))` `COUNT(*)`: with it, `my_stack(COUNT(*))` is titled `COUNT(*)`, whether the argument is positional or named. It applies to every function but a table function, and it names a parameter that is not `NOT AGGREGATE`. Titles of text apply in a mark call whose channels compute statistics. A mark call without statistics names its columns by their planned values.
+- A window call of the body takes `OVER w`, or `OVER (w frame)`, which adds a frame. Its own `PARTITION BY` or `ORDER BY`, a call without `OVER`, and a window call in an argument of another window call are errors. An aggregate, `FIRST_VALUE`, and `LAST_VALUE` take a frame, since the default frame of a window with an `ORDER BY` ends at each row.
+- A body can call other window functions with `OVER w`. A module's `PUBLIC` window function is called through its import, as other functions are.
+- A parameter with `NOT AGGREGATE` takes one value for the call: a literal, a variable, or a query parameter. The offset and the default of `LAG` and `LEAD`, the count of `NTILE`, and a frame bound take only such a parameter, so `pct_change(v FLOAT64, periods INT64 NOT AGGREGATE) OVER w AS ((v - LAG(v, periods) OVER w) / LAG(v, periods) OVER w)` takes `periods` from a literal or a variable. A frame bound takes an integer literal, so a variable for a parameter that is a frame bound is an error. A `CASE` or an `IF` on a variable computes the windows of every branch.
+- An error of the body at a call, as `LAG` without `ORDER BY`, is reported at the call with the function's name, as `In pct_change: ...`.
+- `INFORMATION_SCHEMA.ROUTINES` gives a window function the `routine_type` `WINDOW FUNCTION`.
 
 ## Trailing commas
 

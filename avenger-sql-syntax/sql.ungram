@@ -121,8 +121,16 @@ CreateTableStmt =
 /// [RETURNS type] [OPTIONS (...)] AS body [OPTIONS (...)]`
 CreateFunctionStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
-  ('aggregate' | 'table')? 'function' ('if' 'not' 'exists')? Path ParamList ReturnsClause?
-  (Options FunctionBody | FunctionBody Options?)
+  ('aggregate' | 'table')? 'function' ('if' 'not' 'exists')? Path ParamList CallerWindow?
+  ReturnsClause? (Options FunctionBody | FunctionBody Options?)
+
+// GoogleSQL has no window functions of SQL. avenger-sql's `OVER name` after the parameters makes
+// a `CREATE FUNCTION` a window function, whose body reads the window of its call by the name, as
+// a query reads a named window. An aggregate or a table function takes none: a check of the
+// validation pass.
+/// `OVER name`, the caller's window of a window function.
+CallerWindow =
+  'over' Name
 
 // GoogleSQL's `CREATE CONSTANT` takes no `OPTIONS`. avenger-sql takes them after the value, as
 // `CREATE FUNCTION` takes them after its body, for a constant's description.
@@ -200,7 +208,7 @@ ParamList =
   '(' (Parameter (',' Parameter)* ','?)? ')'
 
 // A table parameter belongs to a table function, and `NOT AGGREGATE` to a parameter of an
-// aggregate function: checks of the validation pass.
+// aggregate function or, beyond GoogleSQL, of a window function: checks of the validation pass.
 /// `name type [NOT AGGREGATE]`
 Parameter =
   Name ParamType ('not' 'aggregate')?

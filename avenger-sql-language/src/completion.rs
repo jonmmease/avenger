@@ -901,12 +901,16 @@ impl Document {
             }
         }
         let aggregates = place.is_some_and(|place| place.aggregates || place.windows);
+        let windows = place.is_some_and(|place| place.windows);
         for create in temporary_functions(&self.text, root, start) {
-            let (takes, role) = match create.function_kind() {
-                ast::FunctionKind::Scalar => (true, FunctionRole::Scalar),
-                ast::FunctionKind::Aggregate => (aggregates, FunctionRole::Aggregate),
-                ast::FunctionKind::Table => (false, FunctionRole::Table),
+            let kind = create.function_kind();
+            let takes = match kind {
+                ast::FunctionKind::Scalar => true,
+                ast::FunctionKind::Aggregate => aggregates,
+                ast::FunctionKind::Window => windows,
+                ast::FunctionKind::Table => false,
             };
+            let role = FunctionRole::from(kind);
             if takes {
                 items.extend_temporary(&create, role);
             }
@@ -1426,8 +1430,25 @@ fn keyword(kind: SyntaxKind) -> String {
     }
 }
 
-/// The named windows of the `WINDOW` clause of the operator that holds `before`.
+/// The named windows of the `WINDOW` clause of the operator that holds `before`, and in the body of
+/// a window function, the window of its call.
 fn windows(before: &SyntaxToken, items: &mut Items) {
+    // The `OVER` of the declaration names the window, so it offers no name.
+    let declaring =
+        (before.parent_ancestors()).any(|node| node.kind() == SyntaxKind::CALLER_WINDOW);
+    let caller = (before.parent_ancestors())
+        .find_map(ast::CreateFunctionStmt::cast)
+        .and_then(|create| create.caller_window())
+        .and_then(|window| window.name())
+        .and_then(|name| name.text());
+    if let (false, Some(name)) = (declaring, caller) {
+        items.simple(
+            name,
+            CompletionKind::Window,
+            Some("the window of the call".to_string()),
+            rank::VARIABLE,
+        );
+    }
     let Some(clause) = (before.parent_ancestors())
         .find(|node| {
             matches!(

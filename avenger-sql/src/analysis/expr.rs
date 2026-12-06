@@ -35,6 +35,7 @@ use super::{
     lifting,
     model::{self, CallForm, Definition, EnumValue, FieldBase, PlaceKind},
     rows::{Col, RangeVar, Rows},
+    script::CallerWindow,
     selection_checks::Owner,
     Pass,
 };
@@ -1759,6 +1760,8 @@ impl Pass<'_> {
                 role: function.role(),
                 definition: None,
                 description: None,
+                mark_window: None,
+                mark_title: None,
             },
         );
         if function.name == "lump" {
@@ -2086,7 +2089,9 @@ impl Pass<'_> {
                             node: lifting::channel_node(&value, &channel),
                             value: lifting::channel_value(&expr).clone(),
                             range: value.syntax().text_range(),
-                            text: lifting::channel_title(&value, &channel, self.library),
+                            text: lifting::channel_title(&value, &channel, &|call| {
+                                self.titling_argument(call)
+                            }),
                             full: lifting::channel_text(&value, &channel),
                             channel,
                         });
@@ -2582,6 +2587,9 @@ impl Pass<'_> {
             ..scope
         };
         self.place(range, PlaceKind::OrderKey, &keys, None);
+        if let Some(caller) = self.caller_window.clone() {
+            return self.caller_over(over, name, clause, scope, &caller);
+        }
         // A window in a mark's channel can add to `panel`, `position`, or `series`, the windows of
         // the call, which the branch of the call resolves.
         let mut named: Option<String> = None;
@@ -2656,6 +2664,100 @@ impl Pass<'_> {
         Some(Window {
             partition,
             order,
+            frame,
+        })
+    }
+
+    /// The window of an `OVER` clause in the body of a window function, which reads the window of
+    /// the function's call, `caller`, by its name, and adds a frame to it. A call of a function
+    /// that takes a frame gives one, since the call's `ORDER BY` would otherwise end its default
+    /// frame at each row.
+    fn caller_over(
+        &mut self,
+        over: &ast::OverClause,
+        name: &str,
+        clause: Over,
+        scope: Scope,
+        caller: &CallerWindow,
+    ) -> Option<Window> {
+        let range = over.syntax().text_range();
+        let window = &caller.name;
+        let spec = over.window_spec();
+        let named = match &spec {
+            Some(spec) => spec.name_ref(),
+            None => over.name_ref(),
+        };
+        let reads_caller = (named.and_then(|named| named.text()))
+            .is_some_and(|text| text.eq_ignore_ascii_case(window));
+        if !reads_caller {
+            self.report(
+                range,
+                format!(
+                    "A window call in the body of a window function reads the window of its call, {window}"
+                ),
+            )
+            .help(format!(
+                "write `OVER {window}`, or `OVER ({window} ROWS BETWEEN ...)` to add a frame"
+            ));
+            return None;
+        }
+        if let Some(spec) = &spec {
+            if spec.partition_by().is_some() || spec.order_by().is_some() {
+                self.report(
+                    spec.syntax().text_range(),
+                    format!(
+                        "A window in the body of a window function adds only a frame to {window}"
+                    ),
+                )
+                .help("the call of a window function gives its PARTITION BY and ORDER BY");
+                return None;
+            }
+        }
+        let (order_need, frame_allowed) = match clause {
+            Over::Required { order_by, frame } => (order_by, frame),
+            _ => (Need::Allowed, true),
+        };
+        let frame = match spec.as_ref().and_then(|spec| spec.frame()) {
+            Some(frame) if !frame_allowed => {
+                self.error(
+                    frame.syntax().text_range(),
+                    format!("Window framing clause is not allowed for analytic function {name}"),
+                );
+                return None;
+            }
+            Some(frame) => self.frame(&frame, scope)?,
+            None if frame_allowed => {
+                self.report(
+                    range,
+                    format!("{name} over the window of a window function's call takes a frame"),
+                )
+                .help(format!(
+                    "an ORDER BY of the call would end its default frame at each row: write `OVER ({window} ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)` for the whole partition, or `OVER ({window} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` for the rows up to each row"
+                ));
+                return None;
+            }
+            None => WindowFrame::new((!caller.order.is_empty()).then_some(false)),
+        };
+        match order_need {
+            Need::Required if caller.order.is_empty() => {
+                self.error(
+                    range,
+                    format!("Window ORDER BY is required for analytic function {name}"),
+                );
+                return None;
+            }
+            Need::Forbidden if !caller.order.is_empty() && !caller.at_create => {
+                self.error(
+                    range,
+                    format!("Window ORDER BY is not allowed for analytic function {name}"),
+                );
+                return None;
+            }
+            _ => {}
+        }
+        Some(Window {
+            partition: caller.partition.clone(),
+            order: caller.order.clone(),
             frame,
         })
     }
@@ -2851,12 +2953,21 @@ impl Pass<'_> {
         let expr = bound.expr()?;
         let range = expr.syntax().text_range();
         let value = self.expr(&expr, scope)?;
-        let Expr::Literal(ScalarValue::Int64(Some(n)), _) = value else {
-            self.error(
-                range,
-                "avenger-sql takes the bounds of a window frame as integer literals",
-            );
-            return None;
+        let n = match value {
+            Expr::Literal(ScalarValue::Int64(Some(n)), _) => n,
+            // A `NOT AGGREGATE` parameter of a window function, whose call gives the literal.
+            Expr::Placeholder(_) if self.caller_window.as_ref().is_some_and(|c| c.at_create) => 0,
+            _ => {
+                let in_window_function = self.caller_window.is_some();
+                let diagnostic = self.report(
+                    range,
+                    "avenger-sql takes the bounds of a window frame as integer literals",
+                );
+                if in_window_function {
+                    diagnostic.help("a NOT AGGREGATE parameter of a window function in a frame bound takes an integer literal");
+                }
+                return None;
+            }
         };
         if n < 0 {
             self.error(range, "Window frame offset must be non-negative");
@@ -2970,7 +3081,7 @@ fn outer_reference(expr: Expr, schema: Option<&DFSchema>) -> Option<Expr> {
 /// The `OVER` clause of a window call.
 pub(crate) struct Window {
     pub partition: Vec<Expr>,
-    order: Vec<SortExpr>,
+    pub order: Vec<SortExpr>,
     frame: WindowFrame,
 }
 

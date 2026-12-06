@@ -29,7 +29,8 @@
 //! The three windows of a call, `panel`, `position`, and `series`, partition by the groups, and
 //! by the position keys or the series keys. A window over one of them that reads the order of its
 //! rows takes the window's default order after its own, where GoogleSQL leaves the order
-//! unspecified or requires one.
+//! unspecified or requires one. A call of a window function of the script always takes it, so that
+//! each window call of its body reads one window, the window of the call.
 
 use avenger_chart::functions::{channel_function, Kind};
 use avenger_datafusion_transforms::impute::{self, ImputeCall, Named};
@@ -52,10 +53,7 @@ use super::{
     query::regroup,
     rows, Pass,
 };
-use crate::{
-    functions::kind,
-    library::{Library, WindowOrder},
-};
+use crate::{functions::kind, library::WindowOrder};
 
 /// The qualifier of the column that stands for a window of a mark call in the partition of a
 /// window that names it, until the branch resolves it.
@@ -87,9 +85,34 @@ pub(crate) fn mark_window(name: &str) -> Expr {
     Expr::Column(Column::new(Some(MARK_WINDOW), name.to_ascii_lowercase()))
 }
 
+/// Whether `partition` names a window of a mark call, as [`mark_window`] gives it.
+pub(crate) fn names_mark_window(partition: &[Expr]) -> bool {
+    partition_window(partition).is_some()
+}
+
+/// The key that stands for the default order of a window of a mark call in the order of a window
+/// that names it, which takes the default order whether or not its function reads the order of its
+/// rows, until the branch resolves it.
+pub(crate) fn mark_default_order() -> SortExpr {
+    SortExpr::new(
+        Expr::Column(Column::new(Some(MARK_WINDOW), "default_order")),
+        true,
+        false,
+    )
+}
+
+fn is_mark_default_order(key: &SortExpr) -> bool {
+    key == &mark_default_order()
+}
+
 /// The window of the mark call that the partition of `window` names.
 fn named(window: &WindowFunction) -> Option<&str> {
-    (window.params.partition_by.iter()).find_map(|expr| match expr {
+    partition_window(&window.params.partition_by)
+}
+
+/// The window of the mark call that `partition` names.
+fn partition_window(partition: &[Expr]) -> Option<&str> {
+    (partition.iter()).find_map(|expr| match expr {
         Expr::Column(column)
             if (column.relation.as_ref()).is_some_and(|r| r.table() == MARK_WINDOW) =>
         {
@@ -212,30 +235,37 @@ pub(crate) fn channel_node(value: &ast::Expr, channel: &str) -> ast::Expr {
 }
 
 /// The text that names the column of the value `value` of the channel `channel`: the text inside
-/// its channel function and `datum` or `value`, and inside each call of a function that `library`
-/// titles by its first argument, as `bin(body_mass_g)` is titled `body_mass_g`.
-pub(crate) fn channel_title(value: &ast::Expr, channel: &str, library: &Library) -> String {
+/// its channel function and `datum` or `value`, and inside each call that `titling` gives the
+/// argument that titles it, as `bin(body_mass_g)` is titled `body_mass_g`.
+pub(crate) fn channel_title(
+    value: &ast::Expr,
+    channel: &str,
+    titling: &dyn Fn(&ast::CallExpr) -> Option<ast::Expr>,
+) -> String {
     let mut value = channel_node(value, channel);
     while let ast::Expr::CallExpr(call) = &value {
-        let titled = (call.path().and_then(|path| path.names())).is_some_and(|names| {
-            match names.as_slice() {
-                [name] => library.get(name).is_some_and(|f| f.titled_by_argument),
-                _ => false,
-            }
-        });
-        let first =
-            (call.arg_list().and_then(|list| list.arguments().next())).and_then(|argument| {
-                match argument {
-                    ast::Argument::Arg(arg) => arg.expr(),
-                    _ => None,
-                }
-            });
-        match (titled, first) {
-            (true, Some(first)) => value = first,
-            _ => break,
+        match titling(call) {
+            Some(argument) => value = argument,
+            None => break,
         }
     }
     collapsed(&value)
+}
+
+/// The argument of `call` for the parameter `name` at `index`: the argument that names it, or
+/// the positional argument at its place.
+fn bound_argument(call: &ast::CallExpr, index: usize, name: &str) -> Option<ast::Expr> {
+    let arguments: Vec<ast::Argument> = call.arg_list()?.arguments().collect();
+    let named = arguments.iter().find_map(|argument| match argument {
+        ast::Argument::NamedArg(arg) => (arg.name_ref().and_then(|n| n.text()))
+            .filter(|text| text.eq_ignore_ascii_case(name))
+            .and_then(|_| arg.expr()),
+        _ => None,
+    });
+    named.or_else(|| match arguments.get(index)? {
+        ast::Argument::Arg(arg) => arg.expr(),
+        _ => None,
+    })
 }
 
 /// The text of `value` with its spaces collapsed.
@@ -407,7 +437,9 @@ impl Windows {
             let reads_rows =
                 self.rows.contains(&function) || (frame.units == WindowFrameUnits::Rows && !whole);
             let mut order = window.params.order_by.clone();
-            if reads_rows {
+            let marked = order.iter().any(is_mark_default_order);
+            order.retain(|key| !is_mark_default_order(key));
+            if reads_rows || marked {
                 let default: Vec<SortExpr> = match name.as_str() {
                     "panel" => (staged.position.iter().map(ascending))
                         .chain(staged.series.iter().map(series))
@@ -485,6 +517,28 @@ pub(super) fn lifted_names(written: &[Written]) -> Vec<(Expr, String)> {
 }
 
 impl Pass<'_> {
+    /// The argument that titles `call` in a mark's channel: of a function of the script, its
+    /// argument for the parameter that the function's `mark_title` names, and of a transform of
+    /// the library that its first argument titles, as `stack`, its first argument.
+    pub(super) fn titling_argument(&self, call: &ast::CallExpr) -> Option<ast::Expr> {
+        let names = call.path()?.names()?;
+        if let Some(function) = self.temp_function(&names) {
+            let title = function.mark_title?;
+            let index = (function.params.iter()).position(|param| param.name == title)?;
+            return bound_argument(call, index, &title);
+        }
+        let [name] = names.as_slice() else {
+            return None;
+        };
+        if !self.library.get(name).is_some_and(|f| f.titled_by_argument) {
+            return None;
+        }
+        match call.arg_list()?.arguments().next()? {
+            ast::Argument::Arg(arg) => arg.expr(),
+            _ => None,
+        }
+    }
+
     /// Records `mark`, the planned call `name` at `range` of a mark in an item of a pipe
     /// `AGGREGATE` grouped by `groups`, when its channels or its `ORDER BY` hold an aggregate or a
     /// window, after checking the grain of the call. `written` holds its channel values, and
@@ -648,7 +702,12 @@ impl Pass<'_> {
                 .iter()
                 .map(|node| node.syntax().text_range())
                 .collect(),
-            parts: print::parts(&roots, aggregating, library),
+            parts: print::parts(&roots, aggregating, library, &|call| {
+                (call.path().and_then(|path| path.names()))
+                    .and_then(|names| self.temp_function(&names))
+                    .filter(|function| function.kind == super::script::Kind::Window)
+                    .map(|function| function.mark_window)
+            }),
             position: indices(&partitions.position),
             series: indices(&partitions.series),
             other: indices(&partitions.other),

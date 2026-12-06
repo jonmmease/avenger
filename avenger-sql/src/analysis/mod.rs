@@ -1628,6 +1628,9 @@ pub(crate) struct Pass<'a> {
     importing: Vec<String>,
     /// The depth of the calls of temporary functions that the pass inlines.
     call_depth: usize,
+    /// While the pass plans the body of a window function, the window of its call, which the
+    /// body reads by the name of its `OVER`.
+    caller_window: Option<script::CallerWindow>,
     /// While the pass plans the `keep` of a `lump`, whose windows run over the categories, the
     /// order of its window `ranked`.
     categories: Option<Vec<datafusion::logical_expr::SortExpr>>,
@@ -1735,6 +1738,7 @@ impl<'a> Pass<'a> {
             module_context: Vec::new(),
             importing: Vec::new(),
             call_depth: 0,
+            caller_window: None,
             categories: None,
             match_recognize: Vec::new(),
             liftings: Vec::new(),

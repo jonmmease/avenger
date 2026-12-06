@@ -159,6 +159,8 @@ impl Document {
                 name: function_name,
                 definition,
                 description,
+                mark_window,
+                mark_title,
                 ..
             } => match (definition, self.library.get(function_name)) {
                 (Some(definition), _) => {
@@ -170,6 +172,7 @@ impl Document {
                     let mut markdown = format!("```googlesql\n{header}\n```");
                     describe(&mut markdown, description.as_deref());
                     markdown.push_str("\n\nA temporary function.");
+                    mark_notes(&mut markdown, mark_window.as_deref(), mark_title.as_deref());
                     markdown
                 }
                 (None, Some(function)) => {
@@ -187,6 +190,7 @@ impl Document {
                     let mut markdown = format!("```googlesql\n{function_name}\n```");
                     describe(&mut markdown, description.as_deref());
                     markdown.push_str("\n\nA function of a module.");
+                    mark_notes(&mut markdown, mark_window.as_deref(), mark_title.as_deref());
                     markdown
                 }
             },
@@ -422,6 +426,22 @@ fn call_range(root: &SyntaxNode, range: TextRange) -> Option<TextRange> {
 }
 
 /// The text of a `CREATE FUNCTION` before its body, on one line.
+/// Adds to `markdown` what a call of a function of the script does in a mark's channel: the window
+/// of a mark call, `mark_window`, that a call of a window function without `OVER` takes, and the
+/// parameter, `mark_title`, whose argument titles a call.
+fn mark_notes(markdown: &mut String, mark_window: Option<&str>, mark_title: Option<&str>) {
+    if let Some(window) = mark_window {
+        markdown.push_str(&format!(
+            " In a mark's channel, a call without `OVER` takes `OVER {window}`."
+        ));
+    }
+    if let Some(parameter) = mark_title {
+        markdown.push_str(&format!(
+            " In a mark's channel, its argument for `{parameter}` titles a call."
+        ));
+    }
+}
+
 pub(crate) fn create_header(create: &ast::CreateFunctionStmt) -> String {
     let text = create.syntax().to_string();
     let start = create.syntax().text_range().start();

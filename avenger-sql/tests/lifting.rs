@@ -698,6 +698,24 @@ async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
     .await;
     let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
     assert_eq!(charts(&lifted).await, charts(&printed).await, "{printed}");
+    // A window call of a window function's body that reads no argument runs beside the
+    // aggregate of the argument, over the window of the call or a window of the mark call.
+    let rows = |found: &[Chart]| -> Vec<_> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .map(|batch| batch.columns().to_vec())
+            .collect()
+    };
+    let ranked = "CREATE TEMP FUNCTION ranked(v INT64) OVER w AS (RANK() OVER w * 1000 + v);";
+    for window in ["OVER (PARTITION BY island ORDER BY species)", "OVER series"] {
+        let called = format!(
+            "{ranked} {PENGUINS} |> AGGREGATE mark_line(x => species, \
+             y => ranked(COUNT(*)) {window}, color => island) AS chart"
+        );
+        let printed = avenger_sql::lift(&session(), &called).await.unwrap().text;
+        let found = charts(&called).await;
+        assert_eq!(rows(&found), rows(&charts(&printed).await), "{printed}");
+        assert_eq!(rows(&found), rows(&charts(&lifted).await), "{window}");
+    }
     // On the aggregated rows, a window reads only the keys and the groups.
     let message = error(&format!(
         "{PENGUINS} |> AGGREGATE mark_line(x => species, \
@@ -708,6 +726,177 @@ async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
         message.contains("reads the column body_mass_g outside its aggregates"),
         "{message}"
     );
+}
+/// A window function in a mark's channel takes its own window over the aggregated rows, and the
+/// stages print its call.
+#[tokio::test]
+async fn a_window_function_in_a_channel_takes_its_own_window() {
+    let change = "CREATE TEMP FUNCTION change(v INT64) OVER w AS (v - LAG(v) OVER w);";
+    let window = "OVER (PARTITION BY island ORDER BY species)";
+    let lifted = format!(
+        "{change} {PENGUINS} |> AGGREGATE mark_line(x => species, \
+         y => change(COUNT(*)) {window}, color => island) AS chart"
+    );
+    let called = charts(&lifted).await;
+    let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
+    assert_eq!(called, charts(&printed).await, "{printed}");
+    let written = charts(&format!(
+        "{PENGUINS} |> AGGREGATE mark_line(x => species, \
+         y => COUNT(*) - LAG(COUNT(*)) {window}, color => island) AS chart"
+    ))
+    .await;
+    // The charts differ in the name of the channel's field, its text.
+    let rows = |found: &[Chart]| -> Vec<_> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .map(|batch| batch.columns().to_vec())
+            .collect()
+    };
+    assert_eq!(called.len(), 1);
+    assert_eq!(rows(&called), rows(&written));
+}
+
+/// A window function over a window of a mark call takes the window's default order, whether or
+/// not each window call of its body reads the order of its rows, so that its body reads one window,
+/// which the stages print.
+#[tokio::test]
+async fn a_window_function_over_a_window_of_a_mark_call_reads_one_window() {
+    // The running sum reads the order of its rows only through its RANGE frame, which a window
+    // of a mark call without the default order would end at the last row of its partition.
+    let step = "CREATE TEMP FUNCTION step(v INT64) OVER w AS (\
+                SUM(v) OVER (w RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - LAG(v, 1, 0) OVER w);";
+    let rows = |found: &[Chart]| -> Vec<_> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .map(|batch| batch.columns().to_vec())
+            .collect()
+    };
+    for (named, window, printed_window) in [
+        (
+            "panel",
+            "OVER (ORDER BY species, island DESC)",
+            "OVER (ORDER BY `species` ASC NULLS LAST, `island` DESC NULLS FIRST)",
+        ),
+        (
+            "position",
+            "OVER (PARTITION BY species ORDER BY island DESC)",
+            "OVER (PARTITION BY `species` ORDER BY `island` DESC NULLS FIRST)",
+        ),
+        (
+            "series",
+            "OVER (PARTITION BY island ORDER BY species)",
+            "OVER (PARTITION BY `island` ORDER BY `species` ASC NULLS LAST)",
+        ),
+    ] {
+        let lifted = format!(
+            "{step} {PENGUINS} |> AGGREGATE mark_line(x => species, \
+             y => step(COUNT(*)) OVER {named}, color => island) AS chart"
+        );
+        let called = charts(&lifted).await;
+        let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
+        assert!(
+            printed.contains(&format!("step(`COUNT(*)`) {printed_window}")),
+            "{printed}"
+        );
+        assert_eq!(rows(&called), rows(&charts(&printed).await), "{printed}");
+        let frame = window.replace(')', " RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)");
+        let written = charts(&format!(
+            "{PENGUINS} |> AGGREGATE mark_line(x => species, \
+             y => SUM(COUNT(*)) {frame} - LAG(COUNT(*), 1, 0) {window}, \
+             color => island) AS chart"
+        ))
+        .await;
+        assert_eq!(rows(&called), rows(&written), "{named}");
+    }
+}
+
+/// A call of a window function without `OVER` in a mark's channel takes the function's
+/// `mark_window`, as `stack(COUNT(*))` takes `position`, with the window's default order, and the
+/// stages print the window. Its `mark_title` titles the call by an argument, as `stack`'s first
+/// argument titles it.
+#[tokio::test]
+async fn a_window_function_takes_its_mark_window_without_over() {
+    let layers = "CREATE TEMP FUNCTION layers(v FLOAT64) OVER w \
+                  OPTIONS (mark_window = 'position', mark_title = 'v') AS (\
+                  STRUCT(SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - v AS start, \
+                  SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS `end`));";
+    // The values of each table, without the names of its columns and its fields.
+    let values = |found: &[Chart]| -> Vec<String> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .flat_map(|batch| batch.columns().to_vec())
+            .map(|column| {
+                datafusion::arrow::util::pretty::pretty_format_columns("c", &[column])
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+    // A path fills the keys that a series lacks with zero before it stacks.
+    for mark in ["mark_bar", "mark_area"] {
+        let called = format!(
+            "{layers} {PENGUINS} |> AGGREGATE {mark}(x => species, y => layers(COUNT(*)), \
+             color => island) AS chart"
+        );
+        let found = charts(&called).await;
+        let stacked = charts(&format!(
+            "{PENGUINS} |> AGGREGATE {mark}(x => species, y => stack(COUNT(*)), \
+             color => island) AS chart"
+        ))
+        .await;
+        assert_eq!(values(&found), values(&stacked), "{mark}");
+        // The argument of `v` titles the call, as the argument of `stack` titles it.
+        let fields = |found: &[Chart]| -> Vec<String> {
+            (found.iter().flat_map(|chart| chart.tables()))
+                .flat_map(|batch| {
+                    batch
+                        .schema()
+                        .fields()
+                        .iter()
+                        .map(|f| f.name().clone())
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        assert_eq!(fields(&found), fields(&stacked), "{mark}");
+        let printed = avenger_sql::lift(&session(), &called).await.unwrap().text;
+        assert!(
+            printed.contains(
+                "layers(`COUNT(*)`) OVER (PARTITION BY `species` ORDER BY `island` DESC NULLS FIRST)"
+            ),
+            "{printed}"
+        );
+        assert_eq!(values(&found), values(&charts(&printed).await), "{printed}");
+    }
+}
+
+/// The `mark_title` of a function titles its call in a mark's channel by its argument for the
+/// parameter, positional or named, and a call of a function without one by its text.
+#[tokio::test]
+async fn a_function_titles_its_call_by_its_mark_title() {
+    let functions = "CREATE TEMP FUNCTION twice(x FLOAT64, factor FLOAT64) AS (x * factor) \
+                     OPTIONS (mark_title = 'x'); \
+                     CREATE TEMP FUNCTION thrice(x FLOAT64) AS (x * 3);";
+    let fields = |found: &[Chart]| -> Vec<String> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .flat_map(|batch| {
+                (batch.schema().fields().iter())
+                    .map(|field| field.name().clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for (y, title) in [
+        ("twice(SUM(body_mass_g), 2)", "SUM(body_mass_g)"),
+        (
+            "twice(factor => 2, x => SUM(body_mass_g))",
+            "SUM(body_mass_g)",
+        ),
+        ("thrice(SUM(body_mass_g))", "thrice(SUM(body_mass_g))"),
+    ] {
+        let found = charts(&format!(
+            "{functions} {PENGUINS} |> AGGREGATE mark_bar(x => species, y => {y}) AS chart"
+        ))
+        .await;
+        assert_eq!(fields(&found), ["species", title], "{y}");
+    }
 }
 
 #[tokio::test]

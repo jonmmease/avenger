@@ -483,6 +483,8 @@ impl Pass<'_> {
                 role: FunctionRole::Transform,
                 definition: None,
                 description: None,
+                mark_window: None,
+                mark_title: None,
             },
         );
         let Some(args) = self.arguments(arguments, "impute") else {

@@ -535,6 +535,7 @@ impl Rows {
         let routine_type = match kind {
             FunctionKind::Scalar => "FUNCTION",
             FunctionKind::Aggregate => "AGGREGATE FUNCTION",
+            FunctionKind::Window => "WINDOW FUNCTION",
             FunctionKind::Table => "TABLE FUNCTION",
         };
         let definition = (create.function_body()).map(|body| match (body.expr(), body.query()) {

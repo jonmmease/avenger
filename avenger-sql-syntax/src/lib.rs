@@ -377,6 +377,7 @@ impl From<ast::FunctionKind> for FunctionRole {
         match kind {
             ast::FunctionKind::Scalar => FunctionRole::Scalar,
             ast::FunctionKind::Aggregate => FunctionRole::Aggregate,
+            ast::FunctionKind::Window => FunctionRole::Window,
             ast::FunctionKind::Table => FunctionRole::Table,
         }
     }
