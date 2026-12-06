@@ -698,6 +698,24 @@ async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
     .await;
     let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
     assert_eq!(charts(&lifted).await, charts(&printed).await, "{printed}");
+    // A window call of a window function's body that reads no argument runs beside the
+    // aggregate of the argument, over the window of the call or a window of the mark call.
+    let rows = |found: &[Chart]| -> Vec<_> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .map(|batch| batch.columns().to_vec())
+            .collect()
+    };
+    let ranked = "CREATE TEMP FUNCTION ranked(v INT64) OVER w AS (RANK() OVER w * 1000 + v);";
+    for window in ["OVER (PARTITION BY island ORDER BY species)", "OVER series"] {
+        let called = format!(
+            "{ranked} {PENGUINS} |> AGGREGATE mark_line(x => species, \
+             y => ranked(COUNT(*)) {window}, color => island) AS chart"
+        );
+        let printed = avenger_sql::lift(&session(), &called).await.unwrap().text;
+        let found = charts(&called).await;
+        assert_eq!(rows(&found), rows(&charts(&printed).await), "{printed}");
+        assert_eq!(rows(&found), rows(&charts(&lifted).await), "{window}");
+    }
     // On the aggregated rows, a window reads only the keys and the groups.
     let message = error(&format!(
         "{PENGUINS} |> AGGREGATE mark_line(x => species, \
