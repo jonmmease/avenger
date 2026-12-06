@@ -482,6 +482,7 @@ impl Pass<'_> {
                 name: "impute".to_string(),
                 role: FunctionRole::Transform,
                 definition: None,
+                description: None,
             },
         );
         let Some(args) = self.arguments(arguments, "impute") else {
@@ -611,6 +612,7 @@ impl Pass<'_> {
                 name: flag.clone(),
                 column: Column::from_name(flag),
                 definition: Some(at),
+                description: None,
             });
         }
         self.record_enum_options("impute", &args);

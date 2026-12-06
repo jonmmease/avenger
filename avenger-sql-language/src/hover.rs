@@ -105,24 +105,60 @@ impl Document {
                     .unwrap_or_default();
                 format!("```googlesql\n{name}\n```{columns}")
             }
-            Definition::Variable { name, ty, .. } => match ty {
-                Some(ty) => format!("```googlesql\nDECLARE {name} {}\n```", googlesql_name(ty)),
-                None => format!("```googlesql\nDECLARE {name}\n```"),
-            },
+            Definition::Variable {
+                name,
+                ty,
+                description,
+                ..
+            } => {
+                let mut markdown = match ty {
+                    Some(ty) => {
+                        format!("```googlesql\nDECLARE {name} {}\n```", googlesql_name(ty))
+                    }
+                    None => format!("```googlesql\nDECLARE {name}\n```"),
+                };
+                describe(&mut markdown, description.as_deref());
+                markdown
+            }
             Definition::Selection {
-                name, resolution, ..
+                name,
+                resolution,
+                description,
+                ..
             } => {
                 let resolution = avenger_sql::analysis::resolution_name(*resolution);
-                format!(
-                    "```googlesql\nDECLARE {name} SELECTION OPTIONS (resolution = '{resolution}')\n```\n\nA selection, which its tools write, and which tests each row, as `WHERE {name}`."
-                )
+                let mut markdown = format!(
+                    "```googlesql\nDECLARE {name} SELECTION OPTIONS (resolution = '{resolution}')\n```"
+                );
+                describe(&mut markdown, description.as_deref());
+                markdown.push_str(&format!(
+                    "\n\nA selection, which its tools write, and which tests each row, as `WHERE {name}`."
+                ));
+                markdown
             }
-            Definition::Module { names } => {
-                format!("```googlesql\nMODULE {}\n```", names.join("."))
+            Definition::Module { names, description } => {
+                let mut markdown = format!("```googlesql\nMODULE {}\n```", names.join("."));
+                describe(&mut markdown, description.as_deref());
+                markdown
+            }
+            Definition::Constant {
+                names,
+                ty,
+                description,
+            } => {
+                let path = names.join(".");
+                let mut markdown = format!(
+                    "```googlesql\n{}\n```",
+                    typed(&path, ty.as_ref().map(googlesql_name))
+                );
+                describe(&mut markdown, description.as_deref());
+                markdown.push_str("\n\nA constant of a module.");
+                markdown
             }
             Definition::Function {
                 name: function_name,
                 definition,
+                description,
                 ..
             } => match (definition, self.library.get(function_name)) {
                 (Some(definition), _) => {
@@ -131,7 +167,10 @@ impl Document {
                         .and_then(ast::CreateFunctionStmt::cast)
                         .map(|create| create_header(&create))
                         .unwrap_or_else(|| function_name.clone());
-                    format!("```googlesql\n{header}\n```\n\nA temporary function.")
+                    let mut markdown = format!("```googlesql\n{header}\n```");
+                    describe(&mut markdown, description.as_deref());
+                    markdown.push_str("\n\nA temporary function.");
+                    markdown
                 }
                 (None, Some(function)) => {
                     // The form that the call resolves to tells apart the forms of a function
@@ -145,7 +184,10 @@ impl Document {
                     brief(function, &resolved)
                 }
                 (None, None) => {
-                    format!("```googlesql\n{function_name}\n```\n\nA function of a module.")
+                    let mut markdown = format!("```googlesql\n{function_name}\n```");
+                    describe(&mut markdown, description.as_deref());
+                    markdown.push_str("\n\nA function of a module.");
+                    markdown
                 }
             },
         };
@@ -215,6 +257,7 @@ impl Document {
     fn column(&self, column: &Column) -> String {
         let ty = column.ty.as_ref().map(googlesql_name);
         let mut markdown = format!("```googlesql\n{}\n```", typed(&column.name, ty));
+        describe(&mut markdown, column.description.as_deref());
         if let Some(definition) = column.definition {
             let text = first_line(self.slice(definition), QUOTE);
             markdown.push_str(&format!("\n\nDefined by `{text}`"));
@@ -259,8 +302,16 @@ impl Document {
     }
 }
 
+/// Adds `description`, the description of what a hover shows, as the paragraph after its code
+/// block.
+pub(crate) fn describe(markdown: &mut String, description: Option<&str>) {
+    if let Some(description) = description {
+        markdown.push_str(&format!("\n\n{description}"));
+    }
+}
+
 /// `name: TYPE`, or `name` without a type.
-fn typed(name: &str, ty: Option<String>) -> String {
+pub(crate) fn typed(name: &str, ty: Option<String>) -> String {
     match ty {
         Some(ty) => format!("{name}: {ty}"),
         None => name.to_string(),

@@ -184,7 +184,7 @@ pub fn statement(name: &str, file: &DataFile<'_>, uri: &str, role: Role) -> Stri
 }
 
 /// `text` as a string literal in single quotes, with `\` before a backslash or a quote.
-fn string_literal(text: &str) -> String {
+pub fn string_literal(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 

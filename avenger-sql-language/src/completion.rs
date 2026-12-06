@@ -7,7 +7,7 @@ use avenger_sql::{
     analysis::{
         match_recognize_part, Column, Definition, OperatorScope, Place, PlaceKind, RangeVariable,
     },
-    data::{Compression, DefinitionKind, FileOption, Format, OptionType},
+    data::{options_description, Compression, DefinitionKind, FileOption, Format, OptionType},
     library::{entry, Accept, Arity, Family, FormArg, Function, FunctionKind, Need, Over},
     types::googlesql_name,
 };
@@ -164,6 +164,18 @@ impl Items {
     }
 
     fn simple(&mut self, label: String, kind: CompletionKind, detail: Option<String>, rank: u8) {
+        self.described(label, kind, detail, None, rank);
+    }
+
+    /// An item that inserts its label, with `documentation`, such as the description of a table.
+    fn described(
+        &mut self,
+        label: String,
+        kind: CompletionKind,
+        detail: Option<String>,
+        documentation: Option<String>,
+        rank: u8,
+    ) {
         self.push(CompletionItem {
             filter: None,
             sort: sort(rank, &label),
@@ -171,7 +183,7 @@ impl Items {
             label,
             kind,
             detail,
-            documentation: None,
+            documentation,
         });
     }
 }
@@ -725,7 +737,7 @@ impl Document {
                     label: text,
                     kind: CompletionKind::Variable,
                     detail: ty,
-                    documentation: None,
+                    documentation: declare.options().as_ref().and_then(options_description),
                 });
             }
         }
@@ -768,10 +780,14 @@ impl Document {
                 .map(|name| quote(name))
                 .collect::<Vec<_>>()
                 .join(".");
-            items.simple(
+            let description = (self.catalog.definition(&table.names))
+                .and_then(|definition| definition.description);
+            let detail = Some(format!("{} columns", table.schema().fields().len()));
+            items.described(
                 label,
                 CompletionKind::Table,
-                Some(format!("{} columns", table.schema().fields().len())),
+                detail,
+                description,
                 rank::COLUMN,
             );
         }
@@ -787,7 +803,14 @@ impl Document {
                 .join(".");
             let detail = (definition.schema.as_ref())
                 .map(|schema| format!("{} columns", schema.fields().len()));
-            items.simple(label, CompletionKind::Table, detail, rank::COLUMN);
+            let description = definition.description.clone();
+            items.described(
+                label,
+                CompletionKind::Table,
+                detail,
+                description,
+                rank::COLUMN,
+            );
         }
         // The pipe `WITH` names and the temporary tables in scope, as the analysis knows them.
         for name in scope.iter().flat_map(|scope| &scope.queries) {
@@ -1220,7 +1243,7 @@ impl Items {
             label: name,
             kind: CompletionKind::Function(role),
             detail: Some(create_header(create)),
-            documentation: None,
+            documentation: create.options().as_ref().and_then(options_description),
         });
     }
 }
@@ -1373,7 +1396,7 @@ fn column_item(column: &Column, rank: u8, expected: Option<&DataType>) -> Comple
         label: column.name.clone(),
         kind: CompletionKind::Column,
         detail: column.ty.as_ref().map(googlesql_name),
-        documentation: None,
+        documentation: column.description.clone(),
     }
 }
 

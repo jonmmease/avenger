@@ -231,3 +231,110 @@ fn a_variable_is_a_plan_of_its_own_and_a_placeholder() {
         .count();
     assert_eq!(variables, 3);
 }
+
+#[test]
+fn a_variable_reads_no_option_of_files() {
+    assert_eq!(
+        error("DECLARE k INT64 OPTIONS (uris = ['a.csv']) DEFAULT 2; FROM t"),
+        "uris is an option of files, which a variable doesn't read"
+    );
+}
+
+#[test]
+fn a_module_has_the_types_of_its_functions_and_constants() {
+    use avenger_sql::{
+        analysis::{MemberKind, Options},
+        analyze_module,
+        library::Library,
+    };
+    use datafusion::arrow::datatypes::DataType;
+    let text = "MODULE wrapper;
+IMPORT MODULE util;
+CREATE PUBLIC FUNCTION four() AS (util.double(2));
+CREATE PUBLIC FUNCTION ratio(a INT64, b INT64) RETURNS FLOAT64 AS (a / b);
+CREATE PUBLIC AGGREGATE FUNCTION total(x FLOAT64) AS (SUM(x));
+CREATE PUBLIC FUNCTION any_sum(x ANY TYPE, y ANY TYPE) AS (x + y);
+CREATE PUBLIC TABLE FUNCTION below(n INT64) AS (FROM util.upto(n));
+CREATE PRIVATE FUNCTION label(s STRING) AS (CONCAT(s, '!'));
+CREATE PUBLIC FUNCTION bad(x INT64) AS (x + nope);
+CREATE PUBLIC CONSTANT twenty = util.ten * 2;
+CREATE PUBLIC CONSTANT name = 'wrapper';
+";
+    let analyze = |text: &str, catalog: &MemoryCatalog| {
+        let parse = avenger_sql_syntax::parse_module(text);
+        assert!(parse.ok(), "{text}: {:?}", parse.diagnostics());
+        analyze_module(
+            &parse.syntax(),
+            catalog,
+            &Library::new(),
+            &Options::default(),
+        )
+    };
+    let analysis = analyze(text, &catalog());
+    let members: Vec<(&str, MemberKind, bool, Option<DataType>)> = (analysis.members.iter())
+        .map(|member| {
+            (
+                member.name.as_str(),
+                member.kind,
+                member.public,
+                member.ty.clone(),
+            )
+        })
+        .collect();
+    use MemberKind::{Constant, Function};
+    assert_eq!(
+        members,
+        [
+            ("four", Function, true, Some(DataType::Int64)),
+            ("ratio", Function, true, Some(DataType::Float64)),
+            ("total", Function, true, Some(DataType::Float64)),
+            ("any_sum", Function, true, None),
+            ("below", Function, true, None),
+            ("label", Function, false, Some(DataType::Utf8View)),
+            ("twenty", Constant, true, Some(DataType::Int64)),
+            ("name", Constant, true, Some(DataType::Utf8View)),
+        ]
+    );
+    // A body with an error has its error at its place in the module's text, and no member.
+    let [error] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(&text[error.range], "nope");
+
+    // The errors of a module that it imports are at the path of the import.
+    let text = "MODULE wrapper;\nIMPORT MODULE broken;\nCREATE PUBLIC CONSTANT one = 1;";
+    let analysis = analyze(text, &catalog());
+    let [error] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(&text[error.range], "broken");
+    assert!(
+        error.message.starts_with("In module broken: "),
+        "{}",
+        error.message
+    );
+
+    // A module that imports itself, or a cycle of modules, is an error at the import.
+    let catalog = catalog()
+        .with_module(&["selfish"], "MODULE selfish;\nIMPORT MODULE selfish;")
+        .with_module(&["ping"], "MODULE ping;\nIMPORT MODULE pong;")
+        .with_module(&["pong"], "MODULE pong;\nIMPORT MODULE ping;");
+    let text = "MODULE selfish;\nIMPORT MODULE selfish;";
+    let analysis = analyze(text, &catalog);
+    let [error] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(
+        error.message,
+        "Module selfish imports itself: selfish imports selfish"
+    );
+    assert_eq!(&text[error.range], "selfish");
+    let analysis = pass::analysis_in(&catalog, "IMPORT MODULE ping; FROM one |> SELECT 1 AS v");
+    let messages: Vec<&str> = (analysis.diagnostics.iter())
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["In module ping: In module pong: Module ping imports itself: ping imports pong imports ping"]
+    );
+}

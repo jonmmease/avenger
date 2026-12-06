@@ -1,4 +1,4 @@
-MODULE@0..208
+MODULE@0..289
   MODULE_STMT@0..53
     MODULE_KW@0..6 "MODULE"
     WHITESPACE@6..7 " "
@@ -60,71 +60,102 @@ MODULE@0..208
       INTEGER@121..123 "10"
   SEMICOLON@123..124 ";"
   WHITESPACE@124..125 "\n"
-  CREATE_FUNCTION_STMT@125..207
+  CREATE_CONSTANT_STMT@125..204
     CREATE_KW@125..131 "CREATE"
     WHITESPACE@131..132 " "
     PUBLIC_KW@132..138 "PUBLIC"
     WHITESPACE@138..139 " "
-    FUNCTION_KW@139..147 "FUNCTION"
+    CONSTANT_KW@139..147 "CONSTANT"
     WHITESPACE@147..148 " "
-    PATH@148..154
-      NAME_REF@148..154
-        WORD@148..154 "scaled"
-    PARAM_LIST@154..177
-      L_PAREN@154..155 "("
-      PARAMETER@155..164
-        NAME@155..156
-          WORD@155..156 "x"
-        WHITESPACE@156..157 " "
-        NAMED_TYPE@157..164
-          NAME_REF@157..164
-            WORD@157..164 "FLOAT64"
-      COMMA@164..165 ","
-      WHITESPACE@165..166 " "
-      PARAMETER@166..176
-        NAME@166..167
-          WORD@166..167 "k"
-        WHITESPACE@167..168 " "
-        ANY_TYPE@168..176
-          ANY_KW@168..171 "ANY"
-          WHITESPACE@171..172 " "
-          TYPE_KW@172..176 "TYPE"
-      R_PAREN@176..177 ")"
-    WHITESPACE@177..178 " "
-    FUNCTION_BODY@178..207
-      AS_KW@178..180 "AS"
-      WHITESPACE@180..181 " "
-      L_PAREN@181..182 "("
-      CALL_EXPR@182..206
-        PATH@182..192
-          NAME_REF@182..186
-            WORD@182..186 "math"
-          DOT@186..187 "."
-          NAME_REF@187..192
-            WORD@187..192 "round"
-        ARG_LIST@192..206
-          L_PAREN@192..193 "("
-          ARG@193..205
-            BIN_EXPR@193..205
-              BIN_EXPR@193..198
-                PATH_EXPR@193..194
-                  PATH@193..194
-                    NAME_REF@193..194
-                      WORD@193..194 "x"
-                WHITESPACE@194..195 " "
-                STAR@195..196 "*"
-                WHITESPACE@196..197 " "
-                PATH_EXPR@197..198
-                  PATH@197..198
-                    NAME_REF@197..198
-                      WORD@197..198 "k"
-              WHITESPACE@198..199 " "
-              SLASH@199..200 "/"
-              WHITESPACE@200..201 " "
-              PATH_EXPR@201..205
-                PATH@201..205
-                  NAME_REF@201..205
-                    WORD@201..205 "base"
-          R_PAREN@205..206 ")"
-      R_PAREN@206..207 ")"
-  SEMICOLON@207..208 ";"
+    PATH@148..152
+      NAME_REF@148..152
+        WORD@148..152 "unit"
+    WHITESPACE@152..153 " "
+    EQ@153..154 "="
+    WHITESPACE@154..155 " "
+    LITERAL@155..159
+      STRING@155..159 "'px'"
+    WHITESPACE@159..160 " "
+    OPTIONS@160..204
+      OPTIONS_KW@160..167 "OPTIONS"
+      WHITESPACE@167..168 " "
+      L_PAREN@168..169 "("
+      OPTION_ENTRY@169..203
+        NAME@169..180
+          WORD@169..180 "description"
+        WHITESPACE@180..181 " "
+        EQ@181..182 "="
+        WHITESPACE@182..183 " "
+        LITERAL@183..203
+          STRING@183..203 "'the unit of a size'"
+      R_PAREN@203..204 ")"
+  SEMICOLON@204..205 ";"
+  WHITESPACE@205..206 "\n"
+  CREATE_FUNCTION_STMT@206..288
+    CREATE_KW@206..212 "CREATE"
+    WHITESPACE@212..213 " "
+    PUBLIC_KW@213..219 "PUBLIC"
+    WHITESPACE@219..220 " "
+    FUNCTION_KW@220..228 "FUNCTION"
+    WHITESPACE@228..229 " "
+    PATH@229..235
+      NAME_REF@229..235
+        WORD@229..235 "scaled"
+    PARAM_LIST@235..258
+      L_PAREN@235..236 "("
+      PARAMETER@236..245
+        NAME@236..237
+          WORD@236..237 "x"
+        WHITESPACE@237..238 " "
+        NAMED_TYPE@238..245
+          NAME_REF@238..245
+            WORD@238..245 "FLOAT64"
+      COMMA@245..246 ","
+      WHITESPACE@246..247 " "
+      PARAMETER@247..257
+        NAME@247..248
+          WORD@247..248 "k"
+        WHITESPACE@248..249 " "
+        ANY_TYPE@249..257
+          ANY_KW@249..252 "ANY"
+          WHITESPACE@252..253 " "
+          TYPE_KW@253..257 "TYPE"
+      R_PAREN@257..258 ")"
+    WHITESPACE@258..259 " "
+    FUNCTION_BODY@259..288
+      AS_KW@259..261 "AS"
+      WHITESPACE@261..262 " "
+      L_PAREN@262..263 "("
+      CALL_EXPR@263..287
+        PATH@263..273
+          NAME_REF@263..267
+            WORD@263..267 "math"
+          DOT@267..268 "."
+          NAME_REF@268..273
+            WORD@268..273 "round"
+        ARG_LIST@273..287
+          L_PAREN@273..274 "("
+          ARG@274..286
+            BIN_EXPR@274..286
+              BIN_EXPR@274..279
+                PATH_EXPR@274..275
+                  PATH@274..275
+                    NAME_REF@274..275
+                      WORD@274..275 "x"
+                WHITESPACE@275..276 " "
+                STAR@276..277 "*"
+                WHITESPACE@277..278 " "
+                PATH_EXPR@278..279
+                  PATH@278..279
+                    NAME_REF@278..279
+                      WORD@278..279 "k"
+              WHITESPACE@279..280 " "
+              SLASH@280..281 "/"
+              WHITESPACE@281..282 " "
+              PATH_EXPR@282..286
+                PATH@282..286
+                  NAME_REF@282..286
+                    WORD@282..286 "base"
+          R_PAREN@286..287 ")"
+      R_PAREN@287..288 ")"
+  SEMICOLON@288..289 ";"

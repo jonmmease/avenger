@@ -257,6 +257,7 @@ FROM recent(TABLE big, 10) |> EXTEND scaled(v, 2) AS w;
 pub const MODULE: &str = "MODULE charts.scales OPTIONS (description = 'scales');
 IMPORT MODULE charts.math AS math;
 CREATE PRIVATE CONSTANT base = 10;
+CREATE PUBLIC CONSTANT unit = 'px' OPTIONS (description = 'the unit of a size');
 CREATE PUBLIC FUNCTION scaled(x FLOAT64, k ANY TYPE) AS (math.round(x * k / base));";
 
 /// A data script that holds every statement and clause of a data script.
@@ -289,6 +290,11 @@ CREATE TEMP RECURSIVE VIEW IF NOT EXISTS reach
 CREATE TABLE events AS (FROM raw_events |> WHERE kind IS NOT NULL |> EXTEND cleaned(kind) AS k);
 CREATE OR REPLACE TEMP TABLE totals (n INT64) OPTIONS (description = 'counts')
     AS FROM events |> AGGREGATE COUNT(*) AS n;
+LOAD DATA OVERWRITE carriers (code STRING NOT NULL OPTIONS (description = 'the code'), name STRING)
+    FROM FILES (format = 'CSV', uris = ['data/files/carriers.csv']);
+ALTER TABLE sales ALTER COLUMN amount SET OPTIONS (description = 'the amount, in dollars');
+ALTER TABLE finance.orders ALTER COLUMN day SET OPTIONS (description = 'the day'),
+    ALTER COLUMN total SET OPTIONS ();
 ";
 
 /// A query whose sources hold every form of `FROM`.
@@ -521,7 +527,7 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ),
     (
         "CREATE TEMP TABLE t (a INT64 DEFAULT 1)",
-        "takes a name, a type and NOT NULL",
+        "takes a name, a type, NOT NULL and OPTIONS",
         "DEFAULT",
     ),
     (
@@ -691,7 +697,7 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ("FROM t |> AGGREGATE GROUP BY s.*", "expected a name", "*"),
     // GoogleSQL's syntax outside the subset, which avenger-sql reports as unsupported.
     (
-        "ALTER TABLE t ADD COLUMN x INT64",
+        "ALTER VIEW v SET OPTIONS (description = 'v')",
         "scripts have no ALTER statement",
         "ALTER",
     ),
@@ -1042,6 +1048,31 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "expected `PARTITION COLUMNS` or `CONNECTION`",
         "conn",
     ),
+    (
+        "ALTER TABLE t ADD COLUMN x INT64",
+        "ALTER TABLE takes only ALTER COLUMN ... SET OPTIONS",
+        "ADD",
+    ),
+    (
+        "ALTER TABLE IF EXISTS t ALTER COLUMN x SET OPTIONS ()",
+        "ALTER TABLE takes no IF EXISTS",
+        "IF EXISTS",
+    ),
+    (
+        "ALTER TABLE t ALTER COLUMN IF EXISTS x SET OPTIONS ()",
+        "ALTER COLUMN takes no IF EXISTS",
+        "IF EXISTS",
+    ),
+    (
+        "ALTER TABLE t ALTER COLUMN x SET DATA TYPE INT64",
+        "ALTER COLUMN takes only SET OPTIONS",
+        "SET",
+    ),
+    (
+        "ALTER VIEW v ALTER COLUMN x SET OPTIONS ()",
+        "scripts have no ALTER statement",
+        "ALTER",
+    ),
 ];
 
 /// Scripts that the validation pass rejects, with the message and the text of the first
@@ -1193,6 +1224,11 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "FROM t |> RECURSIVE LEFT UNION ALL STRICT CORRESPONDING (FROM u) AS u",
         "STRICT can't go with the mode of a set operation",
         "STRICT",
+    ),
+    (
+        "ALTER TABLE t ALTER COLUMN x SET OPTIONS (description = 'x')",
+        "ALTER TABLE belongs to a data script",
+        "ALTER TABLE",
     ),
 ];
 

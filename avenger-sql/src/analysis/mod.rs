@@ -21,6 +21,7 @@ mod highlight;
 mod lifting;
 mod match_recognize;
 mod model;
+mod module;
 mod nested;
 mod pipe_if;
 mod print;
@@ -53,6 +54,7 @@ pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
     MatchRecognizePart, Model, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
 };
+pub use module::{analyze_module, Member, MemberKind, ModuleAnalysis};
 pub use print::{Lifted, LiftedOperator};
 pub use script::{
     is_variable_placeholder, previous_placeholder, statement_placeholder, variable_placeholder,
@@ -341,6 +343,8 @@ pub(crate) struct ScheduledTable {
     /// Whether the statement gives the columns of the table. A read of a table without them
     /// has an error at the statement, and none of its own.
     typed: bool,
+    /// The descriptions of the columns of its column list.
+    descriptions: Vec<(String, String)>,
     now: Arc<dyn datafusion::catalog::TableProvider>,
     previous: Arc<dyn datafusion::catalog::TableProvider>,
 }
@@ -374,9 +378,13 @@ fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
         // The pass reports the errors of the columns where it plans the statement, and the
         // error of a statement without its columns, whose reads have no columns to check.
         let list = create.column_list();
-        let mut ignored = Vec::new();
-        let fields: Vec<_> = (list.iter())
-            .flat_map(|list| crate::data::column_list(list, &mut ignored))
+        let columns: Vec<_> = (list.iter())
+            .flat_map(|list| crate::data::column_list(list, &mut Vec::new()))
+            .collect();
+        let descriptions = (columns.iter())
+            .filter_map(|column| Some((column.field.name().clone(), column.description.clone()?)))
+            .collect();
+        let fields: Vec<_> = (columns.into_iter())
             .map(|column| column.field.with_nullable(true))
             .collect();
         let schema = Arc::new(datafusion::arrow::datatypes::Schema::new(fields));
@@ -387,6 +395,7 @@ fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
             statement,
             definition: path.syntax().text_range(),
             typed: list.is_some(),
+            descriptions,
             now: rows(Tick::Now),
             previous: rows(Tick::Previous),
             name,
@@ -1614,6 +1623,9 @@ pub(crate) struct Pass<'a> {
     /// The paths of the modules whose bodies the pass plans, innermost last, in which a name of a
     /// function resolves first.
     module_context: Vec<String>,
+    /// The paths of the modules whose imports the pass plans, outermost first, in lower case: a
+    /// module that imports one of them imports itself.
+    importing: Vec<String>,
     /// The depth of the calls of temporary functions that the pass inlines.
     call_depth: usize,
     /// While the pass plans the `keep` of a `lump`, whose windows run over the categories, the
@@ -1721,6 +1733,7 @@ impl<'a> Pass<'a> {
             constants: Vec::new(),
             params: Vec::new(),
             module_context: Vec::new(),
+            importing: Vec::new(),
             call_depth: 0,
             categories: None,
             match_recognize: Vec::new(),
@@ -1789,7 +1802,9 @@ impl Pass<'_> {
                 vec![StatementPlan::Definition]
             }
             // The other statements of a data script, which a script's parse reports already.
-            ast::Stmt::CreateViewStmt(_) | ast::Stmt::CreateSchemaStmt(_) => Vec::new(),
+            ast::Stmt::CreateViewStmt(_)
+            | ast::Stmt::CreateSchemaStmt(_)
+            | ast::Stmt::AlterTableStmt(_) => Vec::new(),
         }
     }
 
@@ -1840,6 +1855,7 @@ impl Pass<'_> {
             ty: schema
                 .and_then(|schema| schema.field_from_column(&col.column).ok())
                 .map(|field| field.data_type().clone()),
+            description: col.description.as_deref().map(str::to_string),
         }
     }
 
@@ -1899,6 +1915,7 @@ impl Pass<'_> {
                 Expr::Cast(cast) => Some(cast.field.data_type().clone()),
                 _ => None,
             },
+            description: None,
         });
         let outer = self.readable_outers().flat_map(|outer| {
             (outer.columns.iter())

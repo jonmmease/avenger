@@ -2,6 +2,7 @@
 
 pub mod add;
 pub mod charts;
+pub mod information_schema;
 mod live;
 mod load;
 mod manifest;

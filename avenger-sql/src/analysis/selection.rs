@@ -28,6 +28,8 @@ pub struct Selection {
     pub name: String,
     /// How the selection combines the clauses of its owners, `'intersect'` by default.
     pub resolution: Resolution,
+    /// The `description` of its `OPTIONS`.
+    pub description: Option<String>,
     /// The range of its name in its `DECLARE`.
     pub definition: TextRange,
     /// The columns that the clauses of the script's tools that write the selection test: none
@@ -64,15 +66,6 @@ pub(super) fn reads(
         })
     });
     names
-}
-
-/// Whether `declare` declares selections: its type is `SELECTION`.
-pub(super) fn declares_selection(declare: &ast::DeclareStmt) -> bool {
-    let Some(ast::Type::NamedType(named)) = declare.ty() else {
-        return false;
-    };
-    let name = (named.name_ref()).and_then(|name| name.text());
-    name.is_some_and(|name| name.eq_ignore_ascii_case("SELECTION")) && named.type_params().is_none()
 }
 
 /// The resolutions of a selection, by the values of the option `resolution`.
@@ -113,44 +106,11 @@ impl Pass<'_> {
             );
             return Vec::new();
         }
-        let mut resolved = Resolution::Intersect;
-        if let Some(options) = declare.options() {
-            let mut seen = false;
-            for entry in options
-                .syntax()
-                .children()
-                .filter_map(ast::OptionEntry::cast)
-            {
-                let Some(name) = entry.name() else {
-                    continue;
-                };
-                let (text, at) = (name.text().unwrap_or_default(), name.syntax().text_range());
-                if !text.eq_ignore_ascii_case("resolution") {
-                    self.error(
-                        at,
-                        format!("a SELECTION takes the option `resolution`, not `{text}`"),
-                    );
-                    return Vec::new();
-                }
-                if seen {
-                    self.error(at, "a SELECTION sets `resolution` once");
-                    return Vec::new();
-                }
-                seen = true;
-                let value = match entry.expr() {
-                    Some(ast::Expr::Literal(literal)) => literal.string_value(),
-                    _ => None,
-                };
-                let at = (entry.expr()).map_or(at, |expr| expr.syntax().text_range());
-                match value.as_deref().and_then(resolution) {
-                    Some(found) => resolved = found,
-                    None => {
-                        self.error(at, "`resolution` is 'global', 'union', or 'intersect'");
-                        return Vec::new();
-                    }
-                }
-            }
-        }
+        let (description, resolved) =
+            crate::data::selection_options(declare.options().as_ref(), &mut self.diagnostics);
+        let resolved = (resolved.as_deref())
+            .and_then(resolution)
+            .unwrap_or(Resolution::Intersect);
         for name in declare.names() {
             let (Some(text), at) = (name.text(), name.syntax().text_range()) else {
                 continue;
@@ -162,6 +122,7 @@ impl Pass<'_> {
             self.selections.push(Selection {
                 name: text,
                 resolution: resolved,
+                description: description.clone(),
                 definition: at,
                 fields: Some(Vec::new()),
             });
@@ -187,6 +148,7 @@ impl Pass<'_> {
                 name: selection.name.clone(),
                 definition: Some(selection.definition),
                 resolution: selection.resolution,
+                description: selection.description.clone(),
             },
         );
         Some(selection)

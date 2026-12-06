@@ -19,7 +19,7 @@ CREATE PRIVATE FUNCTION threshold() AS (10.0);
 -- Whether a day is warm.
 CREATE PUBLIC FUNCTION warm(t FLOAT64) AS (t >= threshold());
 
-CREATE PUBLIC CONSTANT freezing = 0.0;
+CREATE PUBLIC CONSTANT freezing = 0.0 OPTIONS (description = 'The freezing point of water');
 
 CREATE PUBLIC FUNCTION cold(t FLOAT64) AS (NOT warm(t));
 ";
@@ -134,14 +134,6 @@ fn a_member_s_hover_gives_its_header_its_module_and_its_comment() {
     ] {
         assert!(hover.markdown.contains(part), "{part}: {}", hover.markdown);
     }
-    let constant = project
-        .hover(PLAIN, at(&project, PLAIN, "weather.freezing", 0, 9))
-        .unwrap();
-    assert!(
-        constant.markdown.contains("CONSTANT freezing = 0.0"),
-        "{}",
-        constant.markdown
-    );
 }
 
 #[test]
@@ -246,4 +238,29 @@ fn a_private_member_takes_none_of_them() {
     assert_eq!(project.definition(TYPING, offset), None);
     let hover = project.hover(TYPING, offset);
     assert!(hover.is_none_or(|hover| !hover.markdown.contains(MODULE)));
+}
+
+#[test]
+fn a_member_s_description_goes_to_its_hover_and_its_completion() {
+    let project = project();
+    let hover = project
+        .hover(PLAIN, at(&project, PLAIN, "weather.freezing", 0, 9))
+        .unwrap();
+    // A constant shows its path and its type, and not its value.
+    assert!(
+        hover.markdown.starts_with(
+            "```googlesql\nweather.freezing: FLOAT64\n```\n\nThe freezing point of water\n\n"
+        ),
+        "{}",
+        hover.markdown
+    );
+    let offset = at(&project, PLAIN, "weather.freezing", 0, 8);
+    let completions = project.completions(PLAIN, offset);
+    let freezing = (completions.items.iter())
+        .find(|item| item.label == "freezing")
+        .unwrap();
+    assert_eq!(
+        freezing.documentation.as_deref(),
+        Some("The freezing point of water")
+    );
 }

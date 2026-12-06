@@ -1,0 +1,267 @@
+//! The tables of `INFORMATION_SCHEMA` of a project: a schema with a description, external tables
+//! with and without a column list, a Hive layout, a `LOAD DATA` with partition columns, a view, a
+//! struct column, and a module with a public function of each kind, a public constant, and the
+//! private definitions that have no rows.
+
+use std::path::Path;
+
+use avenger_sql::catalog::InformationSchema;
+use avenger_sql::catalog::Table;
+use avenger_sql_project::{information_schema, Analysis, Loader, ProjectFiles};
+use datafusion::{
+    arrow::util::display::{ArrayFormatter, FormatOptions},
+    prelude::SessionContext,
+};
+
+const FILES: &[(&str, &str)] = &[
+    (
+        "avenger.toml",
+        "[project]\nname = \"info-test\"\nformat = 1\n",
+    ),
+    ("data/files/sales.csv", "region,amount\nnorth,1\nsouth,2\n"),
+    ("data/files/readings/year=2025/a.csv", "value\n1\n"),
+    ("data/files/parts/year=2024/p.csv", "part\nbolt\n"),
+    (
+        "data/shop.av.sql",
+        "CREATE SCHEMA shop OPTIONS (description = 'The shop');
+CREATE EXTERNAL TABLE shop.sales
+OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'], description = 'Monthly \"sales\"');
+CREATE VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1);
+CREATE EXTERNAL TABLE readings WITH PARTITION COLUMNS
+OPTIONS (format = 'CSV', uris = ['data/files/readings/'], hive_partition_uri_prefix = 'data/files/readings/');
+LOAD DATA OVERWRITE parts (part STRING NOT NULL OPTIONS (description = 'The part'))
+FROM FILES (format = 'CSV', uris = ['data/files/parts/'], hive_partition_uri_prefix = 'data/files/parts/', skip_leading_rows = 1)
+WITH PARTITION COLUMNS (year INT64);
+CREATE TABLE nested AS (
+  FROM shop.sales
+  |> SELECT STRUCT(region AS name, STRUCT(amount AS value) AS amounts) AS detail
+);
+CREATE TEMP TABLE hidden AS (FROM shop.sales)",
+    ),
+    (
+        "modules/util.av.sqlm",
+        "MODULE util OPTIONS (description = 'Helpers');
+CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles');
+CREATE PUBLIC FUNCTION add_any(x ANY TYPE, y ANY TYPE) AS (x + y);
+CREATE PUBLIC AGGREGATE FUNCTION total(x FLOAT64) AS (SUM(x));
+CREATE PUBLIC TABLE FUNCTION above(t ANY TABLE, n INT64) AS (FROM t |> WHERE amount > n);
+CREATE PRIVATE FUNCTION secret() AS (1);
+CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten');
+CREATE PRIVATE CONSTANT hidden = 1;",
+    ),
+];
+
+/// The tables of the project of [`FILES`], written to `root`.
+async fn tables(root: &Path) -> InformationSchema {
+    for (path, text) in FILES {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let files = ProjectFiles::find(root).await.unwrap();
+    let mut analysis = Analysis::new(&files).await.unwrap();
+    let (loader, state) = Loader::load(files, SessionContext::new()).await.unwrap();
+    analysis.apply(&state);
+    let schema = loader.default_schema().await;
+    information_schema::tables(&analysis, &state, "info-test", &schema)
+}
+
+/// The rows of the table `name` of `tables`, each value as text, and `NULL` as `-`.
+async fn rows(tables: &[Table], name: &str) -> Vec<Vec<String>> {
+    let table = (tables.iter())
+        .find(|table| table.names[1] == name)
+        .unwrap_or_else(|| panic!("no table {name}"));
+    let ctx = SessionContext::new();
+    let batches = (ctx.read_table(table.provider.clone()).unwrap())
+        .collect()
+        .await
+        .unwrap();
+    let options = FormatOptions::default().with_null("-");
+    let mut rows = Vec::new();
+    for batch in batches {
+        let formatters: Vec<ArrayFormatter> = (batch.columns().iter())
+            .map(|column| ArrayFormatter::try_new(column, &options).unwrap())
+            .collect();
+        for row in 0..batch.num_rows() {
+            rows.push(
+                (formatters.iter())
+                    .map(|formatter| formatter.value(row).to_string())
+                    .collect(),
+            );
+        }
+    }
+    rows
+}
+
+/// The rows of the table `name` of `tables`, each with the values of the columns `columns`, by
+/// their indices, joined by ` | `.
+async fn table(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
+    (rows(tables, name).await.into_iter())
+        .map(|row| {
+            let values: Vec<&str> = columns.iter().map(|&index| row[index].as_str()).collect();
+            values.join(" | ")
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_tables_hold_the_definitions_of_the_data_scripts() {
+    let root = tempfile::tempdir().unwrap();
+    let InformationSchema { tables, schemas } = tables(root.path()).await;
+    // The schemas of the rows, which a path of a schema's INFORMATION_SCHEMA names: the
+    // schemas of SCHEMATA and the modules.
+    assert_eq!(schemas, ["shop", "public", "util"]);
+    let names: Vec<String> = tables.iter().map(|table| table.names.join(".")).collect();
+    assert_eq!(
+        names,
+        [
+            "SCHEMATA",
+            "SCHEMATA_OPTIONS",
+            "TABLES",
+            "TABLE_OPTIONS",
+            "COLUMNS",
+            "COLUMN_FIELD_PATHS",
+            "VIEWS",
+            "ROUTINES",
+            "ROUTINE_OPTIONS",
+            "PARAMETERS",
+            "MODULES",
+            "MODULE_OPTIONS",
+            "CONSTANTS",
+            "CONSTANT_OPTIONS",
+        ]
+        .map(|name| format!("INFORMATION_SCHEMA.{name}"))
+    );
+    // The schema that holds a table without a `CREATE SCHEMA` has no `ddl`.
+    assert_eq!(
+        table(&tables, "SCHEMATA", &[0, 1, 2]).await,
+        [
+            "info-test | shop | CREATE SCHEMA shop OPTIONS (description = 'The shop')",
+            "info-test | public | -",
+        ]
+    );
+    assert_eq!(
+        table(&tables, "SCHEMATA_OPTIONS", &[1, 2, 3, 4]).await,
+        [r#"shop | description | STRING | "The shop""#]
+    );
+    // No row of a temporary table.
+    assert_eq!(
+        table(&tables, "TABLES", &[0, 1, 2, 3, 4, 6]).await,
+        [
+            "info-test | shop | sales | EXTERNAL | NO | data/shop.av.sql",
+            "info-test | shop | big | VIEW | NO | data/shop.av.sql",
+            "info-test | public | readings | EXTERNAL | NO | data/shop.av.sql",
+            "info-test | public | parts | BASE TABLE | NO | data/shop.av.sql",
+            "info-test | public | nested | BASE TABLE | NO | data/shop.av.sql",
+        ]
+    );
+    let ddl = &rows(&tables, "TABLES").await[1][5];
+    assert_eq!(
+        ddl,
+        "CREATE VIEW shop.big AS (FROM shop.sales |> WHERE amount > 1)"
+    );
+    // The options of the files of a `LOAD DATA`, and literals with their quotes.
+    assert_eq!(
+        table(&tables, "TABLE_OPTIONS", &[1, 2, 3, 4, 5]).await,
+        [
+            r#"shop | sales | format | STRING | "CSV""#,
+            r#"shop | sales | uris | ARRAY<STRING> | ["data/files/sales.csv"]"#,
+            r#"shop | sales | description | STRING | "Monthly \"sales\"""#,
+            r#"public | readings | format | STRING | "CSV""#,
+            r#"public | readings | uris | ARRAY<STRING> | ["data/files/readings/"]"#,
+            r#"public | readings | hive_partition_uri_prefix | STRING | "data/files/readings/""#,
+            r#"public | parts | format | STRING | "CSV""#,
+            r#"public | parts | uris | ARRAY<STRING> | ["data/files/parts/"]"#,
+            r#"public | parts | hive_partition_uri_prefix | STRING | "data/files/parts/""#,
+            "public | parts | skip_leading_rows | INT64 | 1",
+        ]
+    );
+    // The partition columns of a list and of a Hive layout's keys.
+    assert_eq!(
+        table(&tables, "COLUMNS", &[2, 3, 4, 5, 6, 7, 8]).await,
+        [
+            "sales | region | 1 | YES | STRING | NO | NO",
+            "sales | amount | 2 | YES | INT64 | NO | NO",
+            "big | region | 1 | YES | STRING | NO | NO",
+            "big | amount | 2 | YES | INT64 | NO | NO",
+            "readings | value | 1 | YES | INT64 | NO | NO",
+            "readings | year | 2 | NO | INT64 | NO | YES",
+            "parts | part | 1 | NO | STRING | NO | NO",
+            "parts | year | 2 | NO | INT64 | NO | YES",
+            "nested | detail | 1 | YES | STRUCT<name STRING, amounts STRUCT<value INT64>> | NO | NO",
+        ]
+    );
+    let paths = table(&tables, "COLUMN_FIELD_PATHS", &[2, 3, 4, 5, 6]).await;
+    assert_eq!(
+        paths[6..],
+        [
+            "parts | part | part | STRING | The part",
+            "parts | year | year | INT64 | -",
+            "nested | detail | detail | STRUCT<name STRING, amounts STRUCT<value INT64>> | -",
+            "nested | detail | detail.name | STRING | -",
+            "nested | detail | detail.amounts | STRUCT<value INT64> | -",
+            "nested | detail | detail.amounts.value | INT64 | -",
+        ]
+    );
+    assert_eq!(
+        table(&tables, "VIEWS", &[1, 2, 3, 4]).await,
+        ["shop | big | FROM shop.sales |> WHERE amount > 1 | YES"]
+    );
+}
+
+#[tokio::test]
+async fn the_tables_hold_the_public_definitions_of_the_modules() {
+    let root = tempfile::tempdir().unwrap();
+    let tables = tables(root.path()).await.tables;
+    assert_eq!(
+        table(&tables, "MODULES", &[0, 1, 2, 3]).await,
+        ["info-test | util | modules/util.av.sqlm | MODULE util OPTIONS (description = 'Helpers')"]
+    );
+    assert_eq!(
+        table(&tables, "MODULE_OPTIONS", &[1, 2, 3, 4]).await,
+        [r#"util | description | STRING | "Helpers""#]
+    );
+    // The type of a function with parameters of types, as the analysis infers it, and none of a
+    // function of `ANY TYPE` or of a table function. No row of a private function.
+    assert_eq!(
+        table(&tables, "ROUTINES", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).await,
+        [
+            "info-test | util | twice | info-test | util | twice | FUNCTION | INT64 | SQL | x * 2 | -",
+            "info-test | util | add_any | info-test | util | add_any | FUNCTION | - | SQL | x + y | -",
+            "info-test | util | total | info-test | util | total | AGGREGATE FUNCTION | FLOAT64 | SQL | SUM(x) | -",
+            "info-test | util | above | info-test | util | above | TABLE FUNCTION | - | SQL | FROM t |> WHERE amount > n | -",
+        ]
+    );
+    assert_eq!(
+        rows(&tables, "ROUTINES").await[0][11],
+        "CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles')"
+    );
+    assert_eq!(
+        table(&tables, "ROUTINE_OPTIONS", &[2, 3, 4, 5]).await,
+        [r#"twice | description | STRING | "Doubles""#]
+    );
+    assert_eq!(
+        table(&tables, "PARAMETERS", &[2, 3, 4, 5, 6]).await,
+        [
+            "twice | 0 | YES | - | INT64",
+            "twice | 1 | NO | x | INT64",
+            "add_any | 0 | YES | - | -",
+            "add_any | 1 | NO | x | ANY TYPE",
+            "add_any | 2 | NO | y | ANY TYPE",
+            "total | 0 | YES | - | FLOAT64",
+            "total | 1 | NO | x | FLOAT64",
+            "above | 0 | YES | - | -",
+            "above | 1 | NO | t | ANY TABLE",
+            "above | 2 | NO | n | INT64",
+        ]
+    );
+    // No row of a private constant.
+    assert_eq!(
+        table(&tables, "CONSTANTS", &[0, 1, 2, 3, 4, 5]).await,
+        ["info-test | util | ten | INT64 | 10 | CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten')"]
+    );
+    assert_eq!(
+        table(&tables, "CONSTANT_OPTIONS", &[2, 3, 4, 5]).await,
+        [r#"ten | description | STRING | "Ten""#]
+    );
+}

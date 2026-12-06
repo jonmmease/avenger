@@ -697,9 +697,24 @@ fn the_items_of_each_kind_come_together() {
 }
 
 #[test]
-fn a_selection_completes_its_option_and_the_values_of_its_option() {
+fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
     let (completions, _) = complete("DECLARE brush SELECTION OPTIONS ($0);\nFROM penguins");
-    assert_eq!(labels(&completions, CompletionKind::Option), ["resolution"]);
+    assert_eq!(
+        labels(&completions, CompletionKind::Option),
+        ["description", "resolution"]
+    );
+    // A variable, a function, and a column take the one option `description`.
+    for text in [
+        "DECLARE n INT64 OPTIONS ($0);\nFROM penguins",
+        "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x);\nFROM penguins",
+    ] {
+        let (completions, _) = complete(text);
+        assert_eq!(
+            labels(&completions, CompletionKind::Option),
+            ["description"],
+            "{text}"
+        );
+    }
     let (completions, _) =
         complete("DECLARE brush SELECTION OPTIONS (resolution = $0);\nFROM penguins");
     assert_eq!(
@@ -845,5 +860,57 @@ SET n = n + 1 OPTIONS (every = 1000);",
     assert_eq!(
         item(&completions, "gap").unwrap().detail.as_deref(),
         Some("FLOAT64")
+    );
+}
+
+#[test]
+fn an_item_documents_the_description_of_its_column_variable_or_function() {
+    let (completions, _) = complete(
+        "DECLARE k INT64 OPTIONS (description = 'The least mass') DEFAULT 1;
+CREATE TEMP FUNCTION f(v INT64) OPTIONS (description = 'One more') AS (v + 1);
+FROM penguins |> WHERE $0",
+    );
+    let documentation = |label: &str| {
+        item(&completions, label)
+            .unwrap_or_else(|| panic!("{label}"))
+            .documentation
+            .clone()
+    };
+    assert_eq!(documentation("k").as_deref(), Some("The least mass"));
+    assert_eq!(documentation("f").as_deref(), Some("One more"));
+    assert_eq!(documentation("species"), None);
+}
+
+#[test]
+fn an_item_documents_the_description_of_its_table_or_its_column() {
+    let catalog = common::described_catalog();
+    let complete = |text: &str| {
+        let offset = text.find("$0").unwrap();
+        let text = text.replacen("$0", "", 1);
+        let document = avenger_sql_language::Document::new(
+            &text,
+            avenger_sql_language::Role::Script,
+            std::sync::Arc::new(catalog.clone()),
+            std::sync::Arc::new(avenger_sql::library::Library::new()),
+            avenger_sql::analysis::Options::default(),
+        );
+        document.completions(avenger_sql_language::Offset::from(offset as u32))
+    };
+    let completions = complete("FROM penguins |> WHERE $0");
+    assert_eq!(
+        item(&completions, "species")
+            .unwrap()
+            .documentation
+            .as_deref(),
+        Some("The species of the penguin")
+    );
+    assert_eq!(item(&completions, "island").unwrap().documentation, None);
+    let completions = complete("FROM $0");
+    assert_eq!(
+        item(&completions, "penguins")
+            .unwrap()
+            .documentation
+            .as_deref(),
+        Some("The penguins of the Palmer archipelago")
     );
 }

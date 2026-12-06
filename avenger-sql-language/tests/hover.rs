@@ -469,3 +469,63 @@ fn hover_shows_the_fields_of_a_mark_in_a_struct_column_of_the_events() {
         "{markdown}"
     );
 }
+
+/// The document of `text` over the catalog of the tests, whose `penguins` describes its column
+/// `species`, with a module `util` of a described function and constant.
+fn described(text: &str) -> Document {
+    let catalog = common::described_catalog();
+    let document = Document::new(
+        text,
+        avenger_sql_language::Role::Script,
+        std::sync::Arc::new(catalog),
+        std::sync::Arc::new(avenger_sql::library::Library::new()),
+        avenger_sql::analysis::Options::default(),
+    );
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    document
+}
+
+#[test]
+fn hover_shows_the_description_of_a_column_a_variable_and_a_member_of_a_module() {
+    let document = described(
+        "DECLARE bins INT64 OPTIONS (description = 'The number of bins') DEFAULT 10;
+IMPORT MODULE util;
+FROM penguins
+|> SELECT species AS kind, util.twice(body_mass_g) + util.ten AS mass
+|> WHERE kind != '' AND mass > 0
+|> AGGREGATE slider(bins, domain => [2, 40]) AS controls",
+    );
+    // A renamed column keeps the description of the column of its table.
+    let (_, markdown) = hover(&document, "kind", 1).unwrap();
+    assert_eq!(
+        markdown,
+        "```googlesql\nkind: STRING\n```\n\nThe species of the penguin\n\nDefined by `kind`"
+    );
+    // A computed column has none.
+    let (_, markdown) = hover(&document, "mass >", 0).unwrap();
+    assert_eq!(
+        markdown,
+        "```googlesql\nmass: INT64\n```\n\nDefined by `mass`"
+    );
+    // The variable of a widget.
+    let (_, markdown) = hover(&document, "bins,", 0).unwrap();
+    assert_eq!(
+        markdown,
+        "```googlesql\nDECLARE bins INT64\n```\n\nThe number of bins"
+    );
+    // A function and a constant of a module, and the module.
+    let (_, markdown) = hover(&document, "twice", 0).unwrap();
+    assert!(markdown.contains("\n```\n\nTwice v\n\n"), "{markdown}");
+    let (range, markdown) = hover(&document, "ten", 0).unwrap();
+    assert_eq!(range, "util.ten");
+    assert_eq!(
+        markdown,
+        "```googlesql\nutil.ten: INT64\n```\n\nThe number ten\n\nA constant of a module."
+    );
+    let (_, markdown) = hover(&document, "util;", 0).unwrap();
+    assert_eq!(markdown, "```googlesql\nMODULE util\n```\n\nUtilities");
+}

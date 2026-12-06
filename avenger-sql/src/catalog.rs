@@ -45,6 +45,27 @@ pub struct References {
     pub modules: Vec<Reference>,
 }
 
+impl References {
+    /// The references, with each path of a table in the project's catalog `catalog` as
+    /// [`in_catalog`] gives it.
+    pub fn in_catalog(mut self, catalog: Option<&str>) -> References {
+        for table in &mut self.tables {
+            table.names = in_catalog(&table.names, catalog).to_vec();
+        }
+        self
+    }
+}
+
+/// The path `names` of a table without the project's catalog `catalog`: a path of three names
+/// whose first name is `catalog`, without regard to case, is the path of its other two names.
+/// Any other path, and any path without a catalog, is itself.
+pub fn in_catalog<'a>(names: &'a [String], catalog: Option<&str>) -> &'a [String] {
+    match (names, catalog) {
+        ([first, rest @ ..], Some(catalog)) if rest.len() == 2 && same_name(first, catalog) => rest,
+        _ => names,
+    }
+}
+
 /// The tables and modules that the tree `root` names. When `root` is a script, a read of a table
 /// that an earlier statement defines reads that statement's table, and is not a reference.
 pub fn references(root: &SyntaxNode) -> References {
@@ -120,6 +141,9 @@ pub struct TableDefinition {
     /// The range of the statement that defines it, in the text of `file`.
     pub range: TextRange,
     pub description: Option<String>,
+    /// The descriptions of the columns of a table, as the names of the columns and their
+    /// descriptions.
+    pub column_descriptions: Vec<(String, String)>,
 }
 
 /// Where the pass looks up the tables of a script. The catalog of a data script's analysis holds
@@ -161,7 +185,35 @@ pub trait Catalog {
     fn definition(&self, _names: &[String]) -> Option<TableDefinition> {
         None
     }
+
+    /// The name of the project's catalog, which a path of three names takes as its first name,
+    /// or `None` when the catalog is not a project's.
+    fn catalog_name(&self) -> Option<String> {
+        None
+    }
+
+    /// The tables of the schema [`INFORMATION_SCHEMA`], which only a query of the command line
+    /// of `avenger query` reads. Every other catalog has none.
+    fn information_schema(&self) -> InformationSchema {
+        InformationSchema::default()
+    }
 }
+
+/// The tables of the schema [`INFORMATION_SCHEMA`] of a project, and the schemas that their
+/// rows are in, which a path of a schema's `INFORMATION_SCHEMA` names.
+#[derive(Clone, Debug, Default)]
+pub struct InformationSchema {
+    /// The tables, each at a path of the schema and its name.
+    pub tables: Vec<Table>,
+    /// The schemas of the rows, the values of the second column of every table: the schemas of
+    /// `SCHEMATA` and the modules of `MODULES`.
+    pub schemas: Vec<String>,
+}
+
+/// The schema of the tables that describe a project's definitions, as BigQuery's views of the
+/// same name do. A path whose name before the last is this name names one of its tables, and no
+/// definition of a data script is in it.
+pub const INFORMATION_SCHEMA: &str = "INFORMATION_SCHEMA";
 
 /// Whether the names `a` and `b` are the same name in GoogleSQL, which ignores case.
 fn same_name(a: &str, b: &str) -> bool {

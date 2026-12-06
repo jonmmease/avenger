@@ -10,7 +10,7 @@ use std::{
 use avenger_sql::{
     analysis::Options,
     analyze_data,
-    catalog::{references, FilesTable, SessionCatalog},
+    catalog::{in_catalog, references, FilesTable, SessionCatalog},
     data::{
         file_reads, file_table, file_urls, lower, DataAnalysis, Files, Registered, Registration,
         ScriptTables,
@@ -66,6 +66,8 @@ pub struct LoadedProject {
     /// The log of the events of the project's charts, which is the session's table
     /// `avenger.events`.
     events: avenger_streaming::EventLog,
+    /// The tables of `INFORMATION_SCHEMA`, which only a query of `avenger query` reads.
+    information_schema: avenger_sql::catalog::InformationSchema,
 }
 
 /// What the project keeps of a chart script by its path: its own tables of files, as its last
@@ -252,6 +254,12 @@ impl ScriptLoad {
 }
 
 impl LoadedProject {
+    /// Gives the catalogs of the chart scripts that run after the call `schema`, the tables of
+    /// `INFORMATION_SCHEMA`, as only a query of `avenger query` reads them.
+    pub fn set_information_schema(&mut self, schema: avenger_sql::catalog::InformationSchema) {
+        self.information_schema = schema;
+    }
+
     /// Loads the project `files` into the session `ctx`, a new `SessionContext` or a session of
     /// the host with its own tables, which the scripts read as they read the project's: it
     /// registers avenger-sql's [`avenger_sql::register`] and the store of the project's file
@@ -276,6 +284,7 @@ impl LoadedProject {
             charts: Default::default(),
             store: crate::query::store(),
             events,
+            information_schema: Default::default(),
         };
         let all = project.texts.keys().cloned().collect();
         project.load_scripts(all).await;
@@ -677,11 +686,14 @@ impl LoadedProject {
         root: &avenger_sql_syntax::SyntaxNode,
         kept: &[(Files, FilesTable)],
     ) -> Result<(ProjectCatalog, Vec<(Files, FilesTable)>), DataFusionError> {
-        let references = references(root);
+        let name = &self.files.manifest().project.name;
+        let references = references(root).in_catalog(Some(name));
         let module = |names: &[String]| module_text(&self.files, &self.modules, names);
         let base = (SessionCatalog::load(&self.ctx, &references).await?)
             .with_modules(&references, &module);
-        let mut catalog = ProjectCatalog::new(Arc::new(base));
+        let mut catalog = ProjectCatalog::new(Arc::new(base))
+            .with_name(name)
+            .with_information_schema(self.information_schema.clone());
         let state = self.ctx.state();
         let base_url = self.files.source().base().as_str();
         let mut files: Vec<(Files, FilesTable)> = Vec::new();
@@ -803,25 +815,6 @@ impl LoadedProject {
             self.scripts.insert(path, load);
         }
         changes(before, after, &default_schema(&self.ctx))
-    }
-
-    /// The number of rows of the table or the view of the session at the path `names`, as a data
-    /// script writes it, which runs the view's query or reads the table's files.
-    pub async fn row_count(&self, names: &[String]) -> Result<usize, DataFusionError> {
-        let reference = match names {
-            [name] => TableReference::bare(name.as_str()),
-            [schema, name] => TableReference::partial(
-                avenger_sql::data::schema_name(&self.ctx, schema),
-                name.as_str(),
-            ),
-            _ => {
-                return Err(DataFusionError::Plan(format!(
-                    "no table `{}`",
-                    names.join(".")
-                )))
-            }
-        };
-        self.ctx.table(reference).await?.count().await
     }
 
     /// Removes the tables and then the schemas that `script` registered from the session, and
@@ -1106,6 +1099,7 @@ impl LoadedProject {
     /// script did not load, with the kind and the path of the name that it defines. A table of
     /// one name is in the session's default schema.
     fn unloaded_definer(&self, names: &[String]) -> Option<(String, NameKind, Vec<String>)> {
+        let names = in_catalog(names, Some(&self.files.manifest().project.name));
         let default_schema = default_schema(&self.ctx);
         let definer = |kind: NameKind, names: &[String]| {
             (self.graph.paths()).find(|path| {
@@ -1237,7 +1231,8 @@ fn graph(
     let scripts = (texts.iter())
         .map(|(path, text)| (path.clone(), avenger_sql_syntax::parse_data(text).syntax()));
     let module = |names: &[String]| module_text(files, modules, names);
-    Graph::new(scripts, &module, default_schema)
+    let catalog = &files.manifest().project.name;
+    Graph::new(scripts, &module, default_schema, Some(catalog))
 }
 
 /// The default schema of the session `ctx`, which holds a table of one name.

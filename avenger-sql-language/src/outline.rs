@@ -200,8 +200,11 @@ impl Document {
                         children: Vec::new(),
                     });
                 }
-                // A SET, and a constant, which belongs to a module, have no symbols.
-                ast::Stmt::SetStmt(_) | ast::Stmt::CreateConstantStmt(_) => {}
+                // A SET, a constant, which belongs to a module, and an ALTER TABLE, which
+                // defines nothing, have no symbols.
+                ast::Stmt::SetStmt(_)
+                | ast::Stmt::CreateConstantStmt(_)
+                | ast::Stmt::AlterTableStmt(_) => {}
             }
         }
         symbols

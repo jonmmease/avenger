@@ -175,6 +175,9 @@ fn style_entries_and_syntax_forms_have_pages() {
     let (status, stdout, _) = avenger(&here, &["docs", "LOAD DATA"]);
     assert_eq!(status, 0);
     assert!(stdout.starts_with("## Data scripts\n"), "{stdout}");
+    let (status, stdout, _) = avenger(&here, &["docs", "ALTER TABLE"]);
+    assert_eq!(status, 0);
+    assert!(stdout.starts_with("## Data scripts\n"), "{stdout}");
     // The whole reference holds every function.
     let (_, stdout, _) = avenger(&here, &["docs", "--all"]);
     for name in [

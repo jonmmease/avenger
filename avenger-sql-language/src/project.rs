@@ -9,7 +9,9 @@ use std::{
 
 use avenger_sql::{
     analysis::Options,
-    catalog::{imported_modules, references, same_path, same_table, Catalog, FilesTable},
+    catalog::{
+        imported_modules, references, same_path, same_table, Catalog, FilesTable, InformationSchema,
+    },
     data::{uri_kind, DefinitionKind, Files, UriKind},
     library::Library,
     project::{
@@ -112,6 +114,10 @@ pub struct Project {
     files: BTreeMap<String, File>,
     graph: Graph,
     catalog: Arc<ProjectCatalog>,
+    /// The project's name, which a path of three names takes as its catalog.
+    name: Option<String>,
+    /// The tables of `INFORMATION_SCHEMA`, which only a query of `avenger query` reads.
+    information_schema: InformationSchema,
     /// Why the tables of each data script are unavailable, as a loader would find them, for the
     /// data scripts whose tables are, by path.
     unloaded: BTreeMap<String, Unloaded>,
@@ -147,7 +153,12 @@ impl Project {
         options: Options,
     ) -> Project {
         let catalog = Arc::new(ProjectCatalog::new(base.clone()));
-        let graph = Graph::new(Vec::<(String, _)>::new(), &|_| None, &base.default_schema());
+        let graph = Graph::new(
+            Vec::<(String, _)>::new(),
+            &|_| None,
+            &base.default_schema(),
+            None,
+        );
         Project {
             base,
             library,
@@ -157,9 +168,32 @@ impl Project {
             files: BTreeMap::new(),
             graph,
             catalog,
+            name: None,
+            information_schema: InformationSchema::default(),
             unloaded: BTreeMap::new(),
             loader: BTreeMap::new(),
         }
+    }
+
+    /// Gives the catalog `schema`, the tables of `INFORMATION_SCHEMA`, for the files that the
+    /// project analyzes after the call, such as the query of `avenger query`. The files that it
+    /// analyzed before keep their analyses.
+    pub fn set_information_schema(&mut self, schema: InformationSchema) {
+        self.information_schema = schema.clone();
+        let catalog = (*self.catalog).clone().with_information_schema(schema);
+        self.catalog = Arc::new(catalog);
+        for file in self.files.values_mut() {
+            file.document.catalog = self.catalog.clone();
+        }
+    }
+
+    /// The project with the name `name`, which a path of three names takes as its catalog, as
+    /// [`ProjectCatalog::with_name`] matches it. Give the name before the files.
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        self.catalog = Arc::new(ProjectCatalog::new(self.base.clone()).with_name(name.clone()));
+        self.name = Some(name);
+        self
     }
 
     /// The project with `tables`, the table of each set of files that its data scripts read, or
@@ -803,14 +837,19 @@ impl Project {
             };
             (path.clone(), file.role.clone(), text)
         });
-        Project::new(
+        let project = Project::new(
             self.base.clone(),
             self.library.clone(),
             self.options.clone(),
-        )
-        .with_file_tables(self.tables.clone())
-        .with_paths(self.paths.clone())
-        .with_files(files)
+        );
+        let project = match &self.name {
+            Some(name) => project.with_name(name.clone()),
+            None => project,
+        };
+        project
+            .with_file_tables(self.tables.clone())
+            .with_paths(self.paths.clone())
+            .with_files(files)
     }
 
     /// Applies `change`, analyzes the files that it changes and their dependents again, and
@@ -891,6 +930,7 @@ impl Project {
             roots.iter().cloned(),
             &|names| module_text(&modules_after, names),
             &default_schema,
+            self.name.as_deref(),
         );
         // The data scripts that import a changed module, directly or through other modules,
         // before the change or after it.
@@ -926,6 +966,10 @@ impl Project {
         // The data scripts in the order of the graph, and then those that it can't order, each
         // against the tables of the files, the modules, and the scripts before it.
         let mut catalog = ProjectCatalog::new(self.base.clone());
+        if let Some(name) = &self.name {
+            catalog = catalog.with_name(name.clone());
+        }
+        catalog = catalog.with_information_schema(self.information_schema.clone());
         for (files, table) in &self.tables {
             catalog = catalog.with_files(files.clone(), table.clone());
         }
@@ -990,7 +1034,7 @@ impl Project {
                     && !pending.contains_key(*path)
             })
             .filter(|(_, file)| {
-                let read = references(&file.document.root());
+                let read = references(&file.document.root()).in_catalog(self.name.as_deref());
                 (read.tables.iter()).any(|read| {
                     (tables.iter()).any(|table| same_table(table, &read.names, &default_schema))
                 }) || [&modules_before, &modules_after]

@@ -40,7 +40,7 @@ use super::{
 };
 use crate::{
     catalog::same_path,
-    data::column_list,
+    data::{column_list, ColumnDef},
     library::{form::coercion, Ty},
     types,
 };
@@ -55,6 +55,8 @@ pub(crate) struct Variable {
     pub definition: TextRange,
     /// Whether its `DECLARE` gives it a `DEFAULT`.
     pub default: bool,
+    /// The `description` of its `OPTIONS`.
+    pub description: Option<String>,
 }
 
 /// A widget call whose target is a variable, which it sets.
@@ -240,14 +242,27 @@ pub(crate) struct TempFunction {
     /// The range of the name that its `CREATE` writes, for a function of the script. A function
     /// of a module has none: its range is in the module's text.
     pub definition: Option<TextRange>,
+    /// The `description` of its `OPTIONS`.
+    pub description: Option<String>,
+    /// The type of its result: of the body that the pass plans once with a `NULL` of each
+    /// parameter's type, after the cast to its `RETURNS` type. `None` for a function whose body
+    /// the pass plans at each call, of a parameter of any type or a table, or a table function,
+    /// and for a body with errors.
+    pub result: Option<DataType>,
 }
 
 /// A constant of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct Constant {
     pub path: String,
+    /// The name as its `CREATE` writes it.
+    pub name: String,
+    /// The path of the import of its module, in lower case.
+    pub module: String,
     pub expr: Expr,
     pub public: bool,
+    /// The `description` of its `OPTIONS`.
+    pub description: Option<String>,
 }
 
 /// The module that a `CREATE` or an `IMPORT` of a module belongs to.
@@ -255,8 +270,10 @@ pub(crate) struct Constant {
 pub(crate) struct InModule {
     /// The path of the module's import, in lower case.
     pub path: String,
-    /// The range of the import, where the module's errors go.
-    pub import: TextRange,
+    /// The range of the import, where the module's errors go, or `None` for a module that the
+    /// pass analyzes on its own, whose errors are at their places in its text and whose imports'
+    /// errors are at their paths.
+    pub import: Option<TextRange>,
 }
 
 impl Pass<'_> {
@@ -302,16 +319,14 @@ impl Pass<'_> {
     /// The plans of a `DECLARE`: a variable for each name, of the type, of the value of its
     /// `DEFAULT` or `NULL`.
     pub(super) fn declare(&mut self, declare: &ast::DeclareStmt) -> Vec<StatementPlan> {
-        if super::selection::declares_selection(declare) {
+        if crate::data::declares_selection(declare) {
             return self.declare_selection(declare);
         }
-        if let Some(options) = declare.options() {
-            self.error(
-                options.syntax().text_range(),
-                "OPTIONS hold the properties of a SELECTION, and a variable takes none",
-            );
-            return Vec::new();
-        }
+        let description = crate::data::description(
+            declare.options().as_ref(),
+            "a variable",
+            &mut self.diagnostics,
+        );
         let names: Vec<(String, TextRange)> = declare
             .names()
             .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
@@ -372,6 +387,7 @@ impl Pass<'_> {
                 ty: ty.clone(),
                 definition,
                 default: declare.expr().is_some(),
+                description: description.clone(),
             });
             plans.push(StatementPlan::Variable {
                 name,
@@ -711,6 +727,7 @@ impl Pass<'_> {
                 name: variable.name.clone(),
                 definition: Some(variable.definition),
                 ty: Some(variable.ty.clone()),
+                description: variable.description.clone(),
             },
         );
         Some(variable)
@@ -947,11 +964,7 @@ impl Pass<'_> {
         }
         // A column with an error leaves the list, and the table keeps its other columns, so its
         // reads add no errors.
-        let columns = create.column_list().map(|list| {
-            (column_list(&list, &mut self.diagnostics).into_iter())
-                .map(|column| column.typed())
-                .collect::<Vec<_>>()
-        });
+        let columns = (create.column_list()).map(|list| column_list(&list, &mut self.diagnostics));
         let rows = match (create.query(), columns) {
             (Some(query), columns) => {
                 let rows = self.query(&query);
@@ -1014,9 +1027,7 @@ impl Pass<'_> {
             );
             return StatementPlan::Definition;
         };
-        let columns: Vec<_> = (column_list(&list, &mut self.diagnostics).into_iter())
-            .map(|column| column.typed())
-            .collect();
+        let columns = column_list(&list, &mut self.diagnostics);
         let Some(query) = create.query() else {
             self.error(
                 range,
@@ -1036,7 +1047,13 @@ impl Pass<'_> {
         };
         // The statements after this one read the rows that the table holds, whether its query
         // has an error or not.
-        let held = self.scan_rows(table.now.clone(), name.clone(), path_range, path_range);
+        let held = self.scan_rows(
+            table.now.clone(),
+            &table.descriptions,
+            name.clone(),
+            path_range,
+            path_range,
+        );
         self.temp_tables.push(WithName {
             name: name.clone(),
             definition: path_range,
@@ -1078,24 +1095,22 @@ impl Pass<'_> {
     }
 
     /// The rows of the empty table of `columns`, or `None` with an error at `range`.
-    fn empty_table(
-        &mut self,
-        columns: &[(String, DataType, TextRange)],
-        range: TextRange,
-    ) -> Option<Rows> {
+    fn empty_table(&mut self, columns: &[ColumnDef], range: TextRange) -> Option<Rows> {
         let exprs: Vec<Expr> = (columns.iter())
-            .map(|(name, ty, _)| {
-                cast(Expr::Literal(ScalarValue::Null, None), ty.clone()).alias(name)
+            .map(|column| {
+                let ty = column.field.data_type().clone();
+                cast(Expr::Literal(ScalarValue::Null, None), ty).alias(column.field.name())
             })
             .collect();
         let plan = LogicalPlanBuilder::empty(false)
             .project(exprs)
             .and_then(|b| b.build());
         let cols = (columns.iter())
-            .map(|(name, _, at)| Col {
-                name: name.clone(),
-                column: Column::from_name(name),
-                definition: Some(*at),
+            .map(|column| Col {
+                name: column.field.name().clone(),
+                column: Column::from_name(column.field.name()),
+                definition: Some(column.range),
+                description: column.description.as_deref().map(Arc::from),
             })
             .collect();
         match plan {
@@ -1118,7 +1133,13 @@ impl Pass<'_> {
         self.facets.retain(|facet| facet.statement != statement);
         self.missing.clear();
         match stmt {
-            ast::Stmt::DeclareStmt(declare) if !super::selection::declares_selection(declare) => {
+            ast::Stmt::DeclareStmt(declare) if !crate::data::declares_selection(declare) => {
+                // The statement reports the errors of its options when it runs.
+                let description = crate::data::description(
+                    declare.options().as_ref(),
+                    "a variable",
+                    &mut Vec::new(),
+                );
                 let declared = (declare.ty()).and_then(|ty| types::arrow_type(&ty).ok());
                 for name in declare.names() {
                     let (Some(text), definition) = (name.text(), name.syntax().text_range()) else {
@@ -1134,6 +1155,7 @@ impl Pass<'_> {
                             ty: ty.clone(),
                             definition,
                             default: declare.expr().is_some(),
+                            description: description.clone(),
                         }),
                         None => self.waiting_variables.push(text),
                     }
@@ -1154,9 +1176,7 @@ impl Pass<'_> {
                     self.waiting_tables.push(name);
                     return;
                 };
-                let columns: Vec<_> = (column_list(&list, &mut self.diagnostics).into_iter())
-                    .map(|column| column.typed())
-                    .collect();
+                let columns = column_list(&list, &mut self.diagnostics);
                 if let Some(rows) = self.empty_table(&columns, create.syntax().text_range()) {
                     self.temp_tables.push(WithName {
                         name,
@@ -1170,11 +1190,13 @@ impl Pass<'_> {
         }
     }
 
-    /// `rows` with the names and the types of `columns`, by place.
+    /// `rows` with the names and the types of `columns`, by place. Each column keeps the
+    /// description of the column of `rows` at its place, which a description of the list
+    /// replaces.
     pub(super) fn typed_columns(
         &mut self,
         rows: Rows,
-        columns: &[(String, DataType, TextRange)],
+        columns: &[ColumnDef],
         range: TextRange,
     ) -> Rows {
         if rows.columns.len() != columns.len() {
@@ -1188,14 +1210,24 @@ impl Pass<'_> {
             );
             return rows.fail();
         }
+        let carried: Vec<Option<Arc<str>>> = (rows.columns.iter())
+            .map(|col| col.description.clone())
+            .collect();
         let items = (rows.columns.iter().zip(columns))
-            .map(|(col, (name, ty, at))| super::rows::Item::Compute {
-                name: name.clone(),
-                expr: cast(Expr::Column(col.column.clone()), ty.clone()),
-                definition: Some(*at),
+            .map(|(col, column)| super::rows::Item::Compute {
+                name: column.field.name().clone(),
+                expr: cast(
+                    Expr::Column(col.column.clone()),
+                    column.field.data_type().clone(),
+                ),
+                definition: Some(column.range),
             })
             .collect();
-        self.projected(rows, items, false, false, range)
+        let mut rows = self.projected(rows, items, false, false, range);
+        for ((col, carried), column) in rows.columns.iter_mut().zip(carried).zip(columns) {
+            col.description = column.description.as_deref().map(Arc::from).or(carried);
+        }
+        rows
     }
 
     /// The rows of the temporary table `names`, or of a table argument of a table function.
@@ -1294,6 +1326,11 @@ impl Pass<'_> {
         let Some(body) = create.function_body() else {
             return;
         };
+        let description = crate::data::description(
+            create.options().as_ref(),
+            "a function",
+            &mut self.diagnostics,
+        );
         let path = match module {
             Some(module) => format!("{}.{}", module.path, name.to_ascii_lowercase()),
             None => name.to_ascii_lowercase(),
@@ -1306,7 +1343,7 @@ impl Pass<'_> {
             self.error(range, format!("Function {name} already exists"));
             return;
         }
-        let function = TempFunction {
+        let mut function = TempFunction {
             path,
             name,
             kind,
@@ -1316,6 +1353,8 @@ impl Pass<'_> {
             public,
             module: module.map(|m| m.path.clone()),
             definition: module.is_none().then(|| name_path.syntax().text_range()),
+            description,
+            result: None,
         };
         // The scope of the body, whose columns are the parameters that take values, for an
         // editor. A table function plans its body only where a query calls it.
@@ -1333,6 +1372,7 @@ impl Pass<'_> {
                     qualifiers: Vec::new(),
                     definition: parameter.name().map(|name| name.syntax().text_range()),
                     ty,
+                    description: None,
                 })
             })
             .collect();
@@ -1397,9 +1437,10 @@ impl Pass<'_> {
                     let args = (typed.into_iter())
                         .map(|(_, ty)| cast(Expr::Literal(ScalarValue::Null, None), ty))
                         .collect();
-                    if self.body(&function, args, scope).is_none() {
+                    let Some(planned) = self.body(&function, args, scope) else {
                         return;
-                    }
+                    };
+                    function.result = self.type_of(&planned, scope);
                 }
             }
         }
@@ -1430,9 +1471,9 @@ impl Pass<'_> {
     }
 
     /// The constant of a module at `names`, in the module whose body the pass plans first.
-    pub(super) fn module_constant(&self, names: &[String]) -> Option<Expr> {
+    pub(super) fn module_constant(&self, names: &[String]) -> Option<Constant> {
         self.in_scope(&self.constants, names, |c| &c.path, |c| c.public)
-            .map(|c| c.expr.clone())
+            .cloned()
     }
 
     /// The item of `items` at the path `names`: of the modules whose bodies the pass plans,
@@ -1525,7 +1566,7 @@ impl Pass<'_> {
     /// it: the code reads the tables of the catalog, and not the script's pipe `WITH` names, its
     /// temporary tables, or the tables that the statements of a data script define, before or
     /// after the statement that plans the code.
-    fn in_module<R>(&mut self, plan: impl FnOnce(&mut Self) -> R) -> R {
+    pub(super) fn in_module<R>(&mut self, plan: impl FnOnce(&mut Self) -> R) -> R {
         let saved = (
             std::mem::take(&mut self.with_names),
             std::mem::take(&mut self.temp_tables),
@@ -1627,6 +1668,7 @@ impl Pass<'_> {
                 name: function.name.clone(),
                 role: function.kind.role(),
                 definition: function.definition,
+                description: function.description.clone(),
             },
         );
         if function.kind == Kind::Table {
@@ -1790,6 +1832,7 @@ impl Pass<'_> {
                 name: function.name.clone(),
                 role: function.kind.role(),
                 definition: function.definition,
+                description: function.description.clone(),
             },
         );
         // The arguments: values, which read only the script's variables, and tables.
@@ -1979,8 +2022,24 @@ impl Pass<'_> {
             Some(parent) => format!("{}.{alias}", parent.path),
             None => alias,
         };
+        let at = parent
+            .and_then(|parent| parent.import)
+            .unwrap_or(path_range);
+        let id = names.join(".").to_ascii_lowercase();
+        if let Some(start) = self.importing.iter().position(|module| *module == id) {
+            let mut cycle = self.importing[start..].to_vec();
+            cycle.push(id);
+            self.error(
+                at,
+                format!(
+                    "Module {} imports itself: {}",
+                    names.join("."),
+                    cycle.join(" imports ")
+                ),
+            );
+            return;
+        }
         let parse = avenger_sql_syntax::parse_module(&text);
-        let at = parent.map_or(path_range, |parent| parent.import);
         if let Some(diagnostic) = parse.diagnostics().first() {
             self.error(
                 at,
@@ -1993,18 +2052,28 @@ impl Pass<'_> {
         };
         let context = InModule {
             path: key.clone(),
-            import: at,
+            import: Some(at),
         };
         let prefix = format!("In module {}: ", names.join("."));
-        self.inlined(&prefix, at, |pass| {
+        self.importing.push(id);
+        let description = self.inlined(&prefix, at, |pass| {
             pass.in_module(|pass| pass.module_body(&module, &context))
         });
-        self.use_name(path_range, Definition::Module { names });
+        self.importing.pop();
+        self.use_name(path_range, Definition::Module { names, description });
     }
 
-    /// The statements of the module `module` of the import `context`.
-    fn module_body(&mut self, module: &ast::Module, context: &InModule) {
+    /// The statements of the module `module` of the import `context`, and the module's
+    /// description.
+    pub(super) fn module_body(
+        &mut self,
+        module: &ast::Module,
+        context: &InModule,
+    ) -> Option<String> {
         let key = &context.path;
+        let options = module.module_stmt().and_then(|stmt| stmt.options());
+        let description =
+            crate::data::description(options.as_ref(), "a module", &mut self.diagnostics);
         self.module_context.push(key.clone());
         for stmt in module.stmts() {
             match stmt {
@@ -2019,6 +2088,11 @@ impl Pass<'_> {
                     ) else {
                         continue;
                     };
+                    let description = crate::data::description(
+                        constant.options().as_ref(),
+                        "a constant",
+                        &mut self.diagnostics,
+                    );
                     let empty = DFSchema::empty();
                     let Some(value) = self.expr(&expr, Scope::constant(&empty, "a constant"))
                     else {
@@ -2026,8 +2100,11 @@ impl Pass<'_> {
                     };
                     self.constants.push(Constant {
                         path: format!("{key}.{}", name.join(".").to_ascii_lowercase()),
+                        name: name.join("."),
+                        module: key.clone(),
                         expr: value,
                         public: constant.scope_kind() == Some(CreateScope::Public),
+                        description,
                     });
                 }
                 other => self.error(
@@ -2037,6 +2114,7 @@ impl Pass<'_> {
             }
         }
         self.module_context.pop();
+        description
     }
 
     /// The result of `plan`, which plans the code of a definition at its call or its import. The

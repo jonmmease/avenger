@@ -1,7 +1,7 @@
 //! Queries: the sources of a `FROM` clause, and the pipe operators, each a step over the rows of
 //! the operators before it.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use avenger_sql_syntax::{
     ast::{self, AstNode, LiteralKind},
@@ -13,9 +13,13 @@ use datafusion::{
         Column, DFSchema, ExprSchema, JoinType, NullEquality, Result, ScalarValue,
     },
     datasource::provider_as_source,
-    functions::core::expr_fn::{get_field, named_struct},
+    functions::{
+        core::expr_fn::{get_field, named_struct},
+        string::expr_fn::lower,
+    },
     functions_aggregate::count::count_all,
     logical_expr::{
+        lit,
         utils::{find_aggregate_exprs, find_window_exprs, grouping_set_to_exprlist},
         Aggregate, Expr, ExprSchemable, GroupingSet, LogicalPlan, LogicalPlanBuilder, SortExpr,
     },
@@ -33,8 +37,12 @@ use super::{
 use avenger_datafusion_shared::shared;
 
 use crate::{
-    catalog::{same_path, Reference, Table},
-    library::{form::supertype, Ty},
+    catalog::{in_catalog, same_path, InformationSchema, Reference, Table, INFORMATION_SCHEMA},
+    library::{
+        form::supertype,
+        search::{closest_name, did_you_mean},
+        Ty,
+    },
 };
 
 /// A kind of join.
@@ -569,13 +577,21 @@ impl Pass<'_> {
         if !table.typed {
             return Some(Rows::failed(Vec::new(), Vec::new()));
         }
-        Some(self.scan_rows(table.previous, name, definition, path_range))
+        Some(self.scan_rows(
+            table.previous,
+            &table.descriptions,
+            name,
+            definition,
+            path_range,
+        ))
     }
 
     /// The rows of the stored table at `names`, with the range variable `name`: a table that an
     /// earlier statement of a data script defines, a table of the catalog, or the built-in table
     /// [`super::ONE_ROW`], which none of them names. A table that a later statement of a data
-    /// script defines, or another table that the catalog doesn't hold, is an error.
+    /// script defines, or another table that the catalog doesn't hold, is an error. A path of
+    /// three names whose first name is the project's catalog names the table of its other two
+    /// names, and a path of three names with another first name in a project is an error.
     pub(super) fn stored_table(
         &mut self,
         names: &[String],
@@ -583,6 +599,26 @@ impl Pass<'_> {
         name: String,
         definition: TextRange,
     ) -> Rows {
+        let catalog = self.catalog.catalog_name();
+        let names = in_catalog(names, catalog.as_deref());
+        if let [.., schema, _] = names {
+            if schema.eq_ignore_ascii_case(INFORMATION_SCHEMA) {
+                return self.information_schema(
+                    names,
+                    catalog.as_deref(),
+                    path_range,
+                    name,
+                    definition,
+                );
+            }
+        }
+        if let (Some(catalog), [_, schema, table]) = (&catalog, names) {
+            self.report(path_range, format!("Table not found: {}", names.join(".")))
+                .help(format!(
+                    "The project's catalog is `{catalog}`, the name of the project: a path of three names starts with it, and a path of two names, {schema}.{table}, leaves it out"
+                ));
+            return Rows::failed(Vec::new(), Vec::new());
+        }
         if same_path(names, &super::EVENTS.map(String::from)) {
             return self.events_table(path_range, name, definition, false);
         }
@@ -607,7 +643,13 @@ impl Pass<'_> {
                         definition: Some(table.definition),
                     },
                 );
-                return self.scan_rows(table.now, name, definition, path_range);
+                return self.scan_rows(
+                    table.now,
+                    &table.descriptions,
+                    name,
+                    definition,
+                    path_range,
+                );
             }
             let message = match table.statement.cmp(&here) {
                 // The statement of the table has an error already.
@@ -631,12 +673,15 @@ impl Pass<'_> {
             if let Some(message) = message {
                 self.error(path_range, message);
             }
-            let rows = self.scan_rows(table.now, name, definition, path_range);
+            let rows = self.scan_rows(table.now, &table.descriptions, name, definition, path_range);
             return Rows::failed(rows.columns, rows.vars);
         }
-        let defined = (self.data_tables.iter().rev())
+        let defined = (self.data_tables.iter_mut().rev())
             .find(|table| same_path(&table.names, names))
-            .cloned();
+            .map(|table| {
+                table.read = true;
+                table.clone()
+            });
         if let Some(defined) = defined {
             let Some(table) = defined.table else {
                 // The statement that defines it has an error already, and its syntax gives its
@@ -647,6 +692,7 @@ impl Pass<'_> {
                         name: column.clone(),
                         column: Column::new(Some(qualifier.clone()), column),
                         definition: Some(path_range),
+                        description: described(&defined.column_descriptions, column),
                     })
                     .collect();
                 let vars = vec![RangeVar {
@@ -657,7 +703,8 @@ impl Pass<'_> {
                 }];
                 return Rows::failed(columns, vars);
             };
-            return self.scan_table(table, path_range, name, definition);
+            let descriptions = defined.column_descriptions;
+            return self.scan_table(table, &descriptions, path_range, name, definition);
         }
         if (self.later_tables.iter()).any(|later| same_path(later, names)) {
             self.error(
@@ -674,7 +721,12 @@ impl Pass<'_> {
             range: path_range,
         });
         match self.catalog.table(names) {
-            Some(table) => self.scan_table(table, path_range, name, definition),
+            Some(table) => {
+                let descriptions = (self.catalog.definition(names))
+                    .map(|definition| definition.column_descriptions)
+                    .unwrap_or_default();
+                self.scan_table(table, &descriptions, path_range, name, definition)
+            }
             // The built-in table of one row and no columns, which every other table of its
             // name comes before.
             None if matches!(names, [single] if single.eq_ignore_ascii_case(super::ONE_ROW)) => {
@@ -742,6 +794,7 @@ impl Pass<'_> {
             name: column.to_string(),
             column: Column::new(Some(qualifier.clone()), column),
             definition: Some(path_range),
+            description: None,
         };
         let mut columns: Vec<Col> = names.map(col).collect();
         let mut exprs: Vec<Expr> = (columns.iter())
@@ -774,11 +827,94 @@ impl Pass<'_> {
         }];
         Rows::new(plan, columns, vars)
     }
+    /// The rows of the table of `INFORMATION_SCHEMA` at `names`, a path whose name before the
+    /// last is the schema's, with the range variable `name`: of the whole project for
+    /// `INFORMATION_SCHEMA.X`, and of one schema for `schema.INFORMATION_SCHEMA.X`, each with
+    /// the project's catalog `catalog` first or not. Only a catalog of `avenger query` holds the
+    /// tables, and every other script reads none.
+    fn information_schema(
+        &mut self,
+        names: &[String],
+        catalog: Option<&str>,
+        path_range: TextRange,
+        name: String,
+        definition: TextRange,
+    ) -> Rows {
+        let scope = match names {
+            [_, _] => Some(None),
+            [schema, _, _] => Some(Some(schema.clone())),
+            [first, schema, _, _] if catalog.is_some_and(|c| first.eq_ignore_ascii_case(c)) => {
+                Some(Some(schema.clone()))
+            }
+            _ => None,
+        };
+        let InformationSchema { tables, schemas } = self.catalog.information_schema();
+        let path = names.join(".");
+        if tables.is_empty() {
+            self.report(
+                path_range,
+                format!("{path} is a table of the definitions of the project, which only a query of `avenger query` reads"),
+            )
+            .help(format!(
+                "Run `avenger query \"FROM {path}\"` to read it. A chart script, a data script, a module, a cell, and `avenger query -f` read the project's tables, and not its definitions"
+            ));
+            return Rows::failed(Vec::new(), Vec::new());
+        }
+        let view = &names[names.len() - 1];
+        let views: Vec<String> = (tables.iter())
+            .filter_map(|table| table.names.last().cloned())
+            .collect();
+        let table = (tables.into_iter()).find(|table| {
+            table
+                .names
+                .last()
+                .is_some_and(|last| last.eq_ignore_ascii_case(view))
+        });
+        let (Some(scope), Some(table)) = (scope, table) else {
+            self.report(path_range, format!("Table not found: {path}"))
+                .help(format!(
+                    "The tables of INFORMATION_SCHEMA are {}, at INFORMATION_SCHEMA.TABLE for the whole project, or at schema.INFORMATION_SCHEMA.TABLE for one schema",
+                    views.join(", ")
+                ));
+            return Rows::failed(Vec::new(), Vec::new());
+        };
+        // A schema of the project's rows, or a module: no other schema has rows.
+        if let Some(scope) = &scope {
+            if !schemas
+                .iter()
+                .any(|schema| schema.eq_ignore_ascii_case(scope))
+            {
+                let closest = closest_name(scope, schemas.iter().map(String::as_str));
+                let message = format!("Schema not found: {scope}");
+                self.report(path_range, did_you_mean(message, closest))
+                    .help(format!(
+                        "A schema's INFORMATION_SCHEMA is one of the project's schemas or modules, and INFORMATION_SCHEMA.{view} reads the whole project"
+                    ));
+                return Rows::failed(Vec::new(), Vec::new());
+            }
+        }
+        let rows = self.scan_table(table, &[], path_range, name, definition);
+        // The rows of one schema: those whose second column, the name of the schema, is the
+        // scope's, without regard to case.
+        let (Some(scope), Some(column)) = (scope, rows.columns.get(1)) else {
+            return rows;
+        };
+        let predicate = lower(Expr::Column(column.column.clone())).eq(lit(scope.to_lowercase()));
+        match rows::filter(rows, predicate) {
+            Ok(rows) => rows,
+            Err(error) => {
+                self.datafusion_error(path_range, error);
+                Rows::failed(Vec::new(), Vec::new())
+            }
+        }
+    }
 
-    /// The rows of a scan of `table`, read at `path_range`, with the range variable `name`.
+    /// The rows of a scan of `table`, read at `path_range`, with the range variable `name`, whose
+    /// columns have the descriptions `descriptions`.
     fn scan_table(
         &mut self,
         table: Table,
+        descriptions: &[(String, String)],
         path_range: TextRange,
         name: String,
         definition: TextRange,
@@ -789,14 +925,15 @@ impl Pass<'_> {
                 names: table.names.clone(),
             },
         );
-        self.scan_rows(table.provider, name, definition, path_range)
+        self.scan_rows(table.provider, descriptions, name, definition, path_range)
     }
 
     /// The rows of a scan of the table `provider`, read at `path_range`, with the range
-    /// variable `name`.
+    /// variable `name`, whose columns have the descriptions `descriptions`.
     pub(super) fn scan_rows(
         &mut self,
         provider: std::sync::Arc<dyn datafusion::catalog::TableProvider>,
+        descriptions: &[(String, String)],
         name: String,
         definition: TextRange,
         path_range: TextRange,
@@ -817,6 +954,7 @@ impl Pass<'_> {
                 name: field.name().clone(),
                 column: Column::new(Some(qualifier.clone()), field.name()),
                 definition: Some(path_range),
+                description: described(descriptions, field.name()),
             })
             .collect();
         let vars = vec![RangeVar {
@@ -878,6 +1016,7 @@ impl Pass<'_> {
                 name: col.name.clone(),
                 column: Column::new(Some(qualifier), field),
                 definition: col.definition,
+                description: col.description.clone(),
             });
         }
         let fields = columns.split_off(inner.columns.len());
@@ -1257,6 +1396,11 @@ impl Pass<'_> {
                     let planned = expr.and_then(|expr| self.expr(&expr, scope));
                     items.push(match planned {
                         Some(Expr::Column(column)) if column.name == name => Item::Carry(Col {
+                            description: rows::carried_description(
+                                &rows.columns,
+                                &rows.vars,
+                                &Expr::Column(column.clone()),
+                            ),
                             name,
                             column,
                             definition,
@@ -1923,6 +2067,13 @@ impl Pass<'_> {
             }
         }
         let group_keys: Vec<Expr> = groups.iter().filter_map(|g| g.expr.clone()).collect();
+        // A key that is a column of the input, as it is, keeps the column's description.
+        let group_descriptions: Vec<Option<Arc<str>>> = (groups.iter())
+            .map(|group| {
+                (group.expr.as_ref())
+                    .and_then(|expr| rows::carried_description(&rows.columns, &rows.vars, expr))
+            })
+            .collect();
         // `HAVING MAX` and `HAVING MIN` take the extreme of each grouping set over its own keys,
         // so the rows of grouping sets expand to a copy for each set.
         let having = (op.aggregate_items()).any(|item| {
@@ -2031,6 +2182,7 @@ impl Pass<'_> {
                 name: output.name.clone(),
                 column: Column::from_name(output.name.clone()),
                 definition: output.definition,
+                description: None,
             })
             .collect();
         let failed = || Rows::failed(names.clone(), Vec::new());
@@ -2188,6 +2340,7 @@ impl Pass<'_> {
             }
         };
         let mut projection = Vec::new();
+        let mut keys = Vec::new();
         for (number, group) in groups.iter().enumerate() {
             let expr = group.expr.as_ref().expect("a group");
             // An expanded aggregate groups by the number of the set, then each group expression.
@@ -2199,12 +2352,15 @@ impl Pass<'_> {
                     .expect("a group expression"),
             };
             let column = output[index].clone();
+            let key = Col {
+                name: group.name.clone(),
+                column: column.clone(),
+                definition: group.definition,
+                description: group_descriptions[number].clone(),
+            };
+            keys.push(key.clone());
             projection.push(match expr {
-                Expr::Column(c) if c.name == group.name => Item::Carry(Col {
-                    name: group.name.clone(),
-                    column,
-                    definition: group.definition,
-                }),
+                Expr::Column(c) if c.name == group.name => Item::Carry(key),
                 _ => Item::Compute {
                     name: group.name.clone(),
                     expr: Expr::Column(column),
@@ -2253,7 +2409,8 @@ impl Pass<'_> {
                 definition: item.definition,
             });
         }
-        let aggregated = Rows::new(plan, Vec::new(), Vec::new());
+        // The keys, by which a projection of a key under another name keeps its description.
+        let aggregated = Rows::new(plan, keys, Vec::new());
         let mut rows = self.projected(aggregated, projection, false, false, range);
         rows.order = (groups.iter().chain(&items).zip(&rows.columns))
             .filter_map(|(output, col)| {
@@ -2427,4 +2584,12 @@ impl Pass<'_> {
             items: printed,
         });
     }
+}
+
+/// The description of the column `name` among `descriptions`, the descriptions of the columns of
+/// a table.
+fn described(descriptions: &[(String, String)], name: &str) -> Option<Arc<str>> {
+    (descriptions.iter())
+        .find(|(column, _)| column.eq_ignore_ascii_case(name))
+        .map(|(_, description)| Arc::from(description.as_str()))
 }

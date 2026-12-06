@@ -21,7 +21,7 @@ use avenger_sql::{
 };
 use avenger_sql_language::{Diagnostic, FileRole, Project, Severity, Source};
 use datafusion::{
-    arrow::datatypes::DataType, common::DataFusionError, dataframe::DataFrame,
+    arrow::datatypes::SchemaRef, common::DataFusionError, dataframe::DataFrame,
     prelude::SessionContext,
 };
 use tokio::sync::RwLock;
@@ -75,11 +75,11 @@ pub enum Status {
     Blocked,
 }
 
-/// A table of the session: its path and its columns.
+/// A table of the session: its path and its schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     pub names: Vec<String>,
-    pub columns: Vec<(String, DataType)>,
+    pub schema: SchemaRef,
 }
 
 impl LoadState {
@@ -114,9 +114,7 @@ impl LoadState {
                             names: loaded.analysis.definitions[registered.definition]
                                 .names
                                 .clone(),
-                            columns: (table.schema().fields().iter())
-                                .map(|field| (field.name().clone(), field.data_type().clone()))
-                                .collect(),
+                            schema: table.schema(),
                         }),
                         Registration::Schema(_) => None,
                     })
@@ -286,10 +284,10 @@ impl Loader {
         self.project.read().await.file_tables()
     }
 
-    /// The number of rows of the table or the view at the path `names`, as
-    /// [`LoadedProject::row_count`] counts them.
-    pub async fn row_count(&self, names: &[String]) -> Result<usize, DataFusionError> {
-        self.project.read().await.row_count(names).await
+    /// Gives the chart scripts that run after the call `schema`, the tables of
+    /// `INFORMATION_SCHEMA`, as only a query of `avenger query` reads them.
+    pub async fn set_information_schema(&self, schema: avenger_sql::catalog::InformationSchema) {
+        self.project.write().await.set_information_schema(schema);
     }
 
     /// The schema of the session that holds a table of a path of one name.
@@ -342,6 +340,7 @@ impl Analysis {
             Arc::new(Library::new()),
             Options::default(),
         )
+        .with_name(files.manifest().project.name.clone())
         .with_paths(files.files().into())
         .with_files(texts);
         Ok(Analysis {
@@ -431,25 +430,28 @@ impl Analysis {
 /// `changes` runs again, by path: those that read a changed table, with a path of one name in
 /// the schema `default_schema`, those that import a module, whose functions can read tables
 /// that the chart's text doesn't name, and those of `reading`, whose own tables of files read
-/// files that changed, as [`FilesReload::charts`] gives them.
+/// files that changed, as [`FilesReload::charts`] gives them. A path of three names whose first
+/// name is `catalog`, the project's name, reads the table of its other two names.
 pub fn charts_to_run<'a>(
     charts: impl IntoIterator<Item = (&'a str, &'a str)>,
     changes: &[TableChange],
     reading: &[String],
     default_schema: &str,
+    catalog: &str,
 ) -> Vec<String> {
     (charts.into_iter())
         .filter(|(path, text)| {
-            reads(text, changes, default_schema) || reading.iter().any(|chart| chart == path)
+            reads(text, changes, default_schema, catalog)
+                || reading.iter().any(|chart| chart == path)
         })
         .map(|(path, _)| path.to_string())
         .collect()
 }
 
 /// Whether the chart script `text` reads a table of `changes`, or imports a module.
-fn reads(text: &str, changes: &[TableChange], default_schema: &str) -> bool {
+fn reads(text: &str, changes: &[TableChange], default_schema: &str, catalog: &str) -> bool {
     let root = avenger_sql_syntax::parse(text).syntax();
-    let read = references(&root);
+    let read = references(&root).in_catalog(Some(catalog));
     !read.modules.is_empty()
         || (read.tables.iter()).any(|table| {
             (changes.iter()).any(|change| same_table(&change.names, &table.names, default_schema))

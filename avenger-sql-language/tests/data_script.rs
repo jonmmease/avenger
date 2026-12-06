@@ -41,6 +41,7 @@ fn catalog(text: &str) -> MemoryCatalog {
                 file: "data/penguins.av.sql".to_string(),
                 range: TextRange::default(),
                 description: Some("The penguins of the Palmer archipelago".to_string()),
+                column_descriptions: Vec::new(),
             },
         )
         .with_namespace(&["finance"])
@@ -50,6 +51,7 @@ fn catalog(text: &str) -> MemoryCatalog {
                 file: "data/finance.av.sql".to_string(),
                 range: TextRange::default(),
                 description: Some("The books".to_string()),
+                column_descriptions: Vec::new(),
             },
         );
     let files = Schema::new(vec![
@@ -169,7 +171,7 @@ CREATE VIEW v AS (FROM missing);";
 }
 
 #[test]
-fn a_module_has_the_requests_of_its_syntax() {
+fn a_module_has_its_own_analysis() {
     let text = "MODULE m;\nCREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2);";
     let document = Document::new(
         text,
@@ -185,6 +187,24 @@ fn a_module_has_the_requests_of_its_syntax() {
     );
     assert!(document.analysis().is_none() && document.data_analysis().is_none());
     assert!(!document.highlights().is_empty());
+    // Its functions have their types.
+    let members = &document.module_analysis().unwrap().members;
+    assert_eq!(members[0].name, "twice");
+    assert_eq!(members[0].ty, Some(DataType::Int64));
+    // An error of a body is at its place in the module.
+    let text = "MODULE m;\nCREATE PUBLIC FUNCTION f(x INT64) AS (x + nope);";
+    let document = Document::new(
+        text,
+        Role::Module,
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    );
+    let [error] = document
+        .diagnostics()
+        .try_into()
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(&text[error.range], "nope");
 }
 
 #[test]
@@ -371,11 +391,20 @@ fn options_complete_by_the_format_of_their_statement() {
     let (completions, _, _) = complete("LOAD DATA INTO t FROM FILES (format = 'CSV', $0");
     let options = labels(&completions, CompletionKind::Option);
     assert!(options.contains(&"skip_leading_rows") && !options.contains(&"description"));
-    let (completions, _, _) = complete("CREATE VIEW v OPTIONS ($0) AS (FROM penguins)");
-    assert_eq!(
-        labels(&completions, CompletionKind::Option),
-        ["description"]
-    );
+    // A view, a function, and a partition column take a description.
+    for text in [
+        "CREATE VIEW v OPTIONS ($0) AS (FROM penguins)",
+        "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x)",
+        "CREATE EXTERNAL TABLE p WITH PARTITION COLUMNS (year INT64 OPTIONS ($0))
+OPTIONS (format = 'CSV', uris = ['p/'], hive_partition_uri_prefix = 'p/')",
+    ] {
+        let (completions, _, _) = complete(text);
+        assert_eq!(
+            labels(&completions, CompletionKind::Option),
+            ["description"],
+            "{text}"
+        );
+    }
 }
 
 #[test]

@@ -1,139 +1,139 @@
-//! `avenger tables` and `avenger schema`: the tables and the views that a project's data scripts
-//! register. `tables` lists their names and their data scripts, and `schema` the columns of the
-//! tables that it names, or of every table, with their types as GoogleSQL names and their row
-//! counts, which run a view's query. The data scripts load as `check` loads them, and the errors
-//! of a data script that did not load go to standard error, or with `--json`, to the result's
+//! `avenger tables` and `avenger schema`: fixed queries of the tables of `INFORMATION_SCHEMA`,
+//! which run as `avenger query` runs a query of its command line. `tables` reads `TABLES`, and
+//! `schema` reads `COLUMNS`, of the tables that it names, or of every table. Each prints the
+//! `avenger query` command of its query to standard error, then its rows, so a reader can copy
+//! the command and change the query, and with `--json`, adds the text of the query to the
+//! object as `query`. The data scripts load as `check` loads them, and the errors of a data
+//! script that did not load go to standard error, or with `--json`, to the object's
 //! `diagnostics`.
 
 use std::path::Path;
 
-use avenger_sql::types::googlesql_name;
-use avenger_sql_project::{Status as LoadStatus, Table};
-use datafusion::arrow::datatypes::DataType;
+use avenger_sql_project::{add::string_literal, Status as LoadStatus};
 use serde_json::json;
 
 use crate::{
     project::{open, Opened},
+    query::{check, definitions_target, run_target, Limit, Options},
     report::Output,
     Status,
 };
 
-/// Lists the names of the tables of the project of `project`, or of the current directory, with
-/// their data scripts.
-pub async fn tables(project: Option<&Path>, output: &Output) -> Result<Status, String> {
-    let opened = open(project).await?;
-    let errors = opened.load_errors().await;
-    let status = match errors.is_empty() {
-        true => Status::Ok,
-        false => Status::Failed,
-    };
-    let tables: Vec<(String, &Table, String)> = (opened.tables())
-        .map(|(script, table)| {
-            let script = output.display(&opened.root.join(script));
-            (table.names.join("."), table, script)
-        })
-        .collect();
-    if output.json() {
-        let tables: Vec<serde_json::Value> = (tables.iter())
-            .map(|(name, table, script)| json!({"name": name, "path": table.names, "script": script}))
-            .collect();
-        let mut fields = serde_json::Map::new();
-        fields.insert("tables".into(), json!(tables));
-        fields.insert(
-            "diagnostics".into(),
-            json!(output.diagnostic_values(errors)),
-        );
-        output.object(fields);
-        return Ok(status);
-    }
-    let width = (tables.iter())
-        .map(|(name, _, _)| name.chars().count())
-        .max()
-        .unwrap_or(0);
-    for (name, _, script) in &tables {
-        let pad = " ".repeat(width - name.chars().count());
-        println!("{name}{pad}  {script}");
-    }
-    if tables.is_empty() {
-        eprintln!("the project's data scripts register no tables");
-    }
-    output.write_diagnostics(&mut std::io::stderr().lock(), errors);
-    Ok(status)
+/// The query of `avenger tables`.
+const TABLES: &str = "FROM INFORMATION_SCHEMA.TABLES |> SELECT table_schema, table_name, \
+                      table_type, table_file |> ORDER BY table_schema, table_name";
+
+/// Prints the tables and the views of the project of `options`, with their kinds and their data
+/// scripts.
+pub async fn tables(options: &Options, output: &Output) -> Result<Status, String> {
+    check(options, output)?;
+    let opened = open(options.project.as_deref()).await?;
+    run(opened, TABLES.to_string(), options, output).await
 }
 
-/// Prints the columns and the row counts of the tables `names` of the project of `project`, or
-/// of the current directory, or of every table without one.
+/// Prints the columns and the types of the tables `names` of the project of `options`, or of
+/// every table without one.
 pub async fn schema(
     names: &[String],
-    project: Option<&Path>,
+    options: &Options,
     output: &Output,
 ) -> Result<Status, String> {
-    let opened = open(project).await?;
-    let (tables, errors) = match names.is_empty() {
-        // Every table, with the errors of the data scripts that did not load, whose tables are
-        // missing.
-        true => (
-            opened.tables().collect::<Vec<_>>(),
-            opened.load_errors().await,
-        ),
-        false => {
-            let mut tables = Vec::new();
-            for name in names {
-                match opened.table(name).await {
-                    Ok(found) => tables.push(found),
-                    Err(error) => return Err(missing(&opened, output, error)),
-                }
-            }
-            (tables, Vec::new())
-        }
-    };
-    let status = match errors.is_empty() {
-        true => Status::Ok,
-        false => Status::Failed,
-    };
-    let mut counted = Vec::new();
-    for (script, table) in tables {
-        let rows = opened.loader.row_count(&table.names).await;
-        counted.push((script, table, rows.map_err(|error| error.to_string())));
-    }
-    if output.json() {
-        let tables: Vec<serde_json::Value> = (counted.iter())
-            .map(|(script, table, rows)| {
-                let mut value = table_value(&opened, output, script, table);
-                value["rows"] = rows.as_ref().map_or(json!(null), |rows| json!(rows));
-                value["error"] = rows.as_ref().err().map_or(json!(null), |e| json!(e));
-                value
-            })
-            .collect();
-        let mut fields = serde_json::Map::new();
-        fields.insert("tables".into(), json!(tables));
-        fields.insert(
-            "diagnostics".into(),
-            json!(output.diagnostic_values(errors)),
-        );
-        output.object(fields);
-        return Ok(status);
-    }
-    for (index, (script, table, rows)) in counted.iter().enumerate() {
-        if index > 0 {
-            println!();
-        }
-        let rows = match rows {
-            Ok(1) => "1 row".to_string(),
-            Ok(rows) => format!("{rows} rows"),
-            Err(error) => format!("rows: {error}"),
+    check(options, output)?;
+    let opened = open(options.project.as_deref()).await?;
+    let default_schema = opened.loader.default_schema().await;
+    let mut tables = Vec::new();
+    for name in names {
+        let names = match opened.table(name).await {
+            Ok((_, table)) => table.names.clone(),
+            Err(error) => return Err(missing(&opened, output, error)),
         };
-        let script = output.display(&opened.root.join(script));
-        println!("{} ({rows}, {script})", table.names.join("."));
-        for line in column_lines(&table.columns) {
-            println!("  {line}");
+        let (schema, table) = match names.as_slice() {
+            [table] => (default_schema.clone(), table.clone()),
+            [.., schema, table] => (schema.clone(), table.clone()),
+            [] => continue,
+        };
+        let test = format!(
+            "(table_schema = {} AND table_name = {})",
+            string_literal(&schema),
+            string_literal(&table)
+        );
+        if !tables.contains(&test) {
+            tables.push(test);
         }
     }
-    if counted.is_empty() {
-        eprintln!("the project's data scripts register no tables");
+    let filter = match tables.is_empty() {
+        true => String::new(),
+        false => format!(" |> WHERE {}", tables.join(" OR ")),
+    };
+    let text = format!(
+        "FROM INFORMATION_SCHEMA.COLUMNS{filter} |> ORDER BY table_schema, table_name, \
+         ordinal_position |> SELECT table_schema, table_name, column_name, data_type"
+    );
+    run(opened, text, options, output).await
+}
+
+/// Runs the query of the text `text` in the project `opened`, after the `avenger query` command
+/// of it, with the errors of the data scripts that did not load, which fail the command.
+async fn run(
+    opened: Opened,
+    text: String,
+    options: &Options,
+    output: &Output,
+) -> Result<Status, String> {
+    let mut errors = opened.load_errors().await;
+    let failed = !errors.is_empty();
+    let mut fields = serde_json::Map::new();
+    if output.json() {
+        fields.insert("query".into(), json!(text));
+        let errors = std::mem::take(&mut errors);
+        let diagnostics = output.diagnostic_values(errors);
+        fields.insert("diagnostics".into(), json!(diagnostics));
+    } else {
+        eprintln!("{}", command(&text, options));
     }
+    let target = definitions_target(opened, text).await?;
+    let status = run_target(target, options, output, fields).await?;
+    // The errors of the data scripts, after the rows, as `check` prints them.
     output.write_diagnostics(&mut std::io::stderr().lock(), errors);
-    Ok(status)
+    Ok(match (status, failed) {
+        (Status::Ok, true) => Status::Failed,
+        (status, _) => status,
+    })
+}
+
+/// The `avenger query` command of the query `text` with the options `options`, quoted so that
+/// a shell runs it: with `--project` and `--output` as `options` gives them, and the limit of
+/// `options`, or every row.
+fn command(text: &str, options: &Options) -> String {
+    let mut words = vec!["avenger".to_string(), "query".to_string()];
+    if let Some(project) = &options.project {
+        words.push("--project".into());
+        words.push(quoted(&project.display().to_string()));
+    }
+    words.push("--limit".into());
+    words.push(match options.limit {
+        Some(Limit::Rows(rows)) => rows.to_string(),
+        Some(Limit::All) | None => "all".into(),
+    });
+    if let Some(format) = &options.format {
+        words.push("--output".into());
+        words.push(quoted(format));
+    }
+    words.push(quoted(text));
+    words.join(" ")
+}
+
+/// `text` quoted for a shell: in double quotes when none of its characters is special in them,
+/// and otherwise in single quotes.
+fn quoted(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_string();
+    }
+    match text.chars().any(|c| "\"$`\\!".contains(c)) {
+        false => format!("\"{text}\""),
+        true => format!("'{}'", text.replace('\'', r"'\''")),
+    }
 }
 
 /// The error of a table that the project lacks, `error`, with the data scripts that did not
@@ -153,27 +153,18 @@ fn missing(opened: &Opened, output: &Output, error: String) -> String {
     }
 }
 
-/// The JSON of `table`, of the data script `script`: its name, its path, its script, and its
-/// columns.
-fn table_value(opened: &Opened, output: &Output, script: &str, table: &Table) -> serde_json::Value {
-    let columns: Vec<serde_json::Value> = (table.columns.iter())
-        .map(|(name, data_type)| json!({"name": name, "type": googlesql_name(data_type)}))
-        .collect();
-    json!({
-        "name": table.names.join("."),
-        "path": table.names,
-        "script": output.display(&opened.root.join(script)),
-        "columns": columns,
-    })
-}
-
-/// The lines of `columns`: each name, padded to the longest, and its type.
-fn column_lines(columns: &[(String, DataType)]) -> Vec<String> {
-    let width = (columns.iter()).map(|(name, _)| name.chars().count()).max();
-    (columns.iter())
-        .map(|(name, data_type)| {
-            let pad = width.unwrap_or(0) - name.chars().count();
-            format!("{name}{}  {}", " ".repeat(pad), googlesql_name(data_type))
-        })
-        .collect()
+/// The options of `tables` and `schema` from their arguments: every row without `--limit`.
+pub fn options(
+    project: Option<&Path>,
+    limit: Option<Limit>,
+    format: Option<String>,
+    out: Option<std::path::PathBuf>,
+) -> Options {
+    Options {
+        project: project.map(Path::to_path_buf),
+        limit: Some(limit.unwrap_or(Limit::All)),
+        format,
+        explain: false,
+        out,
+    }
 }

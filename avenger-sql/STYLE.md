@@ -32,6 +32,24 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
   );
   ```
 
+- A column list in which a column has `OPTIONS` puts each column on a line of its own, followed by a comma, so each description starts a line.
+
+  ```sql
+  CREATE TABLE carriers (
+      code STRING OPTIONS (description = 'The two-letter IATA code'),
+      name STRING,
+  )
+  OPTIONS (description = 'The names of the carriers') AS (FROM raw_carriers);
+  ```
+
+- An `ALTER TABLE` stays on one line when it fits, and otherwise puts each `ALTER COLUMN` on a line of its own at column 0, followed by its comma.
+
+  ```sql
+  ALTER TABLE flights
+  ALTER COLUMN delay SET OPTIONS (description = 'The delay at arrival, in minutes'),
+  ALTER COLUMN carrier SET OPTIONS (description = 'The code of the carrier');
+  ```
+
 ## Pipe queries
 
 - A query without pipe operators stays on one line when it fits. Otherwise, `FROM` or the parenthesized query starts the first line, and each `|>` starts a line of its own at the depth of the query.

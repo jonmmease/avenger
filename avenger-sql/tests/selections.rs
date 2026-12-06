@@ -53,18 +53,18 @@ fn a_misuse_of_a_selection_is_an_error_at_its_place() {
         ),
         (
             "DECLARE b SELECTION OPTIONS (color = 'red');\nFROM penguins",
-            "a SELECTION takes the option `resolution`, not `color`",
+            "Unknown option color",
             "color",
         ),
         (
             "DECLARE b SELECTION OPTIONS (resolution = 'all');\nFROM penguins",
-            "`resolution` is 'global', 'union', or 'intersect'",
+            "Unknown resolution 'all'",
             "'all'",
         ),
         (
             "DECLARE n INT64 OPTIONS (resolution = 'union');\nFROM penguins",
-            "OPTIONS hold the properties of a SELECTION",
-            "OPTIONS (resolution = 'union')",
+            "resolution is an option of a DECLARE ... SELECTION",
+            "resolution",
         ),
         (
             "DECLARE b SELECTION;\nDECLARE b INT64 DEFAULT 1;\nFROM penguins",

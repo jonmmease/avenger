@@ -208,9 +208,11 @@ node_kinds! { syntax_kinds! {
     keywords: [
         AFTER_KW = "AFTER",
         AGGREGATE_KW = "AGGREGATE",
+        ALTER_KW = "ALTER",
         BIGDECIMAL_KW = "BIGDECIMAL",
         BIGNUMERIC_KW = "BIGNUMERIC",
         CALL_KW = "CALL",
+        COLUMN_KW = "COLUMN",
         COLUMNS_KW = "COLUMNS",
         CONSTANT_KW = "CONSTANT",
         CORRESPONDING_KW = "CORRESPONDING",
