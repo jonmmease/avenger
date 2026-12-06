@@ -448,11 +448,7 @@ impl Project {
             .map(|member| {
                 let (kind, detail, options) = match &member.statement {
                     Statement::Function(create) => {
-                        let role = match create.function_kind() {
-                            ast::FunctionKind::Scalar => FunctionRole::Scalar,
-                            ast::FunctionKind::Aggregate => FunctionRole::Aggregate,
-                            ast::FunctionKind::Table => FunctionRole::Table,
-                        };
+                        let role = FunctionRole::from(create.function_kind());
                         let header = create_header(create);
                         (CompletionKind::Function(role), header, create.options())
                     }

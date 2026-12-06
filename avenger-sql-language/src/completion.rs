@@ -901,12 +901,16 @@ impl Document {
             }
         }
         let aggregates = place.is_some_and(|place| place.aggregates || place.windows);
+        let windows = place.is_some_and(|place| place.windows);
         for create in temporary_functions(&self.text, root, start) {
-            let (takes, role) = match create.function_kind() {
-                ast::FunctionKind::Scalar => (true, FunctionRole::Scalar),
-                ast::FunctionKind::Aggregate => (aggregates, FunctionRole::Aggregate),
-                ast::FunctionKind::Table => (false, FunctionRole::Table),
+            let kind = create.function_kind();
+            let takes = match kind {
+                ast::FunctionKind::Scalar => true,
+                ast::FunctionKind::Aggregate => aggregates,
+                ast::FunctionKind::Window => windows,
+                ast::FunctionKind::Table => false,
             };
+            let role = FunctionRole::from(kind);
             if takes {
                 items.extend_temporary(&create, role);
             }

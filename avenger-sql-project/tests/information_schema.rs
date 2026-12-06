@@ -44,6 +44,7 @@ CREATE TEMP TABLE hidden AS (FROM shop.sales)",
 CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles');
 CREATE PUBLIC FUNCTION add_any(x ANY TYPE, y ANY TYPE) AS (x + y);
 CREATE PUBLIC AGGREGATE FUNCTION total(x FLOAT64) AS (SUM(x));
+CREATE PUBLIC FUNCTION change(v FLOAT64, n INT64 NOT AGGREGATE) OVER w AS (v - LAG(v, n) OVER w);
 CREATE PUBLIC TABLE FUNCTION above(t ANY TABLE, n INT64) AS (FROM t |> WHERE amount > n);
 CREATE PRIVATE FUNCTION secret() AS (1);
 CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten');
@@ -221,14 +222,15 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
         table(&tables, "MODULE_OPTIONS", &[1, 2, 3, 4]).await,
         [r#"util | description | STRING | "Helpers""#]
     );
-    // The type of a function with parameters of types, as the analysis infers it, and none of a
-    // function of `ANY TYPE` or of a table function. No row of a private function.
+    // The type of a function with parameters of types, as the analysis infers it, also of a window
+    // function, and none of a function of `ANY TYPE` or of a table function. No row of a private function.
     assert_eq!(
         table(&tables, "ROUTINES", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).await,
         [
             "info-test | util | twice | info-test | util | twice | FUNCTION | INT64 | SQL | x * 2 | -",
             "info-test | util | add_any | info-test | util | add_any | FUNCTION | - | SQL | x + y | -",
             "info-test | util | total | info-test | util | total | AGGREGATE FUNCTION | FLOAT64 | SQL | SUM(x) | -",
+            "info-test | util | change | info-test | util | change | WINDOW FUNCTION | FLOAT64 | SQL | v - LAG(v, n) OVER w | -",
             "info-test | util | above | info-test | util | above | TABLE FUNCTION | - | SQL | FROM t |> WHERE amount > n | -",
         ]
     );
@@ -250,6 +252,9 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
             "add_any | 2 | NO | y | ANY TYPE",
             "total | 0 | YES | - | FLOAT64",
             "total | 1 | NO | x | FLOAT64",
+            "change | 0 | YES | - | FLOAT64",
+            "change | 1 | NO | v | FLOAT64",
+            "change | 2 | NO | n | INT64",
             "above | 0 | YES | - | -",
             "above | 1 | NO | t | ANY TABLE",
             "above | 2 | NO | n | INT64",

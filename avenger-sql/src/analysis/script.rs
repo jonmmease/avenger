@@ -33,6 +33,7 @@ use std::sync::Arc;
 use super::{
     build::cast,
     expr::Scope,
+    lifting,
     model::{CallForm, Definition, PlaceKind},
     query::alias_name,
     rows::{Col, Rows},
@@ -41,7 +42,7 @@ use super::{
 use crate::{
     catalog::same_path,
     data::{column_list, ColumnDef},
-    library::{form::coercion, Ty},
+    library::{form::coercion, Need, Over, Ty},
     types,
 };
 
@@ -193,6 +194,8 @@ pub(super) fn has_schedule(stmt: &ast::Stmt) -> bool {
 pub(crate) enum Kind {
     Scalar,
     Aggregate,
+    /// A function with the caller's window, `OVER name`, whose body reads the window of its call.
+    Window,
     Table,
 }
 
@@ -202,9 +205,23 @@ impl Kind {
         match self {
             Kind::Scalar => FunctionRole::Scalar,
             Kind::Aggregate => FunctionRole::Aggregate,
+            Kind::Window => FunctionRole::Window,
             Kind::Table => FunctionRole::Table,
         }
     }
+}
+
+/// The window of a call of a window function, which its body reads by `name`, the name of the
+/// `OVER` of its `CREATE`: the call's partition and order, planned in the caller's scope. The
+/// body adds the frames.
+#[derive(Clone, Debug)]
+pub(crate) struct CallerWindow {
+    pub name: String,
+    pub partition: Vec<Expr>,
+    pub order: Vec<datafusion::logical_expr::SortExpr>,
+    /// Whether the pass plans the body once at its `CREATE`, with the parameters that take one
+    /// value for the call as placeholders, which a frame bound takes there.
+    pub at_create: bool,
 }
 
 /// What a parameter of a temporary function takes.
@@ -234,6 +251,8 @@ pub(crate) struct TempFunction {
     pub kind: Kind,
     pub params: Vec<Param>,
     pub returns: Option<Ty>,
+    /// The name of the caller's window of a window function, which its `OVER` gives.
+    pub window: Option<String>,
     pub body: ast::FunctionBody,
     /// Whether a call from outside its module sees it.
     pub public: bool,
@@ -1281,8 +1300,12 @@ impl Pass<'_> {
         let kind = match create.function_kind() {
             ast::FunctionKind::Scalar => Kind::Scalar,
             ast::FunctionKind::Aggregate => Kind::Aggregate,
+            ast::FunctionKind::Window => Kind::Window,
             ast::FunctionKind::Table => Kind::Table,
         };
+        let window = (create.caller_window())
+            .and_then(|window| window.name())
+            .and_then(|name| name.text());
         let mut params = Vec::new();
         for parameter in create
             .param_list()
@@ -1349,6 +1372,7 @@ impl Pass<'_> {
             kind,
             params,
             returns,
+            window,
             body,
             public,
             module: module.map(|m| m.path.clone()),
@@ -1391,6 +1415,7 @@ impl Pass<'_> {
         let scope = Scope::constant(&empty, "the function's body");
         let scope = match kind {
             Kind::Aggregate => scope.aggregates(),
+            Kind::Window => scope.windows(),
             _ => scope,
         };
         // The body reads its parameters, which the pass binds when it plans the body.
@@ -1438,6 +1463,50 @@ impl Pass<'_> {
                         .map(|(_, ty)| cast(Expr::Literal(ScalarValue::Null, None), ty))
                         .collect();
                     let Some(planned) = self.body(&function, args, scope) else {
+                        return;
+                    };
+                    function.result = self.type_of(&planned, scope);
+                }
+                Kind::Window => {
+                    // A parameter of each row is a column of the rows of the call, so a place
+                    // that takes one value for the call, as the offset of `LAG`, rejects it. A
+                    // `NOT AGGREGATE` parameter is a placeholder, one value for the call.
+                    let fields: Vec<Field> = (function.params.iter().zip(&typed))
+                        .filter(|(param, _)| !param.not_aggregate)
+                        .map(|(_, (name, ty))| Field::new(name.clone(), ty.clone(), true))
+                        .collect();
+                    let Ok(rows) =
+                        DFSchema::from_unqualified_fields(fields.into(), Default::default())
+                    else {
+                        return;
+                    };
+                    let args = (function.params.iter().zip(typed))
+                        .map(|(param, (name, ty))| match param.not_aggregate {
+                            true => {
+                                let id = format!("${name}");
+                                let field = Arc::new(Field::new(id.clone(), ty, true));
+                                Expr::Placeholder(Placeholder::new_with_field(id, Some(field)))
+                            }
+                            false => Expr::Column(Column::new_unqualified(name)),
+                        })
+                        .collect();
+                    let scope = Scope::constant(&rows, "the function's body").windows();
+                    // The window of a call with an order, so that the body's calls that need
+                    // one plan here, and a call without one reports them.
+                    let caller = CallerWindow {
+                        name: function.window.clone().unwrap_or_default(),
+                        partition: Vec::new(),
+                        order: vec![datafusion::logical_expr::SortExpr::new(
+                            Expr::Literal(ScalarValue::Int64(Some(0)), None),
+                            true,
+                            false,
+                        )],
+                        at_create: true,
+                    };
+                    let saved = self.caller_window.replace(caller);
+                    let planned = self.body(&function, args, scope);
+                    self.caller_window = saved;
+                    let Some(planned) = planned else {
                         return;
                     };
                     function.result = self.type_of(&planned, scope);
@@ -1688,8 +1757,61 @@ impl Pass<'_> {
             );
             return None;
         }
+        let over = call.over_clause();
+        match (function.kind, &over) {
+            (Kind::Window, None) => {
+                self.report(
+                    range,
+                    format!("Window function {} takes OVER", function.name),
+                )
+                .help(format!(
+                    "the OVER of a call gives the rows that it reads, as `{}(...) OVER (PARTITION BY ... ORDER BY ...)`",
+                    function.name
+                ));
+                return None;
+            }
+            (Kind::Scalar, Some(over)) => {
+                self.error(
+                    over.syntax().text_range(),
+                    format!(
+                        "Function {} is not a window function, so it takes no OVER",
+                        function.name
+                    ),
+                );
+                return None;
+            }
+            _ => {}
+        }
+        if function.kind == Kind::Window && !scope.windows {
+            self.error(
+                range,
+                format!(
+                    "Analytic function {} not allowed in {}",
+                    function.name, scope.clause
+                ),
+            );
+            return None;
+        }
+        // The frame of a window function's call is the body's to choose.
+        if let Some(frame) = (over.as_ref())
+            .and_then(|over| over.window_spec())
+            .and_then(|spec| spec.frame())
+        {
+            self.report(
+                frame.syntax().text_range(),
+                format!("Window function {} takes no frame", function.name),
+            )
+            .help("the OVER of a call of a window function gives its PARTITION BY and ORDER BY, and its body chooses the frames");
+            return None;
+        }
         let arg_scope = match function.kind {
             Kind::Aggregate => scope.arguments(),
+            // The arguments of a window function are values of each row of the call, as the
+            // arguments of a window function of the library are.
+            Kind::Window if self.categories.is_some() || (scope.marked && scope.aggregates) => {
+                scope.arguments().aggregates()
+            }
+            Kind::Window => scope.arguments(),
             _ => scope,
         };
         let mut args = Vec::new();
@@ -1762,12 +1884,54 @@ impl Pass<'_> {
             );
             return None;
         }
+        // The window of a window function's call, in the caller's scope, which its body reads by
+        // its name. Another function's body reads no window of a call.
+        let (caller, body_scope) = match (function.kind, &over) {
+            (Kind::Window, Some(over)) => {
+                let clause = Over::Required {
+                    order_by: Need::Allowed,
+                    frame: false,
+                };
+                let window = self.over(over, &function.name, clause, scope)?;
+                // Each call of the body would take its own default order of a window of a mark
+                // call, which one window of the call can't print.
+                if lifting::names_mark_window(&window.partition) {
+                    self.report(
+                        over.syntax().text_range(),
+                        format!(
+                            "Window function {} takes no window of a mark call: panel, position, or series",
+                            function.name
+                        ),
+                    )
+                    .help("write the PARTITION BY and the ORDER BY of the window, as `OVER (PARTITION BY island ORDER BY species)`");
+                    return None;
+                }
+                let caller = CallerWindow {
+                    name: function.window.clone().unwrap_or_default(),
+                    partition: window.partition,
+                    order: window.order,
+                    at_create: false,
+                };
+                let body_scope = Scope {
+                    aggregates: false,
+                    windows: true,
+                    marked: false,
+                    ..scope
+                };
+                (Some(caller), body_scope)
+            }
+            _ => (None, scope),
+        };
         // A body is not in the clause of a `MATCH_RECOGNIZE` that calls it, as in GoogleSQL.
         let frames = std::mem::take(&mut self.match_recognize);
+        let saved_window = std::mem::replace(&mut self.caller_window, caller);
         self.call_depth += 1;
         let prefix = format!("In {}: ", function.name);
-        let body = self.inlined(&prefix, range, |pass| pass.body(&function, values, scope));
+        let body = self.inlined(&prefix, range, |pass| {
+            pass.body(&function, values, body_scope)
+        });
         self.call_depth -= 1;
+        self.caller_window = saved_window;
         self.match_recognize = frames;
         let body = body?;
         let result = self

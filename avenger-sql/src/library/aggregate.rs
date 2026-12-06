@@ -27,7 +27,7 @@ use datafusion::{
     logical_expr::{AggregateUDF, Expr, WindowFunctionDefinition, WindowUDF},
 };
 
-use super::{cast, lit_i64, lit_str, Function, Need, Planned, WindowOrder};
+use super::{cast, lit_i64, lit_str, Call, CallError, Function, Need, Planned, WindowOrder};
 
 /// The example table of the aggregates, `x` of `[1, 2, 2, 3, NULL]`.
 const NUMBERS: &str = "FROM UNNEST([1, 2, 2, 3, NULL]) AS x";
@@ -152,7 +152,7 @@ pub(super) fn window_functions() -> Vec<Function> {
         Function::window("NTILE", "Divides the rows of each window into buckets, and returns the bucket of each row, from 1.", Need::Required, false)
             .description("The buckets differ in size by at most one row, and the first buckets take the extra rows.")
             .param("buckets", "The number of buckets, which is positive.")
-            .form("(buckets: INT64) -> INT64", |call| Ok(window(ntile_udwf(), vec![call.arg(0)])))
+            .form("(buckets: INT64) -> INT64", |call| Ok(window(ntile_udwf(), vec![one_value(call, 0, "NTILE")?])))
             .example(&format!("{TIES} |> EXTEND NTILE(2) OVER (ORDER BY x) AS bucket"), "x | bucket\n1 | 1\n2 | 1\n2 | 2\n3 | 2"),
         lag_lead("LAG", "Returns the value of a row before each row in its window.", "before", lag_udwf)
             .example(&format!("{DISTINCT} |> EXTEND LAG(x) OVER (ORDER BY x) AS previous"), "x | previous\n1 | NULL\n2 | 1\n3 | 2\n4 | 3")
@@ -186,8 +186,38 @@ pub(super) fn window_functions() -> Vec<Function> {
         .collect()
 }
 
+/// The argument at `index` of a call of `function`, which takes one value for the whole call, as
+/// GoogleSQL's `LAG` takes its offset: a literal, a variable, or a query parameter.
+fn one_value(call: &Call, index: usize, function: &str) -> Result<Expr, CallError> {
+    fn fixed(expr: &Expr) -> bool {
+        match expr {
+            Expr::Literal(..) | Expr::Placeholder(_) => true,
+            Expr::Cast(cast) => fixed(&cast.expr),
+            Expr::TryCast(cast) => fixed(&cast.expr),
+            Expr::Negative(expr) => fixed(expr),
+            _ => false,
+        }
+    }
+    let value = call.arg(index);
+    if !fixed(&value) {
+        return Err(call.error_at(
+            index,
+            format!(
+                "Argument {} to {function} takes one value for the call: a literal, a variable, a query parameter, or a NOT AGGREGATE parameter of a window function",
+                index + 1
+            ),
+        ));
+    }
+    Ok(value)
+}
+
 /// `LAG(value [, offset [, default_value]])` or `LEAD`.
-fn lag_lead(name: &str, summary: &str, side: &str, udwf: fn() -> Arc<WindowUDF>) -> Function {
+fn lag_lead(
+    name: &'static str,
+    summary: &str,
+    side: &str,
+    udwf: fn() -> Arc<WindowUDF>,
+) -> Function {
     Function::window(name, summary, Need::Required, false)
         .param("value", "The value of the row.")
         .param(
@@ -204,6 +234,11 @@ fn lag_lead(name: &str, summary: &str, side: &str, udwf: fn() -> Arc<WindowUDF>)
             "(value: T[, offset: INT64][, default_value: T]) -> T where T: ANY",
             move |call| {
                 let mut args = vec![call.arg(0)];
+                for index in [1, 2] {
+                    if call.value(index).is_some() {
+                        one_value(call, index, name)?;
+                    }
+                }
                 match (call.value(1), call.value(2)) {
                     (Some(offset), Some(default)) => args.extend([offset.clone(), default.clone()]),
                     (Some(offset), None) => args.push(offset.clone()),

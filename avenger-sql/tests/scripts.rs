@@ -18,11 +18,20 @@ CREATE PUBLIC CONSTANT ten = 10;
 CREATE PUBLIC TABLE FUNCTION upto(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, n)) AS v);
 ";
 
+/// A module of window functions: a public one, which calls a private one.
+const WINDOWS: &str = "MODULE windows;
+CREATE PRIVATE FUNCTION running(v INT64) OVER w AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW));
+CREATE PUBLIC FUNCTION share_so_far(v INT64) OVER w AS (running(v) OVER w / SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
+";
+
 fn catalog() -> MemoryCatalog {
-    pass::catalog().with_module(&["util"], UTIL).with_module(
-        &["broken"],
-        "MODULE broken;\nCREATE PUBLIC FUNCTION f(x INT64) AS (nope + 1);\n",
-    )
+    pass::catalog()
+        .with_module(&["util"], UTIL)
+        .with_module(&["windows"], WINDOWS)
+        .with_module(
+            &["broken"],
+            "MODULE broken;\nCREATE PUBLIC FUNCTION f(x INT64) AS (nope + 1);\n",
+        )
 }
 
 /// The rows of the script `text`, as a table.
@@ -179,6 +188,159 @@ fn an_unknown_name_suggests_the_closest_function_or_column() {
     assert_eq!(
         error("FROM t |> EXTEND x AS species |> UNPIVOT (v FOR k IN (specie))"),
         "Unrecognized name: specie. Did you mean species?"
+    );
+}
+
+/// The window function of the proposal's example: each value as a percent of the first value of
+/// its series.
+const INDEX_TO_FIRST: &str = "CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
+    AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));";
+
+/// The change of each value from the value `periods` rows before, as a fraction.
+const PCT_CHANGE: &str =
+    "CREATE TEMP FUNCTION pct_change(v FLOAT64, periods INT64 NOT AGGREGATE) OVER w
+    AS ((v - LAG(v, periods) OVER w) / LAG(v, periods) OVER w);";
+
+/// A window function's body reads the window of its call by the name of its `OVER`, and gives the
+/// rows of the same query written out.
+#[tokio::test]
+async fn window_functions_read_the_window_of_their_call() {
+    let indexed = table(&format!(
+        "{INDEX_TO_FIRST}
+        FROM sales |> SELECT sp, isl, index_to_first(m) OVER (PARTITION BY sp ORDER BY isl) AS v
+        |> ORDER BY sp, isl |> SELECT v"
+    ))
+    .await;
+    let written = table(
+        "FROM sales |> SELECT sp, isl, 100 * m / FIRST_VALUE(m) OVER (PARTITION BY sp ORDER BY isl
+            ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS v
+        |> ORDER BY sp, isl |> SELECT v",
+    )
+    .await;
+    assert_eq!(values(&indexed), ["100.0", "200.0", "100.0", "60.0"]);
+    assert_eq!(values(&indexed), values(&written));
+    // A call names a window of its query, and a NOT AGGREGATE parameter takes a literal or a
+    // variable, as the offset of LAG does.
+    let literal = table(&format!(
+        "{PCT_CHANGE}
+        FROM t |> SELECT x, pct_change(x, 1) OVER ordered AS v WINDOW ordered AS (ORDER BY x)
+        |> ORDER BY x |> SELECT v"
+    ))
+    .await;
+    assert_eq!(values(&literal), ["", "1.0", "0.5"]);
+    let variable = table(&format!(
+        "DECLARE k INT64 DEFAULT 2;
+        {PCT_CHANGE}
+        FROM t |> SELECT x, pct_change(x, k) OVER (ORDER BY x) AS v |> ORDER BY x |> SELECT v"
+    ))
+    .await;
+    assert_eq!(values(&variable), ["", "", "2.0"]);
+    // A NOT AGGREGATE parameter is a frame bound, whose argument is an integer literal.
+    let moving = table(
+        "CREATE TEMP FUNCTION moving_sum(v INT64, n INT64 NOT AGGREGATE) OVER w
+            AS (SUM(v) OVER (w ROWS BETWEEN n PRECEDING AND CURRENT ROW));
+        FROM t |> SELECT x, moving_sum(x, 1) OVER (ORDER BY x) AS v |> ORDER BY x |> SELECT v",
+    )
+    .await;
+    assert_eq!(values(&moving), ["1", "3", "5"]);
+    // A NOT AGGREGATE parameter chooses a branch of the body.
+    let chosen = table(
+        "CREATE TEMP FUNCTION top_or_other(c STRING, n INT64 NOT AGGREGATE) OVER w
+            AS (IF(RANK() OVER w <= n, c, 'Other'));
+        FROM sales |> AGGREGATE SUM(m) AS total GROUP BY sp
+        |> SELECT top_or_other(sp, 1) OVER (ORDER BY total DESC) AS c |> ORDER BY c",
+    )
+    .await;
+    assert_eq!(values(&chosen), ["B", "Other"]);
+    // A module's public window function calls its private one with the same window.
+    let shared = table(
+        "IMPORT MODULE windows;
+        FROM t |> SELECT x, windows.share_so_far(x) OVER (ORDER BY x) AS v |> ORDER BY x |> SELECT v",
+    )
+    .await;
+    assert_eq!(values(&shared), ["0.16666666666666666", "0.5", "1.0"]);
+}
+
+/// The errors of a window function: of its body at its `CREATE`, and of a call at the call.
+#[test]
+fn window_functions_check_their_bodies_and_their_calls() {
+    let create = |body: &str| {
+        error(&format!(
+            "CREATE TEMP FUNCTION f(v INT64, n INT64 NOT AGGREGATE) OVER w AS ({body})"
+        ))
+    };
+    assert_eq!(
+        create("SUM(v) OVER ()"),
+        "A window call in the body of a window function reads the window of its call, w"
+    );
+    assert_eq!(
+        create("LAG(v) OVER (w ORDER BY v)"),
+        "A window in the body of a window function adds only a frame to w"
+    );
+    assert_eq!(
+        create("v - AVG(v) OVER w"),
+        "AVG over the window of a window function's call takes a frame"
+    );
+    assert_eq!(
+        create("LAST_VALUE(v) OVER w"),
+        "LAST_VALUE over the window of a window function's call takes a frame"
+    );
+    assert_eq!(
+        create("LAG(v, v) OVER w"),
+        "Argument 2 to LAG takes one value for the call: a literal, a variable, a query parameter, or a NOT AGGREGATE parameter of a window function"
+    );
+    assert_eq!(
+        create("SUM(v)"),
+        "Aggregate function SUM not allowed in the function's body"
+    );
+    // The calls.
+    let call = |query: &str| {
+        error(&format!(
+            "{PCT_CHANGE} CREATE TEMP FUNCTION g(v INT64) AS (v + 1); {query}"
+        ))
+    };
+    assert_eq!(
+        call("FROM t |> SELECT pct_change(x, 1)"),
+        "Window function pct_change takes OVER"
+    );
+    assert_eq!(
+        call("FROM t |> SELECT pct_change(x, 1) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"),
+        "Window function pct_change takes no frame"
+    );
+    assert_eq!(
+        call("FROM t |> SELECT g(x) OVER (ORDER BY x)"),
+        "Function g is not a window function, so it takes no OVER"
+    );
+    assert_eq!(
+        call("FROM t |> SELECT pct_change(x, x) OVER (ORDER BY x)"),
+        "The argument periods of pct_change is a constant"
+    );
+    assert_eq!(
+        call("FROM t |> SELECT pct_change(x, 1) OVER ()"),
+        "In pct_change: Window ORDER BY is required for analytic function LAG"
+    );
+    assert_eq!(
+        call("FROM t |> SELECT pct_change(LAG(x) OVER (ORDER BY x), 1) OVER (ORDER BY x)"),
+        "Analytic function LAG not allowed in an aggregate's argument"
+    );
+    // A module's private window function is not a function of the module's importer.
+    assert_eq!(
+        error("IMPORT MODULE windows; FROM t |> SELECT windows.running(x) OVER (ORDER BY x)"),
+        "Function not found: windows.running"
+    );
+    assert_eq!(
+        error(
+            "DECLARE k INT64 DEFAULT 1;
+            CREATE TEMP FUNCTION moving_sum(v INT64, n INT64 NOT AGGREGATE) OVER w
+                AS (SUM(v) OVER (w ROWS BETWEEN n PRECEDING AND CURRENT ROW));
+            FROM t |> SELECT moving_sum(x, k) OVER (ORDER BY x)"
+        ),
+        "In moving_sum: avenger-sql takes the bounds of a window frame as integer literals"
+    );
+    // A window call of the library takes one value for the offset of LAG, as in GoogleSQL.
+    assert_eq!(
+        error("FROM t |> SELECT LAG(x, x) OVER (ORDER BY x)"),
+        "Argument 2 to LAG takes one value for the call: a literal, a variable, a query parameter, or a NOT AGGREGATE parameter of a window function"
     );
 }
 

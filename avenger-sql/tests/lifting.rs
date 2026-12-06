@@ -709,6 +709,45 @@ async fn a_window_beside_an_aggregate_runs_on_the_aggregated_rows() {
         "{message}"
     );
 }
+/// A window function in a mark's channel takes its own window over the aggregated rows, and the
+/// stages print its call.
+#[tokio::test]
+async fn a_window_function_in_a_channel_takes_its_own_window() {
+    let change = "CREATE TEMP FUNCTION change(v INT64) OVER w AS (v - LAG(v) OVER w);";
+    let window = "OVER (PARTITION BY island ORDER BY species)";
+    let lifted = format!(
+        "{change} {PENGUINS} |> AGGREGATE mark_line(x => species, \
+         y => change(COUNT(*)) {window}, color => island) AS chart"
+    );
+    let called = charts(&lifted).await;
+    let printed = avenger_sql::lift(&session(), &lifted).await.unwrap().text;
+    assert_eq!(called, charts(&printed).await, "{printed}");
+    let written = charts(&format!(
+        "{PENGUINS} |> AGGREGATE mark_line(x => species, \
+         y => COUNT(*) - LAG(COUNT(*)) {window}, color => island) AS chart"
+    ))
+    .await;
+    // The charts differ in the name of the channel's field, its text.
+    let rows = |found: &[Chart]| -> Vec<_> {
+        (found.iter().flat_map(|chart| chart.tables()))
+            .map(|batch| batch.columns().to_vec())
+            .collect()
+    };
+    assert_eq!(called.len(), 1);
+    assert_eq!(rows(&called), rows(&written));
+    // Each call of its body would take its own default order of a window of the mark call.
+    let message = error(&format!(
+        "{change} {PENGUINS} |> AGGREGATE mark_line(x => species, \
+         y => change(COUNT(*)) OVER series, color => island) AS chart"
+    ))
+    .await;
+    assert!(
+        message.contains(
+            "Window function change takes no window of a mark call: panel, position, or series"
+        ),
+        "{message}"
+    );
+}
 
 #[tokio::test]
 async fn a_discretizer_of_an_aggregate_bins_the_aggregated_rows() {

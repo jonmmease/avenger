@@ -87,9 +87,19 @@ pub(crate) fn mark_window(name: &str) -> Expr {
     Expr::Column(Column::new(Some(MARK_WINDOW), name.to_ascii_lowercase()))
 }
 
+/// Whether `partition` names a window of a mark call, as [`mark_window`] gives it.
+pub(crate) fn names_mark_window(partition: &[Expr]) -> bool {
+    partition_window(partition).is_some()
+}
+
 /// The window of the mark call that the partition of `window` names.
 fn named(window: &WindowFunction) -> Option<&str> {
-    (window.params.partition_by.iter()).find_map(|expr| match expr {
+    partition_window(&window.params.partition_by)
+}
+
+/// The window of the mark call that `partition` names.
+fn partition_window(partition: &[Expr]) -> Option<&str> {
+    (partition.iter()).find_map(|expr| match expr {
         Expr::Column(column)
             if (column.relation.as_ref()).is_some_and(|r| r.table() == MARK_WINDOW) =>
         {
