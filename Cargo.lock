@@ -1242,6 +1242,7 @@ dependencies = [
  "avenger-chart",
  "avenger-chart-datafusion",
  "avenger-common",
+ "avenger-datafusion-group-rows",
  "avenger-datafusion-if",
  "avenger-datafusion-recursive",
  "avenger-datafusion-shared",

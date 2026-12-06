@@ -178,6 +178,7 @@ FROM penguins |> AGGREGATE hconcat(
 ) AS chart";
     let session = pass::session();
     let analysis = pass::analysis(text);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
     let query = (analysis
         .planned_query(&Default::default(), &session, &Overrides::new())
         .await)
@@ -271,4 +272,43 @@ fn the_session_pushes_filters_with_the_guard_of_extension_nodes() {
         .iter()
         .filter(|name| **name == "guarded_push_down_filter");
     assert_eq!(guards.count(), 1, "{names:?}");
+}
+
+/// A plan with `GROUP ROWS` travels with its node, the scans of its leaves, and the expressions of
+/// its keys, and gives in a baked session the rows of the session that planned it.
+#[tokio::test]
+async fn a_plan_with_group_rows_runs_in_a_baked_session() {
+    let text = "FROM sales |> AGGREGATE COUNT(*) AS n, \
+        (FROM GROUP ROWS |> WHERE m > 2 |> AGGREGATE STRING_AGG(isl, ',' ORDER BY isl)) AS big, \
+        EXISTS(FROM GROUP ROWS AS g |> WHERE g.isl = 'x') AS has_x, \
+        ARRAY(FROM GROUP ROWS AS g |> SELECT sales.sp || g.isl AS name |> ORDER BY name) AS names \
+        GROUP BY sp, LOWER(sp) AS l";
+    let session = pass::session();
+    let analysis = pass::analysis(text);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
+    let query = (analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await)
+        .unwrap();
+    let sorted = |batches: &[datafusion::arrow::array::RecordBatch]| {
+        let text = pretty_format_batches(batches).unwrap().to_string();
+        let mut lines: Vec<String> = text.lines().map(String::from).collect();
+        lines.sort();
+        lines
+    };
+    let expected = sorted(&query.dataframe(&session).await.unwrap().collect().await.unwrap());
+
+    let sent = bake_plan(query.plan.clone(), &Default::default(), &session.state()).unwrap();
+    let tables = tables(&sent);
+    let hosts = Hosts::of(session.state().config());
+    let bytes = PlanCodec::new(hosts, tables.clone()).encode(&sent).unwrap();
+    let runner = baked_session().unwrap();
+    let hosts = Hosts::of(runner.state().config());
+    let decoded = PlanCodec::new(hosts, tables)
+        .decode(&bytes, &runner.task_ctx())
+        .unwrap();
+    assert_eq!(decoded, sent);
+    let ran = DataFrame::new(runner.state(), decoded).collect().await.unwrap();
+    assert_eq!(sorted(&ran), expected);
+    assert!(expected.iter().any(|line| line.contains("[Ax, Ay]")), "{expected:#?}");
 }

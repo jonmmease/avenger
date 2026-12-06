@@ -212,6 +212,119 @@ impl GroupRowsNode {
     }
 }
 
+impl GroupRowsNode {
+    /// The bytes of the node without its inputs and its expressions, which a codec writes on
+    /// their own: the name of the keys leaf, the number of keys, and for each subquery its name,
+    /// its kind, its leaf, and the number of its columns.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        put_text(&mut bytes, &self.keys_leaf);
+        bytes.extend((self.keys.len() as u32).to_le_bytes());
+        bytes.extend((self.subqueries.len() as u32).to_le_bytes());
+        for subquery in &self.subqueries {
+            put_text(&mut bytes, &subquery.name);
+            bytes.push(match subquery.kind {
+                SubqueryKind::Scalar => 0,
+                SubqueryKind::Exists => 1,
+            });
+            put_text(&mut bytes, &subquery.leaf);
+            bytes.extend((subquery.columns.len() as u32).to_le_bytes());
+        }
+        bytes
+    }
+
+    /// The node of `bytes`, which [`GroupRowsNode::to_bytes`] wrote, with `exprs` and `inputs` in
+    /// the order of [`UserDefinedLogicalNodeCore::expressions`] and
+    /// [`UserDefinedLogicalNodeCore::inputs`].
+    pub fn from_bytes(
+        bytes: &[u8],
+        exprs: Vec<Expr>,
+        inputs: &[LogicalPlan],
+    ) -> Result<GroupRowsNode> {
+        let mut bytes = Bytes(bytes);
+        let keys_leaf = bytes.text()?;
+        let keys_len = bytes.number()?;
+        let subqueries_len = bytes.number()?;
+        let [input, plans @ ..] = inputs else {
+            return plan_err!(
+                "the inputs of GROUP ROWS are its input and the plans of its subqueries"
+            );
+        };
+        if plans.len() != subqueries_len {
+            return plan_err!(
+                "the bytes of GROUP ROWS hold another number of subqueries than its inputs"
+            );
+        }
+        let mut exprs = exprs.into_iter();
+        let keys: Vec<Expr> = exprs.by_ref().take(keys_len).collect();
+        let mut subqueries = Vec::with_capacity(subqueries_len);
+        for plan in plans {
+            let name = bytes.text()?;
+            let kind = match bytes.byte()? {
+                0 => SubqueryKind::Scalar,
+                1 => SubqueryKind::Exists,
+                _ => {
+                    return plan_err!(
+                        "the bytes of GROUP ROWS hold a kind of subquery that this build does not know"
+                    );
+                }
+            };
+            let leaf = bytes.text()?;
+            let columns_len = bytes.number()?;
+            let columns: Vec<Expr> = exprs.by_ref().take(columns_len).collect();
+            if columns.len() != columns_len {
+                return plan_err!("the bytes of GROUP ROWS hold more columns than its expressions");
+            }
+            subqueries.push(GroupSubquery {
+                name,
+                kind,
+                leaf,
+                columns,
+                plan: plan.clone(),
+            });
+        }
+        if keys.len() != keys_len || exprs.next().is_some() {
+            return plan_err!(
+                "the bytes of GROUP ROWS hold another number of expressions than the codec gave"
+            );
+        }
+        GroupRowsNode::try_new(input.clone(), keys, &keys_leaf, subqueries)
+    }
+}
+
+fn put_text(bytes: &mut Vec<u8>, text: &str) {
+    bytes.extend((text.len() as u32).to_le_bytes());
+    bytes.extend(text.as_bytes());
+}
+
+/// The bytes of a node that [`GroupRowsNode::from_bytes`] reads, from the start.
+struct Bytes<'a>(&'a [u8]);
+
+impl Bytes<'_> {
+    fn take(&mut self, len: usize) -> Result<&[u8]> {
+        if self.0.len() < len {
+            return plan_err!("the bytes of GROUP ROWS end early");
+        }
+        let (taken, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Ok(taken)
+    }
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn number(&mut self) -> Result<usize> {
+        let bytes = <[u8; 4]>::try_from(self.take(4)?).expect("four bytes");
+        Ok(u32::from_le_bytes(bytes) as usize)
+    }
+    fn text(&mut self) -> Result<String> {
+        let len = self.number()?;
+        match std::str::from_utf8(self.take(len)?) {
+            Ok(text) => Ok(text.to_string()),
+            Err(_) => plan_err!("the bytes of GROUP ROWS hold a name that is not UTF-8"),
+        }
+    }
+}
+
 /// `plan` with each shared input that reads one of `leaves` replaced by its input, since the plan
 /// runs again for each group, and a shared input runs once.
 fn unshare(plan: LogicalPlan, leaves: &[&str]) -> Result<LogicalPlan> {
