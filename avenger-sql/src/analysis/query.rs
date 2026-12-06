@@ -28,6 +28,7 @@ use datafusion::{
 use super::{
     build::{cast, int},
     expr::{direction, inferred_name, Scope, AGGREGATE_ITEMS},
+    group_rows,
     lifting::{self, Lifting},
     model::{Definition, PlaceKind},
     print, recursive,
@@ -462,6 +463,7 @@ impl Pass<'_> {
                 self.unnest_onto(one, unnest, false, range)
             }
             ast::Source::TvfSource(source) => self.table_function(source),
+            ast::Source::GroupRowsSource(source) => self.group_rows_source(source),
         }
     }
 
@@ -2094,6 +2096,9 @@ impl Pass<'_> {
             Some(expanded) => Some(expanded.keys.as_slice()),
             None => (!grouping).then_some(group_keys.as_slice()),
         };
+        // The subqueries of the items over `GROUP ROWS` read the rows of the input.
+        let frame_keys = groups.iter().map(|group| group.expr.clone()).collect();
+        self.begin_group_rows(&rows, frame_keys);
         let mut items = Vec::new();
         for item in op.aggregate_items() {
             let item_range = item.syntax().text_range();
@@ -2144,6 +2149,25 @@ impl Pass<'_> {
                 range: item_range,
             });
         }
+        // Each subquery over `GROUP ROWS` reads a column of the node of the subqueries, which
+        // joins the aggregate by the keys.
+        let frame = self.end_group_rows();
+        let group_alias = match frame.subqueries.is_empty() {
+            true => None,
+            false => {
+                let alias = self.qualifiers.fresh("__grouped").table().to_string();
+                let exprs = items.iter_mut().map(|item| item.expr.take()).collect();
+                match self.group_rows_items(&frame, exprs, &alias, grouping) {
+                    Some(exprs) => {
+                        for (item, expr) in items.iter_mut().zip(exprs) {
+                            item.expr = expr;
+                        }
+                    }
+                    None => ok = false,
+                }
+                Some(alias)
+            }
+        };
         // Each mark call that computes statistics plans as a branch, whose mark column stands in
         // for the call in the items.
         let liftings = self.liftings.split_off(first_lifting);
@@ -2173,8 +2197,10 @@ impl Pass<'_> {
         }
         let lifted = |expr: &Expr| {
             (expr.column_refs().iter()).any(|column| {
-                (column.relation.as_ref())
-                    .is_some_and(|relation| relation.table().starts_with("__lifting_"))
+                (column.relation.as_ref()).is_some_and(|relation| {
+                    relation.table().starts_with("__lifting_")
+                        || group_alias.as_deref() == Some(relation.table())
+                })
             })
         };
         let names: Vec<Col> = (groups.iter().chain(&items))
@@ -2209,12 +2235,16 @@ impl Pass<'_> {
         let (Some(plan), true, true) = (rows.plan.clone(), ok, all) else {
             return failed();
         };
-        // The branches read one run of the input with the other items.
-        let plan = match branches.is_empty() {
+        // The branches and the node of `GROUP ROWS` read one run of the input with the other
+        // items.
+        let plan = match branches.is_empty() && group_alias.is_none() {
             true => plan,
             false => shared(plan),
         };
         let lifting_input = plan.clone();
+        if group_alias.is_some() && self.correlated_group_rows(&frame, &lifting_input) {
+            return failed();
+        }
         // The windows of `HAVING MAX` and `HAVING MIN`, which a window node computes before the
         // aggregate.
         let windows = find_window_exprs(items.iter().filter_map(|item| item.expr.as_ref()));
@@ -2277,7 +2307,9 @@ impl Pass<'_> {
         // An aggregate of no groups and no aggregates beside branches counts the rows, for one row
         // that the branches join.
         let planned_aggregates = match (aggregates.is_empty(), group_exprs.is_empty()) {
-            (true, true) if !branches.is_empty() => vec![count_all().alias("__rows")],
+            (true, true) if !branches.is_empty() || group_alias.is_some() => {
+                vec![count_all().alias("__rows")]
+            }
             _ => aggregates.clone(),
         };
         let plan = LogicalPlanBuilder::from(plan)
@@ -2317,6 +2349,17 @@ impl Pass<'_> {
                     builder.build()
                 },
             );
+            plan = match joined {
+                Ok(plan) => plan,
+                Err(error) => {
+                    self.datafusion_error(range, error);
+                    return failed();
+                }
+            };
+        }
+        if let Some(alias) = &group_alias {
+            let joined =
+                group_rows::join_group_rows(plan, lifting_input.clone(), &keys, frame, alias);
             plan = match joined {
                 Ok(plan) => plan,
                 Err(error) => {

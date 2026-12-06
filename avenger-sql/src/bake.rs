@@ -10,6 +10,7 @@ use std::{
 };
 
 use avenger_chart_datafusion::{codec::HostCodec, functions::Combine};
+use avenger_datafusion_group_rows::{self as group_rows, GroupRowsNode};
 use avenger_datafusion_if::{leaf_name, leaf_provider, IfNode};
 use avenger_datafusion_recursive::{work_table_name, work_table_provider, RecursiveNode};
 use avenger_datafusion_shared::SharedNode;
@@ -28,7 +29,7 @@ use datafusion::{
     execution::{FunctionRegistry, SessionState},
     logical_expr::{
         expr::Placeholder, expr_rewriter::NamePreserver, AggregateUDF, Expr, LogicalPlan,
-        ScalarUDF, UserDefinedLogicalNode, WindowUDF,
+        ScalarUDF, UserDefinedLogicalNode, UserDefinedLogicalNodeCore, WindowUDF,
     },
     optimizer::{simplify_expressions::SimplifyExpressions, Analyzer, Optimizer, OptimizerConfig},
     prelude::{SessionConfig, SessionContext},
@@ -39,10 +40,12 @@ const SHARED: u8 = 1;
 const TRANSFORM: u8 = 2;
 const RECURSIVE: u8 = 3;
 const IF: u8 = 4;
+const GROUP_ROWS: u8 = 5;
 
 /// The kinds of the bytes of a table, the first byte of each.
 const WORK_TABLE: u8 = 1;
 const LEAF: u8 = 2;
+const GROUP_ROWS_LEAF: u8 = 3;
 
 /// The host of avenger-sql's plans, which [`register`](crate::register) adds to a session.
 pub fn host() -> Arc<dyn HostCodec> {
@@ -102,6 +105,9 @@ impl HostCodec for Host {
         if let Some(node) = node.as_any().downcast_ref::<IfNode>() {
             return Some(Ok([vec![IF], node.to_bytes()].concat()));
         }
+        if let Some(node) = node.as_any().downcast_ref::<GroupRowsNode>() {
+            return Some(Ok([vec![GROUP_ROWS], node.to_bytes()].concat()));
+        }
         // A table function of the transforms, such as `impute`.
         let transform = transforms::encode_node(node)?;
         Some(transform.map(|transform| {
@@ -111,9 +117,18 @@ impl HostCodec for Host {
         }))
     }
 
+    // The keys and the leaf columns of `GROUP ROWS`, which can call any function.
+    fn node_exprs(&self, node: &dyn UserDefinedLogicalNode) -> Vec<Expr> {
+        match node.as_any().downcast_ref::<GroupRowsNode>() {
+            Some(node) => UserDefinedLogicalNodeCore::expressions(node),
+            None => Vec::new(),
+        }
+    }
+
     fn decode_node(
         &self,
         bytes: &[u8],
+        exprs: Vec<Expr>,
         inputs: &[LogicalPlan],
     ) -> Result<Arc<dyn UserDefinedLogicalNode>> {
         match (bytes.split_first(), inputs) {
@@ -126,6 +141,9 @@ impl HostCodec for Host {
                 term.clone(),
             )?)),
             (Some((&IF, bytes)), inputs) => Ok(Arc::new(IfNode::from_bytes(bytes, inputs)?)),
+            (Some((&GROUP_ROWS, bytes)), inputs) => {
+                Ok(Arc::new(GroupRowsNode::from_bytes(bytes, exprs, inputs)?))
+            }
             (Some((&TRANSFORM, bytes)), _) => match transforms::decode_node(bytes, inputs) {
                 Some(node) => node,
                 None => Err(exec_datafusion_err!(
@@ -138,11 +156,12 @@ impl HostCodec for Host {
         }
     }
 
-    // The work table of a recursion and the leaf of an `IF`, by its kind and the name of its
-    // node.
+    // The work table of a recursion, the leaf of an `IF`, and a leaf of `GROUP ROWS`, by its kind
+    // and its name.
     fn encode_table(&self, table: &dyn TableProvider) -> Option<Result<Vec<u8>>> {
         let (kind, name) = (work_table_name(table).map(|name| (WORK_TABLE, name)))
-            .or_else(|| leaf_name(table).map(|name| (LEAF, name)))?;
+            .or_else(|| leaf_name(table).map(|name| (LEAF, name)))
+            .or_else(|| group_rows::leaf_name(table).map(|name| (GROUP_ROWS_LEAF, name)))?;
         Some(Ok([&[kind], name.as_bytes()].concat()))
     }
 
@@ -158,6 +177,7 @@ impl HostCodec for Host {
         match kind {
             WORK_TABLE => Ok(work_table_provider(name, schema)),
             LEAF => Ok(leaf_provider(name, schema)),
+            GROUP_ROWS_LEAF => Ok(group_rows::leaf_provider(name, schema)),
             _ => Err(exec_datafusion_err!(
                 "the bytes of a table of avenger-sql: a kind that this build does not know"
             )),

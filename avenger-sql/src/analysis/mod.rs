@@ -16,6 +16,7 @@ mod data;
 mod events;
 mod expr;
 mod formats;
+mod group_rows;
 mod held;
 mod highlight;
 mod lifting;
@@ -1653,6 +1654,9 @@ pub(crate) struct Pass<'a> {
     recursions: Vec<recursive::Recursion>,
     /// The depth of the expression subqueries that the pass plans.
     subqueries: usize,
+    /// The frames of the items of the pipe `AGGREGATE`s that the pass plans, innermost last,
+    /// whose subqueries read `GROUP ROWS`.
+    group_rows: Vec<group_rows::Frame>,
     /// A hash of the text of the script, which the names of its pipe `IF`s hold: the plan of a
     /// view of another script can meet a plan of this one, and the names of their `IF`s differ.
     script: String,
@@ -1748,6 +1752,7 @@ impl<'a> Pass<'a> {
             reads: Vec::new(),
             recursions: Vec::new(),
             subqueries: 0,
+            group_rows: Vec::new(),
             if_references: Vec::new(),
             ended_vars: Vec::new(),
         }

@@ -241,6 +241,9 @@ pub(crate) struct Param {
     pub not_aggregate: bool,
 }
 
+/// The clause of the body of a function in the check of the body at its definition.
+pub(super) const FUNCTION_BODY: &str = "the function's body";
+
 /// A temporary function, or a function of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct TempFunction {
@@ -1459,7 +1462,7 @@ impl Pass<'_> {
             outer_range_variables: Vec::new(),
         });
         let empty = DFSchema::empty();
-        let scope = Scope::constant(&empty, "the function's body");
+        let scope = Scope::constant(&empty, FUNCTION_BODY);
         let scope = match kind {
             Kind::Aggregate => scope.aggregates(),
             Kind::Window => scope.windows(),
@@ -1537,7 +1540,7 @@ impl Pass<'_> {
                             false => Expr::Column(Column::new_unqualified(name)),
                         })
                         .collect();
-                    let scope = Scope::constant(&rows, "the function's body").windows();
+                    let scope = Scope::constant(&rows, FUNCTION_BODY).windows();
                     // The window of a call with an order, so that the body's calls that need
                     // one plan here, and a call without one reports them.
                     let caller = CallerWindow {
@@ -1624,17 +1627,32 @@ impl Pass<'_> {
             vars: &[],
             ..scope
         };
-        let planned = self.in_body(function, bindings, |pass| {
-            // A temporary function's body reads the script's variables, with their values at the
-            // call, as in GoogleSQL, and a parameter hides a variable of its name. A module's
-            // function reads none, since a module is apart from the scripts that import it.
-            let saved_variables = match function.module {
-                Some(_) => std::mem::take(&mut pass.variables),
-                None => pass.variables.clone(),
-            };
-            let planned = pass.expr(&expr, body_scope);
-            pass.variables = saved_variables;
-            planned
+        // The `GROUP ROWS` of an aggregate function's body is the rows of the call, with a column
+        // for each aggregate parameter.
+        let rows = match function.kind {
+            Kind::Aggregate => {
+                let params = (function.params.iter().zip(&bindings))
+                    .filter(|(param, _)| !param.not_aggregate)
+                    .map(|(_, binding)| binding.clone())
+                    .collect();
+                self.begin_body_rows(function.body.syntax(), params, scope, FUNCTION_BODY)
+            }
+            _ => None,
+        };
+        let planned = self.with_body_rows(rows, |pass| {
+            pass.in_body(function, bindings, |pass| {
+                // A temporary function's body reads the script's variables, with their values at
+                // the call, as in GoogleSQL, and a parameter hides a variable of its name. A
+                // module's function reads none, since a module is apart from the scripts that
+                // import it.
+                let saved_variables = match function.module {
+                    Some(_) => std::mem::take(&mut pass.variables),
+                    None => pass.variables.clone(),
+                };
+                let planned = pass.expr(&expr, body_scope);
+                pass.variables = saved_variables;
+                planned
+            })
         })?;
         let Some(returns) = &function.returns else {
             return Some(planned);
@@ -1827,6 +1845,21 @@ impl Pass<'_> {
                     format!("Window function {} takes OVER", function.name),
                 )
                 .help(help);
+                return None;
+            }
+            (Kind::Aggregate, Some(over))
+                if (function.body.syntax().descendants()).any(|node| {
+                    node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE
+                }) =>
+            {
+                self.report(
+                    over.syntax().text_range(),
+                    format!(
+                        "Function {} reads GROUP ROWS, so a call takes no OVER",
+                        function.name
+                    ),
+                )
+                .help("GROUP ROWS is the rows of the group of a call in the items of a pipe AGGREGATE, and a window is not a group");
                 return None;
             }
             (Kind::Scalar, Some(over)) => {

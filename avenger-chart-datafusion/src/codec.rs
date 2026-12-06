@@ -84,10 +84,19 @@ pub trait HostCodec: Debug + Send + Sync {
         None
     }
 
-    /// The extension node of `bytes`, which the host wrote, over the decoded `inputs`.
+    /// The expressions of `node` that travel beside its bytes, which the codec writes with the
+    /// functions of the plan and gives back to [`HostCodec::decode_node`], for a node whose
+    /// expressions can call any function. None for a node whose bytes hold what it needs.
+    fn node_exprs(&self, _node: &dyn UserDefinedLogicalNode) -> Vec<Expr> {
+        Vec::new()
+    }
+
+    /// The extension node of `bytes`, which the host wrote, over the decoded `inputs`, with the
+    /// decoded `exprs` that [`HostCodec::node_exprs`] gave.
     fn decode_node(
         &self,
         _bytes: &[u8],
+        _exprs: Vec<Expr>,
         _inputs: &[LogicalPlan],
     ) -> Result<Arc<dyn UserDefinedLogicalNode>> {
         not_impl_err!("the host {} has no extension nodes", self.name())
@@ -135,6 +144,9 @@ struct HostNode {
     host: String,
     #[prost(bytes = "vec", tag = "2")]
     bytes: Vec<u8>,
+    /// The expressions that [`HostCodec::node_exprs`] gave.
+    #[prost(message, repeated, tag = "3")]
+    exprs: Vec<LogicalExprNode>,
 }
 
 fn invalid(error: impl std::fmt::Display) -> DataFusionError {
@@ -329,8 +341,11 @@ impl LogicalExtensionCodec for PlanCodec {
                 decoded.host
             );
         };
+        let exprs = (decoded.exprs.iter())
+            .map(|expr| parse_expr(expr, ctx, self))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Extension {
-            node: host.decode_node(&decoded.bytes, inputs)?,
+            node: host.decode_node(&decoded.bytes, exprs, inputs)?,
         })
     }
 
@@ -348,18 +363,23 @@ impl LogicalExtensionCodec for PlanCodec {
             let node = HostNode {
                 host: OWN.to_string(),
                 bytes: exprs.encode_to_vec(),
+                exprs: Vec::new(),
             };
             return node.encode(buf).map_err(invalid);
         }
         let encoded = (self.hosts.0.iter()).find_map(|host| {
             let bytes = host.encode_node(node.node.as_ref())?;
-            Some((host.name().to_string(), bytes))
+            Some((host, bytes))
         });
         let Some((host, bytes)) = encoded else {
             return not_impl_err!("no host encodes the node {}", node.node.name());
         };
         let bytes = bytes?;
-        HostNode { host, bytes }.encode(buf).map_err(invalid)
+        let exprs = (host.node_exprs(node.node.as_ref()).iter())
+            .map(|expr| serialize_expr(expr, self))
+            .collect::<Result<Vec<_>, _>>()?;
+        let host = host.name().to_string();
+        HostNode { host, bytes, exprs }.encode(buf).map_err(invalid)
     }
 
     // A table travels as the four bytes of its position, or as `HOST` and the bytes that its
@@ -435,6 +455,7 @@ impl LogicalExtensionCodec for PlanCodec {
         HostNode {
             host,
             bytes: bytes?,
+            exprs: Vec::new(),
         }
         .encode(buf)
         .map_err(invalid)

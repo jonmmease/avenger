@@ -122,6 +122,14 @@ impl Parser<'_> {
         } else {
             let select = self.keyword_at(0, "SELECT");
             let with = self.keyword_at(0, "WITH");
+            // GoogleSQL's long form of the rows of a group, `WITH g() AS GROUP ROWS`.
+            let group_rows = with
+                && matches!(self.nth(1), WORD | QUOTED_IDENT)
+                && self.nth(2) == L_PAREN
+                && self.nth(3) == R_PAREN
+                && self.keyword_at(4, "AS")
+                && self.keyword_at(5, "GROUP")
+                && self.keyword_at(6, "ROWS");
             let rewrite = select.then(|| self.pipe_rewrite()).flatten();
             let diagnostic = self.error_expected("`FROM`");
             if select {
@@ -135,7 +143,10 @@ impl Parser<'_> {
                 }
             } else if with {
                 diagnostic.code = DiagnosticCode::NotPipeSyntax;
-                diagnostic.help("a pipe WITH names queries, as in `FROM t |> WITH u AS (FROM v) |> JOIN u USING (k)`");
+                diagnostic.help(match group_rows {
+                    true => "a query reads the rows of the group as its source, as in `(FROM GROUP ROWS |> AGGREGATE COUNT(*))`",
+                    false => "a pipe WITH names queries, as in `FROM t |> WITH u AS (FROM v) |> JOIN u USING (k)`",
+                });
             }
             self.skip_until(|p| p.at_sync());
         }
@@ -414,9 +425,9 @@ impl Parser<'_> {
         Some(item)
     }
 
-    /// A table, a query in parentheses, `UNNEST`, a table function call, or a join in
-    /// parentheses. A table, a query, `UNNEST` and a call take an alias and then one `PIVOT`
-    /// or `UNPIVOT`.
+    /// A table, a query in parentheses, `UNNEST`, a table function call, `GROUP ROWS`, or a
+    /// join in parentheses. A table, a query, `UNNEST`, a call and `GROUP ROWS` take an alias
+    /// and then one `PIVOT` or `UNPIVOT`.
     fn source_primary(&mut self) -> Option<CompletedMarker> {
         let marker = self.start();
         let lateral = self.eat_keyword("LATERAL");
@@ -448,6 +459,11 @@ impl Parser<'_> {
             self.table_alias();
             self.with_offset();
             UNNEST_SOURCE
+        } else if !lateral && self.at_keyword("GROUP") && self.keyword_at(1, "ROWS") {
+            self.bump_keyword();
+            self.bump_keyword();
+            self.table_alias();
+            GROUP_ROWS_SOURCE
         } else if matches!(self.current(), STRING) {
             // GoogleSQL's table named by a string, as in `FROM 'a.csv'`.
             self.unsupported_tokens(1, "avenger-sql names tables with names, not strings");

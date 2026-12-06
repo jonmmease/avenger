@@ -11,6 +11,7 @@ use std::{
 };
 
 use avenger_common::time::{Duration, Instant};
+use avenger_datafusion_group_rows as group_rows;
 use avenger_datafusion_if::leaf_name;
 use avenger_selection::SelectionState;
 use avenger_selection_datafusion::{bind_selections, preaggregate::Focus, Owners};
@@ -474,15 +475,17 @@ async fn compute(
 
 /// The tables in memory that `plan`, the plan of a node, scans, in its subqueries too, or
 /// `None` when it scans a table that is neither in memory, nor the result of a cut, nor the
-/// leaf of an `IF`, whose rows are those of the `IF`'s input.
+/// leaf of an `IF` or of `GROUP ROWS`, whose rows are those of the node's input.
 fn tables_in_memory(plan: &LogicalPlan) -> Result<Option<Vec<Arc<dyn TableProvider>>>> {
     let mut tables = Some(Vec::new());
     plan.apply_with_subqueries(|plan| {
         let LogicalPlan::TableScan(scan) = plan else {
             return Ok(TreeNodeRecursion::Continue);
         };
-        let leaf = source_as_provider(&scan.source)
-            .is_ok_and(|provider| leaf_name(provider.as_ref()).is_some());
+        let leaf = source_as_provider(&scan.source).is_ok_and(|provider| {
+            leaf_name(provider.as_ref()).is_some()
+                || group_rows::leaf_name(provider.as_ref()).is_some()
+        });
         if scan.source.as_ref().downcast_ref::<CutSource>().is_some() || leaf {
             return Ok(TreeNodeRecursion::Continue);
         }
