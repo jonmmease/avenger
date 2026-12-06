@@ -384,6 +384,30 @@ FROM penguins
 - A subquery of a condition doesn't read a column of the input. A per-row condition holds no `IN` or `EXISTS` of a subquery: join the rows of the subquery before the `IF`, and test a column of the join. An aggregate or a window function in a condition is an error outside a subquery.
 - A per-row `IF` doesn't take the rows of the last run of a recursion, so a recursive term writes such a choice with `CASE` or `WHERE`. An `IF` doesn't read a column of the query around it.
 
+## Rows of a group
+
+`FROM GROUP ROWS [[AS] alias]` reads the rows of the group of a pipe `AGGREGATE`, as GoogleSQL's short form does. It is the `FROM` of a scalar, `EXISTS`, or `ARRAY` subquery in an item of the `AGGREGATE`, and the subquery runs once for each group, with any operators. The penguins of each species, with the islands of its heavy ones:
+
+```sql
+FROM penguins
+|> AGGREGATE
+  COUNT(*) AS n,
+  ARRAY(FROM GROUP ROWS |> WHERE body_mass_g > 4500 |> SELECT DISTINCT island |> ORDER BY island) AS heavy_islands,
+  EXISTS(FROM GROUP ROWS AS p |> WHERE p.sex IS NULL) AS has_unknown_sex
+  GROUP BY species
+```
+
+- The rows have the columns of the input of the `AGGREGATE`. Without an alias, the range variables of the input name them. With an alias, the alias names them, and a range variable of the input names a key of the group, as `penguins.species` in `(FROM GROUP ROWS AS p |> SELECT penguins.species || '-' || p.island |> LIMIT 1)`. A column of the input that is not a key of the group is an error.
+- For a group without rows, as the one group of an `AGGREGATE` without `GROUP BY` over no rows, a scalar subquery gives `NULL`, `EXISTS` gives `FALSE`, `ARRAY` gives `NULL`, and `COUNT(*)` in a subquery gives `0`. A scalar subquery of more than one row is an error.
+- In the body of a SQL aggregate function, `GROUP ROWS` is the rows of the call, with a column for each aggregate parameter. A `NOT AGGREGATE` parameter is a constant of the call. A call takes no `OVER`, and the call is not in a mark's channel. After an operator of the subquery drops the column of a parameter, its name is an error.
+  ```sql
+  CREATE TEMP AGGREGATE FUNCTION heavy_count(mass FLOAT64, least FLOAT64 NOT AGGREGATE)
+  AS ((FROM GROUP ROWS |> WHERE mass > least |> AGGREGATE COUNT(*)));
+
+  FROM penguins |> AGGREGATE heavy_count(body_mass_g, 4500) AS heavy GROUP BY species
+  ```
+- `GROUP ROWS` in another place is an error: in `WHERE`, `SELECT`, `EXTEND`, `ORDER BY`, or `GROUP BY`, in an aggregate's argument or a mark's channel, in a subquery of the subquery, or in a `JOIN`'s query. `IN` over `GROUP ROWS` is an error, which `EXISTS(FROM GROUP ROWS |> WHERE column = value)` replaces. So is `GROUP ROWS` in an `AGGREGATE` with `GROUPING SETS`, `ROLLUP`, `CUBE`, or `()`, or whose input reads a column of a query around it, and a subquery over `GROUP ROWS` that reads a column of a query around the `AGGREGATE`.
+
 ## Events
 
 The built-in table `avenger.events` holds the events of the pointer and of the keyboard on the charts of a script, one row for each event, in their order. A query reduces the events to what a chart needs, such as the latest click, and the chart follows the reader in a window of `avenger view` and in a page:
