@@ -63,7 +63,7 @@ async fn tables(root: &Path) -> InformationSchema {
     let (loader, state) = Loader::load(files, SessionContext::new()).await.unwrap();
     analysis.apply(&state);
     let schema = loader.default_schema().await;
-    information_schema::tables(&mut analysis, &state, "info-test", &schema)
+    information_schema::tables(&analysis, &state, "info-test", &schema)
 }
 
 /// The rows of the table `name` of `tables`, each value as text, and `NULL` as `-`.

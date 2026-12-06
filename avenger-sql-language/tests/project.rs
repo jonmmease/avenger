@@ -1123,3 +1123,36 @@ fn a_path_of_three_names_takes_the_projects_name_as_its_catalog() {
     .collect();
     assert!(paths.iter().any(|path| path == CATALOG), "{paths:?}");
 }
+
+#[test]
+fn a_module_that_imports_a_module_follows_its_changes() {
+    let mut project = Project::new(
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    );
+    let module = |name: &str| FileRole::Module {
+        names: vec![name.to_string()],
+    };
+    project.add(
+        "modules/util.av.sqlm",
+        module("util"),
+        "MODULE util;\nCREATE PUBLIC CONSTANT ten = 10;",
+    );
+    project.add(
+        "modules/wrapper.av.sqlm",
+        module("wrapper"),
+        "MODULE wrapper;\nIMPORT MODULE util;\nCREATE PUBLIC CONSTANT twenty = util.ten * 2;",
+    );
+    let ty = |project: &Project| {
+        let document = project.document("modules/wrapper.av.sqlm").unwrap();
+        document.module_analysis().unwrap().members[0].ty.clone()
+    };
+    assert_eq!(ty(&project), Some(DataType::Int64));
+    project.add(
+        "modules/util.av.sqlm",
+        module("util"),
+        "MODULE util;\nCREATE PUBLIC CONSTANT ten = 10.5;",
+    );
+    assert_eq!(ty(&project), Some(DataType::Float64));
+}

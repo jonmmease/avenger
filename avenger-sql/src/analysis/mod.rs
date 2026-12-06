@@ -21,6 +21,7 @@ mod highlight;
 mod lifting;
 mod match_recognize;
 mod model;
+mod module;
 mod nested;
 mod pipe_if;
 mod print;
@@ -53,6 +54,7 @@ pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
     MatchRecognizePart, Model, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
 };
+pub use module::{analyze_module, Member, MemberKind, ModuleAnalysis};
 pub use print::{Lifted, LiftedOperator};
 pub use script::{
     is_variable_placeholder, previous_placeholder, statement_placeholder, variable_placeholder,
@@ -1621,6 +1623,9 @@ pub(crate) struct Pass<'a> {
     /// The paths of the modules whose bodies the pass plans, innermost last, in which a name of a
     /// function resolves first.
     module_context: Vec<String>,
+    /// The paths of the modules whose imports the pass plans, outermost first, in lower case: a
+    /// module that imports one of them imports itself.
+    importing: Vec<String>,
     /// The depth of the calls of temporary functions that the pass inlines.
     call_depth: usize,
     /// While the pass plans the `keep` of a `lump`, whose windows run over the categories, the
@@ -1728,6 +1733,7 @@ impl<'a> Pass<'a> {
             constants: Vec::new(),
             params: Vec::new(),
             module_context: Vec::new(),
+            importing: Vec::new(),
             call_depth: 0,
             categories: None,
             match_recognize: Vec::new(),

@@ -171,7 +171,7 @@ CREATE VIEW v AS (FROM missing);";
 }
 
 #[test]
-fn a_module_has_the_requests_of_its_syntax() {
+fn a_module_has_its_own_analysis() {
     let text = "MODULE m;\nCREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2);";
     let document = Document::new(
         text,
@@ -187,6 +187,24 @@ fn a_module_has_the_requests_of_its_syntax() {
     );
     assert!(document.analysis().is_none() && document.data_analysis().is_none());
     assert!(!document.highlights().is_empty());
+    // Its functions have their types.
+    let members = &document.module_analysis().unwrap().members;
+    assert_eq!(members[0].name, "twice");
+    assert_eq!(members[0].ty, Some(DataType::Int64));
+    // An error of a body is at its place in the module.
+    let text = "MODULE m;\nCREATE PUBLIC FUNCTION f(x INT64) AS (x + nope);";
+    let document = Document::new(
+        text,
+        Role::Module,
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    );
+    let [error] = document
+        .diagnostics()
+        .try_into()
+        .unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(&text[error.range], "nope");
 }
 
 #[test]

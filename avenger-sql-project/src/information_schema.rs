@@ -12,11 +12,12 @@
 use std::sync::Arc;
 
 use avenger_sql::{
+    analysis::{Member, MemberKind},
     catalog::{same_path, InformationSchema, Table},
     data::{option_literals, partition_keys, Definition, DefinitionKind, Files, Partitions},
     types::{arrow_type, googlesql_name},
 };
-use avenger_sql_language::{quote, FileRole};
+use avenger_sql_language::FileRole;
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt, FunctionKind, Scope},
     SyntaxKind, SyntaxNode, TextRange,
@@ -34,15 +35,11 @@ use crate::{Analysis, LoadState};
 /// The schema of the tables, which a path names before the name of a table.
 pub const SCHEMA: &str = "INFORMATION_SCHEMA";
 
-/// The path of a chart script that finds the type of a member of a module, which the analysis
-/// holds while it plans the script.
-const PROBE_PATH: &str = "<information_schema>";
-
 /// The tables of `INFORMATION_SCHEMA` of the project of `analysis`, whose name is `name`, with
 /// a table of one name in the schema `default_schema`, and the tables of the files of `state`,
 /// which give the keys of a Hive layout. Each table has the path `INFORMATION_SCHEMA.NAME`.
 pub fn tables(
-    analysis: &mut Analysis,
+    analysis: &Analysis,
     state: &LoadState,
     name: &str,
     default_schema: &str,
@@ -74,10 +71,13 @@ pub fn tables(
         })
         .collect();
     for (path, names) in &modules {
-        let Some(root) = analysis.project().document(path).map(|d| d.root()) else {
+        let Some(document) = analysis.project().document(path) else {
             continue;
         };
-        rows.module(analysis, path, names, root);
+        let Some(members) = document.module_analysis().map(|module| &module.members) else {
+            continue;
+        };
+        rows.module(members, path, names, document.root());
     }
     rows.finish()
 }
@@ -470,7 +470,9 @@ impl Rows {
 
     /// Adds the rows of the module at `path`, at the module path `names`, whose syntax is
     /// `root`, with the types of its public functions and constants from `analysis`.
-    fn module(&mut self, analysis: &mut Analysis, path: &str, names: &[String], root: SyntaxNode) {
+    /// Adds the rows of the module at `names`, of the file at `path`, whose syntax is `root` and
+    /// whose functions and constants are `members`.
+    fn module(&mut self, members: &[Member], path: &str, names: &[String], root: SyntaxNode) {
         let Some(module) = ast::Module::cast(root) else {
             return;
         };
@@ -492,23 +494,18 @@ impl Rows {
         for node in module.syntax().children() {
             if let Some(create) = ast::CreateFunctionStmt::cast(node.clone()) {
                 if create.scope_kind() == Some(Scope::Public) {
-                    self.function(analysis, names, &create);
+                    self.function(members, names, &create);
                 }
             } else if let Some(create) = ast::CreateConstantStmt::cast(node) {
                 if create.scope_kind() == Some(Scope::Public) {
-                    self.constant(analysis, names, &create);
+                    self.constant(members, names, &create);
                 }
             }
         }
     }
 
     /// Adds the rows of `create`, a public function of the module at `names`.
-    fn function(
-        &mut self,
-        analysis: &mut Analysis,
-        names: &[String],
-        create: &ast::CreateFunctionStmt,
-    ) {
+    fn function(&mut self, members: &[Member], names: &[String], create: &ast::CreateFunctionStmt) {
         let Some(name) = member_name(create.path()) else {
             return;
         };
@@ -521,16 +518,16 @@ impl Rows {
             ]
         };
         let kind = create.function_kind();
-        let params: Vec<(Option<String>, Param)> = (create.param_list().into_iter())
+        let params: Vec<(Option<String>, String)> = (create.param_list().into_iter())
             .flat_map(|list| list.parameters().collect::<Vec<_>>())
             .map(|param| {
                 let name = (param.name()).and_then(|name| name.text());
-                (name, Param::of(param.param_type()))
+                (name, param_type(param.param_type()))
             })
             .collect();
         let data_type = match kind {
             FunctionKind::Table => None,
-            _ => function_type(analysis, names, &name, kind, &params).or_else(|| {
+            _ => member_type(members, MemberKind::Function, &name).or_else(|| {
                 let returns = create.returns_clause()?.ty()?;
                 Some(type_name(&returns))
             }),
@@ -581,19 +578,14 @@ impl Rows {
                 (index as i64 + 1).into(),
                 "NO".into(),
                 param.into(),
-                ty.text().into(),
+                ty.into(),
             ]);
             self.parameters.push(row);
         }
     }
 
     /// Adds the rows of `create`, a public constant of the module at `names`.
-    fn constant(
-        &mut self,
-        analysis: &mut Analysis,
-        names: &[String],
-        create: &ast::CreateConstantStmt,
-    ) {
+    fn constant(&mut self, members: &[Member], names: &[String], create: &ast::CreateConstantStmt) {
         let Some(name) = member_name(create.path()) else {
             return;
         };
@@ -605,12 +597,7 @@ impl Rows {
                 name.as_str().into(),
             ]
         };
-        let probe = format!(
-            "{}\nFROM one_row |> SELECT m.{} AS value",
-            import(names),
-            quote(&name)
-        );
-        let data_type = probe_type(analysis, &probe);
+        let data_type = member_type(members, MemberKind::Constant, &name);
         let definition = create.expr().map(|expr| expr.syntax().text().to_string());
         let mut row = key();
         row.extend([
@@ -765,35 +752,15 @@ fn field_paths(column: &str, ty: &DataType) -> Vec<(String, DataType)> {
     paths
 }
 
-/// The type of a parameter of a function.
-enum Param {
-    /// A type, as its GoogleSQL name, and the text that a cast to it writes.
-    Type { name: String, text: String },
-    /// `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`, as text.
-    Other(String),
-}
-
-impl Param {
-    fn of(ty: Option<ast::ParamType>) -> Param {
-        match ty {
-            Some(ast::ParamType::Type(ty)) => Param::Type {
-                name: type_name(&ty),
-                text: ty.syntax().text().to_string(),
-            },
-            Some(ast::ParamType::AnyType(_)) => Param::Other("ANY TYPE".to_string()),
-            Some(ast::ParamType::AnyTable(_)) => Param::Other("ANY TABLE".to_string()),
-            Some(ast::ParamType::TableType(table)) => {
-                Param::Other(collapse(&table.syntax().text().to_string()))
-            }
-            None => Param::Other(String::new()),
-        }
-    }
-
-    fn text(&self) -> String {
-        match self {
-            Param::Type { name, .. } => name.clone(),
-            Param::Other(text) => text.clone(),
-        }
+/// The type of a parameter of a function, as text: the GoogleSQL name of a type, or `ANY TYPE`,
+/// `ANY TABLE`, or `TABLE<...>`.
+fn param_type(ty: Option<ast::ParamType>) -> String {
+    match ty {
+        Some(ast::ParamType::Type(ty)) => type_name(&ty),
+        Some(ast::ParamType::AnyType(_)) => "ANY TYPE".to_string(),
+        Some(ast::ParamType::AnyTable(_)) => "ANY TABLE".to_string(),
+        Some(ast::ParamType::TableType(table)) => collapse(&table.syntax().text().to_string()),
+        None => String::new(),
     }
 }
 
@@ -815,54 +782,11 @@ fn member_name(path: Option<ast::Path>) -> Option<String> {
     path?.names()?.pop()
 }
 
-/// The `IMPORT MODULE` of a probe of the module at `names`, with the alias `m`.
-fn import(names: &[String]) -> String {
-    let path: Vec<String> = names.iter().map(|name| quote(name)).collect();
-    format!("IMPORT MODULE {} AS m;", path.join("."))
-}
-
-/// The type of the result of the function `name` of the module at `names` of the kind `kind`,
-/// whose parameters are `params`, as the analysis plans a call with a `NULL` of each parameter's
-/// type, or `None` for a parameter without a type of its own, such as `ANY TYPE`.
-fn function_type(
-    analysis: &mut Analysis,
-    names: &[String],
-    name: &str,
-    kind: FunctionKind,
-    params: &[(Option<String>, Param)],
-) -> Option<String> {
-    let mut args = Vec::new();
-    for (_, param) in params {
-        match param {
-            Param::Type { text, .. } => args.push(format!("CAST(NULL AS {text})")),
-            Param::Other(_) => return None,
-        }
-    }
-    let call = format!("m.{}({})", quote(name), args.join(", "));
-    let operator = match kind {
-        FunctionKind::Aggregate => "AGGREGATE",
-        _ => "SELECT",
-    };
-    let probe = format!(
-        "{}\nFROM one_row |> {operator} {call} AS value",
-        import(names)
-    );
-    probe_type(analysis, &probe)
-}
-
-/// The GoogleSQL type of the one column of the last query of `text`, a chart script that the
-/// analysis plans as a file of the project, or `None` when the script has errors.
-fn probe_type(analysis: &mut Analysis, text: &str) -> Option<String> {
-    let project = analysis.project_mut();
-    project.add(PROBE_PATH, FileRole::Chart, text);
-    let ty = (project.document(PROBE_PATH))
-        .and_then(|document| document.analysis())
-        .filter(|analysis| analysis.diagnostics.is_empty())
-        .and_then(|analysis| analysis.plan.as_ref())
-        .and_then(|plan| match plan.schema().fields().as_ref() {
-            [field] => Some(googlesql_name(field.data_type())),
-            _ => None,
-        });
-    project.remove(PROBE_PATH);
-    ty
+/// The GoogleSQL type of the member `name` of the kind `kind` of `members`, when the analysis of
+/// its module found one.
+fn member_type(members: &[Member], kind: MemberKind, name: &str) -> Option<String> {
+    (members.iter())
+        .find(|member| member.kind == kind && member.name.eq_ignore_ascii_case(name))
+        .and_then(|member| member.ty.as_ref())
+        .map(googlesql_name)
 }

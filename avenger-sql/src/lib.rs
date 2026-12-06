@@ -50,7 +50,7 @@ pub const SPEC: &str = include_str!("../SPEC.md");
 
 use datafusion::{common::Result, prelude::SessionContext};
 
-pub use analysis::{analyze, analyze_data};
+pub use analysis::{analyze, analyze_data, analyze_module};
 pub use parts::AnalyzedScript;
 pub use pipeline::{lift, lift_with_modules, sql, sql_with_modules, ScriptError};
 

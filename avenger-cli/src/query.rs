@@ -272,8 +272,7 @@ async fn query_target(
     if definitions {
         let name = opened.files.manifest().project.name.clone();
         let schema = opened.loader.default_schema().await;
-        let tables =
-            information_schema::tables(&mut opened.analysis, &opened.state, &name, &schema);
+        let tables = information_schema::tables(&opened.analysis, &opened.state, &name, &schema);
         (opened.analysis.project_mut()).set_information_schema(tables.clone());
         opened.loader.set_information_schema(tables).await;
     }

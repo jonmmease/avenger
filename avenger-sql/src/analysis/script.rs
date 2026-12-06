@@ -244,12 +244,21 @@ pub(crate) struct TempFunction {
     pub definition: Option<TextRange>,
     /// The `description` of its `OPTIONS`.
     pub description: Option<String>,
+    /// The type of its result: of the body that the pass plans once with a `NULL` of each
+    /// parameter's type, after the cast to its `RETURNS` type. `None` for a function whose body
+    /// the pass plans at each call, of a parameter of any type or a table, or a table function,
+    /// and for a body with errors.
+    pub result: Option<DataType>,
 }
 
 /// A constant of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct Constant {
     pub path: String,
+    /// The name as its `CREATE` writes it.
+    pub name: String,
+    /// The path of the import of its module, in lower case.
+    pub module: String,
     pub expr: Expr,
     pub public: bool,
     /// The `description` of its `OPTIONS`.
@@ -261,8 +270,10 @@ pub(crate) struct Constant {
 pub(crate) struct InModule {
     /// The path of the module's import, in lower case.
     pub path: String,
-    /// The range of the import, where the module's errors go.
-    pub import: TextRange,
+    /// The range of the import, where the module's errors go, or `None` for a module that the
+    /// pass analyzes on its own, whose errors are at their places in its text and whose imports'
+    /// errors are at their paths.
+    pub import: Option<TextRange>,
 }
 
 impl Pass<'_> {
@@ -1332,7 +1343,7 @@ impl Pass<'_> {
             self.error(range, format!("Function {name} already exists"));
             return;
         }
-        let function = TempFunction {
+        let mut function = TempFunction {
             path,
             name,
             kind,
@@ -1343,6 +1354,7 @@ impl Pass<'_> {
             module: module.map(|m| m.path.clone()),
             definition: module.is_none().then(|| name_path.syntax().text_range()),
             description,
+            result: None,
         };
         // The scope of the body, whose columns are the parameters that take values, for an
         // editor. A table function plans its body only where a query calls it.
@@ -1425,9 +1437,10 @@ impl Pass<'_> {
                     let args = (typed.into_iter())
                         .map(|(_, ty)| cast(Expr::Literal(ScalarValue::Null, None), ty))
                         .collect();
-                    if self.body(&function, args, scope).is_none() {
+                    let Some(planned) = self.body(&function, args, scope) else {
                         return;
-                    }
+                    };
+                    function.result = self.type_of(&planned, scope);
                 }
             }
         }
@@ -1553,7 +1566,7 @@ impl Pass<'_> {
     /// it: the code reads the tables of the catalog, and not the script's pipe `WITH` names, its
     /// temporary tables, or the tables that the statements of a data script define, before or
     /// after the statement that plans the code.
-    fn in_module<R>(&mut self, plan: impl FnOnce(&mut Self) -> R) -> R {
+    pub(super) fn in_module<R>(&mut self, plan: impl FnOnce(&mut Self) -> R) -> R {
         let saved = (
             std::mem::take(&mut self.with_names),
             std::mem::take(&mut self.temp_tables),
@@ -2009,8 +2022,24 @@ impl Pass<'_> {
             Some(parent) => format!("{}.{alias}", parent.path),
             None => alias,
         };
+        let at = parent
+            .and_then(|parent| parent.import)
+            .unwrap_or(path_range);
+        let id = names.join(".").to_ascii_lowercase();
+        if let Some(start) = self.importing.iter().position(|module| *module == id) {
+            let mut cycle = self.importing[start..].to_vec();
+            cycle.push(id);
+            self.error(
+                at,
+                format!(
+                    "Module {} imports itself: {}",
+                    names.join("."),
+                    cycle.join(" imports ")
+                ),
+            );
+            return;
+        }
         let parse = avenger_sql_syntax::parse_module(&text);
-        let at = parent.map_or(path_range, |parent| parent.import);
         if let Some(diagnostic) = parse.diagnostics().first() {
             self.error(
                 at,
@@ -2023,18 +2052,24 @@ impl Pass<'_> {
         };
         let context = InModule {
             path: key.clone(),
-            import: at,
+            import: Some(at),
         };
         let prefix = format!("In module {}: ", names.join("."));
+        self.importing.push(id);
         let description = self.inlined(&prefix, at, |pass| {
             pass.in_module(|pass| pass.module_body(&module, &context))
         });
+        self.importing.pop();
         self.use_name(path_range, Definition::Module { names, description });
     }
 
     /// The statements of the module `module` of the import `context`, and the module's
     /// description.
-    fn module_body(&mut self, module: &ast::Module, context: &InModule) -> Option<String> {
+    pub(super) fn module_body(
+        &mut self,
+        module: &ast::Module,
+        context: &InModule,
+    ) -> Option<String> {
         let key = &context.path;
         let options = module.module_stmt().and_then(|stmt| stmt.options());
         let description =
@@ -2065,6 +2100,8 @@ impl Pass<'_> {
                     };
                     self.constants.push(Constant {
                         path: format!("{key}.{}", name.join(".").to_ascii_lowercase()),
+                        name: name.join("."),
+                        module: key.clone(),
                         expr: value,
                         public: constant.scope_kind() == Some(CreateScope::Public),
                         description,

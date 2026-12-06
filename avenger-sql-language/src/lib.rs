@@ -51,7 +51,7 @@ mod signature;
 use std::sync::Arc;
 
 use avenger_sql::{
-    analysis::{Analysis, Model, Options},
+    analysis::{Analysis, Model, ModuleAnalysis, Options},
     catalog::Catalog,
     data::{DataAnalysis, Definition},
     library::Library,
@@ -96,9 +96,7 @@ enum Analyzed {
     /// A chart script's analysis, which is much larger than the others.
     Script(Box<Analysis>),
     Data(DataAnalysis),
-    /// A module, which avenger-sql analyzes where a script imports it, so that its document reads
-    /// its syntax alone.
-    Module(Model),
+    Module(ModuleAnalysis),
 }
 
 // A `Document` crosses threads. It keeps the green tree of its parse, and each request makes the
@@ -171,9 +169,10 @@ impl Document {
 
     /// Parses and analyzes `text`, a file of the role `role`, whose tables come from `catalog`
     /// and whose functions come from `library`. A chart script analyzes with
-    /// [`avenger_sql::analyze`], and a data script with [`avenger_sql::analyze_data`], and the
-    /// catalog of both gives the tables of their files, as [`Catalog::files`]. A module has the
-    /// requests of its syntax: avenger-sql analyzes a module where a script imports it.
+    /// [`avenger_sql::analyze`], a data script with [`avenger_sql::analyze_data`], and a module
+    /// with [`avenger_sql::analyze_module`], whose catalog gives the modules that it imports. The
+    /// catalog of a chart script and a data script gives the tables of their files, as
+    /// [`Catalog::files`].
     pub fn new(
         text: impl Into<String>,
         role: Role,
@@ -227,7 +226,13 @@ impl Document {
             }
             Role::Module => {
                 let parse = avenger_sql_syntax::parse_module(&text);
-                (parse, Analyzed::Module(Model::default()))
+                let analysis = avenger_sql::analyze_module(
+                    &parse.syntax(),
+                    catalog.as_ref(),
+                    &library,
+                    &options,
+                );
+                (parse, Analyzed::Module(analysis))
             }
         };
         Self {
@@ -284,6 +289,15 @@ impl Document {
         }
     }
 
+    /// The analysis of a module: its functions and constants with their types, and its model.
+    /// `None` for a text of another role.
+    pub fn module_analysis(&self) -> Option<&ModuleAnalysis> {
+        match &self.analysis {
+            Analyzed::Module(analysis) => Some(analysis),
+            Analyzed::Script(_) | Analyzed::Data(_) => None,
+        }
+    }
+
     /// The statements of the text that define a table, a view, or a schema, or load files into a
     /// table, in the order of the text: a data script's, and a chart script's own tables of
     /// files. A module has none.
@@ -308,7 +322,7 @@ impl Document {
         match &self.analysis {
             Analyzed::Script(analysis) => &analysis.model,
             Analyzed::Data(analysis) => &analysis.model,
-            Analyzed::Module(model) => model,
+            Analyzed::Module(analysis) => &analysis.model,
         }
     }
 
@@ -317,7 +331,7 @@ impl Document {
         match &self.analysis {
             Analyzed::Script(analysis) => &analysis.diagnostics,
             Analyzed::Data(analysis) => &analysis.diagnostics,
-            Analyzed::Module(_) => &[],
+            Analyzed::Module(analysis) => &analysis.diagnostics,
         }
     }
 
