@@ -8,7 +8,8 @@ use datafusion::arrow::datatypes::DataType;
 use super::{model::Model, script::InModule, Diagnostic, Options, Pass};
 use crate::{catalog::Catalog, library::Library};
 
-/// The path under which the pass plans the module, as an import with this alias would.
+/// The key under which the pass plans the module, which no import takes, since an import's key
+/// starts with `#`.
 const KEY: &str = "module";
 
 /// The analysis of a module, which [`crate::analyze_module`] gives.

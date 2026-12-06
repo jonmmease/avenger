@@ -35,7 +35,7 @@ use super::{
     lifting,
     model::{self, CallForm, Definition, EnumValue, FieldBase, PlaceKind},
     rows::{Col, RangeVar, Rows},
-    script::CallerWindow,
+    script::{CallerWindow, Item},
     selection_checks::Owner,
     Pass,
 };
@@ -921,6 +921,7 @@ impl Pass<'_> {
                     ));
                 return None;
             }
+            let path = names.clone();
             let names = self.scope_names(scope, names.len() > 1);
             let names = names.iter().map(String::as_str);
             let message = format!("Unrecognized name: {first}");
@@ -928,7 +929,12 @@ impl Pass<'_> {
                 Some(help) => message + &help,
                 None => did_you_mean(message, closest_name(&first, names)),
             };
-            self.error(refs[0].syntax().text_range(), message);
+            self.hidden_error(
+                refs[0].syntax().text_range(),
+                message,
+                &path,
+                Item::Constant,
+            );
             return None;
         };
         for (name, name_ref) in names.iter().zip(&refs).skip(rest) {
@@ -957,6 +963,22 @@ impl Pass<'_> {
         }
         names.retain(|name| !name.is_empty());
         names
+    }
+
+    /// The error `message` at `range` of an unknown name at `names`, with the help of why the
+    /// scope does not read an item there of another scope.
+    pub(super) fn hidden_error(
+        &mut self,
+        range: TextRange,
+        message: String,
+        names: &[String],
+        what: Item,
+    ) {
+        let hidden = self.hidden(names, what);
+        let error = self.report(range, message);
+        if let Some(hidden) = hidden {
+            error.help(hidden);
+        }
     }
 
     /// The error of a call of `name`, which no function has, with the closest name of the
@@ -1760,7 +1782,7 @@ impl Pass<'_> {
             }
             _ => {
                 let message = self.function_not_found(&names.join("."));
-                self.error(path.syntax().text_range(), message);
+                self.hidden_error(path.syntax().text_range(), message, &names, Item::Function);
                 return None;
             }
         };
@@ -1818,7 +1840,7 @@ impl Pass<'_> {
                                 places.join(" or ")
                             ),
                         };
-                        self.error(name_range, message);
+                        self.hidden_error(name_range, message, &names, Item::Function);
                         return None;
                     }
                 }

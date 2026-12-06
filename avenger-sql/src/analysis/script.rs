@@ -250,8 +250,6 @@ pub(super) const FUNCTION_BODY: &str = "the function's body";
 /// A temporary function, or a function of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct TempFunction {
-    /// The path that a call names, in lower case, as `f` or `m.f` for a module's function.
-    pub path: String,
     /// The name as its `CREATE` writes it.
     pub name: String,
     pub kind: Kind,
@@ -269,7 +267,8 @@ pub(crate) struct TempFunction {
     pub body: ast::FunctionBody,
     /// Whether a call from outside its module sees it.
     pub public: bool,
-    /// The module whose names its body reads first.
+    /// The key of the import of its module, whose scope its body reads, or `None` for a
+    /// function of the script.
     pub module: Option<String>,
     /// The range of the name that its `CREATE` writes, for a function of the script. A function
     /// of a module has none: its range is in the module's text.
@@ -283,13 +282,19 @@ pub(crate) struct TempFunction {
     pub result: Option<DataType>,
 }
 
+/// The kind of an item of a module that a name reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Item {
+    Function,
+    Constant,
+}
+
 /// A constant of a module.
 #[derive(Clone, Debug)]
 pub(crate) struct Constant {
-    pub path: String,
     /// The name as its `CREATE` writes it.
     pub name: String,
-    /// The path of the import of its module, in lower case.
+    /// The key of the import of its module.
     pub module: String,
     pub expr: Expr,
     pub public: bool,
@@ -300,7 +305,8 @@ pub(crate) struct Constant {
 /// The module that a `CREATE` or an `IMPORT` of a module belongs to.
 #[derive(Clone, Debug)]
 pub(crate) struct InModule {
-    /// The path of the module's import, in lower case.
+    /// The key of the module's import, which the module's functions and constants take as
+    /// their module.
     pub path: String,
     /// The range of the import, where the module's errors go, or `None` for a module that the
     /// pass analyzes on its own, whose errors are at their places in its text and whose imports'
@@ -315,6 +321,9 @@ pub(crate) struct ScopeImport {
     pub scope: Option<String>,
     /// The alias, in lower case.
     pub alias: String,
+    /// The path of the import of the imported module, the `module` of its functions and
+    /// constants.
+    pub key: String,
     /// The path of the imported module, as the `IMPORT` writes it.
     pub module: String,
 }
@@ -1424,11 +1433,10 @@ impl Pass<'_> {
             }
             None => None,
         };
-        let path = match module {
-            Some(module) => format!("{}.{}", module.path, name.to_ascii_lowercase()),
-            None => name.to_ascii_lowercase(),
-        };
-        let existing = self.functions.iter().position(|f| f.path == path);
+        let existing = (self.functions.iter()).position(|f| {
+            f.module.as_deref() == module.map(|m| m.path.as_str())
+                && f.name.eq_ignore_ascii_case(&name)
+        });
         if existing.is_some() && create.if_not_exists() {
             return;
         }
@@ -1443,7 +1451,6 @@ impl Pass<'_> {
             return;
         }
         let mut function = TempFunction {
-            path,
             name,
             kind,
             params,
@@ -1606,49 +1613,166 @@ impl Pass<'_> {
         self.functions.push(function);
     }
 
-    /// The temporary function or the module function that a call names, in the module whose body
-    /// the pass plans first.
+    /// The temporary function or the module function that a call names, in the scope of the
+    /// body that the pass plans.
     pub(super) fn temp_function(&self, names: &[String]) -> Option<TempFunction> {
-        let visible = |f: &TempFunction| f.public || f.module.is_none();
-        self.in_scope(&self.functions, names, |f| &f.path, visible)
-            .cloned()
+        self.in_scope(
+            &self.functions,
+            names,
+            |f| f.module.as_deref(),
+            |f| &f.name,
+            |f| f.public,
+        )
+        .cloned()
     }
 
-    /// The paths that calls write for the temporary functions and the modules' functions that
-    /// a script sees, such as `f` and `m.f`.
+    /// The paths that calls write for the functions that the scope of the body that the pass
+    /// plans reads, such as `f` and `m.f`.
     pub(super) fn function_paths(&self) -> Vec<String> {
-        (self.functions.iter())
-            .filter(|f| f.public || f.module.is_none())
-            .map(|f| match f.module {
-                None => f.name.clone(),
-                Some(_) => f.path.clone(),
-            })
-            .collect()
+        let scope = self.module_context.last();
+        let own = (self.functions.iter())
+            .filter(|f| f.module.as_ref() == scope)
+            .map(|f| f.name.clone());
+        let imported = self.scope_imports().flat_map(|import| {
+            (self.functions.iter())
+                .filter(|f| f.public && f.module.as_ref() == Some(&import.key))
+                .map(|f| format!("{}.{}", import.alias, f.name))
+        });
+        own.chain(imported).collect()
     }
 
-    /// The constant of a module at `names`, in the module whose body the pass plans first.
+    /// The constant of a module at `names`, in the scope of the body that the pass plans.
     pub(super) fn module_constant(&self, names: &[String]) -> Option<Constant> {
-        self.in_scope(&self.constants, names, |c| &c.path, |c| c.public)
-            .cloned()
+        self.in_scope(
+            &self.constants,
+            names,
+            |c| Some(c.module.as_str()),
+            |c| &c.name,
+            |c| c.public,
+        )
+        .cloned()
     }
 
-    /// The item of `items` at the path `names`: of the modules whose bodies the pass plans,
-    /// innermost first, then one that `visible` lets a script read.
+    /// The imports of the scope of the body that the pass plans: of the innermost module whose
+    /// body it plans, or of the script.
+    fn scope_imports(&self) -> impl Iterator<Item = &ScopeImport> {
+        let scope = self.module_context.last();
+        (self.imports.iter()).filter(move |import| import.scope.as_ref() == scope)
+    }
+
+    /// The item of `items` at the path `names`, in the scope of the body that the pass plans:
+    /// the innermost module whose body it plans, or the script. The path is the name of an item
+    /// of the scope, private items included, or the alias of an import of the scope and the name
+    /// of a public item of the imported module.
     fn in_scope<'i, T>(
         &self,
         items: &'i [T],
         names: &[String],
-        path_of: impl Fn(&T) -> &String,
-        visible: impl Fn(&T) -> bool,
+        module_of: impl Fn(&T) -> Option<&str>,
+        name_of: impl Fn(&T) -> &String,
+        public: impl Fn(&T) -> bool,
     ) -> Option<&'i T> {
-        let path = names.join(".").to_ascii_lowercase();
-        for module in self.module_context.iter().rev() {
-            let key = format!("{module}.{path}");
-            if let Some(item) = items.iter().find(|item| *path_of(item) == key) {
-                return Some(item);
+        let scope = self.module_context.last().map(String::as_str);
+        let path = names.join(".");
+        let own = (items.iter())
+            .find(|item| module_of(item) == scope && name_of(item).eq_ignore_ascii_case(&path));
+        if own.is_some() {
+            return own;
+        }
+        let [alias, rest @ ..] = names else {
+            return None;
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        let alias = alias.to_ascii_lowercase();
+        let rest = rest.join(".");
+        let import = self.scope_imports().find(|import| import.alias == alias)?;
+        (items.iter()).find(|item| {
+            module_of(item) == Some(import.key.as_str())
+                && public(item)
+                && name_of(item).eq_ignore_ascii_case(&rest)
+        })
+    }
+
+    /// Why the scope of the body that the pass plans does not read the function or the constant
+    /// at `names` (`what`) when an item of another scope is there, for the help of the error
+    /// of an unknown name.
+    pub(super) fn hidden(&self, names: &[String], what: Item) -> Option<String> {
+        let scope = self.module_context.last();
+        let (verb, items) = match what {
+            Item::Function => ("call", "functions"),
+            Item::Constant => ("read", "constants"),
+        };
+        let exists = |module: Option<&String>, name: &str| match what {
+            Item::Function => (self.functions.iter())
+                .any(|f| f.module.as_ref() == module && f.name.eq_ignore_ascii_case(name)),
+            Item::Constant => (self.constants.iter())
+                .any(|c| Some(&c.module) == module && c.name.eq_ignore_ascii_case(name)),
+        };
+        let import_of = |scope: Option<&String>, alias: &str| {
+            (self.imports.iter()).find(|import| {
+                import.scope.as_ref() == scope && import.alias.eq_ignore_ascii_case(alias)
+            })
+        };
+        if let [first, rest @ ..] = names {
+            if let Some(import) = (!rest.is_empty())
+                .then(|| import_of(scope, first))
+                .flatten()
+            {
+                // A private item of an import, or an item of an import of an import.
+                if exists(Some(&import.key), &rest.join(".")) {
+                    return Some(format!(
+                        "`{}` is private to the module `{}`",
+                        rest.join("."),
+                        import.module
+                    ));
+                }
+                if let [second, inner @ ..] = rest {
+                    if let Some(nested) = (!inner.is_empty())
+                        .then(|| import_of(Some(&import.key), second))
+                        .flatten()
+                    {
+                        return Some(format!(
+                            "the imports of `{first}` are its own: import `{}` to {verb} `{second}.{}`",
+                            nested.module,
+                            inner.join(".")
+                        ));
+                    }
+                }
+            }
+            // A module's own item, written with its module's name.
+            if let Some(key) = scope {
+                let own = (self.imports.iter()).find(|import| &import.key == key);
+                let named = own.is_some_and(|import| {
+                    import.alias.eq_ignore_ascii_case(first)
+                        || (import.module.rsplit('.').next())
+                            .is_some_and(|last| last.eq_ignore_ascii_case(first))
+                });
+                if named && !rest.is_empty() && exists(Some(key), &rest.join(".")) {
+                    return Some(format!(
+                        "a module's function {verb}s its module's {items} by their names alone, as `{}`",
+                        rest.join(".")
+                    ));
+                }
             }
         }
-        (items.iter()).find(|item| *path_of(item) == path && visible(item))
+        // An item of the script or of another module, which a module's body does not read.
+        let path = names.join(".");
+        let elsewhere = match what {
+            Item::Function => (self.functions.iter())
+                .any(|f| f.module.as_ref() != scope && f.name.eq_ignore_ascii_case(&path)),
+            Item::Constant => (self.constants.iter())
+                .any(|c| Some(&c.module) != scope && c.name.eq_ignore_ascii_case(&path)),
+        };
+        let imported_elsewhere = names.len() > 1
+            && (self.imports.iter()).any(|import| {
+                import.scope.as_ref() != scope && import.alias.eq_ignore_ascii_case(&names[0])
+            });
+        (scope.is_some() && (elsewhere || imported_elsewhere)).then(|| {
+            "a module's function reads only its module, the public items of its imports, and the library"
+                .to_string()
+        })
     }
 
     /// The plan of the body of `function`, of a scalar or an aggregate function, with its
@@ -2172,9 +2296,11 @@ impl Pass<'_> {
             return self.impute_source(source, path.syntax().text_range());
         }
         let Some(function) = function else {
-            self.error(
+            self.hidden_error(
                 path.syntax().text_range(),
                 format!("Table-valued function not found: {}", names.join(".")),
+                &names,
+                Item::Function,
             );
             return failed;
         };
@@ -2417,15 +2543,15 @@ impl Pass<'_> {
             .help(help);
             return;
         }
+        // Each import has a key of its own, which no alias can write, since a quoted alias can
+        // hold a dot.
+        let key = format!("#{}", self.imports.len());
         self.imports.push(ScopeImport {
             scope,
-            alias: alias.clone(),
+            alias,
+            key: key.clone(),
             module,
         });
-        let key = match parent {
-            Some(parent) => format!("{}.{alias}", parent.path),
-            None => alias,
-        };
         let at = parent
             .and_then(|parent| parent.import)
             .unwrap_or(path_range);
@@ -2552,7 +2678,6 @@ impl Pass<'_> {
                         continue;
                     };
                     self.constants.push(Constant {
-                        path: format!("{key}.{}", name.join(".").to_ascii_lowercase()),
                         name: name.join("."),
                         module: key.clone(),
                         expr: value,

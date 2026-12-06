@@ -427,9 +427,11 @@ impl Pass<'_> {
             );
         }
         if !matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("impute")) {
-            self.error(
+            self.hidden_error(
                 path_range,
                 format!("Table-valued function not found: {}", names.join(".")),
+                &names,
+                super::script::Item::Function,
             );
             return rows.fail();
         }

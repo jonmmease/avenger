@@ -1615,16 +1615,17 @@ pub(crate) struct Pass<'a> {
     missing: Vec<(events::Named, String)>,
     /// The temporary tables, and the table arguments of a table function's body.
     temp_tables: Vec<WithName>,
-    /// The temporary functions, and the functions of the imported modules under their paths.
+    /// The temporary functions, and the functions of the imported modules under the keys of
+    /// their imports.
     functions: Vec<script::TempFunction>,
-    /// The constants of the imported modules under their paths.
+    /// The constants of the imported modules under the keys of their imports.
     constants: Vec<script::Constant>,
     /// The imports of the script and of the imported modules.
     imports: Vec<script::ScopeImport>,
     /// The arguments of the parameters of the body of a function that the pass inlines.
     params: Vec<(String, datafusion::logical_expr::Expr)>,
-    /// The paths of the modules whose bodies the pass plans, innermost last, in which a name of a
-    /// function resolves first.
+    /// The keys of the imports of the modules whose bodies the pass plans, innermost last. A
+    /// body reads the names of the last one, or of the script when there is none.
     module_context: Vec<String>,
     /// The paths of the modules whose imports the pass plans, outermost first, in lower case: a
     /// module that imports one of them imports itself.
