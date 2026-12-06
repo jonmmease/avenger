@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use avenger_sql::{
     analysis::Options,
     analyze as analyze_chart, analyze_data,
-    catalog::{Catalog, MemoryCatalog},
+    catalog::{Catalog, InformationSchema, MemoryCatalog},
     data::{file_reads, DataAnalysis},
     library::Library,
     project::{script_names, Graph, GraphError, NameKind, ProjectCatalog},
@@ -1273,7 +1273,10 @@ fn information_schema_is_a_table_of_a_catalog_of_avenger_query_only() {
         ("my-finance", "finance", "orders"),
         ("my-finance", "public", "notes"),
     ];
-    let catalog = named_catalog().with_information_schema(vec![information_tables(&rows)]);
+    let catalog = named_catalog().with_information_schema(InformationSchema {
+        tables: vec![information_tables(&rows)],
+        schemas: vec!["finance".into(), "public".into(), "geo".into()],
+    });
     let all = chart_plan("FROM INFORMATION_SCHEMA.TABLES", &catalog);
     assert!(!all.contains("Filter"), "{all}");
     for path in [
@@ -1294,6 +1297,29 @@ fn information_schema_is_a_table_of_a_catalog_of_avenger_query_only() {
         analysis.diagnostics[0].message,
         "Table not found: INFORMATION_SCHEMA.PARTITIONS"
     );
+    // A schema of the rows or a module, such as `geo`, has rows; any other schema is an error.
+    for path in [
+        "PUBLIC.INFORMATION_SCHEMA.TABLES",
+        "geo.INFORMATION_SCHEMA.TABLES",
+    ] {
+        let plan = chart_plan(&format!("FROM {path}"), &catalog);
+        assert!(plan.contains("Filter: lower("), "{plan}");
+    }
+    for (path, message) in [
+        ("nope.INFORMATION_SCHEMA.TABLES", "Schema not found: nope"),
+        (
+            "financ.INFORMATION_SCHEMA.TABLES",
+            "Schema not found: financ. Did you mean finance?",
+        ),
+    ] {
+        let analysis = analyze_chart(
+            &parse(&format!("FROM {path}")).syntax(),
+            &catalog,
+            library(),
+            &Options::default(),
+        );
+        assert_eq!(analysis.diagnostics[0].message, message);
+    }
 }
 
 #[test]

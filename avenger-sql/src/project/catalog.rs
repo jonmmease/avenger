@@ -6,7 +6,9 @@ use datafusion::{catalog::TableProvider, datasource::empty::EmptyTable};
 
 use super::NameKind;
 use crate::{
-    catalog::{in_catalog, same_path, Catalog, FilesTable, Table, TableDefinition},
+    catalog::{
+        in_catalog, same_path, Catalog, FilesTable, InformationSchema, Table, TableDefinition,
+    },
     data::{DataAnalysis, Definition, DefinitionKind, Files},
 };
 
@@ -31,7 +33,7 @@ pub struct ProjectCatalog {
     /// The project's name, the name of its catalog.
     name: Option<String>,
     /// The tables of `INFORMATION_SCHEMA`, which a query of `avenger query` reads.
-    information_schema: Vec<Table>,
+    information_schema: InformationSchema,
     /// Each table, view, and schema of the data scripts, in the order that they were added.
     definitions: Vec<ScriptName>,
     files: Vec<(Files, FilesTable)>,
@@ -44,7 +46,7 @@ impl ProjectCatalog {
         ProjectCatalog {
             base,
             name: None,
-            information_schema: Vec::new(),
+            information_schema: InformationSchema::default(),
             definitions: Vec::new(),
             files: Vec::new(),
             modules: Vec::new(),
@@ -57,11 +59,10 @@ impl ProjectCatalog {
         self
     }
 
-    /// The catalog with `tables`, the tables of `INFORMATION_SCHEMA`, each at a path of the
-    /// schema and its name, as only the query of the command line of `avenger query` reads
-    /// them.
-    pub fn with_information_schema(mut self, tables: Vec<Table>) -> ProjectCatalog {
-        self.information_schema = tables;
+    /// The catalog with `schema`, the tables of `INFORMATION_SCHEMA`, as only the query of the
+    /// command line of `avenger query` reads them.
+    pub fn with_information_schema(mut self, schema: InformationSchema) -> ProjectCatalog {
+        self.information_schema = schema;
         self
     }
 
@@ -242,7 +243,7 @@ impl Catalog for ProjectCatalog {
         self.name.clone()
     }
 
-    fn information_schema(&self) -> Vec<Table> {
+    fn information_schema(&self) -> InformationSchema {
         self.information_schema.clone()
     }
 }

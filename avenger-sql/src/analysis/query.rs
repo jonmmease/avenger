@@ -37,8 +37,12 @@ use super::{
 use avenger_datafusion_shared::shared;
 
 use crate::{
-    catalog::{in_catalog, same_path, Reference, Table, INFORMATION_SCHEMA},
-    library::{form::supertype, Ty},
+    catalog::{in_catalog, same_path, InformationSchema, Reference, Table, INFORMATION_SCHEMA},
+    library::{
+        form::supertype,
+        search::{closest_name, did_you_mean},
+        Ty,
+    },
 };
 
 /// A kind of join.
@@ -844,7 +848,7 @@ impl Pass<'_> {
             }
             _ => None,
         };
-        let tables = self.catalog.information_schema();
+        let InformationSchema { tables, schemas } = self.catalog.information_schema();
         let path = names.join(".");
         if tables.is_empty() {
             self.report(
@@ -874,6 +878,21 @@ impl Pass<'_> {
                 ));
             return Rows::failed(Vec::new(), Vec::new());
         };
+        // A schema of the project's rows, or a module: no other schema has rows.
+        if let Some(scope) = &scope {
+            if !schemas
+                .iter()
+                .any(|schema| schema.eq_ignore_ascii_case(scope))
+            {
+                let closest = closest_name(scope, schemas.iter().map(String::as_str));
+                let message = format!("Schema not found: {scope}");
+                self.report(path_range, did_you_mean(message, closest))
+                    .help(format!(
+                        "A schema's INFORMATION_SCHEMA is one of the project's schemas or modules, and INFORMATION_SCHEMA.{view} reads the whole project"
+                    ));
+                return Rows::failed(Vec::new(), Vec::new());
+            }
+        }
         let rows = self.scan_table(table, &[], path_range, name, definition);
         // The rows of one schema: those whose second column, the name of the schema, is the
         // scope's, without regard to case.

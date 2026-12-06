@@ -192,12 +192,22 @@ pub trait Catalog {
         None
     }
 
-    /// The tables of the schema [`INFORMATION_SCHEMA`], each at a path of the schema and its
-    /// name, which only a query of the command line of `avenger query` reads. Every other
-    /// catalog has none.
-    fn information_schema(&self) -> Vec<Table> {
-        Vec::new()
+    /// The tables of the schema [`INFORMATION_SCHEMA`], which only a query of the command line
+    /// of `avenger query` reads. Every other catalog has none.
+    fn information_schema(&self) -> InformationSchema {
+        InformationSchema::default()
     }
+}
+
+/// The tables of the schema [`INFORMATION_SCHEMA`] of a project, and the schemas that their
+/// rows are in, which a path of a schema's `INFORMATION_SCHEMA` names.
+#[derive(Clone, Debug, Default)]
+pub struct InformationSchema {
+    /// The tables, each at a path of the schema and its name.
+    pub tables: Vec<Table>,
+    /// The schemas of the rows, the values of the second column of every table: the schemas of
+    /// `SCHEMATA` and the modules of `MODULES`.
+    pub schemas: Vec<String>,
 }
 
 /// The schema of the tables that describe a project's definitions, as BigQuery's views of the

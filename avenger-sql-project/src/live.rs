@@ -284,10 +284,10 @@ impl Loader {
         self.project.read().await.file_tables()
     }
 
-    /// Gives the chart scripts that run after the call `tables`, the tables of
+    /// Gives the chart scripts that run after the call `schema`, the tables of
     /// `INFORMATION_SCHEMA`, as only a query of `avenger query` reads them.
-    pub async fn set_information_schema(&self, tables: Vec<avenger_sql::catalog::Table>) {
-        self.project.write().await.set_information_schema(tables);
+    pub async fn set_information_schema(&self, schema: avenger_sql::catalog::InformationSchema) {
+        self.project.write().await.set_information_schema(schema);
     }
 
     /// The schema of the session that holds a table of a path of one name.

@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use avenger_sql::catalog::InformationSchema;
 use avenger_sql::catalog::Table;
 use avenger_sql_project::{information_schema, Analysis, Loader, ProjectFiles};
 use datafusion::{
@@ -51,7 +52,7 @@ CREATE PRIVATE CONSTANT hidden = 1;",
 ];
 
 /// The tables of the project of [`FILES`], written to `root`.
-async fn tables(root: &Path) -> Vec<Table> {
+async fn tables(root: &Path) -> InformationSchema {
     for (path, text) in FILES {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -106,7 +107,10 @@ async fn table(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
 #[tokio::test]
 async fn the_tables_hold_the_definitions_of_the_data_scripts() {
     let root = tempfile::tempdir().unwrap();
-    let tables = tables(root.path()).await;
+    let InformationSchema { tables, schemas } = tables(root.path()).await;
+    // The schemas of the rows, which a path of a schema's INFORMATION_SCHEMA names: the
+    // schemas of SCHEMATA and the modules.
+    assert_eq!(schemas, ["shop", "public", "util"]);
     let names: Vec<String> = tables.iter().map(|table| table.names.join(".")).collect();
     assert_eq!(
         names,
@@ -208,7 +212,7 @@ async fn the_tables_hold_the_definitions_of_the_data_scripts() {
 #[tokio::test]
 async fn the_tables_hold_the_public_definitions_of_the_modules() {
     let root = tempfile::tempdir().unwrap();
-    let tables = tables(root.path()).await;
+    let tables = tables(root.path()).await.tables;
     assert_eq!(
         table(&tables, "MODULES", &[0, 1, 2, 3]).await,
         ["info-test | util | modules/util.av.sqlm | MODULE util OPTIONS (description = 'Helpers')"]

@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use avenger_sql::{
-    catalog::{same_path, Table},
+    catalog::{same_path, InformationSchema, Table},
     data::{option_literals, partition_keys, Definition, DefinitionKind, Files, Partitions},
     types::{arrow_type, googlesql_name},
 };
@@ -46,7 +46,7 @@ pub fn tables(
     state: &LoadState,
     name: &str,
     default_schema: &str,
-) -> Vec<Table> {
+) -> InformationSchema {
     let mut rows = Rows::new(name);
     let data: Vec<String> = (analysis.project().files())
         .filter(|path| matches!(analysis.project().role(path), Some(FileRole::Data)))
@@ -633,7 +633,7 @@ impl Rows {
 
     /// The tables of the rows, with a row of `SCHEMATA` without a `ddl` for each schema that
     /// holds a table and that no data script creates.
-    fn finish(mut self) -> Vec<Table> {
+    fn finish(mut self) -> InformationSchema {
         let created: Vec<String> = (self.schemata.rows.iter())
             .filter_map(|row| match &row[1] {
                 Value::Text(Some(schema)) => Some(schema.clone()),
@@ -649,7 +649,7 @@ impl Rows {
                 self.schemata.push(row);
             }
         }
-        [
+        let tables = [
             self.schemata,
             self.schemata_options,
             self.tables,
@@ -664,10 +664,22 @@ impl Rows {
             self.module_options,
             self.constants,
             self.constant_options,
-        ]
-        .into_iter()
-        .map(TableRows::table)
-        .collect()
+        ];
+        let mut schemas: Vec<String> = Vec::new();
+        for row in tables.iter().flat_map(|table| &table.rows) {
+            if let Some(Value::Text(Some(schema))) = row.get(1) {
+                if !schemas
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(schema))
+                {
+                    schemas.push(schema.clone());
+                }
+            }
+        }
+        InformationSchema {
+            tables: tables.into_iter().map(TableRows::table).collect(),
+            schemas,
+        }
     }
 }
 

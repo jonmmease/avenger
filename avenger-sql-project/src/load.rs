@@ -67,7 +67,7 @@ pub struct LoadedProject {
     /// `avenger.events`.
     events: avenger_streaming::EventLog,
     /// The tables of `INFORMATION_SCHEMA`, which only a query of `avenger query` reads.
-    information_schema: Vec<avenger_sql::catalog::Table>,
+    information_schema: avenger_sql::catalog::InformationSchema,
 }
 
 /// What the project keeps of a chart script by its path: its own tables of files, as its last
@@ -254,10 +254,10 @@ impl ScriptLoad {
 }
 
 impl LoadedProject {
-    /// Gives the catalogs of the chart scripts that run after the call `tables`, the tables of
+    /// Gives the catalogs of the chart scripts that run after the call `schema`, the tables of
     /// `INFORMATION_SCHEMA`, as only a query of `avenger query` reads them.
-    pub fn set_information_schema(&mut self, tables: Vec<avenger_sql::catalog::Table>) {
-        self.information_schema = tables;
+    pub fn set_information_schema(&mut self, schema: avenger_sql::catalog::InformationSchema) {
+        self.information_schema = schema;
     }
 
     /// Loads the project `files` into the session `ctx`, a new `SessionContext` or a session of
@@ -284,7 +284,7 @@ impl LoadedProject {
             charts: Default::default(),
             store: crate::query::store(),
             events,
-            information_schema: Vec::new(),
+            information_schema: Default::default(),
         };
         let all = project.texts.keys().cloned().collect();
         project.load_scripts(all).await;
