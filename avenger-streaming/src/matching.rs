@@ -31,7 +31,7 @@ use datafusion::{
 };
 
 use crate::{
-    execute,
+    Planned,
     front::bind_params,
     fronts::Sessions,
     split::{MatchFront, Slot},
@@ -56,9 +56,9 @@ pub(crate) struct MatchState {
     sessions: Sessions,
     /// The conditions and the measures, bound to the parameters and optimized, and the slots of
     /// the rows that they read.
-    conditions: LogicalPlan,
+    conditions: Planned,
     staged: Slot,
-    measures: LogicalPlan,
+    measures: Planned,
     node_rows: Slot,
     program: Program,
     call: MatchRecognizeCall,
@@ -161,8 +161,8 @@ impl MatchState {
             finals: Vec::new(),
             output_schema: Arc::new(front.measures.schema().as_arrow().clone()),
             call: call.clone(),
-            conditions,
-            measures,
+            conditions: Planned::new(conditions),
+            measures: Planned::new(measures),
         })
     }
 
@@ -232,11 +232,12 @@ impl MatchState {
         partition.total += new.num_rows();
         let (base, total, frontier) = (partition.base, partition.total, partition.frontier);
         // The conditions of the tail, in the order of `seq`.
-        let session = self.sessions.of(partition.rows.num_rows());
         self.staged.set(partition.rows.columns().to_vec()).await;
-        let output = execute(session, &self.conditions).await?;
+        let output = (self.conditions)
+            .execute(&self.sessions, partition.rows.num_rows())
+            .await?;
         let output = concat_batches(
-            &Arc::new(self.conditions.schema().as_arrow().clone()),
+            &Arc::new(self.conditions.plan().schema().as_arrow().clone()),
             &output,
         )?;
         let seq = output.column(self.seq).clone();
@@ -332,9 +333,8 @@ impl MatchState {
         }
         columns.push(Arc::new(Int64Array::from(numbers)));
         columns.push(Arc::new(StringArray::from(classes)));
-        let session = self.sessions.of(sources.len());
         self.node_rows.set(columns).await;
-        execute(session, &self.measures).await
+        self.measures.execute(&self.sessions, sources.len()).await
     }
 
     /// The measures of the final matches, in batches that only accumulate.

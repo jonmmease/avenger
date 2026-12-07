@@ -6,13 +6,13 @@
 //! memory when it executes, so planning it once serves every run of its key.
 
 use std::{
-    any::Any,
     collections::HashMap,
     fmt,
     sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
+use avenger_streaming::reuse::{LiveTable, Reusable, Reusing};
 use datafusion::{
     arrow::{
         array::RecordBatch,
@@ -27,7 +27,7 @@ use datafusion::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
         DataFusionError, Result, ScalarValue,
     },
-    datasource::{provider_as_source, source_as_provider, MemTable, TableType},
+    datasource::{provider_as_source, source_as_provider, TableType},
     execution::{SendableRecordBatchStream, SessionState, TaskContext},
     logical_expr::{
         expr::{Placeholder, ScalarFunction},
@@ -40,13 +40,11 @@ use datafusion::{
         PhysicalSortExpr,
     },
     physical_plan::{
-        execution_plan::{reset_plan_states, Boundedness, EmissionType},
+        execution_plan::{Boundedness, EmissionType},
         memory::MemoryStream,
-        stream::RecordBatchStreamAdapter,
         DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
     },
 };
-use futures::{StreamExt, TryStreamExt};
 
 use crate::{
     cut::{CutSource, Kept},
@@ -77,11 +75,9 @@ struct ReuseKey {
 /// slots by the positions of the node's inputs.
 struct Reused {
     key: ReuseKey,
-    physical: Arc<dyn ExecutionPlan>,
+    plan: Arc<Reusable>,
     cells: Vec<(String, Cell)>,
     slots: Vec<Slot>,
-    /// Whether a run executes the plan.
-    busy: bool,
 }
 
 /// Whether a node can reuse the physical plan of `plan`, its prepared plan. It plans at each run
@@ -112,47 +108,39 @@ pub(crate) struct Reuses {
 
 impl Reuses {
     /// The free plan of `key`, for a run to execute, which becomes the latest used.
-    fn take(self: &Arc<Self>, key: &ReuseKey) -> Found {
+    fn take(&self, key: &ReuseKey) -> Found {
         let mut plans = lock(&self.plans);
         let Some(position) = plans.iter().position(|reused| reused.key == *key) else {
             return Found::Missing;
         };
-        if plans[position].busy {
+        let Some(using) = plans[position].plan.take() else {
             return Found::Busy;
-        }
-        let mut reused = plans.remove(position);
-        reused.busy = true;
-        let usage = self.usage(&reused);
+        };
+        let reused = plans.remove(position);
+        let usage = Usage::of(&reused, using);
         plans.push(reused);
         Found::Free(usage)
     }
 
-    /// Keep `reused`, which a run executes, in place of the free plan of the oldest use when the
-    /// node keeps [`ENTRIES`] of them. The run executes a plan that it does not keep, when an
-    /// overlapping run kept a plan of the same key first or every kept plan is in use.
-    fn keep(self: &Arc<Self>, reused: Reused) -> Usage {
-        let usage = self.usage(&reused);
+    /// Keep `reused`, a plan that no run uses, for a run to execute, in place of the free plan of
+    /// the oldest use when the node keeps [`ENTRIES`] of them. The run executes a plan that it
+    /// does not keep, when an overlapping run kept a plan of the same key first or every kept plan
+    /// is in use.
+    fn keep(&self, reused: Reused) -> Usage {
+        let using = reused.plan.take().expect("a new plan that no run uses");
+        let usage = Usage::of(&reused, using);
         let mut plans = lock(&self.plans);
         if plans.iter().any(|kept| kept.key == reused.key) {
             return usage;
         }
         if plans.len() == ENTRIES {
-            let Some(oldest) = plans.iter().position(|plan| !plan.busy) else {
+            let Some(oldest) = plans.iter().position(|reused| !reused.plan.busy()) else {
                 return usage;
             };
             plans.remove(oldest);
         }
         plans.push(reused);
         usage
-    }
-
-    fn usage(self: &Arc<Self>, reused: &Reused) -> Usage {
-        Usage {
-            reuses: self.clone(),
-            physical: reused.physical.clone(),
-            cells: reused.cells.clone(),
-            slots: reused.slots.clone(),
-        }
     }
 }
 
@@ -164,15 +152,22 @@ enum Found {
 }
 
 /// A run's use of a reused plan. When it drops, after the execution, an error, or the stop of
-/// the run's task, it empties the plan's slots and frees the plan for the next run.
+/// the run's task, it empties the plan's slots, and then frees the plan for the next run.
 struct Usage {
-    reuses: Arc<Reuses>,
-    physical: Arc<dyn ExecutionPlan>,
     cells: Vec<(String, Cell)>,
     slots: Vec<Slot>,
+    using: Reusing,
 }
 
 impl Usage {
+    fn of(reused: &Reused, using: Reusing) -> Self {
+        Self {
+            cells: reused.cells.clone(),
+            slots: reused.slots.clone(),
+            using,
+        }
+    }
+
     /// The batches of the plan for `values` and the cuts' `results`.
     async fn execute(
         &self,
@@ -189,8 +184,7 @@ impl Usage {
         for (slot, result) in self.slots.iter().zip(results) {
             *lock(slot) = result.clone();
         }
-        let plan = reset_plan_states(self.physical.clone())?;
-        datafusion::physical_plan::collect(plan, state.task_ctx()).await
+        self.using.collect(state.task_ctx()).await
     }
 }
 
@@ -199,19 +193,13 @@ impl Drop for Usage {
         for slot in &self.slots {
             lock(slot).take();
         }
-        let mut plans = lock(&self.reuses.plans);
-        let reused =
-            (plans.iter_mut()).find(|reused| Arc::ptr_eq(&reused.physical, &self.physical));
-        if let Some(reused) = reused {
-            reused.busy = false;
-        }
     }
 }
 
 /// The batches of `prepared`, the plan of a node that computes in the small session `state`,
 /// for the cuts' `results`, and the physical plan that gave them. The node reuses the physical
 /// plan of the key of the run, and builds and keeps it when it has none. It plans at each run
-/// when its prepared plan is refused, when it fell back, or when another run executes the plan
+/// when its prepared plan is not reusable, when it fell back, or when another run executes the plan
 /// of the key.
 ///
 /// A plan that fails to build or to execute where the plan that the run binds does not makes
@@ -251,7 +239,7 @@ pub(crate) async fn reused(
         },
     };
     match usage.execute(&prepared.values, results, state).await {
-        Ok(batches) => Ok((usage.physical.clone(), batches)),
+        Ok(batches) => Ok((usage.using.physical().clone(), batches)),
         Err(error) => {
             drop(usage);
             let computed = fresh(prepared.bind()?, results, state).await?;
@@ -364,10 +352,11 @@ async fn build(
                             })
                         }
                         None => match source_as_provider(&scan.source) {
-                            Ok(table) if (table.as_ref() as &dyn Any).is::<MemTable>() => {
-                                Arc::new(LiveTable { table })
-                            }
-                            _ => return Ok(Transformed::no(LogicalPlan::TableScan(scan))),
+                            Ok(table) => match LiveTable::of(&table) {
+                                Some(live) => Arc::new(live),
+                                None => return Ok(Transformed::no(LogicalPlan::TableScan(scan))),
+                            },
+                            Err(_) => return Ok(Transformed::no(LogicalPlan::TableScan(scan))),
                         },
                     };
                 Ok(Transformed::yes(LogicalPlan::TableScan(TableScan {
@@ -383,10 +372,9 @@ async fn build(
         .await?;
     Ok(Reused {
         key,
-        physical,
+        plan: Reusable::new(physical),
         cells,
         slots,
-        busy: true,
     })
 }
 
@@ -579,129 +567,5 @@ impl ExecutionPlan for SlotExec {
             self.projected.clone(),
             None,
         )?))
-    }
-}
-
-/// A table in memory in a reused plan, whose scan reads the table's rows when it executes,
-/// since the table's writer replaces them between runs. Its scan has the partitions and the
-/// order of the table's own scan, and no statistics.
-#[derive(Debug)]
-struct LiveTable {
-    table: Arc<dyn TableProvider>,
-}
-
-#[async_trait]
-impl TableProvider for LiveTable {
-    fn schema(&self) -> SchemaRef {
-        self.table.schema()
-    }
-
-    fn table_type(&self) -> TableType {
-        self.table.table_type()
-    }
-
-    /// The scan reads every row of the table, since the table accepts no filter and the limit of
-    /// a scan is a hint that the plan's own limit above it enforces.
-    async fn scan(
-        &self,
-        state: &dyn Session,
-        projection: Option<&Vec<usize>>,
-        _filters: &[Expr],
-        _limit: Option<usize>,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        let scan = self.table.scan(state, projection, &[], None).await?;
-        Ok(Arc::new(LiveExec {
-            table: self.table.clone(),
-            projection: projection.cloned(),
-            properties: scan.properties().clone(),
-        }))
-    }
-}
-
-/// The scan of a [`LiveTable`].
-#[derive(Debug)]
-struct LiveExec {
-    table: Arc<dyn TableProvider>,
-    projection: Option<Vec<usize>>,
-    properties: Arc<PlanProperties>,
-}
-
-impl DisplayAs for LiveExec {
-    fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "LiveExec: projection={:?}", self.projection)
-    }
-}
-
-impl ExecutionPlan for LiveExec {
-    fn name(&self) -> &str {
-        "LiveExec"
-    }
-
-    fn properties(&self) -> &Arc<PlanProperties> {
-        &self.properties
-    }
-
-    fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
-        Vec::new()
-    }
-
-    fn apply_expressions(
-        &self,
-        _f: &mut dyn FnMut(&Arc<dyn PhysicalExpr>) -> Result<TreeNodeRecursion>,
-    ) -> Result<TreeNodeRecursion> {
-        Ok(TreeNodeRecursion::Continue)
-    }
-
-    fn with_new_children(
-        self: Arc<Self>,
-        children: Vec<Arc<dyn ExecutionPlan>>,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        match children.is_empty() {
-            true => Ok(self),
-            false => internal_err!("LiveExec has no inputs"),
-        }
-    }
-
-    fn execute(
-        &self,
-        partition: usize,
-        _context: Arc<TaskContext>,
-    ) -> Result<SendableRecordBatchStream> {
-        let table = self.table.clone();
-        let projection = self.projection.clone();
-        let rows = futures::stream::once(async move {
-            let Some(memory) = (table.as_ref() as &dyn Any).downcast_ref::<MemTable>() else {
-                return internal_err!("a live scan reads a table that is not in memory");
-            };
-            let Some(batches) = memory.batches.get(partition) else {
-                return internal_err!("a table in memory has no partition {partition}");
-            };
-            let batches = batches.read().await.clone();
-            let batches = (batches.into_iter())
-                .map(|batch| match &projection {
-                    Some(projection) => Ok(batch.project(projection)?),
-                    None => Ok(batch),
-                })
-                .collect::<Vec<Result<RecordBatch>>>();
-            Ok(futures::stream::iter(batches))
-        })
-        .try_flatten()
-        .boxed();
-        Ok(Box::pin(RecordBatchStreamAdapter::new(self.schema(), rows)))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use avenger_streaming::small::SKIPPED_RULES;
-
-    /// A reused plan is planned in the session of small plans, which skips both phases of
-    /// `FilterPushdown`, so no operator of a reused plan reads a dynamic filter that another
-    /// operator fills when it executes, and the reset of the plan leaves no such filter of a run
-    /// before. A session that runs either phase needs a check of reused plans for dynamic filters.
-    #[test]
-    fn the_session_of_reused_plans_skips_both_phases_of_filter_pushdown() {
-        assert!(SKIPPED_RULES.contains(&"FilterPushdown"));
-        assert!(SKIPPED_RULES.contains(&"FilterPushdown(Post)"));
     }
 }

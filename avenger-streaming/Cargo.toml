@@ -7,6 +7,7 @@ description = "Queries over the events of a chart, split into fronts that run fr
 readme = "README.md"
 
 [dependencies]
+async-trait = { workspace = true }
 avenger-datafusion-transforms = { path = "../avenger-datafusion-transforms" }
 datafusion = { workspace = true }
 futures = { workspace = true }
