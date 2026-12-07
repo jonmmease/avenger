@@ -6,6 +6,9 @@
 //! each stack of absolute values on zero (d3's silhouette offset). A NULL or NaN value has no
 //! layer: its result is NULL, and it adds nothing to its stack. [`window`] is the window
 //! function.
+//!
+//! Unused: avenger-sql's `stack` is a function of its prelude, written in SQL. This one stays as
+//! the baseline that profiles of that function compare against.
 
 use std::sync::Arc;
 

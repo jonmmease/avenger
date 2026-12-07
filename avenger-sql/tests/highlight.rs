@@ -187,6 +187,28 @@ fn each_name_of_a_tables_path_is_a_table() {
 }
 
 #[test]
+fn the_last_name_of_an_import_of_one_item_is_the_item() {
+    let catalog = pass::catalog().with_module(
+        &["lib", "units"],
+        "MODULE lib.units;\nCREATE PUBLIC FUNCTION kg(x FLOAT64) AS (x / 1000);\nCREATE PUBLIC CONSTANT g = 9.8;\n",
+    );
+    let text =
+        "IMPORT MODULE lib.units.kg;\nIMPORT MODULE lib.units.g;\nFROM t |> SELECT kg(x) * g AS w";
+    let analysis = pass::analysis_in(&catalog, text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let ranges = refined(text, &analysis);
+    assert_eq!(class(&ranges, "lib", 0), name(NameRole::Module));
+    assert_eq!(class(&ranges, "units", 0), name(NameRole::Module));
+    assert_eq!(class(&ranges, "kg", 0), function(FunctionRole::Scalar));
+    assert_eq!(class(&ranges, "g", 0), name(NameRole::Variable));
+    assert_eq!(class(&ranges, "kg", 1), function(FunctionRole::Scalar));
+}
+
+#[test]
 fn the_strings_of_parameters_that_take_markup_hold_typst() {
     let text = "FROM penguins\n\
                 |> AGGREGATE mark_bar(x => x(species, axis => axis(labels => labels(markup => '#value g'))), y => body_mass_g, title => title('*Mass*', subtitle => 'by $x$')) AS bars,\n\

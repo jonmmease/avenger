@@ -17,7 +17,7 @@ const WEATHER: &str = "MODULE weather;
 CREATE PRIVATE FUNCTION threshold() AS (10.0);
 
 -- Whether a day is warm.
-CREATE PUBLIC FUNCTION warm(t FLOAT64) AS (t >= threshold());
+CREATE PUBLIC FUNCTION warm(t FLOAT64 OPTIONS (description = 'The temperature of the day')) AS (t >= threshold());
 
 CREATE PUBLIC CONSTANT freezing = 0.0 OPTIONS (description = 'The freezing point of water');
 
@@ -128,6 +128,8 @@ fn a_member_s_hover_gives_its_header_its_module_and_its_comment() {
     assert_eq!(hover.range, range(&project, PLAIN, "warm", 0));
     for part in [
         "warm(t FLOAT64)",
+        // A parameter's options document it after the header, and the header leaves them out.
+        "+ `t`: The temperature of the day",
         "module `weather`",
         MODULE,
         "Whether a day is warm.",
@@ -263,4 +265,164 @@ fn a_member_s_description_goes_to_its_hover_and_its_completion() {
         freezing.documentation.as_deref(),
         Some("The freezing point of water")
     );
+}
+
+const CLIMATE: &str = "modules/climate.av.sqlm";
+const BARE: &str = "charts/bare.av.sql";
+const HOT: &str = "charts/hot.av.sql";
+
+/// A module that gives its importers the members of `weather`.
+const CLIMATE_TEXT: &str = "MODULE climate;\nIMPORT PUBLIC MODULE weather.*;\n";
+
+/// A script that reads the members of `weather` by their bare names: one that it imports, and
+/// those that `climate` gives.
+const BARE_TEXT: &str = "IMPORT MODULE weather.warm;
+IMPORT MODULE climate.*;
+FROM UNNEST([1.0, 20.0]) AS t
+|> WHERE warm(t) AND NOT cold(t)
+|> EXTEND freezing AS f
+";
+
+/// A script that imports a member under an alias.
+const HOT_TEXT: &str =
+    "IMPORT MODULE weather.warm AS hot;\nFROM UNNEST([5.0]) AS t\n|> WHERE hot(t)\n";
+
+/// The project of `project`, with `climate` and the scripts of bare names.
+fn bare_project() -> Project {
+    let mut project = project();
+    let climate = FileRole::Module {
+        names: vec!["climate".to_string()],
+    };
+    project.add(CLIMATE, climate, CLIMATE_TEXT);
+    project.add(BARE, FileRole::Chart, BARE_TEXT);
+    project.add(HOT, FileRole::Chart, HOT_TEXT);
+    project
+}
+
+#[test]
+fn a_bare_name_that_an_import_binds_goes_to_its_member() {
+    let project = bare_project();
+    for path in [CLIMATE, BARE, HOT] {
+        let errors: Vec<String> = (project.diagnostics(path).into_iter())
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        assert!(errors.is_empty(), "{path}: {errors:?}");
+    }
+    // A member that the script imports, the members that `climate` gives, an alias, and the
+    // last name of the path of an import of one member.
+    for (path, needle, nth, member) in [
+        (BARE, "warm(t)", 0, "warm"),
+        (BARE, "cold(t)", 0, "cold"),
+        (BARE, "freezing", 0, "freezing"),
+        (BARE, "warm", 0, "warm"),
+        (HOT, "hot(t)", 0, "warm"),
+    ] {
+        let link = (project.definition(path, at(&project, path, needle, nth, 1)))
+            .unwrap_or_else(|| panic!("{path}: {needle}"));
+        assert_eq!(
+            (link.path.as_str(), link.target),
+            (MODULE, defined(&project, member)),
+            "{path}: {needle}"
+        );
+    }
+    let hover = project
+        .hover(BARE, at(&project, BARE, "cold(t)", 0, 1))
+        .unwrap();
+    assert_eq!(hover.range, range(&project, BARE, "cold", 0));
+    assert!(
+        hover.markdown.contains("module `weather`"),
+        "{}",
+        hover.markdown
+    );
+    let help = project
+        .signature_help(HOT, at(&project, HOT, "hot(t", 0, 4))
+        .unwrap();
+    assert_eq!(help.signatures[0].label, "hot(t FLOAT64)");
+}
+
+#[test]
+fn the_references_of_a_member_hold_its_bare_names_and_not_an_alias() {
+    let project = bare_project();
+    let name = defined(&project, "warm").start() + Offset::from(1);
+    let found: Vec<(String, TextRange)> = (project.references(MODULE, name).into_iter())
+        .filter(|reference| reference.path == BARE || reference.path == HOT)
+        .map(|reference| (reference.path, reference.range))
+        .collect();
+    // The script's import of it and its call, and the path of the import under an alias, whose
+    // call is a name of the alias.
+    assert_eq!(
+        found,
+        [
+            (BARE.to_string(), range(&project, BARE, "warm", 0)),
+            (BARE.to_string(), range(&project, BARE, "warm", 1)),
+            (HOT.to_string(), range(&project, HOT, "warm", 0)),
+        ]
+    );
+}
+
+#[test]
+fn an_import_completes_the_members_of_its_module_and_a_bare_name_its_imports() {
+    let mut project = bare_project();
+    let typing = "IMPORT MODULE climate.\n";
+    project.add(TYPING, FileRole::Chart, typing);
+    let offset = at(&project, TYPING, "climate.", 0, "climate.".len());
+    let labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(labels, ["cold", "freezing", "warm", "*"]);
+    let typing = "IMPORT MODULE climate.*;\nFROM UNNEST([1.0]) AS t\n|> WHERE \n";
+    project.add(TYPING, FileRole::Chart, typing);
+    let offset = at(&project, TYPING, "WHERE ", 0, "WHERE ".len());
+    let labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    for name in ["cold", "freezing", "warm"] {
+        assert!(labels.contains(&name.to_string()), "{name}: {labels:?}");
+    }
+}
+
+#[test]
+fn a_rename_at_a_name_of_an_alias_renames_the_alias() {
+    let project = bare_project();
+    let edits = project
+        .rename(HOT, at(&project, HOT, "hot(t)", 0, 1), "warmish")
+        .unwrap();
+    let paths: Vec<&str> = edits.keys().map(String::as_str).collect();
+    assert_eq!(paths, [HOT]);
+    let ranges: Vec<TextRange> = edits[HOT].iter().map(|edit| edit.range).collect();
+    assert_eq!(
+        ranges,
+        [
+            range(&project, HOT, "hot", 0),
+            range(&project, HOT, "hot", 1)
+        ]
+    );
+}
+
+#[test]
+fn a_module_s_own_member_hides_a_name_of_its_public_import_of_all_members() {
+    let mut project = bare_project();
+    let shadow = FileRole::Module {
+        names: vec!["shadow".to_string()],
+    };
+    project.add(
+        "modules/shadow.av.sqlm",
+        shadow,
+        "MODULE shadow;\nIMPORT PUBLIC MODULE weather.*;\nCREATE PUBLIC FUNCTION warm(t FLOAT64) AS (t > 30.0);\n",
+    );
+    project.add(
+        TYPING,
+        FileRole::Chart,
+        "IMPORT MODULE shadow;\nFROM UNNEST([1.0]) AS t\n|> WHERE shadow.warm(t)\n|> WHERE shadow.\n",
+    );
+    let link = project
+        .definition(TYPING, at(&project, TYPING, "shadow.warm", 0, 8))
+        .unwrap();
+    assert_eq!(link.path, "modules/shadow.av.sqlm");
+    let offset = at(&project, TYPING, "shadow.\n", 0, "shadow.".len());
+    let labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(labels, ["cold", "freezing", "warm"]);
 }

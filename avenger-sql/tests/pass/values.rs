@@ -13,9 +13,15 @@ use datafusion::arrow::{
     },
 };
 
+/// Whether the value at `index` of `array` is `NULL`, which every value of a `NullArray` is,
+/// though it has no buffer of nulls.
+fn is_null(array: &ArrayRef, index: usize) -> bool {
+    array.is_null(index) || *array.data_type() == DataType::Null
+}
+
 /// The value at `index` of `array`, in GoogleSQL's JSON form.
 pub fn json(array: &ArrayRef, index: usize) -> String {
-    if array.is_null(index) {
+    if is_null(array, index) {
         return "null".to_string();
     }
     match array.data_type() {
@@ -164,7 +170,7 @@ pub fn packed_time(micros: i64) -> i64 {
 /// `TRUE`, `NULL`, `DATE '2024-05-17'`, `[1, 2]`, or `STRUCT(0.0 AS start, 10.0 AS end)`.
 pub fn literal(array: &ArrayRef, index: usize) -> String {
     use datafusion::arrow::util::display::array_value_to_string;
-    if array.is_null(index) {
+    if is_null(array, index) {
         return "NULL".to_string();
     }
     let display = || array_value_to_string(array, index).expect("a value");
@@ -264,7 +270,7 @@ fn base64(bytes: &[u8]) -> String {
 
 /// The text of the value at `index` of `array`, as the table mode of `execute_query` prints it.
 pub fn cell(array: &ArrayRef, index: usize) -> String {
-    if array.is_null(index) {
+    if is_null(array, index) {
         return "NULL".to_string();
     }
     match array.data_type() {

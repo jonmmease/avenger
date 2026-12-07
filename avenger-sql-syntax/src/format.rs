@@ -822,10 +822,11 @@ impl Formatter {
         }
         let step = self.step();
         let (items, trailing) = self.nested(|| self.items(&children[open + 1..close]));
-        // A column list whose columns hold options puts each column on a line of its own.
-        let described = node.kind() == K::COLUMN_LIST
+        // A list of columns or of parameters that holds options puts each item on a line of its
+        // own.
+        let described = matches!(node.kind(), K::COLUMN_LIST | K::PARAM_LIST)
             && (node.children())
-                .any(|column| column.children().any(|child| child.kind() == K::OPTIONS));
+                .any(|item| item.children().any(|child| child.kind() == K::OPTIONS));
         let list = self.list(
             &children[open],
             items,

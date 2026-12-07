@@ -77,7 +77,12 @@ pub fn tables(
         let Some(members) = document.module_analysis().map(|module| &module.members) else {
             continue;
         };
-        rows.module(members, path, names, document.root());
+        rows.module(members, Some(path), names, document.root());
+    }
+    for module in avenger_sql::library::standard::MODULES {
+        let analysis = module.analysis();
+        let root = avenger_sql_syntax::parse_module(module.text).syntax();
+        rows.module(&analysis.members, None, &module.names(), root);
     }
     rows.finish()
 }
@@ -468,11 +473,15 @@ impl Rows {
         }
     }
 
-    /// Adds the rows of the module at `path`, at the module path `names`, whose syntax is
-    /// `root`, with the types of its public functions and constants from `analysis`.
     /// Adds the rows of the module at `names`, of the file at `path`, whose syntax is `root` and
-    /// whose functions and constants are `members`.
-    fn module(&mut self, members: &[Member], path: &str, names: &[String], root: SyntaxNode) {
+    /// whose functions and constants are `members`. A standard module has no file.
+    fn module(
+        &mut self,
+        members: &[Member],
+        path: Option<&str>,
+        names: &[String],
+        root: SyntaxNode,
+    ) {
         let Some(module) = ast::Module::cast(root) else {
             return;
         };
@@ -481,8 +490,12 @@ impl Rows {
         let ddl = module
             .module_stmt()
             .map(|stmt| stmt.syntax().text().to_string());
-        self.modules
-            .push(vec![self.catalog(), schema(), path.into(), ddl.into()]);
+        self.modules.push(vec![
+            self.catalog(),
+            schema(),
+            path.map(str::to_string).into(),
+            ddl.into(),
+        ]);
         let options = (module.module_stmt().and_then(|stmt| stmt.options()))
             .map(|options| option_literals(options.syntax()))
             .unwrap_or_default();

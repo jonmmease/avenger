@@ -90,9 +90,12 @@ Stmt =
 ModuleStmt =
   'module' Path Options?
 
-/// `IMPORT MODULE path [AS alias] [OPTIONS (...)]`
+// Beyond GoogleSQL, `PUBLIC` passes the names that an import binds on to the importers of its
+// module, and `.*` binds each public item of the module by its own name: the validation pass
+// checks that a public import is a module's.
+/// `IMPORT [PUBLIC] MODULE path[.*] [AS alias] [OPTIONS (...)]`
 ImportStmt =
-  'import' 'module' Path Alias? Options?
+  'import' 'public'? 'module' Path ('.' '*')? Alias? Options?
 
 // As in GoogleSQL, every `DECLARE` of a script comes before its other statements, and a
 // `DECLARE` takes a type, a `DEFAULT`, or both: checks of the validation pass.
@@ -210,10 +213,11 @@ ParamList =
 // A table parameter belongs to a table function, and takes no default, a parameter without a
 // default follows none with one, and `NOT AGGREGATE` belongs to a parameter of an aggregate
 // function or, beyond GoogleSQL, of a window function: checks of the validation pass. The
-// analysis checks that a default is a literal of the parameter's type.
-/// `name type [DEFAULT value] [NOT AGGREGATE]`
+// analysis checks that a default is a literal of the parameter's type. GoogleSQL's parameters
+// take no `OPTIONS`.
+/// `name type [DEFAULT value] [NOT AGGREGATE] [OPTIONS (...)]`
 Parameter =
-  Name ParamType ('default' Expr)? ('not' 'aggregate')?
+  Name ParamType ('default' Expr)? ('not' 'aggregate')? Options?
 
 ParamType =
   Type

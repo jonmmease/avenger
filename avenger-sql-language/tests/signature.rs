@@ -102,6 +102,27 @@ FROM penguins |> SELECT twice($0)";
         twice.signatures[0].documentation.as_deref(),
         Some("Twice v")
     );
+    // A parameter's options document it, and its label leaves them out.
+    let text = "CREATE TEMP FUNCTION shift(
+    x INT64,
+    step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves'),
+) AS (x);
+FROM penguins |> SELECT shift(1, $0)";
+    let shift = help(text).unwrap();
+    assert_eq!(
+        shift.signatures[0].label,
+        "shift(x INT64, step STRING DEFAULT 'none')"
+    );
+    assert_eq!(
+        active(&shift.signatures[0]),
+        Some("step STRING DEFAULT 'none'")
+    );
+    let documentation = |index: usize| shift.signatures[0].parameters[index].documentation.clone();
+    assert_eq!(documentation(0), None);
+    assert_eq!(
+        documentation(1).as_deref(),
+        Some("How x moves\n\nValues: 'none', 'up'")
+    );
     let impute = help("FROM penguins |> CALL impute($0)").unwrap();
     assert!(
         impute.signatures[0].label.starts_with("impute("),

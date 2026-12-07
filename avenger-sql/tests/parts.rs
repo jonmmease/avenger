@@ -238,6 +238,8 @@ fn a_failed_statement_without_a_name_fails_every_statement_after_it() {
         "CREATE TEMP TABLE AS (FROM nope);\nFROM t |> WHERE x > 1",
         "CREATE TEMP FUNCTION (x INT64) AS (x);\nFROM t |> WHERE x > 1",
         "IMPORT MODULE;\nFROM t |> WHERE x > 1",
+        // An import of all of a module's items, whose names its text doesn't tell.
+        "IMPORT MODULE nope.*;\nFROM t |> WHERE x > 1",
         "DECLARE n INT64 DEFAULT 1;\nSET = 3;\nFROM t |> LIMIT n",
         // A statement after a query that lacks its `;`.
         "FROM u CREATE TEMP TABLE t AS (FROM nope);\nFROM t |> WHERE x > 1",
@@ -247,6 +249,16 @@ fn a_failed_statement_without_a_name_fails_every_statement_after_it() {
     // The statement before such text has no error.
     let text = "FROM u;\nSET = 3;\nFROM t";
     assert!(errors(text, "FROM u").is_empty());
+}
+
+#[test]
+fn a_failed_import_of_one_item_fails_the_statements_that_read_its_name() {
+    let text = "IMPORT MODULE nope.f;\nFROM t |> SELECT f(x) AS y;\nFROM t |> WHERE x > 1";
+    assert_eq!(
+        errors(text, "FROM t |> SELECT"),
+        ["Module not found: nope.f", "Function not found: f"]
+    );
+    assert!(errors(text, "FROM t |> WHERE").is_empty());
 }
 
 /// A part tells what its statements write and read of the names that the parts of a script

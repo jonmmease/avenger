@@ -35,7 +35,7 @@ use super::{
     lifting,
     model::{self, CallForm, Definition, EnumValue, FieldBase, PlaceKind},
     rows::{Col, RangeVar, Rows},
-    script::CallerWindow,
+    script::{CallerWindow, Item},
     selection_checks::Owner,
     Pass,
 };
@@ -883,21 +883,20 @@ impl Pass<'_> {
             }
         }
         if found.is_none() {
+            if !self.resolve_constant(&names, refs[0].syntax().text_range()) {
+                return None;
+            }
             for count in (1..=names.len()).rev() {
-                if let Some(constant) = self.module_constant(&names[..count]) {
-                    let at = TextRange::new(
-                        refs[0].syntax().text_range().start(),
-                        refs[count - 1].syntax().text_range().end(),
-                    );
-                    let ty = (constant.expr).get_type(&DFSchema::empty()).ok();
-                    self.use_name(
-                        at,
-                        Definition::Constant {
-                            names: names[..count].to_vec(),
-                            ty,
-                            description: constant.description,
-                        },
-                    );
+                let at = TextRange::new(
+                    refs[0].syntax().text_range().start(),
+                    refs[count - 1].syntax().text_range().end(),
+                );
+                let Ok(constant) = self.scope_constant(&names[..count], at) else {
+                    return None;
+                };
+                if let Some(constant) = constant {
+                    let definition = self.constant_definition(&constant, &names[..count]);
+                    self.use_name(at, definition);
                     found = Some((constant.expr, count));
                     break;
                 }
@@ -921,6 +920,7 @@ impl Pass<'_> {
                     ));
                 return None;
             }
+            let path = names.clone();
             let names = self.scope_names(scope, names.len() > 1);
             let names = names.iter().map(String::as_str);
             let message = format!("Unrecognized name: {first}");
@@ -928,7 +928,12 @@ impl Pass<'_> {
                 Some(help) => message + &help,
                 None => did_you_mean(message, closest_name(&first, names)),
             };
-            self.error(refs[0].syntax().text_range(), message);
+            self.hidden_error(
+                refs[0].syntax().text_range(),
+                message,
+                &path,
+                Item::Constant,
+            );
             return None;
         };
         for (name, name_ref) in names.iter().zip(&refs).skip(rest) {
@@ -957,6 +962,22 @@ impl Pass<'_> {
         }
         names.retain(|name| !name.is_empty());
         names
+    }
+
+    /// The error `message` at `range` of an unknown name at `names`, with the help of why the
+    /// scope does not read an item there of another scope.
+    pub(super) fn hidden_error(
+        &mut self,
+        range: TextRange,
+        message: String,
+        names: &[String],
+        what: Item,
+    ) {
+        let hidden = self.hidden(names, what);
+        let error = self.report(range, message);
+        if let Some(hidden) = hidden {
+            error.help(hidden);
+        }
     }
 
     /// The error of a call of `name`, which no function has, with the closest name of the
@@ -1750,8 +1771,13 @@ impl Pass<'_> {
         let contextual = (argument.as_ref())
             .and_then(|argument| context::contextual(library, argument, &names[0]));
         // A temporary function, or a function of a module.
-        if let (None, Some(function)) = (&contextual, self.temp_function(&names)) {
-            return self.call_temp(function, call, scope, path.syntax().text_range());
+        if contextual.is_none() {
+            let Ok(function) = self.scope_function(&names, path.syntax().text_range()) else {
+                return None;
+            };
+            if let Some(function) = function {
+                return self.call_temp(function, call, scope, path.syntax().text_range());
+            }
         }
         let (safe, name, name_range) = match names.as_slice() {
             [name] => (false, name.clone(), refs[0].syntax().text_range()),
@@ -1760,7 +1786,7 @@ impl Pass<'_> {
             }
             _ => {
                 let message = self.function_not_found(&names.join("."));
-                self.error(path.syntax().text_range(), message);
+                self.hidden_error(path.syntax().text_range(), message, &names, Item::Function);
                 return None;
             }
         };
@@ -1818,7 +1844,7 @@ impl Pass<'_> {
                                 places.join(" or ")
                             ),
                         };
-                        self.error(name_range, message);
+                        self.hidden_error(name_range, message, &names, Item::Function);
                         return None;
                     }
                 }
@@ -1833,6 +1859,7 @@ impl Pass<'_> {
                 description: None,
                 mark_window: None,
                 mark_title: None,
+                item: None,
             },
         );
         if function.name == "lump" {

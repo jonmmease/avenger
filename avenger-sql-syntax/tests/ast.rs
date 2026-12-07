@@ -232,6 +232,25 @@ fn statements_read_their_modifiers() {
         .collect();
     assert_eq!(parameters.len(), 2);
     assert!(parameters[0].not_kw().is_some());
+    assert!(parameters[0].options().is_none());
+    // A parameter's options follow its type, `DEFAULT`, and `NOT AGGREGATE`.
+    let parse = avenger_sql_syntax::parse(
+        "CREATE TEMP AGGREGATE FUNCTION f(x FLOAT64, start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center'])) AS (SUM(x))",
+    );
+    assert!(parse.ok());
+    let Some(ast::Stmt::CreateFunctionStmt(function)) =
+        parse.script().and_then(|script| script.stmts().next())
+    else {
+        panic!("not a CREATE FUNCTION");
+    };
+    let start = (function.param_list().expect("parameters").parameters())
+        .nth(1)
+        .expect("a second parameter");
+    assert!(start.default_kw().is_some() && start.not_kw().is_some());
+    let names: Vec<String> = (start.options().expect("options").option_entries())
+        .filter_map(|entry| entry.name().map(|name| name.syntax().text().to_string()))
+        .collect();
+    assert_eq!(names, ["values"]);
     assert!(function
         .function_body()
         .and_then(|body| body.expr())
@@ -292,4 +311,28 @@ fn select_in_parentheses_is_a_call_when_a_parenthesis_follows_it() {
         expr("(select(selection => 'b'))"),
         ast::Expr::ParenExpr(_)
     ));
+}
+
+#[test]
+fn an_import_reads_its_public_keyword_and_its_star() {
+    let parse = avenger_sql_syntax::parse_module(
+        "MODULE m; IMPORT PUBLIC MODULE charts.units.*; IMPORT MODULE charts.math AS math",
+    );
+    assert!(parse.ok());
+    let imports: Vec<ast::ImportStmt> = (parse.module().expect("a module").stmts())
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::ImportStmt(import) => Some(import),
+            _ => None,
+        })
+        .collect();
+    let [all, math] = imports.as_slice() else {
+        panic!("two imports");
+    };
+    // The path of an import of all of a module's items is the module's, without the `*`.
+    let path = |import: &ast::ImportStmt| import.path().and_then(|path| path.names());
+    assert!(all.public_kw().is_some() && all.star().is_some());
+    assert_eq!(path(all).expect("a path"), ["charts", "units"]);
+    assert!(all.alias().is_none());
+    assert!(math.public_kw().is_none() && math.star().is_none());
+    assert_eq!(path(math).expect("a path"), ["charts", "math"]);
 }

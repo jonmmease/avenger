@@ -46,6 +46,7 @@ pub(crate) mod random;
 mod re2;
 mod reference;
 pub mod search;
+pub mod standard;
 mod string;
 mod string_format;
 pub(crate) mod subquery;
@@ -100,8 +101,8 @@ pub enum Family {
     /// an argument of a chart function calls, by the name that the argument's parameter gives it,
     /// a channel function, which only the channel of its name calls, or `datum` or `value`.
     Constructor,
-    /// A transform of avenger-datafusion-transforms: `bin`, `stack`, `timeunit`, `lump`, or
-    /// `impute`.
+    /// A transform: `bin`, `timeunit`, `lump`, or `impute` of avenger-datafusion-transforms, or
+    /// `stack` of the standard library.
     Transform,
     /// A composition of avenger-chart: an aggregate that composes the charts of a group, such as
     /// `facet_column`.
@@ -1575,8 +1576,9 @@ impl Library {
     }
 
     /// The library of GoogleSQL's functions and avenger's: the marks, widgets, compositions,
-    /// `datum`, and `value` of avenger-chart, and the transforms `bin`, `stack`, and `timeunit`,
-    /// with the constructors and the channel functions of avenger-chart apart from them.
+    /// `datum`, and `value` of avenger-chart, the transforms `bin`, `timeunit`, `lump`, and
+    /// `impute`, and the entries of the prelude's functions, such as `stack`, with the
+    /// constructors and the channel functions of avenger-chart apart from them.
     pub fn new() -> Self {
         let mut library = Self {
             functions: Vec::new(),
@@ -1594,11 +1596,13 @@ impl Library {
             .chain(aggregate::window_functions())
             .chain(array::functions())
             .chain(conditional::functions())
+            .chain(error::functions())
             .chain(datetime::functions())
             .chain(match_recognize::functions())
             .chain(math::functions())
             .chain(string::functions())
             .chain(avenger::functions())
+            .chain(standard::functions())
         {
             library.add(function);
         }

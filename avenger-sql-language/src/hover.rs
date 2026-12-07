@@ -2,6 +2,7 @@
 
 use avenger_sql::{
     analysis::{Column, Definition},
+    data::{options_description, options_values},
     library::{Function, FORM},
     types::googlesql_name,
 };
@@ -145,6 +146,7 @@ impl Document {
                 names,
                 ty,
                 description,
+                ..
             } => {
                 let path = names.join(".");
                 let mut markdown = format!(
@@ -164,13 +166,17 @@ impl Document {
                 ..
             } => match (definition, self.library.get(function_name)) {
                 (Some(definition), _) => {
-                    let header = node_at(&root, *definition, SyntaxKind::PATH)
+                    let create = node_at(&root, *definition, SyntaxKind::PATH)
                         .and_then(|path| path.parent())
-                        .and_then(ast::CreateFunctionStmt::cast)
-                        .map(|create| create_header(&create))
+                        .and_then(ast::CreateFunctionStmt::cast);
+                    let header = (create.as_ref())
+                        .map(create_header)
                         .unwrap_or_else(|| function_name.clone());
                     let mut markdown = format!("```googlesql\n{header}\n```");
                     describe(&mut markdown, description.as_deref());
+                    if let Some(create) = &create {
+                        parameter_notes(&mut markdown, create);
+                    }
                     markdown.push_str("\n\nA temporary function.");
                     mark_notes(&mut markdown, mark_window.as_deref(), mark_title.as_deref());
                     markdown
@@ -445,8 +451,68 @@ fn mark_notes(markdown: &mut String, mark_window: Option<&str>, mark_title: Opti
 pub(crate) fn create_header(create: &ast::CreateFunctionStmt) -> String {
     let text = create.syntax().to_string();
     let start = create.syntax().text_range().start();
+    let offset = |at: Offset| usize::from(at - start);
     let end = (create.function_body())
-        .map(|body| usize::from(body.syntax().text_range().start() - start))
+        .map(|body| offset(body.syntax().text_range().start()))
         .unwrap_or(text.len());
-    text[..end].split_whitespace().collect::<Vec<_>>().join(" ")
+    let Some(list) = create.param_list() else {
+        return crate::collapse(&text[..end]);
+    };
+    // The parameters, each without its options, in one line.
+    let range = list.syntax().text_range();
+    let parameters: Vec<String> = list.parameters().map(|p| parameter_text(&p)).collect();
+    let rest = crate::collapse(&text[offset(range.end()).min(end)..end]);
+    let mut header = format!(
+        "{}({})",
+        crate::collapse(&text[..offset(range.start())]),
+        parameters.join(", ")
+    );
+    if !rest.is_empty() {
+        header.push(' ');
+        header.push_str(&rest);
+    }
+    header
+}
+
+/// The text of `parameter` in one line, without its options, as a header of its function writes
+/// it.
+pub(crate) fn parameter_text(parameter: &ast::Parameter) -> String {
+    let text = parameter.syntax().to_string();
+    let end = (parameter.options())
+        .map(|options| {
+            usize::from(
+                options.syntax().text_range().start() - parameter.syntax().text_range().start(),
+            )
+        })
+        .unwrap_or(text.len());
+    crate::collapse(&text[..end])
+}
+
+/// The documentation of `parameter` from its options: its description, and its values.
+pub(crate) fn parameter_doc(parameter: &ast::Parameter) -> Option<String> {
+    let options = parameter.options()?;
+    let values = options_values(&options);
+    let values = (!values.is_empty()).then(|| format!("Values: {}", values.join(", ")));
+    let parts: Vec<String> = [options_description(&options), values]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// The documentation of the parameters of `create` that have some, after `markdown`, as the
+/// reference of the library lists the parameters of a function.
+pub(crate) fn parameter_notes(markdown: &mut String, create: &ast::CreateFunctionStmt) {
+    let notes: Vec<String> = (create.param_list().iter())
+        .flat_map(|list| list.parameters())
+        .filter_map(|parameter| {
+            let name = parameter.name()?.text()?;
+            let doc = parameter_doc(&parameter)?;
+            let doc = doc.replace('\n', "\n  ").replace("\n  \n", "\n\n");
+            Some(format!("+ `{name}`: {doc}"))
+        })
+        .collect();
+    if !notes.is_empty() {
+        markdown.push_str(&format!("\n\n{}", notes.join("\n")));
+    }
 }

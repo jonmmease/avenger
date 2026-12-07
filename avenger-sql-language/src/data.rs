@@ -65,7 +65,8 @@ impl OptionList {
     /// analysis of a text of `role` reads, as [`reads_statement`] tells, or the `OPTIONS` of a
     /// column of such a statement. An external table's `OPTIONS` takes the options of its files
     /// and of its table, a `FROM FILES` those of the files, a selection's `OPTIONS` its
-    /// `resolution` and its `description`, and the other `OPTIONS` a `description`.
+    /// `resolution` and its `description`, a parameter's `OPTIONS` its `description` and its
+    /// `values`, and the other `OPTIONS` a `description`.
     pub(crate) fn cast(node: &SyntaxNode, role: Role) -> Option<OptionList> {
         let parent = node.parent()?;
         let read = match parent.kind() {
@@ -85,6 +86,8 @@ impl OptionList {
                     || (role == Role::Script && stmt.kind() == SyntaxKind::CREATE_TABLE_STMT)
             }
             SyntaxKind::ALTER_COLUMN => reads_statement(role, &parent.parent()?),
+            // A parameter of a function, whose statement is past its list.
+            SyntaxKind::PARAMETER => reads_statement(role, &parent.parent()?.parent()?),
             _ => reads_statement(role, &parent),
         };
         if !read {
@@ -308,6 +311,7 @@ pub(crate) fn option_hover(name: &str) -> Option<String> {
                         OptionPlace::Variable => &["a variable"],
                         OptionPlace::Selection => &["a selection"],
                         OptionPlace::Constant => &["a constant"],
+                        OptionPlace::Parameter => &["a parameter"],
                         OptionPlace::Files => &[],
                     })
                     .copied()

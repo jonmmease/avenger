@@ -9,7 +9,8 @@
 //!   projection through [`plan_windows`], which plans each placeholder onto the input. `bin` and
 //!   `timeunit` plan as an aggregate of each partition, joined back to its rows, and `lump` as
 //!   a grouped plan of the categories.
-//! - `stack` is the window function of [`stack::window`].
+//! - `stack` is the window function of [`stack::window`]. It is unused: avenger-sql's `stack`
+//!   is written in SQL, and this one stays as the baseline that profiles of it compare against.
 //! - `impute` is a table function over an input relation, which [`impute::plan`] plans.
 //!
 //! `bin`, `timeunit`, and `lump` read their input more than once, so their plans read it through
@@ -29,13 +30,16 @@
 //! Each module describes its transform: [`bin`], [`stack`], [`timeunit`], [`impute`], and
 //! [`lump`]. [`table_function`] holds the machinery of table functions over an input relation,
 //! such as `impute`. [`StructGroupSplit`] groups an aggregate by the fields of a struct key, such
-//! as a bin, then makes the struct again above the aggregate.
+//! as a bin, then makes the struct again above the aggregate. [`running`] computes running
+//! aggregates, such as a running `SUM`, in one scan of each partition, with the optimizer rule
+//! that rewrites DataFusion's to them.
 
 pub mod bin;
 pub mod codec;
 pub mod impute;
 pub mod lump;
 pub mod match_recognize;
+pub mod running;
 pub mod stack;
 pub mod table_function;
 pub mod timeunit;

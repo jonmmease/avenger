@@ -235,7 +235,7 @@ fn function_doc(function: &Function, arg: &FormArg) -> Option<String> {
 
 /// The `CREATE FUNCTION` of the script's temporary function `name` before `offset`, the last
 /// one when the script replaces it.
-fn temporary_function(
+pub(crate) fn temporary_function(
     root: &SyntaxNode,
     name: &str,
     offset: Offset,
@@ -268,10 +268,10 @@ fn temporary_signature(create: &ast::CreateFunctionStmt, at: &At) -> SignatureIn
         if index > 0 {
             label.push_str(", ");
         }
-        let text = collapse(&parameter.syntax().to_string());
+        let text = crate::hover::parameter_text(&parameter);
         parameters.push(ParameterInfo {
             range: label.len()..label.len() + text.len(),
-            documentation: None,
+            documentation: crate::hover::parameter_doc(&parameter),
         });
         label.push_str(&text);
         names.push(

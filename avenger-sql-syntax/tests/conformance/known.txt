@@ -33,6 +33,7 @@ modules.test:58	IMPORT MODULE names a module by a path, without INTO, in the sub
 modules.test:59	IMPORT MODULE names a module by a path, without INTO, in the subset
 crate:REJECTED:46	IMPORT MODULE names a module by a path, without INTO, in the subset
 crate:REJECTED:47	IMPORT MODULE names a module by a path, without INTO, in the subset
+crate:REJECTED:142	beyond GoogleSQL, an import's path can end with `.*`, and avenger reports the AS after it, where GoogleSQL fails at the `*`
 set.test:29:*	avenger reports a query parameter without a name at its `@`, and GoogleSQL at the token after it
 
 # Choices of the subset.

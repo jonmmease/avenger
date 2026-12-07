@@ -1,13 +1,21 @@
 //! The members of a project's modules: a module's `CREATE PUBLIC` functions and constants, which a
 //! script, a cell, or another module reaches by a qualified name after it imports the module, as
-//! `weather.warm` after `IMPORT MODULE weather`. The qualifier is the import's alias, or the last
-//! name of the module's path without one, and the member is the public statement of its name in
-//! the module's file. Definition, hover, signature help, completion, references, and rename read
-//! the one resolution here, so they agree.
+//! `weather.warm` after `IMPORT MODULE weather`, or by a bare name that an import of the member or
+//! of all of the module's members binds, as `warm` after `IMPORT MODULE weather.warm` or
+//! `IMPORT MODULE weather.*`. The qualifier is the import's alias, or the last name of the
+//! module's path without one, and the member is the public statement of its name in the file of
+//! the module that defines it, which can be a module whose members a public import of the
+//! imported module gives. Definition, hover, signature help, completion, references, and rename
+//! read the one resolution here, so they agree.
 
 use std::collections::BTreeMap;
 
-use avenger_sql::{analysis::Definition, data::options_description, types::googlesql_name};
+use avenger_sql::{
+    analysis::{Definition, ModuleItem},
+    catalog::{import_exports, module_exports, Export},
+    data::options_description,
+    types::googlesql_name,
+};
 use avenger_sql_syntax::{
     ast::{self, AstNode, CreateStmt, Scope},
     FunctionRole, SyntaxKind, SyntaxNode, TextEdit, TextRange,
@@ -15,7 +23,7 @@ use avenger_sql_syntax::{
 
 use crate::{
     completion::{CompletionItem, CompletionKind, Completions},
-    hover::{create_header, describe, typed, Hover},
+    hover::{create_header, describe, parameter_notes, typed, Hover},
     navigation::check_name,
     project::{FileRole, ProjectLink, ProjectReference},
     quote,
@@ -40,14 +48,34 @@ pub(crate) struct Member {
     pub(crate) public: bool,
 }
 
-/// A qualified name of a document whose qualifier an import of the document names: the ranges of
-/// the qualifier and of the member's name, the member's name as written, and the import.
+/// A name of a document that reaches a member of a module: a qualified name whose qualifier an
+/// import of the document names, a bare name that an import binds, or the last name of the path
+/// of an import of one member.
 #[derive(Clone, Debug)]
 pub(crate) struct Qualified {
-    pub(crate) qualifier: TextRange,
+    /// The range of the qualifier and the import that it names, for a qualified name.
+    pub(crate) qualifier: Option<(TextRange, ast::ImportStmt)>,
+    /// The range of the member's name as the document writes it.
     pub(crate) member: TextRange,
+    /// The member's name as the document writes it, which an import's alias can give.
     pub(crate) name: String,
-    pub(crate) import: ast::ImportStmt,
+    /// The path of the module that defines the member, and the member's name there.
+    pub(crate) reaches: ModuleItem,
+}
+
+impl Qualified {
+    /// The start of the name: of its qualifier, or of the member's name.
+    fn start(&self) -> Offset {
+        match &self.qualifier {
+            Some((qualifier, _)) => qualifier.start(),
+            None => self.member.start(),
+        }
+    }
+
+    /// Whether the document writes the member's own name, and no alias of an import.
+    fn own_name(&self) -> bool {
+        self.qualifier.is_some() || self.name.eq_ignore_ascii_case(&self.reaches.name)
+    }
 }
 
 /// Which part of a qualified name holds an offset.
@@ -66,8 +94,11 @@ pub(crate) struct Found {
 }
 
 /// The name that an import's qualified names start with: its alias, or the last name of its
-/// module's path.
+/// module's path. An import of all of a module's members has none.
 fn qualifier(import: &ast::ImportStmt) -> Option<String> {
+    if import.star().is_some() {
+        return None;
+    }
     match import.alias().and_then(|alias| alias.name()) {
         Some(name) => name.text(),
         None => import.path()?.names()?.pop(),
@@ -182,70 +213,114 @@ fn local_uses(document: &Document, member: &Member) -> Vec<TextRange> {
 }
 
 impl Project {
-    /// The path and the document of the module that `import` imports.
-    fn imported(&self, import: &ast::ImportStmt) -> Option<(&str, &Document)> {
-        let names = import.path()?.names()?;
-        self.module_file(&names)
+    /// The names that the module at `names` gives its importers, as the texts of the project's
+    /// modules read.
+    pub(crate) fn exports(&self, names: &[String]) -> Vec<Export> {
+        let modules = |names: &[String]| {
+            (self.module_file(names)).map(|(_, document)| document.text().to_string())
+        };
+        module_exports(names, &modules)
     }
 
-    /// The qualified names of `document` whose qualifiers its imports name, in the order of its
-    /// text: a call of a function, a table function, or a pipe `CALL`, and a constant in an
-    /// expression. A path whose first name the analysis reads as a range variable or a column is
-    /// not one.
+    /// The names that `import` binds in its scope, as the texts of the project's modules read.
+    fn import_exports(&self, import: &ast::ImportStmt) -> Vec<Export> {
+        let modules = |names: &[String]| {
+            (self.module_file(names)).map(|(_, document)| document.text().to_string())
+        };
+        import_exports(import, &modules)
+    }
+
+    /// The names of `document` that reach members of modules, in the order of its text: a call
+    /// of a function, a table function, or a pipe `CALL`, and a constant in an expression, by a
+    /// qualified name whose qualifier an import names or by a bare name that the analysis reads
+    /// as a member of a module, and the last name of the path of an import of one member. A path
+    /// whose first name the analysis reads as a range variable or a column is not one.
     pub(crate) fn qualified_names(&self, document: &Document) -> Vec<Qualified> {
         let root = document.root();
         let imports: Vec<(String, ast::ImportStmt)> = (imports(&root).into_iter())
             .filter_map(|import| Some((qualifier(&import)?.to_lowercase(), import)))
             .collect();
-        if imports.is_empty() {
-            return Vec::new();
-        }
         let model = document.model();
+        // The member that the analysis reads at a name.
+        let item_at =
+            |range: TextRange| match model.name_at(range.start()).map(|name| &name.definition) {
+                Some(Definition::Function {
+                    item: Some(item), ..
+                })
+                | Some(Definition::Constant {
+                    item: Some(item), ..
+                }) => Some(item.clone()),
+                _ => None,
+            };
         (root.descendants())
             .filter_map(ast::Path::cast)
-            .filter(|path| {
-                (path.syntax().parent()).is_some_and(|parent| {
-                    matches!(
-                        parent.kind(),
-                        SyntaxKind::CALL_EXPR
-                            | SyntaxKind::PATH_EXPR
-                            | SyntaxKind::TVF_SOURCE
-                            | SyntaxKind::PIPE_CALL
-                    )
-                })
-            })
             .filter_map(|path| {
+                let parent = path.syntax().parent()?.kind();
                 let refs: Vec<ast::NameRef> = path.name_refs().collect();
-                let [first, second] = refs.as_slice() else {
-                    return None;
-                };
-                let qualifier = first.syntax().text_range();
-                let local = (model.name_at(qualifier.start())).is_some_and(|name| {
-                    matches!(
-                        name.definition,
-                        Definition::RangeVariable { .. } | Definition::Column(_)
-                    )
-                });
-                if local {
+                if parent == SyntaxKind::IMPORT_STMT {
+                    let last = refs.last()?;
+                    let member = last.syntax().text_range();
+                    return Some(Qualified {
+                        qualifier: None,
+                        member,
+                        name: last.text()?,
+                        reaches: item_at(member)?,
+                    });
+                }
+                if !matches!(
+                    parent,
+                    SyntaxKind::CALL_EXPR
+                        | SyntaxKind::PATH_EXPR
+                        | SyntaxKind::TVF_SOURCE
+                        | SyntaxKind::PIPE_CALL
+                ) {
                     return None;
                 }
-                let text = first.text()?.to_lowercase();
-                let (_, import) = imports.iter().find(|(name, _)| *name == text)?;
-                Some(Qualified {
-                    qualifier,
-                    member: second.syntax().text_range(),
-                    name: second.text()?,
-                    import: import.clone(),
-                })
+                match refs.as_slice() {
+                    [name] => {
+                        let member = name.syntax().text_range();
+                        Some(Qualified {
+                            qualifier: None,
+                            member,
+                            name: name.text()?,
+                            reaches: item_at(member)?,
+                        })
+                    }
+                    [first, second] => {
+                        let qualifier = first.syntax().text_range();
+                        let local = (model.name_at(qualifier.start())).is_some_and(|name| {
+                            matches!(
+                                name.definition,
+                                Definition::RangeVariable { .. } | Definition::Column(_)
+                            )
+                        });
+                        if local {
+                            return None;
+                        }
+                        let text = first.text()?.to_lowercase();
+                        let (_, import) = imports.iter().find(|(name, _)| *name == text)?;
+                        let name = second.text()?;
+                        let module = import.path()?.names()?;
+                        let export = (self.exports(&module).into_iter())
+                            .find(|export| export.name.eq_ignore_ascii_case(&name))?;
+                        Some(Qualified {
+                            qualifier: Some((qualifier, import.clone())),
+                            member: second.syntax().text_range(),
+                            name,
+                            reaches: export.item,
+                        })
+                    }
+                    _ => None,
+                }
             })
             .collect()
     }
 
-    /// The public member that the qualified name `qualified` reaches, with its module's path.
-    fn reached(&self, qualified: &Qualified) -> Option<(String, Member)> {
-        let (module, document) = self.imported(&qualified.import)?;
+    /// The public member `item`, with the path of its module's file.
+    fn public_member(&self, item: &ModuleItem) -> Option<(String, Member)> {
+        let (module, document) = self.module_file(&item.module)?;
         let member = (module_members(&document.root()).into_iter())
-            .find(|member| member.public && member.name.eq_ignore_ascii_case(&qualified.name))?;
+            .find(|member| member.public && member.name.eq_ignore_ascii_case(&item.name))?;
         Some((module.to_string(), member))
     }
 
@@ -255,12 +330,14 @@ impl Project {
         let document = self.document(path)?;
         let offset = document.clamp(offset);
         for qualified in self.qualified_names(document) {
+            let in_qualifier = (qualified.qualifier.as_ref())
+                .is_some_and(|(qualifier, _)| qualifier.contains_inclusive(offset));
             let part = match () {
                 _ if qualified.member.contains_inclusive(offset) => Part::Member,
-                _ if qualified.qualifier.contains_inclusive(offset) => Part::Qualifier,
+                _ if in_qualifier => Part::Qualifier,
                 _ => continue,
             };
-            let (module, member) = self.reached(&qualified)?;
+            let (module, member) = self.public_member(&qualified.reaches)?;
             return Some(Found {
                 module,
                 member,
@@ -291,13 +368,13 @@ impl Project {
                 target: found.member.range,
             },
             Part::Qualifier => {
-                let import = &qualified.import;
+                let (qualifier, import) = qualified.qualifier?;
                 let target = (import.alias().and_then(|alias| alias.name()))
                     .map(|name| trimmed(name.syntax()))
                     .or_else(|| import.path().map(|path| trimmed(path.syntax())))
                     .unwrap_or_else(|| trimmed(import.syntax()));
                 ProjectLink {
-                    origin: qualified.qualifier,
+                    origin: qualifier,
                     path: path.to_string(),
                     target,
                 }
@@ -317,7 +394,7 @@ impl Project {
             return document.hover(offset);
         };
         let module = (self.module_names(&found.module)).unwrap_or_default();
-        if part == Part::Qualifier {
+        if let (Part::Qualifier, Some((qualifier, _))) = (part, &qualified.qualifier) {
             let description = (self.document(&found.module))
                 .and_then(|module| ast::Module::cast(module.root()))
                 .and_then(|module| module.module_stmt()?.options())
@@ -326,7 +403,7 @@ impl Project {
             describe(&mut markdown, description.as_deref());
             markdown.push_str(&format!("\n\n`{}`", found.module));
             return Some(Hover {
-                range: qualified.qualifier,
+                range: *qualifier,
                 markdown,
             });
         }
@@ -348,7 +425,7 @@ impl Project {
                     Some(Definition::Constant { ty, .. }) => ty.as_ref().map(googlesql_name),
                     _ => None,
                 };
-                let range = TextRange::new(qualified.qualifier.start(), qualified.member.end());
+                let range = TextRange::new(qualified.start(), qualified.member.end());
                 let path = &document.text()[range];
                 (typed(path, ty), create.syntax().clone(), create.options())
             }
@@ -362,6 +439,9 @@ impl Project {
             &mut markdown,
             options.as_ref().and_then(options_description).as_deref(),
         );
+        if let Statement::Function(create) = &member.statement {
+            parameter_notes(&mut markdown, create);
+        }
         markdown.push_str(&format!(
             "\n\n{kind} of the module `{module}`, in `{}`.",
             found.module
@@ -393,8 +473,8 @@ impl Project {
             let path = call.children().find_map(ast::Path::cast)?;
             let start = path.syntax().text_range().start();
             let qualified = (self.qualified_names(document).into_iter())
-                .find(|qualified| qualified.qualifier.start() == start)?;
-            let (_, member) = self.reached(&qualified)?;
+                .find(|qualified| qualified.start() == start)?;
+            let (_, member) = self.public_member(&qualified.reaches)?;
             let Statement::Function(create) = &member.statement else {
                 return None;
             };
@@ -421,8 +501,35 @@ impl Project {
         let Some(dot) = token_before(&root, completions.range.start())
             .filter(|token| token.kind() == SyntaxKind::DOT)
         else {
+            self.extend_bound(document, &mut completions);
             return completions;
         };
+        // After the path of a module in an `IMPORT MODULE`, the names that the module gives its
+        // importers, and `*`, all of them.
+        let import = token_before(&root, dot.text_range().start())
+            .and_then(|word| word.parent_ancestors().find_map(ast::ImportStmt::cast));
+        if let Some(path) = import.and_then(|import| import.path()) {
+            if path.syntax().text_range().end() == dot.text_range().start() {
+                let names = path.names().unwrap_or_default();
+                let mut items: Vec<CompletionItem> = (self.exports(&names).iter())
+                    .filter_map(|export| self.export_item(export))
+                    .collect();
+                if !items.is_empty() {
+                    items.push(CompletionItem {
+                        filter: None,
+                        label: "*".to_string(),
+                        kind: CompletionKind::Keyword,
+                        detail: Some(format!("All of the members of {}", names.join("."))),
+                        documentation: None,
+                        insert: "*".to_string(),
+                        sort: "~".to_string(),
+                    });
+                }
+                completions.items = items;
+                completions.items.sort_by(|a, b| a.sort.cmp(&b.sort));
+                return completions;
+            }
+        }
         let Some(word) = token_before(&root, dot.text_range().start()) else {
             return completions;
         };
@@ -440,34 +547,12 @@ impl Project {
         else {
             return completions;
         };
-        let Some((_, module)) = self.imported(&import) else {
-            return completions;
-        };
-        let members: Vec<CompletionItem> = (module_members(&module.root()).into_iter())
-            .filter(|member| member.public)
-            .map(|member| {
-                let (kind, detail, options) = match &member.statement {
-                    Statement::Function(create) => {
-                        let role = FunctionRole::from(create.function_kind());
-                        let header = create_header(create);
-                        (CompletionKind::Function(role), header, create.options())
-                    }
-                    Statement::Constant(constant) => (
-                        CompletionKind::Constant,
-                        format!("CONSTANT {}", member.name),
-                        constant.options(),
-                    ),
-                };
-                CompletionItem {
-                    filter: None,
-                    label: member.name.clone(),
-                    kind,
-                    detail: Some(detail),
-                    documentation: options.as_ref().and_then(options_description),
-                    insert: quote(&member.name),
-                    sort: member.name.to_lowercase(),
-                }
-            })
+        let names = import
+            .path()
+            .and_then(|path| path.names())
+            .unwrap_or_default();
+        let members: Vec<CompletionItem> = (self.exports(&names).iter())
+            .filter_map(|export| self.export_item(export))
             .collect();
         let labels: Vec<String> = members
             .iter()
@@ -479,6 +564,62 @@ impl Project {
         completions.items.extend(members);
         completions.items.sort_by(|a, b| a.sort.cmp(&b.sort));
         completions
+    }
+
+    /// The item of the name `export` that a module gives its importers, from the statement of
+    /// its member in the file of the module that defines it.
+    fn export_item(&self, export: &Export) -> Option<CompletionItem> {
+        let (_, member) = self.public_member(&export.item)?;
+        let (kind, detail, options) = match &member.statement {
+            Statement::Function(create) => {
+                let role = FunctionRole::from(create.function_kind());
+                let header = create_header(create);
+                (CompletionKind::Function(role), header, create.options())
+            }
+            Statement::Constant(constant) => (
+                CompletionKind::Constant,
+                format!("CONSTANT {}", member.name),
+                constant.options(),
+            ),
+        };
+        Some(CompletionItem {
+            filter: None,
+            label: export.name.clone(),
+            kind,
+            detail: Some(detail),
+            documentation: options.as_ref().and_then(options_description),
+            insert: quote(&export.name),
+            sort: export.name.to_lowercase(),
+        })
+    }
+
+    /// Adds to `completions` of `document` the bare names that its imports of one member and of
+    /// all of a module's members bind, where `completions` offers functions of the member's role,
+    /// and a constant where they offer scalar functions. A name that `completions` holds already
+    /// keeps its item.
+    fn extend_bound(&self, document: &Document, completions: &mut Completions) {
+        let offers = |kind: &CompletionKind| {
+            let role = match kind {
+                CompletionKind::Constant => FunctionRole::Scalar,
+                CompletionKind::Function(role) => *role,
+                _ => return false,
+            };
+            (completions.items.iter()).any(|item| item.kind == CompletionKind::Function(role))
+        };
+        let mut bound: Vec<CompletionItem> = (imports(&document.root()).iter())
+            .flat_map(|import| self.import_exports(import))
+            .filter_map(|export| self.export_item(&export))
+            .collect();
+        bound.retain(|item| offers(&item.kind));
+        let labels: Vec<String> = (completions.items.iter())
+            .map(|item| item.label.to_lowercase())
+            .collect();
+        bound.retain(|item| !labels.contains(&item.label.to_lowercase()));
+        if bound.is_empty() {
+            return;
+        }
+        completions.items.extend(bound);
+        completions.items.sort_by(|a, b| a.sort.cmp(&b.sort));
     }
 
     /// The names of the member `member` of the module at `module`, by file in the order of the
@@ -511,18 +652,21 @@ impl Project {
             let Some(document) = self.document(&path) else {
                 continue;
             };
-            let uses: Vec<ProjectReference> = (self.qualified_names(document).into_iter())
-                .filter(|qualified| {
-                    self.reached(qualified).is_some_and(|(reached, other)| {
-                        reached == module && other.range == member.range
+            // A name that an import's alias gives is a name of the alias, not of the member.
+            let uses: Vec<ProjectReference> =
+                (self.qualified_names(document).into_iter())
+                    .filter(|qualified| {
+                        qualified.own_name()
+                            && self.public_member(&qualified.reaches).is_some_and(
+                                |(reached, other)| reached == module && other.range == member.range,
+                            )
                     })
-                })
-                .map(|qualified| ProjectReference {
-                    path: path.clone(),
-                    range: qualified.member,
-                    definition: false,
-                })
-                .collect();
+                    .map(|qualified| ProjectReference {
+                        path: path.clone(),
+                        range: qualified.member,
+                        definition: false,
+                    })
+                    .collect();
             if !uses.is_empty() {
                 found.entry(path).or_default().extend(uses);
             }
@@ -540,7 +684,7 @@ impl Project {
         let found = self.member_at(path, offset)?;
         Some(match found.at {
             Some((qualified, Part::Member)) => qualified.member,
-            Some((qualified, Part::Qualifier)) => qualified.qualifier,
+            Some((qualified, Part::Qualifier)) => qualified.qualifier?.0,
             None => found.member.range,
         })
     }
@@ -568,9 +712,10 @@ impl Project {
     ) -> Result<BTreeMap<String, Vec<TextEdit>>, String> {
         check_name(name)?;
         let replacement = quote(name);
-        if let Some((qualified, Part::Qualifier)) = &found.at {
+        if let Some((Some((_, import)), Part::Qualifier)) =
+            (found.at.as_ref()).map(|(qualified, part)| (&qualified.qualifier, *part))
+        {
             let document = self.document(path).expect("the file of the qualifier");
-            let import = &qualified.import;
             let mut edits = match import.alias().and_then(|alias| alias.name()) {
                 Some(alias) => vec![TextEdit::new(trimmed(alias.syntax()), replacement.clone())],
                 None => {
@@ -585,8 +730,33 @@ impl Project {
             let start = import.syntax().text_range().start();
             edits.extend(
                 (self.qualified_names(document).into_iter())
-                    .filter(|other| other.import.syntax().text_range().start() == start)
-                    .map(|other| TextEdit::new(other.qualifier, replacement.clone())),
+                    .filter_map(|other| other.qualifier)
+                    .filter(|(_, other)| other.syntax().text_range().start() == start)
+                    .map(|(qualifier, _)| TextEdit::new(qualifier, replacement.clone())),
+            );
+            return Ok(BTreeMap::from([(path.to_string(), edits)]));
+        }
+        // A name that an import's alias gives: the alias and its names in its file.
+        if let Some((qualified, Part::Member)) = found.at.as_ref().filter(|(q, _)| !q.own_name()) {
+            let document = self.document(path).expect("the file of the name");
+            let alias = (imports(&document.root()).into_iter())
+                .filter(|import| import.star().is_none())
+                .filter_map(|import| import.alias()?.name())
+                .find(|alias| {
+                    alias
+                        .text()
+                        .is_some_and(|text| text.eq_ignore_ascii_case(&qualified.name))
+                })
+                .ok_or("The import of the alias is not in the file")?;
+            let mut edits = vec![TextEdit::new(trimmed(alias.syntax()), replacement.clone())];
+            edits.extend(
+                (self.qualified_names(document).into_iter())
+                    .filter(|other| {
+                        other.qualifier.is_none()
+                            && other.reaches == qualified.reaches
+                            && other.name.eq_ignore_ascii_case(&qualified.name)
+                    })
+                    .map(|other| TextEdit::new(other.member, replacement.clone())),
             );
             return Ok(BTreeMap::from([(path.to_string(), edits)]));
         }

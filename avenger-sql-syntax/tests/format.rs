@@ -201,6 +201,7 @@ FROM t |> SELECT - -x, -(-x), + -x, a - -b, -1 AS n",
         "DECLARE lo, hi INT64 DEFAULT 3;
 DECLARE xs ARRAY<STRUCT<a INT64, b STRING>>;
 declare brush selection options(resolution='union');
+import module charts.colors.*;
 SET lo = (FROM t |> AGGREGATE MIN(x));
 set hi = hi + 1 options(every=1000);
 SET (lo, hi) = (hi, (FROM t |> AGGREGATE MIN(x))) OPTIONS (every = 'frame');
@@ -211,6 +212,8 @@ CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
 create temp function change(v float64, n int64 not aggregate) over w as (v - lag(v, n) over w);
 CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64 OPTIONS (description = 'Each value as a percent of the first value of its series') AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
 CREATE TEMP TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
+create temp function shifted(x float64, amount float64 default 0 options(description='The shift')) as (x + amount);
+CREATE TEMP AGGREGATE FUNCTION spread(x FLOAT64, start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center', 'normalize'], description = 'How the stacks start')) AS (SUM(x));
 FROM evens(2) AS e |> JOIN (FROM u |> WHERE b > 0) AS u ON e.x = u.x |> CALL impute(x, [g], y, value => 0)
 |> UNION ALL (FROM v), (FROM w |> WHERE c);
 FROM numbers |> RECURSIVE UNION ALL WITH DEPTH AS level MAX 10 (|> WHERE n < 100 |> SELECT n * 2 AS n) |> ORDER BY level;

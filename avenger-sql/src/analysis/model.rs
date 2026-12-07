@@ -284,6 +284,8 @@ pub enum Definition {
         ty: Option<DataType>,
         /// The `description` of the `OPTIONS` of its `CREATE CONSTANT`.
         description: Option<String>,
+        /// The module that defines it, for a constant of an imported module.
+        item: Option<ModuleItem>,
     },
     /// A function of the library, or a temporary function or a function of a module, and what
     /// a call of it computes.
@@ -302,7 +304,17 @@ pub enum Definition {
         /// The `mark_title` of the `OPTIONS` of a function of the script, the parameter whose
         /// argument titles a call in a mark's channel.
         mark_title: Option<String>,
+        /// The module that defines it, for a function of an imported module.
+        item: Option<ModuleItem>,
     },
+}
+
+/// An item of a module that a name reads: the path of the module that defines it, as an import
+/// writes it, and its name there, which an import of one item can bind under another name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleItem {
+    pub module: Vec<String>,
+    pub name: String,
 }
 
 impl Definition {

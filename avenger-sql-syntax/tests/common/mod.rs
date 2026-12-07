@@ -246,6 +246,11 @@ CREATE TEMPORARY TABLE IF NOT EXISTS shaped (a INT64 NOT NULL, b ARRAY<STRING>)
 CREATE TEMP FUNCTION scaled(x FLOAT64, k ANY TYPE) RETURNS FLOAT64 AS (x * k)
     OPTIONS (description = 'scales');
 CREATE TEMP AGGREGATE FUNCTION mean_over(x FLOAT64, d FLOAT64 NOT AGGREGATE) AS (AVG(x) / d);
+-- Options of parameters, beyond GoogleSQL, follow the type, DEFAULT, and NOT AGGREGATE.
+CREATE TEMP AGGREGATE FUNCTION started_sum(
+    x FLOAT64,
+    start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center']),
+) AS (SUM(x));
 -- A window function, beyond GoogleSQL, whose parser rejects the OVER after the parameters.
 CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
     AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
@@ -261,6 +266,7 @@ FROM recent(TABLE big, 10) |> EXTEND scaled(v, 2) AS w;
 /// A module that holds every statement of a module.
 pub const MODULE: &str = "MODULE charts.scales OPTIONS (description = 'scales');
 IMPORT MODULE charts.math AS math;
+IMPORT PUBLIC MODULE charts.units.*;
 CREATE PRIVATE CONSTANT base = 10;
 CREATE PUBLIC CONSTANT unit = 'px' OPTIONS (description = 'the unit of a size');
 CREATE PUBLIC FUNCTION scaled(x FLOAT64, k ANY TYPE) AS (math.round(x * k / base));
@@ -888,6 +894,12 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "FROM t |> WITH a AS (FROM b) WITH DEPTH d |> JOIN a USING (x)",
         "expected `|>`, `;` or the end of the query",
         "d",
+    ),
+    ("IMPORT MODULE m.* AS x", "so no AS", "AS"),
+    (
+        "IMPORT PUBLIC MODULE m.*",
+        "PUBLIC belongs to the IMPORT statements of a module",
+        "PUBLIC",
     ),
 ];
 

@@ -2,7 +2,10 @@
 //! and `LOAD DATA ... FROM FILES (...)` take, the options of BigQuery that a data script rejects,
 //! and the reading of a statement's options into [`Files`].
 
-use crate::library::search::{closest_name, did_you_mean};
+use crate::library::{
+    search::{closest_name, did_you_mean},
+    Need,
+};
 use std::fmt;
 
 use avenger_sql_syntax::{
@@ -22,6 +25,10 @@ pub enum OptionType {
     Bool,
     /// `ARRAY<STRING>`.
     StringArray,
+    /// An array of literals of the type of the parameter that the option belongs to.
+    ParameterArray,
+    /// `ARRAY<STRUCT<STRING, STRING>>`, as pairs of a query and its result.
+    Examples,
 }
 
 impl fmt::Display for OptionType {
@@ -31,6 +38,8 @@ impl fmt::Display for OptionType {
             OptionType::Int64 => "INT64",
             OptionType::Bool => "BOOL",
             OptionType::StringArray => "ARRAY<STRING>",
+            OptionType::ParameterArray => "ARRAY of the parameter's type",
+            OptionType::Examples => "ARRAY<STRUCT<STRING, STRING>>",
         })
     }
 }
@@ -61,6 +70,9 @@ pub enum OptionPlace {
     Selection,
     /// The options of a constant: the `OPTIONS (...)` of a `CREATE CONSTANT`.
     Constant,
+    /// The options of a parameter of a function: the `OPTIONS (...)` of a parameter of a
+    /// `CREATE FUNCTION`.
+    Parameter,
 }
 
 /// The places of `description`: every definition that a reader describes.
@@ -72,6 +84,7 @@ const DESCRIBED: &[OptionPlace] = &[
     OptionPlace::Variable,
     OptionPlace::Selection,
     OptionPlace::Constant,
+    OptionPlace::Parameter,
 ];
 
 /// An option of files or of a table, in a data script.
@@ -204,12 +217,39 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         values: &["panel", "position", "series"],
     },
     FileOption {
+        name: "order_by",
+        ty: OptionType::String,
+        required: false,
+        places: &[OptionPlace::WindowFunction],
+        formats: &[],
+        meaning: "Whether the `OVER` of a call of a window function takes an `ORDER BY`: 'required', 'allowed', or 'forbidden'. Without it, 'allowed'. A call in a mark's channel without `OVER`, or over a window of the mark call, takes the default order of the mark call's window.",
+        values: &["required", "allowed", "forbidden"],
+    },
+    FileOption {
         name: "mark_title",
         ty: OptionType::String,
         required: false,
         places: &[OptionPlace::Function],
         formats: &[],
         meaning: "The parameter whose argument titles a call in a mark's channel, as `stack(COUNT(*))` is titled `COUNT(*)`: a call of `f(v)` with `mark_title = 'v'` takes the title of its argument for `v`. Without it, the text of the call titles it.",
+        values: &[],
+    },
+    FileOption {
+        name: "examples",
+        ty: OptionType::Examples,
+        required: false,
+        places: &[OptionPlace::Function],
+        formats: &[],
+        meaning: "Examples of calls of the function, each a pair of a query and its result, as `[('FROM UNNEST([1, 2]) AS x |> SELECT twice(x) AS y', 'y\\n2\\n4')]`. The result is a line of the column names, then a line for each row, with values separated by ` | `. The example of a scalar function can be an expression and its value.",
+        values: &[],
+    },
+    FileOption {
+        name: "values",
+        ty: OptionType::ParameterArray,
+        required: false,
+        places: &[OptionPlace::Parameter],
+        formats: &[],
+        meaning: "The values that the argument of the parameter can take, as `values = ['zero', 'center']`. A literal argument outside them is an error of the call, and any other argument outside them fails the query when it runs.",
         values: &[],
     },
     FileOption {
@@ -257,11 +297,13 @@ impl fmt::Display for OptionValue {
     }
 }
 
-/// An option of BigQuery that a data script rejects as unsupported.
+/// An option of BigQuery or GoogleSQL that a script rejects as unsupported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsupportedOption {
     pub name: &'static str,
-    pub place: OptionPlace,
+    /// The places of the lists that take it. An option of the files or of a table is one of each
+    /// list, and another option is one of the lists of its places only.
+    pub places: &'static [OptionPlace],
     /// Why a data script doesn't take it.
     pub reason: &'static str,
     /// The values that a data script accepts anyway, because they are what it does without the
@@ -282,7 +324,7 @@ const fn accepting(
 ) -> UnsupportedOption {
     UnsupportedOption {
         name,
-        place: OptionPlace::Files,
+        places: &[OptionPlace::Files],
         reason,
         accepts,
     }
@@ -291,7 +333,7 @@ const fn accepting(
 const fn table_unsupported(name: &'static str, reason: &'static str) -> UnsupportedOption {
     UnsupportedOption {
         name,
-        place: OptionPlace::Table,
+        places: &[OptionPlace::Table],
         reason,
         accepts: &[],
     }
@@ -301,13 +343,21 @@ const fn table_unsupported(name: &'static str, reason: &'static str) -> Unsuppor
 const TIME_FORMATS: &str =
     "its format elements differ from the formats that DataFusion's CSV and JSON readers take";
 
-/// The options of BigQuery's external tables, loads, and tables that a data script rejects.
+/// The options of BigQuery's external tables, loads, and tables that a data script rejects, and
+/// the options of GoogleSQL's modules and functions that a script rejects.
 pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     accepting(
         "allow_jagged_rows",
         "DataFusion's CSV reader reads rows of equal length",
         &[OptionValue::Bool(false)],
     ),
+    // A module's function reads what GoogleSQL's default scope, 'builtin', gives it.
+    UnsupportedOption {
+        name: "allowed_references",
+        places: &[OptionPlace::Module, OptionPlace::Function],
+        reason: "a module's function reads only its module, the public items of its imports, and the library",
+        accepts: &[OptionValue::String("BUILTIN")],
+    },
     unsupported(
         "bigtable_options",
         "a data script reads files, not Bigtable",
@@ -407,7 +457,7 @@ pub const UNSUPPORTED_OPTIONS: &[UnsupportedOption] = &[
     ),
     UnsupportedOption {
         name: "require_partition_filter",
-        place: OptionPlace::Table,
+        places: &[OptionPlace::Table],
         reason: "a query can read every partition of a table",
         accepts: &[OptionValue::Bool(false)],
     },
@@ -451,6 +501,7 @@ pub fn option_places(list: &SyntaxNode) -> Option<&'static [OptionPlace]> {
             }
         }
         (OPTIONS, MODULE_STMT) => &[OptionPlace::Module],
+        (OPTIONS, PARAMETER) => &[OptionPlace::Parameter],
         (OPTIONS, CREATE_CONSTANT_STMT) => &[OptionPlace::Constant],
         (OPTIONS, DECLARE_STMT) => {
             match ast::DeclareStmt::cast(parent).is_some_and(|d| declares_selection(&d)) {
@@ -546,6 +597,10 @@ enum Value {
     Int(i64),
     Bool(bool),
     Strings(Vec<(String, TextRange)>),
+    /// The elements of an array, which the analysis plans in the type of their parameter.
+    Exprs(Vec<ast::Expr>),
+    /// The pairs of a query and its result of `examples`.
+    Examples(Vec<(String, String)>),
     Null,
 }
 
@@ -597,6 +652,33 @@ fn value(expr: &ast::Expr) -> Result<Value, Option<String>> {
     }
 }
 
+/// The value of `examples`: an array of pairs of string literals, each a tuple or a `STRUCT`.
+fn examples(expr: &ast::Expr) -> Result<Value, Option<String>> {
+    let ast::Expr::ArrayExpr(array) = expr else {
+        return value(expr).and(Err(None));
+    };
+    let string = |expr: Option<ast::Expr>| match expr.as_ref().map(value) {
+        Some(Ok(Value::String(text))) => Some(text),
+        _ => None,
+    };
+    let mut pairs = Vec::new();
+    for element in array.exprs() {
+        let parts: Vec<Option<ast::Expr>> = match &element {
+            ast::Expr::TupleExpr(tuple) => tuple.exprs().map(Some).collect(),
+            ast::Expr::StructExpr(fields) => {
+                (fields.aliased_exprs()).map(|field| field.expr()).collect()
+            }
+            _ => return Err(None),
+        };
+        let [query, result] = <[Option<ast::Expr>; 2]>::try_from(parts).map_err(|_| None)?;
+        match (string(query), string(result)) {
+            (Some(query), Some(result)) => pairs.push((query, result)),
+            _ => return Err(None),
+        }
+    }
+    Ok(Value::Examples(pairs))
+}
+
 /// Whether `value` is a value of the type `ty`.
 fn of_type(value: &Value, ty: OptionType) -> bool {
     matches!(
@@ -606,6 +688,8 @@ fn of_type(value: &Value, ty: OptionType) -> bool {
             | (Value::Int(_), OptionType::Int64)
             | (Value::Bool(_), OptionType::Bool)
             | (Value::Strings(_), OptionType::StringArray)
+            | (Value::Exprs(_), OptionType::ParameterArray)
+            | (Value::Examples(_), OptionType::Examples)
     )
 }
 
@@ -616,6 +700,8 @@ fn type_name(value: &Value) -> &'static str {
         Value::Int(_) => "INT64",
         Value::Bool(_) => "BOOL",
         Value::Strings(_) => "ARRAY<STRING>",
+        Value::Exprs(_) => "ARRAY",
+        Value::Examples(_) => "ARRAY<STRUCT<STRING, STRING>>",
         Value::Null => "NULL",
     }
 }
@@ -668,7 +754,15 @@ impl<'a> Reader<'a> {
             };
             let name_range = name.range();
             let Some(option) = file_option(&text) else {
-                match unsupported_option(&text) {
+                let data = |places: &[OptionPlace]| {
+                    (places.iter())
+                        .any(|place| matches!(place, OptionPlace::Files | OptionPlace::Table))
+                };
+                let unsupported = unsupported_option(&text).filter(|unsupported| {
+                    data(unsupported.places)
+                        || (unsupported.places.iter()).any(|place| places.contains(place))
+                });
+                match unsupported {
                     Some(unsupported) => {
                         let accepted = value(&expr).is_ok_and(|value| {
                             (unsupported.accepts.iter()).any(|accepted| accepted.matches(&value))
@@ -714,6 +808,14 @@ impl<'a> Reader<'a> {
                         "{} is an option of a window function, whose parameters an OVER and the name of its window follow",
                         option.name
                     ),
+                    OptionPlace::Function => format!(
+                        "{} is an option of a function, which goes in the OPTIONS (...) of its CREATE FUNCTION",
+                        option.name
+                    ),
+                    OptionPlace::Parameter => format!(
+                        "{} is an option of a parameter, which goes in the OPTIONS (...) after the parameter's type",
+                        option.name
+                    ),
                     // The first place of every other option is the table, the files, or a
                     // selection.
                     _ => format!("{} is an option of a DECLARE ... SELECTION", option.name),
@@ -727,7 +829,15 @@ impl<'a> Reader<'a> {
             }
             self.set.push(option.name);
             let value_range = expr.range();
-            let value = match value(&expr) {
+            let value = match option.ty {
+                OptionType::ParameterArray => match &expr {
+                    ast::Expr::ArrayExpr(array) => Ok(Value::Exprs(array.exprs().collect())),
+                    _ => value(&expr),
+                },
+                OptionType::Examples => examples(&expr),
+                _ => value(&expr),
+            };
+            let value = match value {
                 Ok(value) if of_type(&value, option.ty) => value,
                 Ok(value) => {
                     let found = type_name(&value);
@@ -833,6 +943,44 @@ pub(crate) fn set_description(
     }
 }
 
+/// The options of a parameter that the analysis reads, with the errors of the options. Its
+/// `description` is for the editor, which reads it from the syntax.
+pub(crate) struct ParameterOptions {
+    /// The elements of `values`, and the range of the option's value.
+    pub values: Option<(Vec<ast::Expr>, TextRange)>,
+}
+
+/// The options of a parameter in `options`, with the errors of the options.
+pub(crate) fn parameter_options(
+    options: Option<&ast::Options>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> ParameterOptions {
+    let mut reader = Reader::new(diagnostics);
+    if let Some(options) = options {
+        reader.read(options.syntax(), "a parameter");
+    }
+    let values = match reader.entry("values") {
+        Some(Entry {
+            value: Value::Exprs(exprs),
+            value_range,
+            ..
+        }) => Some((exprs.clone(), *value_range)),
+        _ => None,
+    };
+    ParameterOptions { values }
+}
+
+/// The elements of the `values` of `options`, a parameter's options, as their text, without the
+/// errors of the list, as an editor reads a parameter from its syntax.
+pub fn options_values(options: &ast::Options) -> Vec<String> {
+    let values = parameter_options(Some(options), &mut Vec::new()).values;
+    let exprs = values.map(|(exprs, _)| exprs).unwrap_or_default();
+    exprs
+        .iter()
+        .map(|expr| expr.syntax().text().to_string())
+        .collect()
+}
+
 /// The `description` of `options`, when it is a string literal, without the errors of the list,
 /// as an editor reads a definition from its syntax.
 pub fn options_description(options: &ast::Options) -> Option<String> {
@@ -868,7 +1016,11 @@ pub fn option_literals(list: &SyntaxNode) -> Vec<(String, String, String)> {
         let Some(option) = name.text().and_then(|text| file_option(&text)) else {
             continue;
         };
-        let Ok(value) = value(&expr) else {
+        let value = match option.ty {
+            OptionType::Examples => examples(&expr),
+            _ => value(&expr),
+        };
+        let Ok(value) = value else {
             continue;
         };
         let literal = match &value {
@@ -880,7 +1032,13 @@ pub fn option_literals(list: &SyntaxNode) -> Vec<(String, String, String)> {
                 let strings: Vec<String> = strings.iter().map(|(text, _)| quote(text)).collect();
                 format!("[{}]", strings.join(", "))
             }
-            Value::Null => continue,
+            Value::Examples(examples) => {
+                let pairs: Vec<String> = (examples.iter())
+                    .map(|(query, result)| format!("({}, {})", quote(query), quote(result)))
+                    .collect();
+                format!("[{}]", pairs.join(", "))
+            }
+            Value::Exprs(_) | Value::Null => continue,
         };
         options.push((
             option.name.to_string(),
@@ -911,8 +1069,12 @@ pub(crate) struct FunctionOptions {
     pub description: Option<String>,
     /// The `mark_window` of a window function, in lower case.
     pub mark_window: Option<String>,
+    /// The `order_by` of a window function: whether a call's `OVER` takes an `ORDER BY`.
+    pub order_by: Need,
     /// The `mark_title`, the name of a parameter, and the range of its value.
     pub mark_title: Option<(String, TextRange)>,
+    /// The `examples`: each query and the text of its result.
+    pub examples: Vec<(String, String)>,
 }
 
 /// The options of a function in `options`, with the errors of the options.
@@ -926,10 +1088,24 @@ pub(crate) fn function_options(
     }
     let description = reader.description().map(|(text, _)| text);
     let mark_window = (reader.string("mark_window")).map(|(text, _)| text.to_ascii_lowercase());
+    let order_by = match (reader.string("order_by")).map(|(text, _)| text.to_ascii_lowercase()) {
+        Some(need) if need == "required" => Need::Required,
+        Some(need) if need == "forbidden" => Need::Forbidden,
+        _ => Need::Allowed,
+    };
+    let examples = match reader.entry("examples") {
+        Some(Entry {
+            value: Value::Examples(examples),
+            ..
+        }) => examples.clone(),
+        _ => Vec::new(),
+    };
     FunctionOptions {
         description,
         mark_window,
+        order_by,
         mark_title: reader.string("mark_title"),
+        examples,
     }
 }
 

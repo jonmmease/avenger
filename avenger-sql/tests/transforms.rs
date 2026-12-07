@@ -564,3 +564,86 @@ async fn an_aggregate_grouped_by_a_lump_reads_its_variables() {
         );
     }
 }
+
+#[tokio::test]
+async fn each_layer_of_a_stack_starts_where_the_layer_below_ends() {
+    // Sums of these values round, so an end minus its value would miss the end below in its last
+    // bits.
+    for offset in ["zero", "normalize", "center"] {
+        let text = format!(
+            "FROM UNNEST([0.1, 0.2, 0.3, 0.7, 1.1, 0.1, 0.6]) AS v WITH OFFSET AS s \
+             |> EXTEND stack(v, offset => '{offset}') OVER (ORDER BY s) AS y \
+             |> EXTEND LAG(y.end) OVER (ORDER BY s) AS below \
+             |> AGGREGATE COUNTIF(y.start != below) AS gaps"
+        );
+        assert_eq!(lines(&text).await, ["0", "gaps"], "{offset}");
+    }
+}
+
+/// The rows of three stacks of `v` with `offset`, as `i | start | end`: layers in the order of
+/// `s`, negative values stacked down from zero, and no layer for `NULL` or NaN, of either sign.
+async fn stacked(offset: &str) -> Vec<String> {
+    let text = format!(
+        "FROM UNNEST([STRUCT(0 AS i, 1 AS x, 1 AS s, 1.0 AS v), STRUCT(1, 1, 2, 2.0), \
+         STRUCT(2, 1, 3, -3.0), STRUCT(3, 2, 1, 4.0), STRUCT(4, 2, 2, CAST(NULL AS FLOAT64)), \
+         STRUCT(5, 2, 3, 6.0), STRUCT(6, 2, 4, CAST('NaN' AS FLOAT64)), STRUCT(7, 3, 1, 0.0), \
+         STRUCT(8, 3, 2, 0.0), STRUCT(9, 1, 0, -CAST('NaN' AS FLOAT64))]) |> SELECT * \
+         |> EXTEND stack(v, offset => '{offset}') OVER (PARTITION BY x ORDER BY s) AS y \
+         |> SELECT i, y.start, y.end"
+    );
+    lines(&text).await
+}
+
+#[tokio::test]
+async fn stack_gives_the_layers_of_each_offset() {
+    // The fields of a row without a layer are `NULL`, as the fields of a `NULL` struct.
+    assert_eq!(
+        stacked("zero").await,
+        [
+            "0 | 0.0 | 1.0",
+            "1 | 1.0 | 3.0",
+            "2 | 0.0 | -3.0",
+            "3 | 0.0 | 4.0",
+            "4 | NULL | NULL",
+            "5 | 4.0 | 10.0",
+            "6 | NULL | NULL",
+            "7 | 0.0 | 0.0",
+            "8 | 0.0 | 0.0",
+            "9 | NULL | NULL",
+            "i | start | end",
+        ]
+    );
+    // A stack whose total is 0 gives each layer the bounds 0 and 0.
+    assert_eq!(
+        stacked("normalize").await,
+        [
+            "0 | 0.0 | 0.16666666666666666",
+            "1 | 0.16666666666666666 | 0.5",
+            "2 | 0.5 | 1.0",
+            "3 | 0.0 | 0.4",
+            "4 | NULL | NULL",
+            "5 | 0.4 | 1.0",
+            "6 | NULL | NULL",
+            "7 | 0.0 | 0.0",
+            "8 | 0.0 | 0.0",
+            "9 | NULL | NULL",
+            "i | start | end",
+        ]
+    );
+    assert_eq!(
+        stacked("center").await,
+        [
+            "0 | -3.0 | -2.0",
+            "1 | -2.0 | 0.0",
+            "2 | 0.0 | 3.0",
+            "3 | -5.0 | -1.0",
+            "4 | NULL | NULL",
+            "5 | -1.0 | 5.0",
+            "6 | NULL | NULL",
+            "7 | 0.0 | 0.0",
+            "8 | 0.0 | 0.0",
+            "9 | NULL | NULL",
+            "i | start | end",
+        ]
+    );
+}

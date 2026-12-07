@@ -17,13 +17,19 @@
 
 use std::sync::Arc;
 
-use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode, TextRange};
+use avenger_sql_syntax::{
+    ast::{self, AstNode, CreateStmt},
+    SyntaxNode, TextRange,
+};
 use datafusion::{
     arrow::datatypes::SchemaRef, catalog::TableProvider, common::Result,
     datasource::empty::EmptyTable, prelude::SessionContext,
 };
 
-use crate::{analysis::StatementTarget, data::Files};
+use crate::{
+    analysis::{ModuleItem, StatementTarget},
+    data::Files,
+};
 
 /// A path that a script names, and the range of its text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +47,9 @@ pub struct References {
     /// temporary table or a chart script's own table of files. Some of them name a pipe `WITH`
     /// name, or a table that doesn't exist, which a catalog doesn't find.
     pub tables: Vec<Reference>,
-    /// The paths of the modules of `IMPORT MODULE`.
+    /// The paths of the modules of `IMPORT MODULE`. The path of an import of one item, such as
+    /// `IMPORT MODULE m.f`, names a module or an item of the module at its prefix, so both paths
+    /// are here, and a catalog finds the one that exists.
     pub modules: Vec<Reference>,
 }
 
@@ -87,7 +95,7 @@ pub fn references(root: &SyntaxNode) -> References {
                 reference(arg.path())
             } else {
                 if let Some(import) = ast::ImportStmt::cast(node.clone()) {
-                    references.modules.extend(reference(import.path()));
+                    references.modules.extend(import_candidates(&import));
                 }
                 None
             };
@@ -236,6 +244,142 @@ pub fn same_table(a: &[String], b: &[String], default_schema: &str) -> bool {
         }
         _ => same_path(a, b),
     }
+}
+
+/// The paths of the modules that `import` can read: its path, and for an import of one item, the
+/// prefix of its path, at the range of its path.
+fn import_candidates(import: &ast::ImportStmt) -> Vec<Reference> {
+    let Some(path) = import.path() else {
+        return Vec::new();
+    };
+    let Some(names) = path.names() else {
+        return Vec::new();
+    };
+    let range = path.range();
+    let prefix = (import.star().is_none() && names.len() > 1).then(|| Reference {
+        names: names[..names.len() - 1].to_vec(),
+        range,
+    });
+    std::iter::once(Reference { names, range })
+        .chain(prefix)
+        .collect()
+}
+
+/// A name that a module gives the importers of its items: a public function or constant of its
+/// own, or one that a public import of the module binds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Export {
+    /// The name that an importer reads, as the text writes it.
+    pub name: String,
+    /// The module that defines the item, and the item's name there.
+    pub item: ModuleItem,
+}
+
+/// The names that the module at `names` gives its importers, from the texts that `modules`
+/// gives, as its text reads before an analysis: its public functions and constants, and the
+/// names that its public imports bind, of the modules that those read in turn. A module that
+/// `modules` lacks, and a public import that comes back to a module that it reads already, give
+/// nothing.
+pub fn module_exports(
+    names: &[String],
+    modules: &dyn Fn(&[String]) -> Option<String>,
+) -> Vec<Export> {
+    exports_of(names, modules, &mut Vec::new())
+}
+
+/// The names that `import` binds in its scope, from the texts that `modules` gives: with `.*`,
+/// each name that the module gives its importers, and for an import of one item, the item under
+/// its name or the import's alias. An import of a module binds none, since its names are
+/// qualified.
+pub fn import_exports(
+    import: &ast::ImportStmt,
+    modules: &dyn Fn(&[String]) -> Option<String>,
+) -> Vec<Export> {
+    bound_by(import, modules, &mut Vec::new())
+}
+
+fn bound_by(
+    import: &ast::ImportStmt,
+    modules: &dyn Fn(&[String]) -> Option<String>,
+    reading: &mut Vec<Vec<String>>,
+) -> Vec<Export> {
+    let Some(path) = import.path().and_then(|path| path.names()) else {
+        return Vec::new();
+    };
+    if import.star().is_some() {
+        return exports_of(&path, modules, reading);
+    }
+    let [prefix @ .., last] = path.as_slice() else {
+        return Vec::new();
+    };
+    if modules(&path).is_some() {
+        return Vec::new();
+    }
+    let alias = (import.alias().and_then(|alias| alias.name())).and_then(|name| name.text());
+    (exports_of(prefix, modules, reading).into_iter())
+        .filter(|export| export.name.eq_ignore_ascii_case(last))
+        .map(|export| Export {
+            name: alias.clone().unwrap_or(export.name),
+            ..export
+        })
+        .collect()
+}
+
+fn exports_of(
+    names: &[String],
+    modules: &dyn Fn(&[String]) -> Option<String>,
+    reading: &mut Vec<Vec<String>>,
+) -> Vec<Export> {
+    if (reading.iter()).any(|path| same_path(path, names)) {
+        return Vec::new();
+    }
+    let Some(text) = modules(names) else {
+        return Vec::new();
+    };
+    let parse = avenger_sql_syntax::parse_module(&text);
+    let Some(module) = ast::Module::cast(parse.syntax()) else {
+        return Vec::new();
+    };
+    reading.push(names.to_vec());
+    // The module's own items, then the names of its imports of one item, then those of its
+    // imports of all items, which a name of a higher level hides, as the analysis reads them.
+    let (mut own, mut items, mut all) = (Vec::new(), Vec::new(), Vec::new());
+    for stmt in module.stmts() {
+        let create = |path: Option<ast::Path>, scope: Option<ast::Scope>| {
+            let name = path?.names().filter(|names| names.len() == 1)?.pop()?;
+            (scope == Some(ast::Scope::Public)).then(|| Export {
+                name: name.clone(),
+                item: ModuleItem {
+                    module: names.to_vec(),
+                    name,
+                },
+            })
+        };
+        match stmt {
+            ast::Stmt::CreateFunctionStmt(create_stmt) => {
+                own.extend(create(create_stmt.name_path(), create_stmt.scope_kind()))
+            }
+            ast::Stmt::CreateConstantStmt(create_stmt) => {
+                own.extend(create(create_stmt.name_path(), create_stmt.scope_kind()))
+            }
+            ast::Stmt::ImportStmt(import) if import.public_kw().is_some() => {
+                let bound = bound_by(&import, modules, reading);
+                match import.star() {
+                    Some(_) => all.extend(bound),
+                    None => items.extend(bound),
+                }
+            }
+            _ => {}
+        }
+    }
+    reading.pop();
+    let higher: Vec<String> = (own.iter().chain(&items))
+        .map(|export| export.name.to_lowercase())
+        .collect();
+    all.retain(|export| !higher.contains(&export.name.to_lowercase()));
+    own.extend(items);
+    own.extend(all);
+    own
 }
 
 /// The modules that `references` imports, and those that they import in turn, each once, with

@@ -30,14 +30,23 @@ pub struct ModuleFile {
     pub names: Vec<String>,
 }
 
-/// Two modules of one module path: a module path ignores case, as `IMPORT MODULE` does, so
-/// `Geo.av.sqlm` and `geo.av.sqlm` are the same module.
+/// A module whose module path is not its own.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the modules '{path}' and '{other}' have the same module path, which ignores case")]
-pub struct ModuleConflict {
-    pub path: String,
-    /// The module whose path comes first.
-    pub other: String,
+pub enum ModuleConflict {
+    /// Two modules of one module path: a module path ignores case, as `IMPORT MODULE` does, so
+    /// `Geo.av.sqlm` and `geo.av.sqlm` are the same module.
+    #[error("the modules '{path}' and '{other}' have the same module path, which ignores case")]
+    SamePath {
+        path: String,
+        /// The module whose path comes first.
+        other: String,
+    },
+    /// A module under `avenger`, whose module paths are those of the standard library.
+    #[error(
+        "the module '{path}' has a module path that starts with avenger, which names the modules \
+         of the standard library"
+    )]
+    Standard { path: String },
 }
 
 /// Why a project does not open or load.
@@ -56,7 +65,8 @@ pub enum ProjectError {
     /// The files that the patterns of two roles match, in the order of their paths.
     #[error("{}", (.0.iter()).map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
     Roles(Vec<RoleConflict>),
-    /// The modules whose module paths are those of earlier modules, in the order of their paths.
+    /// The modules whose module paths are those of earlier modules or of the standard library,
+    /// in the order of their paths.
     #[error("{}", (.0.iter()).map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
     Modules(Vec<ModuleConflict>),
     /// A session that the project can't load into, such as one whose query planner avenger-sql
@@ -72,7 +82,7 @@ impl ProjectFiles {
     /// The files of `listing` of the project of `manifest` and `source`, paths relative to its
     /// root, by the roles that the manifest gives them. The error is [`ProjectError::Roles`],
     /// the files that two roles match, or [`ProjectError::Modules`], the modules of one module
-    /// path.
+    /// path or of the standard library's paths.
     pub fn new(
         manifest: Manifest,
         source: FileSource,
@@ -117,8 +127,13 @@ impl ProjectFiles {
         let mut conflicts = Vec::new();
         for (index, module) in project.modules.iter().enumerate() {
             let earlier = &project.modules[..index];
-            if let Some(other) = earlier.iter().find(|m| same_path(&m.names, &module.names)) {
-                conflicts.push(ModuleConflict {
+            if avenger_sql::library::standard::is_standard(&module.names) {
+                conflicts.push(ModuleConflict::Standard {
+                    path: module.path.clone(),
+                });
+            } else if let Some(other) = earlier.iter().find(|m| same_path(&m.names, &module.names))
+            {
+                conflicts.push(ModuleConflict::SamePath {
                     path: module.path.clone(),
                     other: other.path.clone(),
                 });

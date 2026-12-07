@@ -53,8 +53,9 @@ pub use held::{
 };
 pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
-    MatchRecognizePart, Model, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
+    MatchRecognizePart, Model, ModuleItem, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
 };
+pub(crate) use module::analyze_standard;
 pub use module::{analyze_module, Member, MemberKind, ModuleAnalysis};
 pub use print::{Lifted, LiftedOperator};
 pub use script::{
@@ -1615,14 +1616,24 @@ pub(crate) struct Pass<'a> {
     missing: Vec<(events::Named, String)>,
     /// The temporary tables, and the table arguments of a table function's body.
     temp_tables: Vec<WithName>,
-    /// The temporary functions, and the functions of the imported modules under their paths.
+    /// The temporary functions, and the functions of the imported modules under the keys of
+    /// their imports.
     functions: Vec<script::TempFunction>,
-    /// The constants of the imported modules under their paths.
+    /// The constants of the imported modules under the keys of their imports.
     constants: Vec<script::Constant>,
+    /// The imports of the script and of the imported modules.
+    imports: Vec<script::ScopeImport>,
+    /// The functions and the constants of the imported modules, from their declarations, with
+    /// whether the pass has resolved them.
+    pending: Vec<script::Pending>,
+    /// The pending items that the pass resolves, outermost first.
+    resolving: Vec<usize>,
+    /// What the resolutions of the pending items of the modules add, until their modules end.
+    resolved: script::Resolved,
     /// The arguments of the parameters of the body of a function that the pass inlines.
     params: Vec<(String, datafusion::logical_expr::Expr)>,
-    /// The paths of the modules whose bodies the pass plans, innermost last, in which a name of a
-    /// function resolves first.
+    /// The keys of the imports of the modules whose bodies the pass plans, innermost last. A
+    /// body reads the names of the last one, or of the script when there is none.
     module_context: Vec<String>,
     /// The paths of the modules whose imports the pass plans, outermost first, in lower case: a
     /// module that imports one of them imports itself.
@@ -1691,7 +1702,7 @@ impl<'a> Pass<'a> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         root.text().to_string().hash(&mut hasher);
-        Pass {
+        let mut pass = Pass {
             script: format!("{:08x}", hasher.finish() as u32),
             catalog,
             library,
@@ -1738,6 +1749,10 @@ impl<'a> Pass<'a> {
             temp_tables: Vec::new(),
             functions: Vec::new(),
             constants: Vec::new(),
+            imports: Vec::new(),
+            pending: Vec::new(),
+            resolving: Vec::new(),
+            resolved: script::Resolved::default(),
             params: Vec::new(),
             module_context: Vec::new(),
             importing: Vec::new(),
@@ -1755,7 +1770,9 @@ impl<'a> Pass<'a> {
             group_rows: Vec::new(),
             if_references: Vec::new(),
             ended_vars: Vec::new(),
-        }
+        };
+        pass.import_prelude(None);
+        pass
     }
 }
 

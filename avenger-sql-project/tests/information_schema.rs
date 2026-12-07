@@ -41,10 +41,10 @@ CREATE TEMP TABLE hidden AS (FROM shop.sales)",
     (
         "modules/util.av.sqlm",
         "MODULE util OPTIONS (description = 'Helpers');
-CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles');
+CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles', examples = [('twice(2)', '4')]);
 CREATE PUBLIC FUNCTION add_any(x ANY TYPE, y ANY TYPE) AS (x + y);
 CREATE PUBLIC AGGREGATE FUNCTION total(x FLOAT64) AS (SUM(x));
-CREATE PUBLIC FUNCTION change(v FLOAT64, n INT64 NOT AGGREGATE) OVER w AS (v - LAG(v, n) OVER w) OPTIONS (mark_window = 'series');
+CREATE PUBLIC FUNCTION change(v FLOAT64, n INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (v - LAG(v, n) OVER w) OPTIONS (mark_window = 'series');
 CREATE PUBLIC TABLE FUNCTION above(t ANY TABLE, n INT64) AS (FROM t |> WHERE amount > n);
 CREATE PRIVATE FUNCTION secret() AS (1);
 CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten');
@@ -105,13 +105,27 @@ async fn table(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
         .collect()
 }
 
+/// The rows of [`table`] of the module `util`.
+async fn util(tables: &[Table], name: &str, columns: &[usize]) -> Vec<String> {
+    let rows = rows(tables, name).await.into_iter();
+    (rows.filter(|row| row[1] == "util"))
+        .map(|row| {
+            let values: Vec<&str> = columns.iter().map(|&index| row[index].as_str()).collect();
+            values.join(" | ")
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn the_tables_hold_the_definitions_of_the_data_scripts() {
     let root = tempfile::tempdir().unwrap();
     let InformationSchema { tables, schemas } = tables(root.path()).await;
     // The schemas of the rows, which a path of a schema's INFORMATION_SCHEMA names: the
-    // schemas of SCHEMATA and the modules.
-    assert_eq!(schemas, ["shop", "public", "util"]);
+    // schemas of SCHEMATA and the modules, with the standard modules.
+    assert_eq!(
+        schemas,
+        ["shop", "public", "util", "avenger.stack", "avenger.prelude"]
+    );
     let names: Vec<String> = tables.iter().map(|table| table.names.join(".")).collect();
     assert_eq!(
         names,
@@ -215,17 +229,17 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     let root = tempfile::tempdir().unwrap();
     let tables = tables(root.path()).await.tables;
     assert_eq!(
-        table(&tables, "MODULES", &[0, 1, 2, 3]).await,
+        util(&tables, "MODULES", &[0, 1, 2, 3]).await,
         ["info-test | util | modules/util.av.sqlm | MODULE util OPTIONS (description = 'Helpers')"]
     );
     assert_eq!(
-        table(&tables, "MODULE_OPTIONS", &[1, 2, 3, 4]).await,
+        util(&tables, "MODULE_OPTIONS", &[1, 2, 3, 4]).await,
         [r#"util | description | STRING | "Helpers""#]
     );
     // The type of a function with parameters of types, as the analysis infers it, also of a window
     // function, and none of a function of `ANY TYPE` or of a table function. No row of a private function.
     assert_eq!(
-        table(&tables, "ROUTINES", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).await,
+        util(&tables, "ROUTINES", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).await,
         [
             "info-test | util | twice | info-test | util | twice | FUNCTION | INT64 | SQL | x * 2 | -",
             "info-test | util | add_any | info-test | util | add_any | FUNCTION | - | SQL | x + y | -",
@@ -236,17 +250,19 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     );
     assert_eq!(
         rows(&tables, "ROUTINES").await[0][11],
-        "CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles')"
+        "CREATE PUBLIC FUNCTION twice(x INT64) AS (x * 2) OPTIONS (description = 'Doubles', examples = [('twice(2)', '4')])"
     );
     assert_eq!(
-        table(&tables, "ROUTINE_OPTIONS", &[2, 3, 4, 5]).await,
+        util(&tables, "ROUTINE_OPTIONS", &[2, 3, 4, 5]).await,
         [
             r#"twice | description | STRING | "Doubles""#,
+            r#"twice | examples | ARRAY<STRUCT<STRING, STRING>> | [("twice(2)", "4")]"#,
+            // A parameter's options are no options of its function.
             r#"change | mark_window | STRING | "series""#,
         ]
     );
     assert_eq!(
-        table(&tables, "PARAMETERS", &[2, 3, 4, 5, 6]).await,
+        util(&tables, "PARAMETERS", &[2, 3, 4, 5, 6]).await,
         [
             "twice | 0 | YES | - | INT64",
             "twice | 1 | NO | x | INT64",
@@ -265,11 +281,37 @@ async fn the_tables_hold_the_public_definitions_of_the_modules() {
     );
     // No row of a private constant.
     assert_eq!(
-        table(&tables, "CONSTANTS", &[0, 1, 2, 3, 4, 5]).await,
+        util(&tables, "CONSTANTS", &[0, 1, 2, 3, 4, 5]).await,
         ["info-test | util | ten | INT64 | 10 | CREATE PUBLIC CONSTANT ten = 10 OPTIONS (description = 'Ten')"]
     );
     assert_eq!(
-        table(&tables, "CONSTANT_OPTIONS", &[2, 3, 4, 5]).await,
+        util(&tables, "CONSTANT_OPTIONS", &[2, 3, 4, 5]).await,
         [r#"ten | description | STRING | "Ten""#]
     );
+}
+
+#[tokio::test]
+async fn the_tables_hold_the_public_definitions_of_the_standard_modules() {
+    let root = tempfile::tempdir().unwrap();
+    let tables = tables(root.path()).await.tables;
+    let standard = |rows: Vec<String>| -> Vec<String> {
+        (rows.into_iter())
+            .filter(|row| row.contains("avenger."))
+            .collect()
+    };
+    // A standard module has no file.
+    assert_eq!(
+        standard(table(&tables, "MODULES", &[0, 1, 2]).await),
+        [
+            "info-test | avenger.prelude | -",
+            "info-test | avenger.stack | -"
+        ]
+    );
+    // A routine has its rows in the module that defines it, and not in the prelude that imports it.
+    assert_eq!(
+        standard(table(&tables, "ROUTINES", &[1, 2, 6, 7]).await),
+        ["avenger.stack | stack | WINDOW FUNCTION | STRUCT<start FLOAT64, end FLOAT64>"]
+    );
+    let parameters = standard(table(&tables, "PARAMETERS", &[1, 2, 3, 5]).await);
+    assert_eq!(parameters[1], "avenger.stack | stack | 1 | value");
 }

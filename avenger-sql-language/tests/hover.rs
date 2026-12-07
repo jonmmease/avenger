@@ -161,10 +161,7 @@ fn hover_shows_the_parameter_of_an_argument_name() {
     let document = document(TEXT);
     let (range, markdown) = hover(&document, "offset =>", 0).unwrap();
     assert_eq!(range, "offset");
-    assert!(
-        markdown.starts_with("```googlesql\noffset => "),
-        "{markdown}"
-    );
+    assert!(markdown.starts_with("```googlesql\noffset: "), "{markdown}");
     assert!(
         markdown.contains("```\n\nA parameter of `stack`: "),
         "{markdown}"
@@ -551,5 +548,26 @@ FROM penguins
         "```googlesql\nCREATE TEMP FUNCTION running(v FLOAT64) OVER w\n```\n\nA temporary \
          function. In a mark's channel, a call without `OVER` takes `OVER series`. In a mark's \
          channel, its argument for `v` titles a call."
+    );
+}
+
+#[test]
+fn hover_of_a_temporary_function_documents_its_parameters_options() {
+    let document = document(
+        "CREATE TEMP FUNCTION shift(
+    x INT64,
+    step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves'),
+) OPTIONS (description = 'Moves x') AS (x);
+FROM penguins |> SELECT shift(1, 'up') AS y",
+    );
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (_, markdown) = hover(&document, "shift", 1).unwrap();
+    assert_eq!(
+        markdown,
+        "```googlesql\nCREATE TEMP FUNCTION shift(x INT64, step STRING DEFAULT 'none') OPTIONS (description = 'Moves x')\n```\n\nMoves x\n\n+ `step`: How x moves\n\n  Values: 'none', 'up'\n\nA temporary function."
     );
 }

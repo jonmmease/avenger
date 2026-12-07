@@ -337,6 +337,9 @@ fn defines(stmt: &ast::Stmt) -> Vec<(Kind, String)> {
     };
     let defined = |name: Option<String>| (name.into_iter()).map(|name| (Kind::Defined, name));
     match stmt {
+        // An import of all of a module's items binds the names that the module gives, which the
+        // script's text doesn't tell, so the parts take it to define none.
+        ast::Stmt::ImportStmt(import) if import.star().is_some() => Vec::new(),
         ast::Stmt::ImportStmt(import) => {
             let alias = (import.alias().and_then(|alias| alias.name()))
                 .and_then(|name| name.text())

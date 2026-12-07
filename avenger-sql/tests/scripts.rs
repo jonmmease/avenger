@@ -319,10 +319,14 @@ fn window_functions_check_their_bodies_and_their_calls() {
         call("FROM t |> SELECT g(x) OVER (ORDER BY x)"),
         "Function g is not a window function, so it takes no OVER"
     );
-    assert_eq!(
-        call("FROM t |> SELECT pct_change(x, x) OVER (ORDER BY x)"),
-        "The argument periods of pct_change is a constant"
-    );
+    // A `NOT AGGREGATE` argument is one value for the call, and a cast of a column is none.
+    for argument in ["x", "CAST(x AS INT64)"] {
+        assert_eq!(
+            call(&format!("FROM t |> SELECT pct_change(x, {argument}) OVER (ORDER BY x)")),
+            "The argument periods of pct_change takes one value for the call: a literal, a variable, or a query parameter",
+            "{argument}"
+        );
+    }
     assert_eq!(
         call("FROM t |> SELECT pct_change(x, 1) OVER ()"),
         "In pct_change: Window ORDER BY is required for analytic function LAG"
@@ -347,6 +351,35 @@ fn window_functions_check_their_bodies_and_their_calls() {
             FROM t |> SELECT running(x)"
         ),
         "Window function running takes OVER"
+    );
+    // Whether the OVER of a call takes an ORDER BY.
+    let running = |need: &str, over: &str| {
+        error(&format!(
+            "CREATE TEMP FUNCTION running(v INT64) OVER w
+                AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW))
+                OPTIONS (order_by = '{need}');
+            FROM t |> SELECT running(x) OVER ({over})"
+        ))
+    };
+    assert_eq!(
+        running("required", "PARTITION BY s"),
+        "Window ORDER BY is required for analytic function running"
+    );
+    assert_eq!(
+        running("forbidden", "ORDER BY x"),
+        "Window ORDER BY is not allowed for analytic function running"
+    );
+    assert_eq!(
+        error("CREATE TEMP FUNCTION g(v INT64) AS (v + 1) OPTIONS (order_by = 'required')"),
+        "order_by is an option of a window function, whose parameters an OVER and the name of its window follow"
+    );
+    assert_eq!(
+        error("CREATE TEMP FUNCTION f(v INT64) OVER w AS (v) OPTIONS (order_by = 'rows')"),
+        "Unknown order_by 'rows': it is one of required, allowed, forbidden"
+    );
+    assert_eq!(
+        error("FROM t |> SELECT stack(x) OVER (PARTITION BY s)"),
+        "Window ORDER BY is required for analytic function stack"
     );
     // The parameter whose argument titles a call in a mark's channel.
     assert_eq!(
@@ -538,4 +571,1357 @@ CREATE PUBLIC CONSTANT name = 'wrapper';
         messages,
         ["In module ping: In module pong: Module ping imports itself: ping imports pong imports ping"]
     );
+}
+
+/// The modules of the tests of the names that scripts and module bodies read.
+const DEEP: &str = "MODULE deep;
+CREATE PUBLIC FUNCTION f(x INT64) AS (x + 1);
+CREATE PUBLIC CONSTANT dk = 100;
+";
+
+const MID: &str = "MODULE mid;
+IMPORT MODULE deep;
+CREATE PRIVATE FUNCTION priv(x INT64) AS (x * 10);
+CREATE PUBLIC FUNCTION pub(x INT64) AS (priv(x) + deep.f(0));
+CREATE PRIVATE CONSTANT k = 5;
+CREATE PUBLIC CONSTANT pk = 6;
+";
+
+const SCALES: &str = "MODULE lib.scales;
+CREATE PUBLIC FUNCTION s(x INT64) AS (x * 3);
+";
+
+/// The catalog of the tests of names: `deep`, `mid`, `lib.scales`, and the modules `extra` names
+/// by their paths.
+fn names_catalog(extra: &[(&str, &str)]) -> MemoryCatalog {
+    let mut catalog = pass::catalog()
+        .with_module(&["deep"], DEEP)
+        .with_module(&["mid"], MID)
+        .with_module(&["lib", "scales"], SCALES);
+    for (path, text) in extra {
+        let names: Vec<&str> = path.split('.').collect();
+        catalog = catalog.with_module(&names, text);
+    }
+    catalog
+}
+
+/// The value of the one row and column of `text`, a script that reads the modules `extra`.
+async fn names_value(extra: &[(&str, &str)], text: &str) -> String {
+    let catalog = names_catalog(extra);
+    let batches = pass::run_in(&pass::session(), &catalog, text)
+        .await
+        .unwrap_or_else(|errors| panic!("{text}: {errors:?}"));
+    let table = datafusion::arrow::util::pretty::pretty_format_batches(&batches)
+        .unwrap()
+        .to_string();
+    let values = values(&table);
+    assert_eq!(values.len(), 1, "{text}: {table}");
+    values[0].clone()
+}
+
+/// The message and the help of the first error of `text`, a script that reads the modules
+/// `extra`.
+fn names_error(extra: &[(&str, &str)], text: &str) -> (String, Option<String>) {
+    let analysis = pass::analysis_in(&names_catalog(extra), text);
+    let diagnostic =
+        (analysis.diagnostics.first()).unwrap_or_else(|| panic!("{text} has no error"));
+    (diagnostic.message.clone(), diagnostic.help.clone())
+}
+
+#[test]
+fn the_aliases_of_a_scope_are_unique() {
+    let (message, help) = names_error(
+        &[],
+        "IMPORT MODULE mid AS x; IMPORT MODULE deep AS x; FROM UNNEST([1]) AS y |> SELECT x.f(1) AS v",
+    );
+    assert_eq!(
+        message,
+        "IMPORT MODULE statements must have unique aliases, but found duplicate alias x"
+    );
+    assert_eq!(
+        help.as_deref(),
+        Some("`x` already names the import of the module mid")
+    );
+    // One module twice under one alias, in a script and in a module.
+    let (message, _) = names_error(
+        &[],
+        "IMPORT MODULE mid; IMPORT MODULE mid; FROM UNNEST([1]) AS y |> SELECT mid.pub(1) AS v",
+    );
+    assert_eq!(
+        message,
+        "IMPORT MODULE statements must have unique aliases, but found duplicate alias mid"
+    );
+    let al3 = "MODULE al3;\nIMPORT MODULE deep AS d;\nIMPORT MODULE mid AS d;\nCREATE PUBLIC FUNCTION g() AS (1);\n";
+    let (message, _) = names_error(
+        &[("al3", al3)],
+        "IMPORT MODULE al3; FROM UNNEST([1]) AS y |> SELECT al3.g() AS v",
+    );
+    assert_eq!(
+        message,
+        "In module al3: IMPORT MODULE statements must have unique aliases, but found duplicate alias d"
+    );
+}
+
+#[tokio::test]
+async fn a_module_imported_directly_and_through_another_is_one_module() {
+    let value = names_value(
+        &[],
+        "IMPORT MODULE mid; IMPORT MODULE deep; FROM UNNEST([1]) AS y |> SELECT mid.pub(1) + deep.f(1) AS v",
+    )
+    .await;
+    assert_eq!(value, "13");
+}
+
+#[test]
+fn the_constants_and_functions_of_a_module_are_unique() {
+    let cases = [
+        (
+            "MODULE m;\nCREATE PUBLIC CONSTANT c = 1;\nCREATE PUBLIC CONSTANT c = 2;\n",
+            "m.c",
+            "In module m: Constants must have unique names, but found duplicate name c",
+        ),
+        (
+            "MODULE m;\nCREATE PUBLIC CONSTANT c = 1;\nCREATE PUBLIC CONSTANT C = 2;\n",
+            "m.c",
+            "In module m: Constants must have unique names, but found duplicate name C",
+        ),
+        (
+            "MODULE m;\nIMPORT MODULE deep AS c;\nCREATE PUBLIC CONSTANT c = 1;\n",
+            "m.c",
+            "In module m: Named constant 'c' conflicts with an imported module with the same alias",
+        ),
+        (
+            "MODULE m;\nCREATE PUBLIC CONSTANT c = 1;\nIMPORT MODULE deep AS c;\n",
+            "m.c",
+            "In module m: Module name 'c' conflicts with a named constant with the same name",
+        ),
+        (
+            "MODULE m;\nCREATE PUBLIC FUNCTION f() AS (1);\nCREATE PRIVATE FUNCTION f() AS (2);\n",
+            "m.f()",
+            "In module m: Modules do not support function overloads yet but found multiple CREATE FUNCTION statements for function f",
+        ),
+        (
+            "MODULE m;\nCREATE PUBLIC FUNCTION f() AS (1);\nCREATE PUBLIC FUNCTION F() AS (2);\n",
+            "m.f()",
+            "In module m: Modules do not support function overloads yet but found multiple CREATE FUNCTION statements for function F",
+        ),
+    ];
+    for (module, read, expected) in cases {
+        let script = format!("IMPORT MODULE m; FROM UNNEST([1]) AS y |> SELECT {read} AS v");
+        let (message, _) = names_error(&[("m", module)], &script);
+        assert_eq!(message, expected, "{module}");
+    }
+}
+
+/// A case of the names that a script reads: what it tests, its modules beside those of
+/// `names_catalog`, its script, and its value or its first error.
+type Case = (
+    &'static str,
+    Modules,
+    &'static str,
+    Result<&'static str, &'static str>,
+);
+
+/// Modules by their paths.
+type Modules = &'static [(&'static str, &'static str)];
+
+/// The cases where a body or a script reads an item of another scope, which the scope hides.
+const HIDDEN: &[Case] = &[
+    (
+        "body calls a script function",
+        &[
+            ("user3", "MODULE user3;\nCREATE PUBLIC FUNCTION u(x INT64) AS (onlyscript(x));\n"),
+        ],
+        "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE user3; FROM UNNEST([1]) |> SELECT user3.u(1) AS v",
+        Err("In module user3: Function not found: onlyscript"),
+    ),
+    (
+        "body calls ABS, script defines abs",
+        &[
+            ("ab", "MODULE ab;\nCREATE PUBLIC FUNCTION a(x INT64) AS (ABS(x));\n"),
+        ],
+        "CREATE TEMP FUNCTION abs(x INT64) AS (x * 100); IMPORT MODULE ab; FROM UNNEST([1]) |> SELECT ab.a(-2) AS v",
+        Ok("2"),
+    ),
+    (
+        "body calls a module that only the script imports, imported first",
+        &[
+            ("user2", "MODULE user2;\nCREATE PUBLIC FUNCTION u(x INT64) AS (deep.f(x));\n"),
+        ],
+        "IMPORT MODULE deep; IMPORT MODULE user2; FROM UNNEST([1]) |> SELECT user2.u(1) AS v",
+        Err("In module user2: Function not found: deep.f"),
+    ),
+    (
+        "body calls a module that only the script imports, imported after",
+        &[
+            ("user2", "MODULE user2;\nCREATE PUBLIC FUNCTION u(x INT64) AS (deep.f(x));\n"),
+        ],
+        "IMPORT MODULE user2; IMPORT MODULE deep; FROM UNNEST([1]) |> SELECT user2.u(1) AS v",
+        Err("In module user2: Function not found: deep.f"),
+    ),
+    (
+        "body calls a private function of the module that calls it",
+        &[
+            ("callee", "MODULE callee;\nCREATE PUBLIC FUNCTION h(x INT64) AS (helper(x));\n"),
+            ("caller", "MODULE caller;\nCREATE PRIVATE FUNCTION helper(x INT64) AS (x * 1000);\nIMPORT MODULE callee;\nCREATE PUBLIC FUNCTION g(x INT64) AS (callee.h(x));\n"),
+        ],
+        "IMPORT MODULE caller; FROM UNNEST([1]) |> SELECT caller.g(2) AS v",
+        Err("In module caller: In module callee: Function not found: helper"),
+    ),
+    (
+        "body calls an import's private function",
+        &[
+            ("top", "MODULE top;\nIMPORT MODULE mid;\nCREATE PUBLIC FUNCTION t(x INT64) AS (mid.priv(x));\n"),
+        ],
+        "IMPORT MODULE top; FROM UNNEST([1]) |> SELECT top.t(1) AS v",
+        Err("In module top: Function not found: mid.priv"),
+    ),
+    (
+        "body reads an import's private constant",
+        &[
+            ("top", "MODULE top;\nIMPORT MODULE mid;\nCREATE PUBLIC FUNCTION t(x INT64) AS (x + mid.k);\n"),
+        ],
+        "IMPORT MODULE top; FROM UNNEST([1]) |> SELECT top.t(1) AS v",
+        Err("In module top: Unrecognized name: mid"),
+    ),
+    (
+        "body reaches through an import to a function",
+        &[
+            ("top", "MODULE top;\nIMPORT MODULE mid;\nCREATE PUBLIC FUNCTION t(x INT64) AS (mid.deep.f(x));\n"),
+        ],
+        "IMPORT MODULE top; FROM UNNEST([1]) |> SELECT top.t(1) AS v",
+        Err("In module top: Function not found: mid.deep.f"),
+    ),
+    (
+        "body reaches through an import to a constant",
+        &[
+            ("top", "MODULE top;\nIMPORT MODULE mid;\nCREATE PUBLIC FUNCTION t(x INT64) AS (x + mid.deep.dk);\n"),
+        ],
+        "IMPORT MODULE top; FROM UNNEST([1]) |> SELECT top.t(1) AS v",
+        Err("In module top: Unrecognized name: mid"),
+    ),
+    (
+        "script reaches through an import to a function",
+        &[],
+        "IMPORT MODULE mid; FROM UNNEST([1]) |> SELECT mid.deep.f(1) AS v",
+        Err("Function not found: mid.deep.f"),
+    ),
+    (
+        "script reaches through an import to a constant",
+        &[],
+        "IMPORT MODULE mid; FROM UNNEST([1]) |> SELECT mid.deep.dk AS v",
+        Err("Unrecognized name: mid"),
+    ),
+    (
+        "body names its own function with its module",
+        &[
+            ("selfq", "MODULE selfq;\nCREATE PUBLIC FUNCTION a() AS (1);\nCREATE PUBLIC FUNCTION b() AS (selfq.a() + 1);\n"),
+        ],
+        "IMPORT MODULE selfq; FROM UNNEST([1]) |> SELECT selfq.b() AS v",
+        Err("In module selfq: Function not found: selfq.a"),
+    ),
+    (
+        "module function named as a built-in, body calls it qualified",
+        &[
+            ("qabs", "MODULE qabs;\nCREATE PUBLIC FUNCTION abs(x INT64) AS (x * 100);\nCREATE PUBLIC FUNCTION a(x INT64) AS (qabs.abs(x));\n"),
+        ],
+        "IMPORT MODULE qabs; FROM UNNEST([1]) |> SELECT qabs.a(-2) AS v",
+        Err("In module qabs: Function not found: qabs.abs"),
+    ),
+    (
+        "body names its own constant with its module",
+        &[
+            ("selfc", "MODULE selfc;\nCREATE PUBLIC CONSTANT c = 2;\nCREATE PUBLIC FUNCTION g() AS (selfc.c);\n"),
+        ],
+        "IMPORT MODULE selfc; FROM UNNEST([1]) |> SELECT selfc.g() AS v",
+        Err("In module selfc: Unrecognized name: selfc"),
+    ),
+    (
+        "table function body reads an import's private table function",
+        &[
+            ("tm", "MODULE tm;\nCREATE PRIVATE TABLE FUNCTION tp(n INT64) AS (FROM UNNEST([1]) |> SELECT n AS v);\nCREATE PUBLIC TABLE FUNCTION tq(n INT64) AS (FROM UNNEST([1]) |> SELECT n + 1 AS v);\n"),
+            ("tt", "MODULE tt;\nIMPORT MODULE tm;\nCREATE PUBLIC TABLE FUNCTION t(n INT64) AS (FROM tm.tp(n) |> SELECT v);\n"),
+        ],
+        "IMPORT MODULE tt; FROM tt.t(3) |> SELECT v",
+        Err("In module tt: Table-valued function not found: tm.tp"),
+    ),
+    (
+        "table function body reaches through an import",
+        &[
+            ("tm", "MODULE tm;\nCREATE PUBLIC TABLE FUNCTION tq(n INT64) AS (FROM UNNEST([1]) |> SELECT n + 1 AS v);\n"),
+            ("tmid", "MODULE tmid;\nIMPORT MODULE tm;\nCREATE PUBLIC FUNCTION x() AS (1);\n"),
+            ("tt2", "MODULE tt2;\nIMPORT MODULE tmid;\nCREATE PUBLIC TABLE FUNCTION t(n INT64) AS (FROM tmid.tm.tq(n) |> SELECT v);\n"),
+        ],
+        "IMPORT MODULE tt2; FROM tt2.t(3) |> SELECT v",
+        Err("In module tt2: Table-valued function not found: tmid.tm.tq"),
+    ),
+    (
+        "script reaches through an import to a table function",
+        &[
+            ("tm", "MODULE tm;\nCREATE PUBLIC TABLE FUNCTION tq(n INT64) AS (FROM UNNEST([1]) |> SELECT n + 1 AS v);\n"),
+            ("tmid", "MODULE tmid;\nIMPORT MODULE tm;\nCREATE PUBLIC FUNCTION x() AS (1);\n"),
+        ],
+        "IMPORT MODULE tmid; FROM tmid.tm.tq(3) |> SELECT v",
+        Err("Table-valued function not found: tmid.tm.tq"),
+    ),
+    (
+        "table function body calls a private table function of the module that calls it",
+        &[
+            ("tcallee", "MODULE tcallee;\nCREATE PUBLIC TABLE FUNCTION h(n INT64) AS (FROM helper(n) |> SELECT v);\n"),
+            ("tcaller", "MODULE tcaller;\nCREATE PRIVATE TABLE FUNCTION helper(n INT64) AS (FROM UNNEST([1]) |> SELECT n * 1000 AS v);\nIMPORT MODULE tcallee;\nCREATE PUBLIC TABLE FUNCTION g(n INT64) AS (FROM tcallee.h(n) |> SELECT v);\n"),
+        ],
+        "IMPORT MODULE tcaller; FROM tcaller.g(2) |> SELECT v",
+        Err("In module tcaller: In module tcallee: Table-valued function not found: helper"),
+    ),
+    (
+        "table function body calls a script function",
+        &[
+            ("ts", "MODULE ts;\nCREATE PUBLIC TABLE FUNCTION t(n INT64) AS (FROM UNNEST([1]) |> SELECT onlyscript(n) AS v);\n"),
+        ],
+        "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE ts; FROM ts.t(1) |> SELECT v",
+        Err("In module ts: Function not found: onlyscript"),
+    ),
+    (
+        "window function body calls an import's private function",
+        &[
+            ("wm", "MODULE wm;\nIMPORT MODULE mid;\nCREATE PUBLIC FUNCTION w(x INT64) OVER win AS (SUM(mid.priv(x)) OVER (win ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));\n"),
+        ],
+        "IMPORT MODULE wm; FROM UNNEST([1, 2]) AS x |> SELECT wm.w(x) OVER () AS v",
+        Err("In module wm: Function not found: mid.priv"),
+    ),
+    (
+        "window function body calls a script function",
+        &[
+            ("wm2", "MODULE wm2;\nCREATE PUBLIC FUNCTION w(x INT64) OVER win AS (SUM(onlyscript(x)) OVER (win ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));\n"),
+        ],
+        "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE wm2; FROM UNNEST([1, 2]) AS x |> SELECT wm2.w(x) OVER () AS v",
+        Err("In module wm2: Function not found: onlyscript"),
+    ),
+    (
+        "window function body calls a private function of the module that calls it",
+        &[
+            ("wcallee", "MODULE wcallee;\nCREATE PUBLIC FUNCTION h(x INT64) OVER win AS (SUM(helper(x)) OVER (win ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));\n"),
+            ("wcaller", "MODULE wcaller;\nCREATE PRIVATE FUNCTION helper(x INT64) AS (x * 1000);\nIMPORT MODULE wcallee;\nCREATE PUBLIC FUNCTION g(x INT64) OVER win AS (wcallee.h(x) OVER win);\n"),
+        ],
+        "IMPORT MODULE wcaller; FROM UNNEST([1, 2]) AS x |> SELECT wcaller.g(x) OVER () AS v",
+        Err("In module wcaller: In module wcallee: Function not found: helper"),
+    ),
+    (
+        "aggregate function body calls an import's private function",
+        &[
+            ("am", "MODULE am;\nIMPORT MODULE mid;\nCREATE PUBLIC AGGREGATE FUNCTION s(x INT64) AS (SUM(mid.priv(x)));\n"),
+        ],
+        "IMPORT MODULE am; FROM UNNEST([1, 2]) AS x |> AGGREGATE am.s(x) AS v",
+        Err("In module am: Function not found: mid.priv"),
+    ),
+    (
+        "aggregate function body calls a script function",
+        &[
+            ("am2", "MODULE am2;\nCREATE PUBLIC AGGREGATE FUNCTION s(x INT64) AS (SUM(onlyscript(x)));\n"),
+        ],
+        "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE am2; FROM UNNEST([1, 2]) AS x |> AGGREGATE am2.s(x) AS v",
+        Err("In module am2: Function not found: onlyscript"),
+    ),
+    (
+        "aggregate function body reaches through its import",
+        &[
+            ("am3", "MODULE am3;\nIMPORT MODULE mid;\nCREATE PUBLIC AGGREGATE FUNCTION s(x INT64) AS (SUM(mid.deep.f(x)));\n"),
+        ],
+        "IMPORT MODULE am3; FROM UNNEST([1, 2]) AS x |> AGGREGATE am3.s(x) AS v",
+        Err("In module am3: Function not found: mid.deep.f"),
+    ),
+];
+
+/// The forms whose results the scope of a body keeps.
+const KEPT: &[Case] = &[
+    (
+        "dotted path, default alias",
+        &[],
+        "IMPORT MODULE lib.scales; FROM UNNEST([1]) |> SELECT scales.s(1) AS v",
+        Ok("3"),
+    ),
+    (
+        "dotted path with an alias",
+        &[],
+        "IMPORT MODULE lib.scales AS sc; FROM UNNEST([1]) |> SELECT sc.s(1) AS v",
+        Ok("3"),
+    ),
+    (
+        "one module under two aliases",
+        &[],
+        "IMPORT MODULE lib.scales AS a1; IMPORT MODULE lib.scales AS a2; FROM UNNEST([1]) |> SELECT a1.s(1) + a2.s(2) AS v",
+        Ok("9"),
+    ),
+    (
+        "names ignore case",
+        &[],
+        "IMPORT MODULE MID; FROM UNNEST([1]) |> SELECT Mid.PUB(1) AS v",
+        Ok("11"),
+    ),
+    (
+        "quoted alias with a dot",
+        &[],
+        "IMPORT MODULE lib.scales AS `a.b`; FROM UNNEST([1]) |> SELECT `a.b`.s(1) AS v",
+        Ok("3"),
+    ),
+    // Each import has its own key, so the alias `x.y` and the alias `y` of the import `x` reach
+    // different modules.
+    (
+        "quoted alias with a dot beside an alias of an import's import",
+        &[
+            ("wrap", "MODULE wrap;\nIMPORT MODULE lib.scales AS y;\nCREATE PUBLIC FUNCTION h() AS (y.s(1));\n"),
+            ("qa", "MODULE qa;\nIMPORT MODULE deep AS `x.y`;\nIMPORT MODULE wrap AS x;\nCREATE PUBLIC FUNCTION g() AS (`x.y`.f(1) + x.h());\n"),
+        ],
+        "IMPORT MODULE qa; FROM UNNEST([1]) |> SELECT qa.g() AS v",
+        Ok("5"),
+    ),
+    (
+        "range variable named as a module, field named as its constant",
+        &[],
+        "IMPORT MODULE mid; FROM UNNEST([STRUCT(1 AS pk)]) AS mid |> SELECT mid.pk AS v",
+        Ok("1"),
+    ),
+    (
+        "column named as a module alias",
+        &[],
+        "IMPORT MODULE mid; FROM UNNEST([1]) |> SELECT STRUCT(1 AS pk) AS mid |> SELECT mid.pk AS v",
+        Ok("1"),
+    ),
+    (
+        "module function named as a built-in, unqualified call",
+        &[
+            ("myabs", "MODULE myabs;\nCREATE PUBLIC FUNCTION abs(x INT64) AS (x * 100);\n"),
+        ],
+        "IMPORT MODULE myabs; FROM UNNEST([1]) |> SELECT abs(-2) AS v",
+        Ok("2"),
+    ),
+    (
+        "module function named as a built-in, qualified call",
+        &[
+            ("myabs", "MODULE myabs;\nCREATE PUBLIC FUNCTION abs(x INT64) AS (x * 100);\n"),
+        ],
+        "IMPORT MODULE myabs; FROM UNNEST([1]) |> SELECT myabs.abs(-2) AS v",
+        Ok("-200"),
+    ),
+    (
+        "script function named as a built-in",
+        &[],
+        "CREATE TEMP FUNCTION abs(x INT64) AS (x * 100); FROM UNNEST([1]) |> SELECT abs(-2) AS v",
+        Ok("-200"),
+    ),
+    (
+        "body calls abs, its module defines abs",
+        &[
+            ("ownabs", "MODULE ownabs;\nCREATE PRIVATE FUNCTION abs(x INT64) AS (x * 100);\nCREATE PUBLIC FUNCTION a(x INT64) AS (abs(x));\n"),
+        ],
+        "IMPORT MODULE ownabs; FROM UNNEST([1]) |> SELECT ownabs.a(-2) AS v",
+        Ok("-200"),
+    ),
+    (
+        "parameter named as its module's constant",
+        &[
+            ("pc", "MODULE pc;\nCREATE PRIVATE CONSTANT c = 2;\nCREATE PUBLIC FUNCTION g(c INT64) AS (c);\n"),
+        ],
+        "IMPORT MODULE pc; FROM UNNEST([1]) |> SELECT pc.g(5) AS v",
+        Ok("5"),
+    ),
+    (
+        "two imports of one module",
+        &[
+            ("da", "MODULE da;\nIMPORT MODULE deep;\nCREATE PUBLIC FUNCTION a() AS (deep.f(1));\n"),
+            ("db", "MODULE db;\nIMPORT MODULE deep;\nCREATE PUBLIC FUNCTION b() AS (deep.f(2));\n"),
+            ("dtop", "MODULE dtop;\nIMPORT MODULE da;\nIMPORT MODULE db;\nCREATE PUBLIC FUNCTION t() AS (da.a() + db.b());\n"),
+        ],
+        "IMPORT MODULE dtop; FROM UNNEST([1]) |> SELECT dtop.t() AS v",
+        Ok("5"),
+    ),
+    (
+        "import alias equal to a function of the module",
+        &[
+            ("clash", "MODULE clash;\nIMPORT MODULE deep AS f;\nCREATE PUBLIC FUNCTION f() AS (1);\nCREATE PUBLIC FUNCTION g() AS (f() + f.f(1));\n"),
+        ],
+        "IMPORT MODULE clash; FROM UNNEST([1]) |> SELECT clash.g() AS v",
+        Ok("3"),
+    ),
+    (
+        "script imports a module and the module that imports it",
+        &[],
+        "IMPORT MODULE mid; IMPORT MODULE deep; FROM UNNEST([1]) |> SELECT mid.pub(1) + deep.f(1) AS v",
+        Ok("13"),
+    ),
+    (
+        "column named as the module's constant in a table function",
+        &[
+            ("colc", "MODULE colc;\nCREATE PRIVATE CONSTANT c = 99;\nCREATE PUBLIC TABLE FUNCTION tv() AS (FROM UNNEST([1]) AS c |> SELECT c AS v);\n"),
+        ],
+        "IMPORT MODULE colc; FROM colc.tv() |> SELECT v",
+        Ok("1"),
+    ),
+    (
+        "nested module imports a sibling by its bare name",
+        &[
+            ("lib.other", "MODULE lib.other;\nIMPORT MODULE scales;\nCREATE PUBLIC FUNCTION o() AS (scales.s(1));\n"),
+        ],
+        "IMPORT MODULE lib.other; FROM UNNEST([1]) |> SELECT other.o() AS v",
+        Err("In module lib.other: Module not found: scales"),
+    ),
+    (
+        "nested module imports a sibling by its full path",
+        &[
+            ("lib.other", "MODULE lib.other;\nIMPORT MODULE lib.scales;\nCREATE PUBLIC FUNCTION o() AS (scales.s(1));\n"),
+        ],
+        "IMPORT MODULE lib.other; FROM UNNEST([1]) |> SELECT other.o() AS v",
+        Ok("3"),
+    ),
+    (
+        "module function named as its module alias",
+        &[
+            ("same", "MODULE same;\nCREATE PUBLIC FUNCTION same() AS (5);\n"),
+        ],
+        "IMPORT MODULE same; FROM UNNEST([1]) |> SELECT same.same() AS v",
+        Ok("5"),
+    ),
+    (
+        "alias shadows a built-in function name",
+        &[],
+        "IMPORT MODULE deep AS abs; FROM UNNEST([1]) |> SELECT abs(-2) + abs.f(1) AS v",
+        Ok("4"),
+    ),
+    (
+        "function and constant of one name",
+        &[
+            ("fc", "MODULE fc;\nCREATE PUBLIC CONSTANT f = 1;\nCREATE PUBLIC FUNCTION f() AS (2);\n"),
+        ],
+        "IMPORT MODULE fc; FROM UNNEST([1]) |> SELECT fc.f + fc.f() AS v",
+        Ok("3"),
+    ),
+    (
+        "full path after an alias",
+        &[],
+        "IMPORT MODULE lib.scales AS sc; FROM UNNEST([1]) |> SELECT lib.scales.s(1) AS v",
+        Err("Function not found: lib.scales.s"),
+    ),
+    (
+        "full path without an alias",
+        &[],
+        "IMPORT MODULE lib.scales; FROM UNNEST([1]) |> SELECT lib.scales.s(1) AS v",
+        Err("Function not found: lib.scales.s"),
+    ),
+    (
+        "script calls a private function",
+        &[],
+        "IMPORT MODULE mid; FROM UNNEST([1]) |> SELECT mid.priv(1) AS v",
+        Err("Function not found: mid.priv"),
+    ),
+    (
+        "script reads a private constant",
+        &[],
+        "IMPORT MODULE mid; FROM UNNEST([1]) |> SELECT mid.k AS v",
+        Err("Unrecognized name: mid"),
+    ),
+    (
+        "script calls a private table function",
+        &[
+            ("tvf2", "MODULE tvf2;\nCREATE PRIVATE TABLE FUNCTION tv(n INT64) AS (FROM UNNEST([1]) |> SELECT n AS v);\n"),
+        ],
+        "IMPORT MODULE tvf2; FROM tvf2.tv(3) |> SELECT v",
+        Err("Table-valued function not found: tvf2.tv"),
+    ),
+    (
+        "body calls an import by its path, not its alias",
+        &[
+            ("al2", "MODULE al2;\nIMPORT MODULE deep AS d;\nCREATE PUBLIC FUNCTION g() AS (deep.f(1));\n"),
+        ],
+        "IMPORT MODULE al2; FROM UNNEST([1]) |> SELECT al2.g() AS v",
+        Err("In module al2: Function not found: deep.f"),
+    ),
+    (
+        "body reads a script variable",
+        &[
+            ("var1", "MODULE var1;\nCREATE PUBLIC FUNCTION g() AS (sv);\n"),
+        ],
+        "DECLARE sv INT64 DEFAULT 4; IMPORT MODULE var1; FROM UNNEST([1]) |> SELECT var1.g() AS v",
+        Err("In module var1: Unrecognized name: sv"),
+    ),
+    (
+        "body reads a script table",
+        &[
+            ("tab1", "MODULE tab1;\nCREATE PUBLIC FUNCTION g() AS ((FROM st |> AGGREGATE COUNT(*) AS c));\n"),
+        ],
+        "CREATE TEMP TABLE st AS (FROM UNNEST([1]) AS a |> SELECT a); IMPORT MODULE tab1; FROM UNNEST([1]) |> SELECT tab1.g() AS v",
+        Err("In module tab1: Table not found: st"),
+    ),
+    (
+        "script function calls a module's private function",
+        &[],
+        "IMPORT MODULE mid; CREATE TEMP FUNCTION t(x INT64) AS (mid.priv(x)); FROM UNNEST([1]) |> SELECT t(1) AS v",
+        Err("Function not found: mid.priv"),
+    ),
+    (
+        "body reads a column of the calling query",
+        &[
+            ("col1", "MODULE col1;\nCREATE PUBLIC FUNCTION g() AS (x);\n"),
+        ],
+        "IMPORT MODULE col1; FROM UNNEST([3]) AS x |> SELECT col1.g() AS v",
+        Err("In module col1: Unrecognized name: x"),
+    ),
+];
+
+async fn check_cases(cases: &[Case]) {
+    for (name, modules, script, expected) in cases {
+        match expected {
+            Ok(value) => assert_eq!(names_value(modules, script).await, *value, "{name}"),
+            Err(message) => assert_eq!(names_error(modules, script).0, *message, "{name}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_body_reads_its_own_scope_and_the_public_items_of_its_direct_imports() {
+    check_cases(HIDDEN).await;
+}
+
+#[tokio::test]
+async fn the_scope_of_a_body_keeps_the_forms_of_imports() {
+    check_cases(KEPT).await;
+}
+
+#[test]
+fn a_hidden_name_has_a_help_of_why() {
+    const TOP: &str =
+        "MODULE top;\nIMPORT MODULE mid;\nCREATE PUBLIC FUNCTION t(x INT64) AS (mid.priv(x));\n";
+    const REACH: &str = "MODULE reach;\nIMPORT MODULE mid;\nCREATE PUBLIC FUNCTION t(x INT64) AS (mid.deep.f(x));\n";
+    const SELFQ: &str = "MODULE selfq;\nCREATE PUBLIC FUNCTION a() AS (1);\nCREATE PUBLIC FUNCTION b() AS (selfq.a());\n";
+    const USER3: &str = "MODULE user3;\nCREATE PUBLIC FUNCTION u(x INT64) AS (onlyscript(x));\n";
+    let cases: [(Modules, &str, &str); 5] = [
+        (&[("top", TOP)], "IMPORT MODULE top; FROM UNNEST([1]) |> SELECT top.t(1) AS v", "`priv` is private to the module `mid`"),
+        (&[("reach", REACH)], "IMPORT MODULE reach; FROM UNNEST([1]) |> SELECT reach.t(1) AS v", "the imports of `mid` are its own: import `deep` to call `deep.f`"),
+        (&[], "IMPORT MODULE mid; FROM UNNEST([1]) |> SELECT mid.deep.dk AS v", "the imports of `mid` are its own: import `deep` to read `deep.dk`"),
+        (&[("selfq", SELFQ)], "IMPORT MODULE selfq; FROM UNNEST([1]) |> SELECT selfq.b() AS v", "a module's function calls its module's functions by their names alone, as `a`"),
+        (&[("user3", USER3)], "CREATE TEMP FUNCTION onlyscript(x INT64) AS (x * 7); IMPORT MODULE user3; FROM UNNEST([1]) |> SELECT user3.u(1) AS v", "a module's function reads only its module, the public items of its imports, and the library"),
+    ];
+    for (modules, script, help) in cases {
+        assert_eq!(
+            names_error(modules, script).1.as_deref(),
+            Some(help),
+            "{script}"
+        );
+    }
+}
+
+/// The cases where a body reads an item that its module defines later, or that reads it back.
+const ORDER_FREE: &[Case] = &[
+    (
+        "body calls a function defined after it",
+        &[
+            ("fwd", "MODULE fwd;\nCREATE PUBLIC FUNCTION b() AS (a() + 1);\nCREATE PUBLIC FUNCTION a() AS (1);\n"),
+        ],
+        "IMPORT MODULE fwd; FROM UNNEST([1]) |> SELECT fwd.b() AS v",
+        Ok("2"),
+    ),
+    (
+        "body reads a constant defined after it",
+        &[
+            ("consf", "MODULE consf;\nCREATE PUBLIC FUNCTION g(x INT64) AS (x + c);\nCREATE PRIVATE CONSTANT c = 2;\n"),
+        ],
+        "IMPORT MODULE consf; FROM UNNEST([1]) |> SELECT consf.g(1) AS v",
+        Ok("3"),
+    ),
+    (
+        "constant reads a later constant",
+        &[
+            ("ccf", "MODULE ccf;\nCREATE PUBLIC CONSTANT b = a + 1;\nCREATE PRIVATE CONSTANT a = 2;\n"),
+        ],
+        "IMPORT MODULE ccf; FROM UNNEST([1]) |> SELECT ccf.b AS v",
+        Ok("3"),
+    ),
+    (
+        "body calls a module that its module imports later",
+        &[
+            ("late", "MODULE late;\nCREATE PUBLIC FUNCTION g() AS (deep.f(1));\nIMPORT MODULE deep;\n"),
+        ],
+        "IMPORT MODULE late; FROM UNNEST([1]) |> SELECT late.g() AS v",
+        Ok("2"),
+    ),
+    (
+        "body calls a built-in name that a later function of its module defines",
+        &[
+            ("lateabs", "MODULE lateabs;\nCREATE PUBLIC FUNCTION g(x INT64) AS (ABS(x));\nCREATE PRIVATE FUNCTION abs(x INT64) AS (x * 100);\n"),
+        ],
+        "IMPORT MODULE lateabs; FROM UNNEST([1]) |> SELECT lateabs.g(-2) AS v",
+        Ok("-200"),
+    ),
+    (
+        "later constant reads a constant named as the caller's parameter",
+        &[
+            ("cp", "MODULE cp;\nCREATE PUBLIC FUNCTION g(a INT64) AS (a + b);\nCREATE PRIVATE CONSTANT b = a + 1;\nCREATE PRIVATE CONSTANT a = 100;\n"),
+        ],
+        "IMPORT MODULE cp; FROM UNNEST([1]) |> SELECT cp.g(1) AS v",
+        Ok("102"),
+    ),
+    ("table function calls a later table function", &[("tfwd", "MODULE tfwd;\nCREATE PUBLIC TABLE FUNCTION t(n INT64) AS (FROM u(n) |> SELECT v + 1 AS v);\nCREATE PRIVATE TABLE FUNCTION u(n INT64) AS (FROM UNNEST([1]) |> SELECT n AS v);\n")], "IMPORT MODULE tfwd; FROM tfwd.t(3) |> SELECT v", Ok("4")),
+    (
+        "recursion in a module",
+        &[
+            ("rec", "MODULE rec;\nCREATE PUBLIC FUNCTION a(x INT64) AS (IF(x <= 0, 0, a(x - 1)));\n"),
+        ],
+        "IMPORT MODULE rec; FROM UNNEST([1]) |> SELECT rec.a(2) AS v",
+        Err("In module rec: The function rec.a is recursive"),
+    ),
+    (
+        "mutual recursion through two functions of a module",
+        &[
+            ("mut", "MODULE mut;\nCREATE PUBLIC FUNCTION a(x INT64) AS (IF(x <= 0, 0, b(x - 1)));\nCREATE PRIVATE FUNCTION b(x INT64) AS (a(x));\n"),
+        ],
+        "IMPORT MODULE mut; FROM UNNEST([1]) |> SELECT mut.a(2) AS v",
+        Err("In module mut: Recursive dependencies detected when resolving function mut.a, which include objects (mut.a, mut.b, mut.a)"),
+    ),
+    (
+        "constants that read each other",
+        &[
+            ("ccyc", "MODULE ccyc;\nCREATE PUBLIC CONSTANT a = b + 1;\nCREATE PRIVATE CONSTANT b = a + 1;\n"),
+        ],
+        "IMPORT MODULE ccyc; FROM UNNEST([1]) |> SELECT ccyc.a AS v",
+        Err("In module ccyc: Recursive dependencies detected when resolving constant ccyc.a, which include objects (ccyc.a, ccyc.b, ccyc.a)"),
+    ),
+    (
+        "function and constant in a cycle",
+        &[
+            ("fcyc", "MODULE fcyc;\nCREATE PUBLIC CONSTANT a = f();\nCREATE PRIVATE FUNCTION f() AS (a + 1);\n"),
+        ],
+        "IMPORT MODULE fcyc; FROM UNNEST([1]) |> SELECT fcyc.a AS v",
+        Err("In module fcyc: Recursive dependencies detected when resolving constant fcyc.a, which include objects (fcyc.a, fcyc.f, fcyc.a)"),
+    ),
+    (
+        "earlier function calls a later function with an error",
+        &[
+            ("lb", "MODULE lb;\nCREATE PUBLIC FUNCTION g() AS (bad() + 1);\nCREATE PRIVATE FUNCTION bad() AS (nosuchfn());\n"),
+        ],
+        "IMPORT MODULE lb; FROM UNNEST([1]) |> SELECT lb.g() AS v",
+        Err("In module lb: Function not found: nosuchfn"),
+    ),
+    ("constant and function of any type in a cycle", &[("tcyc", "MODULE tcyc;\nCREATE PUBLIC CONSTANT a = f(1);\nCREATE PRIVATE FUNCTION f(x ANY TYPE) AS (x + a);\n")], "IMPORT MODULE tcyc; FROM UNNEST([1]) |> SELECT tcyc.a AS v", Err("In module tcyc: In f: Recursive dependencies detected when resolving constant tcyc.a, which include objects (tcyc.a, tcyc.f, tcyc.a)")),
+    ("function of any type calls itself", &[("trec", "MODULE trec;\nCREATE PUBLIC FUNCTION a(x ANY TYPE) AS (IF(x <= 0, 0, a(x - 1)));\n")], "IMPORT MODULE trec; FROM UNNEST([1]) |> SELECT trec.a(2) AS v", Err("In a: The function trec.a is recursive")),
+];
+
+#[tokio::test]
+async fn a_module_reads_its_items_in_any_order() {
+    check_cases(ORDER_FREE).await;
+}
+
+#[test]
+fn an_invalid_item_has_one_error() {
+    for (name, modules, script, expected) in ORDER_FREE {
+        if expected.is_ok() {
+            continue;
+        }
+        let analysis = pass::analysis_in(&names_catalog(modules), script);
+        let messages: Vec<&str> = (analysis.diagnostics.iter())
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages.len(), 1, "{name}: {messages:?}");
+    }
+}
+
+#[test]
+fn a_module_has_the_types_of_functions_that_call_later_items() {
+    use avenger_sql::{
+        analysis::{MemberKind, Options},
+        analyze_module,
+        library::Library,
+    };
+    use datafusion::arrow::datatypes::DataType;
+    let text = "MODULE fwd;
+CREATE PUBLIC FUNCTION b() AS (a() + c);
+CREATE PUBLIC FUNCTION a() AS (1.5);
+CREATE PRIVATE CONSTANT c = d + 1;
+CREATE PRIVATE CONSTANT d = 2;
+";
+    let parse = avenger_sql_syntax::parse_module(text);
+    let analysis = analyze_module(
+        &parse.syntax(),
+        &catalog(),
+        &Library::new(),
+        &Options::default(),
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let members: Vec<(&str, MemberKind, Option<DataType>)> = (analysis.members.iter())
+        .map(|member| (member.name.as_str(), member.kind, member.ty.clone()))
+        .collect();
+    use MemberKind::{Constant, Function};
+    assert_eq!(
+        members,
+        [
+            ("b", Function, Some(DataType::Float64)),
+            ("a", Function, Some(DataType::Float64)),
+            ("c", Constant, Some(DataType::Int64)),
+            ("d", Constant, Some(DataType::Int64)),
+        ]
+    );
+}
+
+/// The analysis of the module `text`.
+fn module_analysis(text: &str) -> avenger_sql::analysis::ModuleAnalysis {
+    use avenger_sql::{analysis::Options, analyze_module, library::Library};
+    let parse = avenger_sql_syntax::parse_module(text);
+    analyze_module(
+        &parse.syntax(),
+        &catalog(),
+        &Library::new(),
+        &Options::default(),
+    )
+}
+
+#[test]
+fn an_item_that_a_call_reads_first_has_its_errors_and_names_at_its_text() {
+    // `t` plans its body at its call in `top`, where it reads `g` first.
+    let text = "MODULE p;
+CREATE PUBLIC FUNCTION top() AS (t(1));
+CREATE PRIVATE FUNCTION t(x ANY TYPE) AS (x + g());
+CREATE PRIVATE FUNCTION g() AS (nope);
+";
+    let analysis = module_analysis(text);
+    let [error] = analysis.diagnostics.as_slice() else {
+        panic!("{:?}", analysis.diagnostics);
+    };
+    assert_eq!(error.message, "Unrecognized name: nope");
+    assert_eq!(&text[error.range], "nope");
+    let text = text.replace("(nope)", "(abs(-2))");
+    let analysis = module_analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let abs = (text.find("abs").unwrap() as u32).into();
+    assert!(
+        (analysis.model.names.iter()).any(|name| name.range.start() == abs),
+        "the model keeps the names of the body of g"
+    );
+}
+
+#[tokio::test]
+async fn a_module_takes_allowed_references_builtin_only() {
+    const BUILTIN: &str = "MODULE gl5;\nCREATE PUBLIC FUNCTION a(x INT64) OPTIONS (allowed_references = 'builtin') AS (ABS(x));\n";
+    let script = "IMPORT MODULE gl5; FROM UNNEST([1]) |> SELECT gl5.a(-2) AS v";
+    assert_eq!(
+        names_value(&[("gl5", BUILTIN)], script).await,
+        "2",
+        "allowed_references builtin, written"
+    );
+    const MODULE: &str = "MODULE gl6 OPTIONS (allowed_references = 'BUILTIN');\nCREATE PUBLIC FUNCTION a() AS (1);\n";
+    let script = "IMPORT MODULE gl6; FROM UNNEST([1]) |> SELECT gl6.a() AS v";
+    assert_eq!(names_value(&[("gl6", MODULE)], script).await, "1");
+    let rejected = "avenger-sql doesn't support BigQuery's option allowed_references: a module's function reads only its module, the public items of its imports, and the library";
+    let global = [
+        "MODULE gl1;\nCREATE PUBLIC FUNCTION u(x INT64) OPTIONS (allowed_references = 'global') AS (x);\n",
+        "MODULE gl1 OPTIONS (allowed_references = 'global');\nCREATE PUBLIC FUNCTION u(x INT64) AS (x);\n",
+    ];
+    for module in global {
+        let script = "IMPORT MODULE gl1; FROM UNNEST([1]) |> SELECT gl1.u(1) AS v";
+        assert_eq!(
+            names_error(&[("gl1", module)], script).0,
+            format!("In module gl1: {rejected}"),
+            "{module}"
+        );
+    }
+    // A table's options have no such option.
+    let (message, _) = names_error(
+        &[],
+        "CREATE TEMP EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'], allowed_references = 'builtin'); FROM t |> SELECT 1 AS a",
+    );
+    assert!(
+        message.starts_with("Unknown option allowed_references"),
+        "{message}"
+    );
+}
+
+/// The functions of the tests of the values of parameters.
+const VALUED: &str = "
+CREATE TEMP FUNCTION shift(x INT64, step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves')) AS (IF(step = 'up', x + 1, x));
+CREATE TEMP FUNCTION lagged(v INT64, k INT64 NOT AGGREGATE OPTIONS (values = [1, 2])) OVER w AS (LAG(v, k) OVER w);
+CREATE TEMP TABLE FUNCTION upto(n INT64 OPTIONS (values = [1, 2])) AS (FROM UNNEST([1, 2, 3]) AS x |> WHERE x <= n);
+CREATE TEMP AGGREGATE FUNCTION scaled(x INT64 OPTIONS (values = [1, 2]), scale INT64 NOT AGGREGATE OPTIONS (values = [1, 10])) AS (SUM(x) * scale);
+";
+
+#[test]
+fn the_options_of_a_parameter_are_checked_at_its_create() {
+    let cases = [
+        (
+            "CREATE TEMP FUNCTION f(x ANY TYPE OPTIONS (values = [1])) AS (x)",
+            "Option values belongs to a parameter of a type, not of ANY TYPE",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = [])) AS (x)",
+            "Option values takes one value or more",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = ['a', NULL])) AS (x)",
+            "The option values takes no NULL",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = ['a', 'b', 'a'])) AS (x)",
+            "The option values takes 'a' twice",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = ['a', 1])) AS (x)",
+            "A value of the option values is of type INT64, not STRING",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = [UPPER('a')])) AS (x)",
+            "A value of the option values is a literal",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (values = 'a')) AS (x)",
+            "Option values takes ARRAY of the parameter's type; found STRING",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING DEFAULT 'c' OPTIONS (values = ['a', 'b'])) AS (x)",
+            "`x` takes one of 'a', 'b'",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (colour = 'red')) AS (x)",
+            "Unknown option colour",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING OPTIONS (examples = [('1', '1')])) AS (x)",
+            "examples is an option of a function, which goes in the OPTIONS (...) of its CREATE FUNCTION",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING) OPTIONS (values = ['a']) AS (x)",
+            "values is an option of a parameter, which goes in the OPTIONS (...) after the parameter's type",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(x STRING) OPTIONS (examples = ['f(1)']) AS (x)",
+            "Option examples takes a literal of ARRAY<STRUCT<STRING, STRING>>",
+        ),
+    ];
+    for (text, message) in cases {
+        assert!(error(text).starts_with(message), "{text}: {}", error(text));
+    }
+    // A function's examples are pairs of strings, as tuples or structs.
+    let text = "CREATE TEMP FUNCTION twice(x INT64) OPTIONS (examples = [('twice(2)', '4'), STRUCT('twice(3)' AS query, '6' AS result)]) AS (x * 2); FROM one_row |> SELECT twice(1) AS y";
+    assert!(pass::analysis_in(&catalog(), text).diagnostics.is_empty());
+}
+
+#[tokio::test]
+async fn an_argument_outside_its_parameters_values_is_an_error() {
+    // A literal is an error of the call, which compares strings with their case.
+    for call in ["shift(1, 'down')", "shift(1, 'UP')", "shift(1, NULL)"] {
+        assert_eq!(
+            error(&format!("{VALUED} FROM one_row |> SELECT {call} AS y")),
+            "`step` takes one of 'none', 'up'",
+            "{call}"
+        );
+    }
+    assert_eq!(
+        error(&format!("{VALUED} FROM upto(3)")),
+        "`n` takes one of 1, 2"
+    );
+    // The values and the default of the parameters give rows.
+    let text = format!("{VALUED} FROM UNNEST([1, 2]) AS x |> SELECT shift(x) AS a, shift(x, 'up') AS b, lagged(x, 1) OVER (ORDER BY x) AS c");
+    assert_eq!(
+        table(&text).await,
+        "+---+---+---+\n| a | b | c |\n+---+---+---+\n| 1 | 2 |   |\n| 2 | 3 | 1 |\n+---+---+---+"
+    );
+    assert_eq!(
+        values(&table(&format!("{VALUED} FROM upto(2)")).await),
+        ["1", "2"]
+    );
+    let text = format!("{VALUED} FROM UNNEST([1, 2]) AS x |> AGGREGATE scaled(x, 10) AS t");
+    assert_eq!(values(&table(&text).await), ["30"]);
+    assert_eq!(
+        error(&format!(
+            "{VALUED} FROM UNNEST([1, 2]) AS x |> AGGREGATE scaled(x, 3) AS t"
+        )),
+        "`scale` takes one of 1, 10"
+    );
+    // Any other argument fails the query when it runs: a column, a NULL of a column, and a
+    // variable of a one-value parameter, of a window function or of a table function, whose rows
+    // are none.
+    let failing = [
+        (
+            "FROM UNNEST(['up', 'down']) AS d |> SELECT shift(1, d) AS y",
+            "`step` takes one of 'none', 'up'",
+        ),
+        (
+            "FROM UNNEST(['up', NULL]) AS d |> SELECT shift(1, d) AS y",
+            "`step` takes one of 'none', 'up'",
+        ),
+        (
+            "FROM UNNEST([1, 2]) AS x |> SELECT lagged(x, k) OVER (ORDER BY x) AS y",
+            "`k` takes one of 1, 2",
+        ),
+        ("FROM upto(k)", "`n` takes one of 1, 2"),
+        ("FROM upto(k) |> WHERE x > 5", "`n` takes one of 1, 2"),
+        // The value of each row of an aggregate's argument, and a variable of its one value.
+        (
+            "FROM UNNEST([1, 3]) AS x |> AGGREGATE scaled(x, 1) AS t",
+            "`x` takes one of 1, 2",
+        ),
+        (
+            "FROM UNNEST([1, 2]) AS x |> AGGREGATE scaled(x, k) AS t",
+            "`scale` takes one of 1, 10",
+        ),
+    ];
+    for (query, message) in failing {
+        let text = format!("DECLARE k INT64 DEFAULT 3; {VALUED} {query}");
+        let errors = pass::run_in(&pass::session(), &catalog(), &text)
+            .await
+            .expect_err(query);
+        assert!(
+            errors.iter().any(|error| error.contains(message)),
+            "{query}: {errors:?}"
+        );
+    }
+    // A variable inside the values gives rows.
+    let text = format!("DECLARE k INT64 DEFAULT 2; {VALUED} FROM UNNEST([1, 2, 3]) AS x |> SELECT lagged(x, k) OVER (ORDER BY x) AS y");
+    assert_eq!(values(&table(&text).await), ["", "", "1"]);
+    let text = format!("DECLARE k INT64 DEFAULT 1; {VALUED} FROM upto(k)");
+    assert_eq!(values(&table(&text).await), ["1"]);
+    let text = format!(
+        "DECLARE k INT64 DEFAULT 10; {VALUED} FROM UNNEST([1, 2, 2]) AS x |> AGGREGATE scaled(x, k) AS t GROUP BY x |> ORDER BY t"
+    );
+    assert_eq!(values(&table(&text).await), ["1 | 10", "2 | 40"]);
+}
+
+/// A module of a function and a constant whose names `deep` has too.
+const OTHER: &str = "MODULE other;
+CREATE PUBLIC FUNCTION f(x INT64) AS (x * 7);
+CREATE PUBLIC FUNCTION g(x INT64) AS (x * 8);
+";
+
+/// A module that gives its importers the items of `deep`, and one item of it under another name.
+const RE: &str = "MODULE re;
+IMPORT PUBLIC MODULE deep.*;
+IMPORT PUBLIC MODULE other.g AS times8;
+";
+
+/// The cases of the imports of one item and of all of a module's items, which bind bare names,
+/// and of public imports, which give a module's importers what they bind.
+const BY_NAME: &[Case] = &[
+    (
+        "an import of one function binds its name",
+        &[],
+        "IMPORT MODULE deep.f; FROM UNNEST([1]) |> SELECT f(1) AS v",
+        Ok("2"),
+    ),
+    (
+        "an import of one function binds its alias",
+        &[],
+        "IMPORT MODULE deep.f AS inc; FROM UNNEST([1]) |> SELECT inc(1) AS v",
+        Ok("2"),
+    ),
+    (
+        "an import of one constant binds its name",
+        &[],
+        "IMPORT MODULE deep.dk; FROM UNNEST([1]) |> SELECT dk AS v",
+        Ok("100"),
+    ),
+    (
+        "an import of all items binds each public name",
+        &[],
+        "IMPORT MODULE deep.*; FROM UNNEST([1]) |> SELECT f(dk) AS v",
+        Ok("101"),
+    ),
+    (
+        "an import of all items binds no private name",
+        &[],
+        "IMPORT MODULE mid.*; FROM UNNEST([1]) |> SELECT priv(1) AS v",
+        Err("Function not found: priv. Did you mean prev?"),
+    ),
+    (
+        "an import of all items reads one module, not the modules under its path",
+        &[],
+        "IMPORT MODULE lib.*; FROM UNNEST([1]) |> SELECT s(1) AS v",
+        Err("Module not found: lib"),
+    ),
+    (
+        "a script's own function hides a name of an import of all items",
+        &[],
+        "IMPORT MODULE deep.*; CREATE TEMP FUNCTION f(x INT64) AS (x * 100); FROM UNNEST([1]) |> SELECT f(1) AS v",
+        Ok("100"),
+    ),
+    (
+        "an import of one item hides a name of an import of all items",
+        &[("other", OTHER)],
+        "IMPORT MODULE deep.*; IMPORT MODULE other.f; FROM UNNEST([1]) |> SELECT f(1) AS v",
+        Ok("7"),
+    ),
+    (
+        "a name of an import of all items hides a function of the library",
+        &[("absm", "MODULE absm;\nCREATE PUBLIC FUNCTION abs(x INT64) AS (x + 1000);\n")],
+        "IMPORT MODULE absm.*; FROM UNNEST([1]) |> SELECT abs(1) AS v",
+        Ok("1001"),
+    ),
+    (
+        "a range variable hides a constant of an import of all items",
+        &[],
+        "IMPORT MODULE deep.*; FROM UNNEST([7]) AS dk |> SELECT dk AS v",
+        Ok("7"),
+    ),
+    (
+        "a name that two imports of all items bind and that the script doesn't read",
+        &[("other", OTHER)],
+        "IMPORT MODULE deep.*; IMPORT MODULE other.*; FROM UNNEST([1]) |> SELECT g(dk) AS v",
+        Ok("800"),
+    ),
+    (
+        "a name that two imports of all items bind is ambiguous where it is read",
+        &[("other", OTHER)],
+        "IMPORT MODULE deep.*; IMPORT MODULE other.*; FROM UNNEST([1]) |> SELECT f(1) AS v",
+        Err("Function name f is ambiguous: the imports of all of the items of `deep` and `other` bind it"),
+    ),
+    (
+        "one item through two imports of all items is not ambiguous",
+        &[("other", OTHER), ("re", RE)],
+        "IMPORT MODULE deep.*; IMPORT MODULE re.*; FROM UNNEST([1]) |> SELECT f(1) AS v",
+        Ok("2"),
+    ),
+    (
+        "a module's body reads the names of its imports of all items",
+        &[("user", "MODULE user;\nIMPORT MODULE deep.*;\nCREATE PUBLIC FUNCTION u() AS (f(dk));\n")],
+        "IMPORT MODULE user; FROM UNNEST([1]) |> SELECT user.u() AS v",
+        Ok("101"),
+    ),
+    (
+        "a public import of all items gives a module's importers its names",
+        &[("other", OTHER), ("re", RE)],
+        "IMPORT MODULE re; FROM UNNEST([1]) |> SELECT re.f(re.dk) AS v",
+        Ok("101"),
+    ),
+    (
+        "a public import of one item gives a module's importers its name",
+        &[("other", OTHER), ("re", RE)],
+        "IMPORT MODULE re; FROM UNNEST([1]) |> SELECT re.times8(1) AS v",
+        Ok("8"),
+    ),
+    (
+        "a further import of all items reads the names of a module's public imports",
+        &[("other", OTHER), ("re", RE)],
+        "IMPORT MODULE re.*; FROM UNNEST([1]) |> SELECT f(1) + times8(1) AS v",
+        Ok("10"),
+    ),
+    (
+        "an import of one item reads a name of a module's public import",
+        &[("other", OTHER), ("re", RE)],
+        "IMPORT MODULE re.times8; FROM UNNEST([1]) |> SELECT times8(2) AS v",
+        Ok("16"),
+    ),
+    (
+        "an import that is not public gives a module's importers nothing",
+        &[("user", "MODULE user;\nIMPORT MODULE deep.*;\nCREATE PUBLIC FUNCTION u() AS (1);\n")],
+        "IMPORT MODULE user; FROM UNNEST([1]) |> SELECT user.f(1) AS v",
+        Err("Function not found: user.f. Did you mean user.u?"),
+    ),
+    (
+        "a module that gives the items of the modules under its path",
+        &[
+            ("charts", "MODULE charts;\nIMPORT PUBLIC MODULE charts.scales.*;\n"),
+            ("charts.scales", "MODULE charts.scales;\nIMPORT MODULE charts.units;\nCREATE PUBLIC FUNCTION s(x INT64) AS (units.u(x) * 3);\n"),
+            ("charts.units", "MODULE charts.units;\nCREATE PUBLIC FUNCTION u(x INT64) AS (x + 1);\n"),
+        ],
+        "IMPORT MODULE charts.*; IMPORT MODULE charts.scales; FROM UNNEST([1]) |> SELECT s(1) + scales.s(0) AS v",
+        Ok("9"),
+    ),
+    (
+        "a module under the path of a broken module",
+        &[
+            ("a", "MODULE a;\nCREATE PUBLIC FUNCTION f(x INT64) AS (nope + 1);\n"),
+            ("a.b", "MODULE a.b;\nCREATE PUBLIC FUNCTION g(x INT64) AS (x + 1);\n"),
+        ],
+        "IMPORT MODULE a.b; FROM UNNEST([1]) |> SELECT b.g(1) AS v",
+        Ok("2"),
+    ),
+    (
+        "two imports of one item bind one name",
+        &[("other", OTHER)],
+        "IMPORT MODULE deep.f; IMPORT MODULE other.f; FROM UNNEST([1]) |> SELECT f(1) AS v",
+        Err("IMPORT MODULE statements must have unique aliases, but found duplicate alias f"),
+    ),
+    (
+        "an import of one item and a function of the script after it",
+        &[],
+        "IMPORT MODULE deep.f; CREATE TEMP FUNCTION f(x INT64) AS (x); FROM UNNEST([1]) |> SELECT f(1) AS v",
+        Err("Imported name 'f' conflicts with a function of the same scope with the same name"),
+    ),
+    (
+        "an import of one item and a function of the script before it",
+        &[],
+        "CREATE TEMP FUNCTION f(x INT64) AS (x); IMPORT MODULE deep.f; FROM UNNEST([1]) |> SELECT f(1) AS v",
+        Err("Imported name 'f' conflicts with a function of the same scope with the same name"),
+    ),
+    (
+        "an import of one item and a function of a module",
+        &[("own", "MODULE own;\nIMPORT MODULE deep.f;\nCREATE PUBLIC FUNCTION f(x INT64) AS (x);\n")],
+        "IMPORT MODULE own; FROM UNNEST([1]) |> SELECT own.f(1) AS v",
+        Err("In module own: Imported name 'f' conflicts with a function of the same scope with the same name"),
+    ),
+    (
+        "an import of one item and a constant of a module",
+        &[("own", "MODULE own;\nIMPORT MODULE deep.dk;\nCREATE PUBLIC CONSTANT dk = 1;\n")],
+        "IMPORT MODULE own; FROM UNNEST([1]) |> SELECT own.dk AS v",
+        Err("In module own: Imported name 'dk' conflicts with a named constant of the same scope with the same name"),
+    ),
+    (
+        "a public import of a module",
+        &[("pm", "MODULE pm;\nIMPORT PUBLIC MODULE deep;\n")],
+        "IMPORT MODULE pm; FROM UNNEST([1]) |> SELECT 1 AS v",
+        Err("In module pm: A PUBLIC import binds a function or a constant, or all of a module's items, and deep is a module"),
+    ),
+    (
+        "a path that names a module and an item",
+        &[("deep.f", "MODULE deep.f;\nCREATE PUBLIC FUNCTION g() AS (1);\n")],
+        "IMPORT MODULE deep.f; FROM UNNEST([1]) |> SELECT 1 AS v",
+        Err("IMPORT MODULE deep.f names both the module deep.f and the item f of the module deep"),
+    ),
+    (
+        "an import of one item that the module doesn't have",
+        &[],
+        "IMPORT MODULE mid.nope; FROM UNNEST([1]) |> SELECT 1 AS v",
+        Err("Module not found: mid.nope"),
+    ),
+];
+
+#[tokio::test]
+async fn imports_bind_items_by_their_names_and_public_imports_give_them_to_importers() {
+    check_cases(BY_NAME).await;
+}
+
+#[test]
+fn an_import_by_name_has_a_help_of_why() {
+    let cases: [(Modules, &str, &str); 4] = [
+        (
+            &[],
+            "IMPORT MODULE mid.priv; FROM UNNEST([1]) |> SELECT 1 AS v",
+            "`priv` is private to the module `mid`",
+        ),
+        (
+            &[],
+            "IMPORT MODULE mid.nope; FROM UNNEST([1]) |> SELECT 1 AS v",
+            "the module `mid` gives its importers no function or constant `nope`",
+        ),
+        (
+            &[],
+            "IMPORT MODULE mid.*; FROM UNNEST([1]) |> SELECT priv(1) AS v",
+            "`priv` is private to the module `mid`",
+        ),
+        (
+            &[("other", OTHER)],
+            "IMPORT MODULE deep.*; IMPORT MODULE other.*; FROM UNNEST([1]) |> SELECT f(1) AS v",
+            "import the one to read by its name, as `IMPORT MODULE deep.f`",
+        ),
+    ];
+    for (modules, script, help) in cases {
+        assert_eq!(
+            names_error(modules, script).1.as_deref(),
+            Some(help),
+            "{script}"
+        );
+    }
+    // An unknown name suggests a name of an import of all items.
+    let (message, _) = names_error(
+        &[],
+        "IMPORT MODULE mid.*; FROM UNNEST([1]) |> SELECT pubb(1) AS v",
+    );
+    assert_eq!(message, "Function not found: pubb. Did you mean pub?");
+}
+
+#[test]
+fn the_model_names_the_module_of_an_item_that_an_import_binds() {
+    use avenger_sql::analysis::ModuleItem;
+    let catalog = names_catalog(&[("other", OTHER), ("re", RE)]);
+    let text = "IMPORT MODULE re.times8 AS t8; IMPORT MODULE re.*; FROM UNNEST([1]) |> SELECT t8(f(dk)) AS v";
+    let analysis = pass::analysis_in(&catalog, text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let uses: Vec<(&str, &Definition)> = (analysis.model.names.iter())
+        .map(|name| (&text[name.range], &name.definition))
+        .collect();
+    let find = |name: &str| {
+        (uses.iter())
+            .find(|(at, _)| *at == name)
+            .map(|(_, definition)| *definition)
+            .unwrap_or_else(|| panic!("no use of {name}: {uses:?}"))
+    };
+    let item = |module: &str, name: &str| {
+        Some(ModuleItem {
+            module: vec![module.to_string()],
+            name: name.to_string(),
+        })
+    };
+    // The prefix of the path of an import of one item is a module, and its last name the item.
+    assert!(matches!(find("re"), Definition::Module { names, .. } if names == &["re"]));
+    match find("times8") {
+        Definition::Function { item: found, .. } => assert_eq!(*found, item("other", "g")),
+        other => panic!("{other:?}"),
+    }
+    for (name, module, item_name) in [("t8", "other", "g"), ("f", "deep", "f")] {
+        match find(name) {
+            Definition::Function { item: found, .. } => {
+                assert_eq!(*found, item(module, item_name), "{name}")
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    match find("dk") {
+        Definition::Constant { item: found, .. } => assert_eq!(*found, item("deep", "dk")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_ambiguous_name_has_one_error_wherever_it_is_read() {
+    const TABLES_A: &str = "MODULE ta;
+CREATE PUBLIC TABLE FUNCTION firsts(input ANY TABLE) AS (FROM input |> LIMIT 1);
+CREATE PUBLIC AGGREGATE FUNCTION total(x INT64) AS (SUM(x));
+CREATE PUBLIC FUNCTION abs(x INT64) AS (x + 1000);
+";
+    const TABLES_B: &str = "MODULE tb;
+CREATE PUBLIC TABLE FUNCTION firsts(input ANY TABLE) AS (FROM input |> LIMIT 2);
+CREATE PUBLIC AGGREGATE FUNCTION total(x INT64) AS (SUM(x) * 2);
+CREATE PUBLIC FUNCTION abs(x INT64) AS (x + 2000);
+";
+    let imports = "IMPORT MODULE ta.*; IMPORT MODULE tb.*;";
+    for (read, name) in [
+        ("FROM UNNEST([1, 2]) AS x |> CALL firsts()", "firsts"),
+        ("FROM firsts(TABLE one_row)", "firsts"),
+        (
+            "FROM UNNEST([1, 2]) AS x |> AGGREGATE total(x) AS t",
+            "total",
+        ),
+        ("FROM UNNEST([1, 2]) AS x |> SELECT abs(x) AS v", "abs"),
+        (
+            "FROM UNNEST([1, 2]) AS x |> AGGREGATE mark_bar(x => x, y => total(x)) AS chart",
+            "total",
+        ),
+    ] {
+        let text = format!("{imports} {read}");
+        let catalog = names_catalog(&[("ta", TABLES_A), ("tb", TABLES_B)]);
+        let analysis = pass::analysis_in(&catalog, &text);
+        let messages: Vec<&str> = (analysis.diagnostics.iter())
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        let expected = format!(
+            "Function name {name} is ambiguous: the imports of all of the items of `ta` and `tb` bind it"
+        );
+        assert_eq!(messages, [expected.as_str()], "{read}");
+    }
+}
+
+#[test]
+fn the_conflict_of_an_import_of_one_item_is_one_error_at_the_import() {
+    let text = "IMPORT MODULE deep.f; CREATE TEMP FUNCTION f(x INT64) AS (x); FROM UNNEST([1]) |> SELECT f(1) AS v";
+    let analysis = pass::analysis_in(&names_catalog(&[]), text);
+    let found: Vec<&str> = (analysis.diagnostics.iter())
+        .map(|diagnostic| &text[diagnostic.range])
+        .collect();
+    assert_eq!(found, ["deep.f"]);
 }
