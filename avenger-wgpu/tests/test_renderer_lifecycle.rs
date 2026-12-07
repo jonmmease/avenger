@@ -1074,6 +1074,118 @@ fn mesh_image_textures_upload_once() {
     assert_eq!(image.get_pixel(25, 5).0, [180, 0, 0, 255]);
 }
 
+/// An image mark's textures upload when its images first draw, and stay on the GPU while later
+/// scenes draw them, as the scenes of a drag that moves the mark do: the moved mark uploads
+/// nothing.
+#[test]
+fn image_mark_textures_upload_once() {
+    use avenger_scenegraph::{marks::image::SceneImageMark, scene_graph::SceneGraph};
+    use avenger_wgpu::canvas::Canvas;
+    let engine = avenger_typst_label::bundled_label_engine();
+    let tiles = [tile_image(60), tile_image(120)];
+    let scene = |x: f32| SceneGraph {
+        width: 40.0,
+        height: 10.0,
+        origin: [0.0; 2],
+        marks: vec![SceneImageMark {
+            len: 2,
+            image: tiles
+                .iter()
+                .map(|tile| tile.clone().into())
+                .collect::<Vec<_>>()
+                .into(),
+            x: vec![x, x + 10.0].into(),
+            y: 0.0.into(),
+            width: 10.0.into(),
+            height: 10.0.into(),
+            ..Default::default()
+        }
+        .into()],
+    };
+    let mut canvas = canvas(None);
+    let mut uploads = |scene| {
+        canvas.set_scene(&scene, &engine).unwrap();
+        let image = pollster::block_on(canvas.render()).unwrap();
+        (canvas.frame_stats().texture_upload_bytes, image)
+    };
+    let (bytes, image) = uploads(scene(0.0));
+    assert_eq!(bytes, 2 * 64);
+    assert_eq!(image.get_pixel(15, 5).0, [120, 0, 0, 255]);
+    let (bytes, image) = uploads(scene(20.0));
+    assert_eq!(bytes, 0);
+    assert_eq!(image.get_pixel(25, 5).0, [60, 0, 0, 255]);
+    assert_eq!(image.get_pixel(35, 5).0, [120, 0, 0, 255]);
+}
+
+/// An image size's texture holds the layers that its images need, rounded up to a power of two
+/// and at least two, and grows when a scene needs more, keeping the images that it holds.
+#[test]
+fn image_textures_hold_the_layers_their_images_need() {
+    use avenger_scenegraph::{marks::image::SceneImageMark, scene_graph::SceneGraph};
+    use avenger_wgpu::canvas::Canvas;
+    let engine = avenger_typst_label::bundled_label_engine();
+    let images: Vec<_> = [4, 6, 8]
+        .map(|width| {
+            std::sync::Arc::new(avenger_image::RgbaImage {
+                width,
+                height: 4,
+                data: [255, 0, 0, 255].repeat(4 * width as usize),
+            })
+        })
+        .into();
+    let mut marks = canvas(None);
+    let scene = SceneGraph {
+        width: 40.0,
+        height: 10.0,
+        origin: [0.0; 2],
+        marks: vec![SceneImageMark {
+            len: 3,
+            image: images
+                .iter()
+                .map(|image| image.clone().into())
+                .collect::<Vec<_>>()
+                .into(),
+            x: vec![0.0, 10.0, 20.0].into(),
+            y: 0.0.into(),
+            width: 10.0.into(),
+            height: 10.0.into(),
+            ..Default::default()
+        }
+        .into()],
+    };
+    marks.set_scene(&scene, &engine).unwrap();
+    pollster::block_on(marks.render()).unwrap();
+    // Each size holds two layers of its bytes.
+    assert_eq!(marks.frame_stats().texture_bytes, 2 * 4 * 4 * (4 + 6 + 8));
+
+    let tiles: Vec<_> = (0..3).map(|index| tile_image(60 * index)).collect();
+    let sources = |count: usize| -> Vec<_> {
+        tiles[..count]
+            .iter()
+            .map(|tile| tile.clone().into())
+            .collect()
+    };
+    let mut canvas = canvas(None);
+    let mut frame = |scene| {
+        canvas.set_scene(&scene, &engine).unwrap();
+        let image = pollster::block_on(canvas.render()).unwrap();
+        (canvas.frame_stats(), image)
+    };
+    let (stats, _) = frame(tile_scene(&sources(2)));
+    assert_eq!(
+        (stats.texture_upload_bytes, stats.texture_bytes),
+        (2 * 64, 2 * 64)
+    );
+    // A third tile grows the texture to four layers, and only the third tile uploads.
+    let (stats, image) = frame(tile_scene(&sources(3)));
+    assert_eq!(
+        (stats.texture_upload_bytes, stats.texture_bytes),
+        (64, 4 * 64)
+    );
+    assert_eq!(image.get_pixel(5, 5).0, [0, 0, 0, 255]);
+    assert_eq!(image.get_pixel(25, 5).0, [120, 0, 0, 255]);
+}
+
 /// Tiles whose scene installs twice before a frame draws, as two scenes in a row do, still
 /// upload: both tiles draw their own pixels.
 #[test]
