@@ -7,7 +7,8 @@
 //!
 //! - the rules of modules: a `CREATE` in a module is `PUBLIC` or `PRIVATE`, takes no `OR
 //!   REPLACE` or `IF NOT EXISTS`, names its object by one name, and creates no table, and a
-//!   script's `CREATE` is not `PUBLIC` or `PRIVATE` and creates no constant;
+//!   script's `CREATE` is not `PUBLIC` or `PRIVATE` and creates no constant, and only a
+//!   module's `IMPORT` is `PUBLIC`;
 //! - the rules of data scripts: a data script holds `CREATE EXTERNAL TABLE`, `LOAD DATA`,
 //!   `CREATE VIEW`, `CREATE TABLE ... AS`, `CREATE SCHEMA`, `CREATE TEMP FUNCTION` and `IMPORT
 //!   MODULE`, and no query, `DECLARE` or `SET`, while a module holds none of the statements of
@@ -161,6 +162,18 @@ impl Validator {
                             "a data script's functions are its own, and the functions that scripts share go in a module",
                         );
                     }
+                }
+            }
+            IMPORT_STMT if !self.in_module => {
+                if let Some(public) = cast::<ast::ImportStmt>(node).public_kw() {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        public.text_range(),
+                        "PUBLIC belongs to the IMPORT statements of a module",
+                    )
+                    .help(
+                        "a script's imports are its own, and a module's public imports pass their names on to the module's importers",
+                    );
                 }
             }
             CREATE_EXTERNAL_TABLE_STMT => {

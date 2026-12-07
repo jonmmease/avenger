@@ -274,10 +274,13 @@ impl Parser<'_> {
         marker.complete(self, ERROR);
     }
 
-    /// `IMPORT MODULE path [AS alias] [OPTIONS (...)]`
+    /// `IMPORT [PUBLIC] MODULE path[.*] [AS alias] [OPTIONS (...)]`
     fn import(&mut self) -> super::CompletedMarker {
         let marker = self.start();
         self.bump_keyword();
+        if self.at_keyword("PUBLIC") {
+            self.bump_keyword();
+        }
         if self.at_keyword("PROTO") {
             let range = self.range();
             self.error(
@@ -302,7 +305,23 @@ impl Parser<'_> {
         } else {
             self.path(NameRole::Module);
         }
-        if self.at_keyword("INTO") {
+        let all = self.current() == DOT && self.nth(1) == STAR;
+        if all {
+            self.bump();
+            self.bump();
+        }
+        if all && self.at_keyword("AS") {
+            let range = self.range();
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                range,
+                "an import of all of a module's items binds each by its own name, so no AS",
+            );
+            let error = self.start();
+            self.bump_keyword();
+            self.name(NameRole::Alias);
+            error.complete(self, ERROR);
+        } else if self.at_keyword("INTO") {
             let range = self.range();
             self.error(
                 DiagnosticCode::InvalidStatement,

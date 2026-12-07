@@ -90,9 +90,12 @@ Stmt =
 ModuleStmt =
   'module' Path Options?
 
-/// `IMPORT MODULE path [AS alias] [OPTIONS (...)]`
+// Beyond GoogleSQL, `PUBLIC` passes the names that an import binds on to the importers of its
+// module, and `.*` binds each public item of the module by its own name: the validation pass
+// checks that a public import is a module's.
+/// `IMPORT [PUBLIC] MODULE path[.*] [AS alias] [OPTIONS (...)]`
 ImportStmt =
-  'import' 'module' Path Alias? Options?
+  'import' 'public'? 'module' Path ('.' '*')? Alias? Options?
 
 // As in GoogleSQL, every `DECLARE` of a script comes before its other statements, and a
 // `DECLARE` takes a type, a `DEFAULT`, or both: checks of the validation pass.

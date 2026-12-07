@@ -266,6 +266,7 @@ FROM recent(TABLE big, 10) |> EXTEND scaled(v, 2) AS w;
 /// A module that holds every statement of a module.
 pub const MODULE: &str = "MODULE charts.scales OPTIONS (description = 'scales');
 IMPORT MODULE charts.math AS math;
+IMPORT PUBLIC MODULE charts.units.*;
 CREATE PRIVATE CONSTANT base = 10;
 CREATE PUBLIC CONSTANT unit = 'px' OPTIONS (description = 'the unit of a size');
 CREATE PUBLIC FUNCTION scaled(x FLOAT64, k ANY TYPE) AS (math.round(x * k / base));
@@ -893,6 +894,12 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
         "FROM t |> WITH a AS (FROM b) WITH DEPTH d |> JOIN a USING (x)",
         "expected `|>`, `;` or the end of the query",
         "d",
+    ),
+    ("IMPORT MODULE m.* AS x", "so no AS", "AS"),
+    (
+        "IMPORT PUBLIC MODULE m.*",
+        "PUBLIC belongs to the IMPORT statements of a module",
+        "PUBLIC",
     ),
 ];
 

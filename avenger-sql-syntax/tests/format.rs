@@ -201,6 +201,7 @@ FROM t |> SELECT - -x, -(-x), + -x, a - -b, -1 AS n",
         "DECLARE lo, hi INT64 DEFAULT 3;
 DECLARE xs ARRAY<STRUCT<a INT64, b STRING>>;
 declare brush selection options(resolution='union');
+import module charts.colors.*;
 SET lo = (FROM t |> AGGREGATE MIN(x));
 set hi = hi + 1 options(every=1000);
 SET (lo, hi) = (hi, (FROM t |> AGGREGATE MIN(x))) OPTIONS (every = 'frame');

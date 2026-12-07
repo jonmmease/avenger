@@ -312,3 +312,27 @@ fn select_in_parentheses_is_a_call_when_a_parenthesis_follows_it() {
         ast::Expr::ParenExpr(_)
     ));
 }
+
+#[test]
+fn an_import_reads_its_public_keyword_and_its_star() {
+    let parse = avenger_sql_syntax::parse_module(
+        "MODULE m; IMPORT PUBLIC MODULE charts.units.*; IMPORT MODULE charts.math AS math",
+    );
+    assert!(parse.ok());
+    let imports: Vec<ast::ImportStmt> = (parse.module().expect("a module").stmts())
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::ImportStmt(import) => Some(import),
+            _ => None,
+        })
+        .collect();
+    let [all, math] = imports.as_slice() else {
+        panic!("two imports");
+    };
+    // The path of an import of all of a module's items is the module's, without the `*`.
+    let path = |import: &ast::ImportStmt| import.path().and_then(|path| path.names());
+    assert!(all.public_kw().is_some() && all.star().is_some());
+    assert_eq!(path(all).expect("a path"), ["charts", "units"]);
+    assert!(all.alias().is_none());
+    assert!(math.public_kw().is_none() && math.star().is_none());
+    assert_eq!(path(math).expect("a path"), ["charts", "math"]);
+}
