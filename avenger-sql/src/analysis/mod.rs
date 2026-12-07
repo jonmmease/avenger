@@ -53,7 +53,7 @@ pub use held::{
 };
 pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
-    MatchRecognizePart, Model, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
+    MatchRecognizePart, Model, ModuleItem, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
 };
 pub use module::{analyze_module, Member, MemberKind, ModuleAnalysis};
 pub use print::{Lifted, LiftedOperator};

@@ -887,20 +887,16 @@ impl Pass<'_> {
                 return None;
             }
             for count in (1..=names.len()).rev() {
-                if let Some(constant) = self.module_constant(&names[..count]) {
-                    let at = TextRange::new(
-                        refs[0].syntax().text_range().start(),
-                        refs[count - 1].syntax().text_range().end(),
-                    );
-                    let ty = (constant.expr).get_type(&DFSchema::empty()).ok();
-                    self.use_name(
-                        at,
-                        Definition::Constant {
-                            names: names[..count].to_vec(),
-                            ty,
-                            description: constant.description,
-                        },
-                    );
+                let at = TextRange::new(
+                    refs[0].syntax().text_range().start(),
+                    refs[count - 1].syntax().text_range().end(),
+                );
+                let Ok(constant) = self.scope_constant(&names[..count], at) else {
+                    return None;
+                };
+                if let Some(constant) = constant {
+                    let definition = self.constant_definition(&constant, &names[..count]);
+                    self.use_name(at, definition);
                     found = Some((constant.expr, count));
                     break;
                 }
@@ -1775,8 +1771,13 @@ impl Pass<'_> {
         let contextual = (argument.as_ref())
             .and_then(|argument| context::contextual(library, argument, &names[0]));
         // A temporary function, or a function of a module.
-        if let (None, Some(function)) = (&contextual, self.temp_function(&names)) {
-            return self.call_temp(function, call, scope, path.syntax().text_range());
+        if contextual.is_none() {
+            let Ok(function) = self.scope_function(&names, path.syntax().text_range()) else {
+                return None;
+            };
+            if let Some(function) = function {
+                return self.call_temp(function, call, scope, path.syntax().text_range());
+            }
         }
         let (safe, name, name_range) = match names.as_slice() {
             [name] => (false, name.clone(), refs[0].syntax().text_range()),
@@ -1858,6 +1859,7 @@ impl Pass<'_> {
                 description: None,
                 mark_window: None,
                 mark_title: None,
+                item: None,
             },
         );
         if function.name == "lump" {

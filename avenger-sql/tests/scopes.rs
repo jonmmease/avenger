@@ -759,6 +759,7 @@ fn a_function_a_constant_and_a_module_of_an_import_keep_their_descriptions() {
             names,
             ty,
             description,
+            ..
         } => {
             assert_eq!(names, ["util", "ten"]);
             assert_eq!(ty, Some(DataType::Int64));

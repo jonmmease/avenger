@@ -17,6 +17,7 @@ fn names(path: &str) -> Vec<String> {
 #[test]
 fn references_hold_the_paths_of_tables_and_modules() {
     let text = "IMPORT MODULE charts.scales;
+IMPORT MODULE charts.colors.*;
 FROM sales.orders AS o JOIN `Customers` USING (id) |> CALL f(TABLE refunds) |> WHERE id IN (FROM ok);
 FROM my-project.ds.events";
     let parse = avenger_sql_syntax::parse(text);
@@ -34,8 +35,16 @@ FROM my-project.ds.events";
         ]
     );
     assert_eq!(&text[found.tables[0].range], "sales.orders");
+    // A path of an import without `.*` names a module, or an item of the module at its prefix.
     let modules: Vec<Vec<String>> = found.modules.iter().map(|r| r.names.clone()).collect();
-    assert_eq!(modules, [names("charts.scales")]);
+    assert_eq!(
+        modules,
+        [
+            names("charts.scales"),
+            names("charts"),
+            names("charts.colors")
+        ]
+    );
 }
 
 fn schema() -> Arc<Schema> {

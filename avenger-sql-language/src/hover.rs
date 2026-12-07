@@ -146,6 +146,7 @@ impl Document {
                 names,
                 ty,
                 description,
+                ..
             } => {
                 let path = names.join(".");
                 let mut markdown = format!(

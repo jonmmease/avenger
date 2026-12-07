@@ -409,8 +409,10 @@ impl Pass<'_> {
             return rows.fail();
         }
         // A temporary or module table function takes the pipe input as its first argument.
-        let function = (self.temp_function(&names))
-            .filter(|function| function.kind == super::script::Kind::Table);
+        let Ok(function) = self.scope_function(&names, path_range) else {
+            return rows.fail();
+        };
+        let function = function.filter(|function| function.kind == super::script::Kind::Table);
         if let Some(function) = function {
             let arguments = op
                 .arg_list()
@@ -495,6 +497,7 @@ impl Pass<'_> {
                 description: None,
                 mark_window: None,
                 mark_title: None,
+                item: None,
             },
         );
         let Some(args) = self.arguments(arguments, "impute") else {
