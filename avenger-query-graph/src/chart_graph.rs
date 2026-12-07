@@ -774,8 +774,9 @@ enum Every {
 /// statement, once a tick gave the graph a time, the length of the period in progress of
 /// each statement whose plan gives it, the value of each statement that ran, by its
 /// placeholder without `$`, the value that each variable held when the latest tick began, by
-/// the placeholder of that value, and the positions of the tables whose rows changed since
-/// the latest tick began.
+/// the placeholder of that value, the positions of the tables whose rows changed since
+/// the latest tick began, and the inputs of a run that the latest tick computed, when the
+/// tick changed what a chart reads, until a run or the next tick takes them.
 #[derive(Default)]
 struct Held {
     started: bool,
@@ -786,6 +787,30 @@ struct Held {
     values: HashMap<String, ScalarValue>,
     previous: HashMap<String, ScalarValue>,
     moved: BTreeSet<usize>,
+    ticked: Option<Ticked>,
+}
+
+/// The inputs of a run that a tick computed, with what they read: the fingerprints of the
+/// clauses of each selection, by its name, the values of the variables, and the store's count
+/// of the changes of its sources when the tick's statements ended, before the tick wrote its
+/// rows of the log.
+struct Ticked {
+    clauses: BTreeMap<String, Vec<u64>>,
+    variables: BTreeMap<String, ScalarValue>,
+    changes: u64,
+    inputs: Inputs,
+}
+
+/// The fingerprints of the clauses of each selection of `clauses`, by its name.
+fn fingerprints(clauses: &BTreeMap<String, Vec<Clause>>) -> BTreeMap<String, Vec<u64>> {
+    (clauses.iter())
+        .map(|(name, clauses)| {
+            (
+                name.clone(),
+                clauses.iter().map(Clause::fingerprint).collect(),
+            )
+        })
+        .collect()
 }
 
 /// What the statements on a schedule of a computation of a run's inputs did, up to its end or
@@ -2460,11 +2485,24 @@ impl ChartGraph {
     /// values `variables` of the variables, by their names: the run computes each value of the
     /// graph in order, with the variables and the values before it bound. A value with a
     /// schedule is the value that the graph holds.
+    ///
+    /// The first run after a tick takes the inputs that the tick computed, when it has the
+    /// tick's clauses and values and no source changed since, so a value without a schedule
+    /// has the value of the tick, which a value that reads the time or a random number keeps.
     async fn inputs(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<Inputs> {
+        let ticked = self.held().ticked.take();
+        if let Some(ticked) = ticked {
+            let same = ticked.changes == self.store.changes()
+                && ticked.variables == *variables
+                && ticked.clauses == fingerprints(clauses);
+            if same {
+                return Ok(ticked.inputs);
+            }
+        }
         let mut done = Walked::default();
         (self.walk(clauses, variables, Pass::Hold, &mut done)).await
     }
@@ -3023,15 +3061,29 @@ impl ChartGraph {
         variables: &BTreeMap<String, ScalarValue>,
         at: Option<Duration>,
     ) -> Result<bool> {
+        self.held().ticked = None;
         let read = self.begin().await;
         let mut done = Walked::default();
         let walked = (self.walk(clauses, variables, Pass::Tick(at), &mut done)).await;
+        let changes = self.store.changes();
         // A statement that the next tick enables reads the events from here.
         let log = self.events.as_ref().map(|events| events.log.len());
         self.held().log = log.unwrap_or_default();
         let wrote = self.write_rows(done.rows).await?;
-        walked?;
-        Ok(read || wrote || done.changed)
+        let walked = walked?;
+        let changed = read || wrote || done.changed;
+        // A tick that changes nothing is followed by no run, and keeps no inputs that a later
+        // run would take. The rows that the tick wrote to the log are a change, which the next
+        // run reads.
+        if changed {
+            self.held().ticked = Some(Ticked {
+                clauses: fingerprints(clauses),
+                variables: variables.clone(),
+                changes,
+                inputs: walked,
+            });
+        }
+        Ok(changed)
     }
 
     /// The start of the graph, when the graph has not started: its first tick, which its first
@@ -3118,6 +3170,7 @@ impl ChartGraph {
             return Ok(changed);
         }
         if self.idle(at) {
+            self.held().ticked = None;
             return Ok(false);
         }
         self.ticked(clauses, variables, Some(at)).await
@@ -3197,6 +3250,7 @@ impl ChartGraph {
     /// what it holds. The period of a statement that takes what `kept` holds goes on from its start,
     /// on the clock of the ticks of the graph before, which is the clock of this graph's.
     pub async fn set_scheduled(&self, kept: &Scheduled) {
+        self.held().ticked = None;
         for value in &self.values {
             let (Some(schedule), Some(kept), Some(first)) =
                 (value.schedule, kept.values.get(&value.name), &value.first)
@@ -3390,7 +3444,9 @@ impl ChartGraph {
     ///
     /// The first run of a graph that had no tick is its first tick, which runs each of its
     /// statements of each frame and each with [`ChartSchedule::immediate`]. A run computes
-    /// none of them otherwise: each has the value of its latest tick.
+    /// none of them otherwise: each has the value of its latest tick. The first run after a
+    /// tick with the clauses and the values of the tick, when no source changed since, also
+    /// takes the values without a schedule that the tick computed.
     pub async fn run(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,

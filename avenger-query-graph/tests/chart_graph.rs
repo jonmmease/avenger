@@ -845,3 +845,115 @@ async fn a_recursive_query_whose_term_scans_a_source_follows_its_variable() {
         assert!(graph.fallbacks().is_empty(), "{kind}");
     }
 }
+
+/// The first run after a tick takes the values that the tick computed, so a value without a
+/// schedule that calls a volatile function runs once in the frame. A run without a tick computes
+/// it again, and so does the run after a tick with other values of the variables, other clauses
+/// of a selection, or a change of a source.
+#[tokio::test]
+async fn the_run_after_a_tick_takes_the_values_of_the_tick() {
+    use std::sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    };
+
+    use avenger_query_graph::chart_graph::{ChartSchedule, Period};
+    use datafusion::{
+        arrow::datatypes::DataType,
+        logical_expr::{create_udf, ColumnarValue, Volatility},
+    };
+
+    /// What happens between the tick of a step and its run.
+    enum Between {
+        /// No tick: the run alone.
+        NoTick,
+        Nothing,
+        Variable,
+        Brush,
+        Source,
+    }
+
+    let ctx = context();
+    let calls = Arc::new(AtomicI64::new(0));
+    let counter = calls.clone();
+    ctx.register_udf(create_udf(
+        "calls",
+        Vec::new(),
+        DataType::Int64,
+        Volatility::Volatile,
+        Arc::new(move |_| {
+            let call = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(ColumnarValue::Scalar(ScalarValue::from(call)))
+        }),
+    ));
+    let chart = plan(
+        &ctx,
+        "SELECT count(*) + $c + $w AS n FROM flights WHERE selected($brush)",
+    )
+    .await;
+    let beat = ChartValue {
+        name: "beat".to_string(),
+        placeholder: "beat".to_string(),
+        plan: plan(&ctx, "SELECT $beat + 1 AS beat").await,
+        schedule: Some(ChartSchedule {
+            statement: 0,
+            period: Period::Frame,
+            enabled: None,
+            immediate: false,
+            first: ScalarValue::from(0_i64),
+            events: false,
+            previous: None,
+            new_events: None,
+        }),
+    };
+    let c = ChartValue {
+        name: "c".to_string(),
+        placeholder: "c".to_string(),
+        plan: plan(&ctx, "SELECT calls() AS c").await,
+        schedule: None,
+    };
+    let store = store();
+    let none = ParamValues::List(Vec::new());
+    let selections = vec![selection("brush", Some(&["delay"]))];
+    let graph = ChartGraph::new(
+        &store,
+        &ctx.state(),
+        vec![chart.clone()],
+        none,
+        selections,
+        None,
+    )
+    .unwrap()
+    .with_variables(vec![variable("w", ScalarValue::from(0_i64))], vec![beat, c])
+    .unwrap();
+    let steps = [
+        // The first run is the start of the graph, which is its first tick.
+        (Between::NoTick, 1, 0_i64, None),
+        (Between::NoTick, 2, 0, None),
+        (Between::Nothing, 3, 0, None),
+        (Between::Variable, 5, 7, None),
+        (Between::Brush, 7, 7, Some((0.0, 40.0))),
+        (Between::Source, 9, 7, Some((0.0, 40.0))),
+        (Between::NoTick, 10, 7, Some((0.0, 40.0))),
+    ];
+    let (mut clauses, mut widgets) = (brushed("brush", None), values(&[]));
+    for (frame, (between, count, w, brush)) in (1_u64..).zip(steps) {
+        let at = std::time::Duration::from_millis(16 * frame);
+        if !matches!(between, Between::NoTick) {
+            assert!(graph.tick(at, &clauses, &widgets).await.unwrap());
+        }
+        match between {
+            Between::Variable => widgets = values(&[("w", ScalarValue::from(w))]),
+            Between::Brush => clauses = brushed("brush", brush),
+            Between::Source => store.table_changed("flights"),
+            Between::NoTick | Between::Nothing => {}
+        }
+        let ran = graph.run(&clauses, &widgets, None).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), count, "frame {frame}");
+        let state = SelectionState::new(Resolution::Intersect, clauses["brush"].clone());
+        let params = [("c", ScalarValue::from(count)), ("w", ScalarValue::from(w))];
+        let expected = uncut(&ctx, &chart, &inputs(&params, &[("brush", state)])).await;
+        assert_eq!(rows(&ran[0]), expected, "frame {frame}");
+    }
+    assert!(graph.fallbacks().is_empty());
+}

@@ -65,6 +65,9 @@ pub(crate) struct State {
     pub options: Vec<(TableReference, SourceOptions)>,
     /// The sources that the store's graphs scan, by the address of their provider.
     pub sources: HashMap<usize, Source>,
+    /// The count of the new versions of the sources so far, so a caller that holds what it
+    /// computed from them knows whether one changed since.
+    pub changes: u64,
     pub entries: HashMap<NodeKey, Entry>,
     pub bytes: usize,
     pub tick: u64,
@@ -221,11 +224,13 @@ impl ResultStore {
     pub fn table_changed(&self, table: &str) {
         let reference = TableReference::from(table);
         let mut state = self.state();
+        let state = &mut *state;
         for source in state.sources.values_mut() {
             let named = (source.names.iter())
                 .any(|(table, session)| resolve(&reference, session) == *table);
             if named {
                 source.version += 1;
+                state.changes += 1;
             }
         }
         state.purge();
@@ -238,6 +243,7 @@ impl ResultStore {
         let mut state = self.state();
         if let Some(source) = state.sources.get_mut(&address(provider)) {
             source.version += 1;
+            state.changes += 1;
         }
         state.purge();
     }
@@ -276,6 +282,11 @@ impl ResultStore {
 
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.inner.state)
+    }
+
+    /// The count of the new versions of the store's sources so far.
+    pub(crate) fn changes(&self) -> u64 {
+        self.state().changes
     }
 
     /// Whether the scans of `table` are materialized in `session`.
