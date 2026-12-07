@@ -178,13 +178,14 @@ const COUNTS: &str = "SELECT carrier, count(*) AS n FROM flights WHERE year = $y
 
 /// The scan reads the rows of the table in memory, and the node above the scan reads the rows
 /// of the scan. With batches of that many rows each computes with one partition, and with
-/// batches of one row less each computes with the partitions of the session.
+/// batches of one row less each computes with the partitions of the session. A node with one
+/// partition reuses its physical plan, and plans it once.
 #[tokio::test]
 async fn a_node_over_at_most_the_rows_of_a_batch_plans_with_one_partition() {
     let at_most = Planned::new(COUNTS, ROWS, true).await;
     assert_eq!(at_most.partitions(2022).await, [1, 1]);
-    // The scan is a hit, and the node above it computes for the new year.
-    assert_eq!(at_most.partitions(2023).await, [1]);
+    // The scan is a hit, and the node above it computes for the new year with its plan.
+    assert!(at_most.partitions(2023).await.is_empty());
 
     let more = Planned::new(COUNTS, ROWS - 1, true).await;
     assert_eq!(more.partitions(2022).await, [PARTITIONS, PARTITIONS]);
@@ -197,7 +198,7 @@ async fn a_node_over_at_most_the_rows_of_a_batch_plans_with_one_partition() {
 async fn a_node_that_scans_a_table_in_memory_counts_the_rows_of_the_table() {
     let at_most = Planned::new(COUNTS, ROWS, false).await;
     assert_eq!(at_most.partitions(2022).await, [1]);
-    assert_eq!(at_most.partitions(2023).await, [1]);
+    assert!(at_most.partitions(2023).await.is_empty());
 
     let more = Planned::new(COUNTS, ROWS - 1, false).await;
     assert_eq!(more.partitions(2022).await, [PARTITIONS]);

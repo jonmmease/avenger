@@ -459,15 +459,16 @@ async fn a_plan_without_columns_returns_its_rows() {
     assert_eq!(rows, 1);
 }
 
-/// A query planner that fails its first plan, by an error or a panic, and plans the others.
+/// A query planner that fails each plan while `failing`, by an error or a panic, and plans the
+/// others.
 #[derive(Debug)]
-struct FailsOnce {
-    plans: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+struct Failing {
+    failing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     panics: bool,
 }
 
 #[async_trait::async_trait]
-impl datafusion::execution::context::QueryPlanner for FailsOnce {
+impl datafusion::execution::context::QueryPlanner for Failing {
     async fn create_physical_plan(
         &self,
         plan: &LogicalPlan,
@@ -475,12 +476,12 @@ impl datafusion::execution::context::QueryPlanner for FailsOnce {
     ) -> datafusion::common::Result<std::sync::Arc<dyn datafusion::physical_plan::ExecutionPlan>>
     {
         use datafusion::physical_planner::PhysicalPlanner;
-        if self.plans.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+        if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
             if self.panics {
-                panic!("a planner that panics once");
+                panic!("a planner that panics");
             }
             return Err(datafusion::common::DataFusionError::Execution(
-                "a planner that fails once".into(),
+                "a planner that fails".into(),
             ));
         }
         datafusion::physical_planner::DefaultPhysicalPlanner::default()
@@ -491,11 +492,11 @@ impl datafusion::execution::context::QueryPlanner for FailsOnce {
 
 /// A failed computation leaves the store, so the next run computes the node again.
 async fn retries_after_a_failure(panics: bool) {
-    let plans = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let failing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let state = datafusion::execution::session_state::SessionStateBuilder::new()
         .with_default_features()
-        .with_query_planner(std::sync::Arc::new(FailsOnce {
-            plans: plans.clone(),
+        .with_query_planner(std::sync::Arc::new(Failing {
+            failing: failing.clone(),
             panics,
         }))
         .build();
@@ -504,8 +505,10 @@ async fn retries_after_a_failure(panics: bool) {
         .compile(&ctx.state(), vec![plan(&ctx, "SELECT 1 AS n").await])
         .unwrap();
     assert!(graph.run(&Inputs::default()).await.is_err());
+    failing.store(false, std::sync::atomic::Ordering::SeqCst);
     graph.run(&Inputs::default()).await.unwrap();
-    assert_eq!(plans.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // The error was the plan's own, so the node does not fall back.
+    assert!(graph.fallbacks().is_empty());
 }
 
 #[tokio::test]

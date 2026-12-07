@@ -1246,6 +1246,7 @@ dependencies = [
  "avenger-datafusion-if",
  "avenger-datafusion-recursive",
  "avenger-datafusion-shared",
+ "avenger-datafusion-transforms",
  "avenger-scales",
  "avenger-selection",
  "avenger-selection-datafusion",

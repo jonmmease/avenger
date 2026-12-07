@@ -26,14 +26,16 @@ use datafusion::{
 };
 
 use crate::{
+    cut::cut_requests,
     graph::QueryNode,
     key::SelectionKey,
+    reuse::Reuses,
     run::{projected, selection_key, Inputs},
     store::lock,
 };
 
 /// The number of prepared plans that a node keeps.
-const ENTRIES: usize = 8;
+pub(crate) const ENTRIES: usize = 8;
 
 /// The placeholder of the time at which a run starts, which stands for a call of `now()`.
 const CLOCK: &str = "$__avenger_query_graph_clock";
@@ -113,19 +115,29 @@ struct Key {
 }
 
 /// A prepared plan of a node.
-struct Entry {
+pub(crate) struct Entry {
     key: Key,
-    plan: LogicalPlan,
+    pub plan: LogicalPlan,
     /// The type of the clock, when the plan reads it.
     clock: Option<DataType>,
+    /// The columns that each cut's scan of the plan reads, by the position of the cut's input,
+    /// as [`cut_requests`] gives them.
+    pub cuts: Vec<Option<BTreeSet<usize>>>,
+    /// The placeholders that a limit or an offset of the plan reads, whose values a reused plan
+    /// takes as literals.
+    pub limits: Vec<String>,
+    /// The physical plans that the node reuses for this plan.
+    pub reuses: Arc<Reuses>,
 }
 
-/// The prepared plans of a node, the latest used last, and the error for which the node stopped
-/// preparing its plan. A clone holds neither, as a node of another graph does.
+/// The prepared plans of a node, the latest used last, the error for which the node stopped
+/// preparing its plan, and the error for which it stopped reusing its physical plans. A clone
+/// holds none of them, as a node of another graph does.
 #[derive(Default)]
 pub(crate) struct Plans {
     entries: Mutex<Vec<Arc<Entry>>>,
     fell_back: Mutex<Option<String>>,
+    reuse_fell_back: Arc<Mutex<Option<String>>>,
 }
 
 impl Clone for Plans {
@@ -141,9 +153,10 @@ impl std::fmt::Debug for Plans {
 }
 
 impl Plans {
-    /// The error for which the node runs without a prepared plan.
+    /// The error for which the node runs without a prepared plan, or else the error for which
+    /// it plans its physical plan at each run.
     pub fn fell_back(&self) -> Option<String> {
-        lock(&self.fell_back).clone()
+        (lock(&self.fell_back).clone()).or_else(|| lock(&self.reuse_fell_back).clone())
     }
 
     /// Stop preparing the node's plan, because it failed to prepare with `error` where the plan
@@ -182,15 +195,38 @@ pub(crate) fn prepares(node: &QueryNode) -> bool {
     node.binding.prepares && lock(&node.plans.fell_back).is_none()
 }
 
-/// The columns `columns` of `node`'s plan for `inputs`, from the node's prepared plan. The plan
-/// is the optimizer's for every value that the run binds after it, so it can scan an input that
-/// the plan of one value would not.
-pub(crate) fn planned(
+/// A node's prepared plan with the values of a run, which the run binds into the plan or writes
+/// into the cells of a reused physical plan.
+pub(crate) struct Prepared {
+    pub entry: Arc<Entry>,
+    /// The values that the run binds after the optimizer, the clock's among them, by the ids of
+    /// their placeholders.
+    pub values: HashMap<String, ScalarAndMetadata>,
+    /// Where the node keeps the error for which it stops reusing its physical plans.
+    pub reuse_fell_back: Arc<Mutex<Option<String>>>,
+}
+
+impl Prepared {
+    /// The plan with the values of the run.
+    pub fn bind(&self) -> Result<LogicalPlan> {
+        // DataFusion's map of values names a placeholder without its `$`.
+        let values: HashMap<String, ScalarAndMetadata> = (self.values.iter())
+            .map(|(id, value)| (id[1..].to_string(), value.clone()))
+            .collect();
+        let plan = (self.entry.plan.clone()).with_param_values(ParamValues::Map(values))?;
+        literal_limits(plan)
+    }
+}
+
+/// The prepared plan of the columns `columns` of `node` for `inputs`, with the values of the run.
+/// The plan is the optimizer's for every value that the run binds after it, so it can scan an
+/// input that the plan of one value would not.
+pub(crate) fn prepared(
     node: &QueryNode,
     columns: &BTreeSet<usize>,
     inputs: &Inputs,
     state: &SessionState,
-) -> Result<LogicalPlan> {
+) -> Result<Prepared> {
     let mut early = HashMap::new();
     let mut late = HashMap::new();
     let mut key = Key {
@@ -219,25 +255,25 @@ pub(crate) fn planned(
             node.plans.keep(entry)
         }
     };
-    // DataFusion's map of values names a placeholder without its `$`.
-    let mut values: HashMap<String, ScalarAndMetadata> = (late.into_iter())
-        .map(|(id, value)| (id[1..].to_string(), value))
-        .collect();
+    let mut values = late;
     if let Some(DataType::Timestamp(_, zone)) = &entry.clock {
         let Some(start) = state.execution_props().query_execution_start_time else {
             return internal_err!("a run has no start time");
         };
         let time = ScalarValue::TimestampNanosecond(start.timestamp_nanos_opt(), zone.clone());
-        values.insert(CLOCK[1..].to_string(), ScalarAndMetadata::from(time));
+        values.insert(CLOCK.to_string(), ScalarAndMetadata::from(time));
     }
-    let plan = (entry.plan.clone()).with_param_values(ParamValues::Map(values))?;
-    literal_limits(plan)
+    Ok(Prepared {
+        entry,
+        values,
+        reuse_fell_back: node.plans.reuse_fell_back.clone(),
+    })
 }
 
 /// `plan` with the value of each limit and offset, which can be the cast of a value that the
 /// run bound. The physical planner takes only a literal, which the optimizer gives it for a
 /// value that it sees.
-fn literal_limits(plan: LogicalPlan) -> Result<LogicalPlan> {
+pub(crate) fn literal_limits(plan: LogicalPlan) -> Result<LogicalPlan> {
     let simplifier = ExprSimplifier::new(SimplifyContext::default());
     let value = |expr: Option<Box<Expr>>| {
         expr.map(|expr| simplifier.simplify(*expr).map(Box::new))
@@ -319,5 +355,22 @@ fn prepare(
         })?
         .data;
     let plan = state.optimize(&plan)?;
-    Ok(Entry { key, plan, clock })
+    let cuts = cut_requests(&plan, node.inputs.len())?;
+    let mut limits = BTreeSet::new();
+    plan.apply_with_subqueries(|plan| {
+        if let LogicalPlan::Limit(limit) = plan {
+            for expr in limit.skip.iter().chain(&limit.fetch) {
+                placeholders(expr, &mut limits);
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(Entry {
+        key,
+        plan,
+        clock,
+        cuts,
+        limits: limits.into_iter().collect(),
+        reuses: Arc::default(),
+    })
 }

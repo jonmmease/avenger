@@ -281,9 +281,10 @@ impl QueryGraph {
         crate::run::run(self, inputs).await
     }
 
-    /// The error of each node that stopped preparing its plan, of the direct plans and of the
-    /// variants that the graph keeps: its plan failed to prepare, and the plan that a run bound
-    /// before the optimizer did not. The node computes that way from then on.
+    /// The error of each node that stopped preparing its plan or reusing its physical plan, of the
+    /// direct plans and of the variants that the graph keeps: its plan failed to prepare, or its
+    /// reused plan failed to build or to execute, and the plan that a run bound did not. The node
+    /// computes that way from then on.
     pub fn fallbacks(&self) -> Vec<String> {
         let mut all = vec![self.inner.direct.clone()];
         for (_, nodes) in lock(&self.inner.variants).iter() {

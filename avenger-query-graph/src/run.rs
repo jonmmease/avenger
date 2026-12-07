@@ -25,6 +25,7 @@ use datafusion::{
     execution::SessionState,
     logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder},
     physical_expr::expressions::Column as PhysicalColumn,
+    physical_plan::ExecutionPlan,
 };
 use futures::{
     channel::oneshot,
@@ -35,9 +36,9 @@ use crate::{
     cut::{cut_requests, with_results, CutSource, Kept},
     graph::{GraphInner, Nodes, QueryGraph, QueryNode},
     key::{address, resolution_code, KeyParts, NodeKey, SelectionKey},
-    prepared,
+    prepared::{self, Prepared},
     reads::reads_owner,
-    sources,
+    reuse, sources,
     store::{lock, Abort, Computed, Flight, FlightResult, ResultStore},
 };
 
@@ -230,11 +231,28 @@ impl Drop for Waiting {
 
 type KeptFuture = BoxFuture<'static, Result<Arc<Kept>, Arc<DataFusionError>>>;
 
+/// The plan of a computation: a plan that the run optimized, or the node's prepared plan with the
+/// values of the run, which the computation binds or reuses the physical plan of.
+enum Plan {
+    Optimized(LogicalPlan),
+    Prepared(Prepared),
+}
+
+impl Plan {
+    /// The optimized plan, before the run binds its values when it is prepared.
+    fn logical(&self) -> &LogicalPlan {
+        match self {
+            Plan::Optimized(plan) => plan,
+            Plan::Prepared(prepared) => &prepared.entry.plan,
+        }
+    }
+}
+
 /// What a computation needs once the nodes below it are resolved: its plan, the result of each
 /// cut that the plan scans, and its waits for the computations of those results, which it holds
 /// until it finishes.
 struct Job {
-    plan: LogicalPlan,
+    plan: Plan,
     inputs: Vec<Option<KeptFuture>>,
     _waiting: Vec<Waiting>,
 }
@@ -243,7 +261,7 @@ struct Job {
 /// plan scans each of the node's cuts.
 struct Unsent {
     sender: oneshot::Sender<Job>,
-    plan: LogicalPlan,
+    plan: Plan,
     present: Vec<bool>,
 }
 
@@ -290,23 +308,26 @@ fn direct(
     state.optimize(&plan)
 }
 
-/// The optimized plan of the columns `columns` of `node` for `inputs`: the node's prepared plan
-/// with the values of the run. A node that prepares no plan, or whose plan fails to prepare
-/// where the direct plan does not, gets the direct plan, and stops preparing its plan.
-fn planned(
+/// The plan of a computation of the columns `columns` of `node` for `inputs`: the node's prepared
+/// plan with the values of the run, or the direct plan for a node that prepares no plan or whose
+/// plan fails to prepare where the direct plan does not, which then stops preparing its plan.
+fn job_plan(
     node: &QueryNode,
     columns: &BTreeSet<usize>,
     inputs: &Inputs,
     state: &SessionState,
-) -> Result<LogicalPlan> {
+) -> Result<Plan> {
     if !prepared::prepares(node) {
-        return direct(node, columns, inputs, state);
+        return Ok(Plan::Optimized(direct(node, columns, inputs, state)?));
     }
-    prepared::planned(node, columns, inputs, state).or_else(|error| {
-        let plan = direct(node, columns, inputs, state)?;
-        node.plans.fall_back(&error);
-        Ok(plan)
-    })
+    match prepared::prepared(node, columns, inputs, state) {
+        Ok(prepared) => Ok(Plan::Prepared(prepared)),
+        Err(error) => {
+            let plan = direct(node, columns, inputs, state)?;
+            node.plans.fall_back(&error);
+            Ok(Plan::Optimized(plan))
+        }
+    }
 }
 
 /// Removes a computation from the store when it is dropped: when its task finishes, panics, or
@@ -425,7 +446,8 @@ async fn compute(
     // of its rows. A node that scans another table computes in the session of the graph, since
     // nothing counts the rows of that table before the scan.
     let mut state = &states.session;
-    if let Some(tables) = tables_in_memory(&job.plan)? {
+    let mut small = false;
+    if let Some(tables) = tables_in_memory(job.plan.logical())? {
         let mut rows: usize = (results.iter().flatten()).map(|kept| kept.rows).sum();
         for table in tables {
             let table = memory(&table).expect("a table in memory");
@@ -438,13 +460,15 @@ async fn compute(
         }
         if rows <= state.config().batch_size() {
             state = &states.small;
+            small = true;
         }
     }
-    let plan = with_results(job.plan, &results)?;
-    let physical = state
-        .query_planner()
-        .create_physical_plan(&plan, state)
-        .await?;
+    // A small plan reuses its physical plan. Another plans at each run.
+    let (physical, batches) = match job.plan {
+        Plan::Prepared(prepared) if small => reuse::reused(prepared, &results, state).await?,
+        Plan::Prepared(prepared) => fresh(prepared.bind()?, &results, state).await?,
+        Plan::Optimized(plan) => fresh(plan, &results, state).await?,
+    };
     // One partition gives the rows in an order that a reader can depend on, and the plan can
     // declare which order it is.
     let properties = physical.properties();
@@ -458,7 +482,6 @@ async fn compute(
             .collect(),
         false => Vec::new(),
     };
-    let batches = datafusion::physical_plan::collect(physical, state.task_ctx()).await?;
     let kept = Arc::new(Kept::new(columns, batches, ordered, ordering));
     let elapsed = started.elapsed();
     let stored = match key {
@@ -471,6 +494,21 @@ async fn compute(
         widened,
         stored,
     }))
+}
+
+/// The physical plan of the optimized `plan` of a node in `state`, with each cut's scan reading
+/// its result of `results`, and its batches.
+pub(crate) async fn fresh(
+    plan: LogicalPlan,
+    results: &[Option<Arc<Kept>>],
+    state: &SessionState,
+) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
+    let plan = with_results(plan, results)?;
+    let physical = (state.query_planner())
+        .create_physical_plan(&plan, state)
+        .await?;
+    let batches = datafusion::physical_plan::collect(physical.clone(), state.task_ctx()).await?;
+    Ok((physical, batches))
 }
 
 /// The tables in memory that `plan`, the plan of a node, scans, in its subqueries too, or
@@ -546,12 +584,15 @@ fn output(node: &QueryNode, kept: &Kept) -> Output {
 fn request(
     nodes: &Nodes,
     node: &QueryNode,
-    plan: &LogicalPlan,
+    plan: &Plan,
     requests: &mut [BTreeSet<usize>],
     needed: &mut [bool],
     only: impl Fn(&QueryNode) -> bool,
 ) -> Result<Vec<bool>> {
-    let wanted = cut_requests(plan, node.inputs.len())?;
+    let wanted = match plan {
+        Plan::Optimized(plan) => &cut_requests(plan, node.inputs.len())?,
+        Plan::Prepared(prepared) => &prepared.entry.cuts,
+    };
     for (position, columns) in wanted.iter().enumerate() {
         let input = node.inputs[position];
         if let Some(columns) = columns {
@@ -687,7 +728,7 @@ pub(crate) async fn resolve(
                     resolutions[index] = found;
                     if reads_cells {
                         // The cells below the hit resolve for the first move.
-                        let plan = planned(node, &columns, inputs, state)?;
+                        let plan = job_plan(node, &columns, inputs, state)?;
                         request(&nodes, node, &plan, &mut requests, &mut needed, |n| n.cells)?;
                     }
                     continue;
@@ -745,7 +786,7 @@ pub(crate) async fn resolve(
                 columns.iter().copied().collect(),
                 widened,
             );
-            let plan = planned(node, &columns, inputs, state)?;
+            let plan = job_plan(node, &columns, inputs, state)?;
             let present = request(&nodes, node, &plan, &mut requests, &mut needed, |_| true)?;
             resolutions[index] = Resolution::Computing {
                 flight,

@@ -1,0 +1,618 @@
+//! A node that computes in the session of small plans reuses its physical plan: the physical
+//! planner runs once for the values of its runs, the results of its cuts, and the rows of the
+//! tables in memory that it scans, and the rows are those of the plan run uncut each time.
+
+mod common;
+
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    time::Duration,
+};
+
+use avenger_datafusion_if::{if_node, leaf_provider};
+use avenger_datafusion_transforms::impute::{self, ImputeCall, Named};
+use avenger_query_graph::{Inputs, QueryGraph, ResultStore, Run, SourceOptions};
+use common::{context, inputs, plan, rows, store, uncut};
+use datafusion::{
+    arrow::{
+        array::{AsArray, Int64Array, RecordBatch},
+        datatypes::{DataType, Field, Schema, SchemaRef, TimestampNanosecondType},
+    },
+    catalog::{Session, TableProvider},
+    common::{config::ConfigOptions, Column, Result, ScalarValue},
+    datasource::MemTable,
+    execution::session_state::SessionStateBuilder,
+    logical_expr::{
+        lit, ColumnarValue, Expr, LogicalPlan, LogicalPlanBuilder, ScalarFunctionArgs, ScalarUDF,
+        ScalarUDFImpl, Signature, TableType, Volatility,
+    },
+    physical_optimizer::PhysicalOptimizerRule,
+    physical_plan::ExecutionPlan,
+    prelude::SessionContext,
+};
+
+/// A rule of the physical optimizer that counts the plans that it gets and changes nothing.
+#[derive(Debug, Default)]
+struct Counted(AtomicUsize);
+
+impl PhysicalOptimizerRule for Counted {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        _config: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(plan)
+    }
+
+    fn name(&self) -> &str {
+        "counted"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
+/// A graph of `sql` in a session that counts its physical plans.
+struct Reusing {
+    ctx: SessionContext,
+    counted: Arc<Counted>,
+    store: ResultStore,
+    plan: LogicalPlan,
+    graph: QueryGraph,
+}
+
+impl Reusing {
+    async fn new(sql: &str) -> Self {
+        Self::of(context(), store(), sql).await
+    }
+
+    async fn of(ctx: SessionContext, store: ResultStore, sql: &str) -> Self {
+        let counted = Arc::new(Counted::default());
+        let state = SessionStateBuilder::new_from_existing(ctx.state())
+            .with_physical_optimizer_rule(counted.clone())
+            .build();
+        let ctx = SessionContext::new_with_state(state);
+        let plan = plan(&ctx, sql).await;
+        let graph = store.compile(&ctx.state(), vec![plan.clone()]).unwrap();
+        Self {
+            ctx,
+            counted,
+            store,
+            plan,
+            graph,
+        }
+    }
+
+    /// Runs the graph, and checks its rows against the plan run uncut, and that no node fell
+    /// back. The run, and the physical plans that it planned.
+    async fn run(&self, values: &Inputs) -> (Run, usize) {
+        let before = self.counted.0.load(Ordering::SeqCst);
+        let run = self.graph.run(values).await.unwrap();
+        let planned = self.counted.0.load(Ordering::SeqCst) - before;
+        assert_eq!(
+            rows(&run.batches[0]),
+            uncut(&self.ctx, &self.plan, values).await
+        );
+        let fallbacks = self.graph.fallbacks();
+        assert!(fallbacks.is_empty(), "{fallbacks:?}");
+        (run, planned)
+    }
+
+    /// The physical plans of a run with the parameters `params`.
+    async fn planned(&self, params: &[(&str, ScalarValue)]) -> usize {
+        self.run(&inputs(params, &[])).await.1
+    }
+}
+
+fn year(year: i64) -> (&'static str, ScalarValue) {
+    ("year", ScalarValue::from(year))
+}
+
+#[tokio::test]
+async fn a_small_node_plans_its_physical_plan_once() {
+    let sql = "SELECT carrier, count(*) AS n FROM flights \
+               WHERE year = $year AND carrier <> $skip GROUP BY carrier ORDER BY carrier";
+    let graph = Reusing::new(sql).await;
+    let skip = |carrier: &str| ("skip", ScalarValue::from(carrier));
+    assert!(graph.planned(&[year(2022), skip("AA")]).await > 0);
+    assert_eq!(graph.planned(&[year(2023), skip("DL")]).await, 0);
+    assert_eq!(graph.planned(&[year(2024), skip("AA")]).await, 0);
+}
+
+/// The node above a materialized scan reads the scan's kept result through its cut, and the
+/// node computes for each new value with its plan.
+#[tokio::test]
+async fn a_node_over_a_cut_plans_its_physical_plan_once() {
+    let store = store();
+    let options = SourceOptions {
+        materialize: true,
+        ttl: None,
+    };
+    store.set_source_options("flights", options);
+    let sql = "SELECT carrier, sum(delay) AS late FROM flights \
+               WHERE distance >= $far GROUP BY carrier ORDER BY carrier";
+    let graph = Reusing::of(context(), store, sql).await;
+    let far = |far: i64| ("far", ScalarValue::from(far));
+    assert!(graph.planned(&[far(500)]).await > 0);
+    assert_eq!(graph.planned(&[far(1000)]).await, 0);
+    assert_eq!(graph.planned(&[far(1500)]).await, 0);
+}
+
+/// A node reads the rows of a table in memory when it runs, so it reads the rows that replace
+/// those of its first run, as a front writes the rows of each frame into its table.
+#[tokio::test]
+async fn a_node_reads_the_new_rows_of_a_table_in_memory() {
+    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+    let batch = |values: Vec<i64>| {
+        RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(values))]).unwrap()
+    };
+    let table =
+        Arc::new(MemTable::try_new(schema.clone(), vec![vec![batch(vec![1, 2, 3])]]).unwrap());
+    let ctx = context();
+    ctx.register_table("numbers", table.clone()).unwrap();
+    let sql = "SELECT sum(n) AS total, count(*) AS rows FROM numbers WHERE n >= $low";
+    let graph = Reusing::of(ctx, store(), sql).await;
+    let low = |low: i64| ("low", ScalarValue::from(low));
+    assert!(graph.planned(&[low(2)]).await > 0);
+    *table.batches[0].write().await = vec![batch(vec![10, 20]), batch(vec![30])];
+    graph.store.table_changed("numbers");
+    assert_eq!(graph.planned(&[low(2)]).await, 0);
+    assert_eq!(graph.planned(&[low(15)]).await, 0);
+}
+
+/// A call of `now()` reads the start of each run from its cell.
+#[tokio::test]
+async fn the_time_of_now_is_the_start_of_each_run() {
+    let graph = Reusing::new("SELECT now() AS at, count(*) AS n FROM flights").await;
+    let mut times = Vec::new();
+    let mut planned = Vec::new();
+    for _ in 0..3 {
+        let before = graph.counted.0.load(Ordering::SeqCst);
+        let run = graph.graph.run(&Inputs::default()).await.unwrap();
+        planned.push(graph.counted.0.load(Ordering::SeqCst) - before);
+        let at = run.batches[0][0].column(0);
+        times.push(at.as_primitive::<TimestampNanosecondType>().value(0));
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    assert!(times[0] < times[1] && times[1] < times[2], "{times:?}");
+    assert!(planned[0] > 0);
+    assert_eq!(planned[1..], [0, 0]);
+    assert!(graph.graph.fallbacks().is_empty());
+}
+
+/// A run whose execution fails with the plan that it binds too fails, and the node's plan is
+/// free for the next run, which gives its rows without planning.
+#[tokio::test]
+async fn a_failed_run_leaves_its_plan_to_the_next_run() {
+    let sql = "SELECT carrier, sum(year / $d) AS part FROM flights GROUP BY carrier";
+    let graph = Reusing::new(sql).await;
+    let d = |d: i64| ("d", ScalarValue::from(d));
+    assert!(graph.planned(&[d(2)]).await > 0);
+    let error = graph.graph.run(&inputs(&[d(0)], &[])).await.unwrap_err();
+    assert!(error.to_string().contains("Divide by zero"), "{error}");
+    assert_eq!(graph.planned(&[d(5)]).await, 0);
+}
+
+/// The session of the tests of avenger's own nodes, with avenger-sql's query planner, rules, and
+/// codec.
+fn session() -> SessionContext {
+    let ctx = context();
+    avenger_sql::register(&ctx).unwrap();
+    ctx
+}
+
+/// The physical plans of the runs of `graph` with each of `params`, in order.
+async fn each(graph: &Reusing, params: &[&[(&str, ScalarValue)]]) -> Vec<usize> {
+    let mut planned = Vec::new();
+    for params in params {
+        planned.push(graph.planned(params).await);
+    }
+    planned
+}
+
+/// A table whose rows are not in memory, as far as its type tells: the rows of `flights`.
+#[derive(Debug)]
+struct Stored(Arc<dyn TableProvider>);
+
+#[async_trait::async_trait]
+impl TableProvider for Stored {
+    fn schema(&self) -> SchemaRef {
+        self.0.schema()
+    }
+
+    fn table_type(&self) -> TableType {
+        TableType::Base
+    }
+
+    async fn scan(
+        &self,
+        state: &dyn Session,
+        projection: Option<&Vec<usize>>,
+        filters: &[Expr],
+        limit: Option<usize>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        self.0.scan(state, projection, filters, limit).await
+    }
+}
+
+/// A node that scans a table that is not in memory computes in the session of the graph, and
+/// plans at each run.
+#[tokio::test]
+async fn a_node_over_another_table_plans_at_each_run() {
+    let ctx = context();
+    let flights = ctx.table_provider("flights").await.unwrap();
+    ctx.register_table("stored", Arc::new(Stored(flights)))
+        .unwrap();
+    let sql = "SELECT carrier, count(*) AS n FROM stored WHERE year = $year GROUP BY carrier";
+    let graph = Reusing::of(ctx, store(), sql).await;
+    let planned = each(&graph, &[&[year(2022)], &[year(2023)], &[year(2024)]]).await;
+    assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
+}
+
+/// A node that reads more rows than a batch holds computes with the partitions of the session,
+/// and plans at each run.
+#[tokio::test]
+async fn a_node_over_more_than_a_batch_plans_at_each_run() {
+    let ctx = context();
+    let mut state = ctx.state();
+    (state.config_mut().options_mut())
+        .set("datafusion.execution.batch_size", "100")
+        .unwrap();
+    let ctx = SessionContext::new_with_state(state);
+    let sql = "SELECT carrier, count(*) AS n FROM flights WHERE year = $year GROUP BY carrier";
+    let graph = Reusing::of(ctx, store(), sql).await;
+    let planned = each(&graph, &[&[year(2022)], &[year(2023)], &[year(2024)]]).await;
+    assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
+}
+
+/// A shared input, whose reset would replay the rows of its first execution, makes its node plan
+/// at each run.
+#[tokio::test]
+async fn a_node_with_a_shared_input_plans_at_each_run() {
+    let ctx = session();
+    let late = plan(
+        &ctx,
+        "SELECT carrier, delay FROM flights WHERE delay > $late",
+    )
+    .await;
+    let shared = avenger_datafusion_shared::shared(late);
+    let twice = LogicalPlanBuilder::from(shared.clone())
+        .union(shared)
+        .unwrap()
+        .build()
+        .unwrap();
+    let store = store();
+    let graph = store.compile(&ctx.state(), vec![twice.clone()]).unwrap();
+    let counted = Reusing {
+        ctx: ctx.clone(),
+        counted: Arc::new(Counted::default()),
+        store,
+        plan: twice,
+        graph,
+    };
+    for late in [100, 50, 100] {
+        counted
+            .run(&inputs(&[("late", ScalarValue::from(late as f64))], &[]))
+            .await;
+    }
+}
+
+/// A pipe `IF`, whose branch the query planner chooses for the values of a run, makes its node
+/// plan at each run, so the branch follows its variable.
+#[tokio::test]
+async fn a_node_with_a_pipe_if_plans_at_each_run() {
+    let ctx = session();
+    let input = plan(&ctx, "SELECT carrier, delay, distance FROM flights").await;
+    let data = Arc::new(input.schema().as_arrow().clone());
+    ctx.register_table("if_1", leaf_provider("if_1", data))
+        .unwrap();
+    let branches = vec![
+        plan(
+            &ctx,
+            "SELECT carrier, avg(delay) AS v FROM if_1 GROUP BY carrier",
+        )
+        .await,
+        plan(
+            &ctx,
+            "SELECT carrier, max(distance) AS v FROM if_1 GROUP BY carrier",
+        )
+        .await,
+    ];
+    ctx.deregister_table("if_1").unwrap();
+    let selector = plan(&ctx, "SELECT CASE WHEN $show THEN 1 ELSE 2 END").await;
+    let chosen = if_node("if_1", input, selector, branches).unwrap();
+    let store = store();
+    let graph = store.compile(&ctx.state(), vec![chosen.clone()]).unwrap();
+    let graph = Reusing {
+        ctx: ctx.clone(),
+        counted: Arc::new(Counted::default()),
+        store,
+        plan: chosen,
+        graph,
+    };
+    for show in [true, false, true] {
+        graph
+            .run(&inputs(&[("show", ScalarValue::from(show))], &[]))
+            .await;
+    }
+}
+
+/// A recursive query of DataFusion computes in the session of the graph, since its work table
+/// is not a table in memory, and plans at each run.
+#[tokio::test]
+async fn a_recursive_query_of_datafusion_plans_at_each_run() {
+    let sql = "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < $top) \
+               SELECT count(*) AS c, max(n) AS m FROM t";
+    let graph = Reusing::new(sql).await;
+    let top = |top: i64| ("top", ScalarValue::from(top));
+    let planned = each(&graph, &[&[top(3)], &[top(5)], &[top(7)]]).await;
+    assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
+}
+
+/// avenger's recursion reads its work table, which is not a table in memory, so its node
+/// computes in the session of the graph and plans at each run, and each run gives its rows.
+#[tokio::test]
+async fn a_recursion_of_avenger_plans_at_each_run() {
+    let graph = Reusing::of(session(), store(), "SELECT 1").await;
+    let base = plan(&graph.ctx, "SELECT CAST(0 AS BIGINT) AS n").await;
+    let data = avenger_datafusion_recursive::data_schema(&base);
+    let work = avenger_datafusion_recursive::work_table_provider("w", data);
+    graph.ctx.register_table("w", work).unwrap();
+    let term = plan(&graph.ctx, "SELECT n + 1 AS n FROM w WHERE n < $top").await;
+    graph.ctx.deregister_table("w").unwrap();
+    let recursion = avenger_datafusion_recursive::recursive("w", base, term, false, None).unwrap();
+    let counted = LogicalPlanBuilder::from(recursion)
+        .aggregate(
+            Vec::<Expr>::new(),
+            vec![datafusion::functions_aggregate::expr_fn::count(lit(1)).alias("c")],
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let graph = Reusing {
+        graph: graph
+            .store
+            .compile(&graph.ctx.state(), vec![counted.clone()])
+            .unwrap(),
+        plan: counted,
+        ..graph
+    };
+    let top = |top: i64| ("top", ScalarValue::from(top));
+    let planned = each(&graph, &[&[top(3)], &[top(5)], &[top(7)]]).await;
+    assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
+}
+
+/// A function that returns its argument after the calls of two executions meet, while it is on,
+/// so two runs of one node execute at the same time.
+#[derive(Debug)]
+struct Meet {
+    on: AtomicBool,
+    arrived: Mutex<usize>,
+    met: Condvar,
+    signature: Signature,
+}
+
+impl PartialEq for Meet {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for Meet {}
+
+impl std::hash::Hash for Meet {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        "meet".hash(state);
+    }
+}
+
+impl ScalarUDFImpl for Meet {
+    fn name(&self) -> &str {
+        "meet"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, types: &[DataType]) -> Result<DataType> {
+        Ok(types[0].clone())
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        if self.on.load(Ordering::SeqCst) {
+            let mut arrived = self.arrived.lock().unwrap();
+            *arrived += 1;
+            self.met.notify_all();
+            let (arrived, waited) = (self.met)
+                .wait_timeout_while(arrived, Duration::from_secs(5), |arrived| *arrived < 2)
+                .unwrap();
+            assert!(
+                !waited.timed_out(),
+                "the other execution never came: {arrived}"
+            );
+        }
+        Ok(args.args[0].clone())
+    }
+}
+
+/// Two runs of one node that execute at the same time each give their own rows: one executes the
+/// node's plan, and the other plans its own, since a plan writes the values of one run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overlapping_runs_of_a_node_give_their_own_rows() {
+    let meet = Arc::new(Meet {
+        on: AtomicBool::new(false),
+        arrived: Mutex::new(0),
+        met: Condvar::new(),
+        signature: Signature::any(1, Volatility::Immutable),
+    });
+    let ctx = context();
+    ctx.register_udf(ScalarUDF::new_from_shared_impl(meet.clone()));
+    let sql = "SELECT carrier, count(*) AS n, sum(meet(delay)) AS late FROM flights \
+               WHERE year = $year GROUP BY carrier ORDER BY carrier";
+    let graph = Reusing::of(ctx, store(), sql).await;
+    assert!(graph.planned(&[year(2022)]).await > 0);
+    meet.on.store(true, Ordering::SeqCst);
+    let before = graph.counted.0.load(Ordering::SeqCst);
+    let (first, second) = (inputs(&[year(2023)], &[]), inputs(&[year(2024)], &[]));
+    let (first_run, second_run) = tokio::join!(graph.graph.run(&first), graph.graph.run(&second));
+    meet.on.store(false, Ordering::SeqCst);
+    assert_eq!(graph.counted.0.load(Ordering::SeqCst) - before, 1);
+    for (run, values) in [(first_run, first), (second_run, second)] {
+        assert_eq!(
+            rows(&run.unwrap().batches[0]),
+            uncut(&graph.ctx, &graph.plan, &values).await
+        );
+    }
+    assert!(graph.graph.fallbacks().is_empty());
+}
+
+/// avenger's `GROUP ROWS` fills the leaves of its subqueries at each execution, so its node
+/// reuses its plan.
+#[tokio::test]
+async fn a_node_with_group_rows_plans_its_physical_plan_once() {
+    use avenger_datafusion_group_rows::{group_rows, leaf_schema, GroupSubquery, SubqueryKind};
+    let ctx = session();
+    let input = plan(
+        &ctx,
+        "SELECT carrier, delay FROM flights WHERE year = $year",
+    )
+    .await;
+    let keys = vec![datafusion::logical_expr::col("carrier")];
+    let columns: Vec<Expr> = vec![datafusion::logical_expr::col("delay").alias("d")];
+    let data = leaf_schema(input.schema(), &columns).unwrap();
+    let leaf = avenger_datafusion_group_rows::leaf_provider("rows_1", data);
+    ctx.register_table("rows_1", leaf).unwrap();
+    let late = plan(&ctx, "SELECT count(*) AS n FROM rows_1 WHERE d >= $least").await;
+    ctx.deregister_table("rows_1").unwrap();
+    let subqueries = vec![GroupSubquery {
+        name: "late".to_string(),
+        kind: SubqueryKind::Scalar,
+        leaf: "rows_1".to_string(),
+        columns,
+        plan: late,
+    }];
+    let grouped = group_rows(input, keys, "keys_1", subqueries).unwrap();
+    let graph = Reusing::of(ctx, store(), "SELECT 1").await;
+    let graph = Reusing {
+        graph: graph
+            .store
+            .compile(&graph.ctx.state(), vec![grouped.clone()])
+            .unwrap(),
+        plan: grouped,
+        ..graph
+    };
+    let least = |least: f64| ("least", ScalarValue::from(least));
+    let planned = each(
+        &graph,
+        &[
+            &[year(2022), least(30.0)],
+            &[year(2023), least(60.0)],
+            &[year(2024), least(0.0)],
+        ],
+    )
+    .await;
+    assert!(planned[0] > 0);
+    assert_eq!(planned[1..], [0, 0]);
+}
+
+/// avenger's table functions read the input of each execution, so a node with `impute` reuses
+/// its plan.
+#[tokio::test]
+async fn a_node_with_a_table_function_plans_its_physical_plan_once() {
+    let graph = Reusing::of(session(), store(), "SELECT 1").await;
+    let input = plan(
+        &graph.ctx,
+        "SELECT carrier, year, count(*) AS n FROM flights WHERE delay > $late \
+         GROUP BY carrier, year",
+    )
+    .await;
+    let column = |name: &str| {
+        Column::from(
+            input
+                .schema()
+                .qualified_field_with_unqualified_name(name)
+                .unwrap(),
+        )
+    };
+    let call = ImputeCall {
+        key: column("year"),
+        groups: vec![column("carrier")],
+        value: column("n"),
+        named: vec![("value".to_string(), Named::Value(lit(0_i64)))],
+    };
+    let imputed = impute::plan(input, call).unwrap();
+    let graph = Reusing {
+        graph: graph
+            .store
+            .compile(&graph.ctx.state(), vec![imputed.clone()])
+            .unwrap(),
+        plan: imputed,
+        ..graph
+    };
+    let late = |late: f64| ("late", ScalarValue::from(late));
+    let planned = each(&graph, &[&[late(100.0)], &[late(105.0)], &[late(50.0)]]).await;
+    assert!(planned[0] > 0);
+    assert_eq!(planned[1..], [0, 0]);
+}
+
+/// A reused plan takes the values of its limits as literals, so a new value builds a plan for
+/// it, and a value seen before reuses its plan. A node keeps the plans of eight values. Each run
+/// follows a change of the table, so that no run reads the kept result of a run before.
+#[tokio::test]
+async fn a_new_value_of_a_limit_builds_a_plan_for_it() {
+    let sql = "SELECT carrier, delay FROM flights ORDER BY delay, carrier LIMIT $most";
+    let graph = &Reusing::new(sql).await;
+    let planned = |most: i64| {
+        graph.store.table_changed("flights");
+        async move { graph.planned(&[("most", ScalarValue::from(most))]).await }
+    };
+    assert!(planned(3).await > 0);
+    assert!(planned(5).await > 0);
+    assert_eq!(planned(3).await, 0);
+    for most in 10..20 {
+        assert!(planned(most).await > 0);
+    }
+    assert_eq!(planned(19).await, 0);
+    // The plan of the first value left the node for the newer ones.
+    assert!(planned(3).await > 0);
+}
+
+/// The type of a value is part of the key of a prepared plan, so a value of a new type builds a
+/// plan for it.
+#[tokio::test]
+async fn a_value_of_a_new_type_builds_a_plan_for_it() {
+    let sql = "SELECT carrier, count(*) AS n FROM flights WHERE delay > $late GROUP BY carrier";
+    let graph = Reusing::new(sql).await;
+    assert!(graph.planned(&[("late", ScalarValue::from(50_i64))]).await > 0);
+    assert_eq!(
+        graph.planned(&[("late", ScalarValue::from(60_i64))]).await,
+        0
+    );
+    assert!(graph.planned(&[("late", ScalarValue::from(50.5))]).await > 0);
+    assert_eq!(graph.planned(&[("late", ScalarValue::from(60.5))]).await, 0);
+}
+
+/// `lag` takes its offset only as a literal, so its plan fails to build with a cell: the node
+/// falls back once, gives its rows at each run, and plans at each run from then on.
+#[tokio::test]
+async fn a_plan_that_fails_to_build_with_cells_falls_back() {
+    let sql = "SELECT carrier, delay, lag(delay, $back) OVER (ORDER BY delay, carrier) AS before \
+               FROM flights WHERE year = 2023";
+    let graph = Reusing::new(sql).await;
+    let back = |back: i64| inputs(&[("back", ScalarValue::from(back))], &[]);
+    for back in [back(1), back(2), back(1)] {
+        let run = graph.graph.run(&back).await.unwrap();
+        assert_eq!(
+            rows(&run.batches[0]),
+            uncut(&graph.ctx, &graph.plan, &back).await
+        );
+    }
+    let fallbacks = graph.graph.fallbacks();
+    assert_eq!(fallbacks.len(), 1, "{fallbacks:?}");
+}
