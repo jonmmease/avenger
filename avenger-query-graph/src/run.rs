@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
 };
 
@@ -366,13 +366,24 @@ fn result() -> (FlightResult, oneshot::Sender<crate::task::Task>) {
     (result, sender)
 }
 
-/// The states of the session of a run, each with the time of the run's start.
+/// The states of the session of a run, each with the time where the run first planned a node.
 struct States {
     /// The state of the graph.
     session: SessionState,
     /// The state of the graph as the session of small plans, which plans the nodes that read at
     /// most a batch of rows.
     small: SessionState,
+}
+
+impl States {
+    /// The states of the graph `inner`, with now as the time of the run.
+    fn start(inner: &GraphInner) -> Arc<Self> {
+        let mut session = inner.state.clone();
+        session.mark_start_execution();
+        let mut small = inner.small.clone();
+        *small.execution_props_mut() = session.execution_props().clone();
+        Arc::new(Self { session, small })
+    }
 }
 
 /// Spawn the task of the computation `flight` of a node: it waits for its job, then computes the
@@ -656,16 +667,10 @@ pub(crate) async fn resolve(
         _ => inner.direct.clone(),
     };
     let forced = !Arc::ptr_eq(&nodes, &inner.direct);
-    // Both states of the run have the time of its start.
-    let mut state = inner.state.clone();
-    state.mark_start_execution();
-    let mut small = inner.small.clone();
-    *small.execution_props_mut() = state.execution_props().clone();
-    let states = Arc::new(States {
-        session: state,
-        small,
-    });
-    let state = &states.session;
+    // The run makes its states when it first plans a node, so a run whose nodes all hit makes
+    // none. Both states have the time of that moment.
+    let states = OnceLock::new();
+    let states = || states.get_or_init(|| States::start(inner));
 
     let versions = versions(inner);
     let keys = (nodes.nodes.iter())
@@ -728,7 +733,7 @@ pub(crate) async fn resolve(
                     resolutions[index] = found;
                     if reads_cells {
                         // The cells below the hit resolve for the first move.
-                        let plan = job_plan(node, &columns, inputs, state)?;
+                        let plan = job_plan(node, &columns, inputs, &states().session)?;
                         request(&nodes, node, &plan, &mut requests, &mut needed, |n| n.cells)?;
                     }
                     continue;
@@ -778,7 +783,7 @@ pub(crate) async fn resolve(
             let (sender, receiver) = oneshot::channel::<Job>();
             spawn(
                 &inner.store,
-                &states,
+                states(),
                 &flight,
                 key,
                 handoff,
@@ -786,7 +791,7 @@ pub(crate) async fn resolve(
                 columns.iter().copied().collect(),
                 widened,
             );
-            let plan = job_plan(node, &columns, inputs, state)?;
+            let plan = job_plan(node, &columns, inputs, &states().session)?;
             let present = request(&nodes, node, &plan, &mut requests, &mut needed, |_| true)?;
             resolutions[index] = Resolution::Computing {
                 flight,
