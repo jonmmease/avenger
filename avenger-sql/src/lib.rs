@@ -95,13 +95,16 @@ pub fn register_event_log(ctx: &SessionContext, log: &avenger_streaming::EventLo
 /// computes cheap shared inputs again in place of sharing them, the rule that narrows a shared
 /// input to the columns that its readers read, DataFusion's pushdown of filters with the guard
 /// that keeps a predicate that names no column above an extension node, the rule that groups by the
-/// fields of a struct, such as a bin, the rule that plans an aggregate grouped by a lump
+/// fields of a struct, such as a bin, the rule that computes running aggregates, such as a running
+/// `SUM`, in one scan of each partition, the rule that plans an aggregate grouped by a lump
 /// without joining the lump to its rows, the rule that merges the partitions of a plan without
 /// tasks in a session of one partition, and `selected`, which reads a selection. Registering two
 /// times adds the rules once.
 pub fn register(ctx: &SessionContext) -> Result<()> {
     use avenger_datafusion_shared::{GuardedPushDownFilter, InlineShared, PruneShared};
-    use avenger_datafusion_transforms::{lump::LumpAggregateFusion, StructGroupSplit};
+    use avenger_datafusion_transforms::{
+        lump::LumpAggregateFusion, running::RunningAggregates, StructGroupSplit,
+    };
     use avenger_streaming::chain::ChainPartitions;
     use datafusion::{
         common::plan_err,
@@ -149,6 +152,10 @@ pub fn register(ctx: &SessionContext) -> Result<()> {
             return plan_err!("the session has no optimizer rule simplify_expressions");
         };
         rules.insert(at + 1, Arc::new(StructGroupSplit));
+    }
+    if !(rules.iter()).any(|rule| rule.name() == RunningAggregates.name()) {
+        // Last, after the rules that fold and prune the window expressions of a plan.
+        rules.push(Arc::new(RunningAggregates));
     }
     let mut analyzers = state.analyzer().rules.clone();
     if !(analyzers.iter()).any(|rule| rule.name() == LumpAggregateFusion.name()) {

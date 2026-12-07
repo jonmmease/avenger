@@ -29,13 +29,16 @@
 //! Each module describes its transform: [`bin`], [`stack`], [`timeunit`], [`impute`], and
 //! [`lump`]. [`table_function`] holds the machinery of table functions over an input relation,
 //! such as `impute`. [`StructGroupSplit`] groups an aggregate by the fields of a struct key, such
-//! as a bin, then makes the struct again above the aggregate.
+//! as a bin, then makes the struct again above the aggregate. [`running`] computes running
+//! aggregates, such as a running `SUM`, in one scan of each partition, with the optimizer rule
+//! that rewrites DataFusion's to them.
 
 pub mod bin;
 pub mod codec;
 pub mod impute;
 pub mod lump;
 pub mod match_recognize;
+pub mod running;
 pub mod stack;
 pub mod table_function;
 pub mod timeunit;
