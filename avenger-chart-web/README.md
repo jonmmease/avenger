@@ -5,10 +5,10 @@ A WebAssembly library that renders avenger chart messages in HTML canvases. A se
 ## Build
 
 ```bash
-avenger-chart-web/scripts/build.sh [CRATE] [OUT_DIR]
+avenger-chart-web/scripts/build.sh [CRATE] [OUT_DIR] [OPTIMIZE]
 ```
 
-The script builds the package of `CRATE`, this crate by default or a crate that builds on it, such as `avenger-query-web`, into the crate's `pkg/`, or `OUT_DIR`, with wasm-pack, the `release-size` profile, and `wasm-opt -Oz`, and prints the sizes of its module and its glue. The package's files take the crate's name, such as `avenger_query_web_bg.wasm`. On macOS, a crate with C code builds for wasm32 with Homebrew's LLVM, which the script uses when it is installed.
+The script builds the package of `CRATE`, this crate by default or a crate that builds on it, such as `avenger-query-web`, into the crate's `pkg/`, or `OUT_DIR`, with wasm-pack, and prints the sizes of its module and its glue. The package's files take the crate's name, such as `avenger_query_web_bg.wasm`. `OPTIMIZE` is `size`, the default, which builds with the `release-size` profile and `wasm-opt -Oz`, or `speed`, which builds with the `release-perf` profile and `wasm-opt -O3`. The runtime of the CLI's Quarto pages builds avenger-query-web for speed, since its graphs run at each interaction and at each frame of a chart that reads its events. On macOS, a crate with C code builds for wasm32 with Homebrew's LLVM, which the script uses when it is installed.
 
 ## The element
 
