@@ -9,7 +9,8 @@
 //!   projection through [`plan_windows`], which plans each placeholder onto the input. `bin` and
 //!   `timeunit` plan as an aggregate of each partition, joined back to its rows, and `lump` as
 //!   a grouped plan of the categories.
-//! - `stack` is the window function of [`stack::window`].
+//! - `stack` is the window function of [`stack::window`]. It is unused: avenger-sql's `stack`
+//!   is written in SQL, and this one stays as the baseline that profiles of it compare against.
 //! - `impute` is a table function over an input relation, which [`impute::plan`] plans.
 //!
 //! `bin`, `timeunit`, and `lump` read their input more than once, so their plans read it through
