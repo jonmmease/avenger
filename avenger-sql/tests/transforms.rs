@@ -581,13 +581,13 @@ async fn each_layer_of_a_stack_starts_where_the_layer_below_ends() {
 }
 
 /// The rows of three stacks of `v` with `offset`, as `i | start | end`: layers in the order of
-/// `s`, negative values stacked down from zero, and no layer for `NULL` or NaN.
+/// `s`, negative values stacked down from zero, and no layer for `NULL` or NaN, of either sign.
 async fn stacked(offset: &str) -> Vec<String> {
     let text = format!(
         "FROM UNNEST([STRUCT(0 AS i, 1 AS x, 1 AS s, 1.0 AS v), STRUCT(1, 1, 2, 2.0), \
          STRUCT(2, 1, 3, -3.0), STRUCT(3, 2, 1, 4.0), STRUCT(4, 2, 2, CAST(NULL AS FLOAT64)), \
          STRUCT(5, 2, 3, 6.0), STRUCT(6, 2, 4, CAST('NaN' AS FLOAT64)), STRUCT(7, 3, 1, 0.0), \
-         STRUCT(8, 3, 2, 0.0)]) |> SELECT * \
+         STRUCT(8, 3, 2, 0.0), STRUCT(9, 1, 0, -CAST('NaN' AS FLOAT64))]) |> SELECT * \
          |> EXTEND stack(v, offset => '{offset}') OVER (PARTITION BY x ORDER BY s) AS y \
          |> SELECT i, y.start, y.end"
     );
@@ -609,6 +609,7 @@ async fn stack_gives_the_layers_of_each_offset() {
             "6 | NULL | NULL",
             "7 | 0.0 | 0.0",
             "8 | 0.0 | 0.0",
+            "9 | NULL | NULL",
             "i | start | end",
         ]
     );
@@ -625,6 +626,7 @@ async fn stack_gives_the_layers_of_each_offset() {
             "6 | NULL | NULL",
             "7 | 0.0 | 0.0",
             "8 | 0.0 | 0.0",
+            "9 | NULL | NULL",
             "i | start | end",
         ]
     );
@@ -640,6 +642,7 @@ async fn stack_gives_the_layers_of_each_offset() {
             "6 | NULL | NULL",
             "7 | 0.0 | 0.0",
             "8 | 0.0 | 0.0",
+            "9 | NULL | NULL",
             "i | start | end",
         ]
     );

@@ -13,9 +13,7 @@
 
 use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
 
-use super::{
-    form::Signature, CallError, DefaultWindow, Family, Function, Need, Planned, WindowOrder,
-};
+use super::{form::Signature, CallError, DefaultWindow, Family, Function, Planned, WindowOrder};
 use crate::{
     analysis::ModuleAnalysis,
     catalog::{module_exports, same_path},
@@ -136,21 +134,16 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
     let function = match create.function_kind() {
         ast::FunctionKind::Scalar => Function::scalar(&name, summary),
         ast::FunctionKind::Aggregate => Function::aggregate(&name, summary),
-        // A call's `OVER` of a function of avenger-sql takes an `ORDER BY` and no frame, and its
-        // body reads the order of the call's rows.
+        // A call's `OVER` of a function of avenger-sql takes an `ORDER BY` as its `order_by` says
+        // and no frame, and its body reads the order of the call's rows.
         ast::FunctionKind::Window => {
-            Function::window(&name, summary, Need::Allowed, false).reads_order(WindowOrder::Rows)
+            Function::window(&name, summary, options.order_by, false).reads_order(WindowOrder::Rows)
         }
         ast::FunctionKind::Table => Function::table(&name, summary),
     };
     let mut function = function.family(family).description(description);
-    let window = match options.mark_window.as_deref() {
-        Some("position") => Some(DefaultWindow::Position),
-        Some("whole") => Some(DefaultWindow::Whole),
-        _ => None,
-    };
-    if let Some(window) = window {
-        function = function.in_marks(window, options.mark_title.is_some());
+    if options.mark_window.as_deref() == Some("position") {
+        function = function.in_marks(DefaultWindow::Position, options.mark_title.is_some());
     }
     let mut args = Vec::new();
     let mut optional = 0;

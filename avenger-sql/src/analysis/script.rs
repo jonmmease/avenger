@@ -269,6 +269,9 @@ pub(crate) struct TempFunction {
     /// function without `OVER` takes in a mark's channel, which the `mark_window` of its
     /// `OPTIONS` names.
     pub mark_window: Option<String>,
+    /// Whether the `OVER` of a call takes an `ORDER BY`, which the `order_by` of its `OPTIONS`
+    /// says.
+    pub order_by: Need,
     /// The parameter whose argument titles a call in a mark's channel, which the `mark_title` of
     /// its `OPTIONS` names.
     pub mark_title: Option<String>,
@@ -1574,6 +1577,7 @@ impl Pass<'_> {
         let crate::data::FunctionOptions {
             description,
             mark_window,
+            order_by,
             mark_title,
             ..
         } = crate::data::function_options(create.options().as_ref(), &mut self.diagnostics);
@@ -1647,6 +1651,7 @@ impl Pass<'_> {
             returns,
             window,
             mark_window,
+            order_by,
             mark_title,
             body,
             public,
@@ -2628,27 +2633,16 @@ impl Pass<'_> {
             // body as it is, where a place that takes one value reads it, and the call's result
             // checks it.
             let value = match (&param.values, given) {
-                (Some(allowed), true) => match literal_value(&value) {
-                    Some(literal) if allowed.contains(&literal) => {
-                        let literal = (strings.iter()).find(|(arg, _)| *arg == at);
-                        if let Some((_, Some(range))) = literal {
-                            self.model.enum_values.push(EnumValue {
-                                range: *range,
-                                param: param.name.clone(),
-                            });
+                (Some(allowed), true) => {
+                    match self.literal_in(&value, allowed, param, at, &strings)? {
+                        true => value,
+                        false if param.not_aggregate => {
+                            guards.push((value.clone(), param));
+                            value
                         }
-                        value
+                        false => values_guard(value.clone(), allowed, &param.name, value),
                     }
-                    Some(_) => {
-                        self.error(at, takes_one_of(&param.name, allowed));
-                        return None;
-                    }
-                    None if param.not_aggregate => {
-                        guards.push((value.clone(), param));
-                        value
-                    }
-                    None => values_guard(value.clone(), allowed, &param.name, value),
-                },
+                }
                 _ => value,
             };
             values.push(value);
@@ -2665,7 +2659,7 @@ impl Pass<'_> {
         let caller = match (function.kind, &over) {
             (Kind::Window, Some(over)) => {
                 let clause = Over::Required {
-                    order_by: Need::Allowed,
+                    order_by: function.order_by,
                     frame: false,
                 };
                 let mut window = self.over(over, &function.name, clause, scope)?;
@@ -2901,21 +2895,10 @@ impl Pass<'_> {
                         return failed;
                     };
                     if let (Some(allowed), true) = (&param.values, given) {
-                        match literal_value(&value) {
-                            Some(literal) if allowed.contains(&literal) => {
-                                let literal = (strings.iter()).find(|(arg, _)| *arg == at);
-                                if let Some((_, Some(range))) = literal {
-                                    self.model.enum_values.push(EnumValue {
-                                        range: *range,
-                                        param: param.name.clone(),
-                                    });
-                                }
-                            }
-                            Some(_) => {
-                                self.error(at, takes_one_of(&param.name, allowed));
-                                return failed;
-                            }
-                            None => guards.push((value.clone(), param)),
+                        match self.literal_in(&value, allowed, param, at, &strings) {
+                            Some(true) => {}
+                            Some(false) => guards.push((value.clone(), param)),
+                            None => return failed,
                         }
                     }
                     bindings.push((param.name.clone(), value));
@@ -2954,6 +2937,33 @@ impl Pass<'_> {
         let alias =
             alias_name(alias).or_else(|| Some((function.name.clone(), path.syntax().text_range())));
         self.close(rows, alias, false, range)
+    }
+
+    /// Whether `value`, the argument at `at` of `param`, whose values are `allowed`, is a literal
+    /// of them, which the editor marks at its string in `strings`: `Some(false)` when it is not a
+    /// literal, and `None` after the error of a literal outside them.
+    fn literal_in(
+        &mut self,
+        value: &Expr,
+        allowed: &[ScalarValue],
+        param: &Param,
+        at: TextRange,
+        strings: &[(TextRange, Option<TextRange>)],
+    ) -> Option<bool> {
+        let Some(literal) = literal_value(value) else {
+            return Some(false);
+        };
+        if !allowed.contains(&literal) {
+            self.error(at, takes_one_of(&param.name, allowed));
+            return None;
+        }
+        if let Some((_, Some(range))) = strings.iter().find(|(arg, _)| *arg == at) {
+            self.model.enum_values.push(EnumValue {
+                range: *range,
+                param: param.name.clone(),
+            });
+        }
+        Some(true)
     }
 
     /// The query of the body of the table function `function`, or `None` with an error at

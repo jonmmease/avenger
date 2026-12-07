@@ -119,6 +119,7 @@ fn the_table_of_options_holds_the_options_of_files_tables_and_selections() {
             "hive_partition_uri_prefix",
             "description",
             "mark_window",
+            "order_by",
             "mark_title",
             "examples",
             "values",

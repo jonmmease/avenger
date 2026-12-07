@@ -2,7 +2,10 @@
 //! and `LOAD DATA ... FROM FILES (...)` take, the options of BigQuery that a data script rejects,
 //! and the reading of a statement's options into [`Files`].
 
-use crate::library::search::{closest_name, did_you_mean};
+use crate::library::{
+    search::{closest_name, did_you_mean},
+    Need,
+};
 use std::fmt;
 
 use avenger_sql_syntax::{
@@ -212,6 +215,15 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         formats: &[],
         meaning: "The window that a call of a window function without `OVER` takes in a mark's channel: 'panel', 'position', or 'series', as `stack(COUNT(*))` takes 'position'. Without it, a call takes `OVER` everywhere.",
         values: &["panel", "position", "series"],
+    },
+    FileOption {
+        name: "order_by",
+        ty: OptionType::String,
+        required: false,
+        places: &[OptionPlace::WindowFunction],
+        formats: &[],
+        meaning: "Whether the `OVER` of a call of a window function takes an `ORDER BY`: 'required', 'allowed', or 'forbidden'. Without it, 'allowed'. A call in a mark's channel without `OVER`, or over a window of the mark call, takes the default order of the mark call's window.",
+        values: &["required", "allowed", "forbidden"],
     },
     FileOption {
         name: "mark_title",
@@ -1057,6 +1069,8 @@ pub(crate) struct FunctionOptions {
     pub description: Option<String>,
     /// The `mark_window` of a window function, in lower case.
     pub mark_window: Option<String>,
+    /// The `order_by` of a window function: whether a call's `OVER` takes an `ORDER BY`.
+    pub order_by: Need,
     /// The `mark_title`, the name of a parameter, and the range of its value.
     pub mark_title: Option<(String, TextRange)>,
     /// The `examples`: each query and the text of its result.
@@ -1074,6 +1088,11 @@ pub(crate) fn function_options(
     }
     let description = reader.description().map(|(text, _)| text);
     let mark_window = (reader.string("mark_window")).map(|(text, _)| text.to_ascii_lowercase());
+    let order_by = match (reader.string("order_by")).map(|(text, _)| text.to_ascii_lowercase()) {
+        Some(need) if need == "required" => Need::Required,
+        Some(need) if need == "forbidden" => Need::Forbidden,
+        _ => Need::Allowed,
+    };
     let examples = match reader.entry("examples") {
         Some(Entry {
             value: Value::Examples(examples),
@@ -1084,6 +1103,7 @@ pub(crate) fn function_options(
     FunctionOptions {
         description,
         mark_window,
+        order_by,
         mark_title: reader.string("mark_title"),
         examples,
     }

@@ -352,6 +352,35 @@ fn window_functions_check_their_bodies_and_their_calls() {
         ),
         "Window function running takes OVER"
     );
+    // Whether the OVER of a call takes an ORDER BY.
+    let running = |need: &str, over: &str| {
+        error(&format!(
+            "CREATE TEMP FUNCTION running(v INT64) OVER w
+                AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW))
+                OPTIONS (order_by = '{need}');
+            FROM t |> SELECT running(x) OVER ({over})"
+        ))
+    };
+    assert_eq!(
+        running("required", "PARTITION BY s"),
+        "Window ORDER BY is required for analytic function running"
+    );
+    assert_eq!(
+        running("forbidden", "ORDER BY x"),
+        "Window ORDER BY is not allowed for analytic function running"
+    );
+    assert_eq!(
+        error("CREATE TEMP FUNCTION g(v INT64) AS (v + 1) OPTIONS (order_by = 'required')"),
+        "order_by is an option of a window function, whose parameters an OVER and the name of its window follow"
+    );
+    assert_eq!(
+        error("CREATE TEMP FUNCTION f(v INT64) OVER w AS (v) OPTIONS (order_by = 'rows')"),
+        "Unknown order_by 'rows': it is one of required, allowed, forbidden"
+    );
+    assert_eq!(
+        error("FROM t |> SELECT stack(x) OVER (PARTITION BY s)"),
+        "Window ORDER BY is required for analytic function stack"
+    );
     // The parameter whose argument titles a call in a mark's channel.
     assert_eq!(
         error("CREATE TEMP FUNCTION g(v INT64) AS (v + 1) OPTIONS (mark_title = 'w')"),

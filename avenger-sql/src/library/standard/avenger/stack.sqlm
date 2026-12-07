@@ -26,7 +26,7 @@ CREATE PRIVATE FUNCTION zero_start(v FLOAT64) OVER w AS (
 -- The end of a layer of the offset zero.
 CREATE PRIVATE FUNCTION zero_end(v FLOAT64) OVER w AS (
   IF(v < 0,
-    running_sum(IF(v < 0, v, 0)) OVER w,
+    running_sum(IF(v < 0 AND NOT IS_NAN(v), v, 0)) OVER w,
     running_sum(IF(v >= 0 AND NOT IS_NAN(v), v, 0)) OVER w)
 );
 
@@ -56,6 +56,7 @@ AS (
 OPTIONS (
   description = 'Stacks numbers, and returns the bounds of the layer of each row, as for the segments of a stacked bar. `PARTITION BY` gives the stacks, and `ORDER BY` the order of the layers in each stack, from the bottom. The bounds are `NULL` for a value without a layer.',
   mark_window = 'position',
+  order_by = 'required',
   mark_title = 'value',
   examples = [(
     """FROM UNNEST([STRUCT('east' AS region, 'a' AS product, 3 AS units), STRUCT('east', 'b', 5), STRUCT('west', 'a', 2), STRUCT('west', 'b', 4)]) |> SELECT *

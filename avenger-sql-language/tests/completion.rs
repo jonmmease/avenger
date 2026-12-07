@@ -787,7 +787,13 @@ fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
         ),
         (
             "CREATE TEMP FUNCTION f(x INT64) OVER w OPTIONS ($0) AS (x);\nFROM penguins",
-            &["description", "examples", "mark_title", "mark_window"],
+            &[
+                "description",
+                "examples",
+                "mark_title",
+                "mark_window",
+                "order_by",
+            ],
         ),
         (
             "CREATE TEMP FUNCTION f(x INT64 OPTIONS ($0)) AS (x);\nFROM penguins",
