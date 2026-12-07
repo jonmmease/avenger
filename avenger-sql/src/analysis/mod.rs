@@ -55,6 +55,7 @@ pub use model::{
     match_recognize_part, CallForm, Column, ConstructorUse, Definition, EnumValue, FieldBase,
     MatchRecognizePart, Model, ModuleItem, NameUse, OperatorScope, Place, PlaceKind, RangeVariable,
 };
+pub(crate) use module::analyze_standard;
 pub use module::{analyze_module, Member, MemberKind, ModuleAnalysis};
 pub use print::{Lifted, LiftedOperator};
 pub use script::{
@@ -1701,7 +1702,7 @@ impl<'a> Pass<'a> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         root.text().to_string().hash(&mut hasher);
-        Pass {
+        let mut pass = Pass {
             script: format!("{:08x}", hasher.finish() as u32),
             catalog,
             library,
@@ -1769,7 +1770,9 @@ impl<'a> Pass<'a> {
             group_rows: Vec::new(),
             if_references: Vec::new(),
             ended_vars: Vec::new(),
-        }
+        };
+        pass.import_prelude(None);
+        pass
     }
 }
 

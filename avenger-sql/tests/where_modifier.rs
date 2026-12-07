@@ -102,6 +102,7 @@ fn errors_follow_googlesql() {
         ("FROM t |> AGGREGATE SUM(x WHERE x) AS s", "WHERE modifier should return type BOOL, but returns INT64", "x"),
         ("FROM t |> EXTEND ABS(x WHERE x > 1) AS s", "WHERE in arguments is not supported on scalar functions", "WHERE x > 1"),
         ("FROM t |> EXTEND LAG(x WHERE x > 1) OVER (ORDER BY x) AS s", "WHERE modifier is not supported for non-aggregate function calls", "WHERE x > 1"),
+        ("FROM t |> EXTEND stack(x WHERE x > 1) OVER (ORDER BY x) AS s", "WHERE modifier is not supported for non-aggregate function calls", "WHERE x > 1"),
         ("FROM t |> SELECT * |> PIVOT(SUM(x WHERE x > 1) AS v FOR s IN ('a'))", "PIVOT expression cannot use aggregate filtering WHERE clause", "WHERE x > 1"),
         ("CREATE TEMP FUNCTION f(v INT64) AS (v); FROM t |> EXTEND f(x WHERE x > 1) AS s", "WHERE in arguments is not supported on scalar functions", "WHERE x > 1"),
         ("CREATE TEMP AGGREGATE FUNCTION g(v INT64) AS (SUM(v)); FROM t |> AGGREGATE g(x WHERE x > 1) AS s", "Aggregate function g is a SQL function, so it takes no WHERE modifier", "WHERE x > 1"),

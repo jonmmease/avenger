@@ -1,0 +1,217 @@
+//! The standard library: modules of the library written in avenger-sql, at paths that start with
+//! `avenger`, as `avenger.stack`. An import of a path that starts with `avenger` reads only these
+//! modules, and a project's module can't take such a path. `avenger.prelude` gives the names that
+//! every script, Quarto document, data script, and project module reads without an import, by
+//! its public imports of other standard modules, and a standard module reads only what it
+//! imports.
+//!
+//! A pass declares each standard module once, under a key of its path that every import of it
+//! shares, and plans the body of one of its functions at the first read. The library holds a
+//! reference entry of each function that the prelude binds, by the name that it binds, built from
+//! its declaration, for the editor and the reference: its summary, its parameters, a form, its
+//! window in a mark's channels, and its examples.
+
+use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
+
+use super::{
+    form::Signature, CallError, DefaultWindow, Family, Function, Need, Planned, WindowOrder,
+};
+use crate::{
+    analysis::ModuleAnalysis,
+    catalog::{module_exports, same_path},
+};
+
+/// A module of the standard library.
+pub struct StandardModule {
+    /// The path of the module, which its `MODULE` statement writes.
+    pub path: &'static [&'static str],
+    /// The family of its public functions in the reference, for a module that has functions.
+    pub family: Option<Family>,
+    /// The text of the module.
+    pub text: &'static str,
+}
+
+impl StandardModule {
+    /// The path of the module, as names.
+    pub fn names(&self) -> Vec<String> {
+        self.path.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// The analysis of the module, its functions and constants with their types. A standard
+    /// module reads no table and imports only standard modules, so the analysis takes no catalog,
+    /// and its library is the built-in one.
+    pub fn analysis(&self) -> ModuleAnalysis {
+        let parse = avenger_sql_syntax::parse_module(self.text);
+        crate::analysis::analyze_standard(&parse.syntax(), super::Library::shared())
+    }
+}
+
+/// The path of the module whose names every scope but a standard module reads without an import.
+pub const PRELUDE: &[&str] = &["avenger", "prelude"];
+
+/// The modules of the standard library, whose files follow their paths.
+pub const MODULES: &[StandardModule] = &[
+    StandardModule {
+        path: PRELUDE,
+        family: None,
+        text: include_str!("avenger/prelude.sqlm"),
+    },
+    StandardModule {
+        path: &["avenger", "stack"],
+        family: Some(Family::Transform),
+        text: include_str!("avenger/stack.sqlm"),
+    },
+];
+
+/// Whether the path `names` of an import is in the standard library: whether its first name is
+/// `avenger`, without regard to case.
+pub fn is_standard(names: &[String]) -> bool {
+    names
+        .first()
+        .is_some_and(|first| first.eq_ignore_ascii_case("avenger"))
+}
+
+/// The standard module at the path `names`.
+pub fn module(names: &[String]) -> Option<&'static StandardModule> {
+    (MODULES.iter()).find(|module| same_path(&module.names(), names))
+}
+
+/// The text of the standard module at the path `names`.
+pub fn text(names: &[String]) -> Option<String> {
+    module(names).map(|module| module.text.to_string())
+}
+
+/// The start of the key of each standard module among the modules of a pass. No key of a
+/// project's module, `#` and a number, starts with it.
+const KEY: &str = "#avenger.";
+
+/// The key of the standard module at `names` among the modules of a pass.
+pub(crate) fn key(names: &[String]) -> String {
+    format!("#{}", names.join(".").to_ascii_lowercase())
+}
+
+/// Whether `key`, the key of a module of a pass, is the key of a standard module.
+pub(crate) fn is_key(key: &str) -> bool {
+    key.starts_with(KEY)
+}
+
+/// The reference entries of the functions that the prelude binds, by the names that it binds.
+pub(super) fn functions() -> Vec<Function> {
+    let prelude: Vec<String> = PRELUDE.iter().map(|name| name.to_string()).collect();
+    let mut functions = Vec::new();
+    for export in module_exports(&prelude, &text) {
+        let Some(StandardModule {
+            family: Some(family),
+            text,
+            ..
+        }) = module(&export.item.module)
+        else {
+            continue;
+        };
+        let Some(root) = avenger_sql_syntax::parse_module(text).module() else {
+            continue;
+        };
+        let create = root.stmts().find_map(|stmt| match stmt {
+            ast::Stmt::CreateFunctionStmt(create) => {
+                let names = create.name_path()?.names()?;
+                (names.len() == 1 && names[0].eq_ignore_ascii_case(&export.item.name))
+                    .then_some(create)
+            }
+            _ => None,
+        });
+        functions.extend(create.and_then(|create| reference(&create, *family, &export.name)));
+    }
+    functions
+}
+
+/// The reference entry of the public function that `create` declares, under the name `name`.
+fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Option<Function> {
+    let name = name.to_string();
+    let options = crate::data::function_options(create.options().as_ref(), &mut Vec::new());
+    let text = options.description.unwrap_or_default();
+    let (summary, description) = match text.find(". ") {
+        Some(end) => (&text[..=end], text[end + 2..].trim()),
+        None => (text.trim_end(), ""),
+    };
+    let function = match create.function_kind() {
+        ast::FunctionKind::Scalar => Function::scalar(&name, summary),
+        ast::FunctionKind::Aggregate => Function::aggregate(&name, summary),
+        // A call's `OVER` of a function of avenger-sql takes an `ORDER BY` and no frame, and its
+        // body reads the order of the call's rows.
+        ast::FunctionKind::Window => {
+            Function::window(&name, summary, Need::Allowed, false).reads_order(WindowOrder::Rows)
+        }
+        ast::FunctionKind::Table => Function::table(&name, summary),
+    };
+    let mut function = function.family(family).description(description);
+    let window = match options.mark_window.as_deref() {
+        Some("position") => Some(DefaultWindow::Position),
+        Some("whole") => Some(DefaultWindow::Whole),
+        _ => None,
+    };
+    if let Some(window) = window {
+        function = function.in_marks(window, options.mark_title.is_some());
+    }
+    let mut args = Vec::new();
+    let mut optional = 0;
+    for parameter in create
+        .param_list()
+        .iter()
+        .flat_map(|list| list.parameters())
+    {
+        let param = parameter.name().and_then(|name| name.text())?;
+        let parameter_options = parameter.options();
+        let mut doc = (parameter_options.as_ref())
+            .and_then(crate::data::options_description)
+            .unwrap_or_default();
+        let default = parameter
+            .expr()
+            .map(|expr| expr.syntax().text().to_string());
+        if let Some(default) = &default {
+            doc = format!("{doc} When omitted, `{default}`.")
+                .trim()
+                .to_string();
+        }
+        function = function.param(&param, &doc);
+        let values = (parameter_options.as_ref())
+            .map(crate::data::options_values)
+            .unwrap_or_default();
+        let ty = match parameter.param_type()? {
+            ast::ParamType::Type(ty) => type_text(ty.syntax()),
+            _ => "ANY".to_string(),
+        };
+        let accept = match values.is_empty() {
+            true => ty,
+            false => format!("ONEOF({})", values.join(", ")),
+        };
+        let arg = format!("{param}: {accept}");
+        match default {
+            Some(_) => {
+                optional += 1;
+                args.push(format!("[{}{arg}", if args.is_empty() { "" } else { ", " }));
+            }
+            None => args.push(format!("{}{arg}", if args.is_empty() { "" } else { ", " })),
+        }
+    }
+    let result = (create.returns_clause())
+        .and_then(|returns| returns.ty())
+        .map_or("ANY".to_string(), |ty| type_text(ty.syntax()));
+    let declaration = format!("({}{}) -> {result}", args.concat(), "]".repeat(optional));
+    let signature = Signature::parse(&declaration).ok()?;
+    let unplanned = name.clone();
+    function = function.with_signature(signature, move |_| -> Result<Planned, CallError> {
+        Err(CallError::call(format!(
+            "{unplanned} is a function of the standard library, which the analysis plans from its body"
+        )))
+    });
+    for (query, result) in options.examples {
+        function = function.example(&query, &result);
+    }
+    Some(function)
+}
+
+/// The text of a type as a form writes it: on one line, without the backquotes of its names.
+fn type_text(ty: &avenger_sql_syntax::SyntaxNode) -> String {
+    let text = ty.text().to_string().replace('`', "");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}

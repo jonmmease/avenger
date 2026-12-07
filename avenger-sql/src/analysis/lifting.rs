@@ -519,7 +519,7 @@ pub(super) fn lifted_names(written: &[Written]) -> Vec<(Expr, String)> {
 impl Pass<'_> {
     /// The argument that titles `call` in a mark's channel: of a function of the script, its
     /// argument for the parameter that the function's `mark_title` names, and of a transform of
-    /// the library that its first argument titles, as `stack`, its first argument.
+    /// the library that its first argument titles, as `bin`, its first argument.
     pub(super) fn titling_argument(&self, call: &ast::CallExpr) -> Option<ast::Expr> {
         let names = call.path()?.names()?;
         if let Some(function) = self.temp_function(&names) {

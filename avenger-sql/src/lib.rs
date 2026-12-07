@@ -14,9 +14,10 @@
 //! parses, over the tables of a session: it parses the script, loads the tables that it names,
 //! and analyzes it into DataFusion plans, without DataFusion's SQL planner. The functions of a
 //! script are those of the [`library`]: GoogleSQL's functions, the marks and constructors of
-//! avenger-chart, and the transforms of avenger-datafusion-transforms, `bin`, `stack`,
-//! `timeunit`, `lump`, and `impute`. The errors of a script are a [`ScriptError`] of its
-//! diagnostics, each at its range.
+//! avenger-chart, the transforms of avenger-datafusion-transforms, `bin`, `timeunit`, `lump`,
+//! and `impute`, and the functions of the standard library, written in avenger-sql, such as
+//! `stack`, which its prelude gives every script. The errors of a script are a [`ScriptError`]
+//! of its diagnostics, each at its range.
 //!
 //! [`register`] adds what the plans of the transforms need to run to a session: [`QueryPlanner`],
 //! which plans `impute`, the inputs that a plan shares, and recursions, and the optimizer rules

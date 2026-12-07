@@ -161,10 +161,7 @@ fn hover_shows_the_parameter_of_an_argument_name() {
     let document = document(TEXT);
     let (range, markdown) = hover(&document, "offset =>", 0).unwrap();
     assert_eq!(range, "offset");
-    assert!(
-        markdown.starts_with("```googlesql\noffset => "),
-        "{markdown}"
-    );
+    assert!(markdown.starts_with("```googlesql\noffset: "), "{markdown}");
     assert!(
         markdown.contains("```\n\nA parameter of `stack`: "),
         "{markdown}"

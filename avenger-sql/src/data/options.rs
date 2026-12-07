@@ -1059,6 +1059,8 @@ pub(crate) struct FunctionOptions {
     pub mark_window: Option<String>,
     /// The `mark_title`, the name of a parameter, and the range of its value.
     pub mark_title: Option<(String, TextRange)>,
+    /// The `examples`: each query and the text of its result.
+    pub examples: Vec<(String, String)>,
 }
 
 /// The options of a function in `options`, with the errors of the options.
@@ -1072,10 +1074,18 @@ pub(crate) fn function_options(
     }
     let description = reader.description().map(|(text, _)| text);
     let mark_window = (reader.string("mark_window")).map(|(text, _)| text.to_ascii_lowercase());
+    let examples = match reader.entry("examples") {
+        Some(Entry {
+            value: Value::Examples(examples),
+            ..
+        }) => examples.clone(),
+        _ => Vec::new(),
+    };
     FunctionOptions {
         description,
         mark_window,
         mark_title: reader.string("mark_title"),
+        examples,
     }
 }
 

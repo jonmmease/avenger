@@ -712,3 +712,239 @@ async fn is_nan_takes_integers_and_nulls() {
         ],
     );
 }
+
+#[test]
+fn each_standard_module_analyzes_without_errors() {
+    use avenger_sql::{analysis::MemberKind, library::standard::MODULES};
+    for module in MODULES {
+        let path = module.path.join(".");
+        let parse = avenger_sql_syntax::parse_module(module.text);
+        assert!(parse.ok(), "{path}: {:?}", parse.diagnostics());
+        let analysis = module.analysis();
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{path}: {:?}",
+            analysis.diagnostics
+        );
+        // A standard module holds functions only.
+        assert!(
+            (analysis.members.iter()).all(|member| member.kind == MemberKind::Function),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_module_that_names_itself_under_avenger_reads_the_prelude() {
+    // Only the standard library's own analysis of a standard module skips the prelude, and not
+    // the text of a module whose `MODULE` statement writes a standard path.
+    let text = "MODULE avenger.mine;\nCREATE PUBLIC FUNCTION top(v FLOAT64) OVER w AS (stack(v) OVER w);\n";
+    let parse = avenger_sql_syntax::parse_module(text);
+    let analysis = avenger_sql::analyze_module(
+        &parse.syntax(),
+        &pass::catalog(),
+        &Library::new(),
+        &Options::default(),
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+}
+
+#[test]
+fn the_prelude_binds_each_name_once() {
+    use avenger_sql::{
+        catalog::module_exports,
+        library::standard::{text, PRELUDE},
+    };
+    let prelude: Vec<String> = PRELUDE.iter().map(|name| name.to_string()).collect();
+    let mut names: Vec<String> = (module_exports(&prelude, &text).into_iter())
+        .map(|export| export.name.to_lowercase())
+        .collect();
+    assert!(names.contains(&"stack".to_string()), "{names:?}");
+    let count = names.len();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), count, "{names:?}");
+}
+
+#[test]
+fn each_public_prelude_function_has_its_entry_in_the_library() {
+    // The library takes one function of each name, so its entries of the prelude's functions
+    // share no name with its other functions.
+    let library = Library::new();
+    let stack = library.get("stack").expect("the entry of stack");
+    assert_eq!(
+        stack.summary,
+        "Stacks numbers, and returns the bounds of the layer of each row, as for the segments of a stacked bar."
+    );
+    let params: Vec<&str> = stack.params.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(params, ["value", "offset"]);
+    assert!(stack.params[1].doc.ends_with("When omitted, `'zero'`."));
+    assert_eq!(stack.examples.len(), 1);
+    let form = stack.forms[0].signature.render("stack");
+    assert!(
+        form.contains("offset: 'zero' | 'normalize' | 'center']"),
+        "{form}"
+    );
+}
+
+#[test]
+fn a_prelude_modules_private_functions_stay_its_own() {
+    // From a script.
+    let errors = pass::errors("FROM UNNEST([1.0]) AS x |> SELECT running_sum(x) OVER () AS r");
+    assert_eq!(
+        errors,
+        [(
+            "Function not found: running_sum".to_string(),
+            "running_sum".to_string()
+        )]
+    );
+    let analysis = pass::analysis("FROM UNNEST([1.0]) AS x |> SELECT running_sum(x) OVER () AS r");
+    assert_eq!(analysis.diagnostics[0].help, None);
+    // From a module's function, whose module lists no function of the prelude.
+    let text = "MODULE m;\nCREATE PUBLIC FUNCTION f(v FLOAT64) AS (v);\nCREATE PUBLIC FUNCTION g(v FLOAT64) AS (magnitude(v));\n";
+    let parse = avenger_sql_syntax::parse_module(text);
+    let analysis = avenger_sql::analyze_module(
+        &parse.syntax(),
+        &pass::catalog(),
+        &Library::new(),
+        &Options::default(),
+    );
+    let messages: Vec<(&str, Option<&str>)> = (analysis.diagnostics.iter())
+        .map(|d| (d.message.as_str(), d.help.as_deref()))
+        .collect();
+    assert_eq!(messages, [("Function not found: magnitude", None)]);
+    let members: Vec<&str> = analysis.members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(members, ["f"]);
+}
+
+#[tokio::test]
+async fn a_function_of_a_script_or_a_module_hides_a_prelude_function_of_its_name() {
+    let script = "CREATE TEMP FUNCTION stack(v FLOAT64) OVER w AS (STRUCT(v AS start, v AS `end`));
+FROM UNNEST([2.0]) AS x |> EXTEND stack(x) OVER () AS s |> SELECT s.start";
+    assert!(
+        pass::errors(script).is_empty(),
+        "{:?}",
+        pass::errors(script)
+    );
+    assert!(pass::rows(script).await.contains(&"| 2.0   |".to_string()));
+    let catalog = pass::catalog().with_module(
+        &["layers"],
+        "MODULE layers;\nCREATE PUBLIC FUNCTION stack(v FLOAT64) AS (v * 10);\nCREATE PUBLIC FUNCTION f(v FLOAT64) AS (stack(v));\n",
+    );
+    let script = "IMPORT MODULE layers; FROM one |> SELECT layers.f(2) AS v";
+    let rows = pass::run_in(&pass::session(), &catalog, script).await;
+    let batches = rows.unwrap_or_else(|errors| panic!("{errors:?}"));
+    let text = datafusion::arrow::util::pretty::pretty_format_batches(&batches)
+        .unwrap()
+        .to_string();
+    assert!(text.contains("20.0"), "{text}");
+}
+
+#[tokio::test]
+async fn a_prelude_body_reads_its_own_functions_and_not_a_scripts() {
+    let query = "FROM UNNEST([STRUCT(1 AS s, 1.0 AS v), STRUCT(2, -2.0), STRUCT(3, 3.0)]) |> SELECT * \
+                 |> EXTEND stack(v, offset => 'center') OVER (ORDER BY s) AS a, stack(v) OVER (ORDER BY s) AS b \
+                 |> SELECT s, a.start, a.end, b.start, b.end";
+    let script = format!(
+        "CREATE TEMP FUNCTION magnitude(v FLOAT64) AS (100.0);
+CREATE TEMP FUNCTION running_sum(x FLOAT64) OVER w AS (SUM(x) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) * 0);
+CREATE TEMP FUNCTION zero_end(v FLOAT64) OVER w AS (SUM(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) * 0);
+CREATE TEMP FUNCTION abs(v FLOAT64) AS (v * 100);
+{query}"
+    );
+    assert!(
+        pass::errors(&script).is_empty(),
+        "{:?}",
+        pass::errors(&script)
+    );
+    assert_eq!(pass::rows(&script).await, pass::rows(query).await);
+}
+
+/// The rows of `text`, sorted as [`pass::rows`] sorts them, with the modules of `catalog`.
+async fn rows_in(catalog: &avenger_sql::catalog::MemoryCatalog, text: &str) -> Vec<String> {
+    let batches = pass::run_in(&pass::session(), catalog, text)
+        .await
+        .unwrap_or_else(|errors| panic!("{text}: {errors:?}"));
+    let table = datafusion::arrow::util::pretty::pretty_format_batches(&batches)
+        .unwrap()
+        .to_string();
+    let mut lines: Vec<String> = table.lines().map(String::from).collect();
+    lines.sort();
+    lines
+}
+
+#[tokio::test]
+async fn a_standard_module_is_imported_by_its_path_as_a_project_module_is() {
+    let query = "FROM UNNEST([STRUCT(1 AS s, 1.0 AS v), STRUCT(2, 2.0)]) |> SELECT * |> EXTEND";
+    let expected = pass::rows(&format!(
+        "{query} stack(v) OVER (ORDER BY s) AS a |> SELECT s, a.end"
+    ))
+    .await;
+    let catalog = pass::catalog();
+    for script in [
+        format!("IMPORT MODULE avenger.stack; {query} stack.stack(v) OVER (ORDER BY s) AS a |> SELECT s, a.end"),
+        format!("IMPORT MODULE avenger.stack AS layers; {query} layers.stack(v) OVER (ORDER BY s) AS a |> SELECT s, a.end"),
+        format!("IMPORT MODULE avenger.stack.stack AS piles; {query} piles(v) OVER (ORDER BY s) AS a |> SELECT s, a.end"),
+        format!("IMPORT MODULE avenger.stack.*; {query} stack(v) OVER (ORDER BY s) AS a |> SELECT s, a.end"),
+    ] {
+        assert_eq!(rows_in(&catalog, &script).await, expected, "{script}");
+    }
+}
+
+#[tokio::test]
+async fn an_import_of_all_of_a_modules_items_hides_a_name_of_the_prelude() {
+    let catalog = pass::catalog().with_module(
+        &["layers"],
+        "MODULE layers;\nCREATE PUBLIC FUNCTION stack(v FLOAT64) AS (v * 10);\n",
+    );
+    let rows = rows_in(
+        &catalog,
+        "IMPORT MODULE layers.*; FROM one |> SELECT stack(2) AS v",
+    )
+    .await;
+    assert!(rows.contains(&"| 20.0 |".to_string()), "{rows:?}");
+}
+
+#[tokio::test]
+async fn a_project_module_reads_the_prelude() {
+    let catalog = pass::catalog().with_module(
+        &["bars"],
+        "MODULE bars;\nCREATE PUBLIC FUNCTION top(v FLOAT64) OVER w AS (stack(v) OVER w);\n",
+    );
+    let script =
+        "IMPORT MODULE bars; FROM UNNEST([STRUCT(1 AS s, 1.0 AS v), STRUCT(2, 2.0)]) |> SELECT * \
+                  |> EXTEND bars.top(v) OVER (ORDER BY s) AS a |> SELECT s, a.end";
+    let rows = rows_in(&catalog, script).await;
+    assert!(rows.contains(&"| 2 | 3.0 |".to_string()), "{rows:?}");
+}
+
+#[test]
+fn a_path_that_starts_with_avenger_reads_only_the_standard_library() {
+    let catalog = pass::catalog().with_module(
+        &["avenger", "mine"],
+        "MODULE avenger.mine;\nCREATE PUBLIC FUNCTION f() AS (1);\n",
+    );
+    let analysis = pass::analysis_in(
+        &catalog,
+        "IMPORT MODULE avenger.mine; FROM one |> SELECT mine.f() AS v",
+    );
+    assert_eq!(
+        analysis.diagnostics[0].message,
+        "Module not found: avenger.mine"
+    );
+    // The standard modules' own names stay out of a script's model.
+    let text = "FROM UNNEST([1.0]) AS v |> EXTEND stack(v) OVER (ORDER BY v) AS a";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    for name in &analysis.model.names {
+        assert!(usize::from(name.range.end()) <= text.len(), "{name:?}");
+    }
+}

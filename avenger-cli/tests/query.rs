@@ -867,13 +867,17 @@ fn query_reads_the_definitions_of_the_project_in_information_schema() {
         rows("FROM INFORMATION_SCHEMA.VIEWS |> SELECT table_name |> UNION ALL (FROM one_row |> SELECT 'x' AS table_name) |> ORDER BY table_name"),
         "table_name\nwet_days\nx\n"
     );
-    // The routines of the fixture's module, and the object of `--json`.
+    // The routines of the fixture's module and of the standard library, and the object of
+    // `--json`.
     let sql = "FROM INFORMATION_SCHEMA.ROUTINES |> SELECT routine_schema, routine_name, routine_type, data_type";
     let (status, value) = json(&root, &["query", sql]);
     assert_eq!(status, 0);
     assert_eq!(
         value["rows"],
-        serde_json::json!([{"routine_schema": "weather", "routine_name": "warm", "routine_type": "FUNCTION", "data_type": "BOOL"}])
+        serde_json::json!([
+            {"routine_schema": "weather", "routine_name": "warm", "routine_type": "FUNCTION", "data_type": "BOOL"},
+            {"routine_schema": "avenger.stack", "routine_name": "stack", "routine_type": "WINDOW FUNCTION", "data_type": "STRUCT<start FLOAT64, end FLOAT64>"},
+        ])
     );
     // A table that INFORMATION_SCHEMA lacks names the tables that it has.
     let (status, _, stderr) = text(&root, &["query", "FROM INFORMATION_SCHEMA.PARTITIONS"]);

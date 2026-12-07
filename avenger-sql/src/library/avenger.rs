@@ -1,6 +1,6 @@
 //! avenger's own functions: the marks, widgets, compositions, `datum`, and `value` of
-//! avenger-chart, the window transforms `bin`, `stack`, and `timeunit`, `lump`, and the table
-//! function `impute`, and the constructors and the channel functions of avenger-chart, which the
+//! avenger-chart, the window transforms `bin`, `timeunit`, and `lump`, and the table function
+//! `impute`, and the constructors and the channel functions of avenger-chart, which the
 //! library holds apart from its functions.
 //!
 //! A mark is an aggregate that builds a chart of the rows of its group, as in
@@ -40,7 +40,6 @@ use avenger_chart::{
 };
 use avenger_datafusion_transforms::{
     bin::{self, BinOptions},
-    stack,
     table_function::constant,
     timeunit::{self, TimeUnitOptions, Unit, UnitCalendar, WeekStart},
     OptionError, Reads,
@@ -56,7 +55,7 @@ use datafusion::{
 
 use super::{
     form::{coercion, Accept, Arity, FormArg, Signature, Ty},
-    null, Builds, DefaultWindow, Family, Function, Need, Planned, Takes, WindowOrder,
+    null, Builds, DefaultWindow, Family, Function, Need, Planned, Takes,
 };
 use crate::functions::{
     combine::CombineFunction,
@@ -135,7 +134,7 @@ pub(super) fn functions() -> Vec<Function> {
     for marker in [datum(), value()] {
         functions.push(marker.family(Family::Constructor));
     }
-    for transform in [bin(), stack(), timeunit(), lump(), impute()] {
+    for transform in [bin(), timeunit(), lump(), impute()] {
         functions.push(transform.family(Family::Transform));
     }
     functions.push(selected());
@@ -1153,46 +1152,6 @@ fn bin() -> Function {
     )
 }
 
-fn stack() -> Function {
-    transform(
-        Function::window(
-            "stack",
-            "Stacks numbers, and returns the bounds of the layer of each row, as for the \
-             segments of a stacked bar.",
-            Need::Required,
-            false,
-        )
-        .in_marks(DefaultWindow::Position, true)
-        .reads_order(WindowOrder::Rows)
-        .description(
-            "`PARTITION BY` gives the stacks, and `ORDER BY` the order of the layers in each \
-             stack, from the bottom. The bounds are `NULL` for a value without a layer.",
-        )
-        .param(
-            "value",
-            "The number of each row. A `NULL` or `NaN` value has no layer and adds nothing to \
-             its stack.",
-        )
-        .param(
-            "offset",
-            "Where each stack starts: `'zero'`, where positive values stack up from zero and \
-             negative values down from zero, `'normalize'`, where the absolute values stack from 0 \
-             to 1 as fractions of their stack's total, or `'center'`, where the absolute values \
-             stack centered on zero. When omitted, `'zero'`.",
-        ),
-        "(value: T[, offset => ONEOF('zero', 'normalize', 'center')]) -> STRUCT<start FLOAT64, end \
-         FLOAT64> where T: INT64 | NUMERIC | BIGNUMERIC | FLOAT64",
-        stack_window,
-    )
-    .example(
-        "FROM sales |> EXTEND stack(units) OVER (PARTITION BY region ORDER BY product) AS s |> \
-         ORDER BY region, product",
-        "region | product | units | s\neast | a | 3 | STRUCT(0.0 AS start, 3.0 AS end)\neast | b \
-         | 5 | STRUCT(3.0 AS start, 8.0 AS end)\nwest | a | 2 | STRUCT(0.0 AS start, 2.0 AS \
-         end)\nwest | b | 4 | STRUCT(2.0 AS start, 6.0 AS end)",
-    )
-}
-
 fn timeunit() -> Function {
     transform(
         Function::window(
@@ -1672,13 +1631,6 @@ fn bin_window(o: &Options) -> Result<TransformWindow, super::CallError> {
     let reads = o.reads("extent", "extent_ignores")?;
     let options = bin::options(o.given_without("extent_ignores"))?;
     Ok((bin::window(reads), vec![options]))
-}
-
-/// The window of a call of `stack`.
-fn stack_window(o: &Options) -> Result<TransformWindow, super::CallError> {
-    // The form takes only the names of offsets, or a variable, which `stack` checks.
-    let offset = o.call.value(o.index("offset")).cloned();
-    Ok((stack::window(), offset.into_iter().collect()))
 }
 
 /// The window of a call of `timeunit`.

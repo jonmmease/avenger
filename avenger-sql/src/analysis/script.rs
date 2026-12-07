@@ -39,7 +39,7 @@ use super::{
     build::cast,
     expr::Scope,
     lifting,
-    model::{CallForm, Definition, ModuleItem, PlaceKind},
+    model::{CallForm, Definition, EnumValue, ModuleItem, PlaceKind},
     query::alias_name,
     rows::{Col, Rows},
     Pass, StatementPlan, WithName,
@@ -47,7 +47,7 @@ use super::{
 use crate::{
     catalog::same_path,
     data::{column_list, ColumnDef},
-    library::{form::coercion, Need, Over, Ty},
+    library::{form::coercion, standard, Need, Over, Ty},
     types,
 };
 
@@ -396,6 +396,9 @@ pub(crate) enum Binds {
     Item { name: String, item: String },
     /// Each name that the module gives its importers, by its own name.
     All,
+    /// Each name that `avenger.prelude` gives, by the implicit import of every scope but a
+    /// standard module's, below the names of the other imports.
+    Prelude,
 }
 
 impl ScopeImport {
@@ -409,7 +412,7 @@ impl ScopeImport {
     pub fn alias(&self) -> Option<&str> {
         match &self.binds {
             Binds::Module(alias) | Binds::Item { name: alias, .. } => Some(alias),
-            Binds::All => None,
+            Binds::All | Binds::Prelude => None,
         }
     }
 }
@@ -1572,6 +1575,7 @@ impl Pass<'_> {
             description,
             mark_window,
             mark_title,
+            ..
         } = crate::data::function_options(create.options().as_ref(), &mut self.diagnostics);
         // The parameter whose argument titles a call in a mark's channel: one that takes the
         // values of the rows.
@@ -1992,19 +1996,27 @@ impl Pass<'_> {
                     .map(|(_, (found, _))| (name.clone(), (found, import.module()))),
             );
         }
-        let higher: Vec<String> = (bound.iter())
-            .map(|(name, _)| name.to_ascii_lowercase())
-            .collect();
-        for import in &imports {
-            if !matches!(import.binds, Binds::All) {
-                continue;
+        // The imports of all items, then the prelude's, each below the names above it.
+        for prelude in [false, true] {
+            let higher: Vec<String> = (bound.iter())
+                .map(|(name, _)| name.to_ascii_lowercase())
+                .collect();
+            for import in &imports {
+                let level = match import.binds {
+                    Binds::All => false,
+                    Binds::Prelude => true,
+                    Binds::Module(_) | Binds::Item { .. } => continue,
+                };
+                if level != prelude {
+                    continue;
+                }
+                let given = self.bound_names(items, Some(&import.key), true);
+                bound.extend(
+                    (given.into_iter())
+                        .filter(|(name, _)| !higher.contains(&name.to_ascii_lowercase()))
+                        .map(|(name, (found, _))| (name, (found, import.module()))),
+                );
             }
-            let given = self.bound_names(items, Some(&import.key), true);
-            bound.extend(
-                (given.into_iter())
-                    .filter(|(name, _)| !higher.contains(&name.to_ascii_lowercase()))
-                    .map(|(name, (found, _))| (name, (found, import.module()))),
-            );
         }
         bound
     }
@@ -2039,7 +2051,7 @@ impl Pass<'_> {
                         Binds::Item { name: bound, item } => {
                             bound.eq_ignore_ascii_case(name) && exists(Some(&import.key), item)
                         }
-                        Binds::Module(_) => false,
+                        Binds::Module(_) | Binds::Prelude => false,
                     }
             });
             if let Some(import) = private {
@@ -2096,8 +2108,11 @@ impl Pass<'_> {
         // An item of the script or of another module, which a module's body does not read.
         let path = names.join(".");
         let elsewhere = match what {
-            Item::Function => (self.functions.iter())
-                .any(|f| f.module.as_ref() != scope && f.name.eq_ignore_ascii_case(&path)),
+            Item::Function => (self.functions.iter()).any(|f| {
+                f.module.as_ref() != scope
+                    && !f.module.as_deref().is_some_and(standard::is_key)
+                    && f.name.eq_ignore_ascii_case(&path)
+            }),
             Item::Constant => (self.constants.iter())
                 .any(|c| Some(&c.module) != scope && c.name.eq_ignore_ascii_case(&path)),
         };
@@ -2542,6 +2557,8 @@ impl Pass<'_> {
             _ => scope,
         };
         let mut args = Vec::new();
+        // The string literal of each argument, by the argument's range.
+        let mut strings: Vec<(TextRange, Option<TextRange>)> = Vec::new();
         for argument in call.arg_list().iter().flat_map(|list| list.arguments()) {
             let at = argument.syntax().text_range();
             let (name, expr) = match &argument {
@@ -2552,7 +2569,9 @@ impl Pass<'_> {
                     return None;
                 }
             };
-            let planned = self.expr(&expr?, arg_scope);
+            let expr = expr?;
+            strings.push((at, super::expr::string_literal(&expr)));
+            let planned = self.expr(&expr, arg_scope);
             args.push((name, planned, at));
         }
         let args: Vec<(Option<String>, Expr, TextRange)> = (args.into_iter())
@@ -2610,7 +2629,16 @@ impl Pass<'_> {
             // checks it.
             let value = match (&param.values, given) {
                 (Some(allowed), true) => match literal_value(&value) {
-                    Some(literal) if allowed.contains(&literal) => value,
+                    Some(literal) if allowed.contains(&literal) => {
+                        let literal = (strings.iter()).find(|(arg, _)| *arg == at);
+                        if let Some((_, Some(range))) = literal {
+                            self.model.enum_values.push(EnumValue {
+                                range: *range,
+                                param: param.name.clone(),
+                            });
+                        }
+                        value
+                    }
                     Some(_) => {
                         self.error(at, takes_one_of(&param.name, allowed));
                         return None;
@@ -2774,6 +2802,8 @@ impl Pass<'_> {
             Table(Rows),
         }
         let mut args: Vec<(Option<String>, Value, TextRange)> = Vec::new();
+        // The string literal of each argument, by the argument's range.
+        let mut strings: Vec<(TextRange, Option<TextRange>)> = Vec::new();
         // The pipe input binds the first table parameter, in its place among the positional
         // arguments.
         let input = match input {
@@ -2805,6 +2835,7 @@ impl Pass<'_> {
             };
             let value = match value {
                 Some(Ok(expr)) => {
+                    strings.push((at, super::expr::string_literal(&expr)));
                     let empty = DFSchema::empty();
                     match self.expr(
                         &expr,
@@ -2871,7 +2902,15 @@ impl Pass<'_> {
                     };
                     if let (Some(allowed), true) = (&param.values, given) {
                         match literal_value(&value) {
-                            Some(literal) if allowed.contains(&literal) => {}
+                            Some(literal) if allowed.contains(&literal) => {
+                                let literal = (strings.iter()).find(|(arg, _)| *arg == at);
+                                if let Some((_, Some(range))) = literal {
+                                    self.model.enum_values.push(EnumValue {
+                                        range: *range,
+                                        param: param.name.clone(),
+                                    });
+                                }
+                            }
                             Some(_) => {
                                 self.error(at, takes_one_of(&param.name, allowed));
                                 return failed;
@@ -2981,7 +3020,7 @@ impl Pass<'_> {
         let public = import.public_kw().is_some();
         let alias = import_alias(import, &names).to_ascii_lowercase();
         let target = match import.star() {
-            Some(_) => match self.catalog.module(&names) {
+            Some(_) => match self.module_text(&names) {
                 Some(text) => Target::All(text),
                 None => Target::Missing(None),
             },
@@ -3077,7 +3116,7 @@ impl Pass<'_> {
                 }
                 Some(item.clone())
             }
-            Binds::Module(_) | Binds::All => None,
+            Binds::Module(_) | Binds::All | Binds::Prelude => None,
         };
         let Some((key, description)) = self.plan_import(scope_import, &text, parent) else {
             return;
@@ -3122,14 +3161,13 @@ impl Pass<'_> {
     /// catalog's modules: a module, or a function or a constant that the module at its prefix
     /// gives its importers.
     fn import_target(&self, names: &[String]) -> Target {
-        let module = self.catalog.module(names);
+        let module = self.module_text(names);
         let [prefix @ .., last] = names else {
             return Target::Missing(None);
         };
-        let catalog = self.catalog;
-        let modules = |names: &[String]| catalog.module(names);
+        let modules = |names: &[String]| self.module_text(names);
         let prefix_text = (!prefix.is_empty())
-            .then(|| self.catalog.module(prefix))
+            .then(|| self.module_text(prefix))
             .flatten();
         let item = prefix_text.is_some()
             && (crate::catalog::module_exports(prefix, &modules).iter())
@@ -3179,9 +3217,15 @@ impl Pass<'_> {
         parent: Option<&InModule>,
     ) -> Option<(String, Option<String>)> {
         let names = import.names.clone();
-        // Each import has a key of its own, which no alias can write, since a quoted alias can
-        // hold a dot.
-        let key = format!("#{}", self.imports.len());
+        // Each import of a project's module has a key of its own, which no alias can write, since
+        // a quoted alias can hold a dot. The imports of a standard module share the key of its
+        // path, so that the pass declares it once.
+        let standard = standard::is_standard(&names);
+        let key = match standard {
+            true => standard::key(&names),
+            false => format!("#{}", self.imports.len()),
+        };
+        let declared = standard && (self.imports.iter()).any(|other| other.key == key);
         import.key = key.clone();
         let path_range = import.range;
         self.imports.push(import);
@@ -3211,6 +3255,12 @@ impl Pass<'_> {
             return None;
         }
         let module = parse.module()?;
+        if declared {
+            let options = module.module_stmt().and_then(|stmt| stmt.options());
+            let description =
+                crate::data::description(options.as_ref(), "a module", &mut Vec::new());
+            return Some((key, description));
+        }
         let context = InModule {
             path: key.clone(),
             import: Some(at),
@@ -3247,11 +3297,51 @@ impl Pass<'_> {
         }
     }
 
+    /// What a call of `function` computes, for highlighting: of a function of the standard
+    /// library, the role of its entry in the library, as `stack` is a transform.
+    fn role(&self, function: &TempFunction) -> FunctionRole {
+        let entry = (function.module.as_deref())
+            .filter(|key| standard::is_key(key))
+            .and_then(|_| self.library.get(&function.name));
+        entry.map_or(function.kind.role(), |entry| entry.role())
+    }
+
+    /// The implicit `IMPORT MODULE avenger.prelude.*` of the scope `scope`, of `parent` for a
+    /// module or of the script, which binds the prelude's names below every other name of the
+    /// scope.
+    pub(super) fn import_prelude(&mut self, parent: Option<&InModule>) {
+        let names: Vec<String> = standard::PRELUDE
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let Some(text) = standard::text(&names) else {
+            return;
+        };
+        let import = ScopeImport {
+            scope: parent.map(|parent| parent.path.clone()),
+            binds: Binds::Prelude,
+            key: String::new(),
+            names,
+            public: false,
+            range: TextRange::default(),
+        };
+        self.plan_import(import, &text, parent);
+    }
+
+    /// The text of the module at the path `names` of an import: of the standard library for a
+    /// path that starts with `avenger`, and otherwise of the catalog.
+    fn module_text(&self, names: &[String]) -> Option<String> {
+        match standard::is_standard(names) {
+            true => standard::text(names),
+            false => self.catalog.module(names),
+        }
+    }
+
     /// The model's definition of the function `function`, which a name reads.
     pub(super) fn function_definition(&self, function: &TempFunction) -> Definition {
         Definition::Function {
             name: function.name.clone(),
-            role: function.kind.role(),
+            role: self.role(function),
             definition: function.definition,
             description: function.description.clone(),
             mark_window: function.mark_window.clone(),
@@ -3280,6 +3370,12 @@ impl Pass<'_> {
             .map(|names| names.join("."))
             .unwrap_or_default();
         self.module_context.push(key.clone());
+        // A standard module reads only what it imports, also in a pass that analyzes one on its
+        // own, and its bodies plan at their first reads, apart from such a pass.
+        let standard = standard::is_key(key);
+        if !standard && key != super::module::STANDARD_KEY {
+            self.import_prelude(Some(context));
+        }
         let stmts: Vec<ast::Stmt> = module.stmts().collect();
         let mut skipped = vec![false; stmts.len()];
         // The names that the imports of one module or one item bind and the names of the
@@ -3391,7 +3487,8 @@ impl Pass<'_> {
                 state: State::Waiting,
             });
         }
-        for index in first..self.pending.len() {
+        // A standard module's bodies plan at their first reads.
+        for index in (first..self.pending.len()).filter(|_| !standard) {
             let Pending {
                 item, name, decl, ..
             } = self.pending[index].clone();
@@ -3447,17 +3544,32 @@ impl Pass<'_> {
                 );
                 let resolved = self.apart(|pass| pass.resolve_item(index));
                 let valid = resolved && self.diagnostics.len() == errors;
-                let set_aside = &mut self.resolved;
-                set_aside.names.extend(self.model.names.drain(names..));
-                set_aside
-                    .operators
-                    .extend(self.model.operators.drain(operators..));
-                set_aside.calls.extend(self.model.calls.drain(calls..));
-                set_aside.places.extend(self.model.places.drain(places..));
-                set_aside
-                    .diagnostics
-                    .extend(self.diagnostics.drain(errors..));
-                set_aside.reads.extend(self.reads.drain(reads..));
+                if standard::is_key(key) {
+                    // The text of a standard function is no part of the script: its errors go to
+                    // the read, as `In stack: `, and the model keeps none of its names.
+                    self.model.names.truncate(names);
+                    self.model.operators.truncate(operators);
+                    self.model.calls.truncate(calls);
+                    self.model.places.truncate(places);
+                    self.reads.truncate(reads);
+                    let prefix = format!("In {}: ", self.pending[index].name);
+                    for diagnostic in &mut self.diagnostics[errors..] {
+                        diagnostic.message = format!("{prefix}{}", diagnostic.message);
+                        diagnostic.range = at;
+                    }
+                } else {
+                    let set_aside = &mut self.resolved;
+                    set_aside.names.extend(self.model.names.drain(names..));
+                    set_aside
+                        .operators
+                        .extend(self.model.operators.drain(operators..));
+                    set_aside.calls.extend(self.model.calls.drain(calls..));
+                    set_aside.places.extend(self.model.places.drain(places..));
+                    set_aside
+                        .diagnostics
+                        .extend(self.diagnostics.drain(errors..));
+                    set_aside.reads.extend(self.reads.drain(reads..));
+                }
                 self.resolving.pop();
                 self.pending[index].state = match valid {
                     true => State::Done,

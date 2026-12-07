@@ -490,6 +490,23 @@ async fn modules_of_one_module_path() {
 }
 
 #[tokio::test]
+async fn a_module_path_under_avenger_is_the_standard_librarys() {
+    let error = project(&[
+        ("modules/Avenger/stack.av.sqlm", ""),
+        ("modules/avenger.av.sqlm", ""),
+        ("modules/avengers.av.sqlm", ""),
+    ])
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the module 'modules/Avenger/stack.av.sqlm' has a module path that starts with avenger, \
+         which names the modules of the standard library\nthe module 'modules/avenger.av.sqlm' has \
+         a module path that starts with avenger, which names the modules of the standard library"
+    );
+}
+
+#[tokio::test]
 async fn no_manifest() {
     let source = FileSource::embedded("sales", [("charts/a.av.sql", "")])
         .await
