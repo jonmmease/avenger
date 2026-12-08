@@ -877,6 +877,7 @@ fn query_reads_the_definitions_of_the_project_in_information_schema() {
         serde_json::json!([
             {"routine_schema": "weather", "routine_name": "warm", "routine_type": "FUNCTION", "data_type": "BOOL"},
             {"routine_schema": "avenger.stack", "routine_name": "stack", "routine_type": "WINDOW FUNCTION", "data_type": "STRUCT<start FLOAT64, end FLOAT64>"},
+            {"routine_schema": "avenger.distribution", "routine_name": "mark_boxplot", "routine_type": "AGGREGATE FUNCTION", "data_type": null},
         ])
     );
     // A table that INFORMATION_SCHEMA lacks names the tables that it has.

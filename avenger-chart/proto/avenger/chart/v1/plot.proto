@@ -59,6 +59,15 @@ message CartesianLayer {
   // share a tuple are selected together. A key is not a column of lumps or of spans, which a
   // selection reads through the channel that draws them.
   repeated string keys = 6;
+  // The role of the layer's mark: the part that it plays, as `outliers`, which a stylesheet
+  // selects with `mark[role=...]` and the events report as the last role of `mark_role`. Unlike an
+  // id, a role is not unique and identifies nothing. A role holds no whitespace and no dot, and an
+  // empty role is no role.
+  string role = 7;
+  // The roles of the plots that overlays merged into the layer's plot, outermost first, which go
+  // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
+  // role as `role` describes, not empty.
+  repeated string overlay_roles = 8;
 }
 
 // A polar plot: its options and its layers.
@@ -101,6 +110,15 @@ message PolarLayer {
   // share a tuple are selected together. A key is not a column of lumps or of spans, which a
   // selection reads through the channel that draws them.
   repeated string keys = 6;
+  // The role of the layer's mark: the part that it plays, as `outliers`, which a stylesheet
+  // selects with `mark[role=...]` and the events report as the last role of `mark_role`. Unlike an
+  // id, a role is not unique and identifies nothing. A role holds no whitespace and no dot, and an
+  // empty role is no role.
+  string role = 7;
+  // The roles of the plots that overlays merged into the layer's plot, outermost first, which go
+  // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
+  // role as `role` describes, not empty.
+  repeated string overlay_roles = 8;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -144,4 +162,13 @@ message GeoLayer {
   // share a tuple are selected together. A key is not a column of lumps or of spans, which a
   // selection reads through the channel that draws them.
   repeated string keys = 6;
+  // The role of the layer's mark: the part that it plays, as `outliers`, which a stylesheet
+  // selects with `mark[role=...]` and the events report as the last role of `mark_role`. Unlike an
+  // id, a role is not unique and identifies nothing. A role holds no whitespace and no dot, and an
+  // empty role is no role.
+  string role = 7;
+  // The roles of the plots that overlays merged into the layer's plot, outermost first, which go
+  // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
+  // role as `role` describes, not empty.
+  repeated string overlay_roles = 8;
 }

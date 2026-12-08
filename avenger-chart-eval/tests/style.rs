@@ -229,6 +229,70 @@ fn a_nested_band_axis_has_a_level_for_each_level() {
 }
 
 #[test]
+fn stylesheets_select_marks_and_plots_by_their_roles() {
+    let symbols = |role: &str| {
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass")).role(role)
+    };
+    // A box plot of two parts, overlaid with a mark of its own, beside a plot without roles, in a
+    // concat with a role.
+    let boxplot = Plot::cartesian([symbols("outliers"), symbols("")]).role("boxplot");
+    let overlaid = Plot::overlay([boxplot, Plot::cartesian([symbols("line")])]);
+    let plain = Plot::cartesian([symbols("")]);
+    let chart = Chart::builder(
+        Concat::new(Direction::Row)
+            .children([NodeBuilder::from(overlaid), plain.into()])
+            .role("panels"),
+    )
+    .build()
+    .unwrap();
+    let css = "mark[role=outliers] { opacity: 0.25; } \
+               mark[roles~=boxplot] { stroke-width: 7px; } \
+               mark[roles~=panels] { fill-opacity: 0.5; }";
+    let mut evaluator = evaluator(chart, cascade(css));
+    let tree = evaluator.style_tree();
+    let plots = nodes_of(tree, Element::Plot);
+    assert_eq!(attribute(tree, plots[0], "role"), "panels");
+    assert_eq!(attribute(tree, plots[1], "role"), "");
+    let marks: Vec<NodeId> = (nodes_of(tree, Element::Mark).into_iter())
+        .filter(|node| tree.node(*node).attribute_str("store").is_none())
+        .collect();
+    let roles: Vec<(String, String)> = (marks.iter())
+        .map(|node| {
+            (
+                attribute(tree, *node, "role"),
+                attribute(tree, *node, "roles"),
+            )
+        })
+        .collect();
+    let pair = |role: &str, roles: &str| (role.to_string(), roles.to_string());
+    assert_eq!(
+        roles,
+        [
+            pair("outliers", "panels boxplot outliers"),
+            pair("", "panels boxplot"),
+            pair("line", "panels line"),
+            pair("", "panels"),
+        ]
+    );
+    let styles = evaluator.styles(&HostInputs::sized(400.0, 300.0));
+    let numbers = |property: Property| -> Vec<Option<f32>> {
+        marks
+            .iter()
+            .map(|node| styles[*node].number(property))
+            .collect()
+    };
+    assert_eq!(
+        numbers(Property::Opacity),
+        [Some(0.25), Some(1.0), Some(1.0), Some(1.0)]
+    );
+    assert_eq!(
+        numbers(Property::StrokeWidth),
+        [Some(7.0), Some(7.0), Some(2.0), Some(2.0)]
+    );
+    assert_eq!(numbers(Property::FillOpacity), [Some(0.5); 4]);
+}
+
+#[test]
 fn style_fields_are_inline_styles_that_win_over_stylesheets() {
     let css = "axis > label { angle: 10deg; } mark { stroke-width: 3px; }";
     // Symbols of mass against flipper length, colored by species, and symbols filled by mass,

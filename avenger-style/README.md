@@ -26,8 +26,8 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `chart` | The root, and each chart inside a composition. It has one `plot` child. | |
 | `title` | The title of a chart, a guide, or a widget | |
 | `subtitle` | The subtitle of a chart's title, below the `title` | |
-| `plot` | The coordinate system of a chart, or the layout of a composition | `type`, `projection`, `discrete` |
-| `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store` |
+| `plot` | The coordinate system of a chart, or the layout of a composition | `type`, `projection`, `discrete`, `role` |
+| `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store`, `role`, `roles` |
 | `axis` | An axis | `channel`, `scale`, `kind` |
 | `legend` | A legend or a colorbar | `type`, `channel`, `scale`, `kind` |
 | `facet` | The title and the labels of a facet | `type` |
@@ -50,8 +50,11 @@ The attributes have these values:
 | `plot[type]` | `cartesian`, `polar`, or `geo` for a coordinate system, and `hconcat`, `vconcat`, `wrap`, `facet_row`, `facet_column`, or `facet_wrap` for a composition |
 | `plot[projection]` | The projection of a geo plot, such as `albers_usa` |
 | `plot[discrete]` | The position channels whose scale is a band, point, or nested band scale, separated by spaces |
+| `plot[role]` | The role of a plot or a composition, as the chart's `role` option sets it |
 | `mark[type]` | Two forms: the kind of the mark, such as `bar`, `symbol`, or `shape`, and its name with the prefix of its coordinate system, such as `polar_bar` or `geo_shape`. A Cartesian mark has the same name in both forms. |
 | `mark[store]` | The name of the selection whose box or lasso the mark draws |
+| `mark[role]` | The role of the mark's layer, as the chart's `role` option sets it |
+| `mark[roles]` | The roles above the mark and its own, from the root, separated by spaces: those of the compositions above its plot, of its plot, of the plots that an overlay merged into the plot, and of its layer |
 | `legend[type]` | `colorbar` for the legend of a continuous color scale, and `symbol` for every other legend |
 | `facet[type]` | `row`, `column`, or `wrap`, the kind of the facet: rows, columns, or a wrapped grid |
 | `widget[type]` | `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, or `mode` |

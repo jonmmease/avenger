@@ -1320,6 +1320,7 @@ impl Pass<'_> {
                 column: Column::from_name(column.field.name()),
                 definition: Some(column.range),
                 description: column.description.as_deref().map(Arc::from),
+                record: None,
             })
             .collect();
         match plan {
@@ -1764,7 +1765,7 @@ impl Pass<'_> {
                             false => cast(Expr::Literal(ScalarValue::Null, None), ty),
                         })
                         .collect();
-                    let Some(planned) = self.body(function, args, scope) else {
+                    let Some(planned) = self.body(function, args, Vec::new(), scope) else {
                         return false;
                     };
                     function.result = self.type_of(&planned, scope);
@@ -1806,7 +1807,7 @@ impl Pass<'_> {
                         at_create: true,
                     };
                     let saved = self.caller_window.replace(caller);
-                    let planned = self.body(function, args, scope);
+                    let planned = self.body(function, args, Vec::new(), scope);
                     self.caller_window = saved;
                     let Some(planned) = planned else {
                         return false;
@@ -2137,7 +2138,13 @@ impl Pass<'_> {
     /// The plan of the body of `function`, of a scalar or an aggregate function, with its
     /// parameters bound to `args`, in the caller's `scope`, which the body reads only for the types
     /// of the arguments and its permission of aggregates.
-    fn body(&mut self, function: &TempFunction, args: Vec<Expr>, scope: Scope) -> Option<Expr> {
+    fn body(
+        &mut self,
+        function: &TempFunction,
+        args: Vec<Expr>,
+        records: Vec<(String, usize)>,
+        scope: Scope,
+    ) -> Option<Expr> {
         let expr = function.body.expr()?;
         let bindings: Vec<(String, Expr)> = (function.params.iter().zip(args))
             .map(|(param, arg)| (param.name.clone(), arg))
@@ -2160,7 +2167,7 @@ impl Pass<'_> {
             _ => None,
         };
         let planned = self.with_body_rows(rows, |pass| {
-            pass.in_body(function, bindings, |pass| {
+            pass.in_body(function, bindings, records, |pass| {
                 // A temporary function's body reads the script's variables, with their values at
                 // the call, as in GoogleSQL, and a parameter hides a variable of its name. A
                 // module's function reads none, since a module is apart from the scripts that
@@ -2198,9 +2205,11 @@ impl Pass<'_> {
         &mut self,
         function: &TempFunction,
         bindings: Vec<(String, Expr)>,
+        records: Vec<(String, usize)>,
         plan: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let saved_params = std::mem::replace(&mut self.params, bindings);
+        let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
         let result = match &function.module {
             Some(module) => {
@@ -2213,6 +2222,7 @@ impl Pass<'_> {
         };
         self.outers = saved_outers;
         self.params = saved_params;
+        self.param_records = saved_records;
         result
     }
 
@@ -2469,6 +2479,47 @@ impl Pass<'_> {
             }
             return None;
         }
+        // A call of a SQL function passes its arguments to the body, which takes none of the
+        // clauses of an aggregate's arguments.
+        let clause = call.arg_list().and_then(|list| {
+            [
+                (list.distinct_kw().map(|kw| kw.text_range()), "DISTINCT"),
+                (
+                    list.null_treatment()
+                        .map(|nulls| nulls.syntax().text_range()),
+                    "IGNORE NULLS or RESPECT NULLS",
+                ),
+                (
+                    list.order_by().map(|order| order.syntax().text_range()),
+                    "ORDER BY in its arguments",
+                ),
+                (
+                    list.having_clause()
+                        .map(|having| having.syntax().text_range()),
+                    "HAVING MAX or HAVING MIN",
+                ),
+                (
+                    list.call_limit().map(|limit| limit.syntax().text_range()),
+                    "LIMIT in its arguments",
+                ),
+            ]
+            .into_iter()
+            .find_map(|(at, clause)| Some((at?, clause)))
+        });
+        if let Some((at, clause)) = clause {
+            let kind = match function.kind {
+                Kind::Aggregate => "Aggregate function",
+                _ => "Function",
+            };
+            self.error(
+                at,
+                format!(
+                    "{kind} {} is a SQL function, so it takes no {clause}",
+                    function.name
+                ),
+            );
+            return None;
+        }
         if function.kind == Kind::Aggregate && !scope.aggregates {
             self.error(
                 range,
@@ -2572,6 +2623,9 @@ impl Pass<'_> {
             );
         }
         let mut args = Vec::new();
+        // The records that the arguments make, which the call checks after its body, and not
+        // those of the calls inside the arguments, which those calls check.
+        let mut made = Vec::new();
         // The string literal of each argument, by the argument's range.
         let mut strings: Vec<(TextRange, Option<TextRange>)> = Vec::new();
         for argument in call.arg_list().iter().flat_map(|list| list.arguments()) {
@@ -2586,13 +2640,37 @@ impl Pass<'_> {
             };
             let expr = expr?;
             strings.push((at, super::expr::string_literal(&expr)));
-            let planned = self.expr(&expr, arg_scope);
+            // The record of the argument, before its coercion, which would hide its channel
+            // function.
+            let planned = (self.expr(&expr, arg_scope)).and_then(|planned| {
+                let first = self.records.len();
+                let (value, record) =
+                    self.argument_record(&function.name, &expr, planned, arg_scope)?;
+                made.extend((record >= first).then_some(record));
+                Some((value, record))
+            });
             args.push((name, planned, at));
         }
-        let args: Vec<(Option<String>, Expr, TextRange)> = (args.into_iter())
+        let args: Vec<(Option<String>, (Expr, usize), TextRange)> = (args.into_iter())
             .map(|(name, planned, at)| Some((name, planned?, at)))
             .collect::<Option<_>>()?;
         let bound = self.bind(&function, args, range)?;
+        // The record of each argument, and of each parameter that the call leaves out with a `NULL`
+        // default.
+        let mut records = Vec::new();
+        for (arg, param) in bound.iter().zip(&function.params) {
+            let record = match (arg, &param.default) {
+                (Some(((_, record), _)), _) => *record,
+                (None, Some(default)) if super::records::null_value(default) => {
+                    self.null_record(&function.name, range)
+                }
+                (None, _) => continue,
+            };
+            records.push((param.name.clone(), record));
+        }
+        let bound: Vec<Option<(Expr, TextRange)>> = (bound.into_iter())
+            .map(|arg| arg.map(|((value, _), at)| (value, at)))
+            .collect();
         // Each argument in the type of its parameter.
         let mut values = Vec::new();
         let mut types = Vec::new();
@@ -2714,7 +2792,7 @@ impl Pass<'_> {
         let member = self.member_index(&function);
         self.resolving.extend(member);
         let body = self.inlined(&prefix, range, |pass| {
-            pass.body(&function, values, body_scope)
+            pass.body(&function, values, records, body_scope)
         });
         if member.is_some() {
             self.resolving.pop();
@@ -2723,6 +2801,7 @@ impl Pass<'_> {
         self.caller_window = saved_window;
         self.match_recognize = frames;
         let mut body = body?;
+        self.check_records(&made);
         for (arg, param) in guards {
             let allowed = param.values.as_deref().unwrap_or_default();
             body = values_guard(arg, allowed, &param.name, body);
@@ -3001,7 +3080,7 @@ impl Pass<'_> {
         bindings: Vec<(String, Expr)>,
         tables: Vec<WithName>,
     ) -> Rows {
-        self.in_body(function, bindings, |pass| {
+        self.in_body(function, bindings, Vec::new(), |pass| {
             let saved_tables = pass.temp_tables.len();
             pass.temp_tables.extend(tables);
             let rows = pass.query(query);
@@ -3700,6 +3779,7 @@ impl Pass<'_> {
     /// `MATCH_RECOGNIZE`, the script's variables, and the order of the categories of a `lump`.
     fn apart<R>(&mut self, plan: impl FnOnce(&mut Self) -> R) -> R {
         let params = std::mem::take(&mut self.params);
+        let param_records = std::mem::take(&mut self.param_records);
         let outers = std::mem::take(&mut self.outers);
         let caller_window = self.caller_window.take();
         let group_rows = std::mem::take(&mut self.group_rows);
@@ -3708,6 +3788,7 @@ impl Pass<'_> {
         let categories = self.categories.take();
         let result = plan(self);
         self.params = params;
+        self.param_records = param_records;
         self.outers = outers;
         self.caller_window = caller_window;
         self.group_rows = group_rows;

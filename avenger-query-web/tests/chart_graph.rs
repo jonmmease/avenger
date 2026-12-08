@@ -126,7 +126,7 @@ fn clicks(keys: &[&str]) -> Vec<Vec<avenger_chart::events::Event>> {
         ty: ty.to_string(),
         px: Some(10.0 * at as f64),
         py: Some(20.0),
-        mark: key.map(|_| "bars".to_string()),
+        mark_id: key.map(|_| "bars".to_string()),
         instance: key.map(|_| 0),
         key_texts: key.iter().map(|key| Some(key.to_string())).collect(),
         plot_marks: vec![Some("bars".to_string())],

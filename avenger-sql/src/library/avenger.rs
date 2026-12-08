@@ -180,6 +180,28 @@ pub(super) fn constructors() -> Vec<Function> {
     functions
 }
 
+/// The name of [`outside`], which no call writes.
+pub(super) const OUTSIDE: &str = "an argument of a SQL function";
+
+/// The function that owns each argument of a call of a function outside the library, such as a
+/// SQL function of the script: its one parameter takes the channel function of each channel by
+/// the channel's name, as a mark's channel does, so the argument can carry a channel's title and
+/// options to the marks of the body.
+pub(super) fn outside() -> Function {
+    let takes = Takes {
+        values: vec![Ty::Any],
+        constructors: (channel_functions().iter())
+            .map(|function| own_builds(function.name, &channel_key(function), false))
+            .collect(),
+        ..Takes::default()
+    };
+    Function::scalar(OUTSIDE, "").chart_param(
+        "value",
+        "An argument of a call of a function outside the library",
+        takes,
+    )
+}
+
 /// The unique name of the channel function `function` among the constructors, which a channel
 /// argument of a mark calls by the channel's name.
 fn channel_key(function: &ChannelFunction) -> String {

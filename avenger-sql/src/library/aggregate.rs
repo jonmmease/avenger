@@ -85,6 +85,7 @@ pub(super) fn functions() -> Vec<Function> {
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE SUM(x) AS total"), "total\n8"),
         unary("AVG", "Returns the mean of the values that are not `NULL`.", "(value: INT64) -> FLOAT64", avg_udaf)
+            .keeps_scale()
             .form("(value: T) -> T where T: FLOAT64 | NUMERIC | BIGNUMERIC", |call| {
                 Ok(aggregate(avg_udaf(), vec![call.arg(0)]))
             })
@@ -92,9 +93,11 @@ pub(super) fn functions() -> Vec<Function> {
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE AVG(x) AS mean"), "mean\n2.0"),
         unary("MIN", "Returns the least of the values that are not `NULL`.", "(value: T) -> T where T: ANY", min_udaf)
+            .keeps_scale()
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE MIN(x) AS least"), "least\n1"),
         unary("MAX", "Returns the greatest of the values that are not `NULL`.", "(value: T) -> T where T: ANY", max_udaf)
+            .keeps_scale()
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE MAX(x) AS greatest"), "greatest\n3"),
         spread("STDDEV_SAMP", "Returns the sample standard deviation of the values that are not `NULL`.", stddev_udaf)
@@ -110,6 +113,7 @@ pub(super) fn functions() -> Vec<Function> {
         spread("VAR_POP", "Returns the population variance of the values that are not `NULL`.", var_pop_udaf)
             .example(&format!("{SPREAD} |> AGGREGATE VAR_POP(x) AS variance"), "variance\n2.6666666666666665"),
         unary("ANY_VALUE", "Returns a value of the group, which can be any of them.", "(value: T) -> T where T: ANY", any_value_udaf)
+            .keeps_scale()
             .example("FROM UNNEST([7, 7]) AS x |> AGGREGATE ANY_VALUE(x) AS one", "one\n7"),
         unary("ARRAY_AGG", "Returns an array of the values of the group.", "(value: T) -> ARRAY<T> where T: ANY", array_agg_udaf)
             .description("`ORDER BY` orders the elements, and `IGNORE NULLS` leaves out the `NULL` values.")
@@ -119,6 +123,7 @@ pub(super) fn functions() -> Vec<Function> {
             .limit()
             .example(&format!("{NUMBERS} |> AGGREGATE ARRAY_AGG(x IGNORE NULLS ORDER BY x DESC) AS values"), "values\n[3, 2, 2, 1]"),
         Function::aggregate("PERCENTILE_CONT", "Returns the value at a percentile of the values, interpolated between the two values nearest to it.")
+            .keeps_scale()
             .description(&format!("The percentile 0.5 gives the median. The percentile falls at the position `percentile * (count - 1)` of the sorted values, from 0, and between two values, the result weighs each by the nearness of the position to it. {PERCENTILE_NULLS} With `RESPECT NULLS`, a position on a `NULL` gives `NULL`, and a position between a `NULL` and a value gives the value. Returns `NULL` when the group has no value. Its `OVER` takes only a `PARTITION BY`."))
             .note(PERCENTILE_NOTE)
             .param("value", "The value of each row.")
@@ -134,6 +139,7 @@ pub(super) fn functions() -> Vec<Function> {
             .example("FROM UNNEST([1, 2, NULL, 40]) AS x |> AGGREGATE PERCENTILE_CONT(x, 0.5) AS ignoring, PERCENTILE_CONT(x, 0.5 RESPECT NULLS) AS respecting", "ignoring | respecting\n2.0 | 1.5")
             .example(&format!("{SKEWED} |> EXTEND PERCENTILE_CONT(x, 0.5) OVER () AS median"), "x | median\n1 | 2.5\n2 | 2.5\n3 | 2.5\n40 | 2.5"),
         Function::aggregate("PERCENTILE_DISC", "Returns the first of the sorted values at which the fraction of the values up to it reaches a percentile.")
+            .keeps_scale()
             .description(&format!("The result is a value of the group, the one at the position `ceil(percentile * count) - 1` of the sorted values, from 0, and the least value for the percentile 0. It takes values of any type that sorts, and returns a value of their type. {PERCENTILE_NULLS} With `RESPECT NULLS`, a position on a `NULL` gives `NULL`. Returns `NULL` when the group has no value. Its `OVER` takes only a `PARTITION BY`."))
             .note(PERCENTILE_NOTE)
             .param("value", "The value of each row.")
@@ -203,17 +209,21 @@ pub(super) fn window_functions() -> Vec<Function> {
             .form("(buckets: INT64) -> INT64", |call| Ok(window(ntile_udwf(), vec![one_value(call, 0, "NTILE")?])))
             .example(&format!("{TIES} |> EXTEND NTILE(2) OVER (ORDER BY x) AS bucket"), "x | bucket\n1 | 1\n2 | 1\n2 | 2\n3 | 2"),
         lag_lead("LAG", "Returns the value of a row before each row in its window.", "before", lag_udwf)
+            .keeps_scale()
             .example(&format!("{DISTINCT} |> EXTEND LAG(x) OVER (ORDER BY x) AS previous"), "x | previous\n1 | NULL\n2 | 1\n3 | 2\n4 | 3")
             .example(&format!("{DISTINCT} |> EXTEND LAG(x, 2, 0) OVER (ORDER BY x) AS two_before"), "x | two_before\n1 | 0\n2 | 0\n3 | 1\n4 | 2"),
         lag_lead("LEAD", "Returns the value of a row after each row in its window.", "after", lead_udwf)
+            .keeps_scale()
             .example(&format!("{DISTINCT} |> EXTEND LEAD(x, 1, 0) OVER (ORDER BY x) AS next"), "x | next\n1 | 2\n2 | 3\n3 | 4\n4 | 0"),
         Function::window("FIRST_VALUE", "Returns the value of the first row of each row's window frame.", Need::Required, true)
+            .keeps_scale()
             .description("`IGNORE NULLS` returns the first value that isn't `NULL`.")
             .param("value", "The value of each row.")
             .form("(value: T) -> T where T: ANY", |call| Ok(window(first_value_udwf(), vec![call.arg(0)])))
             .null_treatment()
             .example(&format!("{DISTINCT} |> EXTEND FIRST_VALUE(x) OVER (ORDER BY x) AS first"), "x | first\n1 | 1\n2 | 1\n3 | 1\n4 | 1"),
         Function::window("LAST_VALUE", "Returns the value of the last row of each row's window frame.", Need::Required, true)
+            .keeps_scale()
             .description("With an `ORDER BY` and no frame, the frame ends at the row and its ties, so the last value is the row's own. `IGNORE NULLS` returns the last value that isn't `NULL`.")
             .param("value", "The value of each row.")
             .form("(value: T) -> T where T: ANY", |call| Ok(window(last_value_udwf(), vec![call.arg(0)])))

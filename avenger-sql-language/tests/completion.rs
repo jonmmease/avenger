@@ -215,6 +215,18 @@ fn an_argument_completes_the_constructors_of_its_parameter_first() {
 }
 
 #[test]
+fn an_argument_of_a_sql_function_completes_the_options_of_its_channel_function() {
+    let text = "CREATE TEMP AGGREGATE FUNCTION f(v FLOAT64) AS ((
+  FROM GROUP ROWS |> AGGREGATE mark_symbol(y => v)
+));
+FROM penguins |> AGGREGATE f(y(body_mass_g, scale => $0)) AS chart";
+    let (completions, _) = complete(text);
+    assert_eq!(completions.items[0].label, "scale");
+    let detail = item(&completions, "type").and_then(|item| item.detail.as_deref());
+    assert_eq!(detail, Some("builds the `type` of `scale`"));
+}
+
+#[test]
 fn keywords_complete_operators_and_statements() {
     let (completions, _) = complete("FROM penguins |> $0");
     let keywords = labels(&completions, CompletionKind::Keyword);

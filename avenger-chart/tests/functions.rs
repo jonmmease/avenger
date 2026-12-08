@@ -300,6 +300,26 @@ fn a_mark_call_places_its_options_on_its_plot_and_its_layer() {
 }
 
 #[test]
+fn the_role_of_a_mark_call_is_its_layers() {
+    let chart = symbols_with(vec![("role", Arg::Str("outliers".into()))]);
+    assert_eq!(first_layer(&chart).role, "outliers");
+    assert_eq!(root_plot(&chart).role, "");
+
+    for role in ["", "box plot", "box.plot"] {
+        let mut call = mark("mark_symbol").expect("a mark").call();
+        let error = call
+            .options(&mark_options(vec![("role", Arg::Str(role.into()))]))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "`role` takes a role that is not empty and holds no whitespace and no dot, not '{role}'"
+            )
+        );
+    }
+}
+
+#[test]
 fn a_mark_parameter_wins_over_an_option_of_its_name() {
     let names = |name: &str| -> Vec<&str> {
         let options = mark(name).expect("a mark").options;
@@ -315,7 +335,8 @@ fn a_mark_parameter_wins_over_an_option_of_its_name() {
             "height",
             "id",
             "classes",
-            "keys"
+            "keys",
+            "role"
         ]
     );
     // The `width` channel of `text` wins over the width of its plot.
@@ -328,12 +349,21 @@ fn a_mark_parameter_wins_over_an_option_of_its_name() {
             "height",
             "id",
             "classes",
-            "keys"
+            "keys",
+            "role"
         ]
     );
     assert_eq!(
         names("mark_image"),
-        ["title", "attribution", "tools", "id", "classes", "keys"]
+        [
+            "title",
+            "attribution",
+            "tools",
+            "id",
+            "classes",
+            "keys",
+            "role"
+        ]
     );
 }
 

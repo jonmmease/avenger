@@ -194,7 +194,9 @@ FROM one_row
 | `shift`, `alt`, `ctrl`, `meta` | `BOOL` | Whether the modifier key is down |
 | `consumed` | `BOOL` | Whether a tool of the chart consumed the input |
 | `px`, `py` | `FLOAT64` | The position of the pointer, in pixels from the top-left corner of the chart |
-| `mark` | `STRING` | The `id` of the mark under the pointer |
+| `mark_id` | `STRING` | The `id` of the mark under the pointer |
+| `mark_type` | `STRING` | The name of the mark function that drew the instance under the pointer, as `mark_symbol` |
+| `mark_role` | `STRING` | The roles from the root of the chart down to the mark under the pointer, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role |
 | `instance` | `INT64` | The index of the instance under the pointer among the instances of its mark |
 | `variable` | `STRING` | The name of the variable that a row of the type `set` gives a new value, as "The rows of a variable" describes |
 
@@ -207,13 +209,13 @@ FROM penguins
    ) AS chart;
 
 FROM avenger.events
-|> WHERE type = 'click' AND mark = 'dots'
+|> WHERE type = 'click' AND mark_id = 'dots'
 |> ORDER BY seq DESC
 |> LIMIT 1
 |> SELECT keys.dots.species, keys.dots.island, inverted.dots.x
 ```
 
-- `keys.dots` is a struct of the keys of the mark `dots`, with the names and the types of their columns. It is set in the rows of an event on an instance of the mark, and `NULL` in the others, so one field of `keys` at most is set in a row, and `mark` tells which. A mark without keys has no field in `keys`.
+- `keys.dots` is a struct of the keys of the mark `dots`, with the names and the types of their columns. It is set in the rows of an event on an instance of the mark, and `NULL` in the others, so one field of `keys` at most is set in a row, and `mark_id` tells which. A mark without keys has no field in `keys`.
 - `inverted.dots` is a struct of the position of the pointer through the scales of the mark, with a field for each dimension of its coordinate system: `x` and `y`, `theta` and `radius`, or `longitude` and `latitude`. It is set in the rows of an event in a plot that draws the mark, on an instance or not. A field is a `FLOAT64` for a channel of a numeric column, also behind a bin or an aggregate, a `TIMESTAMP` for a channel of a date, and the type of the column for another. A channel that the mark call does not write is a `FLOAT64`.
 - In a statement, a struct column has a field for each mark or facet that the statement names in it, in a path such as `keys.dots`, `e.keys.dots.species` behind a range variable or a variable of a pattern, or `keys.dots.*`. A statement that names no mark or facet in a column does not have the column. So the columns of a temporary table are those of its own statement: a statement that reads the table reads the fields that the query of the table names. An `id` that is no identifier takes backticks, as `` keys.`my-mark` ``.
 - `facet.panels` is a struct of the key of the facet `panels`, a `facet_row`, a `facet_column`, or a `facet_wrap` call with an `id`: one field, with the name and the type of the column of the key. It is set in the rows of an event in a plot of a panel of the facet, so a plot under a row facet and a column facet sets a field of each. A facet without an `id` has no field. A name in `facet` that is the `id` of a mark is an error, since the fields of a mark are in `keys` and `inverted`.
@@ -226,7 +228,7 @@ A chart follows the events of its own mark through a name with a declared type. 
 DECLARE picked STRING;
 SET picked = (
   FROM avenger.events
-  |> WHERE type = 'click' AND mark = 'bars'
+  |> WHERE type = 'click' AND mark_id = 'bars'
   |> ORDER BY seq DESC
   |> LIMIT 1
   |> SELECT keys.bars.species

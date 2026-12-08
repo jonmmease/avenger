@@ -285,6 +285,7 @@ impl Pass<'_> {
             column: Column::from_name(name),
             definition: None,
             description: None,
+            record: None,
         }
     }
 

@@ -117,14 +117,14 @@ fn frames(count: usize, seed: u64) -> Vec<RecordBatch> {
         };
         match place {
             0 => {
-                event.mark = Some("dots".to_string());
+                event.mark_id = Some("dots".to_string());
                 event.instance = Some(0);
                 event.key_texts = vec![id];
                 (event.plot_marks, event.inverted_texts) = (plot, positions);
                 (event.plot_facets, event.facet_texts) = facets;
             }
             1 => {
-                event.mark = Some("crumbs".to_string());
+                event.mark_id = Some("crumbs".to_string());
                 event.instance = Some(0);
                 event.key_texts = vec![id];
                 event.plot_marks = vec![Some("crumbs".to_string())];
@@ -154,17 +154,17 @@ async fn a_read_of_the_fields_of_marks_has_the_batch_result_after_every_frame() 
     let queries = [
         // The latest click on a dot, joined to its item by its key.
         "FROM avenger.events
-         |> WHERE type = 'click' AND mark = 'dots'
+         |> WHERE type = 'click' AND mark_id = 'dots'
          |> ORDER BY seq DESC
          |> LIMIT 1
          |> JOIN items AS i ON i.id = keys.dots.id
          |> SELECT i.label, inverted.dots.x, inverted.dots.y",
         // The latest click on either of two marks of the same keys.
         "FROM avenger.events
-         |> WHERE type = 'click' AND mark IN ('dots', 'crumbs')
+         |> WHERE type = 'click' AND mark_id IN ('dots', 'crumbs')
          |> ORDER BY seq DESC
          |> LIMIT 1
-         |> SELECT mark, COALESCE(keys.dots, keys.crumbs).id AS id",
+         |> SELECT mark_id, COALESCE(keys.dots, keys.crumbs).id AS id",
         // The extent of the latest drag in the plot of the dots, through its scales.
         "FROM avenger.events
          |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
@@ -220,7 +220,7 @@ async fn a_read_of_the_fields_of_marks_has_the_batch_result_after_every_frame() 
 async fn a_read_of_a_mark_below_it_has_the_batch_result_after_every_frame() {
     // The latest click on a dot, which the chart of the dots reads.
     let picked = "FROM avenger.events
-         |> WHERE type = 'click' AND mark = 'dots'
+         |> WHERE type = 'click' AND mark_id = 'dots'
          |> ORDER BY seq DESC
          |> LIMIT 1
          |> SELECT keys.dots.id";
@@ -305,7 +305,7 @@ FROM items
          |> AGGREGATE MAX(last_seq) AS last_seq, COUNT(*) AS drags GROUP BY panel",
         // A click on a dot sets a field of `keys` and a field of `facet`.
         "FROM avenger.events
-         |> WHERE type = 'click' AND mark = 'dots'
+         |> WHERE type = 'click' AND mark_id = 'dots'
          |> ORDER BY seq DESC
          |> LIMIT 1
          |> SELECT keys.dots.id, facet.groups.label",

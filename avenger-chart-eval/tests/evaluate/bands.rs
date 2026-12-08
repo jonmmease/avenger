@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use arrow::array::{RecordBatch, StringArray};
+use arrow::array::{ArrayRef, RecordBatch, StringArray};
 use avenger_chart::prelude::*;
 use avenger_chart_eval::{ChartEvaluator, Registry};
 use avenger_scenegraph::marks::mark::SceneMark;
@@ -298,4 +298,70 @@ fn a_custom_scale_of_categories_runs_down_the_plot() {
         .expect("the title of the y axis");
     let styles = evaluator.styles(&host([320.0, 240.0]));
     assert_eq!(styles[title].number(Property::Margin), Some(4.0));
+}
+
+/// A rule at a value, with `x` on the band scale of bars and without `x2`, runs across each band
+/// from its start to its end, as the bars do, so a rule marks a value inside each bar.
+#[test]
+fn a_rule_at_a_value_runs_across_its_band() {
+    let table = RecordBatch::try_from_iter([
+        (
+            "category",
+            Arc::new(StringArray::from(vec!["A", "B", "C", "D", "E", "F"])) as ArrayRef,
+        ),
+        ("amount", numbers(&[28.0, 55.0, 43.0, 91.0, 81.0, 53.0])),
+        ("middle", numbers(&[14.0, 27.5, 21.5, 45.5, 40.5, 26.5])),
+    ])
+    .unwrap();
+    let bars = CartesianLayer::bar(
+        table.clone(),
+        BarMark::builder()
+            .x("category")
+            .y(Encoding::scaled_field("amount").scale(Scale::builder().zero(true))),
+    );
+    let rules = CartesianLayer::rule(
+        table,
+        RuleMark::builder()
+            .x("category")
+            .y("middle")
+            .stroke(Encoding::direct_value("black")),
+    );
+    let chart = Chart::builder(Plot::cartesian([bars, rules]))
+        .build()
+        .unwrap();
+    render_both(&chart, "rules-across-bands");
+
+    let evaluated = evaluate(&chart, [320.0, 240.0]);
+    let rule = (plot_group(&evaluated).marks.iter())
+        .find_map(|mark| match mark {
+            SceneMark::Rule(rule) => Some(rule),
+            _ => None,
+        })
+        .expect("a rule mark");
+    let len = rule.len as usize;
+    let rules: Vec<(f32, f32)> = (rule.x.as_vec(len, None).into_iter())
+        .zip(rule.x2.as_vec(len, None))
+        .collect();
+    let bars = rect_spans(&evaluated);
+    assert_eq!(rules.len(), bars.len());
+    for ((x, x2), (bx, bx2)) in rules.iter().zip(&bars) {
+        assert!(
+            (x - bx).abs() < 1e-3 && (x2 - bx2).abs() < 1e-3,
+            "{x} {x2} {bx} {bx2}"
+        );
+    }
+}
+
+/// A rule with `x` and `y` both on band scales and without `x2` or `y2` has no direction to run
+/// across a band, so it is an error of the chart.
+#[test]
+fn a_rule_on_two_bands_without_a_partner_is_an_error() {
+    let band = || Encoding::scaled_field("category").scale(Scale::band(BandScale::builder()));
+    let rules = CartesianLayer::rule(categories(), RuleMark::builder().x(band()).y(band()));
+    let chart = Chart::builder(Plot::cartesian([rules])).build().unwrap();
+    let error = match evaluator(&chart).evaluate(&host([320.0, 240.0])) {
+        Ok(_) => panic!("a rule on two bands evaluates"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("`x2`") && error.contains("`y2`"), "{error}");
 }

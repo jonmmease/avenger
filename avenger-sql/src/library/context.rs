@@ -54,6 +54,10 @@ impl Fills<'_> {
         for param in self.path.iter().rev() {
             parts.push(format!("the `{param}`"));
         }
+        // An argument of a function outside the library is under no parameter.
+        if parts.is_empty() {
+            return format!("an argument of `{}(...)`", self.root);
+        }
         parts.push(format!("`{}(...)`", self.root));
         parts.join(" of ")
     }
@@ -82,7 +86,10 @@ impl Argument<'_> {
             }
             None => (self.owner.name.clone(), Vec::new()),
         };
-        path.push(self.param.name.clone());
+        // An argument of a function outside the library is the call's, under no parameter.
+        if self.owner.function.name != super::avenger::OUTSIDE {
+            path.push(self.param.name.clone());
+        }
         (root, path)
     }
 }
@@ -106,7 +113,21 @@ pub fn argument<'l>(library: &'l Library, node: &SyntaxNode) -> Option<Argument<
     };
     let list = ast::ArgList::cast(argument.parent()?)?;
     let call = list.syntax().parent()?;
-    let owner = called(library, &call)?;
+    // An argument of a call of a function outside the library, such as a SQL function, takes the
+    // channel functions.
+    let Some(owner) = called(library, &call) else {
+        let names = ast::CallExpr::cast(call)?.path()?.names()?;
+        let function = library.outside();
+        return Some(Argument {
+            owner: Called {
+                function,
+                name: names.join("."),
+                fills: None,
+            },
+            param: &function.params[0],
+            element,
+        });
+    };
     let name = match ast::NamedArg::cast(argument.clone()) {
         Some(named) => named.name_ref()?.text()?,
         None => {

@@ -695,6 +695,7 @@ impl Pass<'_> {
                         column: Column::new(Some(qualifier.clone()), column),
                         definition: Some(path_range),
                         description: described(&defined.column_descriptions, column),
+                        record: None,
                     })
                     .collect();
                 let vars = vec![RangeVar {
@@ -797,6 +798,7 @@ impl Pass<'_> {
             column: Column::new(Some(qualifier.clone()), column),
             definition: Some(path_range),
             description: None,
+            record: None,
         };
         let mut columns: Vec<Col> = names.map(col).collect();
         let mut exprs: Vec<Expr> = (columns.iter())
@@ -957,6 +959,7 @@ impl Pass<'_> {
                 column: Column::new(Some(qualifier.clone()), field.name()),
                 definition: Some(path_range),
                 description: described(descriptions, field.name()),
+                record: None,
             })
             .collect();
         let vars = vec![RangeVar {
@@ -1019,6 +1022,7 @@ impl Pass<'_> {
                 column: Column::new(Some(qualifier), field),
                 definition: col.definition,
                 description: col.description.clone(),
+                record: col.record,
             });
         }
         let fields = columns.split_off(inner.columns.len());
@@ -1388,6 +1392,8 @@ impl Pass<'_> {
             true => rows.columns.iter().cloned().map(Item::Carry).collect(),
             false => Vec::new(),
         };
+        // The record that the value of an item carries, by the item's place.
+        let mut records: Vec<(usize, usize)> = Vec::new();
         let scope = Scope::of(&rows, clause).windows();
         self.place(range, PlaceKind::SelectItem, &scope, None);
         for entry in entries {
@@ -1395,6 +1401,8 @@ impl Pass<'_> {
                 ast::SelectEntry::SelectItem(item) => {
                     let expr = item.expr();
                     let (name, definition) = output_name(item.alias(), expr.as_ref());
+                    let record = (expr.as_ref()).and_then(|expr| self.record_of(expr, scope));
+                    records.extend(record.map(|record| (items.len(), record)));
                     let planned = expr.and_then(|expr| self.expr(&expr, scope));
                     items.push(match planned {
                         Some(Expr::Column(column)) if column.name == name => Item::Carry(Col {
@@ -1403,6 +1411,7 @@ impl Pass<'_> {
                                 &rows.vars,
                                 &Expr::Column(column.clone()),
                             ),
+                            record: None,
                             name,
                             column,
                             definition,
@@ -1436,7 +1445,13 @@ impl Pass<'_> {
             };
             return Rows::failed(items.iter().map(Item::col).collect(), vars);
         }
-        self.projected(rows, items, extend, true, range)
+        let mut rows = self.projected(rows, items, extend, true, range);
+        for (place, record) in records {
+            if let Some(col) = rows.columns.get_mut(place) {
+                col.record.get_or_insert(record);
+            }
+        }
+        rows
     }
 
     /// The items of a wildcard: `*`, or `t.*` of a range variable, without the columns of its
@@ -1888,6 +1903,7 @@ impl Pass<'_> {
             definition,
             order,
             range,
+            record: None,
         });
         groups.len() - 1
     }
@@ -2076,6 +2092,12 @@ impl Pass<'_> {
                     .and_then(|expr| rows::carried_description(&rows.columns, &rows.vars, expr))
             })
             .collect();
+        let group_records: Vec<Option<usize>> = (groups.iter())
+            .map(|group| {
+                (group.expr.as_ref())
+                    .and_then(|expr| rows::carried_record(&rows.columns, &rows.vars, expr))
+            })
+            .collect();
         // `HAVING MAX` and `HAVING MIN` take the extreme of each grouping set over its own keys,
         // so the rows of grouping sets expand to a copy for each set.
         let having = (op.aggregate_items()).any(|item| {
@@ -2132,6 +2154,7 @@ impl Pass<'_> {
                         definition,
                         order: None,
                         range: item_range,
+                        record: None,
                     });
                 }
                 continue;
@@ -2140,6 +2163,7 @@ impl Pass<'_> {
             let scope = Scope::of(&rows, AGGREGATE_ITEMS)
                 .aggregates()
                 .grouped(item_keys);
+            let record = (expr.as_ref()).and_then(|expr| self.record_of(expr, scope));
             let planned = expr.and_then(|expr| self.expr(&expr, scope));
             items.push(Output {
                 expr: planned,
@@ -2147,6 +2171,7 @@ impl Pass<'_> {
                 definition,
                 order: suffix(item.order_suffix(), false),
                 range: item_range,
+                record,
             });
         }
         // Each subquery over `GROUP ROWS` reads a column of the node of the subqueries, which
@@ -2209,6 +2234,7 @@ impl Pass<'_> {
                 column: Column::from_name(output.name.clone()),
                 definition: output.definition,
                 description: None,
+                record: None,
             })
             .collect();
         let failed = || Rows::failed(names.clone(), Vec::new());
@@ -2400,6 +2426,7 @@ impl Pass<'_> {
                 column: column.clone(),
                 definition: group.definition,
                 description: group_descriptions[number].clone(),
+                record: group_records[number],
             };
             keys.push(key.clone());
             projection.push(match expr {
@@ -2455,6 +2482,9 @@ impl Pass<'_> {
         // The keys, by which a projection of a key under another name keeps its description.
         let aggregated = Rows::new(plan, keys, Vec::new());
         let mut rows = self.projected(aggregated, projection, false, false, range);
+        for (output, col) in groups.iter().chain(&items).zip(&mut rows.columns) {
+            col.record = col.record.or(output.record);
+        }
         rows.order = (groups.iter().chain(&items).zip(&rows.columns))
             .filter_map(|(output, col)| {
                 let (asc, nulls_first) = output.order?;
@@ -2476,6 +2506,8 @@ struct Output {
     definition: Option<TextRange>,
     order: Option<(bool, bool)>,
     range: TextRange,
+    /// The record that an item's value carries, as [`Pass::record_of`] finds it.
+    record: Option<usize>,
 }
 
 /// The grouping sets of the cross product of the sets of each grouping item, as indices of the

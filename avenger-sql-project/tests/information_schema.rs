@@ -124,7 +124,14 @@ async fn the_tables_hold_the_definitions_of_the_data_scripts() {
     // schemas of SCHEMATA and the modules, with the standard modules.
     assert_eq!(
         schemas,
-        ["shop", "public", "util", "avenger.stack", "avenger.prelude"]
+        [
+            "shop",
+            "public",
+            "util",
+            "avenger.stack",
+            "avenger.distribution",
+            "avenger.prelude"
+        ]
     );
     let names: Vec<String> = tables.iter().map(|table| table.names.join(".")).collect();
     assert_eq!(
@@ -304,13 +311,17 @@ async fn the_tables_hold_the_public_definitions_of_the_standard_modules() {
         standard(table(&tables, "MODULES", &[0, 1, 2]).await),
         [
             "info-test | avenger.prelude | -",
-            "info-test | avenger.stack | -"
+            "info-test | avenger.stack | -",
+            "info-test | avenger.distribution | -"
         ]
     );
     // A routine has its rows in the module that defines it, and not in the prelude that imports it.
     assert_eq!(
         standard(table(&tables, "ROUTINES", &[1, 2, 6, 7]).await),
-        ["avenger.stack | stack | WINDOW FUNCTION | STRUCT<start FLOAT64, end FLOAT64>"]
+        [
+            "avenger.stack | stack | WINDOW FUNCTION | STRUCT<start FLOAT64, end FLOAT64>",
+            "avenger.distribution | mark_boxplot | AGGREGATE FUNCTION | -"
+        ]
     );
     let parameters = standard(table(&tables, "PARAMETERS", &[1, 2, 3, 5]).await);
     assert_eq!(parameters[1], "avenger.stack | stack | 1 | value");

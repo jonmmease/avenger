@@ -146,6 +146,10 @@ pub(crate) fn build(
         let node = tree.add(plot_node, Element::Mark);
         tree.set_attribute_forms(node, "type", layer.mark.name(), prefixed_name(layer.mark));
         identify(&mut tree, node, layer.layer.id(), layer.layer.classes());
+        role(&mut tree, node, layer.layer.role());
+        if !layer.roles.is_empty() {
+            tree.set_attribute(node, "roles", layer.roles.join(" "));
+        }
         match layer.layer {
             LayerRef::Cartesian(cartesian) => {
                 let mark = cartesian.mark.as_ref().expect("a valid layer has a mark");
@@ -298,6 +302,7 @@ fn composition(
             let coord = CoordKind::of(plot).expect("a valid plot has a coordinate system");
             tree.set_attribute(plot_node, "type", coord.field());
             identify(tree, plot_node, &plot.id, &plot.classes);
+            role(tree, plot_node, &plot.role);
             let plot_index = (resolved.tree.plots.iter())
                 .position(|plot_ref| plot_ref.path == path)
                 .expect("the tree has every plot");
@@ -331,6 +336,7 @@ fn composition(
             };
             tree.set_attribute(plot_node, "type", name);
             identify(tree, plot_node, &concat.id, &concat.classes);
+            role(tree, plot_node, &concat.role);
             inline::concat(tree, plot_node, concat);
         }
         Node::Wrap(wrap) => {
@@ -340,6 +346,7 @@ fn composition(
             };
             tree.set_attribute(plot_node, "type", name);
             identify(tree, plot_node, &wrap.id, &wrap.classes);
+            role(tree, plot_node, &wrap.role);
             inline::wrap(tree, plot_node, wrap);
         }
         Node::Empty(_) | Node::Widget(_) => {
@@ -617,6 +624,13 @@ fn store_marks(tree: &mut Styled, plot_node: NodeId, resolved: &Resolved, plot_r
         let node = tree.add(plot_node, Element::Mark);
         tree.set_attribute_forms(node, "type", mark, mark);
         tree.set_attribute(node, "store", select.selection.clone());
+    }
+}
+
+/// Sets the attribute `role` of a plot, a concat, or a wrap that has a role.
+fn role(tree: &mut StyleTree, node: NodeId, role: &str) {
+    if !role.is_empty() {
+        tree.set_attribute(node, "role", role);
     }
 }
 

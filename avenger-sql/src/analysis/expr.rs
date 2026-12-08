@@ -1770,8 +1770,12 @@ impl Pass<'_> {
         };
         let contextual = (argument.as_ref())
             .and_then(|argument| context::contextual(library, argument, &names[0]));
+        // In an argument of a function outside the library, a function of the script hides a
+        // channel function of its name.
+        let outside =
+            (argument.as_ref()).is_some_and(|argument| library.is_outside(argument.owner.function));
         // A temporary function, or a function of a module.
-        if contextual.is_none() {
+        if contextual.is_none() || outside {
             let Ok(function) = self.scope_function(&names, path.syntax().text_range()) else {
                 return None;
             };
@@ -2192,28 +2196,33 @@ impl Pass<'_> {
                 }
                 continue;
             }
-            // A mark's channel restyles by selections through a CASE or an IF of them.
+            let mark = function.family == library::Family::Mark;
+            let channel = match (&named, mark) {
+                (_, false) => String::new(),
+                (Some(name), true) => name.to_ascii_lowercase(),
+                (None, true) => {
+                    positional += 1;
+                    (function.forms.first())
+                        .and_then(|form| form.signature.positional().nth(positional - 1))
+                        .and_then(|index| function.forms[0].signature.args.get(index))
+                        .map(|arg| arg.param.to_ascii_lowercase())
+                        .unwrap_or_default()
+                }
+            };
             let planned = self.expr(&value, arg_scope);
-            let planned = match (planned, function.family == library::Family::Mark) {
-                (Some(expr), true) => self.restyle(expr, value.syntax().text_range()),
+            // A mark's channel takes the title and the options of the record of its value, then
+            // restyles by selections through a CASE or an IF of them.
+            let planned = match (planned, mark) {
+                (Some(expr), true) => {
+                    let expr = self.with_record(&value, &channel, expr, fname, arg_scope);
+                    self.restyle(expr, value.syntax().text_range())
+                }
                 (planned, _) => planned,
             };
             match planned {
                 Some(expr) => {
                     if marked {
-                        let channel = match &named {
-                            Some(name) => name.to_ascii_lowercase(),
-                            None => {
-                                positional += 1;
-                                (function.forms.first())
-                                    .and_then(|form| {
-                                        form.signature.positional().nth(positional - 1)
-                                    })
-                                    .and_then(|index| function.forms[0].signature.args.get(index))
-                                    .map(|arg| arg.param.to_ascii_lowercase())
-                                    .unwrap_or_default()
-                            }
-                        };
+                        let channel = channel.clone();
                         written.push(lifting::Written {
                             node: lifting::channel_node(&value, &channel),
                             value: lifting::channel_value(&expr).clone(),

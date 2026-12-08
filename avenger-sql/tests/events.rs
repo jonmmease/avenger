@@ -73,7 +73,9 @@ fn a_read_has_the_columns_that_every_script_reads() {
             "consumed Boolean",
             "px Float64",
             "py Float64",
-            "mark Utf8",
+            "mark_id Utf8",
+            "mark_type Utf8",
+            "mark_role Utf8",
             "instance Int64",
             "variable Utf8",
         ]
@@ -171,7 +173,7 @@ fn event(
     let texts = |values: &[&str]| values.iter().map(|value| Some(value.to_string())).collect();
     Event {
         ty: ty.to_string(),
-        mark: mark.map(String::from),
+        mark_id: mark.map(String::from),
         instance: mark.map(|_| 0),
         key_texts: texts(keys),
         plot_marks: (plot_marks.iter())
@@ -304,7 +306,7 @@ FROM avenger.events AS e
        MAX(drag.inverted.dots.x) AS reach
      PATTERN (press drag+)
      DEFINE
-       press AS type = 'mouse_down' AND mark = 'dots',
+       press AS type = 'mouse_down' AND mark_id = 'dots',
        drag AS type = 'cursor_moved'
    )"
     );
@@ -627,7 +629,7 @@ fn bars(filter: &str) -> String {
 
 /// The latest click on the bars, as a query of one value.
 const PICKED: &str = "FROM avenger.events
-|> WHERE type = 'click' AND mark = 'bars'
+|> WHERE type = 'click' AND mark_id = 'bars'
 |> ORDER BY seq DESC
 |> LIMIT 1
 |> SELECT keys.bars.species";

@@ -140,6 +140,48 @@ fn a_dotted_path_walks_the_parameters_and_their_constructors() {
 }
 
 #[test]
+fn a_standard_module_and_its_functions_have_pages() {
+    let here = std::env::temp_dir();
+    // A function of a module by its path, and by its name, after the import that reaches it.
+    for name in ["avenger.distribution.mark_boxplot", "mark_boxplot"] {
+        let (status, stdout, _) = avenger(&here, &["docs", name]);
+        assert_eq!(status, 0, "{name}");
+        assert!(
+            stdout.starts_with(
+                "## `avenger.distribution.mark_boxplot`\n\nA script reaches it with `IMPORT MODULE avenger.distribution.*;`"
+            ),
+            "{stdout}"
+        );
+        for param in ["extent", "color", "median_stroke"] {
+            assert!(stdout.contains(&format!("+ `{param}`: ")), "{stdout}");
+        }
+    }
+    // The page of the module lists its public functions.
+    let (status, stdout, _) = avenger(&here, &["docs", "avenger.distribution"]);
+    assert_eq!(status, 0);
+    assert!(
+        stdout.starts_with("## `avenger.distribution`\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("- `mark_boxplot`: Draws a box plot"),
+        "{stdout}"
+    );
+    // A search finds it, and so does the family of marks.
+    let (status, stdout, _) = avenger(&here, &["docs", "search", "box", "plot"]);
+    assert_eq!(status, 0);
+    assert!(
+        stdout.starts_with("avenger.distribution.mark_boxplot  mark"),
+        "{stdout}"
+    );
+    let (_, stdout, _) = avenger(&here, &["docs", "--family", "mark"]);
+    assert!(
+        stdout.contains("avenger.distribution.mark_boxplot"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn style_entries_and_syntax_forms_have_pages() {
     let here = std::env::temp_dir();
     let (_, stdout, _) = avenger(&here, &["docs", "style:stroke-width"]);

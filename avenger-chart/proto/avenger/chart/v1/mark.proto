@@ -148,7 +148,9 @@ message RectMark {
 
 // A line segment from (`x`, `y`) to (`x2`, `y2`), where a missing `x2` takes the value of `x` and a
 // missing `y2` takes the value of `y`. A rule without `x` spans the width of its plot, and a rule
-// without `y` spans its height.
+// without `y` spans its height. A rule with `x` on a band scale and without `x2`, at a value of
+// `y` without `y2`, runs across the band of `x`, as a bar does, and the same holds with the axes
+// swapped. A rule with `x` and `y` both on band scales needs `x2` or `y2`.
 message RuleMark {
   Encoding x = 101;
   Encoding y = 102;

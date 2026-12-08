@@ -194,6 +194,10 @@ pub struct Layer<'a> {
     pub identity: Identity,
     /// Its partition: the values that its ancestors, its plot, and the layer declare.
     pub partition: BTreeMap<String, ArrayRef>,
+    /// The path of its roles, from the root: the roles of the concats and the wraps above its
+    /// plot, the plot's role, the roles that overlays moved to the layer, and the layer's own
+    /// role, without the empty ones.
+    pub roles: Vec<String>,
 }
 
 /// A concat, a wrap, a widget leaf, or a facet of a chart with an id.
@@ -400,6 +404,17 @@ impl<'a> Walk<'a> {
                         partition: partition.clone(),
                     };
                     leaves.push(partition.clone());
+                    let ancestors = self.ancestors.iter().map(|ancestor| match ancestor.node {
+                        Node::Concat(concat) => concat.role.as_str(),
+                        Node::Wrap(wrap) => wrap.role.as_str(),
+                        _ => "",
+                    });
+                    let roles = (ancestors.chain([plot.role.as_str()]))
+                        .chain(layer.overlay_roles().iter().map(String::as_str))
+                        .chain([layer.role()])
+                        .filter(|role| !role.is_empty())
+                        .map(str::to_string)
+                        .collect();
                     self.tree.layers.push(Layer {
                         path: layer_path,
                         layer,
@@ -411,6 +426,7 @@ impl<'a> Walk<'a> {
                         position,
                         identity,
                         partition,
+                        roles,
                     });
                 }
                 let partition = common(&leaves).unwrap_or(own);

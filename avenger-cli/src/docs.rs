@@ -1,13 +1,16 @@
 //! `avenger docs`: the reference of avenger-sql, as Markdown, from the library that hover and
 //! completion read, the properties and the elements of the style language, and the sections of
 //! `avenger-sql/SPEC.md`. A name prints its page: a function, a constructor under the name that a
-//! call writes, a parameter by its dotted path, `style:` a property or an element, or a section
-//! of the spec that holds a syntax form. `search` ranks the entries for words, `--at` prints the
+//! call writes, a standard module or a function of one by its path, a parameter by its dotted
+//! path, `style:` a property or an element, or a section of the spec that holds a syntax form. A
+//! function of a standard module that a script reaches only through an import is also found by its
+//! last name, after the library's names. `search` ranks the entries for words, `--at` prints the
 //! hover at a position, and `--all` prints the whole reference.
 
 use avenger_sql::library::{
     self,
     search::{Entry, Match},
+    standard::ModuleReference,
     Accept, Family, Function, FunctionKind, Library, Param,
 };
 use avenger_style::{vocab::Element, Property, Shorthand};
@@ -167,16 +170,35 @@ pub async fn run(options: &Options, output: &Output) -> Result<Status, String> {
     })
 }
 
-/// The pages of the name `name`: `style:` an entry of the style language, a function, a
+/// The pages of the name `name`: `style:` an entry of the style language, a standard module or a
+/// function of one by its path, a function, a function of a standard module by its last name, a
 /// constructor by its unique name or by the name that a call writes, or a dotted path to a
 /// parameter. None for a name of no entry.
 fn pages(library: &Library, name: &str, options: &Options) -> Result<Vec<Page>, String> {
     if let Some(style) = name.strip_prefix("style:") {
         return Ok(style_page(style).into_iter().collect());
     }
+    // A standard module, or a function of one by its path.
+    if let Some(module) = library.module(name) {
+        return Ok(vec![module_page(library, module)]);
+    }
+    if let Some((module, function)) =
+        (library.module_functions()).find(|(_, function)| function.name.eq_ignore_ascii_case(name))
+    {
+        return Ok(vec![module_function_page(module, function, options)]);
+    }
     let mut pages = Vec::new();
     if let Some(function) = library.get(name) {
         pages.push(function_page(function, &function.name, None, options));
+    }
+    // A function of a standard module by its last name, after the library's names.
+    if pages.is_empty() && !name.contains('.') {
+        for (module, function) in library.module_functions() {
+            let last = function.name.rsplit('.').next().unwrap_or_default();
+            if last.eq_ignore_ascii_case(name) {
+                pages.push(module_function_page(module, function, options));
+            }
+        }
     }
     // The constructors that calls write by the name, or the constructor of the unique name.
     let written = library.written_constructors(name);
@@ -194,6 +216,64 @@ fn pages(library: &Library, name: &str, options: &Options) -> Result<Vec<Page>, 
         return path_page(library, name, options).map(|page| vec![page]);
     }
     Ok(pages)
+}
+
+/// The page of the standard module `module`: its description, the import that reaches its
+/// functions, and its public functions with their summaries.
+fn module_page(library: &Library, module: &ModuleReference) -> Page {
+    let mut markdown = format!(
+        "## `{}`\n\n{}\n\n```googlesql\nIMPORT MODULE {}.*;\n```\n",
+        module.path, module.description, module.path
+    );
+    if !module.names.is_empty() {
+        markdown.push_str("\nIts public functions:\n\n");
+    }
+    for name in &module.names {
+        let path = format!("{}.{name}", module.path);
+        let entry =
+            (module.functions.iter()).find(|function| function.name.eq_ignore_ascii_case(&path));
+        let line = match (entry, library.get(name)) {
+            (Some(function), _) => format!("- `{name}`: {}\n", function.summary),
+            // A function that the prelude binds, which every script reads without an import.
+            (None, Some(function)) => format!(
+                "- `{name}`: {} Every script reads it without an import.\n",
+                function.summary
+            ),
+            (None, None) => format!("- `{name}`\n"),
+        };
+        markdown.push_str(&line);
+    }
+    Page {
+        kind: "module",
+        name: module.path.clone(),
+        markdown,
+    }
+}
+
+/// The page of `function` of the standard module `module`, under its path, with the imports that
+/// reach it after its heading.
+fn module_function_page(module: &ModuleReference, function: &Function, options: &Options) -> Page {
+    let mut page = function_page(function, &function.name, None, options);
+    if !options.brief && !options.examples {
+        page.markdown = module_function_markdown(module, function);
+    }
+    page
+}
+
+/// The reference of `function` of the standard module `module`, with the imports that reach it
+/// after its heading, as Markdown.
+fn module_function_markdown(module: &ModuleReference, function: &Function) -> String {
+    let markdown = library::entry(function);
+    let name = function.name.rsplit('.').next().unwrap_or_default();
+    let last = module.path.rsplit('.').next().unwrap_or_default();
+    let imports = format!(
+        "A script reaches it with `IMPORT MODULE {}.*;`, as `{name}`, or with `IMPORT MODULE {};`, as `{last}.{name}`.\n",
+        module.path, module.path
+    );
+    match markdown.split_once('\n') {
+        Some((heading, rest)) => format!("{heading}\n\n{imports}{rest}"),
+        None => format!("{markdown}\n\n{imports}"),
+    }
 }
 
 /// The places of the constructor with the unique name `unique`, under each name that calls write
@@ -563,6 +643,20 @@ fn all(library: &Library) -> Vec<Page> {
         kind: "constructor",
         name: "constructors".into(),
         markdown: constructors,
+    });
+    let mut modules = String::from("# Modules\n");
+    for module in library.modules() {
+        modules.push('\n');
+        modules.push_str(&module_page(library, module).markdown);
+        for function in &module.functions {
+            modules.push('\n');
+            modules.push_str(&module_function_markdown(module, function));
+        }
+    }
+    pages.push(Page {
+        kind: "module",
+        name: "modules".into(),
+        markdown: modules,
     });
     let mut style = String::from("# Style\n");
     for property in Property::ALL {

@@ -2465,7 +2465,7 @@ fn clicks(keys: &[&str]) -> Vec<RecordBatch> {
         ty: ty.to_string(),
         px: Some(10.0 * at as f64),
         py: Some(20.0),
-        mark: key.map(|_| "bars".to_string()),
+        mark_id: key.map(|_| "bars".to_string()),
         instance: key.map(|_| 0),
         key_texts: key.iter().map(|key| Some(key.to_string())).collect(),
         plot_marks: vec![Some("bars".to_string())],
@@ -2492,7 +2492,7 @@ async fn first_chart(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Ve
 }
 
 /// The row of the latest click on the bars of `host`, whose key the scripts select.
-const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark = 'bars' \
+const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
 /// A value, a temporary table, and a chart that read the events follow the frames that a host
@@ -2516,7 +2516,7 @@ async fn a_live_graph_follows_the_frames_of_the_events() {
         ),
         // A chart of the events.
         "FROM avenger.events |> WHERE type = 'click' \
-         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark, 'none') AS target \
+         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
          |> AGGREGATE mark_bar(x => target, y => clicks) AS chart"
             .to_string(),
         // A value that joins a table of the script after a front.
@@ -2577,7 +2577,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
              |> AGGREGATE mark_bar(x => k, y => SUM(v), id => 'bars', keys => ['k']) AS chart"
         ),
         "FROM avenger.events |> WHERE type = 'click' \
-         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark, 'none') AS target \
+         |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
          |> AGGREGATE mark_bar(x => target, y => clicks) AS chart"
             .to_string(),
     ];
@@ -2659,7 +2659,7 @@ async fn a_chart_that_reads_no_event_runs_nothing_for_a_frame() {
 async fn the_log_of_a_project_holds_through_its_reloads() {
     let (root, mut project) = one_partition().await;
     let text = "FROM avenger.events |> WHERE type = 'click' \
-                |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark, 'none') AS target \
+                |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
                 |> AGGREGATE mark_bar(x => target, y => clicks) AS chart";
     async fn registered(project: &LoadedProject) -> bool {
         let table = project.session().table_provider("avenger.events").await;
@@ -2711,7 +2711,7 @@ async fn the_file_of_a_graph_holds_a_chart_over_a_long_chain_of_tables() {
     use avenger_query_graph::chart_graph::ChartGraph;
     let mut text = String::from(
         "CREATE TEMP TABLE t0 AS (FROM avenger.events |> WHERE type = 'click' \
-         |> SELECT IFNULL(mark, 'none') AS target, 0 AS n);\n",
+         |> SELECT IFNULL(mark_id, 'none') AS target, 0 AS n);\n",
     );
     for index in 1..=60 {
         let before = index - 1;

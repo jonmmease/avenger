@@ -37,7 +37,13 @@ pub const CONSUMED: &str = "consumed";
 pub const PX: &str = "px";
 pub const PY: &str = "py";
 /// The `id` of the mark under the pointer.
-pub const MARK: &str = "mark";
+pub const MARK_ID: &str = "mark_id";
+/// The name of the mark function that drew the instance under the pointer, such as
+/// `mark_symbol`.
+pub const MARK_TYPE: &str = "mark_type";
+/// The path of the roles of the mark under the pointer, from the root of the chart down to the
+/// mark, joined by dots, such as `boxplot.outliers`, or NULL when no node on the path has a role.
+pub const MARK_ROLE: &str = "mark_role";
 /// The index of the instance under the pointer among the instances that its mark draws.
 pub const INSTANCE: &str = "instance";
 /// The name of the variable that a row of [`types::SET`] sets, as its `DECLARE` writes it.
@@ -72,8 +78,9 @@ pub const INVERTED: &str = "inverted";
 pub const VALUE: &str = "value";
 
 /// The columns of the table of events that are the same in every script, after `seq`.
-pub const SCRIPT_COLUMNS: [&str; 14] = [
-    TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, MARK, INSTANCE, VARIABLE,
+pub const SCRIPT_COLUMNS: [&str; 16] = [
+    TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, MARK_ID, MARK_TYPE, MARK_ROLE,
+    INSTANCE, VARIABLE,
 ];
 
 /// The values of [`TYPE`].
@@ -122,7 +129,9 @@ pub fn schema() -> SchemaRef {
         flag(CONSUMED),
         number(PX),
         number(PY),
-        text(MARK),
+        text(MARK_ID),
+        text(MARK_TYPE),
+        text(MARK_ROLE),
         Field::new(INSTANCE, DataType::Int64, true),
         text(VARIABLE),
         list(PLOT_MARKS),
@@ -150,7 +159,9 @@ pub struct Event {
     pub consumed: bool,
     pub px: Option<f64>,
     pub py: Option<f64>,
-    pub mark: Option<String>,
+    pub mark_id: Option<String>,
+    pub mark_type: Option<String>,
+    pub mark_role: Option<String>,
     pub instance: Option<i64>,
     pub variable: Option<String>,
     /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`], and
@@ -196,7 +207,9 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         flag(&|event| event.consumed),
         number(&|event| event.px),
         number(&|event| event.py),
-        text(&|event| event.mark.as_deref()),
+        text(&|event| event.mark_id.as_deref()),
+        text(&|event| event.mark_type.as_deref()),
+        text(&|event| event.mark_role.as_deref()),
         Arc::new(Int64Array::from_iter(
             events.iter().map(|event| event.instance),
         )),

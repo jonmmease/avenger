@@ -133,6 +133,7 @@ impl Pass<'_> {
                 column: Column::from_name(name),
                 definition: *definition,
                 description: None,
+                record: None,
             })
             .collect();
         let failed = || Rows::failed(columns.clone(), Vec::new());
@@ -266,6 +267,7 @@ impl Pass<'_> {
                     column: Column::from_name(format!("$set{}", position + 1)),
                     definition: None,
                     description,
+                    record: None,
                 }
             })
             .collect();

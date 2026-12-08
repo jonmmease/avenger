@@ -628,6 +628,7 @@ impl Pass<'_> {
                 column: Column::from_name(flag),
                 definition: Some(at),
                 description: None,
+                record: None,
             });
         }
         self.record_enum_options("impute", &args);

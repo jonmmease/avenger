@@ -166,6 +166,25 @@ pub struct Param {
     pub positional: bool,
 }
 
+/// Checks the argument of the parameter `role` among `params`, whose arguments are `args`, one
+/// for each parameter: a role is not empty, holds no whitespace, and holds no dot.
+pub(crate) fn check_role(params: &[Param], args: &[Option<Arg>]) -> Result<(), ArgError> {
+    let Some(index) = params.iter().position(|param| param.name == "role") else {
+        return Ok(());
+    };
+    match args.get(index) {
+        Some(Some(Arg::Str(role)))
+            if role.is_empty() || crate::validate::role_error(role).is_some() =>
+        {
+            Err(ArgError::option(format!(
+                "takes a role that is not empty and holds no whitespace and no dot, not '{role}'"
+            ))
+            .within("role"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// One input of a parameter: an argument of a class, the field and member names of the chain
 /// from the parameter's target to the field that the argument sets, innermost first, and the shape
 /// of that field. `array of number -> bounds -> box` of a projection's `fit` is an array of numbers
@@ -476,8 +495,9 @@ pub struct Mark {
     pub properties: &'static [Param],
     /// The options of its plot and its layer, which follow its properties and precede `coord`:
     /// the options of its plot that concern no other layer, `title`, `attribution`, `tools`,
-    /// `width`, and `height`, then the options of its layer, `id` and `classes`, without an option
-    /// whose name the mark's own parameters take, such as `width` of `text`. A mark call places
+    /// `width`, and `height`, then the options of its layer, `id`, `classes`, `keys`, and `role`,
+    /// without an option whose name the mark's own parameters take, such as `width` of `text`. A
+    /// mark call places
     /// each of its tools on the narrowest part that holds it: a navigation on its plot, and a
     /// tooltip or a selection on its layer. The id is the layer's: the plot of a mark call has
     /// none, so its path identifies it, and a `layer` composition gives it one. A `layer`

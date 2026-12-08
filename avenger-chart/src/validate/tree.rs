@@ -4,8 +4,8 @@
 use arrow::{datatypes::DataType, record_batch::RecordBatch};
 
 use super::{
-    classes, fail, label_settings, non_negative, positive, shown_labels, size, title, within,
-    Checker, Result, REQUIRED,
+    classes, fail, label_settings, non_negative, overlay_roles, positive, role, shown_labels, size,
+    title, within, Checker, Result, REQUIRED,
 };
 use crate::{
     layer::{CoordKind, LayerRef},
@@ -59,6 +59,7 @@ impl Checker<'_> {
     fn concat(&self, concat: &proto::Concat, path: &str, scope: &Scope) -> Result<()> {
         self.values.partition(&concat.partition, path)?;
         classes(&concat.classes, path)?;
+        role(&concat.role, path)?;
         title(concat.title.as_ref(), &format!("{path}.title"), true)?;
         resolve(concat.resolve.as_ref(), path, false)?;
         non_negative(concat.gap.map(f64::from), &format!("{path}.gap"))?;
@@ -92,6 +93,7 @@ impl Checker<'_> {
     fn wrap(&self, wrap: &proto::Wrap, path: &str, scope: &Scope) -> Result<()> {
         self.values.partition(&wrap.partition, path)?;
         classes(&wrap.classes, path)?;
+        role(&wrap.role, path)?;
         title(wrap.title.as_ref(), &format!("{path}.title"), true)?;
         resolve(wrap.resolve.as_ref(), path, false)?;
         size(wrap.min_column_width, &format!("{path}.min_column_width"))?;
@@ -122,6 +124,7 @@ impl Checker<'_> {
     fn plot(&self, plot: &proto::Plot, path: &str, scope: &Scope) -> Result<()> {
         self.values.partition(&plot.partition, path)?;
         classes(&plot.classes, path)?;
+        role(&plot.role, path)?;
         title(plot.title.as_ref(), &format!("{path}.title"), true)?;
         resolve(plot.resolve.as_ref(), path, true)?;
         size(plot.width, &format!("{path}.width"))?;
@@ -246,6 +249,8 @@ impl Checker<'_> {
                 ));
             }
             classes(layer.classes(), &path)?;
+            role(layer.role(), &path)?;
+            overlay_roles(layer.overlay_roles(), &path)?;
             self.layer(*layer, table, &path)?;
         }
         self.widgets(&plot.widgets, path)?;

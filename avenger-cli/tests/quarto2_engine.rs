@@ -1001,14 +1001,14 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
     let (_directory, root) = project();
     let text = "```{avenger-sql}\n\
         DECLARE picked STRING;\n\
-        SET picked = (FROM avenger.events |> WHERE type = 'click' AND mark = 'bars' \
+        SET picked = (FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
                       |> ORDER BY seq DESC |> LIMIT 1 |> SELECT keys.bars.Origin);\n\
         FROM vega_datasets.cars |> WHERE picked IS NULL OR Origin = picked \
         |> AGGREGATE mark_bar(x => Origin, y => COUNT(*), id => 'bars', keys => ['Origin']) AS chart\n\
         ```\n\n\
         ```{avenger-sql}\n\
         FROM avenger.events |> WHERE type = 'click' \
-        |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark, 'none') AS target \
+        |> AGGREGATE COUNT(*) AS clicks GROUP BY IFNULL(mark_id, 'none') AS target \
         |> AGGREGATE mark_bar(x => target, y => clicks) AS chart\n\
         ```\n";
     let graph = graph_of(&root, text);
@@ -1027,7 +1027,7 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
         ty: ty.to_string(),
         px: Some(100.0),
         py: Some(200.0),
-        mark: Some("bars".to_string()),
+        mark_id: Some("bars".to_string()),
         instance: Some(1),
         key_texts: vec![Some("Japan".to_string())],
         plot_marks: vec![Some("bars".to_string())],

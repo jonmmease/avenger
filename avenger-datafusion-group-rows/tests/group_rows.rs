@@ -11,6 +11,7 @@ use avenger_datafusion_shared::{GuardedPushDownFilter, SharedExtensionPlanner, s
 use datafusion::arrow::util::pretty::pretty_format_batches;
 use datafusion::catalog::Session;
 use datafusion::common::Result;
+use datafusion::common::metadata::FieldMetadata;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::context::QueryPlanner;
 use datafusion::logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder, col, lit};
@@ -510,6 +511,38 @@ async fn a_leaf_of_no_column_holds_the_rows_of_the_group() -> Result<()> {
             "| b | 1 |",
             "+---+---+",
         ],
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_scalar_subquery_keeps_the_metadata_of_its_column() -> Result<()> {
+    let ctx = context(1);
+    let metadata = std::collections::BTreeMap::from([(
+        "ARROW:extension:name".to_string(),
+        "avenger.test".to_string(),
+    )]);
+    let tagged = |scan: LogicalPlan| {
+        LogicalPlanBuilder::from(scan)
+            .project(vec![col("v").alias_with_metadata(
+                "m",
+                Some(FieldMetadata::from(metadata.clone())),
+            )])?
+            .build()
+    };
+    let plan = one_subquery(&ctx, vec![col("v")], tagged, "SELECT m FROM g LIMIT 1").await?;
+    let expected = Some(&"avenger.test".to_string());
+    let field = plan.schema().field_with_unqualified_name("x")?;
+    assert_eq!(field.metadata().get("ARROW:extension:name"), expected);
+    assert!(field.is_nullable());
+    let batches = ctx.execute_logical_plan(plan).await?.collect().await?;
+    let schema = batches[0].schema();
+    assert_eq!(
+        schema
+            .field_with_name("x")?
+            .metadata()
+            .get("ARROW:extension:name"),
+        expected
     );
     Ok(())
 }

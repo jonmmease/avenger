@@ -128,6 +128,16 @@ pub trait MarkMessage {
 }
 
 impl dyn MarkMessage + '_ {
+    /// The name of the mark function that draws the mark: `mark_` and the mark's name, after the
+    /// field of its coordinate system outside Cartesian plots, such as `mark_symbol` and
+    /// `mark_polar_bar`.
+    pub fn function_name(&self) -> String {
+        match self.kind() {
+            CoordKind::Cartesian => format!("mark_{}", self.name()),
+            kind => format!("mark_{}_{}", kind.field(), self.name()),
+        }
+    }
+
     /// The encodings of the mark with their channels, in the order of `Channel`.
     pub fn encodings(&self) -> impl Iterator<Item = (Channel, &Encoding)> {
         (self.channels().iter()).filter_map(|channel| Some((*channel, self.encoding(*channel)?)))
@@ -176,6 +186,24 @@ impl<'a> LayerRef<'a> {
             Self::Cartesian(layer) => &layer.classes,
             Self::Polar(layer) => &layer.classes,
             Self::Geo(layer) => &layer.classes,
+        }
+    }
+
+    /// The role of the layer's mark, empty when it has none.
+    pub fn role(self) -> &'a str {
+        match self {
+            Self::Cartesian(layer) => &layer.role,
+            Self::Polar(layer) => &layer.role,
+            Self::Geo(layer) => &layer.role,
+        }
+    }
+
+    /// The roles of the plots that overlays merged into the layer's plot, outermost first.
+    pub fn overlay_roles(self) -> &'a [String] {
+        match self {
+            Self::Cartesian(layer) => &layer.overlay_roles,
+            Self::Polar(layer) => &layer.overlay_roles,
+            Self::Geo(layer) => &layer.overlay_roles,
         }
     }
 

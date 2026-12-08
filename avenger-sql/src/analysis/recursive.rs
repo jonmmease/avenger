@@ -241,6 +241,7 @@ impl Pass<'_> {
                 column: Column::new(Some(work.clone()), field),
                 definition: col.definition,
                 description: None,
+                record: None,
             })
             .collect();
         let scan = (base_plan.as_ref()).map(|plan| work_table(work.table(), data_schema(plan)));
@@ -317,6 +318,7 @@ impl Pass<'_> {
                 column: Column::from_name(field),
                 definition: col.definition,
                 description: None,
+                record: None,
             })
             .collect();
         let failed = || named(Rows::failed(output.clone(), Vec::new()), alias.as_ref());

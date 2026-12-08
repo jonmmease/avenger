@@ -370,9 +370,11 @@ fn subquery_field(subquery: &GroupSubquery) -> Result<Field> {
     let columns = subquery.plan.schema().fields();
     let name = &subquery.name;
     Ok(match subquery.kind {
-        SubqueryKind::Scalar if columns.len() == 1 => {
-            Field::new(name, columns[0].data_type().clone(), true)
-        }
+        SubqueryKind::Scalar if columns.len() == 1 => columns[0]
+            .as_ref()
+            .clone()
+            .with_name(name)
+            .with_nullable(true),
         SubqueryKind::Scalar => {
             return plan_err!(
                 "the scalar subquery {name} over GROUP ROWS has {} columns, not one",

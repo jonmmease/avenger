@@ -11,9 +11,11 @@
 //! its declaration, for the editor and the reference: its summary, its parameters, a form, its
 //! window in a mark's channels, and its examples.
 
-use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
+use avenger_sql_syntax::ast::{self, AstNode, CreateStmt, Scope};
 
-use super::{form::Signature, CallError, DefaultWindow, Family, Function, Planned, WindowOrder};
+use super::{
+    form::Signature, CallError, DefaultWindow, Family, Function, Over, Planned, WindowOrder,
+};
 use crate::{
     analysis::ModuleAnalysis,
     catalog::{module_exports, same_path},
@@ -58,6 +60,11 @@ pub const MODULES: &[StandardModule] = &[
         path: &["avenger", "stack"],
         family: Some(Family::Transform),
         text: include_str!("avenger/stack.sqlm"),
+    },
+    StandardModule {
+        path: &["avenger", "distribution"],
+        family: Some(Family::Mark),
+        text: include_str!("avenger/distribution.sqlm"),
     },
 ];
 
@@ -122,6 +129,66 @@ pub(super) fn functions() -> Vec<Function> {
     functions
 }
 
+/// The reference of a standard module other than the prelude, for `avenger docs` and the search
+/// of the library: its path, its description, the names of its public functions, and the
+/// reference entries of those that the prelude does not bind, each under its path, as
+/// `avenger.distribution.mark_boxplot`. A call reaches those only through an import of the
+/// module, so the library keeps them apart from its names.
+#[derive(Debug)]
+pub struct ModuleReference {
+    /// The path of the module, as `avenger.distribution`.
+    pub path: String,
+    pub description: String,
+    /// The names of its public functions, in the order of the module's text.
+    pub names: Vec<String>,
+    /// The entries of its public functions that the prelude does not bind.
+    pub functions: Vec<Function>,
+}
+
+/// The references of the standard modules other than the prelude.
+pub(super) fn module_references() -> Vec<ModuleReference> {
+    let prelude: Vec<String> = PRELUDE.iter().map(|name| name.to_string()).collect();
+    let bound = module_exports(&prelude, &text);
+    let mut references = Vec::new();
+    for module in MODULES.iter().filter(|module| module.path != PRELUDE) {
+        let names = module.names();
+        let Some(root) = avenger_sql_syntax::parse_module(module.text).module() else {
+            continue;
+        };
+        let description = (root.module_stmt().and_then(|stmt| stmt.options()))
+            .and_then(|options| crate::data::options_description(&options))
+            .unwrap_or_default();
+        let path = names.join(".");
+        let mut reference_names = Vec::new();
+        let mut functions = Vec::new();
+        // The module's own public functions, in the order of its text.
+        let creates = root.stmts().filter_map(|stmt| match stmt {
+            ast::Stmt::CreateFunctionStmt(create) if create.scope_kind() == Some(Scope::Public) => {
+                let mut declared = create.name_path()?.names()?;
+                let name = declared.pop().filter(|_| declared.is_empty())?;
+                Some((name, create))
+            }
+            _ => None,
+        });
+        for (name, create) in creates {
+            let bound_by_prelude = bound.iter().any(|bound| {
+                same_path(&bound.item.module, &names) && bound.item.name.eq_ignore_ascii_case(&name)
+            });
+            if let (false, Some(family)) = (bound_by_prelude, module.family) {
+                functions.extend(reference(&create, family, &format!("{path}.{name}")));
+            }
+            reference_names.push(name);
+        }
+        references.push(ModuleReference {
+            path,
+            description,
+            names: reference_names,
+            functions,
+        });
+    }
+    references
+}
+
 /// The reference entry of the public function that `create` declares, under the name `name`.
 fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Option<Function> {
     let name = name.to_string();
@@ -133,7 +200,18 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
     };
     let function = match create.function_kind() {
         ast::FunctionKind::Scalar => Function::scalar(&name, summary),
-        ast::FunctionKind::Aggregate => Function::aggregate(&name, summary),
+        // A call of an aggregate function of avenger-sql takes none of the clauses of an
+        // aggregate's arguments, and no `OVER` when its body reads `GROUP ROWS`.
+        ast::FunctionKind::Aggregate => {
+            let mut function = Function::aggregate(&name, summary).without_where();
+            function.clauses.having = false;
+            let reads_group_rows = (create.syntax().descendants())
+                .any(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE);
+            if reads_group_rows {
+                function.clauses.over = Over::Forbidden;
+            }
+            function
+        }
         // A call's `OVER` of a function of avenger-sql takes an `ORDER BY` as its `order_by` says
         // and no frame, and its body reads the order of the call's rows.
         ast::FunctionKind::Window => {
@@ -146,7 +224,6 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
         function = function.in_marks(DefaultWindow::Position, options.mark_title.is_some());
     }
     let mut args = Vec::new();
-    let mut optional = 0;
     for parameter in create
         .param_list()
         .iter()
@@ -178,18 +255,17 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
             false => format!("ONEOF({})", values.join(", ")),
         };
         let arg = format!("{param}: {accept}");
-        match default {
-            Some(_) => {
-                optional += 1;
-                args.push(format!("[{}{arg}", if args.is_empty() { "" } else { ", " }));
-            }
-            None => args.push(format!("{}{arg}", if args.is_empty() { "" } else { ", " })),
-        }
+        let comma = if args.is_empty() { "" } else { ", " };
+        // An optional argument takes brackets of its own.
+        args.push(match default {
+            Some(_) => format!("[{comma}{arg}]"),
+            None => format!("{comma}{arg}"),
+        });
     }
     let result = (create.returns_clause())
         .and_then(|returns| returns.ty())
         .map_or("ANY".to_string(), |ty| type_text(ty.syntax()));
-    let declaration = format!("({}{}) -> {result}", args.concat(), "]".repeat(optional));
+    let declaration = format!("({}) -> {result}", args.concat());
     let signature = Signature::parse(&declaration).ok()?;
     let unplanned = name.clone();
     function = function.with_signature(signature, move |_| -> Result<Planned, CallError> {
