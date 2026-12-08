@@ -662,13 +662,24 @@ async fn a_chart_reads_a_typed_variable_whose_set_names_the_mark_of_the_chart() 
     // Before any event, the variable is NULL.
     let rows = table(&script).await;
     assert_eq!(values(&rows), [""], "{rows}");
-    // A variable whose `DECLARE` gives it a `DEFAULT` of its type.
+    // A `DEFAULT` is computed once, so a `DEFAULT` that reads the events is an error at the
+    // read, with a help that moves the read to a `SET`.
     let script = format!(
         "DECLARE picked STRING DEFAULT ({PICKED});
          {}",
         bars("species = picked")
     );
-    assert_eq!(pass::errors(&script), []);
+    let analysis = pass::analysis(&script);
+    let found: Vec<(&str, Option<&str>)> = (analysis.diagnostics.iter())
+        .map(|found| (found.message.as_str(), found.help.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "the `DEFAULT` of `picked` reads `avenger.events`, which grows while the script is open, and a `DEFAULT` is computed once, when the script opens",
+            Some("declare `picked` with its type and no `DEFAULT`, and give it its value with a SET below, which follows what it reads: `SET picked = ...`")
+        )]
+    );
 }
 
 #[test]
@@ -747,7 +758,7 @@ fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
     assert_eq!(errors[0].1, "bars", "{errors:?}");
     assert_eq!(
         errors[0].0,
-        "The statement of the mark `bars` reads the variable `picked`, and `picked` takes its type from this read of the events of the mark: give the `DECLARE` of `picked` a type, as `DECLARE picked STRING DEFAULT ...`"
+        "The statement of the mark `bars` reads the variable `picked`, and `picked` takes its type from this read of the events of the mark: declare `picked` with a type, and read the events in a `SET`, as `DECLARE picked STRING; SET picked = ...`"
     );
     // A way of tables without columns from the statement of the mark back to the read.
     let errors = pass::errors(&format!(
@@ -928,7 +939,7 @@ fn a_faceted_chart_reads_a_typed_variable_whose_set_names_its_facet() {
     assert_eq!(errors[0].1, "by_island", "{errors:?}");
     assert_eq!(
         errors[0].0,
-        "The statement of the facet `by_island` reads the variable `picked`, and `picked` takes its type from this read of the events of the facet: give the `DECLARE` of `picked` a type, as `DECLARE picked STRING DEFAULT ...`"
+        "The statement of the facet `by_island` reads the variable `picked`, and `picked` takes its type from this read of the events of the facet: declare `picked` with a type, and read the events in a `SET`, as `DECLARE picked STRING; SET picked = ...`"
     );
 }
 

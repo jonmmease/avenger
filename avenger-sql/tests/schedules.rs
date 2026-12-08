@@ -193,7 +193,7 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
             "DECLARE n INT64 DEFAULT 0;\nDECLARE twice INT64 DEFAULT n * 2;\n\
              SET n = n + 1 OPTIONS (every = 5);\nFROM one_row |> SELECT twice"
                 .into(),
-            "`n` is read above its SET with a schedule",
+            "the `DEFAULT` of `twice` reads `n`, which a SET with a schedule changes",
             "n",
         ),
         (
@@ -470,17 +470,24 @@ fn an_expression_reads_the_value_of_the_tick_before_of_a_variable() {
          SET state = 'Playing' OPTIONS (every = 1000);\n\
          FROM one_row |> SELECT state, avenger.previous.state AS was, left_menu",
     );
-    // The read of `state` in the DEFAULT of `left_menu` stands above the SET.
+    // A `DEFAULT` is computed once, so it reads neither the value of a tick before nor a
+    // variable with a schedule.
     let messages: Vec<&str> = (analysis.diagnostics.iter())
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
-    assert_eq!(messages.len(), 1, "{messages:?}");
-    assert!(messages[0].contains("`state` is read above its SET with a schedule"));
+    assert_eq!(
+        messages,
+        [
+            "the `DEFAULT` of `left_menu` reads `avenger.previous.state`, which changes at each tick, and a `DEFAULT` is computed once, when the script opens",
+            "the `DEFAULT` of `left_menu` reads `state`, which a SET with a schedule changes, and a `DEFAULT` is computed once, when the script opens"
+        ]
+    );
 
     let analysis = pass::analysis(
         "DECLARE state STRING DEFAULT 'Menu';\n\
-         DECLARE was_menu BOOL DEFAULT avenger.previous.state = 'Menu';\n\
+         DECLARE was_menu BOOL;\n\
          SET state = 'Playing' OPTIONS (every = 1000);\n\
+         SET was_menu = avenger.previous.state = 'Menu';\n\
          FROM one_row |> SELECT state, avenger.previous.state AS was, was_menu",
     );
     assert!(
@@ -1012,4 +1019,33 @@ async fn a_run_that_happens_once_runs_no_statement_that_is_not_enabled() {
         rows.contains(&"| 0 | 1 | 1 | 0 | 0   | 8    |".to_string()),
         "{rows:?}"
     );
+}
+
+/// A `DEFAULT` is computed once, so a `DEFAULT` that reads the rows of a table with a schedule
+/// is an error at the read, as in the `DECLARE` of a later cell of a document.
+#[test]
+fn a_default_that_reads_a_table_with_a_schedule_is_an_error_at_the_read() {
+    let text = "CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 16) AS \
+                (FROM avenger.previous.steps |> SELECT n + 1 AS n);\n\
+                DECLARE count INT64 DEFAULT (FROM steps |> AGGREGATE COUNT(*));\n\
+                FROM one_row |> SELECT count";
+    let second = text.find("DECLARE").unwrap() as u32;
+    let parse = avenger_sql_syntax::parse_cells(text, &[0.into(), second.into()]);
+    assert!(parse.ok(), "{:?}", parse.diagnostics());
+    let analysis = avenger_sql::analysis::analyze(
+        &parse.syntax(),
+        &pass::catalog(),
+        &avenger_sql::library::Library::new(),
+        &avenger_sql::analysis::Options::default(),
+    );
+    let errors: Vec<(&str, &str)> = (analysis.diagnostics.iter())
+        .map(|found| {
+            (
+                found.message.as_str(),
+                &text[std::ops::Range::from(found.range)],
+            )
+        })
+        .collect();
+    let message = "the `DEFAULT` of `count` reads `steps`, whose rows change at each tick of its schedule, and a `DEFAULT` is computed once, when the script opens";
+    assert!(errors == [(message, "steps")], "{errors:?}");
 }

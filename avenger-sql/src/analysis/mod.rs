@@ -283,6 +283,10 @@ pub enum StatementPlan {
         /// the statement only while it is true. A period starts in the tick where it turns
         /// true.
         enabled: Option<LogicalPlan>,
+        /// Whether the statement is a `DECLARE`, whose value a host computes once, when the
+        /// script opens, and never again. A `SET` is reactive: a host that keeps the script
+        /// open computes it again when a value that it reads changes.
+        default: bool,
     },
     /// A temporary table with a schedule, a `CREATE TEMP TABLE` with `OPTIONS (every = ...)`:
     /// the plan of its query, which a host that keeps the script open runs at each tick, and
@@ -899,6 +903,7 @@ impl Analysis {
                 events,
                 immediate,
                 enabled,
+                default,
             } = &statement.plan
             {
                 let plan = with_tables(plan, tables)?;
@@ -941,6 +946,7 @@ impl Analysis {
                     events: *events,
                     immediate: *immediate,
                     enabled: enabled.clone(),
+                    default: *default,
                 }));
             }
             if let StatementPlan::Table {
@@ -1052,8 +1058,8 @@ pub struct PlannedQuery {
     /// the query, in the order of the script, each with the plan of its value and the value
     /// that the run bound. A host
     /// that holds the plans of several queries at once, as a graph of a document's charts does,
-    /// computes the value of a `SET` or a `DEFAULT` again from these plans when a widget sets a
-    /// variable that it reads.
+    /// computes the value of a `SET` again from these plans when a widget sets a variable that
+    /// it reads, and keeps the value of a `DEFAULT` that the run bound.
     pub variables: Vec<PlannedVariable>,
     /// The temporary tables with a schedule above the query whose rows the query reads, and
     /// those that they read in turn, in the order of the script, each with the rows of one run
@@ -1093,6 +1099,9 @@ pub struct PlannedVariable {
     /// The plan of the condition `enabled` of the schedule, as
     /// [`StatementPlan::Variable`] holds it.
     pub enabled: Option<LogicalPlan>,
+    /// Whether the statement is a `DECLARE`, whose value a host computes once, as
+    /// [`StatementPlan::Variable`] tells.
+    pub default: bool,
 }
 
 /// A temporary table with a schedule above a query, or among the statements with a schedule.
@@ -1260,8 +1269,8 @@ impl PlannedQuery {
 
 /// The names of the variables that the rows of `plan` depend on, after the statements
 /// `statements` before it: each variable whose placeholder the plan reads, and each variable
-/// that the value of such a placeholder was computed from, by its `DECLARE` or by the `SET`s
-/// before the plan.
+/// that the value of such a placeholder was computed from by the `SET`s before the plan. A
+/// `DECLARE` is computed once, so its value depends on no variable but its own.
 fn variable_reads(
     statements: &[Statement],
     plan: &LogicalPlan,
@@ -1274,9 +1283,21 @@ fn variable_reads(
     let mut previous: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
         Default::default();
     for statement in statements {
-        if let StatementPlan::Variable { name, id, plan, .. } = &statement.plan {
+        if let StatementPlan::Variable {
+            name,
+            id,
+            plan,
+            default,
+            ..
+        } = &statement.plan
+        {
             let mut names = std::collections::BTreeSet::from([name.clone()]);
-            for read in placeholders(plan) {
+            let reads = if *default {
+                Default::default()
+            } else {
+                placeholders(plan)
+            };
+            for read in reads {
                 let read = depends.get(read.as_str()).or_else(|| previous.get(&read));
                 names.extend(read.into_iter().flatten().cloned());
             }
@@ -1546,6 +1567,9 @@ pub(crate) struct Pass<'a> {
     /// The reads of the values of the tick before of variables, each with the name of its
     /// variable and its range, which `check_variables` checks after the pass.
     previous_reads: Vec<(String, TextRange)>,
+    /// The `DEFAULT`s of the script's variables, each with the name of its variable and the
+    /// range of its expression, which `check_variables` checks after the pass.
+    defaults: Vec<(String, TextRange)>,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -1727,6 +1751,7 @@ impl<'a> Pass<'a> {
             statement_new_events: Vec::new(),
             new_event_reads: Vec::new(),
             previous_reads: Vec::new(),
+            defaults: Vec::new(),
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),

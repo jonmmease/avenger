@@ -379,6 +379,28 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
     assert_eq!(ran(wrong).await, all);
 }
 
+/// A `DEFAULT` is computed once, when the script opens, so a `DEFAULT` that reads the variable
+/// of a widget keeps the value from the widget's first value when the widget moves, in a run of
+/// the live graph.
+#[tokio::test]
+async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE least INT64 DEFAULT 0;\n\
+                DECLARE twice INT64 DEFAULT least * 2;\n\
+                FROM host |> AGGREGATE slider(least, domain => [0, 5]) AS controls;\n\
+                FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
+                |> WHERE total >= twice |> ORDER BY k";
+    let all = collected(&project, text, &Overrides::new()).await;
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let moved = Overrides::from([("least".to_string(), ScalarValue::Int64(Some(2)))]);
+    let ran = (graph
+        .run(&Default::default(), &graph_values(&moved), None)
+        .await)
+        .unwrap();
+    assert_eq!(pretty_format_batches(&ran[0]).unwrap().to_string(), all);
+}
+
 /// The rows of the chart script `text` with `overrides`, collected from its frame, as a table.
 async fn direct_with(project: &LoadedProject, text: &str, overrides: &Overrides) -> String {
     let query = project
