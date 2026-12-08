@@ -635,3 +635,20 @@ CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
         assert!(!holds(&texts, "Body mass"), "{body}: {texts:?}");
     }
 }
+
+#[tokio::test]
+async fn a_box_plot_titles_its_axes_by_its_arguments() {
+    let rows = "IMPORT MODULE avenger.distribution.*;
+FROM penguins |> WHERE body_mass_g IS NOT NULL";
+    let count = |texts: &[String], text: &str| texts.iter().filter(|t| *t == text).count();
+    // A title and a scale of the argument's channel function, on every part's channel.
+    let texts = drawn(
+        &one(&format!(
+            "{rows} |> AGGREGATE mark_boxplot(x => species, y => y(body_mass_g, \
+             title => 'Body mass', scale => scale(zero => FALSE))) AS chart"
+        ))
+        .await,
+    );
+    assert_eq!(count(&texts, "Body mass"), 1, "{texts:?}");
+    assert!(!holds(&texts, "0"), "{texts:?}");
+}
