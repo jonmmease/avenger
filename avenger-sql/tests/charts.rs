@@ -8,7 +8,7 @@ use avenger_chart::{
     proto::{self, node::Node},
     Chart, LayerRef,
 };
-use avenger_chart_eval::{ChartEvaluator, Registry};
+use avenger_chart_eval::{ChartEvaluator, EvaluatedChart, Registry};
 use avenger_format_datetime_googlesql::GoogleSqlDateTimeFormatProvider;
 use avenger_format_number_googlesql::GoogleSqlNumberFormatProvider;
 use avenger_render_fixtures::raster::{assert_baseline, svg_to_png};
@@ -30,13 +30,18 @@ fn engine() -> LabelEngine {
 
 /// The cascade of the base stylesheet.
 fn cascade() -> Arc<Cascade> {
+    cascade_with("")
+}
+
+/// The cascade of the base stylesheet and `css` after it.
+fn cascade_with(css: &str) -> Arc<Cascade> {
     let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
     let options = ParseOptions {
         allow_import: true,
         ..Default::default()
     };
     let (sheet, diagnostics) = Sheet::load(
-        "@import 'std:base.css';",
+        &format!("@import 'std:base.css';\n{css}"),
         None,
         SourceId(1),
         options,
@@ -430,4 +435,89 @@ async fn a_box_plot_draws_whiskers_boxes_medians_and_outliers() {
         found[3],
         rows(&["a 1.0", "a 100.0", "a 100.0", "a 2.0", "b 10.0", "b 30.0"])
     );
+}
+
+/// `chart` evaluated at 640 by 360, under the base stylesheet and `css`.
+fn evaluated(chart: &Chart, css: &str) -> EvaluatedChart {
+    let mut evaluator =
+        ChartEvaluator::new(chart.clone(), cascade_with(css), engine(), Registry::new()).unwrap();
+    evaluator
+        .evaluate(&HostInputs::sized(640.0, 360.0))
+        .unwrap()
+}
+
+/// The mark function and the path of roles, joined by dots, of each layer of `chart`, in tree
+/// order, as its evaluation gives them.
+fn layer_roles(chart: &Chart) -> Vec<(String, String)> {
+    (evaluated(chart, "").plots.iter())
+        .flat_map(|plot| &plot.layers)
+        .map(|layer| (layer.mark_function.clone(), layer.roles.join(".")))
+        .collect()
+}
+
+/// The stroke colors of the rules of the scene of `chart` evaluated at 640 by 360, under the base
+/// stylesheet and `css`.
+fn rule_strokes(chart: &Chart, css: &str) -> Vec<[f32; 4]> {
+    fn walk(marks: &[SceneMark], out: &mut Vec<[f32; 4]>) {
+        for mark in marks {
+            match mark {
+                SceneMark::Group(group) => walk(&group.marks, out),
+                SceneMark::Rule(rule) => out.extend(
+                    (rule
+                        .stroke
+                        .as_vec(rule.len as usize, rule.indices.as_ref())
+                        .iter())
+                    .map(|stroke| stroke.color_or_transparent()),
+                ),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&evaluated(chart, css).scene.marks, &mut out);
+    out
+}
+
+#[tokio::test]
+async fn a_stylesheet_restyles_the_median_of_a_box_plot() {
+    let chart = one(&format!("{BOXES} |> AGGREGATE mark_boxplot(k, v) AS chart")).await;
+    let white = [1.0, 1.0, 1.0, 1.0];
+    // The base stylesheet draws the median white across its box.
+    assert!(rule_strokes(&chart, "").contains(&white));
+    // A project's rule of the role wins over the base stylesheet's.
+    let restyled = rule_strokes(&chart, "mark[role=median] { stroke: #ff0000; }");
+    assert!(!restyled.contains(&white), "{restyled:?}");
+    assert!(restyled.contains(&[1.0, 0.0, 0.0, 1.0]), "{restyled:?}");
+}
+
+#[tokio::test]
+async fn the_parts_of_a_box_plot_have_roles_alone_overlaid_and_in_a_facet() {
+    let part = |function: &str, roles: &str| (function.to_string(), roles.to_string());
+    let parts = [
+        part("mark_rule", "boxplot.whiskers"),
+        part("mark_bar", "boxplot.box"),
+        part("mark_rule", "boxplot.median"),
+        part("mark_symbol", "boxplot.outliers"),
+    ];
+    let alone = one(&format!("{BOXES} |> AGGREGATE mark_boxplot(k, v) AS chart")).await;
+    assert_eq!(layer_roles(&alone), parts);
+    // An overlay moves the box plot's role to its parts, so their paths stay.
+    let overlaid = one(&format!(
+        "{BOXES} |> AGGREGATE layer(mark_boxplot(k, v), mark_rule(y => AVG(v))) AS chart"
+    ))
+    .await;
+    let mut with_rule = parts.to_vec();
+    with_rule.push(part("mark_rule", ""));
+    assert_eq!(layer_roles(&overlaid), with_rule);
+    // A facet with a role adds the role once, above the box plot's.
+    let faceted = one(&format!(
+        "{BOXES} |> EXTEND MOD(CAST(v AS INT64), 2) AS parity \
+         |> AGGREGATE mark_boxplot(k, v) AS chart GROUP BY parity \
+         |> AGGREGATE facet_wrap(chart, parity, role => 'panels') AS chart"
+    ))
+    .await;
+    let panel: Vec<(String, String)> = (parts.iter())
+        .map(|(function, roles)| (function.clone(), format!("panels.{roles}")))
+        .collect();
+    assert_eq!(layer_roles(&faceted), [panel.clone(), panel].concat());
 }

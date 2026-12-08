@@ -119,6 +119,9 @@ mark[type=text] { max-lines: none; }
 mark[type=image] { width: 50; height: 50; }
 mark[type=shape] { stroke: env(background, white); stroke-width: 0.5; }
 
+/* The median of a box plot, white across its box. */
+mark[roles~=boxplot][role=median] { stroke: white; }
+
 /* The Other group of a lump: gray, whatever the scale's colors. */
 mark > other { color: #bab0ac; }
 mark[type=rect][store] {

@@ -15,10 +15,11 @@ AS ((
        q1 - extent * (q3 - q1) AS low,
        q3 + extent * (q3 - q1) AS high
   |> AGGREGATE layer(
-       mark_rule(x => x, y => MIN(y WHERE y >= low), y2 => MAX(y WHERE y <= high)),
-       mark_bar(x => x, y => ANY_VALUE(q1), y2 => ANY_VALUE(q3)),
-       mark_rule(x => x, y => PERCENTILE_CONT(y, 0.5), stroke => 'white'),
-       mark_symbol(x => x, y => y WHERE y < low OR y > high)
+       mark_rule(x => x, y => MIN(y WHERE y >= low), y2 => MAX(y WHERE y <= high), role => 'whiskers'),
+       mark_bar(x => x, y => ANY_VALUE(q1), y2 => ANY_VALUE(q3), role => 'box'),
+       mark_rule(x => x, y => PERCENTILE_CONT(y, 0.5), role => 'median'),
+       mark_symbol(x => x, y => y, role => 'outliers' WHERE y < low OR y > high),
+       role => 'boxplot'
      )
 ))
 OPTIONS (description = 'Draws a box plot of `y` for each value of `x`: a box from the first quartile to the third, a rule at the median, whiskers to the most extreme values inside the fences, and a symbol at each value outside them.');
