@@ -113,7 +113,7 @@ impl State {
 }
 
 /// The library's functions without state.
-fn stateless() -> [Arc<ScalarUDF>; 12] {
+fn stateless() -> [Arc<ScalarUDF>; 13] {
     [
         Arc::new(string_format::FORMAT.clone()),
         string::INITCAP.clone(),
@@ -127,6 +127,7 @@ fn stateless() -> [Arc<ScalarUDF>; 12] {
         re2::EXTRACT.clone(),
         re2::REPLACE.clone(),
         subquery::NULLABLE.clone(),
+        subquery::CHART.clone(),
     ]
 }
 

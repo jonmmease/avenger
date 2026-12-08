@@ -380,12 +380,16 @@ impl Pass<'_> {
                 // as a literal, is declared as a value that can be NULL. A placeholder is
                 // nullable until a run binds its value, which can make the column never NULL, so
                 // the subquery of a plan that holds one is declared so too.
-                let nullable = subquery.subquery.schema().field(0).is_nullable()
+                // The physical plan of a subquery drops the extension name of a chart, which the
+                // subquery of a chart declares again.
+                let field = subquery.subquery.schema().field(0).clone();
+                let nullable = field.is_nullable()
                     && crate::functions::widget::placeholders(&subquery.subquery).is_empty();
                 let value = Expr::ScalarSubquery(subquery);
-                match nullable {
-                    true => Some(value),
-                    false => Some(crate::library::subquery::nullable(value)),
+                match (crate::functions::composition::is_chart(&field), nullable) {
+                    (true, _) => Some(crate::library::subquery::chart(value)),
+                    (false, true) => Some(value),
+                    (false, false) => Some(crate::library::subquery::nullable(value)),
                 }
             }
             ast::Expr::ExistsExpr(exists) => {

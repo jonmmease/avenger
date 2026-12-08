@@ -218,6 +218,25 @@ async fn a_chart_of_a_subquery_over_group_rows_is_a_chart() {
         panic!("a wrap");
     };
     assert_eq!(wrap.children.len(), 3);
+    // The chart of an aggregate function whose body is a subquery over its rows, in `layer` and in
+    // `vconcat`.
+    const BARS: &str = "CREATE TEMP AGGREGATE FUNCTION bars(k ANY TYPE) AS ((\
+        FROM GROUP ROWS |> AGGREGATE mark_bar(x => k, y => COUNT(*))));";
+    let charts = pass::charts(&format!(
+        "{BARS} {PENGUINS} |> AGGREGATE layer(bars(species), mark_rule(y => AVG(body_mass_g))) AS chart"
+    ))
+    .await;
+    assert_eq!(charts.len(), 1);
+    assert_eq!(plots(&charts[0]), 2);
+    let charts = pass::charts(&format!(
+        "{BARS} {PENGUINS} |> AGGREGATE vconcat(bars(species), bars(island)) AS chart"
+    ))
+    .await;
+    assert_eq!(charts.len(), 1);
+    let Some(proto::node::Node::Concat(concat)) = &charts[0].root().node else {
+        panic!("a concat");
+    };
+    assert_eq!(concat.children.len(), 2);
 }
 
 #[test]

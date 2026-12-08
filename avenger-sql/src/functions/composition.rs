@@ -91,7 +91,7 @@ impl CompositionDeclaration {
 }
 
 /// Whether `field` is a column of charts: its extension is a chart's.
-pub(super) fn is_chart(field: &Field) -> bool {
+pub(crate) fn is_chart(field: &Field) -> bool {
     field
         .metadata()
         .get("ARROW:extension:name")
