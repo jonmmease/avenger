@@ -17,7 +17,7 @@ use datafusion::{
     arrow::{
         array::RecordBatch,
         compute::SortOptions,
-        datatypes::{DataType, SchemaRef},
+        datatypes::{DataType, Field, FieldRef, SchemaRef},
     },
     catalog::{Session, TableProvider},
     common::{
@@ -32,7 +32,8 @@ use datafusion::{
     logical_expr::{
         expr::{Placeholder, ScalarFunction},
         expr_rewriter::NamePreserver,
-        ColumnarValue, Expr, Limit, LogicalPlan, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+        ColumnarValue, Expr, Limit, LogicalPlan, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+        ScalarUDFImpl,
         Signature, TableScan, Volatility,
     },
     physical_expr::{
@@ -84,42 +85,35 @@ struct Reused {
     busy: bool,
 }
 
+/// Whether a node can reuse the physical plan of `plan`, its prepared plan. It plans at each run
+/// a plan that holds a shared input, whose reset gives the rows of an earlier execution again, a
+/// pipe `IF`, whose branch the query planner chooses for the values of one run, or a recursive
+/// query of DataFusion, which a reset does not reach.
+pub(crate) fn reusable(plan: &LogicalPlan) -> Result<bool> {
+    let mut reusable = true;
+    plan.apply_with_subqueries(|plan| {
+        reusable &= match plan {
+            LogicalPlan::RecursiveQuery(_) => false,
+            LogicalPlan::Extension(extension) => {
+                !matches!(extension.node.name(), "Shared" | "If")
+            }
+            _ => true,
+        };
+        Ok(match reusable {
+            true => TreeNodeRecursion::Continue,
+            false => TreeNodeRecursion::Stop,
+        })
+    })?;
+    Ok(reusable)
+}
+
 /// The physical plans that a node reuses for one of its prepared plans, the latest used last.
 #[derive(Default)]
 pub(crate) struct Reuses {
     plans: Mutex<Vec<Reused>>,
-    /// Whether the plan is not reused: `None` until a run checks it.
-    refused: Mutex<Option<bool>>,
 }
 
 impl Reuses {
-    /// Whether the node plans `plan`, its prepared plan, at each run: the plan holds a shared
-    /// input, whose reset gives the rows of an earlier execution again, a pipe `IF`, whose
-    /// branch the query planner chooses for the values of one run, or a recursive query of
-    /// DataFusion, which a reset does not reach.
-    fn refuses(&self, plan: &LogicalPlan) -> Result<bool> {
-        let mut refused = lock(&self.refused);
-        if let Some(refused) = *refused {
-            return Ok(refused);
-        }
-        let mut found = false;
-        plan.apply_with_subqueries(|plan| {
-            found |= match plan {
-                LogicalPlan::RecursiveQuery(_) => true,
-                LogicalPlan::Extension(extension) => {
-                    matches!(extension.node.name(), "Shared" | "If")
-                }
-                _ => false,
-            };
-            Ok(match found {
-                true => TreeNodeRecursion::Stop,
-                false => TreeNodeRecursion::Continue,
-            })
-        })?;
-        *refused = Some(found);
-        Ok(found)
-    }
-
     /// The free plan of `key`, for a run to execute, which becomes the latest used.
     fn take(self: &Arc<Self>, key: &ReuseKey) -> Found {
         let mut plans = lock(&self.plans);
@@ -136,13 +130,19 @@ impl Reuses {
         Found::Free(usage)
     }
 
-    /// Keep `reused`, which a run executes, in place of the plan of the oldest use when the node
-    /// keeps [`ENTRIES`] of them.
+    /// Keep `reused`, which a run executes, in place of the free plan of the oldest use when the
+    /// node keeps [`ENTRIES`] of them. The run executes a plan that it does not keep, when an
+    /// overlapping run kept a plan of the same key first or every kept plan is in use.
     fn keep(self: &Arc<Self>, reused: Reused) -> Usage {
         let usage = self.usage(&reused);
         let mut plans = lock(&self.plans);
+        if plans.iter().any(|kept| kept.key == reused.key) {
+            return usage;
+        }
         if plans.len() == ENTRIES {
-            let oldest = plans.iter().position(|plan| !plan.busy).unwrap_or(0);
+            let Some(oldest) = plans.iter().position(|plan| !plan.busy) else {
+                return usage;
+            };
             plans.remove(oldest);
         }
         plans.push(reused);
@@ -228,7 +228,7 @@ pub(crate) async fn reused(
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     let entry = &prepared.entry;
     let reuses = &entry.reuses;
-    if lock(&prepared.reuse_fell_back).is_some() || reuses.refuses(&entry.plan)? {
+    if !entry.reusable || lock(&prepared.reuse_fell_back).is_some() {
         return fresh(prepared.bind()?, results, state).await;
     }
     let limits = (entry.limits.iter())
@@ -264,10 +264,14 @@ pub(crate) async fn reused(
     }
 }
 
-/// Stop reusing the node's physical plans, for `error`.
+/// Stop reusing the node's physical plans, for `error`, and free those of each of its prepared
+/// plans.
 fn fall_back(prepared: &Prepared, error: &DataFusionError) {
     lock(&prepared.reuse_fell_back).get_or_insert_with(|| error.to_string());
     lock(&prepared.entry.reuses.plans).clear();
+    for entry in lock(&prepared.entries).iter() {
+        lock(&entry.reuses.plans).clear();
+    }
 }
 
 /// The physical plan of `prepared` in the small session `state`, with a cell for each
@@ -316,21 +320,26 @@ async fn build(
                     let Expr::Placeholder(Placeholder { id, .. }) = expr else {
                         return Ok(Transformed::no(expr));
                     };
+                    let Some(value) = values.get(&id) else {
+                        return internal_err!("a run has no value for {id}");
+                    };
                     let cell = match cells.iter().find(|(known, _)| *known == id) {
                         Some((_, cell)) => cell.clone(),
                         None => {
-                            let Some(value) = values.get(&id) else {
-                                return internal_err!("a run has no value for {id}");
-                            };
                             let cell = Arc::new(Mutex::new(value.value.clone()));
                             cells.push((id.clone(), cell.clone()));
                             cell
                         }
                     };
-                    let kind = lock(&cell).data_type();
+                    // The field of the value, as a literal of the value has it.
+                    let field = Field::new(&id, value.value.data_type(), true);
+                    let field = match &value.metadata {
+                        Some(metadata) => metadata.add_to_field(field),
+                        None => field,
+                    };
                     let function = ScalarUDF::new_from_impl(CellFunction {
                         name: id,
-                        kind,
+                        field: Arc::new(field),
                         cell,
                         signature: Signature::nullary(Volatility::Stable),
                     });
@@ -384,13 +393,14 @@ async fn build(
     })
 }
 
-/// A function without arguments that returns the value of its cell. Its volatility is stable,
+/// A function without arguments that returns the value of its cell, with the field and the
+/// metadata of the value of the run that built the plan. Its volatility is stable,
 /// so the optimizer, which folds only immutable functions, keeps its calls, and no simplifier
 /// runs on the physical plan, so each execution of the plan reads the cell again.
 #[derive(Debug)]
 struct CellFunction {
     name: String,
-    kind: DataType,
+    field: FieldRef,
     cell: Cell,
     signature: Signature,
 }
@@ -419,7 +429,11 @@ impl ScalarUDFImpl for CellFunction {
     }
 
     fn return_type(&self, _: &[DataType]) -> Result<DataType> {
-        Ok(self.kind.clone())
+        Ok(self.field.data_type().clone())
+    }
+
+    fn return_field_from_args(&self, _: ReturnFieldArgs) -> Result<FieldRef> {
+        Ok(self.field.clone())
     }
 
     fn invoke_with_args(&self, _: ScalarFunctionArgs) -> Result<ColumnarValue> {

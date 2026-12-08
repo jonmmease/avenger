@@ -29,7 +29,7 @@ use crate::{
     cut::cut_requests,
     graph::QueryNode,
     key::SelectionKey,
-    reuse::Reuses,
+    reuse::{reusable, Reuses},
     run::{projected, selection_key, Inputs},
     store::lock,
 };
@@ -126,6 +126,8 @@ pub(crate) struct Entry {
     /// The placeholders that a limit or an offset of the plan reads, whose values a reused plan
     /// takes as literals.
     pub limits: Vec<String>,
+    /// Whether the node can reuse the physical plan of this plan, as [`reusable`] decides.
+    pub reusable: bool,
     /// The physical plans that the node reuses for this plan.
     pub reuses: Arc<Reuses>,
 }
@@ -135,7 +137,7 @@ pub(crate) struct Entry {
 /// holds none of them, as a node of another graph does.
 #[derive(Default)]
 pub(crate) struct Plans {
-    entries: Mutex<Vec<Arc<Entry>>>,
+    entries: Arc<Mutex<Vec<Arc<Entry>>>>,
     fell_back: Mutex<Option<String>>,
     reuse_fell_back: Arc<Mutex<Option<String>>>,
 }
@@ -204,6 +206,8 @@ pub(crate) struct Prepared {
     pub values: HashMap<String, ScalarAndMetadata>,
     /// Where the node keeps the error for which it stops reusing its physical plans.
     pub reuse_fell_back: Arc<Mutex<Option<String>>>,
+    /// The node's prepared plans, whose physical plans a fallback of reuse frees.
+    pub entries: Arc<Mutex<Vec<Arc<Entry>>>>,
 }
 
 impl Prepared {
@@ -267,6 +271,7 @@ pub(crate) fn prepared(
         entry,
         values,
         reuse_fell_back: node.plans.reuse_fell_back.clone(),
+        entries: node.plans.entries.clone(),
     })
 }
 
@@ -367,6 +372,7 @@ fn prepare(
     })?;
     Ok(Entry {
         key,
+        reusable: reusable(&plan)?,
         plan,
         clock,
         cuts,
