@@ -2486,22 +2486,30 @@ impl ChartGraph {
     /// graph in order, with the variables and the values before it bound. A value with a
     /// schedule is the value that the graph holds.
     ///
-    /// The first run after a tick takes the inputs that the tick computed, when it has the
-    /// tick's clauses and values and no source changed since, so a value without a schedule
-    /// has the value of the tick, which a value that reads the time or a random number keeps.
+    /// The first run after a tick with the tick's clauses and values, when no source of the
+    /// store changed since, takes the inputs that the tick computed, so a value without a
+    /// schedule has the value of the tick, which a value that reads the time or a random number
+    /// keeps. A run with other clauses, as a focused run, leaves them to a later run. The count
+    /// of the changes is the store's, so a change of a source that another graph of the store
+    /// reads makes the run compute its inputs again, and so do the rows that a tick writes to
+    /// the log of a graph that reads the events.
     async fn inputs(
         &self,
         clauses: &BTreeMap<String, Vec<Clause>>,
         variables: &BTreeMap<String, ScalarValue>,
     ) -> Result<Inputs> {
-        let ticked = self.held().ticked.take();
+        let changes = self.store.changes();
+        let ticked = {
+            let mut held = self.held();
+            let same = held.ticked.as_ref().is_some_and(|ticked| {
+                ticked.changes == changes
+                    && ticked.variables == *variables
+                    && ticked.clauses == fingerprints(clauses)
+            });
+            same.then(|| held.ticked.take()).flatten()
+        };
         if let Some(ticked) = ticked {
-            let same = ticked.changes == self.store.changes()
-                && ticked.variables == *variables
-                && ticked.clauses == fingerprints(clauses);
-            if same {
-                return Ok(ticked.inputs);
-            }
+            return Ok(ticked.inputs);
         }
         let mut done = Walked::default();
         (self.walk(clauses, variables, Pass::Hold, &mut done)).await

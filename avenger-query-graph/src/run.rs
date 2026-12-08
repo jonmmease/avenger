@@ -669,8 +669,8 @@ pub(crate) async fn resolve(
     let forced = !Arc::ptr_eq(&nodes, &inner.direct);
     // The run makes its states when it first plans a node, so a run whose nodes all hit makes
     // none. Both states have the time of that moment.
-    let states = OnceLock::new();
-    let states = || states.get_or_init(|| States::start(inner));
+    let started = OnceLock::new();
+    let states = || started.get_or_init(|| States::start(inner));
 
     let versions = versions(inner);
     let keys = (nodes.nodes.iter())
