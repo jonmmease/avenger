@@ -45,10 +45,10 @@ const IN_DATA_SCRIPT: &str =
     "a project's data scripts register the tables, views and schemas that its scripts read";
 
 /// The help of a script's `CREATE EXTERNAL TABLE` without `TEMP`.
-const EXTERNAL_TEMP: &str = "a chart script reads its own files with `CREATE TEMP EXTERNAL TABLE t OPTIONS (...)`, and a project's data scripts register the tables that its scripts read";
+const EXTERNAL_TEMP: &str = "`CREATE TEMP EXTERNAL TABLE t OPTIONS (...)` keeps the table in this file, and a project's data scripts share the tables that its scripts read";
 
 /// The help of a script's `LOAD DATA` without `TEMP TABLE`.
-const LOAD_TEMP: &str = "a chart script loads its own files with `LOAD DATA OVERWRITE TEMP TABLE t FROM FILES (...)`, and a project's data scripts register the tables that its scripts read";
+const LOAD_TEMP: &str = "`LOAD DATA OVERWRITE TEMP TABLE t FROM FILES (...)` keeps the table in this file, and a project's data scripts share the tables that its scripts read";
 
 /// The help of a statement of a script in a data script.
 const IN_SCRIPT: &str =
@@ -156,10 +156,10 @@ impl Validator {
                         self.error(
                             DiagnosticCode::InvalidStatement,
                             range,
-                            "a function of a data script is TEMP",
+                            "a data script shares no function, so its functions are TEMP",
                         )
                         .help(
-                            "a data script's functions are its own, and the functions that scripts share go in a module",
+                            "`CREATE TEMP FUNCTION` keeps a function in this file, and a module shares functions with `CREATE PUBLIC FUNCTION`",
                         );
                     }
                 }
@@ -205,7 +205,7 @@ impl Validator {
                             self.error(
                                 DiagnosticCode::Unsupported,
                                 path.syntax().text_range(),
-                                "LOAD DATA without TEMP TABLE belongs to a data script",
+                                "a chart script shares no table, so its LOAD DATA loads a TEMP TABLE",
                             )
                             .help(LOAD_TEMP);
                         }
@@ -338,7 +338,7 @@ impl Validator {
                 self.error(
                     DiagnosticCode::Unsupported,
                     range,
-                    &format!("{name} without TEMP belongs to a data script"),
+                    &format!("a chart script shares no table, so {name} in it is TEMP"),
                 )
                 .help(EXTERNAL_TEMP);
             }
@@ -366,9 +366,9 @@ impl Validator {
         self.error(
             DiagnosticCode::Unsupported,
             table.text_range(),
-            "a table without TEMP belongs to a data script",
+            "a chart script shares no table, so its tables are TEMP",
         )
-        .help("a script creates temporary tables, as in `CREATE TEMP TABLE t AS (FROM u)`, and a project's data scripts the tables that its scripts read");
+        .help("`CREATE TEMP TABLE t AS (FROM u)` keeps the table in this file, and a project's data scripts share the tables that its scripts read");
         true
     }
 
@@ -414,7 +414,7 @@ impl Validator {
                     "a CREATE in a module is PUBLIC or PRIVATE",
                 )
                 .help(
-                    "PUBLIC objects are visible to the scripts and modules that import the module",
+                    "PUBLIC objects are visible to the scripts and modules that import the module, and PRIVATE ones only in the module, as TEMP keeps a script's definition in its file",
                 );
             }
         }
@@ -424,7 +424,8 @@ impl Validator {
                 DiagnosticCode::Unsupported,
                 token.text_range(),
                 "PUBLIC and PRIVATE belong to the CREATE statements of a module",
-            );
+            )
+            .help("PUBLIC and PRIVATE set what a module shares, and TEMP keeps a script's definition in its file");
         }
         if let Some(range) = object_range {
             match (node.kind(), self.in_module) {

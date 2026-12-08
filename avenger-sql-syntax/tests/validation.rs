@@ -79,7 +79,7 @@ fn a_statement_out_of_its_role_has_one_error_that_names_its_place() {
         ),
     ] {
         let diagnostic = only_diagnostic(text, &parse(text));
-        assert!(diagnostic.message.contains("without TEMP"), "{text}");
+        assert!(diagnostic.message.contains("shares no table"), "{text}");
         assert!(diagnostic.help.unwrap_or_default().contains(form), "{text}");
     }
     let diagnostic = only_diagnostic(
@@ -88,7 +88,7 @@ fn a_statement_out_of_its_role_has_one_error_that_names_its_place() {
     );
     assert!(diagnostic
         .message
-        .contains("without TEMP belongs to a data script"));
+        .contains("so its tables are TEMP"));
     assert!(diagnostic
         .help
         .unwrap_or_default()
