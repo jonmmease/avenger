@@ -59,6 +59,11 @@ pub const MODULES: &[StandardModule] = &[
         family: Some(Family::Transform),
         text: include_str!("avenger/stack.sqlm"),
     },
+    StandardModule {
+        path: &["avenger", "distribution"],
+        family: Some(Family::Mark),
+        text: include_str!("avenger/distribution.sqlm"),
+    },
 ];
 
 /// Whether the path `names` of an import is in the standard library: whether its first name is

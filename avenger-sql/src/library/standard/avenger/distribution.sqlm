@@ -1,0 +1,24 @@
+MODULE avenger.distribution OPTIONS (description = 'The marks of the distributions of numbers, as box plots.');
+
+CREATE PUBLIC AGGREGATE FUNCTION mark_boxplot(
+  x ANY TYPE OPTIONS (description = 'The category of each row: one box for each value.'),
+  y FLOAT64 OPTIONS (description = 'The number of each row.'),
+  extent FLOAT64 DEFAULT 1.5 NOT AGGREGATE
+    OPTIONS (description = 'The distance of each fence from its quartile, in multiples of the interquartile range.')
+)
+AS ((
+  FROM GROUP ROWS
+  |> EXTEND
+       PERCENTILE_CONT(y, 0.25) OVER (PARTITION BY x) AS q1,
+       PERCENTILE_CONT(y, 0.75) OVER (PARTITION BY x) AS q3
+  |> EXTEND
+       q1 - extent * (q3 - q1) AS low,
+       q3 + extent * (q3 - q1) AS high
+  |> AGGREGATE layer(
+       mark_rule(x => x, y => MIN(y WHERE y >= low), y2 => MAX(y WHERE y <= high)),
+       mark_bar(x => x, y => ANY_VALUE(q1), y2 => ANY_VALUE(q3)),
+       mark_rule(x => x, y => PERCENTILE_CONT(y, 0.5), stroke => 'white'),
+       mark_symbol(x => x, y => y WHERE y < low OR y > high)
+     )
+))
+OPTIONS (description = 'Draws a box plot of `y` for each value of `x`: a box from the first quartile to the third, a rule at the median, whiskers to the most extreme values inside the fences, and a symbol at each value outside them.');

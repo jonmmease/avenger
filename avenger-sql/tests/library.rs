@@ -895,6 +895,24 @@ async fn a_standard_module_is_imported_by_its_path_as_a_project_module_is() {
     }
 }
 
+#[test]
+fn the_box_plot_is_reached_by_an_import_of_its_module() {
+    let query = "FROM penguins |> AGGREGATE";
+    for script in [
+        format!("IMPORT MODULE avenger.distribution.*; {query} mark_boxplot(species, body_mass_g) AS chart"),
+        format!("IMPORT MODULE avenger.distribution; {query} distribution.mark_boxplot(species, body_mass_g) AS chart"),
+    ] {
+        assert_eq!(pass::errors(&script), Vec::new(), "{script}");
+    }
+    // The prelude does not bind it.
+    let errors = pass::errors(&format!(
+        "{query} mark_boxplot(species, body_mass_g) AS chart"
+    ));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].0.contains("mark_boxplot"), "{errors:?}");
+    assert_eq!(errors[0].1, "mark_boxplot");
+}
+
 #[tokio::test]
 async fn an_import_of_all_of_a_modules_items_hides_a_name_of_the_prelude() {
     let catalog = pass::catalog().with_module(

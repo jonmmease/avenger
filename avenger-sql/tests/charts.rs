@@ -85,6 +85,17 @@ async fn a_bar_chart_of_counts() {
 }
 
 #[tokio::test]
+async fn a_box_plot_of_body_mass_by_species() {
+    let query = "IMPORT MODULE avenger.distribution.*;
+FROM penguins
+|> WHERE body_mass_g IS NOT NULL
+|> AGGREGATE mark_boxplot(species, body_mass_g) AS chart";
+    let charts = charts(query).await;
+    assert_eq!(charts.len(), 1);
+    render(&charts[0], "penguins-boxplot");
+}
+
+#[tokio::test]
 async fn a_chart_for_each_group() {
     let query = "FROM penguins
 |> AGGREGATE mark_symbol(
