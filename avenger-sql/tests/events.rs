@@ -1171,3 +1171,27 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
         );
     }
 }
+
+/// A `SET` whose read of the events reads its own variable, as the value before, runs with a
+/// chart that reads the variable: before any event and after one.
+#[tokio::test]
+async fn a_set_that_reads_its_own_variable_in_a_read_of_the_events_runs_with_a_chart() {
+    let script = "DECLARE v INT64 DEFAULT 5;
+         SET v = IFNULL((
+           FROM avenger.events
+           |> WHERE type = 'click'
+           |> ORDER BY seq DESC
+           |> LIMIT 1
+           |> SELECT seq + v
+         ), v);
+         FROM UNNEST([1.0, 2.0]) AS m
+         |> EXTEND v AS cur
+         |> AGGREGATE mark_symbol(x => m, y => cur, id => 'track') AS chart";
+    pass::run(script)
+        .await
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let catalog = logged(&[event("click", None, &[], &[], &[])]).await;
+    pass::run_in(&pass::session(), &catalog, script)
+        .await
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+}

@@ -377,8 +377,11 @@ impl Pass<'_> {
                 let subquery = self.subquery_of(rows, range, false)?;
                 // A query over no row gives NULL, and DataFusion takes the nullability of a
                 // subquery from its column, so the subquery of a column that is never NULL, such
-                // as a literal, is declared as a value that can be NULL.
-                let nullable = subquery.subquery.schema().field(0).is_nullable();
+                // as a literal, is declared as a value that can be NULL. A placeholder is
+                // nullable until a run binds its value, which can make the column never NULL, so
+                // the subquery of a plan that holds one is declared so too.
+                let nullable = subquery.subquery.schema().field(0).is_nullable()
+                    && crate::functions::widget::placeholders(&subquery.subquery).is_empty();
                 let value = Expr::ScalarSubquery(subquery);
                 match nullable {
                     true => Some(value),
