@@ -151,12 +151,13 @@ scale[channel=size][marks~=text] { range: 8, 40; }
 scale[channel=size][marks~=trail] { range: 1, 10; }
 
 /* Band paddings: the cells of a heatmap touch, and the groups of a nested band scale stand half a
-   bar apart while the bars of a group keep the gap of other bars. */
+   bar apart, with a fifth of a bar before the first and after the last, while the bars of a
+   group keep the gap of other bars. */
 scale:is([channel=x], [channel=y])[type=band][marks~=rect]:not([marks~=bar]) {
   padding-inner: 0;
   padding-outer: 0;
 }
-scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0; }
+scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
 
 /* More contrast: darker guide lines, thicker axis lines, and bold labels. */
 @media (prefers-contrast: more) {
