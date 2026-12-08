@@ -2469,6 +2469,47 @@ impl Pass<'_> {
             }
             return None;
         }
+        // A call of a SQL function passes its arguments to the body, which takes none of the
+        // clauses of an aggregate's arguments.
+        let clause = call.arg_list().and_then(|list| {
+            [
+                (list.distinct_kw().map(|kw| kw.text_range()), "DISTINCT"),
+                (
+                    list.null_treatment()
+                        .map(|nulls| nulls.syntax().text_range()),
+                    "IGNORE NULLS or RESPECT NULLS",
+                ),
+                (
+                    list.order_by().map(|order| order.syntax().text_range()),
+                    "ORDER BY in its arguments",
+                ),
+                (
+                    list.having_clause()
+                        .map(|having| having.syntax().text_range()),
+                    "HAVING MAX or HAVING MIN",
+                ),
+                (
+                    list.call_limit().map(|limit| limit.syntax().text_range()),
+                    "LIMIT in its arguments",
+                ),
+            ]
+            .into_iter()
+            .find_map(|(at, clause)| Some((at?, clause)))
+        });
+        if let Some((at, clause)) = clause {
+            let kind = match function.kind {
+                Kind::Aggregate => "Aggregate function",
+                _ => "Function",
+            };
+            self.error(
+                at,
+                format!(
+                    "{kind} {} is a SQL function, so it takes no {clause}",
+                    function.name
+                ),
+            );
+            return None;
+        }
         if function.kind == Kind::Aggregate && !scope.aggregates {
             self.error(
                 range,

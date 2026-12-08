@@ -106,6 +106,13 @@ fn errors_follow_googlesql() {
         ("FROM t |> SELECT * |> PIVOT(SUM(x WHERE x > 1) AS v FOR s IN ('a'))", "PIVOT expression cannot use aggregate filtering WHERE clause", "WHERE x > 1"),
         ("CREATE TEMP FUNCTION f(v INT64) AS (v); FROM t |> EXTEND f(x WHERE x > 1) AS s", "WHERE in arguments is not supported on scalar functions", "WHERE x > 1"),
         ("CREATE TEMP AGGREGATE FUNCTION g(v INT64) AS (SUM(v)); FROM t |> AGGREGATE g(x WHERE x > 1) AS s", "Aggregate function g is a SQL function, so it takes no WHERE modifier", "WHERE x > 1"),
+        // GoogleSQL inlines no other clause of an aggregate's arguments into a SQL function.
+        ("CREATE TEMP AGGREGATE FUNCTION g(v INT64) AS (SUM(v)); FROM t |> AGGREGATE g(DISTINCT x) AS s", "Aggregate function g is a SQL function, so it takes no DISTINCT", "DISTINCT"),
+        ("CREATE TEMP AGGREGATE FUNCTION g(v INT64) AS (SUM(v)); FROM t |> AGGREGATE g(x IGNORE NULLS) AS s", "Aggregate function g is a SQL function, so it takes no IGNORE NULLS or RESPECT NULLS", "IGNORE NULLS"),
+        ("CREATE TEMP AGGREGATE FUNCTION g(v INT64) AS (SUM(v)); FROM t |> AGGREGATE g(x ORDER BY x) AS s", "Aggregate function g is a SQL function, so it takes no ORDER BY in its arguments", "ORDER BY x"),
+        ("CREATE TEMP AGGREGATE FUNCTION g(v INT64) AS (SUM(v)); FROM t |> AGGREGATE g(x HAVING MAX x) AS s", "Aggregate function g is a SQL function, so it takes no HAVING MAX or HAVING MIN", "HAVING MAX x"),
+        ("CREATE TEMP AGGREGATE FUNCTION g(v INT64) AS (SUM(v)); FROM t |> AGGREGATE g(x LIMIT 1) AS s", "Aggregate function g is a SQL function, so it takes no LIMIT in its arguments", "LIMIT 1"),
+        ("CREATE TEMP FUNCTION f(v INT64) AS (v); FROM t |> EXTEND f(DISTINCT x) AS s", "Function f is a SQL function, so it takes no DISTINCT", "DISTINCT"),
     ];
     for (text, message, at) in cases {
         let errors = pass::errors(text);
