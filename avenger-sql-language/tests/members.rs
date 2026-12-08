@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library};
-use avenger_sql_language::{FileRole, Offset, Project, Severity, TextRange};
+use avenger_sql_language::{CompletionKind, FileRole, Offset, Project, Severity, TextRange};
 
 const MODULE: &str = "modules/weather.av.sqlm";
 const PLAIN: &str = "charts/plain.av.sql";
@@ -151,6 +151,73 @@ fn a_call_of_a_member_takes_its_signature() {
 }
 
 #[test]
+fn a_call_of_a_member_completes_its_parameters() {
+    let mut project = project();
+    let typing = "IMPORT MODULE weather.*;\nIMPORT MODULE weather AS w;\nIMPORT MODULE avenger.stack;\nFROM UNNEST([1.0]) AS t\n|> WHERE warm()\n|> WHERE w.warm()\n|> WHERE warm('')\n|> EXTEND stack.stack(value => t, ) OVER (ORDER BY t) AS s\n";
+    project.add(TYPING, FileRole::Chart, typing);
+    let parameters = |needle: &str, delta: usize| -> Vec<(String, String)> {
+        let offset = at(&project, TYPING, needle, 0, delta);
+        (project.completions(TYPING, offset).items.into_iter())
+            .filter(|item| item.kind == CompletionKind::Parameter)
+            .map(|item| (item.label, item.insert))
+            .collect()
+    };
+    let t = vec![("t".to_string(), "t => ".to_string())];
+    // The names of the parameters come first, before the columns and the functions.
+    let mut items = project
+        .completions(TYPING, at(&project, TYPING, "warm()", 0, 5))
+        .items;
+    items.sort_by(|a, b| a.sort.cmp(&b.sort));
+    assert_eq!(items[0].kind, CompletionKind::Parameter, "{:?}", items[0]);
+    // A bare name that an import of all of the module's members binds, and a qualified name.
+    assert_eq!(parameters("warm()", 5), t);
+    assert_eq!(parameters("w.warm()", 7), t);
+    // A string literal in the argument list takes no name.
+    assert_eq!(parameters("warm('')", 6), vec![]);
+    // A function of a standard module, without the parameter that the call names.
+    let needle = "stack.stack(value => t, ";
+    assert_eq!(
+        parameters(needle, needle.len()),
+        vec![("offset".to_string(), "offset => ".to_string())]
+    );
+}
+
+#[test]
+fn a_standard_module_s_import_completes_its_members() {
+    let mut project = project();
+    let typing = "IMPORT MODULE avenger.stack;\nFROM UNNEST([1.0]) AS t\n|> EXTEND stack.\n";
+    project.add(TYPING, FileRole::Chart, typing);
+    let offset = at(&project, TYPING, "stack.\n", 0, "stack.".len());
+    let labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(labels, ["stack"]);
+}
+
+#[test]
+fn a_call_of_a_standard_module_s_function_takes_its_signature() {
+    let mut project = project();
+    let typing = "IMPORT MODULE avenger.stack;\nFROM UNNEST([1.0]) AS t\n|> EXTEND stack.stack(value => t, offset => 'center') OVER (ORDER BY t) AS s\n";
+    project.add(TYPING, FileRole::Chart, typing);
+    let offset = at(&project, TYPING, "offset =>", 0, 0);
+    let help = project.signature_help(TYPING, offset).unwrap();
+    let signature = &help.signatures[0];
+    assert!(
+        signature
+            .label
+            .starts_with("stack.stack(value FLOAT64, offset STRING"),
+        "{}",
+        signature.label
+    );
+    let parameter = &signature.parameters[signature.active_parameter.unwrap()];
+    assert!(
+        signature.label[parameter.range.clone()].starts_with("offset STRING"),
+        "{}",
+        signature.label
+    );
+}
+
+#[test]
 fn a_qualifier_completes_the_public_members_of_its_module() {
     let mut project = project();
     let typing = "IMPORT MODULE weather;\nIMPORT MODULE weather AS w;\nFROM UNNEST([1.0]) AS t\n|> WHERE weather.\n|> WHERE w.\n|> WHERE t.\n";
@@ -161,7 +228,8 @@ fn a_qualifier_completes_the_public_members_of_its_module() {
             .map(|item| item.label)
             .collect()
     };
-    let members = ["cold", "freezing", "warm"].map(String::from).to_vec();
+    // A constant among the variables, before the functions.
+    let members = ["freezing", "cold", "warm"].map(String::from).to_vec();
     assert_eq!(labels("weather."), members);
     assert_eq!(labels("w."), members);
     // A range variable's columns, and no members.
@@ -370,7 +438,7 @@ fn an_import_completes_the_members_of_its_module_and_a_bare_name_its_imports() {
     let labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
         .map(|item| item.label)
         .collect();
-    assert_eq!(labels, ["cold", "freezing", "warm", "*"]);
+    assert_eq!(labels, ["freezing", "cold", "warm", "*"]);
     let typing = "IMPORT MODULE climate.*;\nFROM UNNEST([1.0]) AS t\n|> WHERE \n";
     project.add(TYPING, FileRole::Chart, typing);
     let offset = at(&project, TYPING, "WHERE ", 0, "WHERE ".len());
@@ -380,6 +448,13 @@ fn an_import_completes_the_members_of_its_module_and_a_bare_name_its_imports() {
     for name in ["cold", "freezing", "warm"] {
         assert!(labels.contains(&name.to_string()), "{name}: {labels:?}");
     }
+    // A bound function sorts among the library's functions of its role.
+    let items = project.completions(TYPING, offset).items;
+    let group = |label: &str| {
+        let item = items.iter().find(|item| item.label == label).unwrap();
+        item.sort[..2].to_string()
+    };
+    assert_eq!(group("cold"), group("ABS"));
 }
 
 #[test]
@@ -424,5 +499,5 @@ fn a_module_s_own_member_hides_a_name_of_its_public_import_of_all_members() {
     let labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
         .map(|item| item.label)
         .collect();
-    assert_eq!(labels, ["cold", "freezing", "warm"]);
+    assert_eq!(labels, ["freezing", "cold", "warm"]);
 }

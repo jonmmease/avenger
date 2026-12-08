@@ -623,6 +623,38 @@ fn a_call_completes_the_clauses_that_its_function_takes() {
 }
 
 #[test]
+fn a_call_of_a_temporary_function_completes_its_parameters() {
+    let create = "CREATE TEMP FUNCTION f(alpha FLOAT64 OPTIONS (description = 'The first'), beta FLOAT64) AS (alpha + beta);\n";
+    let (completions, _) = complete(&format!("{create}FROM penguins |> EXTEND f($0) AS v"));
+    assert_eq!(
+        labels(&completions, CompletionKind::Parameter),
+        ["alpha", "beta"]
+    );
+    let alpha = item(&completions, "alpha").unwrap();
+    assert_eq!(alpha.insert, "alpha => ");
+    assert_eq!(alpha.detail.as_deref(), Some("alpha FLOAT64"));
+    assert_eq!(alpha.documentation.as_deref(), Some("The first"));
+    // A parameter that the call names already is not offered again.
+    let (completions, _) = complete(&format!(
+        "{create}FROM penguins |> EXTEND f(alpha => 1.0, $0) AS v"
+    ));
+    assert_eq!(labels(&completions, CompletionKind::Parameter), ["beta"]);
+}
+
+#[test]
+fn an_argument_of_a_sql_aggregate_completes_columns() {
+    let create = "CREATE TEMP AGGREGATE FUNCTION total(v FLOAT64) AS (SUM(v));\n";
+    for query in [
+        "FROM penguins |> AGGREGATE total(body$0) AS t",
+        "FROM penguins |> AGGREGATE total(v => body$0) AS t",
+    ] {
+        let (completions, _) = complete(&format!("{create}{query}"));
+        let columns = labels(&completions, CompletionKind::Column);
+        assert!(columns.contains(&"body_mass_g"), "{query}: {columns:?}");
+    }
+}
+
+#[test]
 fn a_subquery_or_a_window_in_an_argument_completes_as_its_own_place() {
     // The named argument of the call around them doesn't make their lists take only names.
     let (completions, _) = complete(

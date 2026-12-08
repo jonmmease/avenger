@@ -1014,26 +1014,37 @@ impl Document {
         }
     }
 
-    /// At the start of an argument of a call of the library, `name => ` for each parameter that
-    /// a call can name and that the call has not named.
+    /// At the start of an argument of a call, `name => ` for each parameter that a call can name
+    /// and that the call has not named: of a function of the library, or of a temporary function
+    /// that the script creates before the call.
     fn parameters(&self, before: &SyntaxToken, items: &mut Items) {
-        let Some((list, function)) = self.argument_list(before) else {
-            return;
-        };
         if !matches!(before.kind(), SyntaxKind::L_PAREN | SyntaxKind::COMMA) {
             return;
         }
-        // The argument after `before` is the one at the cursor, whose name a completion replaces.
+        let Some(list) = argument_list(before) else {
+            return;
+        };
         let end = before.text_range().end();
-        let named: HashSet<String> = (list.arguments())
-            .filter(|argument| argument.syntax().text_range().start() < end)
-            .filter_map(|argument| match argument {
-                ast::Argument::NamedArg(named) => named.name_ref()?.text(),
-                ast::Argument::NamedTableArg(named) => named.name_ref()?.text(),
-                _ => None,
-            })
-            .map(|name| name.to_ascii_lowercase())
-            .collect();
+        let Some(call) = list.syntax().parent() else {
+            return;
+        };
+        // As in signature help, a constructor of a chart's option comes before a temporary
+        // function of its name.
+        let called = self.called(&call);
+        let contextual = called.as_ref().is_some_and(|called| called.fills.is_some());
+        let temporary = (!contextual)
+            .then(|| temporary_function(&self.root(), &callee(&call)?, end))
+            .flatten();
+        if let Some(create) = temporary {
+            for item in sql_parameters(&create, &list, end) {
+                items.push(item);
+            }
+            return;
+        }
+        let Some(function) = called.map(|called| called.function) else {
+            return;
+        };
+        let named = named_before(&list, end);
         for param in &function.params {
             let nameable = function.family != Family::GoogleSql
                 || (function.forms.iter())
@@ -1310,20 +1321,67 @@ impl Document {
     /// The argument list that holds `before` directly, not in a subquery, a window, or an array of
     /// an argument, of a call of a function of the library, and the function.
     fn argument_list(&self, before: &SyntaxToken) -> Option<(ast::ArgList, &Function)> {
-        let list = (before.parent_ancestors())
-            .find(|node| {
-                matches!(
-                    node.kind(),
-                    SyntaxKind::ARG_LIST
-                        | SyntaxKind::QUERY
-                        | SyntaxKind::WINDOW_SPEC
-                        | SyntaxKind::ARRAY_EXPR
-                )
-            })
-            .and_then(ast::ArgList::cast)?;
+        let list = argument_list(before)?;
         let function = self.called(&list.syntax().parent()?)?.function;
         Some((list, function))
     }
+}
+
+/// The argument list nearest `before` among its ancestors, when no query, window, or array between
+/// them holds `before`.
+pub(crate) fn argument_list(before: &SyntaxToken) -> Option<ast::ArgList> {
+    (before.parent_ancestors())
+        .find(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::ARG_LIST
+                    | SyntaxKind::QUERY
+                    | SyntaxKind::WINDOW_SPEC
+                    | SyntaxKind::ARRAY_EXPR
+            )
+        })
+        .and_then(ast::ArgList::cast)
+}
+
+/// The names, in lower case, that the arguments of `list` before `end` give.
+fn named_before(list: &ast::ArgList, end: Offset) -> HashSet<String> {
+    (list.arguments())
+        .filter(|argument| argument.syntax().text_range().start() < end)
+        .filter_map(|argument| match argument {
+            ast::Argument::NamedArg(named) => named.name_ref()?.text(),
+            ast::Argument::NamedTableArg(named) => named.name_ref()?.text(),
+            _ => None,
+        })
+        .map(|name| name.to_ascii_lowercase())
+        .collect()
+}
+
+/// `name => ` for each parameter of the function that `create` defines, which a call can name,
+/// and that the arguments of `list` before `end` have not named.
+pub(crate) fn sql_parameters(
+    create: &ast::CreateFunctionStmt,
+    list: &ast::ArgList,
+    end: Offset,
+) -> Vec<CompletionItem> {
+    let named = named_before(list, end);
+    (create.param_list().iter())
+        .flat_map(|list| list.parameters())
+        .filter_map(|parameter| {
+            let name = parameter.name()?.text()?;
+            if named.contains(&name.to_ascii_lowercase()) {
+                return None;
+            }
+            Some(CompletionItem {
+                filter: None,
+                sort: sort(rank::ARGUMENT, &name),
+                insert: format!("{name} => "),
+                label: name,
+                kind: CompletionKind::Parameter,
+                detail: Some(crate::hover::parameter_text(&parameter)),
+                documentation: crate::hover::parameter_doc(&parameter),
+            })
+        })
+        .collect()
 }
 
 impl Items {
@@ -1677,26 +1735,53 @@ fn finish(range: TextRange, replace: TextRange, items: Items, quote: Option<bool
             };
         }
     }
+    group(&mut items);
+    Completions {
+        range,
+        replace,
+        items,
+    }
+}
+
+/// Puts the items of each kind together, a function's kind by its role, the kinds in the order of
+/// their first items, so that the most relevant kind leads, and the items of a kind in the order
+/// of their keys, and starts each key with the two digits of its group.
+fn group(items: &mut [CompletionItem]) {
     items.sort_by(|a, b| a.sort.cmp(&b.sort));
-    // The items of each kind together, a function's kind by its role, the kinds in the order of
-    // their first items, so that the most relevant kind leads, and the items of a kind in the
-    // order of their keys.
     let mut groups: Vec<CompletionKind> = Vec::new();
-    for item in &items {
+    for item in items.iter() {
         if !groups.contains(&item.kind) {
             groups.push(item.kind);
         }
     }
     let position = |kind| groups.iter().position(|g| *g == kind).unwrap_or(0);
     items.sort_by_key(|item| position(item.kind));
-    for item in &mut items {
+    for item in items.iter_mut() {
         item.sort = format!("{:02}{}", position(item.kind), item.sort);
     }
-    Completions {
-        range,
-        replace,
-        items,
+}
+
+/// Adds `extra`, whose keys start with their ranks, to the items of `completions`, which
+/// [`Document::completions`] grouped, and groups them all again.
+pub(crate) fn merge(completions: &mut Completions, extra: Vec<CompletionItem>) {
+    if extra.is_empty() {
+        return;
     }
+    for item in &mut completions.items {
+        item.sort = item.sort.get(2..).unwrap_or_default().to_string();
+    }
+    completions.items.extend(extra);
+    group(&mut completions.items);
+}
+
+/// The key of a member of a module that an import or a qualifier reaches, by its kind: a
+/// function's among the functions, and a constant's among the variables.
+pub(crate) fn member_sort(kind: CompletionKind, label: &str) -> String {
+    let rank = match kind {
+        CompletionKind::Constant => rank::VARIABLE,
+        _ => rank::FUNCTION,
+    };
+    sort(rank, label)
 }
 
 /// The item of a range variable.

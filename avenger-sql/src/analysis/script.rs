@@ -2561,6 +2561,16 @@ impl Pass<'_> {
             Kind::Window => scope.arguments(),
             _ => scope,
         };
+        // The arguments of an aggregate or a window function are a place of their own, as those of
+        // the library's are, where columns stand by themselves in an item of `|> AGGREGATE`.
+        if let (Kind::Aggregate | Kind::Window, Some(list)) = (function.kind, call.arg_list()) {
+            self.place(
+                list.syntax().text_range(),
+                PlaceKind::Argument,
+                &arg_scope,
+                None,
+            );
+        }
         let mut args = Vec::new();
         // The string literal of each argument, by the argument's range.
         let mut strings: Vec<(TextRange, Option<TextRange>)> = Vec::new();
