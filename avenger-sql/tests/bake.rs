@@ -331,6 +331,38 @@ async fn a_plan_with_group_rows_runs_in_a_baked_session() {
     );
 }
 
+/// The chart of a subquery in a composition and a mark that reads no column travel with a
+/// baked plan, and build the chart of the session that planned it.
+#[tokio::test]
+async fn a_chart_of_a_subquery_and_a_mark_of_constants_run_in_a_baked_session() {
+    let text = "FROM one_row |> SELECT layer(\
+        (FROM sales |> AGGREGATE mark_symbol(x => m, y => m)), \
+        (FROM sales |> AGGREGATE mark_rule(y => value(0.5)))) AS chart";
+    let session = pass::session();
+    let analysis = pass::analysis(text);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
+    let query = (analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await)
+        .unwrap();
+    let expected = chart(query.dataframe(&session).await.unwrap()).await;
+    let sent = bake_plan(query.plan.clone(), &Default::default(), &session.state()).unwrap();
+    let tables = tables(&sent);
+    let hosts = Hosts::of(session.state().config());
+    let bytes = PlanCodec::new(hosts, tables.clone()).encode(&sent).unwrap();
+    let runner = baked_session().unwrap();
+    let hosts = Hosts::of(runner.state().config());
+    let decoded = PlanCodec::new(hosts, tables)
+        .decode(&bytes, &runner.task_ctx())
+        .unwrap();
+    let ran = chart(DataFrame::new(runner.state(), decoded)).await;
+    assert_eq!(ran, expected);
+    let sizes: Vec<(usize, usize)> = (ran.tables().iter())
+        .map(|table| (table.num_columns(), table.num_rows()))
+        .collect();
+    assert_eq!(sizes, [(1, 4), (0, 4)]);
+}
+
 #[tokio::test]
 async fn the_check_of_a_parameters_values_travels_with_a_baked_plan() {
     use avenger_sql::{
