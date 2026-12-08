@@ -227,6 +227,30 @@ FROM penguins |> AGGREGATE f(y(body_mass_g, scale => $0)) AS chart";
 }
 
 #[test]
+fn an_option_of_a_column_completes_as_the_option_of_a_channel_function() {
+    let table = |options: &str| {
+        format!(
+            "CREATE TEMP TABLE p (v FLOAT64 OPTIONS ({options})) AS (FROM penguins |> SELECT body_mass_g)"
+        )
+    };
+    // Its constructor first, then the fields that its shorthand builds.
+    let (completions, _) = complete(&table("scale = $0"));
+    assert_eq!(completions.items[0].label, "scale");
+    let detail = item(&completions, "type").and_then(|item| item.detail.as_deref());
+    assert_eq!(detail, Some("builds the `type` of `scale`"));
+    // The parameters of the constructor, and the values of a shorthand's string.
+    let (completions, _) = complete(&table("scale = scale(z$0)"));
+    assert!(
+        labels(&completions, CompletionKind::Parameter).contains(&"zero"),
+        "{:?}",
+        completions.items
+    );
+    let (completions, _) = complete(&table("scale = 'l$0'"));
+    let values = labels(&completions, CompletionKind::EnumValue);
+    assert!(values.contains(&"'log'"), "{values:?}");
+}
+
+#[test]
 fn keywords_complete_operators_and_statements() {
     let (completions, _) = complete("FROM penguins |> $0");
     let keywords = labels(&completions, CompletionKind::Keyword);
