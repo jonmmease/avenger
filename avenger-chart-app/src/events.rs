@@ -161,8 +161,16 @@ fn row(
     let Some(at) = at else {
         return Some((event, None));
     };
-    // The plot of the press that the pointer holds, or the plot under the pointer.
+    // The plot of the press that the pointer holds, the plot that draws the instance under the
+    // pointer, which can reach past the plot's rectangle, as a symbol at its edge does, or the
+    // plot under the pointer.
     let plots = &state.plots;
+    let hit = input.marks.get(scene).and_then(Option::as_ref);
+    let drawing = || {
+        let hit = hit?;
+        (plots.iter())
+            .rposition(|plot| (plot.layers.iter()).any(|layer| layer.marks.contains(&hit.name)))
+    };
     let under = || {
         plots.iter().rposition(|plot| {
             let [left, top, width, height] = plot.rect;
@@ -170,7 +178,7 @@ fn row(
         })
     };
     let held = state.capture.press.filter(|index| *index < plots.len());
-    let Some(index) = held.or_else(under) else {
+    let Some(index) = held.or_else(drawing).or_else(under) else {
         return Some((event, None));
     };
     let plot = &plots[index];
@@ -207,7 +215,6 @@ fn row(
         })
         .collect();
     // The instance under the pointer, when a layer of the plot draws it.
-    let hit = input.marks.get(scene).and_then(Option::as_ref);
     let drawn = hit.and_then(|hit| {
         let layer = (plot.layers.iter()).position(|layer| layer.marks.contains(&hit.name))?;
         Some((hit, layer))

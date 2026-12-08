@@ -583,6 +583,7 @@ async fn a_row_tells_whether_a_tool_consumed_its_input() {
         ]
     );
 }
+<<<<<<< HEAD
 #[tokio::test(flavor = "multi_thread")]
 async fn two_quick_clicks_write_two_clicks_and_a_double_click() {
     let cars = cars();
@@ -690,5 +691,38 @@ async fn a_click_passes_through_non_interactive_text_to_the_mark_under_it() {
         let rows = events(&mut app);
         let marks: Vec<Option<&str>> = rows.iter().map(|row| row.mark_id.as_deref()).collect();
         assert_eq!(marks, [Some(hit); 4], "interactive {interactive}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_on_a_mark_at_a_direct_position_writes_its_mark() {
+    let cars = cars();
+    let edge = CartesianLayer::symbol(
+        cars.slice(0, 1),
+        SymbolMark::builder()
+            .x(Encoding::direct_value(0.0))
+            .y(Encoding::direct_value(0.5))
+            .size(Encoding::direct_value(2000.0)),
+    )
+    .id("edge");
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone()), edge]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let [left, top, _, height] = app.state().plots()[0].rect;
+    let y = top + height / 2.0;
+    for x in [left + 6.0, left - 6.0] {
+        send(
+            &mut app,
+            [
+                moved([x, y]),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let marks: Vec<Option<&str>> = rows.iter().map(|row| row.mark_id.as_deref()).collect();
+        assert_eq!(marks, [Some("edge"); 4], "at {x}");
     }
 }
