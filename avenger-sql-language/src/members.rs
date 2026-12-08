@@ -6,7 +6,9 @@
 //! module's path without one, and the member is the public statement of its name in the file of
 //! the module that defines it, which can be a module whose members a public import of the
 //! imported module gives. Definition, hover, signature help, completion, references, and rename
-//! read the one resolution here, so they agree.
+//! read the one resolution here, so they agree. Completion, and signature help of a call, read
+//! the members of a standard module from its text too, as `stack.stack` after
+//! `IMPORT MODULE avenger.stack`.
 
 use std::collections::BTreeMap;
 
@@ -14,6 +16,7 @@ use avenger_sql::{
     analysis::{Definition, ModuleItem},
     catalog::{import_exports, module_exports, Export},
     data::options_description,
+    library::standard,
     types::googlesql_name,
 };
 use avenger_sql_syntax::{
@@ -22,7 +25,10 @@ use avenger_sql_syntax::{
 };
 
 use crate::{
-    completion::{CompletionItem, CompletionKind, Completions},
+    completion::{
+        argument_list, member_sort, merge, sql_parameters, CompletionItem, CompletionKind,
+        Completions,
+    },
     hover::{create_header, describe, parameter_notes, typed, Hover},
     navigation::check_name,
     project::{FileRole, ProjectLink, ProjectReference},
@@ -214,20 +220,56 @@ fn local_uses(document: &Document, member: &Member) -> Vec<TextRange> {
 
 impl Project {
     /// The names that the module at `names` gives its importers, as the texts of the project's
-    /// modules read.
+    /// modules and of the standard modules read.
     pub(crate) fn exports(&self, names: &[String]) -> Vec<Export> {
-        let modules = |names: &[String]| {
-            (self.module_file(names)).map(|(_, document)| document.text().to_string())
-        };
-        module_exports(names, &modules)
+        module_exports(names, &|names| self.module_text(names))
     }
 
-    /// The names that `import` binds in its scope, as the texts of the project's modules read.
+    /// The names that `import` binds in its scope, as the texts of the project's modules and of
+    /// the standard modules read.
     fn import_exports(&self, import: &ast::ImportStmt) -> Vec<Export> {
-        let modules = |names: &[String]| {
-            (self.module_file(names)).map(|(_, document)| document.text().to_string())
+        import_exports(import, &|names| self.module_text(names))
+    }
+
+    /// The text of the module at `names`: of a standard module for a path that starts with
+    /// `avenger`, and otherwise of the project's module.
+    fn module_text(&self, names: &[String]) -> Option<String> {
+        if standard::is_standard(names) {
+            return standard::text(names);
+        }
+        (self.module_file(names)).map(|(_, document)| document.text().to_string())
+    }
+
+    /// The public member `item`, of a standard module or of the project's.
+    fn exported_member(&self, item: &ModuleItem) -> Option<Member> {
+        let root = match standard::module(&item.module) {
+            Some(module) => avenger_sql_syntax::parse_module(module.text).syntax(),
+            None => self.module_file(&item.module)?.1.root(),
         };
-        import_exports(import, &modules)
+        (module_members(&root).into_iter())
+            .find(|member| member.public && member.name.eq_ignore_ascii_case(&item.name))
+    }
+
+    /// The `CREATE` of the public function `item`, of a standard module or of the project's.
+    fn member_function(&self, item: &ModuleItem) -> Option<ast::CreateFunctionStmt> {
+        match self.exported_member(item)?.statement {
+            Statement::Function(create) => Some(create),
+            Statement::Constant(_) => None,
+        }
+    }
+
+    /// The `CREATE` of the module's function that the call `call` names, by a qualified name or
+    /// by a bare name that an import binds.
+    fn called_member(
+        &self,
+        document: &Document,
+        call: &SyntaxNode,
+    ) -> Option<ast::CreateFunctionStmt> {
+        let path = call.children().find_map(ast::Path::cast)?;
+        let start = path.syntax().text_range().start();
+        let qualified = (self.qualified_names(document).into_iter())
+            .find(|qualified| qualified.start() == start)?;
+        self.member_function(&qualified.reaches)
     }
 
     /// The names of `document` that reach members of modules, in the order of its text: a call
@@ -470,16 +512,10 @@ impl Project {
         let document = self.document(path)?;
         let offset = document.clamp(offset);
         let member = call_at(&document.root(), offset).and_then(|(list, call)| {
+            let create = self.called_member(document, &call)?;
             let path = call.children().find_map(ast::Path::cast)?;
-            let start = path.syntax().text_range().start();
-            let qualified = (self.qualified_names(document).into_iter())
-                .find(|qualified| qualified.start() == start)?;
-            let (_, member) = self.public_member(&qualified.reaches)?;
-            let Statement::Function(create) = &member.statement else {
-                return None;
-            };
             let name = crate::collapse(&path.syntax().to_string());
-            Some(function_help(create, &name, &list, offset))
+            Some(function_help(&create, &name, &list, offset))
         });
         member.or_else(|| document.signature_help(offset))
     }
@@ -502,6 +538,7 @@ impl Project {
             .filter(|token| token.kind() == SyntaxKind::DOT)
         else {
             self.extend_bound(document, &mut completions);
+            self.extend_parameters(document, &mut completions);
             return completions;
         };
         // After the path of a module in an `IMPORT MODULE`, the names that the module gives its
@@ -561,15 +598,14 @@ impl Project {
         completions
             .items
             .retain(|item| !labels.contains(&item.label.to_lowercase()));
-        completions.items.extend(members);
-        completions.items.sort_by(|a, b| a.sort.cmp(&b.sort));
+        merge(&mut completions, members);
         completions
     }
 
     /// The item of the name `export` that a module gives its importers, from the statement of
     /// its member in the file of the module that defines it.
     fn export_item(&self, export: &Export) -> Option<CompletionItem> {
-        let (_, member) = self.public_member(&export.item)?;
+        let member = self.exported_member(&export.item)?;
         let (kind, detail, options) = match &member.statement {
             Statement::Function(create) => {
                 let role = FunctionRole::from(create.function_kind());
@@ -589,7 +625,7 @@ impl Project {
             detail: Some(detail),
             documentation: options.as_ref().and_then(options_description),
             insert: quote(&export.name),
-            sort: export.name.to_lowercase(),
+            sort: member_sort(kind, &export.name),
         })
     }
 
@@ -615,11 +651,44 @@ impl Project {
             .map(|item| item.label.to_lowercase())
             .collect();
         bound.retain(|item| !labels.contains(&item.label.to_lowercase()));
-        if bound.is_empty() {
+        merge(completions, bound);
+    }
+
+    /// Adds to `completions` of `document`, at the start of an argument of a call of a module's
+    /// function, where `completions` offers functions or parameters, `name => ` for each
+    /// parameter that the call has not named.
+    fn extend_parameters(&self, document: &Document, completions: &mut Completions) {
+        let argument = (completions.items.iter()).any(|item| {
+            matches!(
+                item.kind,
+                CompletionKind::Function(_) | CompletionKind::Parameter
+            )
+        });
+        if !argument {
             return;
         }
-        completions.items.extend(bound);
-        completions.items.sort_by(|a, b| a.sort.cmp(&b.sort));
+        let root = document.root();
+        let Some(before) = token_before(&root, completions.range.start())
+            .filter(|token| matches!(token.kind(), SyntaxKind::L_PAREN | SyntaxKind::COMMA))
+        else {
+            return;
+        };
+        let Some(list) = argument_list(&before) else {
+            return;
+        };
+        let Some(create) =
+            (list.syntax().parent()).and_then(|call| self.called_member(document, &call))
+        else {
+            return;
+        };
+        let parameters = sql_parameters(&create, &list, before.text_range().end());
+        let labels: Vec<(String, CompletionKind)> = (completions.items.iter())
+            .map(|item| (item.label.to_lowercase(), item.kind))
+            .collect();
+        let parameters: Vec<CompletionItem> = (parameters.into_iter())
+            .filter(|item| !labels.contains(&(item.label.to_lowercase(), item.kind)))
+            .collect();
+        merge(completions, parameters);
     }
 
     /// The names of the member `member` of the module at `module`, by file in the order of the

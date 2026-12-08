@@ -623,6 +623,25 @@ fn a_call_completes_the_clauses_that_its_function_takes() {
 }
 
 #[test]
+fn a_call_of_a_temporary_function_completes_its_parameters() {
+    let create = "CREATE TEMP FUNCTION f(alpha FLOAT64 OPTIONS (description = 'The first'), beta FLOAT64) AS (alpha + beta);\n";
+    let (completions, _) = complete(&format!("{create}FROM penguins |> EXTEND f($0) AS v"));
+    assert_eq!(
+        labels(&completions, CompletionKind::Parameter),
+        ["alpha", "beta"]
+    );
+    let alpha = item(&completions, "alpha").unwrap();
+    assert_eq!(alpha.insert, "alpha => ");
+    assert_eq!(alpha.detail.as_deref(), Some("alpha FLOAT64"));
+    assert_eq!(alpha.documentation.as_deref(), Some("The first"));
+    // A parameter that the call names already is not offered again.
+    let (completions, _) = complete(&format!(
+        "{create}FROM penguins |> EXTEND f(alpha => 1.0, $0) AS v"
+    ));
+    assert_eq!(labels(&completions, CompletionKind::Parameter), ["beta"]);
+}
+
+#[test]
 fn a_subquery_or_a_window_in_an_argument_completes_as_its_own_place() {
     // The named argument of the call around them doesn't make their lists take only names.
     let (completions, _) = complete(
