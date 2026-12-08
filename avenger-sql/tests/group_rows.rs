@@ -6,6 +6,8 @@
 
 mod pass;
 
+use avenger_chart::proto;
+
 /// The lines of a table of rows, without its borders, each with its cells trimmed and joined by a
 /// space, sorted. A `NULL` is an empty cell.
 fn sorted<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
@@ -173,6 +175,49 @@ async fn a_group_rows_item_beside_a_lifted_mark() {
     .await;
     // The header and one row for each island.
     assert_eq!(rows.iter().filter(|line| line.starts_with('|')).count(), 4);
+}
+
+#[tokio::test]
+async fn a_chart_of_a_subquery_over_group_rows_is_a_chart() {
+    const PENGUINS: &str = "FROM penguins |> WHERE body_mass_g IS NOT NULL";
+    let plots = |chart: &avenger_chart::Chart| match &chart.root().node {
+        Some(proto::node::Node::Plot(proto::Plot {
+            coord: Some(proto::plot::Coord::Cartesian(cartesian)),
+            ..
+        })) => cartesian.layers.len(),
+        node => panic!("a plot: {node:?}"),
+    };
+    // The chart of the subquery alone.
+    let charts = pass::charts(&format!(
+        "{PENGUINS} |> AGGREGATE \
+         (FROM GROUP ROWS |> AGGREGATE mark_bar(x => species, y => COUNT(*))) AS chart"
+    ))
+    .await;
+    assert_eq!(charts.len(), 1);
+    assert_eq!(plots(&charts[0]), 1);
+    // `layer` composes it with a mark of the same item.
+    let charts = pass::charts(&format!(
+        "{PENGUINS} |> AGGREGATE layer(\
+           (FROM GROUP ROWS |> AGGREGATE mark_bar(x => species, y => COUNT(*))), \
+           mark_rule(y => AVG(body_mass_g))\
+         ) AS chart"
+    ))
+    .await;
+    assert_eq!(charts.len(), 1);
+    assert_eq!(plots(&charts[0]), 2);
+    // `facet_wrap` arranges the charts of a GROUP BY.
+    let charts = pass::charts(&format!(
+        "{PENGUINS} |> AGGREGATE \
+         (FROM GROUP ROWS |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm)) AS chart \
+         GROUP BY species \
+         |> AGGREGATE facet_wrap(chart, species) AS chart"
+    ))
+    .await;
+    assert_eq!(charts.len(), 1);
+    let Some(proto::node::Node::Wrap(wrap)) = &charts[0].root().node else {
+        panic!("a wrap");
+    };
+    assert_eq!(wrap.children.len(), 3);
 }
 
 #[test]
