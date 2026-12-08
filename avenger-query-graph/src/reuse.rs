@@ -33,8 +33,7 @@ use datafusion::{
         expr::{Placeholder, ScalarFunction},
         expr_rewriter::NamePreserver,
         ColumnarValue, Expr, Limit, LogicalPlan, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
-        ScalarUDFImpl,
-        Signature, TableScan, Volatility,
+        ScalarUDFImpl, Signature, TableScan, Volatility,
     },
     physical_expr::{
         expressions::Column as PhysicalColumn, EquivalenceProperties, PhysicalExpr,
@@ -94,9 +93,7 @@ pub(crate) fn reusable(plan: &LogicalPlan) -> Result<bool> {
     plan.apply_with_subqueries(|plan| {
         reusable &= match plan {
             LogicalPlan::RecursiveQuery(_) => false,
-            LogicalPlan::Extension(extension) => {
-                !matches!(extension.node.name(), "Shared" | "If")
-            }
+            LogicalPlan::Extension(extension) => !matches!(extension.node.name(), "Shared" | "If"),
             _ => true,
         };
         Ok(match reusable {
