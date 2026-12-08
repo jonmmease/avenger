@@ -1002,3 +1002,61 @@ fn a_loaded_project_moves_between_threads() {
     fn send_and_sync<T: Send + Sync>() {}
     send_and_sync::<LoadedProject>();
 }
+
+/// A project in memory with the table `orders` of a data script whose `ALTER TABLE` is
+/// `alter`.
+async fn orders(alter: &str) -> LoadedProject {
+    let files = [
+        (
+            "avenger.toml",
+            "[project]\nname = \"orders\"\nformat = 1\n".to_string(),
+        ),
+        (
+            "data/files/orders.csv",
+            "region,amount\neast,1\nwest,2\n".to_string(),
+        ),
+        ("data/orders.av.sql", orders_script(alter)),
+    ];
+    let files = files.map(|(path, text)| (path.to_string(), text));
+    load(
+        FileSource::embedded("orders", files.to_vec())
+            .await
+            .unwrap(),
+    )
+    .await
+}
+
+fn orders_script(alter: &str) -> String {
+    format!("CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['data/files/orders.csv']);\n{alter};\n")
+}
+
+/// The chart of the chart script `text` of `project`, as its debug text.
+async fn chart_debug(project: &LoadedProject, text: &str) -> String {
+    let frame = project
+        .run_chart("charts/orders.av.sql", text)
+        .await
+        .unwrap();
+    let batches = frame.collect().await.unwrap();
+    let column = batches[0].column_by_name("chart").expect("a chart column");
+    let charts = charts_from_arrow(column, Decode::Auto).unwrap();
+    format!("{:?}", charts[0].as_ref().unwrap())
+}
+
+#[tokio::test]
+async fn a_chart_takes_the_options_of_the_columns_of_the_data_scripts() {
+    let alter = "ALTER TABLE orders ALTER COLUMN amount SET OPTIONS (title = 'Amount (USD)', scale = 'log')";
+    let mut project = orders(alter).await;
+    let text = "FROM orders |> AGGREGATE mark_bar(x => region, y => AVG(amount)) AS chart";
+    let chart = chart_debug(&project, text).await;
+    assert!(chart.contains("Average of Amount (USD)"), "{chart}");
+    assert!(chart.contains("Log"), "{chart}");
+    // A reload that changes only an option reaches the chart.
+    let alter = "ALTER TABLE orders ALTER COLUMN amount SET OPTIONS (title = 'Total')";
+    (project
+        .reload("data/orders.av.sql", orders_script(alter))
+        .await)
+        .unwrap();
+    let chart = chart_debug(&project, text).await;
+    assert!(chart.contains("Average of Total"), "{chart}");
+    assert!(!chart.contains("Log"), "{chart}");
+}

@@ -659,6 +659,9 @@ impl LoadedProject {
         }
         let parse = avenger_sql_syntax::parse(text);
         let (catalog, files) = self.script_catalog(&parse.syntax(), &kept.files).await?;
+        // The definitions of the data scripts, so that a column of their tables carries its
+        // description, its title, and the options of its channels.
+        let catalog = self.with_definitions(catalog, self.graph.order());
         let script = avenger_sql::AnalyzedScript::new(&parse, &catalog, &Options::default());
         let chart = AnalyzedChart {
             text: text.to_string(),
@@ -711,6 +714,29 @@ impl LoadedProject {
             catalog = catalog.with_files(file_read.files, table);
         }
         Ok((catalog, files))
+    }
+
+    /// `catalog` with the definitions that the loaded data scripts at `paths` registered, each
+    /// table with its table of the session. A script that did not load adds none.
+    fn with_definitions<'p>(
+        &self,
+        mut catalog: ProjectCatalog,
+        paths: impl IntoIterator<Item = &'p str>,
+    ) -> ProjectCatalog {
+        for path in paths {
+            let Some(loaded) = self.scripts.get(path).and_then(ScriptLoad::loaded) else {
+                continue;
+            };
+            for registered in &loaded.registered {
+                let definition = &loaded.analysis.definitions[registered.definition];
+                let table = match &registered.registration {
+                    Registration::Table(table) => Some(table.clone()),
+                    Registration::Schema(_) => None,
+                };
+                catalog = catalog.with_definition(path, definition, table);
+            }
+        }
+        catalog
     }
 
     /// The own tables of files of the chart script at `path`, as its last run left them.
@@ -1031,19 +1057,7 @@ impl LoadedProject {
         *files = read;
         // The definitions of the scripts that it reads, so that it finds their schemas and the
         // places of their names.
-        for dependency in self.graph.dependencies(path) {
-            let Some(loaded) = self.scripts.get(dependency).and_then(ScriptLoad::loaded) else {
-                continue;
-            };
-            for registered in &loaded.registered {
-                let definition = &loaded.analysis.definitions[registered.definition];
-                let table = match &registered.registration {
-                    Registration::Table(table) => Some(table.clone()),
-                    Registration::Schema(_) => None,
-                };
-                catalog = catalog.with_definition(dependency, definition, table);
-            }
-        }
+        catalog = self.with_definitions(catalog, self.graph.dependencies(path));
         let analysis = analyze_data(&root, &catalog, Library::shared(), &Options::default());
         if !analysis.diagnostics.is_empty() {
             return Err((analysis.diagnostics.iter())
