@@ -372,3 +372,99 @@ async fn a_chart_without_patterns_takes_the_default_ticks() {
     let texts = drawn(&chart);
     assert!(holds(&texts, "0") && holds(&texts, "Adelie"), "{texts:?}");
 }
+
+/// The rows of the values of a box plot: `k` is `a` for 1 to 9 and two rows of 100, and `b` for
+/// 10, 20, and 30. The quartiles of `a` are 3.5 and 8.5 and its median 6, so its fences stand at
+/// -4 and 16, and the quartiles of `b` are 15 and 25 and its median 20, with fences at 0 and 40.
+const BOXES: &str = "IMPORT MODULE avenger.distribution.*;
+FROM UNNEST([1, 2, 3, 4, 5, 6, 7, 8, 9, 100, 100]) AS v
+|> SELECT 'a' AS k, CAST(v AS FLOAT64) AS v
+|> UNION ALL (FROM UNNEST([10, 20, 30]) AS v |> SELECT 'b' AS k, CAST(v AS FLOAT64) AS v)";
+
+/// The rows of each table of `chart`, each a line of its cells joined by a space, sorted.
+fn table_rows(chart: &Chart) -> Vec<Vec<String>> {
+    (chart.tables().iter())
+        .map(|table| {
+            let text =
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string();
+            let mut rows: Vec<String> = (text.lines().skip(3))
+                .filter(|line| !line.starts_with('+'))
+                .map(|line| {
+                    let cells: Vec<&str> =
+                        line.trim_matches('|').split('|').map(str::trim).collect();
+                    cells.join(" ")
+                })
+                .collect();
+            rows.sort();
+            rows
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_box_plot_draws_whiskers_boxes_medians_and_outliers() {
+    let rows = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>();
+    let expected = vec![
+        // The whiskers, to the most extreme values inside the fences.
+        rows(&["a 1.0 9.0", "b 10.0 30.0"]),
+        // The boxes, from the first quartile to the third.
+        rows(&["a 3.5 8.5", "b 15.0 25.0"]),
+        // The medians.
+        rows(&["a 6.0", "b 20.0"]),
+        // A symbol at each row outside the fences.
+        rows(&["a 100.0", "a 100.0"]),
+    ];
+    for call in [
+        "mark_boxplot(k, v)",
+        "mark_boxplot(x => k, y => v)",
+        "mark_boxplot(y => v, x => k, extent => 1.5)",
+    ] {
+        let charts = charts(&format!("{BOXES} |> AGGREGATE {call} AS chart")).await;
+        assert_eq!(charts.len(), 1, "{call}");
+        assert_eq!(table_rows(&charts[0]), expected, "{call}");
+    }
+    // A smaller extent moves the fences of `a` to 3 and 9, and those of `b` to 14 and 26.
+    let charts = charts(&format!(
+        "{BOXES} |> AGGREGATE mark_boxplot(k, v, extent => 0.1) AS chart"
+    ))
+    .await;
+    let found = table_rows(&charts[0]);
+    assert_eq!(found[0], rows(&["a 3.0 9.0", "b 20.0 20.0"]));
+    assert_eq!(
+        found[3],
+        rows(&["a 1.0", "a 100.0", "a 100.0", "a 2.0", "b 10.0", "b 30.0"])
+    );
+}
+
+#[tokio::test]
+async fn a_box_plot_composes_as_a_chart() {
+    let layers = |chart: &Chart| match &chart.root().node {
+        Some(Node::Plot(plot)) => LayerRef::of(plot).len(),
+        node => panic!("a plot: {node:?}"),
+    };
+    // In `layer` with another mark of the same item.
+    let layered = charts(&format!(
+        "{BOXES} |> AGGREGATE layer(mark_boxplot(k, v), mark_rule(y => AVG(v))) AS chart"
+    ))
+    .await;
+    assert_eq!(layers(&layered[0]), 5);
+    // The charts of a GROUP BY, in a facet.
+    let faceted = charts(&format!(
+        "{BOXES} |> EXTEND MOD(CAST(v AS INT64), 2) AS parity \
+         |> AGGREGATE mark_boxplot(k, v) AS chart GROUP BY parity \
+         |> AGGREGATE facet_wrap(chart, parity) AS chart"
+    ))
+    .await;
+    let Some(Node::Wrap(wrap)) = &faceted[0].root().node else {
+        panic!("a wrap");
+    };
+    assert_eq!(wrap.children.len(), 2);
+    for child in &wrap.children {
+        let Some(Node::Plot(plot)) = &child.node else {
+            panic!("a plot");
+        };
+        assert_eq!(LayerRef::of(plot).len(), 4);
+    }
+}
