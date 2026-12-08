@@ -22,7 +22,7 @@ use datafusion::{
     dataframe::DataFrame,
     datasource::{provider_as_source, MemTable},
     functions_aggregate::sum::sum,
-    logical_expr::{col, AggregateUDF, Expr, LogicalPlan, LogicalPlanBuilder},
+    logical_expr::{col, lit, AggregateUDF, Expr, LogicalPlan, LogicalPlanBuilder},
     prelude::{SessionConfig, SessionContext},
 };
 
@@ -93,6 +93,47 @@ async fn travels() {
     assert_eq!(decoded, plan);
     let expected = vec![("a".into(), 12.0), ("b".into(), 7.0), ("c".into(), 9.0)];
     assert_eq!(sums(&reader, decoded).await, expected);
+}
+
+/// The plan of the chart of a symbol at a constant position over `table`, whose call reads no
+/// column: its one argument is a constant whose rows count the instances.
+fn constants(table: &Arc<dyn TableProvider>) -> LogicalPlan {
+    let mut call = mark("mark_symbol").unwrap().call();
+    for channel in ["x", "y"] {
+        let value: ArrayRef = Arc::new(Float64Array::from(vec![1.0]));
+        call.channel(channel, ChannelArg::Value(value), None, None, &[], &[])
+            .unwrap();
+    }
+    let instance = MarkInstance::new(call.bind().unwrap(), Vec::new(), &[]);
+    let mark_symbol = AggregateUDF::new_from_impl(instance).call(vec![lit(true)]);
+    LogicalPlanBuilder::scan("t", provider_as_source(table.clone()), None)
+        .unwrap()
+        .aggregate(Vec::<Expr>::new(), vec![mark_symbol.alias("chart")])
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
+/// The plan of a mark that reads no column decodes to the plan that was sent, and draws an
+/// instance for each row of the table, in a table without columns.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn the_plan_of_a_mark_of_constants_travels() {
+    let table = table();
+    let plan = constants(&table);
+    let codec = PlanCodec::new(Hosts::default(), vec![table]);
+    let bytes = codec.encode(&plan).unwrap();
+    let reader = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+    let decoded = codec.decode(&bytes, &reader.task_ctx()).unwrap();
+    assert_eq!(decoded, plan);
+    let batches = DataFrame::new(reader.state(), decoded)
+        .collect()
+        .await
+        .unwrap();
+    let bytes = batches[0].column(0).as_binary_view().value(0).to_vec();
+    let chart = Chart::from_bytes(bytes).unwrap();
+    let table = &chart.tables()[0];
+    assert_eq!((table.num_columns(), table.num_rows()), (0, 7));
 }
 
 /// The plan of the chart of the widget `name` over the column `column` of `table`, which writes

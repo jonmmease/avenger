@@ -401,6 +401,25 @@ async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
     assert_eq!(pretty_format_batches(&ran[0]).unwrap().to_string(), all);
 }
 
+#[tokio::test]
+async fn a_mark_of_constants_draws_the_rows_of_a_run_of_the_graph() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE least INT64 DEFAULT 0;\n\
+                FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
+                FROM host |> WHERE v >= least \
+                |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5)) AS chart";
+    let moved = Overrides::from([("least".to_string(), ScalarValue::Int64(Some(2)))]);
+    let direct = collected(&project, text, &moved).await;
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let ran = (graph
+        .run(&Default::default(), &graph_values(&moved), None)
+        .await)
+        .unwrap();
+    assert_eq!(pretty_format_batches(&ran[0]).unwrap().to_string(), direct);
+    assert_ne!(direct, collected(&project, text, &Overrides::new()).await);
+}
+
 /// The rows of the chart script `text` with `overrides`, collected from its frame, as a table.
 async fn direct_with(project: &LoadedProject, text: &str, overrides: &Overrides) -> String {
     let query = project
