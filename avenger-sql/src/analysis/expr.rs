@@ -2058,12 +2058,21 @@ impl Pass<'_> {
         let mut widget_column = None;
         let mut widget_target = None;
         for (position, argument) in list.iter().flat_map(|list| list.arguments()).enumerate() {
-            ranges.push(argument.syntax().text_range());
-            let (named, value) = match &argument {
-                ast::Argument::Arg(arg) => (None, arg.expr()),
-                ast::Argument::NamedArg(arg) => {
-                    (arg.name_ref().and_then(|name| name.text()), arg.expr())
-                }
+            // An error of a target is at the target, without its marker.
+            ranges.push(match &argument {
+                ast::Argument::Arg(arg) if arg.amp().is_some() => (arg.expr())
+                    .map_or(argument.syntax().text_range(), |expr| {
+                        expr.syntax().text_range()
+                    }),
+                _ => argument.syntax().text_range(),
+            });
+            let (named, value, marker) = match &argument {
+                ast::Argument::Arg(arg) => (None, arg.expr(), arg.amp()),
+                ast::Argument::NamedArg(arg) => (
+                    arg.name_ref().and_then(|name| name.text()),
+                    arg.expr(),
+                    arg.amp(),
+                ),
                 ast::Argument::TableArg(_) | ast::Argument::NamedTableArg(_) => {
                     self.error(
                         argument.syntax().text_range(),
@@ -2174,6 +2183,7 @@ impl Pass<'_> {
                 .as_ref()
                 .is_some_and(|fills| fills.builds.constructor == "select");
             if writes && param_is("selection") {
+                self.target_marker(marker.as_ref(), &value, fname);
                 match self.written_selection(&value) {
                     Some(name) => {
                         args.push((
@@ -2189,6 +2199,7 @@ impl Pass<'_> {
             // The target of a widget, by its name.
             let widget = function.family == library::Family::Widget;
             if widget && param_is(crate::functions::widget::TARGET) {
+                self.target_marker(marker.as_ref(), &value, fname);
                 widget_target = super::selection::single_name(&value);
                 match self.widget_target(&value, fname) {
                     Some(target) => {

@@ -73,7 +73,7 @@ async fn one_row_is_a_table_of_one_row_that_a_table_of_its_name_replaces() {
     assert_eq!(values(&text), ["2"]);
     // A widget with a domain reads no row of it, and builds its chart.
     let control = "DECLARE bins INT64 DEFAULT 10;\n\
-                   FROM one_row |> AGGREGATE slider(bins, domain => [2, 40]) AS controls";
+                   FROM one_row |> AGGREGATE slider(&bins, domain => [2, 40]) AS controls";
     let batches = pass::run_in(&pass::session(), &catalog(), control)
         .await
         .unwrap_or_else(|errors| panic!("{control}: {errors:?}"));

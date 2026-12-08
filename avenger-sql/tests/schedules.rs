@@ -64,7 +64,7 @@ fn a_set_takes_a_period_of_milliseconds_or_of_a_frame() {
 
 #[test]
 fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
-    let slider = "FROM t |> AGGREGATE slider(n, domain => [0, 9]) AS chart";
+    let slider = "FROM t |> AGGREGATE slider(&n, domain => [0, 9]) AS chart";
     let cases = [
         (
             "DECLARE n INT64;\nSET n = 1 OPTIONS (period = 5);\nFROM one_row |> SELECT n".into(),

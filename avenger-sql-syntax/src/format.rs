@@ -255,6 +255,10 @@ fn spaced(prev: &SyntaxToken, next: &SyntaxToken) -> bool {
     if pp == Some(K::PREFIX_EXPR) && matches!(p, K::MINUS | K::PLUS | K::TILDE) {
         return matches!(n, K::MINUS | K::PLUS);
     }
+    // The marker of a target, as `&least`, takes no space.
+    if p == K::AMP && matches!(pp, Some(K::ARG | K::NAMED_ARG)) {
+        return false;
+    }
     let angled =
         |token: &SyntaxToken| parent_kind(token).is_some_and(|kind| ANGLES.contains(&kind));
     if (n == K::LT && angled(next)) || (p == K::LT && angled(prev)) || (n == K::GT && angled(next))

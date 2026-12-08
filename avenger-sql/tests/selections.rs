@@ -177,7 +177,7 @@ async fn exclude_skips_the_clause_of_a_widget_by_its_id() {
         format!(
             "DECLARE f SELECTION;
 CREATE TEMP TABLE controls AS (
-  FROM penguins |> AGGREGATE checkboxes(f, species, id => 'kinds') AS chart
+  FROM penguins |> AGGREGATE checkboxes(&f, species, id => 'kinds') AS chart
 );
 FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
         )
@@ -200,7 +200,7 @@ FROM penguins |> AGGREGATE {item} AS chart"
     };
     let scatter = pass::charts(&script(
         "mark_symbol(x => bill_length_mm, y => body_mass_g, id => 'scatter', \
-         tools => [select(brush, type => interval(channels => ['x']))])",
+         tools => [select(&brush, type => interval(channels => ['x']))])",
     ))
     .await;
     let bars = pass::charts(&script("mark_bar(x => species, y => COUNT(*))")).await;
@@ -239,7 +239,7 @@ async fn a_box_selects_cells_of_one_pixel_or_of_its_cell_and_no_cells_with_a_cel
             "DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g,
-     tools => [select(brush, type => {interval})]) AS chart"
+     tools => [select(&brush, type => {interval})]) AS chart"
         )
     };
     // The cell of the box, as the chart declares it.
@@ -296,8 +296,8 @@ async fn a_mark_with_a_select_tool_and_no_id_takes_a_generated_id() {
     let text = "DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE
-     mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(brush)]) AS first,
-     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(channels => ['x']))]) AS second,
+     mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(&brush)]) AS first,
+     mark_bar(x => species, y => COUNT(*), tools => [select(&brush, type => point(channels => ['x']))]) AS second,
      mark_bar(x => species, y => COUNT(*)) AS plain";
     let batches = pass::run(text).await.unwrap();
     let ids: Vec<String> = ["first", "second", "plain"]
@@ -322,8 +322,8 @@ async fn the_marks_that_write_a_selection_without_a_resolution_intersect_their_c
     let text = "DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE
-     mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(brush)]) AS first,
-     mark_bar(x => species, y => COUNT(*), tools => [select(brush, type => point(channels => ['x']))]) AS second";
+     mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(&brush)]) AS first,
+     mark_bar(x => species, y => COUNT(*), tools => [select(&brush, type => point(channels => ['x']))]) AS second";
     let batches = pass::run(text).await.unwrap();
     for name in ["first", "second"] {
         let column = batches[0].column_by_name(name).unwrap();
@@ -371,7 +371,7 @@ FROM penguins
      y => body_mass_g,
      fill => CASE WHEN brush THEN species WHEN selected(picks, empty => 'none') THEN 'red' ELSE value('lightgray') END,
      opacity => IF(NOT brush OR picks, value(0.2), value(0.9)),
-     tools => [select(brush)]) AS chart",
+     tools => [select(&brush)]) AS chart",
     )
     .await;
     let fill = symbol_encoding(&charts[0], |symbol| symbol.fill.as_ref());
@@ -454,7 +454,7 @@ async fn a_mark_that_computes_statistics_restyles_by_a_selection() {
         "DECLARE picks SELECTION;
 FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), fill => IF(picks, value('red'), value('gray')),
-     tools => [select(picks, type => point(channels => ['x']))]) AS chart",
+     tools => [select(&picks, type => point(channels => ['x']))]) AS chart",
     )
     .await;
     assert_eq!(charts.len(), 1);
@@ -477,7 +477,7 @@ fn with_scatter(before: &str, scatter: &str) -> String {
     format!(
         "DECLARE brush SELECTION;
 {before}
-FROM penguins |> AGGREGATE mark_symbol({scatter}, tools => [select(brush)]) AS chart"
+FROM penguins |> AGGREGATE mark_symbol({scatter}, tools => [select(&brush)]) AS chart"
     )
 }
 
@@ -504,7 +504,7 @@ FROM counts |> WHERE brush;",
 FROM penguins
 |> AGGREGATE
      mark_bar(x => species, y => COUNT(*), fill => IF(brush, value('red'), value('gray'))) AS bars,
-     mark_symbol(x => body_mass_g, y => bill_length_mm, tools => [select(brush)]) AS chart";
+     mark_symbol(x => body_mass_g, y => bill_length_mm, tools => [select(&brush)]) AS chart";
     let errors = pass::errors(text);
     assert!(
         (errors.iter()).any(|(message, _)| message
@@ -534,7 +534,7 @@ fn a_tool_of_a_binned_channel_tests_the_column_that_its_bins_divide() {
 {rows} |> WHERE brush |> AGGREGATE COUNT(*) AS n;
 {rows}
 |> AGGREGATE mark_bar(x => {x}, y => COUNT(*),
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart"
+     tools => [select(&brush, type => interval(channels => ['x']))]) AS chart"
         )
     };
     let dates = "FROM UNNEST([DATE '2024-01-05', DATE '2024-02-03']) AS d";
@@ -570,11 +570,11 @@ fn a_tool_of_a_binned_channel_tests_the_column_that_its_bins_divide() {
     for tools in [
         "mark_bar(x => bin(body_mass_g), y => COUNT(*),
      fill => IF(brush, value('red'), value('gray')),
-     tools => [select(brush, type => point(channels => ['x'], toggle => TRUE))]) AS chart",
+     tools => [select(&brush, type => point(channels => ['x'], toggle => TRUE))]) AS chart",
         "mark_bar(x => bin(body_mass_g), y => COUNT(*),
      fill => IF(brush, value('red'), value('gray'))) AS bars,
      mark_symbol(x => body_mass_g, y => bill_length_mm,
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart",
+     tools => [select(&brush, type => interval(channels => ['x']))]) AS chart",
     ] {
         let text = format!("DECLARE brush SELECTION;\nFROM penguins\n|> AGGREGATE {tools}");
         assert!(pass::errors(&text).is_empty(), "{:?}", pass::errors(&text));
@@ -587,7 +587,7 @@ async fn a_binned_channel_draws_a_column_under_the_name_of_the_column_that_its_b
         "DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE mark_bar(x => bin(body_mass_g), y => COUNT(*),
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart",
+     tools => [select(&brush, type => interval(channels => ['x']))]) AS chart",
     )
     .await;
     let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
@@ -638,8 +638,8 @@ fn with_widgets(after: &str) -> String {
 CREATE TEMP TABLE controls AS (
   FROM penguins
   |> AGGREGATE vconcat(
-      range_slider(f, body_mass_g, id => 'mass'),
-      checkboxes(f, species),
+      range_slider(&f, body_mass_g, id => 'mass'),
+      checkboxes(&f, species),
      ) AS chart
 );
 {after}"
@@ -659,8 +659,8 @@ fn a_widget_is_a_writer_of_its_selection() {
         "DECLARE f SELECTION;
 FROM penguins
 |> AGGREGATE
-     checkboxes(f, LOWER(island), selection_field => 'place') AS places,
-     mark_symbol(x => body_mass_g, y => bill_length_mm, tools => [select(f)]) AS chart",
+     checkboxes(&f, LOWER(island), selection_field => 'place') AS places,
+     mark_symbol(x => body_mass_g, y => bill_length_mm, tools => [select(&f)]) AS chart",
     );
     assert_eq!(
         analysis.selections[0].fields,
@@ -719,7 +719,7 @@ fn a_widget_that_fits_rows_that_its_own_selection_filters_gets_a_warning() {
     let text = "DECLARE f SELECTION;
 FROM penguins
 |> WHERE f
-|> AGGREGATE checkboxes(f, species) AS chart";
+|> AGGREGATE checkboxes(&f, species) AS chart";
     let found = warnings(text);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].1, "f");
@@ -744,7 +744,7 @@ FROM penguins
 |> WHERE f
 |> AGGREGATE layer(
     mark_symbol(x => bill_length_mm, y => bill_depth_mm),
-    range_slider(f, body_mass_g, domain => [2000, 7000]),
+    range_slider(&f, body_mass_g, domain => [2000, 7000]),
    ) AS chart";
     assert!(warnings(attached).is_empty(), "{:?}", warnings(attached));
     assert!(pass::errors(attached).is_empty());
@@ -759,7 +759,7 @@ FROM penguins
     let checkbox = "DECLARE f SELECTION;
 FROM penguins
 |> WHERE f
-|> AGGREGATE checkbox(f, island, value => 'Dream') AS chart";
+|> AGGREGATE checkbox(&f, island, value => 'Dream') AS chart";
     assert!(warnings(checkbox).is_empty(), "{:?}", warnings(checkbox));
     // A widget in a query of its own, over rows that no selection filters, gets none.
     let text = with_widgets("FROM penguins |> WHERE f");
@@ -771,7 +771,7 @@ fn a_mark_that_filters_by_its_own_selection_gets_a_warning() {
     let text = "DECLARE brush SELECTION;
 FROM penguins
 |> WHERE brush
-|> AGGREGATE mark_symbol(x => body_mass_g, y => bill_length_mm, id => 'scatter', tools => [select(brush)]) AS chart";
+|> AGGREGATE mark_symbol(x => body_mass_g, y => bill_length_mm, id => 'scatter', tools => [select(&brush)]) AS chart";
     let found = warnings(text);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].1, "brush");
@@ -786,7 +786,7 @@ FROM penguins
     // A filter of another query of the statement, which the mark's rows never pass through.
     let text = "DECLARE brush SELECTION;
 FROM penguins
-|> AGGREGATE mark_symbol(x => body_mass_g, y => bill_length_mm, id => 'scatter', tools => [select(brush)]) AS chart
+|> AGGREGATE mark_symbol(x => body_mass_g, y => bill_length_mm, id => 'scatter', tools => [select(&brush)]) AS chart
 |> CROSS JOIN (FROM penguins |> WHERE brush |> AGGREGATE mark_bar(x => species, y => COUNT(*)) AS bars)";
     assert!(warnings(text).is_empty(), "{:?}", warnings(text));
     assert!(pass::errors(text).is_empty(), "{:?}", pass::errors(text));
@@ -816,7 +816,7 @@ FROM penguins
 |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => [{tools}]) AS chart"
         )
     };
-    let interval = mark("select(brush, type => interval(channels => ['x']))");
+    let interval = mark("select(&brush, type => interval(channels => ['x']))");
     assert_eq!(
         fields(&interval, "brush"),
         Some(vec!["body_mass_g".to_string()])
@@ -827,7 +827,7 @@ FROM penguins
             "DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, keys => ['species'],
-     tools => [select(brush, type => {tool})]) AS chart"
+     tools => [select(&brush, type => {tool})]) AS chart"
         )
     };
     for tool in ["point()", "lasso(keyed => TRUE)"] {
@@ -838,17 +838,17 @@ FROM penguins
         );
     }
     // A click and a lasso through channels test the columns that the channels record.
-    let clicked = mark("select(brush, type => point(channels => ['y']))");
+    let clicked = mark("select(&brush, type => point(channels => ['y']))");
     assert_eq!(
         fields(&clicked, "brush"),
         Some(vec!["flipper_length_mm".to_string()])
     );
-    let lassoed = mark("select(brush, type => lasso(channels => ['x']))");
+    let lassoed = mark("select(&brush, type => lasso(channels => ['x']))");
     assert_eq!(
         fields(&lassoed, "brush"),
         Some(vec!["body_mass_g".to_string()])
     );
-    let path = mark("select(brush, type => lasso())");
+    let path = mark("select(&brush, type => lasso())");
     assert_eq!(
         fields(&path, "brush"),
         Some(vec![
@@ -859,10 +859,10 @@ FROM penguins
     let unwritten = "DECLARE brush SELECTION;\nFROM penguins |> WHERE brush";
     assert_eq!(fields(unwritten, "brush"), Some(Vec::new()));
     // A click without channels on a mark without keys has nothing to select by.
-    let unkeyed = mark("select(brush, type => point())");
+    let unkeyed = mark("select(&brush, type => point())");
     let errors = pass::errors(&unkeyed);
     assert!(
-        (errors.iter()).any(|(message, at)| at == "select(brush, type => point())"
+        (errors.iter()).any(|(message, at)| at == "select(&brush, type => point())"
             && message.starts_with(
                 "point() selects instances by the `keys` of its mark, which names none"
             )),
@@ -877,7 +877,7 @@ async fn a_click_without_channels_selects_by_the_keys_of_its_mark() {
         "DECLARE picks SELECTION;
 FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), keys => ['species'],
-     tools => [select(picks, type => point())]) AS chart",
+     tools => [select(&picks, type => point())]) AS chart",
     )
     .await;
     let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
@@ -896,7 +896,7 @@ async fn a_click_through_bins_selects_their_range() {
             "DECLARE picks SELECTION;
 FROM penguins
 |> AGGREGATE mark_bar(x => bin(body_mass_g), y => COUNT(*),
-     tools => [select(picks, type => {tool})]) AS chart"
+     tools => [select(&picks, type => {tool})]) AS chart"
         )
     };
     pass::charts(&histogram("point(channels => ['x'], toggle => TRUE)")).await;
@@ -934,7 +934,7 @@ FROM penguins
     // selects the clicked point by it.
     let charts = pass::charts(&script(
         "mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['species', 'island'],
-     tools => [select(picks, type => point())])",
+     tools => [select(&picks, type => point())])",
     ))
     .await;
     let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {

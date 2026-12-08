@@ -332,7 +332,7 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
                 DECLARE twice INT64;\n\
                 DECLARE other INT64 DEFAULT 0;\n\
                 SET twice = least * 2;\n\
-                FROM host |> AGGREGATE slider(least, domain => [0, 5]) AS controls;\n\
+                FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
                 |> WHERE total >= twice + other |> ORDER BY k";
     let rows = |values: Overrides| {
@@ -387,7 +387,7 @@ async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
     let (_root, project, _) = project().await;
     let text = "DECLARE least INT64 DEFAULT 0;\n\
                 DECLARE twice INT64 DEFAULT least * 2;\n\
-                FROM host |> AGGREGATE slider(least, domain => [0, 5]) AS controls;\n\
+                FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
                 |> WHERE total >= twice |> ORDER BY k";
     let all = collected(&project, text, &Overrides::new()).await;
@@ -795,44 +795,44 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "range_slider",
         "FROM events |> WHERE selected(brush, exclude => 'values') \
-         |> AGGREGATE range_slider(brush, v, nice => TRUE, id => 'values') AS chart",
+         |> AGGREGATE range_slider(&brush, v, nice => TRUE, id => 'values') AS chart",
         true,
     ),
     (
         "slider",
         "FROM events |> WHERE selected(brush, exclude => 'value') \
-         |> AGGREGATE slider(brush, v, step => 1, readout => '%d', id => 'value') AS chart",
+         |> AGGREGATE slider(&brush, v, step => 1, readout => '%d', id => 'value') AS chart",
         true,
     ),
     (
         "checkboxes",
         "FROM events |> WHERE selected(brush, exclude => 'kinds') \
-         |> AGGREGATE checkboxes(brush, k, sort => 'descending', id => 'kinds') AS chart",
+         |> AGGREGATE checkboxes(&brush, k, sort => 'descending', id => 'kinds') AS chart",
         true,
     ),
     (
         "radio",
         "FROM events |> WHERE selected(brush, exclude => 'kind') \
-         |> AGGREGATE radio(brush, k, clear_label => 'All', id => 'kind') AS chart",
+         |> AGGREGATE radio(&brush, k, clear_label => 'All', id => 'kind') AS chart",
         true,
     ),
     (
         "checkbox",
         "FROM events |> WHERE selected(brush, exclude => 'a') \
-         |> AGGREGATE checkbox(brush, k, value => 'a', title => 'Only a', id => 'a') AS chart",
+         |> AGGREGATE checkbox(&brush, k, value => 'a', title => 'Only a', id => 'a') AS chart",
         false,
     ),
     (
         "a widget of a layer",
         "FROM events |> WHERE brush |> AGGREGATE layer(mark_bar(x => k, y => SUM(v)), \
-         range_slider(brush, v, domain => [0, 10], id => 'values')) AS chart",
+         range_slider(&brush, v, domain => [0, 10], id => 'values')) AS chart",
         false,
     ),
     (
         "a panel of widgets",
         "FROM events |> WHERE selected(brush, exclude => ['values', 'kinds']) \
-         |> AGGREGATE vconcat(range_slider(brush, v, id => 'values'), \
-         checkboxes(brush, k, id => 'kinds')) AS chart",
+         |> AGGREGATE vconcat(range_slider(&brush, v, id => 'values'), \
+         checkboxes(&brush, k, id => 'kinds')) AS chart",
         true,
     ),
     // The widgets of variables, whose calls travel as their declarations, since a run binds
@@ -840,32 +840,32 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "slider of a variable",
         "DECLARE least INT64 DEFAULT 2;\n\
-         FROM events |> WHERE brush |> AGGREGATE slider(least, v) AS chart",
+         FROM events |> WHERE brush |> AGGREGATE slider(&least, v) AS chart",
         true,
     ),
     (
         "range_slider of a variable",
         "DECLARE span STRUCT<low INT64, high INT64> DEFAULT STRUCT(2 AS low, 5 AS high);\n\
-         FROM events |> WHERE brush |> AGGREGATE range_slider(span, v, nice => TRUE) AS chart",
+         FROM events |> WHERE brush |> AGGREGATE range_slider(&span, v, nice => TRUE) AS chart",
         true,
     ),
     (
         "radio of a variable",
         "DECLARE pick STRING DEFAULT 'a';\n\
-         FROM events |> WHERE brush |> AGGREGATE radio(pick, k, clear_label => 'All') AS chart",
+         FROM events |> WHERE brush |> AGGREGATE radio(&pick, k, clear_label => 'All') AS chart",
         true,
     ),
     (
         "checkboxes of a variable",
         "DECLARE kinds ARRAY<STRING> DEFAULT ['a', 'b'];\n\
-         FROM events |> WHERE brush |> AGGREGATE checkboxes(kinds, k) AS chart",
+         FROM events |> WHERE brush |> AGGREGATE checkboxes(&kinds, k) AS chart",
         true,
     ),
     (
         "checkbox of a variable",
         "DECLARE every BOOL DEFAULT TRUE;\n\
          FROM events |> WHERE brush \
-         |> AGGREGATE hconcat(checkbox(every, title => 'Every row'), \
+         |> AGGREGATE hconcat(checkbox(&every, title => 'Every row'), \
          mark_bar(x => k, y => SUM(v))) AS chart",
         true,
     ),
@@ -874,7 +874,7 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
         "DECLARE bins INT64 DEFAULT 4;\n\
          FROM events |> WHERE brush \
          |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-         slider(bins, domain => [2, 10], step => 2)) AS chart",
+         slider(&bins, domain => [2, 10], step => 2)) AS chart",
         true,
     ),
 ];
@@ -889,7 +889,7 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
     let (_root, project) = one_partition().await;
     let widget = "DECLARE brush SELECTION;\n\
                   FROM events |> WHERE selected(brush, exclude => 'values') \
-                  |> AGGREGATE range_slider(brush, v, id => 'values') AS chart";
+                  |> AGGREGATE range_slider(&brush, v, id => 'values') AS chart";
     let bars = "DECLARE brush SELECTION;\n\
                 FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let widget = project.run_chart(CHART, widget).await.unwrap();
@@ -933,7 +933,7 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
     let (_root, project) = one_partition().await;
     let brusher = "DECLARE brush SELECTION;\n\
                    FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
-                   tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+                   tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
     let mut wrong = Vec::new();
     for (name, pipes) in SURVEY {
@@ -948,7 +948,7 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
         let cells = |default: &str| {
             let declare = format!("DECLARE least INT64 DEFAULT {default};");
             vec![
-                format!("{declare}\nFROM events |> AGGREGATE slider(least, v) AS controls"),
+                format!("{declare}\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
                 format!("{declare}\nFROM events |> WHERE v >= least {pipes}"),
             ]
         };
@@ -1008,7 +1008,7 @@ async fn a_graph_s_file_follows_a_brush_beside_a_subquery() {
     let (_root, project) = one_partition().await;
     let brusher = "DECLARE brush SELECTION;\n\
                    FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
-                   tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+                   tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
     let mut wrong = Vec::new();
     for (name, filter) in SUBQUERIES {
@@ -1088,7 +1088,7 @@ async fn a_named_constant_of_a_mark_that_reads_a_variable_builds_a_graph() {
 async fn the_widget_of_a_variable_builds_a_graph() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE bins INT64 DEFAULT 10;\n\
-                FROM host |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls";
+                FROM host |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls";
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
     let ran = graph
@@ -1106,7 +1106,7 @@ async fn the_widget_of_a_variable_builds_a_graph() {
 async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
     let (_root, project) = one_partition().await;
     let slider = "DECLARE bins INT64 DEFAULT 10;\n\
-                  FROM host |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls";
+                  FROM host |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls";
     let bars = "FROM host |> WHERE v <= bins |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let twice = |factor: i64| {
         format!(
@@ -1188,7 +1188,7 @@ fn initial(bytes: &[u8], name: &str) -> String {
 /// beside a copy of the widget in one query.
 const FOLLOWING: [&str; 5] = [
     "DECLARE bins INT64 DEFAULT 4;\n\
-     FROM events |> AGGREGATE slider(bins, domain => [2, 10], step => 2, id => 'bins') AS controls",
+     FROM events |> AGGREGATE slider(&bins, domain => [2, 10], step => 2, id => 'bins') AS controls",
     "DECLARE bins INT64 DEFAULT 4;\n\
      FROM events |> WHERE v <= bins \
      |> AGGREGATE mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)) AS chart",
@@ -1202,7 +1202,7 @@ const FOLLOWING: [&str; 5] = [
      FROM events |> AGGREGATE mark_bar(x => k, y => SUM(v), title => label) AS chart",
     "DECLARE bins INT64 DEFAULT 4;\n\
      FROM events |> AGGREGATE hconcat(\
-     slider(bins, domain => [2, 10], step => 2, id => 'bins'), \
+     slider(&bins, domain => [2, 10], step => 2, id => 'bins'), \
      mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart",
 ];
 
@@ -1275,7 +1275,7 @@ async fn a_recursion_follows_the_variable_of_its_widget() {
     let (_root, project) = one_partition().await;
     let texts = [
         "DECLARE most INT64 DEFAULT 2;\n\
-         FROM events |> AGGREGATE slider(most, domain => [0, 5], step => 1, id => 'most') AS controls",
+         FROM events |> AGGREGATE slider(&most, domain => [0, 5], step => 1, id => 'most') AS controls",
         "DECLARE most INT64 DEFAULT 2;\n\
          FROM events |> WHERE v = 1 |> SELECT v \
          |> RECURSIVE UNION ALL WITH DEPTH MAX most \
@@ -1367,7 +1367,7 @@ async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
     let widget = "DECLARE other INT64 DEFAULT 1;\n\
                   DECLARE most INT64 DEFAULT 4;\n\
                   FROM events |> WHERE v >= other \
-                  |> AGGREGATE slider(most, domain => [1, 6], step => 1) AS controls";
+                  |> AGGREGATE slider(&most, domain => [1, 6], step => 1) AS controls";
     let chart = "DECLARE most INT64 DEFAULT 4;\n\
                  FROM events |> WHERE v <= most |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let most =
@@ -1404,28 +1404,28 @@ const KINDS: &[(&str, &str, &str, &str, &str)] = &[
         "DECLARE least INT64{};",
         " DEFAULT 2",
         " DEFAULT 5",
-        "slider(least, v)",
+        "slider(&least, v)",
         "|> WHERE v >= least",
     ),
     (
         "DECLARE share FLOAT64{};",
         " DEFAULT 0.25",
         " DEFAULT 0.75",
-        "slider(share, domain => [0, 1])",
+        "slider(&share, domain => [0, 1])",
         "|> WHERE v >= share * 6",
     ),
     (
         "DECLARE since DATE{};",
         " DEFAULT DATE '2024-02-01'",
         " DEFAULT DATE '2024-04-01'",
-        "slider(since, d)",
+        "slider(&since, d)",
         "|> WHERE d >= since",
     ),
     (
         "DECLARE moment TIMESTAMP{};",
         " DEFAULT TIMESTAMP '2024-02-01 00:00:00+00'",
         " DEFAULT TIMESTAMP '2024-04-01 00:00:00+00'",
-        "slider(moment, domain => [TIMESTAMP '2024-01-01 00:00:00+00', \
+        "slider(&moment, domain => [TIMESTAMP '2024-01-01 00:00:00+00', \
          TIMESTAMP '2024-05-01 00:00:00+00'])",
         "|> WHERE TIMESTAMP(d) >= moment",
     ),
@@ -1433,35 +1433,35 @@ const KINDS: &[(&str, &str, &str, &str, &str)] = &[
         "DECLARE span STRUCT<low INT64, high INT64>{};",
         " DEFAULT STRUCT(2 AS low, 5 AS high)",
         " DEFAULT STRUCT(4 AS low, 6 AS high)",
-        "range_slider(span, v)",
+        "range_slider(&span, v)",
         "|> WHERE v BETWEEN span.low AND span.high",
     ),
     (
         "DECLARE pick STRING{};",
         " DEFAULT 'a'",
         " DEFAULT 'b'",
-        "radio(pick, k)",
+        "radio(&pick, k)",
         "|> WHERE pick IS NULL OR k = pick",
     ),
     (
         "DECLARE pick STRING{};",
         " DEFAULT 'a'",
         "",
-        "radio(pick, k, clear_label => 'All')",
+        "radio(&pick, k, clear_label => 'All')",
         "|> WHERE pick IS NULL OR k = pick",
     ),
     (
         "DECLARE kinds ARRAY<STRING>{};",
         " DEFAULT ['a', 'b']",
         " DEFAULT ['c']",
-        "checkboxes(kinds, k)",
+        "checkboxes(&kinds, k)",
         "|> WHERE k IN UNNEST(kinds)",
     ),
     (
         "DECLARE every BOOL{};",
         " DEFAULT TRUE",
         " DEFAULT FALSE",
-        "checkbox(every)",
+        "checkbox(&every)",
         "|> WHERE every OR v > 3",
     ),
 ];
@@ -1556,7 +1556,7 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
     let again = "SET twice = twice + 1;\n";
     let bars = "|> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let texts = [
-        format!("{bins}FROM events |> AGGREGATE slider(bins, domain => [2, 10]) AS controls"),
+        format!("{bins}FROM events |> AGGREGATE slider(&bins, domain => [2, 10]) AS controls"),
         format!("{bins}{twice}{most}FROM events |> WHERE v <= twice - 5 AND v <= most {bars}"),
         format!("{bins}{twice}FROM events |> WHERE v < twice - 4 {bars}"),
         format!("{bins}{most}FROM events |> WHERE v >= most - 2 {bars}"),
@@ -1632,12 +1632,12 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
     let (_root, project) = one_partition().await;
     let brusher = "DECLARE brush SELECTION;\n\
                    FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
-                   tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+                   tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
     let text = "DECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 4;\n\
                 FROM events |> WHERE brush \
                 |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-                slider(bins, domain => [2, 10], step => 2)) AS chart";
+                slider(&bins, domain => [2, 10], step => 2)) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     for bake in 0..2 {
@@ -1667,7 +1667,7 @@ async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
         format!(
             "DECLARE bins INT64 DEFAULT {default};\n\
              FROM events |> AGGREGATE hconcat(\
-             slider(bins, domain => [1, 6], step => 1), \
+             slider(&bins, domain => [1, 6], step => 1), \
              mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart"
         )
     };
@@ -1714,35 +1714,35 @@ const PLACES: &[Place] = &[
         "WHERE",
         "DECLARE least FLOAT64",
         ["5", "18"],
-        "slider(least, km)",
+        "slider(&least, km)",
         "FROM trips |> WHERE km >= least |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a channel",
         "DECLARE least FLOAT64",
         ["5", "18"],
-        "slider(least, km)",
+        "slider(&least, km)",
         "FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNTIF(km >= least) ORDER BY MIN(name)) AS chart",
     ),
     (
         "bin, maxbins",
         "DECLARE bins INT64",
         ["4", "9"],
-        "slider(bins, domain => [2, 12], step => 1)",
+        "slider(&bins, domain => [2, 12], step => 1)",
         "FROM trips |> AGGREGATE mark_bar(x => bin(km, maxbins => bins), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "bin, step",
         "DECLARE width FLOAT64",
         ["10", "4"],
-        "slider(width, domain => [1, 20])",
+        "slider(&width, domain => [1, 20])",
         "FROM trips |> AGGREGATE mark_bar(x => bin(km, step => width), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "timeunit, unit",
         "DECLARE unit STRING",
         ["'month'", "'week'"],
-        "radio(unit, domain => ['month', 'week'])",
+        "radio(&unit, domain => ['month', 'week'])",
         "FROM trips |> AGGREGATE mark_bar(\
          x => timeunit(CAST(day AS DATE), unit => unit), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1750,14 +1750,14 @@ const PLACES: &[Place] = &[
         "lump, n",
         "DECLARE top INT64",
         ["1", "3"],
-        "slider(top, domain => [1, 4], step => 1)",
+        "slider(&top, domain => [1, 4], step => 1)",
         "FROM trips |> AGGREGATE mark_bar(x => lump(zone, n => top), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "stack, offset",
         "DECLARE offset STRING",
         ["'zero'", "'normalize'"],
-        "radio(offset, domain => ['zero', 'normalize'])",
+        "radio(&offset, domain => ['zero', 'normalize'])",
         "FROM trips |> AGGREGATE mark_bar(\
          x => kind, y => stack(COUNT(*), offset => offset), fill => zone ORDER BY MIN(name)) AS chart",
     ),
@@ -1765,7 +1765,7 @@ const PLACES: &[Place] = &[
         "impute, value",
         "DECLARE gap INT64",
         ["0", "5"],
-        "slider(gap, domain => [0, 9], step => 1)",
+        "slider(&gap, domain => [0, 9], step => 1)",
         "FROM trips |> AGGREGATE COUNT(*) AS n GROUP BY kind, zone \
          |> CALL impute(zone, [kind], n, value => gap) \
          |> AGGREGATE mark_bar(x => zone, y => SUM(n), fill => kind ORDER BY zone, kind) AS chart",
@@ -1774,7 +1774,7 @@ const PLACES: &[Place] = &[
         "LIMIT",
         "DECLARE top INT64",
         ["5", "12"],
-        "slider(top, domain => [1, 20], step => 1)",
+        "slider(&top, domain => [1, 20], step => 1)",
         "FROM trips |> ORDER BY km DESC, name |> LIMIT top \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1782,7 +1782,7 @@ const PLACES: &[Place] = &[
         "OFFSET",
         "DECLARE skip INT64",
         ["0", "20"],
-        "slider(skip, domain => [0, 40], step => 10)",
+        "slider(&skip, domain => [0, 40], step => 10)",
         "FROM trips |> ORDER BY km DESC, name |> LIMIT 15 OFFSET skip \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1790,14 +1790,14 @@ const PLACES: &[Place] = &[
         "a named constant of a mark",
         "DECLARE label STRING",
         ["'First'", "'Second'"],
-        "radio(label, domain => ['First', 'Second'])",
+        "radio(&label, domain => ['First', 'Second'])",
         "FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNT(*), title => label ORDER BY MIN(name)) AS chart",
     ),
     (
         "an option of a constructor",
         "DECLARE size INT64",
         ["12", "20"],
-        "slider(size, domain => [8, 24], step => 1)",
+        "slider(&size, domain => [8, 24], step => 1)",
         "FROM trips |> AGGREGATE mark_bar(\
          x => zone, y => COUNT(*), title => title('Trips', font_size => size) ORDER BY MIN(name)) AS chart",
     ),
@@ -1805,7 +1805,7 @@ const PLACES: &[Place] = &[
         "a SET that reads the variable",
         "DECLARE twice FLOAT64;\nDECLARE least FLOAT64",
         ["3", "9"],
-        "slider(least, km)",
+        "slider(&least, km)",
         "SET twice = least * 2;\n\
          FROM trips |> WHERE km >= twice |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1813,7 +1813,7 @@ const PLACES: &[Place] = &[
         "a subquery",
         "DECLARE least FLOAT64",
         ["5", "24"],
-        "slider(least, km)",
+        "slider(&least, km)",
         "FROM trips |> WHERE zone IN (FROM trips |> WHERE km >= least |> SELECT zone) \
          OR kind = 'ferry' |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1821,7 +1821,7 @@ const PLACES: &[Place] = &[
         "the values of a range slider",
         "DECLARE span STRUCT<low FLOAT64, high FLOAT64>",
         ["(2, 20)", "(10, 14)"],
-        "range_slider(span, km)",
+        "range_slider(&span, km)",
         "FROM trips |> WHERE km BETWEEN span.low AND span.high \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1829,7 +1829,7 @@ const PLACES: &[Place] = &[
         "the items of a check box list",
         "DECLARE kinds ARRAY<STRING>",
         ["['bus', 'tram', 'ferry']", "['ferry']"],
-        "checkboxes(kinds, kind)",
+        "checkboxes(&kinds, kind)",
         "FROM trips |> WHERE kind IN UNNEST(kinds) \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1837,7 +1837,7 @@ const PLACES: &[Place] = &[
         "a check box, in a column that a mark reads",
         "DECLARE split BOOL",
         ["TRUE", "FALSE"],
-        "checkbox(split)",
+        "checkbox(&split)",
         "FROM trips |> EXTEND IF(split, zone, 'every zone') AS color \
          |> AGGREGATE mark_bar(x => kind, y => stack(COUNT(*)), fill => color ORDER BY MIN(name)) AS chart",
     ),
@@ -2151,12 +2151,12 @@ async fn widget_id(query: &ChartQuery) -> String {
 async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     let (_root, project, _) = project().await;
     let text = "DECLARE f SELECTION;\n\
-                FROM events |> AGGREGATE range_slider(f, v) AS first;\n\
-                FROM events |> AGGREGATE range_slider(f, v) AS second";
+                FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
+                FROM events |> AGGREGATE range_slider(&f, v) AS second";
     let first = run_part(
         &project,
         text,
-        "FROM events |> AGGREGATE range_slider(f, v) AS first",
+        "FROM events |> AGGREGATE range_slider(&f, v) AS first",
     );
     assert_eq!(widget_id(&first.await.unwrap()).await, "range_slider_1");
     let second = project.run_chart(CHART, text).await.unwrap();
@@ -2164,8 +2164,8 @@ async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     // A text of its own that a host cuts from a script after a statement, as a debugger's
     // stage is, holds every earlier call, so its ids are those of the script.
     let cut = "DECLARE f SELECTION;\n\
-               FROM events |> AGGREGATE range_slider(f, v) AS first;\n\
-               CREATE TEMP TABLE second AS (FROM events |> AGGREGATE range_slider(f, v) AS c);\n\
+               FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
+               CREATE TEMP TABLE second AS (FROM events |> AGGREGATE range_slider(&f, v) AS c);\n\
                FROM second";
     let table = project.run_chart("<part>", cut).await.unwrap();
     assert_eq!(widget_id(&table).await, "range_slider_2");
@@ -2349,9 +2349,9 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
     let text = "DECLARE brush SELECTION;\n\
                 DECLARE top INT64 DEFAULT 3;\n\
                 DECLARE floor INT64 DEFAULT 1;\n\
-                FROM events |> AGGREGATE slider(top, domain => [1, 5]) AS controls;\n\
+                FROM events |> AGGREGATE slider(&top, domain => [1, 5]) AS controls;\n\
                 FROM events |> WHERE v <= top |> AGGREGATE mark_symbol(x => v, y => k, \
-                tools => [select(brush, type => interval(channels => ['x']))]) AS points;\n\
+                tools => [select(&brush, type => interval(channels => ['x']))]) AS points;\n\
                 FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS bars;\n\
                 FROM events |> WHERE brush |> ORDER BY v;\n\
                 FROM events |> WHERE v >= floor |> ORDER BY v;\n\
@@ -2388,13 +2388,13 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
 
     // Two copies of one widget change each other, and each changes the readers of its variable.
     let text = "DECLARE top INT64 DEFAULT 3;\n\
-                FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS first;\n\
-                FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS second;\n\
+                FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS first;\n\
+                FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS second;\n\
                 FROM events |> WHERE v <= top |> ORDER BY v;\n\
                 FROM events |> WHERE v > top |> ORDER BY v";
     let queries = [
-        "FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS first",
-        "FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS second",
+        "FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS first",
+        "FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS second",
         "FROM events |> WHERE v <= top",
         "FROM events |> WHERE v > top",
     ];
@@ -2469,7 +2469,7 @@ async fn the_charts_of_an_if_follow_the_variable_of_a_widget() {
         let cells = |default: &str| {
             let declare = format!("DECLARE least INT64 DEFAULT {default};");
             vec![
-                format!("{declare}\nFROM events |> AGGREGATE slider(least, v) AS controls"),
+                format!("{declare}\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
                 format!("{declare}\n{pipes} |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"),
             ]
         };
@@ -3215,7 +3215,7 @@ const ROWS: &str = "DECLARE n INT64 DEFAULT 0;\n\
     SET sets = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
     SET latest = (FROM avenger.events |> WHERE variable = 'n' |> ORDER BY seq DESC |> LIMIT 1 \
     |> SELECT value.n);\n\
-    FROM host |> AGGREGATE slider(least, domain => [0, 5]) AS controls;\n\
+    FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
     FROM host |> WHERE v <= sets + IFNULL(latest, 0) - 1 - least + twice - quiet * 2 \
     |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
 

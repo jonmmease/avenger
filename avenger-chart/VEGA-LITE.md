@@ -139,7 +139,7 @@ A `format` pattern in a chart of avenger-sql, on labels, a text mark, or a toolt
 |---|---|---|---|
 | `bind: 'scales'`, Altair's `.interactive()` | `Navigate` | `tools => [navigate()]`, `navigate(channels => ['x'])` | A drag pans, the wheel zooms, and a double click returns to the fit |
 | `params` | `Chart.selections`, and the tools that write them | Format only | A selection is the chart's, with one clause for each plot or layer that writes it |
-| `select: {type: 'interval'}`, `encodings` | `Select` with `interval`, `IntervalSelect.channels` | `select('brush', type => interval(channels => ['x']))` | The tool names a selection that the chart declares |
+| `select: {type: 'interval'}`, `encodings` | `Select` with `interval`, `IntervalSelect.channels` | `select(&brush, type => interval(channels => ['x']))` | The tool names a selection that the chart declares |
 | `select: {type: 'point'}`, `encodings`, `toggle` | `Select` with `point`, `PointSelect.channels`, `toggle` | `type => point(channels => ['x'], toggle => TRUE)` | A click through `channels` selects the instances that share the clicked values. Without channels, it selects the clicked instance by the `keys` of its layer, `keys => ['id']` on the mark |
 | None | `Select` with `lasso` | `type => lasso(channels => ['x'])`, `type => lasso(keyed => TRUE)` | |
 | `select.resolve`: `global`, `union`, `intersect` | `Selection.resolution` | Format only | |

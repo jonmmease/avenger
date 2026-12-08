@@ -853,10 +853,13 @@ impl Parser<'_> {
             self.bump();
             name.complete(self, NAME_REF);
             self.bump();
+            self.eat(AMP);
             self.expr();
             marker.complete(self, NAMED_ARG);
             return;
         }
+        // The marker of a target, which an expression never starts with.
+        self.eat(AMP);
         self.expr();
         marker.complete(self, ARG);
     }

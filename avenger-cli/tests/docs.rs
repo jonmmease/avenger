@@ -197,7 +197,7 @@ fn style_entries_and_syntax_forms_have_pages() {
     assert_eq!(status, 0);
     assert!(
         stdout
-            .starts_with("## `checkboxes`\n\n```googlesql\ncheckboxes(target: ANY[, column: ANY]"),
+            .starts_with("## `checkboxes`\n\n```googlesql\ncheckboxes(&target: ANY[, column: ANY]"),
         "{stdout}"
     );
     assert!(

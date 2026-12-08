@@ -285,6 +285,9 @@ pub struct FormArg {
     pub arity: Arity,
     /// Whether a call gives the argument only by name.
     pub named_only: bool,
+    /// Whether the argument is the target that a call writes, which the call marks with `&`, as
+    /// the target of a widget.
+    pub writes: bool,
 }
 
 /// The arguments and the result of a form, without its mapping.
@@ -346,8 +349,12 @@ impl Signature {
         let mut args = Vec::with_capacity(self.args.len());
         for (index, arg) in self.args.iter().enumerate() {
             let sep = if index == 0 { "" } else { ", " };
-            let marker = if arg.named_only { " => " } else { ": " };
-            let core = format!("{}{marker}{}", arg.param, accept(&arg.accept));
+            let core = match (arg.named_only, arg.writes) {
+                (true, true) => format!("{} => &{}", arg.param, accept(&arg.accept)),
+                (true, false) => format!("{} => {}", arg.param, accept(&arg.accept)),
+                (false, true) => format!("&{}: {}", arg.param, accept(&arg.accept)),
+                (false, false) => format!("{}: {}", arg.param, accept(&arg.accept)),
+            };
             if arg.arity == Arity::Optional {
                 out.push('[');
             }
@@ -739,6 +746,7 @@ impl<'a> Parser<'a> {
             accept,
             arity,
             named_only,
+            writes: false,
         })
     }
 

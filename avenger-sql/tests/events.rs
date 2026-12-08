@@ -789,7 +789,7 @@ fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
 fn the_generated_ids_of_a_script_of_several_rounds_are_those_of_one_round() {
     let dots = "FROM penguins
          |> AGGREGATE mark_symbol(
-              x => bill_length_mm, y => bill_depth_mm, tools => [select(f)]
+              x => bill_length_mm, y => bill_depth_mm, tools => [select(&f)]
             ) AS chart";
     let analysis = pass::analysis(&format!(
         "DECLARE f SELECTION;
@@ -1157,7 +1157,7 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
     );
     // A variable of a schedule that asks for no rows, a variable that a script computes, and
     // the variable of a widget.
-    let slider = "FROM t |> AGGREGATE slider(level, domain => [0, 9]) AS chart;";
+    let slider = "FROM t |> AGGREGATE slider(&level, domain => [0, 9]) AS chart;";
     for (script, name) in [
         (format!("{ROWS}FROM avenger.events |> SELECT value.n"), "n"),
         (

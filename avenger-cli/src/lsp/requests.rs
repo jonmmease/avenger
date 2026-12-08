@@ -544,7 +544,7 @@ impl Server {
                 let Some(kind) = convert::token_type(highlight.highlight) else {
                     continue;
                 };
-                let modifiers = u32::from(highlight.definition);
+                let modifiers = u32::from(highlight.definition) | u32::from(highlight.written) << 1;
                 // A token of one line each, since a client need not take tokens over lines.
                 let (from, to) = (
                     usize::from(highlight.range.start()),

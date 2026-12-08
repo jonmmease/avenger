@@ -99,6 +99,11 @@ FROM t
        )
    ) WITH DEPTH AS hops
 |> JOIN reach USING (id);
+FROM t
+|> AGGREGATE layer(
+    mark_symbol(x => a, tools => [select(selection => &brush)]),
+    slider(&least, a),
+   ) AS chart;
 FROM t |> WHERE (;
 FROM t
 |> LIMIT 3
