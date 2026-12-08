@@ -260,12 +260,13 @@ mod tests {
     const RUNTIME: &str = include_str!("../quarto2/runtime/RUNTIME");
 
     /// The crates whose sources the runtime's build records: the library, the crates that read the
-    /// graphs that this avenger writes, and the crates that evaluate and draw a chart, its
-    /// widgets, its maps, and its images.
-    const TREES: [&str; 19] = [
+    /// graphs that this avenger writes and run their events, and the crates that evaluate and draw
+    /// a chart, its widgets, its maps, and its images.
+    const TREES: [&str; 21] = [
         "avenger-chart-web",
         "avenger-query-web",
         "avenger-query-graph",
+        "avenger-streaming",
         "avenger-chart-datafusion",
         "avenger-selection-datafusion",
         "avenger-datafusion-shared",
@@ -282,6 +283,7 @@ mod tests {
         "avenger-geo",
         "avenger-guides-geo",
         "avenger-image",
+        "avenger-wgpu",
     ];
 
     #[test]
