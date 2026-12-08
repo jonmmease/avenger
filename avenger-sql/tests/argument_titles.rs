@@ -107,6 +107,17 @@ fn options_that_no_channel_takes_are_an_error_at_the_options() {
 }
 
 #[test]
+fn a_null_argument_takes_no_options() {
+    let text = script(
+        DOTS,
+        "FROM t |> AGGREGATE f(s, y(NULL, title => 'X', scale => scale(zero => FALSE))) AS chart",
+    );
+    let (message, found) = error(&text);
+    assert!(message.contains("`NULL` argument"), "{message}");
+    assert_eq!(found, "title => 'X', scale => scale(zero => FALSE)");
+}
+
+#[test]
 fn a_channel_function_in_an_argument_of_a_function_of_the_library_is_an_error() {
     let (message, found) = error("FROM t |> SELECT ABS(y(x)) AS a");
     assert!(

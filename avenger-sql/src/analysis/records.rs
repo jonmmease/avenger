@@ -7,7 +7,9 @@
 //! `axis`, and `legend`. Another argument's record holds the title that the value gives as a
 //! mark's channel: a column's name, or the text of the value. An argument whose value already
 //! carries a record, as a parameter that the body passes on to another function, keeps that
-//! record.
+//! record. A `NULL` argument, and a parameter that a call leaves out with a `NULL` default, make a
+//! record that leaves unset each mark channel that shows the value, as a mark leaves its own `NULL`
+//! channel unset.
 //!
 //! A value carries the record of a parameter, of a column that carries one, of a parenthesized
 //! value that carries one, and of the first argument of a call of a function of the library that
@@ -47,6 +49,8 @@ pub(crate) struct Record {
     range: TextRange,
     /// Whether a mark's channel took the options.
     taken: bool,
+    /// Whether the argument is `NULL`, which leaves unset each mark channel that shows it.
+    null: bool,
     /// The errors of the options that a mark's channel does not take, with their helps, which
     /// the call reports at the argument after its body.
     misfits: Vec<(String, String)>,
@@ -90,15 +94,18 @@ impl Pass<'_> {
                 return Some((planned, record));
             }
             let title = self.default_title(node, "", &planned);
+            let null = null_value(&planned);
             return Some((
                 planned.clone(),
-                self.new_record(function, title, Vec::new(), range),
+                self.new_record(function, title, Vec::new(), range, null),
             ));
         };
         let value = wrapped.value.clone();
         let ranges = option_ranges(node, channel);
         let mut title = None;
         let mut carried = Vec::new();
+        // The range of each option that the argument sets.
+        let mut set = Vec::new();
         let mut ok = true;
         for (option, given) in channel.options.iter().zip(options) {
             if is_null(given) {
@@ -107,6 +114,7 @@ impl Pass<'_> {
             let at = (ranges.iter())
                 .find(|(name, _)| name.eq_ignore_ascii_case(option.name))
                 .map_or(range, |(_, at)| *at);
+            set.push(at);
             if MARK_ONLY.contains(&option.name) {
                 self.report(
                     at,
@@ -130,11 +138,20 @@ impl Pass<'_> {
         if !ok {
             return None;
         }
+        let null = null_value(&value);
+        if let (true, Some(first), Some(last)) = (null, set.first(), set.last()) {
+            self.report(
+                first.cover(*last),
+                format!("A `NULL` argument of {function} leaves unset each channel that shows it, so it takes no option in `{}(...)`", channel.name),
+            )
+            .help("give the argument a value, or leave out its options");
+            return None;
+        }
         let title = match title {
             Some(title) => title,
             None => self.default_title(node, channel.name, &value),
         };
-        let record = self.new_record(function, title, carried, range);
+        let record = self.new_record(function, title, carried, range, null);
         Some((value, record))
     }
 
@@ -161,6 +178,7 @@ impl Pass<'_> {
         title: Expr,
         options: Vec<RecordOption>,
         range: TextRange,
+        null: bool,
     ) -> usize {
         self.records.push(Record {
             function: function.to_string(),
@@ -168,9 +186,17 @@ impl Pass<'_> {
             options,
             range,
             taken: false,
+            null,
             misfits: Vec::new(),
         });
         self.records.len() - 1
+    }
+
+    /// The record of a parameter that a call of `function` at `range` leaves out with a `NULL`
+    /// default, which leaves unset each mark channel that shows the parameter.
+    pub(super) fn null_record(&mut self, function: &str, range: TextRange) -> usize {
+        let title = Expr::Literal(ScalarValue::from(""), None);
+        self.new_record(function, title, Vec::new(), range, true)
     }
 
     /// The record of the parameter `name` of the body that the pass plans.
@@ -274,6 +300,10 @@ impl Pass<'_> {
         };
         let index = record;
         let record = self.records[index].clone();
+        // A `NULL` argument leaves the channel unset, as a mark's own `NULL` channel is.
+        if record.null && !title_only {
+            return Expr::Literal(ScalarValue::Null, None);
+        }
         options[title_at].get_or_insert(record.title);
         if !title_only {
             for option in &record.options {
@@ -375,6 +405,16 @@ fn option_list(function: &ChannelFunction) -> String {
 /// Whether `expr` is the `NULL` of an option that a call leaves unset.
 fn is_null(expr: &Expr) -> bool {
     matches!(expr, Expr::Literal(ScalarValue::Null, _))
+}
+
+/// Whether `expr` is a `NULL` literal, of any type, or a cast of one.
+pub(super) fn null_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Literal(value, _) => value.is_null(),
+        Expr::Cast(cast) => null_value(&cast.expr),
+        Expr::TryCast(cast) => null_value(&cast.expr),
+        _ => false,
+    }
 }
 
 /// The range of each named argument of the call of the channel function `function` that `node`

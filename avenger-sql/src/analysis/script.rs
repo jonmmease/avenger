@@ -2655,9 +2655,19 @@ impl Pass<'_> {
             .map(|(name, planned, at)| Some((name, planned?, at)))
             .collect::<Option<_>>()?;
         let bound = self.bind(&function, args, range)?;
-        let records: Vec<(String, usize)> = (bound.iter().zip(&function.params))
-            .filter_map(|(arg, param)| Some((param.name.clone(), arg.as_ref()?.0 .1)))
-            .collect();
+        // The record of each argument, and of each parameter that the call leaves out with a `NULL`
+        // default.
+        let mut records = Vec::new();
+        for (arg, param) in bound.iter().zip(&function.params) {
+            let record = match (arg, &param.default) {
+                (Some(((_, record), _)), _) => *record,
+                (None, Some(default)) if super::records::null_value(default) => {
+                    self.null_record(&function.name, range)
+                }
+                (None, _) => continue,
+            };
+            records.push((param.name.clone(), record));
+        }
         let bound: Vec<Option<(Expr, TextRange)>> = (bound.into_iter())
             .map(|arg| arg.map(|((value, _), at)| (value, at)))
             .collect();

@@ -637,6 +637,34 @@ CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
 }
 
 #[tokio::test]
+async fn a_null_argument_leaves_the_channels_that_show_it_unset() {
+    let function =
+        "CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64, c ANY TYPE DEFAULT NULL) AS ((
+  FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v, color => c)
+));
+FROM penguins |> WHERE body_mass_g IS NOT NULL |> AGGREGATE";
+    // A parameter that the call leaves out with a `NULL` default, and a `NULL` argument, draw no
+    // legend.
+    for call in [
+        "f(island, body_mass_g)",
+        "f(island, body_mass_g, c => NULL)",
+    ] {
+        let texts = drawn(&one(&format!("{function} {call} AS chart")).await);
+        assert!(!holds(&texts, "Adelie"), "{call}: {texts:?}");
+    }
+    let texts = drawn(
+        &one(&format!(
+            "{function} f(island, body_mass_g, c => species) AS chart"
+        ))
+        .await,
+    );
+    assert!(
+        holds(&texts, "species") && holds(&texts, "Adelie"),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_box_plot_titles_its_axes_by_its_arguments() {
     let rows = "IMPORT MODULE avenger.distribution.*;
 FROM penguins |> WHERE body_mass_g IS NOT NULL";
