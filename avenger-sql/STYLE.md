@@ -43,7 +43,7 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
   OPTIONS (description = 'The names of the carriers') AS (FROM raw_carriers);
   ```
 
-- An `ALTER TABLE` stays on one line when it fits, and otherwise puts each `ALTER COLUMN` on a line of its own at column 0, followed by its comma.
+- An `ALTER TABLE` or an `ALTER VIEW` stays on one line when it fits, and otherwise puts each `ALTER COLUMN` on a line of its own at column 0, followed by its comma.
 
   ```sql
   ALTER TABLE flights

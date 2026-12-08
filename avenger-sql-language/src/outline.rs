@@ -200,11 +200,12 @@ impl Document {
                         children: Vec::new(),
                     });
                 }
-                // A SET, a constant, which belongs to a module, and an ALTER TABLE, which
-                // defines nothing, have no symbols.
+                // A SET, a constant, which belongs to a module, and an ALTER TABLE or an ALTER
+                // VIEW, which defines nothing, have no symbols.
                 ast::Stmt::SetStmt(_)
                 | ast::Stmt::CreateConstantStmt(_)
-                | ast::Stmt::AlterTableStmt(_) => {}
+                | ast::Stmt::AlterTableStmt(_)
+                | ast::Stmt::AlterViewStmt(_) => {}
             }
         }
         symbols

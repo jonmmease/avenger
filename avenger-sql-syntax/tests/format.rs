@@ -257,6 +257,7 @@ CREATE TABLE carriers (code STRING options (description = 'The two-letter IATA c
 CREATE TABLE codes (code STRING OPTIONS (description = 'A code'), n INT64) AS (FROM raw_codes);
 alter table vega_datasets.cars alter column horsepower set options (description = 'The power of the engine');
 ALTER TABLE flights ALTER COLUMN delay SET OPTIONS (description = 'The delay at arrival, in minutes, negative when early'), ALTER COLUMN carrier SET OPTIONS (description = 'The code of the carrier');
+alter view recent alter column day set options (title = 'Day'), alter column total set options (description = 'The total of the day, in dollars, of every order');
 CREATE TEMP FUNCTION cleaned(s STRING) AS (TRIM(s))",
     ),
 ];

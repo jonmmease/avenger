@@ -361,7 +361,12 @@ impl DataScript {
             | ast::Stmt::DeclareStmt(_)
             | ast::Stmt::SetStmt(_)
             | ast::Stmt::CreateConstantStmt(_) => {}
-            ast::Stmt::AlterTableStmt(alter) => self.alter_table(pass, alter),
+            ast::Stmt::AlterTableStmt(alter) => {
+                self.alter(pass, alter.path(), alter.alter_columns(), Altered::Table)
+            }
+            ast::Stmt::AlterViewStmt(alter) => {
+                self.alter(pass, alter.path(), alter.alter_columns(), Altered::View)
+            }
         }
     }
 
@@ -387,10 +392,16 @@ impl DataScript {
         self.define(pass, definition, syntax_columns(create.column_list()));
     }
 
-    /// Sets the options of the columns of an earlier table of the script, as the `ALTER COLUMN`s
-    /// of `alter` set or remove them.
-    fn alter_table(&mut self, pass: &mut Pass, alter: &ast::AlterTableStmt) {
-        let Some(path) = alter.path() else {
+    /// Sets the options of the columns of an earlier table or view of the script at `path`, as
+    /// `altered` says which it is, as the `ALTER COLUMN`s `columns` set or remove them.
+    fn alter(
+        &mut self,
+        pass: &mut Pass,
+        path: Option<ast::Path>,
+        columns: impl Iterator<Item = ast::AlterColumn>,
+        altered: Altered,
+    ) {
+        let Some(path) = path else {
             return;
         };
         let Some(names) = path.names() else {
@@ -398,25 +409,33 @@ impl DataScript {
         };
         let name = names.join(".");
         let range = path.syntax().text_range();
+        let (noun, statement) = altered.words();
+        let titled = altered.titled();
         let Some(index) = self.existing(&names, false) else {
             let message = match (self.defined.iter().flatten())
                 .any(|later| !later.target.schema && same_path(&later.target.names, &names))
             {
                 true => format!(
-                    "Table {name} is defined by a later statement of this script, and ALTER TABLE follows the statement that defines its table"
+                    "{titled} {name} is defined by a later statement of this script, and {statement} follows the statement that defines its {noun}"
                 ),
                 false => format!(
-                    "Table {name} is not a table of this script, and ALTER TABLE describes the columns of a table that an earlier statement of this script defines"
+                    "{titled} {name} is not a {noun} of this script, and {statement} describes the columns of a {noun} that an earlier statement of this script defines"
                 ),
             };
             pass.error(range, message);
             return;
         };
-        if let DefinitionKind::View { .. } = self.definitions[index].kind {
-            pass.error(
+        let view = matches!(self.definitions[index].kind, DefinitionKind::View { .. });
+        if view != (altered == Altered::View) {
+            let (other, other_statement) = match altered {
+                Altered::Table => Altered::View.words(),
+                Altered::View => Altered::Table.words(),
+            };
+            pass.report(
                 range,
-                format!("{name} is a view, and ALTER TABLE describes the columns of a table"),
-            );
+                format!("{name} is a {other}, and {statement} describes the columns of a {noun}"),
+            )
+            .help(format!("write {other_statement} {name}"));
             return;
         }
         // A statement that read the table took the descriptions of its columns before this one.
@@ -427,15 +446,15 @@ impl DataScript {
             pass.report(
                 range,
                 format!(
-                    "Table {name} is read by an earlier statement of this script, which keeps the options of its columns before this ALTER TABLE"
+                    "{titled} {name} is read by an earlier statement of this script, which keeps the options of its columns before this {statement}"
                 ),
             )
             .help(format!(
-                "put the ALTER TABLE before the first statement that reads {name}"
+                "put the {statement} before the first statement that reads {name}"
             ));
             return;
         }
-        for column in alter.alter_columns() {
+        for column in columns {
             let Some(name_ref) = column.name_ref() else {
                 continue;
             };
@@ -455,7 +474,7 @@ impl DataScript {
             let Some(column) = column else {
                 pass.error(
                     name_ref.syntax().text_range(),
-                    format!("Table {name} has no column {text}"),
+                    format!("{titled} {name} has no column {text}"),
                 );
                 continue;
             };
@@ -958,4 +977,29 @@ fn same_columns(pass: &mut Pass, name: &str, table: &SchemaRef, files: &SchemaRe
             "{difference}: LOAD DATA INTO appends files whose columns match the table's by name, with values that coerce to the types of the table's"
         ),
     );
+}
+
+/// What an `ALTER` statement of a data script changes the columns of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Altered {
+    Table,
+    View,
+}
+
+impl Altered {
+    /// The noun of what it changes, and its statement, as `table` and `ALTER TABLE`.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Altered::Table => ("table", "ALTER TABLE"),
+            Altered::View => ("view", "ALTER VIEW"),
+        }
+    }
+
+    /// The noun of what it changes at the start of a message, as `Table`.
+    fn titled(self) -> &'static str {
+        match self {
+            Altered::Table => "Table",
+            Altered::View => "View",
+        }
+    }
 }

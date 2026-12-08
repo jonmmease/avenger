@@ -36,7 +36,8 @@ pub(crate) fn reads_statement(role: Role, stmt: &SyntaxNode) -> bool {
             | CREATE_VIEW_STMT
             | CREATE_TABLE_STMT
             | CREATE_SCHEMA_STMT
-            | ALTER_TABLE_STMT,
+            | ALTER_TABLE_STMT
+            | ALTER_VIEW_STMT,
         ) => true,
         (Role::Data | Role::Script, CREATE_FUNCTION_STMT) => true,
         (Role::Module, MODULE_STMT | CREATE_FUNCTION_STMT | CREATE_CONSTANT_STMT) => true,

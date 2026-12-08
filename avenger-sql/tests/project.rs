@@ -1134,6 +1134,28 @@ CREATE VIEW totals AS (FROM orders |> AGGREGATE SUM(amount) AS total GROUP BY re
     assert!(plan.contains("The region"), "{plan}");
 }
 
+#[test]
+fn a_chart_takes_the_options_of_the_columns_of_a_view() {
+    let text = "CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['o.csv']);
+CREATE VIEW larger AS (FROM orders |> EXTEND amount * 2 AS doubled);
+ALTER VIEW larger ALTER COLUMN doubled SET OPTIONS (title = 'Twice the amount', scale = 'log')";
+    let analysis = analyze(text, &with_files(text, MemoryCatalog::new()));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let catalog = ProjectCatalog::new(Arc::new(MemoryCatalog::new()))
+        .with_analysis("data/orders.sql", &analysis);
+    // The chart's y takes the view's scale, and its title wraps the view's.
+    let plan = chart_plan(
+        "FROM larger |> AGGREGATE mark_bar(x => region, y => MAX(doubled)) AS chart",
+        &catalog,
+    );
+    assert!(plan.contains("\"log\""), "{plan}");
+    assert!(plan.contains("\"Maximum of Twice the amount\""), "{plan}");
+}
+
 /// The project catalog of [`project_catalog`], whose project has the name `my-finance`.
 fn named_catalog() -> ProjectCatalog {
     project_catalog().with_name("my-finance")

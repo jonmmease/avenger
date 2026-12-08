@@ -1298,6 +1298,18 @@ ALTER COLUMN month SET OPTIONS (title = 'Month')";
             ("month".to_string(), vec!["title"]),
         ]
     );
+    // An ALTER VIEW sets them on a column of a view, such as one that the view's query computes.
+    let text = "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);
+CREATE VIEW v AS (FROM e |> EXTEND month + 1 AS next_month);
+ALTER VIEW v ALTER COLUMN next_month SET OPTIONS (description = 'The month after', title = 'Next month', axis = FALSE)";
+    assert_eq!(
+        channel_options(text, 1),
+        [("next_month".to_string(), vec!["title", "axis"])]
+    );
+    assert_eq!(
+        column_descriptions(text, 1),
+        described(&[("next_month", "The month after")])
+    );
     // A view and a table of a query keep the options of the columns that they read, and the
     // options of a column list win over them.
     let text = "CREATE EXTERNAL TABLE e (amount FLOAT64 OPTIONS (title = 'Amount', scale = 'log'), month INT64)
@@ -1362,6 +1374,36 @@ ALTER TABLE e ALTER COLUMN day SET OPTIONS (description = 'The day')",
 ALTER TABLE v ALTER COLUMN month SET OPTIONS (description = 'The month')",
             "v",
             "v is a view, and ALTER TABLE describes the columns of a table",
+        ),
+        (
+            "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);
+ALTER VIEW e ALTER COLUMN month SET OPTIONS (description = 'The month')",
+            "e",
+            "e is a table, and ALTER VIEW describes the columns of a view",
+        ),
+        (
+            "ALTER VIEW v ALTER COLUMN month SET OPTIONS (description = 'The month');
+CREATE VIEW v AS (FROM t)",
+            "v",
+            "View v is defined by a later statement of this script, and ALTER VIEW follows the statement that defines its view",
+        ),
+        (
+            "ALTER VIEW v ALTER COLUMN month SET OPTIONS (description = 'The month')",
+            "v",
+            "View v is not a view of this script, and ALTER VIEW describes the columns of a view that an earlier statement of this script defines",
+        ),
+        (
+            "CREATE VIEW v AS (FROM t);
+ALTER VIEW v ALTER COLUMN day SET OPTIONS (description = 'The day')",
+            "day",
+            "View v has no column day",
+        ),
+        (
+            "CREATE VIEW v AS (FROM t);
+CREATE VIEW w AS (FROM v);
+ALTER VIEW v ALTER COLUMN month SET OPTIONS (description = 'The month')",
+            "v",
+            "View v is read by an earlier statement of this script, which keeps the options of its columns before this ALTER VIEW",
         ),
         (
             "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);

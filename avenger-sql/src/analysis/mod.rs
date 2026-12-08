@@ -1849,7 +1849,8 @@ impl Pass<'_> {
             // The other statements of a data script, which a script's parse reports already.
             ast::Stmt::CreateViewStmt(_)
             | ast::Stmt::CreateSchemaStmt(_)
-            | ast::Stmt::AlterTableStmt(_) => Vec::new(),
+            | ast::Stmt::AlterTableStmt(_)
+            | ast::Stmt::AlterViewStmt(_) => Vec::new(),
         }
     }
 

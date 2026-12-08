@@ -13,8 +13,8 @@
 //! depth of the operator's keyword; the items of a pipe operator's list go [`INDENT`] deeper than
 //! its `|>`; a line that starts with a binary operator, or that follows a line that ends with
 //! one, continues the chain of the line before it; and any other line that continues a pipe
-//! operator's line goes under it. Each `ALTER COLUMN` of an `ALTER TABLE` takes the depth of its
-//! statement. A line's depth is the column of its first
+//! operator's line goes under it. Each `ALTER COLUMN` of an `ALTER TABLE` or an `ALTER VIEW`
+//! takes the depth of its statement. A line's depth is the column of its first
 //! token, and of a pipe operator's line the column of its keyword, after `|> `, so that what breaks
 //! under a pipe operator's line, or under its clause's line, goes [`PIPE_STEP`] deeper than the
 //! depth of the line, and so [`INDENT`] deeper than the `|>`.
@@ -379,8 +379,9 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
     {
         return Some(base + PIPE);
     }
-    // The `ALTER COLUMN` of an `ALTER TABLE`, after the comma of the one before it, takes the
-    // depth of its statement. A column named `alter` in a list is an item of the list.
+    // The `ALTER COLUMN` of an `ALTER TABLE` or an `ALTER VIEW`, after the comma of the one
+    // before it, takes the depth of its statement. A column named `alter` in a list is an item
+    // of the list.
     if first.is_some_and(|first| is_word(text, first, "ALTER"))
         && second.is_some_and(|second| is_word(text, second, "COLUMN"))
     {

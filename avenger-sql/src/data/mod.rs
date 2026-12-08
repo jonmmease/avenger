@@ -335,8 +335,8 @@ pub struct Definition {
     pub description: Option<String>,
     /// The options of its columns that have any: those that the columns of the query of a view
     /// or of a `CREATE TABLE ... AS` carry, those of its column list and its partition columns,
-    /// and those that an `ALTER TABLE ... ALTER COLUMN ... SET OPTIONS` of its script sets or
-    /// removes.
+    /// and those that an `ALTER TABLE` or an `ALTER VIEW ... ALTER COLUMN ... SET OPTIONS` of its
+    /// script sets or removes.
     pub columns: Vec<crate::catalog::ColumnOptions>,
     /// The schema of the table: its column list, the output of its query, or the schema of its
     /// files that the catalog gives. `None` for a schema, and for a table whose statement has an
