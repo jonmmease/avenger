@@ -590,6 +590,9 @@ impl Pass<'_> {
             let Some(plan) = self.value_plan(value.clone(), definition) else {
                 continue;
             };
+            if let Some(expr) = declare.expr() {
+                (self.defaults).push((name.clone(), expr.syntax().text_range()));
+            }
             self.variables.push(Variable {
                 name: name.clone(),
                 id: id.clone(),
@@ -606,6 +609,7 @@ impl Pass<'_> {
                 immediate: false,
                 events: false,
                 enabled: None,
+                default: true,
             });
         }
         plans
@@ -711,6 +715,7 @@ impl Pass<'_> {
                     events,
                     immediate,
                     enabled: enabled.clone(),
+                    default: false,
                 });
             }
         }
@@ -1050,9 +1055,23 @@ impl Pass<'_> {
             }
         }
         let mut errors = Vec::new();
+        // A `DEFAULT` is computed once, when the script opens, so it reads nothing that changes
+        // while the script is open.
+        let defaults = std::mem::take(&mut self.defaults);
+        let default_of = |at: TextRange| {
+            (defaults.iter())
+                .find(|(_, default)| default.contains_range(at))
+                .map(|(variable, _)| variable.as_str())
+        };
+        let mut changing: Vec<(TextRange, &str, String)> = Vec::new();
         // The value of a tick before is that of a variable with a schedule.
         let previous = std::mem::take(&mut self.previous_reads);
         for (name, at) in &previous {
+            if let Some(variable) = default_of(*at) {
+                let what = format!("`avenger.previous.{name}`, which changes at each tick");
+                changing.push((*at, variable, what));
+                continue;
+            }
             if !first.iter().any(|(known, _)| known == name) {
                 errors.push((
                     *at,
@@ -1093,6 +1112,11 @@ impl Pass<'_> {
                     || widgets.iter().any(|widget| widget.target == used.range)
                     || previous.iter().any(|(_, at)| *at == used.range);
                 if variable == name && above && !declares && !assigned {
+                    if let Some(default) = default_of(used.range) {
+                        let what = format!("`{name}`, which a SET with a schedule changes");
+                        changing.push((used.range, default, what));
+                        continue;
+                    }
                     errors.push((
                         used.range,
                         format!(
@@ -1103,8 +1127,44 @@ impl Pass<'_> {
                 }
             }
         }
+        // The events, and the rows of a table with a schedule.
+        for used in &self.model.names {
+            let Some(variable) = default_of(used.range) else {
+                continue;
+            };
+            let what = match &used.definition {
+                Definition::Table { names }
+                    if names.len() == 2
+                        && (names.iter().zip(super::EVENTS))
+                            .all(|(name, part)| name.eq_ignore_ascii_case(part)) =>
+                {
+                    "`avenger.events`, which grows while the script is open".to_string()
+                }
+                Definition::Query { name, .. }
+                    if (self.scheduled.iter())
+                        .any(|table| table.name.eq_ignore_ascii_case(name)) =>
+                {
+                    format!("`{name}`, whose rows change at each tick of its schedule")
+                }
+                _ => continue,
+            };
+            changing.push((used.range, variable, what));
+        }
         for (at, message) in errors {
             self.error(at, message);
+        }
+        for (at, variable, what) in changing {
+            self.report(
+                at,
+                format!(
+                    "the `DEFAULT` of `{variable}` reads {what}, and a `DEFAULT` is computed \
+                     once, when the script opens"
+                ),
+            )
+            .help(format!(
+                "declare `{variable}` with its type and no `DEFAULT`, and give it its value with \
+                 a SET below, which follows what it reads: `SET {variable} = ...`"
+            ));
         }
     }
 

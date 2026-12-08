@@ -846,8 +846,9 @@ impl Pass<'_> {
         match self.waited_for(at) {
             Some(Untyped::Variable(name)) => format!(
                 "The statement of the {noun} `{id}` reads the variable `{name}`, and `{name}` \
-                 takes its type from this read of the events of the {noun}: give the `DECLARE` \
-                 of `{name}` a type, as `DECLARE {name} STRING DEFAULT ...`"
+                 takes its type from this read of the events of the {noun}: declare `{name}` \
+                 with a type, and read the events in a `SET`, as `DECLARE {name} STRING; SET \
+                 {name} = ...`"
             ),
             Some(Untyped::Table(name)) => format!(
                 "The statement of the {noun} `{id}` reads the table `{name}`, and the columns \
