@@ -323,7 +323,7 @@ fn window_functions_check_their_bodies_and_their_calls() {
     for argument in ["x", "CAST(x AS INT64)"] {
         assert_eq!(
             call(&format!("FROM t |> SELECT pct_change(x, {argument}) OVER (ORDER BY x)")),
-            "The argument periods of pct_change takes one value for the call: a literal, a variable, or a query parameter",
+            "The argument periods of pct_change takes one value for the call: a literal, an array of literals, a variable, or a query parameter",
             "{argument}"
         );
     }

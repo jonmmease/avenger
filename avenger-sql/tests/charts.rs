@@ -714,6 +714,29 @@ async fn the_parts_of_a_box_plot_have_roles_alone_overlaid_and_in_a_facet() {
     assert_eq!(layer_roles(&faceted), [panel.clone(), panel].concat());
 }
 
+#[tokio::test]
+async fn an_array_literal_of_a_not_aggregate_parameter_sets_a_domain() {
+    const SCALED_DOTS: &str = "CREATE TEMP AGGREGATE FUNCTION dots(v FLOAT64, \
+        d ARRAY<FLOAT64> DEFAULT NULL NOT AGGREGATE) AS ((\
+        FROM GROUP ROWS |> AGGREGATE mark_symbol(x => x(v, scale => scale(domain => d)), y => v)));";
+    let rows = "FROM penguins |> WHERE body_mass_g IS NOT NULL";
+    let given = drawn(
+        &one(&format!(
+            "{SCALED_DOTS} {rows} |> AGGREGATE dots(bill_length_mm, [0.0, 100.0]) AS chart"
+        ))
+        .await,
+    );
+    assert!(holds(&given, "100"), "{given:?}");
+    // A call that leaves out the domain fits the rows.
+    let fitted = drawn(
+        &one(&format!(
+            "{SCALED_DOTS} {rows} |> AGGREGATE dots(bill_length_mm) AS chart"
+        ))
+        .await,
+    );
+    assert!(!holds(&fitted, "100"), "{fitted:?}");
+}
+
 /// A SQL function that draws a symbol at each value `v` of the category `k`.
 const DOTS: &str = "CREATE TEMP AGGREGATE FUNCTION dots(k ANY TYPE, v FLOAT64) AS ((
   FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v)

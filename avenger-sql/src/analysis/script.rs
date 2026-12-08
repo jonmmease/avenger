@@ -2792,7 +2792,7 @@ impl Pass<'_> {
                 self.error(
                     at,
                     format!(
-                        "The argument {} of {} takes one value for the call: a literal, a variable, or a query parameter",
+                        "The argument {} of {} takes one value for the call: a literal, an array of literals, a variable, or a query parameter",
                         param.name, function.name
                     ),
                 );
@@ -4016,6 +4016,10 @@ fn name_range(stmt: &ast::Stmt) -> TextRange {
 fn one_value(value: &Expr) -> bool {
     match value {
         Expr::Literal(..) | Expr::Placeholder(_) => true,
+        // An array literal of such values, as `[0.0, 20.0]`.
+        Expr::ScalarFunction(call) if call.name() == "make_array" => {
+            call.args.iter().all(one_value)
+        }
         Expr::Cast(cast) => one_value(&cast.expr),
         Expr::TryCast(cast) => one_value(&cast.expr),
         Expr::Negative(expr) => one_value(expr),
