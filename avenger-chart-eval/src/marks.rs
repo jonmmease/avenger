@@ -11,6 +11,7 @@ use arrow::{
 use avenger_chart::{
     layer::{LayerRef, MarkType},
     proto::{self, cartesian_layer, geo_layer, polar_layer, Channel},
+    ChartError,
 };
 use avenger_color::ColorOrGradient;
 use avenger_common::{
@@ -565,8 +566,30 @@ fn rules(rows: &LayerRows) -> Result<Vec<Drawn>> {
             (true, true) => (rows.position(channel)?, rows.position(second)?),
         })
     };
-    let (x, x2) = line(Channel::X, Channel::X2, rows.size[0])?;
-    let (y, y2) = line(Channel::Y, Channel::Y2, rows.size[1])?;
+    // A rule at a value of one channel, on a band of the other channel without its partner, runs
+    // across the band, as a bar on a band key spans it.
+    let across = |channel: Channel, second: Channel, other: Channel, other2: Channel| {
+        let alone = rows.has(channel) && !rows.has(second);
+        let at_value = rows.has(other) && !rows.has(other2);
+        Ok::<_, EvalError>(alone && at_value && rows.bands(channel)?.is_some())
+    };
+    let x_across = across(Channel::X, Channel::X2, Channel::Y, Channel::Y2)?;
+    let y_across = across(Channel::Y, Channel::Y2, Channel::X, Channel::X2)?;
+    if x_across && y_across {
+        return Err(ChartError::Invalid {
+            path: rows.name.clone(),
+            reason: "a rule with `x` and `y` both on band scales needs `x2` or `y2`".to_string(),
+        }
+        .into());
+    }
+    let (x, x2) = match x_across {
+        true => span(rows, Channel::X, Channel::X2, rows.size[0])?,
+        false => line(Channel::X, Channel::X2, rows.size[0])?,
+    };
+    let (y, y2) = match y_across {
+        true => span(rows, Channel::Y, Channel::Y2, rows.size[1])?,
+        false => line(Channel::Y, Channel::Y2, rows.size[1])?,
+    };
     let (_, stroke) = rows.paint()?;
     let mark = SceneRuleMark {
         name: rows.name.clone(),
