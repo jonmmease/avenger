@@ -42,9 +42,8 @@ use datafusion::{
 pub(crate) use lowering::script_tables;
 pub use lowering::{lower, schema_name, LoweringError, Registered, Registration, ScriptTables};
 pub(crate) use options::{
-    column_list, declares_selection, description, file_options, function_options,
-    parameter_options, selection_options, set_description, ColumnDef, FileStatement,
-    FunctionOptions,
+    column_list, column_syntax, declares_selection, description, file_options, function_options,
+    parameter_options, selection_options, ColumnDef, FileStatement, FunctionOptions,
 };
 pub use options::{
     file_option, option_format, option_literals, option_places, options_description,
@@ -334,11 +333,11 @@ pub struct Definition {
     pub range: TextRange,
     /// The `description` of its options.
     pub description: Option<String>,
-    /// The descriptions of its columns, as the names of the columns and their descriptions: those
-    /// that the columns of the query of a view or of a `CREATE TABLE ... AS` carry, those of its
-    /// column list and its partition columns, and those that an `ALTER TABLE ... ALTER COLUMN
-    /// ... SET OPTIONS` of its script sets or removes.
-    pub column_descriptions: Vec<(String, String)>,
+    /// The options of its columns that have any: those that the columns of the query of a view
+    /// or of a `CREATE TABLE ... AS` carry, those of its column list and its partition columns,
+    /// and those that an `ALTER TABLE` or an `ALTER VIEW ... ALTER COLUMN ... SET OPTIONS` of its
+    /// script sets or removes.
+    pub columns: Vec<crate::catalog::ColumnOptions>,
     /// The schema of the table: its column list, the output of its query, or the schema of its
     /// files that the catalog gives. `None` for a schema, and for a table whose statement has an
     /// error that leaves its columns unknown.

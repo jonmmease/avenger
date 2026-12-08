@@ -307,6 +307,7 @@ LOAD DATA OVERWRITE carriers (code STRING NOT NULL OPTIONS (description = 'the c
 ALTER TABLE sales ALTER COLUMN amount SET OPTIONS (description = 'the amount, in dollars');
 ALTER TABLE finance.orders ALTER COLUMN day SET OPTIONS (description = 'the day'),
     ALTER COLUMN total SET OPTIONS ();
+ALTER VIEW finance.recent ALTER COLUMN day SET OPTIONS (title = 'Day');
 ";
 
 /// A query whose sources hold every form of `FROM`.
@@ -712,7 +713,7 @@ pub const REJECTED: &[(&str, &str, &str)] = &[
     ("FROM t |> AGGREGATE GROUP BY s.*", "expected a name", "*"),
     // GoogleSQL's syntax outside the subset, which avenger-sql reports as unsupported.
     (
-        "ALTER VIEW v SET OPTIONS (description = 'v')",
+        "ALTER SCHEMA s SET OPTIONS (description = 's')",
         "scripts have no ALTER statement",
         "ALTER",
     ),
@@ -1090,9 +1091,14 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "SET",
     ),
     (
-        "ALTER VIEW v ALTER COLUMN x SET OPTIONS ()",
-        "scripts have no ALTER statement",
-        "ALTER",
+        "ALTER VIEW v SET OPTIONS (description = 'v')",
+        "ALTER VIEW takes only ALTER COLUMN ... SET OPTIONS",
+        "SET",
+    ),
+    (
+        "ALTER VIEW IF EXISTS v ALTER COLUMN x SET OPTIONS ()",
+        "ALTER VIEW takes no IF EXISTS",
+        "IF EXISTS",
     ),
 ];
 
@@ -1295,6 +1301,11 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
         "ALTER TABLE t ALTER COLUMN x SET OPTIONS (description = 'x')",
         "ALTER TABLE belongs to a data script",
         "ALTER TABLE",
+    ),
+    (
+        "ALTER VIEW v ALTER COLUMN x SET OPTIONS (description = 'x')",
+        "ALTER VIEW belongs to a data script",
+        "ALTER VIEW",
     ),
 ];
 

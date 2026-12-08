@@ -67,7 +67,7 @@ async fn a_mean_of_each_key_of_each_group() {
         &format!(
             "{PENGUINS} |> AGGREGATE AVG(body_mass_g) AS `AVG(body_mass_g)` \
              GROUP BY island, species, sex \
-             |> AGGREGATE mark_bar(x => species, y => `AVG(body_mass_g)`, color => sex) AS chart \
+             |> AGGREGATE mark_bar(x => species, y => y(`AVG(body_mass_g)`, title => 'Average of body_mass_g'), color => sex) AS chart \
              GROUP BY island"
         ),
     )
@@ -109,7 +109,7 @@ async fn channel_functions_and_markers_keep_their_place() {
         ),
         &format!(
             "{PENGUINS} |> AGGREGATE AVG(body_mass_g) AS `AVG(body_mass_g)` GROUP BY species \
-             |> AGGREGATE mark_bar(x => species, y => y(`AVG(body_mass_g)`, \
+             |> AGGREGATE mark_bar(x => species, y => y(`AVG(body_mass_g)`, title => 'Average of body_mass_g', \
              axis => axis(labels => labels(angle => -45))), fill => fill(value('red'))) AS chart"
         ),
     )
@@ -201,7 +201,7 @@ async fn two_lifted_marks_and_a_layer_of_two_grains() {
             "{PENGUINS} |> AGGREGATE COUNT(*) AS `COUNT(*)` GROUP BY species \
              |> AGGREGATE mark_bar(x => species, y => `COUNT(*)`) AS chart \
              |> CROSS JOIN ({PENGUINS} |> AGGREGATE AVG(body_mass_g) AS `AVG(body_mass_g)` \
-             |> AGGREGATE mark_rule(y => `AVG(body_mass_g)`) AS r) \
+             |> AGGREGATE mark_rule(y => y(`AVG(body_mass_g)`, title => 'Average of body_mass_g')) AS r) \
              |> SELECT layer(chart, r) AS chart"
         ),
     )
@@ -221,7 +221,7 @@ async fn the_comments_before_a_query_stay_out_of_its_branches() {
             "{PENGUINS} |> AGGREGATE COUNT(*) AS `COUNT(*)` GROUP BY species \
              |> AGGREGATE mark_bar(x => species, y => `COUNT(*)`) AS chart \
              |> CROSS JOIN ({PENGUINS} |> AGGREGATE AVG(body_mass_g) AS `AVG(body_mass_g)` \
-             |> AGGREGATE mark_rule(y => `AVG(body_mass_g)`) AS r) \
+             |> AGGREGATE mark_rule(y => y(`AVG(body_mass_g)`, title => 'Average of body_mass_g')) AS r) \
              |> SELECT layer(chart, r) AS chart"
         ),
     )
@@ -276,7 +276,7 @@ async fn the_where_modifier_selects_the_rows_of_a_mark_before_its_channels() {
         &format!(
             "{PENGUINS} |> WHERE sex = 'MALE' \
              |> AGGREGATE AVG(body_mass_g) AS `AVG(body_mass_g)` GROUP BY island, species \
-             |> AGGREGATE mark_bar(x => species, y => `AVG(body_mass_g)`) AS chart GROUP BY island \
+             |> AGGREGATE mark_bar(x => species, y => y(`AVG(body_mass_g)`, title => 'Average of body_mass_g')) AS chart GROUP BY island \
              |> ORDER BY island"
         ),
     )
@@ -1200,4 +1200,20 @@ async fn a_mark_windows_call_checks_a_variable_of_its_values() {
         message.contains("`start` takes one of 'zero', 'one'"),
         "{message}"
     );
+}
+
+#[tokio::test]
+async fn a_lifted_call_of_a_column_with_options_plans_the_charts_of_its_stages() {
+    // The column of the stage keeps the record of the call, so the printout writes no title.
+    let table = "CREATE TEMP TABLE p (species STRING, mass FLOAT64 OPTIONS (title = 'Body mass', \
+                 scale = scale(zero => FALSE))) AS (FROM penguins |> WHERE body_mass_g IS NOT NULL \
+                 |> SELECT species, body_mass_g);";
+    same(
+        &format!("{table}\nFROM p |> AGGREGATE mark_bar(x => species, y => AVG(mass)) AS chart"),
+        &format!(
+            "{table}\nFROM p |> AGGREGATE AVG(mass) AS `AVG(mass)` GROUP BY species \
+             |> AGGREGATE mark_bar(x => species, y => `AVG(mass)`) AS chart"
+        ),
+    )
+    .await;
 }

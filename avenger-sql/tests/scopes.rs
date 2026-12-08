@@ -583,8 +583,8 @@ fn described_catalog() -> MemoryCatalog {
         file: "data/tables.av.sql".to_string(),
         range: avenger_sql_syntax::TextRange::default(),
         description: None,
-        column_descriptions: (columns.iter())
-            .map(|(name, text)| (name.to_string(), text.to_string()))
+        columns: (columns.iter())
+            .map(|(name, text)| avenger_sql::catalog::ColumnOptions::described(name, text))
             .collect(),
     };
     pass::catalog()

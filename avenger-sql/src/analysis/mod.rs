@@ -346,8 +346,9 @@ pub(crate) struct ScheduledTable {
     /// Whether the statement gives the columns of the table. A read of a table without them
     /// has an error at the statement, and none of its own.
     typed: bool,
-    /// The descriptions of the columns of its column list.
-    descriptions: Vec<(String, String)>,
+    /// The descriptions of the columns of its column list, which takes no other option of a
+    /// column.
+    options: Vec<crate::catalog::ColumnOptions>,
     now: Arc<dyn datafusion::catalog::TableProvider>,
     previous: Arc<dyn datafusion::catalog::TableProvider>,
 }
@@ -384,8 +385,14 @@ fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
         let columns: Vec<_> = (list.iter())
             .flat_map(|list| crate::data::column_list(list, &mut Vec::new()))
             .collect();
-        let descriptions = (columns.iter())
-            .filter_map(|column| Some((column.field.name().clone(), column.description.clone()?)))
+        let options = (columns.iter())
+            .filter_map(|column| {
+                let description = column.description.as_deref()?;
+                Some(crate::catalog::ColumnOptions::described(
+                    column.field.name(),
+                    description,
+                ))
+            })
             .collect();
         let fields: Vec<_> = (columns.into_iter())
             .map(|column| column.field.with_nullable(true))
@@ -398,7 +405,7 @@ fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
             statement,
             definition: path.syntax().text_range(),
             typed: list.is_some(),
-            descriptions,
+            options,
             now: rows(Tick::Now),
             previous: rows(Tick::Previous),
             name,
@@ -1636,6 +1643,9 @@ pub(crate) struct Pass<'a> {
     /// The record of each parameter of the body of the function that the pass inlines, by its
     /// name, beside `params`.
     param_records: Vec<(String, usize)>,
+    /// The number of the bodies of SQL functions that the pass plans, one inside another, in
+    /// which no call wraps a title.
+    bodies: usize,
     /// The records of the arguments of the calls of SQL functions, which a record's index names.
     records: Vec<records::Record>,
     /// The keys of the imports of the modules whose bodies the pass plans, innermost last. A
@@ -1761,6 +1771,7 @@ impl<'a> Pass<'a> {
             resolved: script::Resolved::default(),
             params: Vec::new(),
             param_records: Vec::new(),
+            bodies: 0,
             records: Vec::new(),
             module_context: Vec::new(),
             importing: Vec::new(),
@@ -1838,7 +1849,8 @@ impl Pass<'_> {
             // The other statements of a data script, which a script's parse reports already.
             ast::Stmt::CreateViewStmt(_)
             | ast::Stmt::CreateSchemaStmt(_)
-            | ast::Stmt::AlterTableStmt(_) => Vec::new(),
+            | ast::Stmt::AlterTableStmt(_)
+            | ast::Stmt::AlterViewStmt(_) => Vec::new(),
         }
     }
 

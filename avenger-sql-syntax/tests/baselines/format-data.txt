@@ -71,4 +71,7 @@ ALTER COLUMN delay SET OPTIONS (
     description = 'The delay at arrival, in minutes, negative when early',
 ),
 ALTER COLUMN carrier SET OPTIONS (description = 'The code of the carrier');
+ALTER VIEW recent
+ALTER COLUMN day SET OPTIONS (title = 'Day'),
+ALTER COLUMN total SET OPTIONS (description = 'The total of the day, in dollars, of every order');
 CREATE TEMP FUNCTION cleaned(s STRING) AS (trim(s))

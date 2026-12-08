@@ -234,6 +234,16 @@ impl Validator {
                     .help(IN_DATA_SCRIPT);
                 }
             }
+            ALTER_VIEW_STMT if !self.in_data => {
+                if let Some(range) = tokens_range(node, &[ALTER_KW], VIEW_KW) {
+                    self.error(
+                        DiagnosticCode::Unsupported,
+                        range,
+                        "ALTER VIEW belongs to a data script",
+                    )
+                    .help(IN_DATA_SCRIPT);
+                }
+            }
             PARAMETER => self.parameter(cast::<ast::Parameter>(node)),
             CALLER_WINDOW => self.caller_window(cast::<ast::CallerWindow>(node)),
             TABLE_TYPE => self.table_type(node),

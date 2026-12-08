@@ -8,7 +8,11 @@ FROM (
         |> SELECT `island`, `species`, `AVG(body_mass_g)`
         |> AGGREGATE mark_symbol(
             x => x(`species`, title => 'Species', axis => axis(grid => FALSE)),
-            y => y(`AVG(body_mass_g)`, scale => scale(zero => FALSE)),
+            y => y(
+                `AVG(body_mass_g)`,
+                title => 'Average of body_mass_g',
+                scale => scale(zero => FALSE),
+            ),
             color => `species`,
            ) AS __mark
            GROUP BY `island`

@@ -118,6 +118,10 @@ fn the_table_of_options_holds_the_options_of_files_tables_and_selections() {
             "compression",
             "hive_partition_uri_prefix",
             "description",
+            "title",
+            "scale",
+            "axis",
+            "legend",
             "mark_window",
             "order_by",
             "mark_title",
@@ -986,7 +990,7 @@ fn a_memory_catalog_holds_schemas_and_definitions() {
         file: "data/sources.sql".to_string(),
         range: TextRange::new(0.into(), 10.into()),
         description: Some("Sales".to_string()),
-        column_descriptions: Vec::new(),
+        columns: Vec::new(),
     };
     let catalog = MemoryCatalog::new()
         .with_schema(&["finance", "orders"], sales())
@@ -1177,7 +1181,9 @@ CREATE VIEW v AS (FROM m.everything())";
 fn column_descriptions(text: &str, index: usize) -> Vec<(String, String)> {
     let analysis = analyze(text);
     assert_ok(&analysis);
-    analysis.definitions[index].column_descriptions.clone()
+    (analysis.definitions[index].columns.iter())
+        .filter_map(|column| Some((column.name.clone(), column.description.clone()?)))
+        .collect()
 }
 
 fn described(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -1244,6 +1250,105 @@ ALTER TABLE w ALTER COLUMN a SET OPTIONS (description = NULL)";
     assert_eq!(column_descriptions(text, 0), described(&[]));
 }
 
+/// The options of a channel function that the columns of the definition of `text` at `index` set,
+/// as each column's name and the names of its options, with `title` first when it is set.
+fn channel_options(text: &str, index: usize) -> Vec<(String, Vec<&'static str>)> {
+    let analysis = analyze(text);
+    assert_ok(&analysis);
+    (analysis.definitions[index].columns.iter())
+        .map(|column| {
+            let title = column.title.as_ref().map(|_| "title");
+            let names = title
+                .into_iter()
+                .chain(column.options.iter().map(|(name, _)| *name));
+            (column.name.clone(), names.collect::<Vec<_>>())
+        })
+        .filter(|(_, names)| !names.is_empty())
+        .collect()
+}
+
+#[test]
+fn a_column_takes_the_title_and_the_options_of_a_channel() {
+    // A column list sets them, as a channel function takes them, with a shorthand too.
+    let text = "CREATE EXTERNAL TABLE e (
+  region STRING OPTIONS (title = 'Region', legend = legend(orient => 'bottom')),
+  month INT64 OPTIONS (axis = FALSE),
+  amount FLOAT64 OPTIONS (description = 'The amount', title = 'Amount', scale = scale(type => 'log'), axis = axis(grid => FALSE)),
+  rate FLOAT64 OPTIONS (scale = 'log')
+) OPTIONS (format = 'CSV', uris = ['e.csv'])";
+    assert_eq!(
+        channel_options(text, 0),
+        [
+            ("region".to_string(), vec!["title", "legend"]),
+            ("month".to_string(), vec!["axis"]),
+            ("amount".to_string(), vec!["title", "scale", "axis"]),
+            ("rate".to_string(), vec!["scale"]),
+        ]
+    );
+    // An ALTER sets the options that it names, keeps the others, and `NULL` removes one.
+    let text = "CREATE EXTERNAL TABLE e (amount FLOAT64 OPTIONS (title = 'Amount', scale = 'log'), month INT64)
+OPTIONS (format = 'CSV', uris = ['e.csv']);
+ALTER TABLE e
+ALTER COLUMN amount SET OPTIONS (scale = NULL, axis = FALSE),
+ALTER COLUMN month SET OPTIONS (title = 'Month')";
+    assert_eq!(
+        channel_options(text, 0),
+        [
+            ("amount".to_string(), vec!["title", "axis"]),
+            ("month".to_string(), vec!["title"]),
+        ]
+    );
+    // An ALTER VIEW sets them on a column of a view, such as one that the view's query computes.
+    let text = "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);
+CREATE VIEW v AS (FROM e |> EXTEND month + 1 AS next_month);
+ALTER VIEW v ALTER COLUMN next_month SET OPTIONS (description = 'The month after', title = 'Next month', axis = FALSE)";
+    assert_eq!(
+        channel_options(text, 1),
+        [("next_month".to_string(), vec!["title", "axis"])]
+    );
+    assert_eq!(
+        column_descriptions(text, 1),
+        described(&[("next_month", "The month after")])
+    );
+    // A view and a table of a query keep the options of the columns that they read, and the
+    // options of a column list win over them.
+    let text = "CREATE EXTERNAL TABLE e (amount FLOAT64 OPTIONS (title = 'Amount', scale = 'log'), month INT64)
+OPTIONS (format = 'CSV', uris = ['e.csv']);
+CREATE VIEW v AS (FROM e |> SELECT amount AS total, month);
+CREATE TABLE w (total FLOAT64 OPTIONS (axis = FALSE), month INT64 OPTIONS (title = 'Month')) AS (FROM e |> SELECT amount, month)";
+    assert_eq!(
+        channel_options(text, 1),
+        [("total".to_string(), vec!["title", "scale"])]
+    );
+    assert_eq!(
+        channel_options(text, 2),
+        [
+            ("total".to_string(), vec!["title", "axis", "scale"]),
+            ("month".to_string(), vec!["title"]),
+        ]
+    );
+}
+
+#[test]
+fn the_value_of_an_option_of_a_column_is_one_that_its_channel_option_takes() {
+    let cases: &[(&str, &str)] = &[
+        ("scale = 'lgo'", "'lgo'"),
+        ("axis = legend(orient => 'bottom')", "legend"),
+        ("scale = scale(domain => [month, 1])", "month"),
+    ];
+    for (option, at) in cases {
+        let text = format!(
+            "CREATE EXTERNAL TABLE e (amount FLOAT64 OPTIONS ({option}), month INT64) OPTIONS (format = 'CSV', uris = ['e.csv'])"
+        );
+        let analysis = analyze(&text);
+        let found = errors(&text, &analysis);
+        assert!(
+            found.iter().any(|(text, _)| text == at),
+            "{option}: {found:?}"
+        );
+    }
+}
+
 #[test]
 fn an_alter_describes_a_column_of_an_earlier_table_of_its_script() {
     let cases: &[(&str, &str, &str)] = &[
@@ -1272,6 +1377,18 @@ ALTER TABLE v ALTER COLUMN month SET OPTIONS (description = 'The month')",
         ),
         (
             "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);
+ALTER VIEW e ALTER COLUMN month SET OPTIONS (description = 'The month')",
+            "e",
+            "e is a table, and ALTER VIEW describes the columns of a view",
+        ),
+        (
+            "CREATE VIEW v AS (FROM t);
+ALTER VIEW v ALTER COLUMN day SET OPTIONS (description = 'The day')",
+            "day",
+            "View v has no column day",
+        ),
+        (
+            "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);
 ALTER TABLE e ALTER COLUMN month SET OPTIONS (resolution = 'union')",
             "resolution",
             "resolution is an option of a DECLARE ... SELECTION",
@@ -1281,7 +1398,7 @@ ALTER TABLE e ALTER COLUMN month SET OPTIONS (resolution = 'union')",
 CREATE VIEW v AS (FROM e);
 ALTER TABLE e ALTER COLUMN month SET OPTIONS (description = 'The month')",
             "e",
-            "Table e is read by an earlier statement of this script, which keeps the descriptions of its columns before this ALTER TABLE",
+            "Table e is read by an earlier statement of this script, which keeps the options of its columns before this ALTER TABLE",
         ),
         // A read before an append reads the table that the ALTER describes.
         (
@@ -1290,13 +1407,13 @@ CREATE VIEW v AS (FROM l);
 LOAD DATA INTO l FROM FILES (format = 'CSV', uris = ['m.csv']);
 ALTER TABLE l ALTER COLUMN month SET OPTIONS (description = 'The month')",
             "l",
-            "Table l is read by an earlier statement of this script, which keeps the descriptions of its columns before this ALTER TABLE",
+            "Table l is read by an earlier statement of this script, which keeps the options of its columns before this ALTER TABLE",
         ),
         (
             "LOAD DATA OVERWRITE l FROM FILES (format = 'CSV', uris = ['l.csv']);
 LOAD DATA INTO l (region STRING OPTIONS (description = 'x'), month INT64, amount FLOAT64) FROM FILES (format = 'CSV', uris = ['m.csv'])",
             "OPTIONS (description = 'x')",
-            "LOAD DATA INTO l appends to the table of an earlier statement, which gives the descriptions of its columns",
+            "LOAD DATA INTO l appends to the table of an earlier statement, which gives the options of its columns",
         ),
     ];
     for (text, at, message) in cases {

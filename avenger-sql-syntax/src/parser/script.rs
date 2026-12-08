@@ -13,7 +13,8 @@
 
 use super::Parser;
 use crate::{
-    ast::FunctionKind, diagnostic::DiagnosticCode, Expected, NameRole, Role, SyntaxKind::*,
+    ast::FunctionKind, diagnostic::DiagnosticCode, Expected, NameRole, Role, SyntaxKind,
+    SyntaxKind::*,
 };
 
 /// The first keywords of GoogleSQL's statements that avenger-sql doesn't run: procedural
@@ -60,15 +61,16 @@ const SCRIPT_HOLDS: &str =
 
 /// The help of a statement that a data script doesn't hold.
 const DATA_SCRIPT_HOLDS: &str =
-    "a data script holds CREATE EXTERNAL TABLE, LOAD DATA, CREATE VIEW, CREATE TABLE ... AS, CREATE SCHEMA, CREATE TEMP FUNCTION and IMPORT MODULE";
+    "a data script holds CREATE EXTERNAL TABLE, LOAD DATA, CREATE VIEW, CREATE TABLE ... AS, CREATE SCHEMA, ALTER TABLE, ALTER VIEW, CREATE TEMP FUNCTION and IMPORT MODULE";
 
-/// The help of GoogleSQL's actions of an `ALTER TABLE` that a data script doesn't take.
-const ALTER_TABLE_FORM: &str =
-    "a data script describes the column of a table with `ALTER TABLE t ALTER COLUMN x SET OPTIONS (description = '...')`, and changes the table in its definition";
+/// The help of GoogleSQL's actions of an `ALTER TABLE` or an `ALTER VIEW` that a data script
+/// doesn't take.
+const ALTER_FORM: &str =
+    "a data script describes the column of a table with `ALTER TABLE t ALTER COLUMN x SET OPTIONS (description = '...')`, and of a view with `ALTER VIEW`, and changes the table or the view in its definition";
 
-/// The help of `IF EXISTS` in an `ALTER TABLE`.
-const ALTER_TABLE_TABLE: &str =
-    "an ALTER TABLE changes a table that its script defines, and a column of the table";
+/// The help of `IF EXISTS` in an `ALTER TABLE` or an `ALTER VIEW`.
+const ALTER_EXISTS: &str =
+    "an ALTER TABLE or an ALTER VIEW changes a table or a view that its script defines, and a column of it";
 
 /// An example of the options of a table's files, for the help of a missing `OPTIONS` or `FROM
 /// FILES`.
@@ -200,9 +202,13 @@ impl Parser<'_> {
         if self.at_keyword("CREATE") {
             return Some(self.create());
         }
-        // `ALTER TABLE` belongs to a data script, and the validation pass reports it elsewhere.
+        // `ALTER TABLE` and `ALTER VIEW` belong to a data script, and the validation pass
+        // reports them elsewhere.
         if self.at_data_keywords(&["ALTER", "TABLE"], false) {
-            return Some(self.alter_table());
+            return Some(self.alter("TABLE", ALTER_TABLE_STMT));
+        }
+        if self.at_data_keywords(&["ALTER", "VIEW"], false) {
+            return Some(self.alter("VIEW", ALTER_VIEW_STMT));
         }
         // A statement of GoogleSQL's that avenger-sql doesn't run, with or without a label.
         let labeled = self.nth(0) == WORD && self.nth(1) == COLON;
@@ -940,24 +946,28 @@ impl Parser<'_> {
         marker.complete(self, COLUMN_DEF);
     }
 
-    /// `ALTER TABLE name ALTER COLUMN column SET OPTIONS (...), ...`, the one form of GoogleSQL's
-    /// `ALTER` statements that a data script takes. Its other actions, and its `IF EXISTS`, are
-    /// GoogleSQL's syntax outside the subset.
-    fn alter_table(&mut self) -> super::CompletedMarker {
+    /// `ALTER TABLE name ALTER COLUMN column SET OPTIONS (...), ...`, or the same of `ALTER VIEW`,
+    /// as `object` is `TABLE` or `VIEW`, the node of the kind `kind`: the forms of GoogleSQL's
+    /// `ALTER` statements that a data script takes. Their other actions, and their `IF EXISTS`,
+    /// are GoogleSQL's syntax outside the subset.
+    fn alter(&mut self, object: &str, kind: SyntaxKind) -> super::CompletedMarker {
         let marker = self.start();
         self.bump_keyword();
         self.bump_keyword();
         if self.keyword_at(0, "IF") && self.keyword_at(1, "EXISTS") {
-            self.unsupported_tokens(2, "avenger-sql's ALTER TABLE takes no IF EXISTS")
-                .help(ALTER_TABLE_TABLE);
+            self.unsupported_tokens(
+                2,
+                format!("avenger-sql's ALTER {object} takes no IF EXISTS"),
+            )
+            .help(ALTER_EXISTS);
         }
         self.record_name(NameRole::Table);
         if !self.table_path() {
             self.skip_until(|p| p.current() == SEMICOLON);
-            return marker.complete(self, ALTER_TABLE_STMT);
+            return marker.complete(self, kind);
         }
         loop {
-            if !self.alter_column() {
+            if !self.alter_column(object) {
                 self.skip_until(|p| p.current() == SEMICOLON);
                 break;
             }
@@ -965,12 +975,13 @@ impl Parser<'_> {
                 break;
             }
         }
-        marker.complete(self, ALTER_TABLE_STMT)
+        marker.complete(self, kind)
     }
 
     /// `ALTER COLUMN column SET OPTIONS (...)`, or an error at another action of an `ALTER
-    /// TABLE`. Returns whether it read the action.
-    fn alter_column(&mut self) -> bool {
+    /// TABLE` or an `ALTER VIEW`, as `object` is `TABLE` or `VIEW`. Returns whether it read the
+    /// action.
+    fn alter_column(&mut self, object: &str) -> bool {
         if !self.at_keywords(&["ALTER", "COLUMN"]) {
             if self.at_eof() || self.current() == SEMICOLON {
                 self.error_expected("`ALTER COLUMN`");
@@ -979,9 +990,9 @@ impl Parser<'_> {
                 self.error(
                     DiagnosticCode::Unsupported,
                     range,
-                    "avenger-sql's ALTER TABLE takes only ALTER COLUMN ... SET OPTIONS",
+                    format!("avenger-sql's ALTER {object} takes only ALTER COLUMN ... SET OPTIONS"),
                 )
-                .help(ALTER_TABLE_FORM);
+                .help(ALTER_FORM);
             }
             return false;
         }
@@ -990,7 +1001,7 @@ impl Parser<'_> {
         self.bump_keyword();
         if self.keyword_at(0, "IF") && self.keyword_at(1, "EXISTS") {
             self.unsupported_tokens(2, "avenger-sql's ALTER COLUMN takes no IF EXISTS")
-                .help(ALTER_TABLE_TABLE);
+                .help(ALTER_EXISTS);
         }
         self.name_ref(NameRole::Column);
         if !(self.at_keyword("SET") && self.keyword_at(1, "OPTIONS")) {
@@ -1003,7 +1014,7 @@ impl Parser<'_> {
                     range,
                     "avenger-sql's ALTER COLUMN takes only SET OPTIONS",
                 )
-                .help(ALTER_TABLE_FORM);
+                .help(ALTER_FORM);
             }
             marker.complete(self, ALTER_COLUMN);
             return false;

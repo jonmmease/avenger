@@ -872,3 +872,237 @@ FROM penguins |> WHERE body_mass_g IS NOT NULL";
     assert_eq!(count(&texts, "Body mass"), 1, "{texts:?}");
     assert!(!holds(&texts, "0"), "{texts:?}");
 }
+
+/// A table of the species and the body masses of the penguins, whose column `mass` takes the
+/// options `options`.
+fn masses(options: &str) -> String {
+    format!(
+        "CREATE TEMP TABLE p (species STRING, mass FLOAT64{options}) AS (
+  FROM penguins |> WHERE body_mass_g IS NOT NULL |> SELECT species, body_mass_g
+);"
+    )
+}
+
+/// The options of the column `mass` that the tests of column options set.
+const MASS_OPTIONS: &str = " OPTIONS (title = 'Body mass', scale = scale(zero => FALSE), \
+axis = axis(orient => 'right'))";
+
+#[tokio::test]
+async fn the_options_of_a_column_reach_the_channel_that_shows_it() {
+    // A mark's channel takes the title and the options of its column as its own.
+    let column = one(&format!(
+        "{}\nFROM p |> AGGREGATE mark_symbol(x => species, y => mass) AS chart",
+        masses(MASS_OPTIONS)
+    ))
+    .await;
+    let code = one(&format!(
+        "{}\nFROM p |> AGGREGATE mark_symbol(x => species, y => y(mass, title => 'Body mass', \
+         scale => scale(zero => FALSE), axis => axis(orient => 'right'))) AS chart",
+        masses("")
+    ))
+    .await;
+    assert_eq!(column.message(), code.message());
+    let texts = drawn(&column);
+    assert!(
+        holds(&texts, "Body mass") && !holds(&texts, "mass"),
+        "{texts:?}"
+    );
+    // A shorthand of a channel option.
+    let log = one(&format!(
+        "{}\nFROM p |> AGGREGATE mark_symbol(x => species, y => mass) AS chart",
+        masses(" OPTIONS (scale = 'log')")
+    ))
+    .await;
+    let code = one(&format!(
+        "{}\nFROM p |> AGGREGATE mark_symbol(x => species, y => y(mass, scale => 'log')) AS chart",
+        masses("")
+    ))
+    .await;
+    assert_eq!(log.message(), code.message());
+}
+
+#[tokio::test]
+async fn a_mark_skips_the_options_of_a_column_that_its_channel_does_not_take() {
+    // `x` takes no legend, and `color` takes the legend.
+    let table =
+        "CREATE TEMP TABLE p (species STRING OPTIONS (legend = legend(orient => 'bottom')), \
+mass FLOAT64) AS (FROM penguins |> WHERE body_mass_g IS NOT NULL |> SELECT species, body_mass_g);";
+    let column = one(&format!(
+        "{table}\nFROM p |> AGGREGATE mark_symbol(x => species, y => mass, color => species) AS chart"
+    ))
+    .await;
+    let code = one(&format!(
+        "{}\nFROM p |> AGGREGATE mark_symbol(x => species, y => mass, \
+         color => color(species, legend => legend(orient => 'bottom'))) AS chart",
+        masses("")
+    ))
+    .await;
+    assert_eq!(column.message(), code.message());
+}
+
+#[tokio::test]
+async fn the_options_of_a_mark_and_of_an_argument_win_over_the_options_of_a_column() {
+    let table = masses(MASS_OPTIONS);
+    // A mark's own title wins, and the column gives the rest.
+    let mark = one(&format!(
+        "{table}\nFROM p |> AGGREGATE mark_symbol(x => species, y => y(mass, title => 'Mine')) AS chart"
+    ))
+    .await;
+    let code = one(&format!(
+        "{}\nFROM p |> AGGREGATE mark_symbol(x => species, y => y(mass, title => 'Mine', \
+         scale => scale(zero => FALSE), axis => axis(orient => 'right'))) AS chart",
+        masses("")
+    ))
+    .await;
+    assert_eq!(mark.message(), code.message());
+    // An argument's title wins, and the column gives the rest through the function's body.
+    let argument = one(&format!(
+        "{DOTS}\n{table}\nFROM p |> AGGREGATE dots(species, y(mass, title => 'Mine')) AS chart"
+    ))
+    .await;
+    assert_eq!(drawn(&argument), drawn(&mark));
+    // A column's title reaches the body through an argument without a channel function.
+    let texts = drawn(
+        &one(&format!(
+            "{DOTS}\n{table}\nFROM p |> AGGREGATE dots(species, mass) AS chart"
+        ))
+        .await,
+    );
+    assert!(holds(&texts, "Body mass"), "{texts:?}");
+}
+
+#[tokio::test]
+async fn a_set_operation_keeps_the_options_that_its_inputs_agree_on() {
+    let chart = |table: String| async move {
+        drawn(
+            &one(&format!(
+                "{table}\nCREATE TEMP TABLE q (species STRING, mass FLOAT64{MASS_OPTIONS}) AS (FROM p);
+FROM p |> UNION ALL (FROM q) |> AGGREGATE mark_symbol(x => species, y => mass) AS chart"
+            ))
+            .await,
+        )
+    };
+    let texts = chart(masses(MASS_OPTIONS)).await;
+    assert!(holds(&texts, "Body mass"), "{texts:?}");
+    // An input without the options gives none.
+    let texts = chart(masses("")).await;
+    assert!(
+        holds(&texts, "mass") && !holds(&texts, "Body mass"),
+        "{texts:?}"
+    );
+    // The branches of a pipe `IF` agree, as the inputs of a set operation do.
+    let texts = drawn(
+        &one(&format!(
+            "{}
+DECLARE heavy BOOL DEFAULT TRUE;
+FROM p |> IF heavy THEN (|> WHERE mass > 4000) ELSE (|> WHERE mass <= 4000)
+|> AGGREGATE mark_symbol(x => species, y => mass) AS chart",
+            masses(MASS_OPTIONS)
+        ))
+        .await,
+    );
+    assert!(holds(&texts, "Body mass"), "{texts:?}");
+}
+
+#[tokio::test]
+async fn a_worded_call_titles_its_channel_by_its_argument() {
+    for (call, title) in [
+        ("AVG(body_mass_g)", "Average of body_mass_g"),
+        ("MIN(body_mass_g)", "Minimum of body_mass_g"),
+        ("MAX(body_mass_g)", "Maximum of body_mass_g"),
+        ("SUM(body_mass_g)", "Sum of body_mass_g"),
+        ("COUNT(body_mass_g)", "Count of body_mass_g"),
+        ("PERCENTILE_CONT(body_mass_g, 0.5)", "Median of body_mass_g"),
+        (
+            "PERCENTILE_CONT(body_mass_g, 0.9)",
+            "90th percentile of body_mass_g",
+        ),
+        (
+            "PERCENTILE_DISC(body_mass_g, 0.01)",
+            "1st percentile of body_mass_g",
+        ),
+        // The argument that titles a call.
+        ("stack(SUM(body_mass_g))", "Sum of body_mass_g"),
+        // A call whose clauses change what it summarizes, `COUNT(*)`, and a call of arithmetic
+        // keep their text.
+        ("COUNT(DISTINCT island)", "COUNT(DISTINCT island)"),
+        ("COUNT(*)", "COUNT(*)"),
+        ("AVG(body_mass_g / 1000)", "AVG(body_mass_g / 1000)"),
+    ] {
+        let texts = drawn(
+            &one(&format!(
+                "FROM penguins |> WHERE body_mass_g IS NOT NULL \
+                 |> AGGREGATE mark_bar(x => species, y => {call}) AS chart"
+            ))
+            .await,
+        );
+        assert!(holds(&texts, title), "{call}: {texts:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_worded_call_wraps_the_title_of_a_column_and_passes_its_options_when_it_keeps_its_scale()
+{
+    let table = masses(MASS_OPTIONS);
+    let chart = |channel: &str| {
+        let query = format!(
+            "{table}\nFROM p |> AGGREGATE mark_symbol(x => species, y => {channel}) AS chart"
+        );
+        async move { one(&query).await.message().clone() }
+    };
+    // `AVG` keeps the scale of its argument, and `SUM` passes only the title.
+    assert_eq!(
+        chart("AVG(mass)").await,
+        chart(
+            "y(AVG(mass), title => 'Average of Body mass', scale => scale(zero => FALSE), \
+             axis => axis(orient => 'right'))"
+        )
+        .await
+    );
+    assert_eq!(
+        chart("SUM(mass)").await,
+        chart("y(SUM(mass), title => 'Sum of Body mass')").await
+    );
+    // A call with a `WHERE` modifier keeps its text and passes the options on.
+    assert_eq!(
+        chart("MIN(mass WHERE mass > 0)").await,
+        chart(
+            "y(MIN(mass WHERE mass > 0), scale => scale(zero => FALSE), \
+             axis => axis(orient => 'right'))"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn an_alias_names_a_plain_column_and_keeps_the_title_of_a_titled_one() {
+    let staged = |table: String| async move {
+        drawn(
+            &one(&format!(
+                "{table}\nFROM p |> AGGREGATE AVG(mass) AS m GROUP BY species \
+                 |> AGGREGATE mark_bar(x => species, y => m) AS chart"
+            ))
+            .await,
+        )
+    };
+    let texts = staged(masses("")).await;
+    assert!(
+        holds(&texts, "m") && !holds(&texts, "Average of mass"),
+        "{texts:?}"
+    );
+    let texts = staged(masses(MASS_OPTIONS)).await;
+    assert!(holds(&texts, "Average of Body mass"), "{texts:?}");
+    // A worded call of the column of a stage wraps its title.
+    let texts = drawn(
+        &one(&format!(
+            "{}\nFROM p |> AGGREGATE AVG(mass) AS m GROUP BY species \
+             |> AGGREGATE mark_rule(y => MAX(m)) AS chart",
+            masses(MASS_OPTIONS)
+        ))
+        .await,
+    );
+    assert!(
+        holds(&texts, "Maximum of Average of Body mass"),
+        "{texts:?}"
+    );
+}

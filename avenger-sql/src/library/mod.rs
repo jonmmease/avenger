@@ -640,9 +640,22 @@ pub struct Function {
     /// title and the options that the first argument carries from a call of a SQL function reach
     /// the channel of a mark that shows the call.
     pub keeps_scale: bool,
+    /// The words that a call's title puts before the title of its first argument, as "Average
+    /// of" for `AVG`, or `None` for a function whose calls are titled by their text.
+    pub wording: Option<Wording>,
     /// The order of its window that a window function reads, which decides where the default
     /// orders of a mark call's windows apply.
     pub window_order: WindowOrder,
+}
+
+/// The words of the title of a call of a function that summarizes its first argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wording {
+    /// Words before the argument's title, as "Average of".
+    Words(&'static str),
+    /// The words of a percentile, the second argument: "Median of" for 0.5, and the ordinal of
+    /// the percentile otherwise, as "90th percentile of".
+    Percentile,
 }
 
 /// The order of its window that a window function reads.
@@ -683,6 +696,7 @@ impl Function {
             default_window: None,
             titled_by_argument: false,
             keeps_scale: false,
+            wording: None,
             window_order: WindowOrder::None,
         }
     }
@@ -737,6 +751,12 @@ impl Function {
     /// Marks the function as one whose result is on the scale of its first argument.
     pub(crate) fn keeps_scale(mut self) -> Self {
         self.keeps_scale = true;
+        self
+    }
+
+    /// The words of the title of a call, before the title of its first argument.
+    pub(crate) fn worded(mut self, wording: Wording) -> Self {
+        self.wording = Some(wording);
         self
     }
 
@@ -1568,6 +1588,8 @@ pub struct Library {
     modules: Vec<standard::ModuleReference>,
     /// The owner of each argument of a call of a function outside the library.
     outside: Function,
+    /// The owner of the options of a channel function in the `OPTIONS (...)` of a column.
+    column_options: Function,
 }
 
 impl fmt::Debug for Library {
@@ -1609,6 +1631,7 @@ impl Library {
             written: Default::default(),
             modules: standard::module_references(),
             outside: avenger::outside(),
+            column_options: avenger::column_options(),
         };
         for function in (aggregate::functions().into_iter())
             .chain(aggregate::window_functions())
@@ -1688,6 +1711,12 @@ impl Library {
     /// function of the script, which takes the channel functions by the channels' names.
     pub fn outside(&self) -> &Function {
         &self.outside
+    }
+
+    /// The owner of the values of `title`, `scale`, `axis`, and `legend` in the `OPTIONS (...)` of
+    /// a column, which take what the options of a channel function of their names take.
+    pub fn column_options(&self) -> &Function {
+        &self.column_options
     }
 
     /// Whether `function` is [`Library::outside`].

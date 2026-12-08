@@ -98,7 +98,7 @@ impl ProjectCatalog {
             file: path.to_string(),
             range: definition.range,
             description: definition.description.clone(),
-            column_descriptions: definition.column_descriptions.clone(),
+            columns: definition.columns.clone(),
         };
         let kind = match definition.kind {
             DefinitionKind::Schema => NameKind::Schema,

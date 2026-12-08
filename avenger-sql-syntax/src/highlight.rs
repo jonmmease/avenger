@@ -246,7 +246,8 @@ fn path_role(name: &SyntaxNode, path: &SyntaxNode) -> (NameRole, bool) {
         return (NameRole::Other, false);
     };
     let role = match holder.kind() {
-        TABLE_SOURCE | TABLE_ARG | NAMED_TABLE_ARG | WILDCARD | ALTER_TABLE_STMT => NameRole::Table,
+        TABLE_SOURCE | TABLE_ARG | NAMED_TABLE_ARG | WILDCARD | ALTER_TABLE_STMT
+        | ALTER_VIEW_STMT => NameRole::Table,
         TVF_SOURCE | PIPE_CALL => NameRole::Function(FunctionRole::Table),
         CALL_EXPR => NameRole::Function(FunctionRole::Unresolved),
         IMPORT_STMT | MODULE_STMT => NameRole::Module,

@@ -1236,7 +1236,22 @@ impl Pass<'_> {
             );
             return StatementPlan::Definition;
         };
-        let columns = column_list(&list, &mut self.diagnostics);
+        let mut columns = column_list(&list, &mut self.diagnostics);
+        // The pass reads a table with a schedule before it plans the statement, so its columns
+        // take only descriptions.
+        for (column, def) in columns.iter_mut().zip(list.column_defs()) {
+            if let (false, Some(options)) = (column.channel.is_empty(), def.options()) {
+                self.report(
+                    options.syntax().text_range(),
+                    format!(
+                        "A column of a table with a schedule takes only a description among its options, not {}",
+                        (column.channel.iter()).map(|(name, _)| format!("`{name}`")).collect::<Vec<_>>().join(" or ")
+                    ),
+                )
+                .help("set the title and the options of a channel in the channel function of a mark");
+                column.channel.clear();
+            }
+        }
         let Some(query) = create.query() else {
             self.error(
                 range,
@@ -1258,7 +1273,7 @@ impl Pass<'_> {
         // has an error or not.
         let held = self.scan_rows(
             table.now.clone(),
-            &table.descriptions,
+            &table.options,
             name.clone(),
             path_range,
             path_range,
@@ -1315,12 +1330,16 @@ impl Pass<'_> {
             .project(exprs)
             .and_then(|b| b.build());
         let cols = (columns.iter())
-            .map(|column| Col {
-                name: column.field.name().clone(),
-                column: Column::from_name(column.field.name()),
-                definition: Some(column.range),
-                description: column.description.as_deref().map(Arc::from),
-                record: None,
+            .map(|column| {
+                let name = column.field.name();
+                let options = self.column_options(name, None, &column.channel);
+                Col {
+                    name: name.clone(),
+                    column: Column::from_name(name),
+                    definition: Some(column.range),
+                    description: column.description.as_deref().map(Arc::from),
+                    record: self.column_record(Some(&options), column.range),
+                }
             })
             .collect();
         match plan {
@@ -1401,8 +1420,8 @@ impl Pass<'_> {
     }
 
     /// `rows` with the names and the types of `columns`, by place. Each column keeps the
-    /// description of the column of `rows` at its place, which a description of the list
-    /// replaces.
+    /// description and the record of the column of `rows` at its place, over which the
+    /// description and the options of the list win.
     pub(super) fn typed_columns(
         &mut self,
         rows: Rows,
@@ -1420,8 +1439,8 @@ impl Pass<'_> {
             );
             return rows.fail();
         }
-        let carried: Vec<Option<Arc<str>>> = (rows.columns.iter())
-            .map(|col| col.description.clone())
+        let carried: Vec<(Option<Arc<str>>, Option<usize>)> = (rows.columns.iter())
+            .map(|col| (col.description.clone(), col.record))
             .collect();
         let items = (rows.columns.iter().zip(columns))
             .map(|(col, column)| super::rows::Item::Compute {
@@ -1434,8 +1453,13 @@ impl Pass<'_> {
             })
             .collect();
         let mut rows = self.projected(rows, items, false, false, range);
-        for ((col, carried), column) in rows.columns.iter_mut().zip(carried).zip(columns) {
-            col.description = column.description.as_deref().map(Arc::from).or(carried);
+        for ((at, (description, record)), column) in carried.into_iter().enumerate().zip(columns) {
+            let name = column.field.name();
+            let options = self.column_options(name, None, &column.channel);
+            let record = self.merged_record(&options, record, column.range);
+            let col = &mut rows.columns[at];
+            col.description = column.description.as_deref().map(Arc::from).or(description);
+            col.record = record;
         }
         rows
     }
@@ -2211,6 +2235,7 @@ impl Pass<'_> {
         let saved_params = std::mem::replace(&mut self.params, bindings);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
+        self.bodies += 1;
         let result = match &function.module {
             Some(module) => {
                 self.module_context.push(module.clone());
@@ -2220,6 +2245,7 @@ impl Pass<'_> {
             }
             None => plan(self),
         };
+        self.bodies -= 1;
         self.outers = saved_outers;
         self.params = saved_params;
         self.param_records = saved_records;

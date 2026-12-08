@@ -1108,6 +1108,32 @@ CREATE VIEW totals AS (FROM orders |> AGGREGATE SUM(amount) AS total GROUP BY re
     assert_eq!(column.description.as_deref(), Some("The region"));
 }
 
+#[test]
+fn a_chart_takes_the_options_of_the_columns_of_a_data_script() {
+    let text = "CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['o.csv']);
+ALTER TABLE orders ALTER COLUMN region SET OPTIONS (title = 'The region', axis = axis(orient => 'top'));
+CREATE VIEW totals AS (FROM orders |> AGGREGATE SUM(amount) AS total GROUP BY region)";
+    let analysis = analyze(text, &with_files(text, MemoryCatalog::new()));
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let catalog = ProjectCatalog::new(Arc::new(MemoryCatalog::new()))
+        .with_analysis("data/orders.sql", &analysis);
+    // A chart script reads the options through the view, as the channel's own.
+    let plan = chart_plan(
+        "FROM totals |> AGGREGATE mark_bar(x => region, y => MAX(total)) AS chart",
+        &catalog,
+    );
+    let written = chart_plan(
+        "FROM totals |> AGGREGATE mark_bar(x => x(region, title => 'The region', axis => axis(orient => 'top')), y => MAX(total)) AS chart",
+        &catalog,
+    );
+    assert_eq!(plan, written);
+    assert!(plan.contains("The region"), "{plan}");
+}
+
 /// The project catalog of [`project_catalog`], whose project has the name `my-finance`.
 fn named_catalog() -> ProjectCatalog {
     project_catalog().with_name("my-finance")

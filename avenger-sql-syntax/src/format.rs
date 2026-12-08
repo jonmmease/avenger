@@ -583,7 +583,7 @@ impl Formatter {
             | K::CREATE_VIEW_STMT
             | K::CREATE_SCHEMA_STMT
             | K::LOAD_DATA_STMT => self.definition(node),
-            K::ALTER_TABLE_STMT => self.alter_table(node),
+            K::ALTER_TABLE_STMT | K::ALTER_VIEW_STMT => self.alter(node),
             K::BIN_EXPR => self.binary(node),
             K::CASE_EXPR => self.case(node),
             K::WINDOW_SPEC => self.window(node),
@@ -630,9 +630,9 @@ impl Formatter {
         row.doc()
     }
 
-    /// An `ALTER TABLE`: on one line when it fits, and otherwise with each `ALTER COLUMN` on a
-    /// line of its own at the depth of the statement, followed by its comma.
-    fn alter_table(&self, node: &SyntaxNode) -> Doc {
+    /// An `ALTER TABLE` or an `ALTER VIEW`: on one line when it fits, and otherwise with each
+    /// `ALTER COLUMN` on a line of its own at the depth of the statement, followed by its comma.
+    fn alter(&self, node: &SyntaxNode) -> Doc {
         let children = solid_children(node);
         let start = (children.iter())
             .position(|child| child.kind() == K::ALTER_COLUMN)

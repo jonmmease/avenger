@@ -13,7 +13,11 @@
 //!
 //! A value carries the record of a parameter, of a column that carries one, of a parenthesized
 //! value that carries one, and of the first argument of a call of a function of the library that
-//! keeps its scale, as `MIN(y)`. A mark's channel whose channel function takes a `title` is a destination: its value's
+//! keeps its scale, as `MIN(y)`. A column of a set operation or a pipe `IF` carries the record that
+//! every input agrees on. Outside the body of a SQL function, a call of a function with a wording,
+//! as `AVG(y)`, wraps the title of its argument, as "Average of y", and passes the options on when
+//! it keeps its scale. A channel whose value has no record takes the wrapped title of a worded
+//! call of a column alone. A mark's channel whose channel function takes a `title` is a destination: its value's
 //! record gives the channel the title and the options that the mark leaves unset. A channel whose
 //! value is a call that a mark titles by an argument, as `stack(y)`, takes only the title of the
 //! argument's record.
@@ -26,12 +30,14 @@ use avenger_sql_syntax::{
     TextRange,
 };
 use datafusion::{
+    common::{tree_node::TreeNode, DFSchema},
     logical_expr::{expr::ScalarFunction, Expr, ScalarUDF},
     scalar::ScalarValue,
 };
 
-use super::{expr::Scope, lifting, Pass};
-use crate::functions::kind;
+use super::{expr::Scope, lifting, rows::Col, Pass};
+use crate::library::Wording;
+use crate::{catalog::ColumnOptions, functions::kind};
 
 /// The options of a channel function that only a mark's channel takes, as they place a value in
 /// its band or name its field in a selection.
@@ -42,8 +48,9 @@ const MARK_ONLY: [&str; 3] = ["band_position", "band_level", "selection_field"];
 pub(crate) struct Record {
     /// The name of the function of the call.
     function: String,
-    /// The title, a string or a `title(...)` constructor.
-    title: Expr,
+    /// The title, a string, or `None` for a column whose options set no title, which a mark
+    /// titles by the column's name.
+    title: Option<Expr>,
     options: Vec<RecordOption>,
     /// The range of the argument.
     range: TextRange,
@@ -54,6 +61,17 @@ pub(crate) struct Record {
     /// The errors of the options that a mark's channel does not take, with their helps, which
     /// the call reports at the argument after its body.
     misfits: Vec<(String, String)>,
+    /// The records that this one stands for, which a mark's channel takes with it: the records
+    /// that the inputs of a set operation agree on, or the record of the argument of a worded
+    /// call that keeps its scale. None for a record of its own.
+    parents: Vec<usize>,
+}
+
+impl Record {
+    /// The options that the record carries from the `OPTIONS (...)` of a column.
+    fn column_options(&self) -> impl Iterator<Item = &RecordOption> {
+        (self.options.iter()).filter(|option| option.origin == Origin::Column)
+    }
 }
 
 /// An option of a channel function that a record carries.
@@ -62,6 +80,18 @@ struct RecordOption {
     name: &'static str,
     value: Expr,
     range: TextRange,
+    origin: Origin,
+}
+
+/// Where an option of a record comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// The channel function of an argument of a call of a SQL function, which reports an option
+    /// that a mark's channel does not take, and options that no mark's channel takes.
+    Argument,
+    /// The `OPTIONS (...)` of a column of a table, written for every chart that shows the column,
+    /// so a mark's channel that does not take an option skips it.
+    Column,
 }
 
 impl Pass<'_> {
@@ -97,7 +127,7 @@ impl Pass<'_> {
             let null = null_value(&planned);
             return Some((
                 planned.clone(),
-                self.new_record(function, title, Vec::new(), range, null),
+                self.new_record(function, Some(title), Vec::new(), range, null),
             ));
         };
         let value = wrapped.value.clone();
@@ -132,6 +162,7 @@ impl Pass<'_> {
                     name: option.name,
                     value: given.clone(),
                     range: at,
+                    origin: Origin::Argument,
                 });
             }
         }
@@ -147,12 +178,93 @@ impl Pass<'_> {
             .help("give the argument a value, or leave out its options");
             return None;
         }
-        let title = match title {
+        // The record that the value carries, as a column's: the argument's title and options win
+        // over its own, and it gives the rest of its title and of a column's options.
+        let carried_record = (self.record_of(&lifting::channel_node(node, channel.name), scope))
+            .map(|index| self.records[index].clone());
+        let title = match title.or_else(|| carried_record.as_ref()?.title.clone()) {
             Some(title) => title,
             None => self.default_title(node, channel.name, &value),
         };
-        let record = self.new_record(function, title, carried, range, null);
+        let under: Vec<_> = (carried_record.iter())
+            .flat_map(Record::column_options)
+            .filter(|option| !carried.iter().any(|own| own.name == option.name))
+            .cloned()
+            .collect();
+        carried.extend(under);
+        let record = self.new_record(function, Some(title), carried, range, null);
         Some((value, record))
+    }
+
+    /// The wording of the title of `call`. Inside the body of a SQL function, no call wraps a
+    /// title, since an argument's title is fixed at its call.
+    fn wording(&self, call: &ast::CallExpr) -> Worded {
+        let wording = (call.path().and_then(|path| path.names()))
+            .filter(|names| names.len() == 1 && self.temp_function(names).is_none())
+            .and_then(|names| self.library.get(&names[0]))
+            .and_then(|function| function.wording);
+        let (Some(wording), 0) = (wording, self.bodies) else {
+            return Worded::Plain;
+        };
+        // A call whose clauses change what it summarizes, a window included, and `COUNT(*)`
+        // are titled by their text.
+        let Some(list) = call.arg_list() else {
+            return Worded::Unclear;
+        };
+        let clauses = call.over_clause().is_some()
+            || list.star_arg().is_some()
+            || list.distinct_kw().is_some()
+            || list.null_treatment().is_some()
+            || list.order_by().is_some()
+            || list.having_clause().is_some()
+            || list.call_limit().is_some()
+            || list.call_where().is_some();
+        if clauses {
+            return Worded::Unclear;
+        }
+        match wording {
+            Wording::Words(words) => Worded::Words(words.to_string()),
+            Wording::Percentile => {
+                let percentile = match list.arguments().nth(1) {
+                    Some(ast::Argument::Arg(arg)) => arg.expr(),
+                    _ => None,
+                };
+                let percentile = (percentile.as_ref())
+                    .filter(|expr| matches!(expr, ast::Expr::Literal(_)))
+                    .and_then(|expr| expr.syntax().text().to_string().trim().parse::<f64>().ok())
+                    .filter(|p| (0.0..=1.0).contains(p));
+                match percentile {
+                    Some(p) => Worded::Words(percentile_words(p)),
+                    None => Worded::Unclear,
+                }
+            }
+        }
+    }
+
+    /// The title of the value `node` that a worded call wraps, when it is clear: a column by its
+    /// name, and a worded call by its wording and its argument's title. `None` for another value,
+    /// as arithmetic, whose call is titled by its text.
+    fn text_title(&self, node: &ast::Expr) -> Option<String> {
+        match node {
+            ast::Expr::PathExpr(path) => path.path()?.names()?.last().cloned(),
+            ast::Expr::ParenExpr(paren) => self.text_title(&paren.expr()?),
+            _ => self.worded_title(node),
+        }
+    }
+
+    /// The title of `node` when it is a worded call whose argument's title is clear, as "Average
+    /// of weight" for `AVG(weight)`.
+    pub(super) fn worded_title(&self, node: &ast::Expr) -> Option<String> {
+        let ast::Expr::CallExpr(call) = node else {
+            return None;
+        };
+        let Worded::Words(words) = self.wording(call) else {
+            return None;
+        };
+        Some(format!(
+            "{words} {}",
+            self.text_title(&first_argument(call)?)?
+        ))
     }
 
     /// The title of a channel that shows the value `value` of the syntax `node`, inside the
@@ -160,6 +272,21 @@ impl Pass<'_> {
     /// column by its name, and another value by its text. A literal, which a mark's channel draws
     /// without a title, takes the empty title, which hides the title of the body's text.
     fn default_title(&self, node: &ast::Expr, channel: &str, value: &Expr) -> Expr {
+        // A worded call, and a worded call in the argument that titles a call, as
+        // `stack(SUM(v))`.
+        let mut titled = lifting::channel_node(node, channel);
+        loop {
+            if let Some(title) = self.worded_title(&titled) {
+                return Expr::Literal(ScalarValue::from(title), None);
+            }
+            match &titled {
+                ast::Expr::CallExpr(call) => match self.titling_argument(call) {
+                    Some(argument) => titled = argument,
+                    None => break,
+                },
+                _ => break,
+            }
+        }
         let mut literal = value;
         while let Expr::Cast(cast) = literal {
             literal = &cast.expr;
@@ -175,7 +302,7 @@ impl Pass<'_> {
     fn new_record(
         &mut self,
         function: &str,
-        title: Expr,
+        title: Option<Expr>,
         options: Vec<RecordOption>,
         range: TextRange,
         null: bool,
@@ -188,15 +315,169 @@ impl Pass<'_> {
             taken: false,
             null,
             misfits: Vec::new(),
+            parents: Vec::new(),
         });
         self.records.len() - 1
+    }
+
+    /// The record that every one of `records` agrees on, the records of a column in the inputs
+    /// of a set operation or the branches of a pipe `IF`: a record with the same title and the
+    /// same options, which stands for them, or `None` when an input carries none or another.
+    pub(super) fn agreed_record(&mut self, records: &[Option<usize>]) -> Option<usize> {
+        let records: Option<Vec<usize>> = records.iter().copied().collect();
+        let mut records = records?;
+        records.dedup();
+        let (&first, rest) = records.split_first()?;
+        if rest.is_empty() {
+            return Some(first);
+        }
+        let same = |a: &Record, b: &Record| {
+            a.title == b.title
+                && a.null == b.null
+                && a.options.len() == b.options.len()
+                && (a.options.iter().zip(&b.options))
+                    .all(|(a, b)| a.name == b.name && a.value == b.value && a.origin == b.origin)
+        };
+        let agreed = &self.records[first];
+        if !rest.iter().all(|&other| same(agreed, &self.records[other])) {
+            return None;
+        }
+        let mut record = agreed.clone();
+        record.taken = false;
+        record.misfits = Vec::new();
+        record.parents = records;
+        self.records.push(record);
+        Some(self.records.len() - 1)
+    }
+
+    /// The records of their own that `index` stands for: itself, or the roots of its parents.
+    fn roots(&self, index: usize) -> Vec<usize> {
+        match self.records[index].parents.as_slice() {
+            [] => vec![index],
+            parents => parents
+                .iter()
+                .flat_map(|&parent| self.roots(parent))
+                .collect(),
+        }
     }
 
     /// The record of a parameter that a call of `function` at `range` leaves out with a `NULL`
     /// default, which leaves unset each mark channel that shows the parameter.
     pub(super) fn null_record(&mut self, function: &str, range: TextRange) -> usize {
         let title = Expr::Literal(ScalarValue::from(""), None);
-        self.new_record(function, title, Vec::new(), range, true)
+        self.new_record(function, Some(title), Vec::new(), range, true)
+    }
+
+    /// The options of the column `name`, planned from `description` and `channel`, the syntax of
+    /// the options of a channel function that its `OPTIONS (...)` sets, as `column_option` plans
+    /// each.
+    pub(super) fn column_options(
+        &mut self,
+        name: &str,
+        description: Option<String>,
+        channel: &[(&'static str, ast::Expr)],
+    ) -> ColumnOptions {
+        let mut title = None;
+        let mut options = Vec::new();
+        for (option, value) in channel {
+            match (*option, self.column_option(option, value)) {
+                (_, None) => {}
+                ("title", planned) => title = planned,
+                (_, Some(planned)) => options.push((*option, planned)),
+            }
+        }
+        ColumnOptions {
+            name: name.to_string(),
+            description,
+            title,
+            options,
+        }
+    }
+
+    /// The value `value` of the option `option` in the `OPTIONS (...)` of a column, planned: a
+    /// constant that the option of a channel function of its name takes. Another value is an
+    /// error at the value, and `None`, which leaves the option unset.
+    pub(super) fn column_option(&mut self, option: &str, value: &ast::Expr) -> Option<Expr> {
+        let param = self.library.column_options().param_named(option);
+        if let Some(message) = param.and_then(|param| self.unaccepted(param, value)) {
+            self.error(value.syntax().text_range(), message);
+            return None;
+        }
+        let empty = DFSchema::empty();
+        let planned = self.expr(value, Scope::constant(&empty, "the OPTIONS of a column"))?;
+        if planned
+            .exists(|expr| Ok(matches!(expr, Expr::Placeholder(_))))
+            .unwrap_or(false)
+        {
+            self.report(
+                value.syntax().text_range(),
+                format!("The option `{option}` of a column takes a constant, and a variable or a query parameter can change"),
+            )
+            .help("write the value in the channel function of a mark, which takes a variable");
+            return None;
+        }
+        Some(planned)
+    }
+
+    /// The record of the column of `options`, read at `range`, when its options set a title or
+    /// an option of a channel function.
+    pub(super) fn column_record(
+        &mut self,
+        options: Option<&ColumnOptions>,
+        range: TextRange,
+    ) -> Option<usize> {
+        let options =
+            options.filter(|options| options.title.is_some() || !options.options.is_empty())?;
+        let carried = (options.options.iter())
+            .map(|(name, value)| RecordOption {
+                name,
+                value: value.clone(),
+                range,
+                origin: Origin::Column,
+            })
+            .collect();
+        Some(self.new_record(&options.name, options.title.clone(), carried, range, false))
+    }
+
+    /// The record of a column whose own options are `own`, read at `range`, over `carried`, the
+    /// record of the value that it holds: its own title and options win, and the carried record
+    /// gives the rest of a column's title and options.
+    pub(super) fn merged_record(
+        &mut self,
+        own: &ColumnOptions,
+        carried: Option<usize>,
+        range: TextRange,
+    ) -> Option<usize> {
+        if own.title.is_none() && own.options.is_empty() {
+            return carried;
+        }
+        let merged = own.clone().over(self.carried_options(carried));
+        self.column_record(Some(&merged), range)
+    }
+
+    /// The options that a definition stores for `col`, a column of the query of a view or a
+    /// table: its description, and the title and the options of a column that its record holds.
+    /// The options of an argument, which a data script has none of, are not a column's.
+    pub(super) fn stored_options(&self, col: &Col) -> ColumnOptions {
+        ColumnOptions {
+            name: col.name.clone(),
+            description: col.description.as_deref().map(String::from),
+            ..self.carried_options(col.record)
+        }
+    }
+
+    /// The title and the options of a column that `record` holds, without a name or a
+    /// description.
+    fn carried_options(&self, record: Option<usize>) -> ColumnOptions {
+        let record = record.map(|index| &self.records[index]);
+        ColumnOptions {
+            title: record.and_then(|record| record.title.clone()),
+            options: (record.iter())
+                .flat_map(|record| record.column_options())
+                .map(|option| (option.name, option.value.clone()))
+                .collect(),
+            ..ColumnOptions::default()
+        }
     }
 
     /// The record of the parameter `name` of the body that the pass plans.
@@ -207,7 +488,7 @@ impl Pass<'_> {
     }
 
     /// The record that the value `node` carries in `scope`, as the module describes.
-    pub(super) fn record_of(&self, node: &ast::Expr, scope: Scope) -> Option<usize> {
+    pub(super) fn record_of(&mut self, node: &ast::Expr, scope: Scope) -> Option<usize> {
         match node {
             ast::Expr::ParenExpr(paren) => self.record_of(&paren.expr()?, scope),
             ast::Expr::PathExpr(path) => {
@@ -241,13 +522,43 @@ impl Pass<'_> {
                 if self.temp_function(&names).is_some() {
                     return None;
                 }
-                if !self.library.get(name)?.keeps_scale {
+                let keeps_scale = self.library.get(name)?.keeps_scale;
+                let wording = self.wording(call);
+                if !keeps_scale && !matches!(wording, Worded::Words(_)) {
                     return None;
                 }
-                match call.arg_list()?.arguments().next()? {
-                    ast::Argument::Arg(arg) => self.record_of(&arg.expr()?, scope),
-                    _ => None,
+                let argument = first_argument(call)?;
+                let inner = self.record_of(&argument, scope)?;
+                let record = self.records[inner].clone();
+                // The wrapped title of a worded call whose argument's title is clear, and no title
+                // of another worded call, with the options of a call that keeps its scale.
+                let title = match wording {
+                    Worded::Plain => return Some(inner),
+                    Worded::Unclear => None,
+                    Worded::Words(words) => {
+                        let title = match &record.title {
+                            Some(title) => title_text(title),
+                            None => self.text_title(&argument),
+                        };
+                        title.map(|title| format!("{words} {title}"))
+                    }
+                };
+                if title.is_none() && !keeps_scale {
+                    return None;
                 }
+                let (options, parents) = match keeps_scale {
+                    true => (record.options, vec![inner]),
+                    false => (Vec::new(), Vec::new()),
+                };
+                self.records.push(Record {
+                    title: title.map(|title| Expr::Literal(ScalarValue::from(title), None)),
+                    options,
+                    taken: false,
+                    misfits: Vec::new(),
+                    parents,
+                    ..record
+                });
+                Some(self.records.len() - 1)
             }
             _ => None,
         }
@@ -255,7 +566,8 @@ impl Pass<'_> {
 
     /// The planned argument `planned` of the channel `channel` of a mark, whose syntax is `value`,
     /// with the title and the options of its value's record in its channel function, when the
-    /// channel takes a title and its value carries a record.
+    /// channel takes a title and its value carries a record, or with the title of a worded call
+    /// without a record, which it also gives when the mark sets no title of its own.
     pub(super) fn with_record(
         &mut self,
         value: &ast::Expr,
@@ -263,27 +575,32 @@ impl Pass<'_> {
         planned: Expr,
         mark: &str,
         scope: Scope,
-    ) -> Expr {
+    ) -> (Expr, Option<String>) {
         let Some(function) = avenger_chart::functions::channel_function(channel) else {
-            return planned;
+            return (planned, None);
         };
         let Some(title_at) = (function.options.iter()).position(|option| option.name == "title")
         else {
-            return planned;
+            return (planned, None);
         };
         // The record of the value, or the title of the record of the argument that titles a call
         // of the value, as `stack(y)` is titled by `y`.
+        // A value without a record that a worded call titles, as `AVG(weight)`, takes the
+        // worded title alone.
         let mut node = lifting::channel_node(value, channel);
         let mut title_only = false;
-        let record = loop {
+        let found = loop {
             if let Some(record) = self.record_of(&node, scope) {
-                break record;
+                break Ok(record);
+            }
+            if let Some(title) = self.worded_title(&node) {
+                break Err(title);
             }
             let ast::Expr::CallExpr(call) = &node else {
-                return planned;
+                return (planned, None);
             };
             let Some(argument) = self.titling_argument(call) else {
-                return planned;
+                return (planned, None);
             };
             node = argument;
             title_only = true;
@@ -298,19 +615,34 @@ impl Pass<'_> {
             }
             _ => (planned, vec![None; function.options.len()]),
         };
-        let index = record;
+        let index = match found {
+            Ok(record) => record,
+            Err(title) => {
+                let given = options[title_at].is_none();
+                options[title_at]
+                    .get_or_insert(Expr::Literal(ScalarValue::from(title.clone()), None));
+                return (
+                    channel_call(function, inner, options),
+                    given.then_some(title),
+                );
+            }
+        };
         let record = self.records[index].clone();
         // A `NULL` argument leaves the channel unset, as a mark's own `NULL` channel is.
         if record.null && !title_only {
-            return Expr::Literal(ScalarValue::Null, None);
+            return (Expr::Literal(ScalarValue::Null, None), None);
         }
-        options[title_at].get_or_insert(record.title);
+        if let Some(title) = record.title {
+            options[title_at].get_or_insert(title);
+        }
         if !title_only {
             for option in &record.options {
                 match (function.options.iter()).position(|own| own.name == option.name) {
                     Some(at) => {
                         options[at].get_or_insert_with(|| option.value.clone());
                     }
+                    // A mark's channel skips a column's option that it does not take.
+                    None if option.origin == Origin::Column => {}
                     None => {
                         let misfit = (
                             format!(
@@ -319,16 +651,20 @@ impl Pass<'_> {
                             ),
                             format!("`{}(...)` takes {}", function.name, option_list(function)),
                         );
-                        let misfits = &mut self.records[index].misfits;
-                        if !misfits.contains(&misfit) {
-                            misfits.push(misfit);
+                        for root in self.roots(index) {
+                            let misfits = &mut self.records[root].misfits;
+                            if !misfits.contains(&misfit) {
+                                misfits.push(misfit.clone());
+                            }
                         }
                     }
                 }
             }
         }
-        self.records[index].taken |= !title_only;
-        channel_call(function, inner, options)
+        for root in self.roots(index) {
+            self.records[root].taken |= !title_only;
+        }
+        (channel_call(function, inner, options), None)
     }
 
     /// Reports the errors of `records`, the records that the arguments of a call made, after the
@@ -344,14 +680,17 @@ impl Pass<'_> {
                     .help(help.clone());
             }
         }
-        let untaken =
-            (records.into_iter()).filter(|record| !record.taken && !record.options.is_empty());
-        for record in untaken {
-            let names: Vec<String> = (record.options.iter())
+        for record in records.into_iter().filter(|record| !record.taken) {
+            let own: Vec<&RecordOption> = (record.options.iter())
+                .filter(|option| option.origin == Origin::Argument)
+                .collect();
+            let (Some(first), Some(last)) = (own.first(), own.last()) else {
+                continue;
+            };
+            let names: Vec<String> = (own.iter())
                 .map(|option| format!("`{}`", option.name))
                 .collect();
-            let first = record.options.first().expect("an option").range;
-            let last = record.options.last().expect("an option").range;
+            let (first, last) = (first.range, last.range);
             self.report(
                 first.cover(last),
                 format!(
@@ -445,4 +784,57 @@ fn option_ranges(node: &ast::Expr, function: &ChannelFunction) -> Vec<(String, T
             _ => None,
         })
         .collect()
+}
+
+/// The wording of the title of a call.
+enum Worded {
+    /// The call is titled by its text, and passes its argument's record on when it keeps its
+    /// scale.
+    Plain,
+    /// The call wraps its argument's title in these words.
+    Words(String),
+    /// A worded call whose clauses change what it summarizes, which is titled by its text and
+    /// passes no title on.
+    Unclear,
+}
+
+/// The first argument of `call`, by place.
+fn first_argument(call: &ast::CallExpr) -> Option<ast::Expr> {
+    match call.arg_list()?.arguments().next()? {
+        ast::Argument::Arg(arg) => arg.expr(),
+        _ => None,
+    }
+}
+
+/// The text of the string title `title`, or `None` for another value.
+fn title_text(title: &Expr) -> Option<String> {
+    match title {
+        Expr::Literal(value, _) => value.try_as_str().flatten().map(str::to_string),
+        _ => None,
+    }
+}
+
+/// The words of the percentile `p`, a fraction: "Median of" for 0.5, and its ordinal otherwise,
+/// as "90th percentile of" for 0.9.
+fn percentile_words(p: f64) -> String {
+    // Rounded, as 0.07 * 100.0 is not 7.0.
+    let percent = (p * 1e8).round() / 1e6;
+    if percent == 50.0 {
+        return "Median of".to_string();
+    }
+    let ordinal = match percent.fract() == 0.0 {
+        true => {
+            let n = percent as u64;
+            let suffix = match (n % 10, n % 100) {
+                (_, 11..=13) => "th",
+                (1, _) => "st",
+                (2, _) => "nd",
+                (3, _) => "rd",
+                _ => "th",
+            };
+            format!("{n}{suffix}")
+        }
+        false => format!("{percent}th"),
+    };
+    format!("{ordinal} percentile of")
 }

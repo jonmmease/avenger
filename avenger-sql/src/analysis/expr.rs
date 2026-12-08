@@ -2212,9 +2212,11 @@ impl Pass<'_> {
             let planned = self.expr(&value, arg_scope);
             // A mark's channel takes the title and the options of the record of its value, then
             // restyles by selections through a CASE or an IF of them.
+            let mut worded = None;
             let planned = match (planned, mark) {
                 (Some(expr), true) => {
-                    let expr = self.with_record(&value, &channel, expr, fname, arg_scope);
+                    let (expr, title) = self.with_record(&value, &channel, expr, fname, arg_scope);
+                    worded = title;
                     self.restyle(expr, value.syntax().text_range())
                 }
                 (planned, _) => planned,
@@ -2231,6 +2233,8 @@ impl Pass<'_> {
                                 self.titling_argument(call)
                             }),
                             full: lifting::channel_text(&value, &channel),
+                            title: worded
+                                .and_then(|title| lifting::printed_title(&value, &channel, title)),
                             channel,
                         });
                     }
@@ -2675,7 +2679,7 @@ impl Pass<'_> {
     /// constructors, when the parameter does not take its kind of value: what the parameter takes,
     /// and a constructor one level down whose first parameter takes the value, as
     /// `axis => title('Bill length')` for `axis => 'Bill length'`.
-    fn unaccepted(&self, param: &library::Param, value: &ast::Expr) -> Option<String> {
+    pub(super) fn unaccepted(&self, param: &library::Param, value: &ast::Expr) -> Option<String> {
         let takes = &param.takes;
         if takes.constructors.is_empty() {
             return None;

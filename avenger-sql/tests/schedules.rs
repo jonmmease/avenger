@@ -395,6 +395,22 @@ fn a_temporary_table_takes_a_schedule() {
     );
 }
 
+#[test]
+fn a_column_of_a_table_with_a_schedule_takes_only_a_description() {
+    let text =
+        "CREATE TEMP TABLE steps (n INT64 OPTIONS (description = 'The step', title = 'Step')) \
+                OPTIONS (every = 'frame') AS (FROM one_row |> SELECT 1 AS n);\n\
+                FROM steps |> SELECT n";
+    let errors = pass::errors(text);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let (message, found) = &errors[0];
+    assert!(
+        message.contains("only a description") && message.contains("`title`"),
+        "{message}"
+    );
+    assert_eq!(found, "OPTIONS (description = 'The step', title = 'Step')");
+}
+
 /// A statement above a table with a schedule reads the rows of its tick before, and a read of
 /// the table scans the rows that a host holds: the plan of a reader holds no copy of the
 /// query of the table.

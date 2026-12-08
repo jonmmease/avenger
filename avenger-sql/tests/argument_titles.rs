@@ -134,3 +134,52 @@ CREATE TEMP FUNCTION twice(x INT64) AS (x * 2);
 FROM t |> SELECT twice(size(x)) AS a";
     assert_eq!(pass::errors(text), Vec::new());
 }
+
+/// A table of `t` whose column `v` takes the options `options`.
+fn table(options: &str) -> String {
+    format!(
+        "CREATE TEMP TABLE p (s STRING, v FLOAT64 OPTIONS ({options})) AS (FROM t |> SELECT s, CAST(x AS FLOAT64));"
+    )
+}
+
+#[test]
+fn an_option_of_a_column_that_no_channel_takes_is_no_error() {
+    // The argument's value carries the column's legend, which `y` does not take.
+    let text = format!(
+        "{}\n{}",
+        table("legend = legend(orient => 'bottom')"),
+        script(DOTS, "FROM p |> AGGREGATE f(s, v) AS chart")
+    );
+    assert_eq!(pass::errors(&text), Vec::new());
+    // The argument's own option that `color` does not take is an error, and the column's is not.
+    let body = "FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v, color => v)";
+    let argument = "y(v, axis => axis(grid => TRUE))";
+    let text = format!(
+        "{}\n{}",
+        table("legend = legend(orient => 'bottom')"),
+        script(
+            body,
+            &format!("FROM p |> AGGREGATE f(s, {argument}) AS chart")
+        )
+    );
+    let (message, found) = error(&text);
+    assert!(
+        message.contains("`axis`") && !message.contains("`legend`"),
+        "{message}"
+    );
+    assert_eq!(found, argument);
+}
+
+#[test]
+fn an_option_of_a_column_is_a_constant() {
+    let text = format!(
+        "DECLARE kind STRING DEFAULT 'log';\n{}",
+        table("scale = scale(type => kind)")
+    );
+    let (message, found) = error(&text);
+    assert!(
+        message.contains("`scale`") && message.contains("constant"),
+        "{message}"
+    );
+    assert_eq!(found, "scale(type => kind)");
+}

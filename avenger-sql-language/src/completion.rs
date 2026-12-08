@@ -211,6 +211,11 @@ impl Document {
             token.kind() == SyntaxKind::STRING && token.text_range().start() < offset
         }) {
             match data::file_string(&string, self.role) {
+                // A chart's option of a column takes the values of the option of a channel
+                // function.
+                Some(FileString::Value(option)) if option.ty == OptionType::ChannelOption => {
+                    push_values(self.library.column_options(), option.name, &mut items)
+                }
                 Some(FileString::Value(option)) => push_option_values(option, true, &mut items),
                 Some(FileString::Uri(format, compression)) => {
                     return self.uris(&string, offset, format, compression)
@@ -297,11 +302,16 @@ impl Document {
                 }
                 return finish(range, replace, items, quote);
             }
-            if let Some(option) = data::value_after(before, self.role) {
-                if let Some(option) = option {
-                    push_option_values(option, false, &mut items);
+            match data::value_after(before, self.role) {
+                // A chart's option of a column completes as the option of a channel function.
+                Some(Some(option)) if option.ty == OptionType::ChannelOption => {}
+                Some(option) => {
+                    if let Some(option) = option {
+                        push_option_values(option, false, &mut items);
+                    }
+                    return finish(range, replace, items, quote);
                 }
-                return finish(range, replace, items, quote);
+                None => {}
             }
         }
 
@@ -1129,6 +1139,16 @@ impl Document {
         if calls && self.array_elements(before, items) {
             return;
         }
+        // After the `=` of a chart's option of a column, the values and the constructors of the
+        // option of a channel function.
+        if let Some(name) = column_option(before) {
+            let function = self.library.column_options();
+            push_values(function, &name, items);
+            if calls {
+                self.push_constructors(function, &name, false, items);
+            }
+            return;
+        }
         if !matches!(
             before.kind(),
             SyntaxKind::L_PAREN | SyntaxKind::COMMA | SyntaxKind::FAT_ARROW
@@ -1493,6 +1513,24 @@ fn push_parameter_values(parameter: &ast::Parameter, items: &mut Items) {
             documentation: documentation.clone(),
         });
     }
+}
+
+/// The name of the chart's option of a column whose value starts after `before`, the `=` of its
+/// entry in the `OPTIONS (...)` of a column.
+fn column_option(before: &SyntaxToken) -> Option<String> {
+    if before.kind() != SyntaxKind::EQ {
+        return None;
+    }
+    let entry = before.parent().and_then(ast::OptionEntry::cast)?;
+    let list = entry.syntax().parent()?;
+    let column = matches!(
+        list.parent()?.kind(),
+        SyntaxKind::COLUMN_DEF | SyntaxKind::ALTER_COLUMN
+    );
+    let name = entry.name()?.text()?;
+    let option = avenger_sql::data::file_option(&name)?;
+    (list.kind() == SyntaxKind::OPTIONS && column && option.ty == OptionType::ChannelOption)
+        .then(|| option.name.to_string())
 }
 
 /// The values of the sets that `param` of `function` takes, as string literals.

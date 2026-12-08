@@ -212,8 +212,8 @@ pub struct Column {
     pub definition: Option<TextRange>,
     /// The type, when the pass knows it: an operator after an error has columns without types.
     pub ty: Option<DataType>,
-    /// The description of the column of a table that the column carries, as its column list or
-    /// an `ALTER TABLE` describes it.
+    /// The description of the column of a table that the column carries, as its column list, an
+    /// `ALTER TABLE`, or an `ALTER VIEW` describes it.
     pub description: Option<String>,
 }
 

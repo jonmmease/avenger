@@ -5,6 +5,7 @@ FROM penguins
     x => x(`species`, title => 'Species', axis => axis(grid => FALSE)),
     y => y(
         `AVG(body_mass_g)`,
+        title => 'Average of body_mass_g',
         scale => scale(zero => FALSE),
         axis => axis(
             labels => labels(angle => -45),

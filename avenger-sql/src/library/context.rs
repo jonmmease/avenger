@@ -108,6 +108,7 @@ pub fn argument<'l>(library: &'l Library, node: &SyntaxNode) -> Option<Argument<
                 node = parent;
             }
             SyntaxKind::ARG | SyntaxKind::NAMED_ARG => break parent,
+            SyntaxKind::OPTION_ENTRY => return column_option(library, &parent, element),
             _ => return None,
         }
     };
@@ -141,6 +142,35 @@ pub fn argument<'l>(library: &'l Library, node: &SyntaxNode) -> Option<Argument<
     let param = owner.function.param_named(&name)?;
     Some(Argument {
         owner,
+        param,
+        element,
+    })
+}
+
+/// The argument whose value is the value of `entry`, an option of a channel function in the
+/// `OPTIONS (...)` of a column, as `scale = scale(type => log)`.
+fn column_option<'l>(
+    library: &'l Library,
+    entry: &SyntaxNode,
+    element: bool,
+) -> Option<Argument<'l>> {
+    let list = entry.parent()?;
+    let column = matches!(
+        list.parent()?.kind(),
+        SyntaxKind::COLUMN_DEF | SyntaxKind::ALTER_COLUMN
+    );
+    if list.kind() != SyntaxKind::OPTIONS || !column {
+        return None;
+    }
+    let name = ast::OptionEntry::cast(entry.clone())?.name()?.text()?;
+    let function = library.column_options();
+    let param = function.param_named(&name)?;
+    Some(Argument {
+        owner: Called {
+            function,
+            name: function.name.clone(),
+            fills: None,
+        },
         param,
         element,
     })

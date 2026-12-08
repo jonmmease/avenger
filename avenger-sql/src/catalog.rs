@@ -23,7 +23,7 @@ use avenger_sql_syntax::{
 };
 use datafusion::{
     arrow::datatypes::SchemaRef, catalog::TableProvider, common::Result,
-    datasource::empty::EmptyTable, prelude::SessionContext,
+    datasource::empty::EmptyTable, logical_expr::Expr, prelude::SessionContext,
 };
 
 use crate::{
@@ -149,9 +149,55 @@ pub struct TableDefinition {
     /// The range of the statement that defines it, in the text of `file`.
     pub range: TextRange,
     pub description: Option<String>,
-    /// The descriptions of the columns of a table, as the names of the columns and their
-    /// descriptions.
-    pub column_descriptions: Vec<(String, String)>,
+    /// The options of the columns of a table that have any.
+    pub columns: Vec<ColumnOptions>,
+}
+
+/// The options of a column of a table that its definition gives: its description, and the title
+/// and the options of a channel that a mark channel showing the column takes, as if the chart's
+/// channel function wrote them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ColumnOptions {
+    /// The name of the column, as its table names it.
+    pub name: String,
+    pub description: Option<String>,
+    /// The title, planned: a string.
+    pub title: Option<Expr>,
+    /// The options `scale`, `axis`, and `legend` of a channel function that it sets, planned, in
+    /// the order that its definition writes them.
+    pub options: Vec<(&'static str, Expr)>,
+}
+
+impl ColumnOptions {
+    /// The options of the column `name` with only the description `description`.
+    pub fn described(name: &str, description: &str) -> Self {
+        ColumnOptions {
+            name: name.to_string(),
+            description: Some(description.to_string()),
+            ..ColumnOptions::default()
+        }
+    }
+
+    /// Whether it sets nothing.
+    pub fn is_empty(&self) -> bool {
+        self.description.is_none() && self.title.is_none() && self.options.is_empty()
+    }
+
+    /// These options over `under`: `under` gives the title and the options of a channel that
+    /// these leave unset.
+    pub(crate) fn over(mut self, under: ColumnOptions) -> Self {
+        self.title = self.title.or(under.title);
+        let rest: Vec<_> = (under.options.into_iter())
+            .filter(|(name, _)| !self.options.iter().any(|(own, _)| own == name))
+            .collect();
+        self.options.extend(rest);
+        self
+    }
+}
+
+/// The options of the column `name` among `columns`, matched without regard to case.
+pub fn column_options<'c>(columns: &'c [ColumnOptions], name: &str) -> Option<&'c ColumnOptions> {
+    (columns.iter()).find(|column| column.name.eq_ignore_ascii_case(name))
 }
 
 /// Where the pass looks up the tables of a script. The catalog of a data script's analysis holds
