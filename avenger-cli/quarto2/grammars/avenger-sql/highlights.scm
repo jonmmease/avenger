@@ -286,6 +286,10 @@
   (path
     (name_ref) @type))
 
+(alter_view_stmt
+  (path
+    (name_ref) @type))
+
 (tvf_source
   (path
     (name_ref) @function))
