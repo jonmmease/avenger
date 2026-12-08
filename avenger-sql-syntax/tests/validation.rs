@@ -86,9 +86,7 @@ fn a_statement_out_of_its_role_has_one_error_that_names_its_place() {
         "CREATE TABLE t (a INT64)",
         &parse("CREATE TABLE t (a INT64)"),
     );
-    assert!(diagnostic
-        .message
-        .contains("so its tables are TEMP"));
+    assert!(diagnostic.message.contains("so its tables are TEMP"));
     assert!(diagnostic
         .help
         .unwrap_or_default()
