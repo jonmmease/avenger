@@ -83,6 +83,16 @@ pub(crate) struct PrintedChannel {
     pub range: TextRange,
     pub name: String,
     pub key: bool,
+    pub title: Option<PrintedTitle>,
+}
+
+/// The title that a worded call gives a channel, which the printout writes beside the column of
+/// its stage: in the channel's function `function` around the column, or in the channel function
+/// that holds the value when `function` is `None`.
+#[derive(Clone, Debug)]
+pub(crate) struct PrintedTitle {
+    pub text: String,
+    pub function: Option<String>,
 }
 
 /// An aggregate or a window inside a call's channels or its `ORDER BY`.
@@ -361,6 +371,11 @@ fn quoted(name: &str) -> String {
 }
 
 /// The alias of an item named `name`, which an item without a name takes none of.
+/// `text` as a string literal.
+fn string(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
 fn alias(name: &str) -> String {
     match name.is_empty() {
         true => String::new(),
@@ -387,6 +402,9 @@ fn collapsed(text: &str) -> String {
 struct Writer<'t> {
     text: &'t str,
     replaced: Vec<(TextRange, String)>,
+    /// The ranges whose replacements hold a channel's column and the title after it, which a
+    /// call's layout writes as two arguments: the column, and the title.
+    titled: Vec<(TextRange, String, String)>,
 }
 
 impl Writer<'_> {
@@ -694,7 +712,23 @@ impl PrintedCall {
                 projection.push(aliased(&writer.at(channel.range), &channel.name));
                 projected.push(channel.name.clone());
             }
-            writer.replace(channel.range, quoted(&channel.name));
+            let column = quoted(&channel.name);
+            let text = match &channel.title {
+                None => column,
+                Some(PrintedTitle {
+                    text,
+                    function: None,
+                }) => {
+                    let title = format!("title => {}", string(text));
+                    (writer.titled).push((channel.range, column.clone(), title.clone()));
+                    format!("{column}, {title}")
+                }
+                Some(PrintedTitle {
+                    text,
+                    function: Some(function),
+                }) => format!("{function}({column}, title => {})", string(text)),
+            };
+            writer.replace(channel.range, text);
         }
         for key in &self.order {
             let name = collapsed(&writer.text[*key]);
@@ -755,6 +789,13 @@ impl Writer<'_> {
                 let Some((before, expr)) = item else {
                     return text();
                 };
+                let at = expr.syntax().text_range();
+                if let Some((_, column, title)) = self.titled.iter().rev().find(|(r, ..)| *r == at)
+                {
+                    items.push(Doc::concat([Doc::Text(before), Doc::text(column)]));
+                    items.push(Doc::text(title));
+                    continue;
+                }
                 items.push(Doc::concat([
                     Doc::Text(before),
                     self.doc(expr.syntax(), INDENT),
@@ -883,6 +924,7 @@ impl LiftedOperator {
                     let mut writer = Writer {
                         text,
                         replaced: Vec::new(),
+                        titled: Vec::new(),
                     };
                     let (stages, mark) = call.stages(&mut writer, &groups, &names, &indent, root);
                     let mut out: Vec<String> = stages;
@@ -900,6 +942,7 @@ impl LiftedOperator {
         let mut writer = Writer {
             text,
             replaced: Vec::new(),
+            titled: Vec::new(),
         };
         let mut base: Vec<String> = Vec::new();
         let mut branches: Vec<String> = Vec::new();
@@ -916,6 +959,7 @@ impl LiftedOperator {
                 let mut branch = Writer {
                     text,
                     replaced: Vec::new(),
+                    titled: Vec::new(),
                 };
                 let (stages, mark) = call.stages(&mut branch, &groups, &names, &inner, root);
                 let mut lines = vec![input.clone()];

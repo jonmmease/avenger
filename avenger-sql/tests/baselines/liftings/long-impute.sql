@@ -14,7 +14,7 @@ FROM penguins
 |> SELECT `island`, `mass`, `stack(SUM(flipper_length_mm))` AS `SUM(flipper_length_mm)`, `species`, `sex`
 |> AGGREGATE mark_area(
     x => `mass`,
-    y => `SUM(flipper_length_mm)`,
+    y => y(`SUM(flipper_length_mm)`, title => 'Sum of flipper_length_mm'),
     color => `species`,
     stroke => `sex`,
    ) AS `chart`

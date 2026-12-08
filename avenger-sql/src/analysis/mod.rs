@@ -1643,6 +1643,9 @@ pub(crate) struct Pass<'a> {
     /// The record of each parameter of the body of the function that the pass inlines, by its
     /// name, beside `params`.
     param_records: Vec<(String, usize)>,
+    /// The number of the bodies of SQL functions that the pass plans, one inside another, in
+    /// which no call wraps a title.
+    bodies: usize,
     /// The records of the arguments of the calls of SQL functions, which a record's index names.
     records: Vec<records::Record>,
     /// The keys of the imports of the modules whose bodies the pass plans, innermost last. A
@@ -1768,6 +1771,7 @@ impl<'a> Pass<'a> {
             resolved: script::Resolved::default(),
             params: Vec::new(),
             param_records: Vec::new(),
+            bodies: 0,
             records: Vec::new(),
             module_context: Vec::new(),
             importing: Vec::new(),

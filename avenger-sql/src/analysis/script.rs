@@ -2235,6 +2235,7 @@ impl Pass<'_> {
         let saved_params = std::mem::replace(&mut self.params, bindings);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
+        self.bodies += 1;
         let result = match &function.module {
             Some(module) => {
                 self.module_context.push(module.clone());
@@ -2244,6 +2245,7 @@ impl Pass<'_> {
             }
             None => plan(self),
         };
+        self.bodies -= 1;
         self.outers = saved_outers;
         self.params = saved_params;
         self.param_records = saved_records;

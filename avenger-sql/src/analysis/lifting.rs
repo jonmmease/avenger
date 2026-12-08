@@ -49,7 +49,7 @@ use datafusion::{
 };
 
 use super::{
-    print::{self, PrintedCall, PrintedChannel},
+    print::{self, PrintedCall, PrintedChannel, PrintedTitle},
     query::regroup,
     rows, Pass,
 };
@@ -192,6 +192,10 @@ pub(crate) struct Written {
     pub range: TextRange,
     pub text: String,
     pub full: String,
+    /// The title that a worded call gives the channel, as "Average of weight" for
+    /// `AVG(weight)`, which the printout of the stages writes, since the column of a stage is
+    /// titled by its name.
+    pub title: Option<PrintedTitle>,
 }
 
 /// The value of a channel argument, inside its channel function and `datum` or `value`.
@@ -232,6 +236,37 @@ pub(crate) fn channel_node(value: &ast::Expr, channel: &str) -> ast::Expr {
         value = inner;
     }
     value
+}
+
+/// The title `title` of the value `value` of the channel `channel` as the printout writes it: in
+/// the channel function that holds the value, or in a channel function around the value. `None`
+/// for a value inside `datum` or `value`.
+pub(crate) fn printed_title(
+    value: &ast::Expr,
+    channel: &str,
+    title: String,
+) -> Option<PrintedTitle> {
+    let node = channel_node(value, channel);
+    if &node == value {
+        return Some(PrintedTitle {
+            text: title,
+            function: Some(channel.to_ascii_lowercase()),
+        });
+    }
+    let ast::Expr::CallExpr(call) = value else {
+        return None;
+    };
+    let names = call.path()?.names()?;
+    let first = match call.arg_list()?.arguments().next()? {
+        ast::Argument::Arg(arg) => arg.expr()?,
+        _ => return None,
+    };
+    (names.len() == 1 && names[0].eq_ignore_ascii_case(channel) && first == node).then_some(
+        PrintedTitle {
+            text: title,
+            function: None,
+        },
+    )
 }
 
 /// The text that names the column of the value `value` of the channel `channel`: the text inside
@@ -687,6 +722,7 @@ impl Pass<'_> {
                     .map(|(_, name)| name.clone())
                     .unwrap_or_else(|| value.text.clone()),
                 key: is_key(&value.value),
+                title: value.title.clone(),
             })
             .collect();
         let indices = |list: &[Expr]| -> Vec<usize> {

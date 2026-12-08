@@ -14,7 +14,10 @@
 //! A value carries the record of a parameter, of a column that carries one, of a parenthesized
 //! value that carries one, and of the first argument of a call of a function of the library that
 //! keeps its scale, as `MIN(y)`. A column of a set operation or a pipe `IF` carries the record that
-//! every input agrees on. A mark's channel whose channel function takes a `title` is a destination: its value's
+//! every input agrees on. Outside the body of a SQL function, a call of a function with a wording,
+//! as `AVG(y)`, wraps the title of its argument, as "Average of y", and passes the options on when
+//! it keeps its scale. A channel whose value has no record takes the wrapped title of a worded
+//! call of a column alone. A mark's channel whose channel function takes a `title` is a destination: its value's
 //! record gives the channel the title and the options that the mark leaves unset. A channel whose
 //! value is a call that a mark titles by an argument, as `stack(y)`, takes only the title of the
 //! argument's record.
@@ -33,6 +36,7 @@ use datafusion::{
 };
 
 use super::{expr::Scope, lifting, rows::Col, Pass};
+use crate::library::Wording;
 use crate::{catalog::ColumnOptions, functions::kind};
 
 /// The options of a channel function that only a mark's channel takes, as they place a value in
@@ -58,7 +62,8 @@ pub(crate) struct Record {
     /// the call reports at the argument after its body.
     misfits: Vec<(String, String)>,
     /// The records that this one stands for, which a mark's channel takes with it: the records
-    /// that the inputs of a set operation agree on. None for a record of its own.
+    /// that the inputs of a set operation agree on, or the record of the argument of a worded
+    /// call that keeps its scale. None for a record of its own.
     parents: Vec<usize>,
 }
 
@@ -188,11 +193,97 @@ impl Pass<'_> {
         Some((value, record))
     }
 
+    /// The wording of the title of `call`. Inside the body of a SQL function, no call wraps a
+    /// title, since an argument's title is fixed at its call.
+    fn wording(&self, call: &ast::CallExpr) -> Worded {
+        let wording = (call.path().and_then(|path| path.names()))
+            .filter(|names| names.len() == 1 && self.temp_function(names).is_none())
+            .and_then(|names| self.library.get(&names[0]))
+            .and_then(|function| function.wording);
+        let (Some(wording), 0) = (wording, self.bodies) else {
+            return Worded::Plain;
+        };
+        // A call whose clauses change what it summarizes, a window included, and `COUNT(*)`
+        // are titled by their text.
+        let Some(list) = call.arg_list() else {
+            return Worded::Unclear;
+        };
+        let clauses = call.over_clause().is_some()
+            || list.star_arg().is_some()
+            || list.distinct_kw().is_some()
+            || list.null_treatment().is_some()
+            || list.order_by().is_some()
+            || list.having_clause().is_some()
+            || list.call_limit().is_some()
+            || list.call_where().is_some();
+        if clauses {
+            return Worded::Unclear;
+        }
+        match wording {
+            Wording::Words(words) => Worded::Words(words.to_string()),
+            Wording::Percentile => {
+                let percentile = match list.arguments().nth(1) {
+                    Some(ast::Argument::Arg(arg)) => arg.expr(),
+                    _ => None,
+                };
+                let percentile = (percentile.as_ref())
+                    .filter(|expr| matches!(expr, ast::Expr::Literal(_)))
+                    .and_then(|expr| expr.syntax().text().to_string().trim().parse::<f64>().ok())
+                    .filter(|p| (0.0..=1.0).contains(p));
+                match percentile {
+                    Some(p) => Worded::Words(percentile_words(p)),
+                    None => Worded::Unclear,
+                }
+            }
+        }
+    }
+
+    /// The title of the value `node` that a worded call wraps, when it is clear: a column by its
+    /// name, and a worded call by its wording and its argument's title. `None` for another value,
+    /// as arithmetic, whose call is titled by its text.
+    fn text_title(&self, node: &ast::Expr) -> Option<String> {
+        match node {
+            ast::Expr::PathExpr(path) => path.path()?.names()?.last().cloned(),
+            ast::Expr::ParenExpr(paren) => self.text_title(&paren.expr()?),
+            _ => self.worded_title(node),
+        }
+    }
+
+    /// The title of `node` when it is a worded call whose argument's title is clear, as "Average
+    /// of weight" for `AVG(weight)`.
+    pub(super) fn worded_title(&self, node: &ast::Expr) -> Option<String> {
+        let ast::Expr::CallExpr(call) = node else {
+            return None;
+        };
+        let Worded::Words(words) = self.wording(call) else {
+            return None;
+        };
+        Some(format!(
+            "{words} {}",
+            self.text_title(&first_argument(call)?)?
+        ))
+    }
+
     /// The title of a channel that shows the value `value` of the syntax `node`, inside the
     /// channel function `channel` when it has one, as the lifting names a channel's column: a
     /// column by its name, and another value by its text. A literal, which a mark's channel draws
     /// without a title, takes the empty title, which hides the title of the body's text.
     fn default_title(&self, node: &ast::Expr, channel: &str, value: &Expr) -> Expr {
+        // A worded call, and a worded call in the argument that titles a call, as
+        // `stack(SUM(v))`.
+        let mut titled = lifting::channel_node(node, channel);
+        loop {
+            if let Some(title) = self.worded_title(&titled) {
+                return Expr::Literal(ScalarValue::from(title), None);
+            }
+            match &titled {
+                ast::Expr::CallExpr(call) => match self.titling_argument(call) {
+                    Some(argument) => titled = argument,
+                    None => break,
+                },
+                _ => break,
+            }
+        }
         let mut literal = value;
         while let Expr::Cast(cast) = literal {
             literal = &cast.expr;
@@ -392,7 +483,7 @@ impl Pass<'_> {
     }
 
     /// The record that the value `node` carries in `scope`, as the module describes.
-    pub(super) fn record_of(&self, node: &ast::Expr, scope: Scope) -> Option<usize> {
+    pub(super) fn record_of(&mut self, node: &ast::Expr, scope: Scope) -> Option<usize> {
         match node {
             ast::Expr::ParenExpr(paren) => self.record_of(&paren.expr()?, scope),
             ast::Expr::PathExpr(path) => {
@@ -426,13 +517,43 @@ impl Pass<'_> {
                 if self.temp_function(&names).is_some() {
                     return None;
                 }
-                if !self.library.get(name)?.keeps_scale {
+                let keeps_scale = self.library.get(name)?.keeps_scale;
+                let wording = self.wording(call);
+                if !keeps_scale && !matches!(wording, Worded::Words(_)) {
                     return None;
                 }
-                match call.arg_list()?.arguments().next()? {
-                    ast::Argument::Arg(arg) => self.record_of(&arg.expr()?, scope),
-                    _ => None,
+                let argument = first_argument(call)?;
+                let inner = self.record_of(&argument, scope)?;
+                let record = self.records[inner].clone();
+                // The wrapped title of a worded call whose argument's title is clear, and no title
+                // of another worded call, with the options of a call that keeps its scale.
+                let title = match wording {
+                    Worded::Plain => return Some(inner),
+                    Worded::Unclear => None,
+                    Worded::Words(words) => {
+                        let title = match &record.title {
+                            Some(title) => title_text(title),
+                            None => self.text_title(&argument),
+                        };
+                        title.map(|title| format!("{words} {title}"))
+                    }
+                };
+                if title.is_none() && !keeps_scale {
+                    return None;
                 }
+                let (options, parents) = match keeps_scale {
+                    true => (record.options, vec![inner]),
+                    false => (Vec::new(), Vec::new()),
+                };
+                self.records.push(Record {
+                    title: title.map(|title| Expr::Literal(ScalarValue::from(title), None)),
+                    options,
+                    taken: false,
+                    misfits: Vec::new(),
+                    parents,
+                    ..record
+                });
+                Some(self.records.len() - 1)
             }
             _ => None,
         }
@@ -440,7 +561,8 @@ impl Pass<'_> {
 
     /// The planned argument `planned` of the channel `channel` of a mark, whose syntax is `value`,
     /// with the title and the options of its value's record in its channel function, when the
-    /// channel takes a title and its value carries a record.
+    /// channel takes a title and its value carries a record, or with the title of a worded call
+    /// without a record, which it also gives when the mark sets no title of its own.
     pub(super) fn with_record(
         &mut self,
         value: &ast::Expr,
@@ -448,27 +570,32 @@ impl Pass<'_> {
         planned: Expr,
         mark: &str,
         scope: Scope,
-    ) -> Expr {
+    ) -> (Expr, Option<String>) {
         let Some(function) = avenger_chart::functions::channel_function(channel) else {
-            return planned;
+            return (planned, None);
         };
         let Some(title_at) = (function.options.iter()).position(|option| option.name == "title")
         else {
-            return planned;
+            return (planned, None);
         };
         // The record of the value, or the title of the record of the argument that titles a call
         // of the value, as `stack(y)` is titled by `y`.
+        // A value without a record that a worded call titles, as `AVG(weight)`, takes the
+        // worded title alone.
         let mut node = lifting::channel_node(value, channel);
         let mut title_only = false;
-        let record = loop {
+        let found = loop {
             if let Some(record) = self.record_of(&node, scope) {
-                break record;
+                break Ok(record);
+            }
+            if let Some(title) = self.worded_title(&node) {
+                break Err(title);
             }
             let ast::Expr::CallExpr(call) = &node else {
-                return planned;
+                return (planned, None);
             };
             let Some(argument) = self.titling_argument(call) else {
-                return planned;
+                return (planned, None);
             };
             node = argument;
             title_only = true;
@@ -483,11 +610,22 @@ impl Pass<'_> {
             }
             _ => (planned, vec![None; function.options.len()]),
         };
-        let index = record;
+        let index = match found {
+            Ok(record) => record,
+            Err(title) => {
+                let given = options[title_at].is_none();
+                options[title_at]
+                    .get_or_insert(Expr::Literal(ScalarValue::from(title.clone()), None));
+                return (
+                    channel_call(function, inner, options),
+                    given.then_some(title),
+                );
+            }
+        };
         let record = self.records[index].clone();
         // A `NULL` argument leaves the channel unset, as a mark's own `NULL` channel is.
         if record.null && !title_only {
-            return Expr::Literal(ScalarValue::Null, None);
+            return (Expr::Literal(ScalarValue::Null, None), None);
         }
         if let Some(title) = record.title {
             options[title_at].get_or_insert(title);
@@ -521,7 +659,7 @@ impl Pass<'_> {
         for root in self.roots(index) {
             self.records[root].taken |= !title_only;
         }
-        channel_call(function, inner, options)
+        (channel_call(function, inner, options), None)
     }
 
     /// Reports the errors of `records`, the records that the arguments of a call made, after the
@@ -641,4 +779,56 @@ fn option_ranges(node: &ast::Expr, function: &ChannelFunction) -> Vec<(String, T
             _ => None,
         })
         .collect()
+}
+
+/// The wording of the title of a call.
+enum Worded {
+    /// The call is titled by its text, and passes its argument's record on when it keeps its
+    /// scale.
+    Plain,
+    /// The call wraps its argument's title in these words.
+    Words(String),
+    /// A worded call whose clauses change what it summarizes, which is titled by its text and
+    /// passes no title on.
+    Unclear,
+}
+
+/// The first argument of `call`, by place.
+fn first_argument(call: &ast::CallExpr) -> Option<ast::Expr> {
+    match call.arg_list()?.arguments().next()? {
+        ast::Argument::Arg(arg) => arg.expr(),
+        _ => None,
+    }
+}
+
+/// The text of the string title `title`, or `None` for another value.
+fn title_text(title: &Expr) -> Option<String> {
+    match title {
+        Expr::Literal(value, _) => value.try_as_str().flatten().map(str::to_string),
+        _ => None,
+    }
+}
+
+/// The words of the percentile `p`, a fraction: "Median of" for 0.5, and its ordinal otherwise,
+/// as "90th percentile of" for 0.9.
+fn percentile_words(p: f64) -> String {
+    let percent = p * 100.0;
+    if percent == 50.0 {
+        return "Median of".to_string();
+    }
+    let ordinal = match percent.fract() == 0.0 {
+        true => {
+            let n = percent as u64;
+            let suffix = match (n % 10, n % 100) {
+                (_, 11..=13) => "th",
+                (1, _) => "st",
+                (2, _) => "nd",
+                (3, _) => "rd",
+                _ => "th",
+            };
+            format!("{n}{suffix}")
+        }
+        false => format!("{}th", (percent * 1e6).round() / 1e6),
+    };
+    format!("{ordinal} percentile of")
 }

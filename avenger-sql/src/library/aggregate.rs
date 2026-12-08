@@ -31,7 +31,7 @@ use datafusion::{
 use super::{
     cast, lit_i64, lit_str,
     percentile::{self, Kind},
-    Call, CallError, Function, Need, Planned, WindowOrder,
+    Call, CallError, Function, Need, Planned, WindowOrder, Wording,
 };
 
 /// The example table of the aggregates, `x` of `[1, 2, 2, 3, NULL]`.
@@ -56,6 +56,7 @@ const PERCENTILE: &str = "The percentile, from 0 to 1, which is one value for th
 pub(super) fn functions() -> Vec<Function> {
     vec![
         Function::aggregate("COUNT", "Returns the number of rows, or of the rows whose value is not `NULL`.")
+            .worded(Wording::Words("Count of"))
             .description("`COUNT(*)` counts every row of the group, and `COUNT(value)` the rows whose value is not `NULL`. With `DISTINCT`, it counts the distinct values.")
             .param("value", "The value whose rows to count.")
             .form("(value: T) -> INT64 where T: ANY", |call| {
@@ -81,10 +82,12 @@ pub(super) fn functions() -> Vec<Function> {
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE COUNTIF(x > 1) AS n"), "n\n3"),
         unary("SUM", "Returns the sum of the values that are not `NULL`.", "(value: T) -> T where T: INT64 | NUMERIC | BIGNUMERIC | FLOAT64", sum_udaf)
+            .worded(Wording::Words("Sum of"))
             .description("Returns `NULL` when the group has no value that isn't `NULL`.")
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE SUM(x) AS total"), "total\n8"),
         unary("AVG", "Returns the mean of the values that are not `NULL`.", "(value: INT64) -> FLOAT64", avg_udaf)
+            .worded(Wording::Words("Average of"))
             .keeps_scale()
             .form("(value: T) -> T where T: FLOAT64 | NUMERIC | BIGNUMERIC", |call| {
                 Ok(aggregate(avg_udaf(), vec![call.arg(0)]))
@@ -93,24 +96,32 @@ pub(super) fn functions() -> Vec<Function> {
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE AVG(x) AS mean"), "mean\n2.0"),
         unary("MIN", "Returns the least of the values that are not `NULL`.", "(value: T) -> T where T: ANY", min_udaf)
+            .worded(Wording::Words("Minimum of"))
             .keeps_scale()
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE MIN(x) AS least"), "least\n1"),
         unary("MAX", "Returns the greatest of the values that are not `NULL`.", "(value: T) -> T where T: ANY", max_udaf)
+            .worded(Wording::Words("Maximum of"))
             .keeps_scale()
             .distinct()
             .example(&format!("{NUMBERS} |> AGGREGATE MAX(x) AS greatest"), "greatest\n3"),
         spread("STDDEV_SAMP", "Returns the sample standard deviation of the values that are not `NULL`.", stddev_udaf)
+            .worded(Wording::Words("Standard deviation of"))
             .example(&format!("{SPREAD} |> AGGREGATE STDDEV_SAMP(x) AS deviation"), "deviation\n2.0"),
         spread("STDDEV", "Returns the sample standard deviation of the values that are not `NULL`, as `STDDEV_SAMP` does.", stddev_udaf)
+            .worded(Wording::Words("Standard deviation of"))
             .example(&format!("{SPREAD} |> AGGREGATE STDDEV(x) AS deviation"), "deviation\n2.0"),
         spread("STDDEV_POP", "Returns the population standard deviation of the values that are not `NULL`.", stddev_pop_udaf)
+            .worded(Wording::Words("Standard deviation of"))
             .example(&format!("{SPREAD} |> AGGREGATE STDDEV_POP(x) AS deviation"), "deviation\n1.632993161855452"),
         spread("VAR_SAMP", "Returns the sample variance of the values that are not `NULL`.", var_samp_udaf)
+            .worded(Wording::Words("Variance of"))
             .example(&format!("{SPREAD} |> AGGREGATE VAR_SAMP(x) AS variance"), "variance\n4.0"),
         spread("VARIANCE", "Returns the sample variance of the values that are not `NULL`, as `VAR_SAMP` does.", var_samp_udaf)
+            .worded(Wording::Words("Variance of"))
             .example(&format!("{SPREAD} |> AGGREGATE VARIANCE(x) AS variance"), "variance\n4.0"),
         spread("VAR_POP", "Returns the population variance of the values that are not `NULL`.", var_pop_udaf)
+            .worded(Wording::Words("Variance of"))
             .example(&format!("{SPREAD} |> AGGREGATE VAR_POP(x) AS variance"), "variance\n2.6666666666666665"),
         unary("ANY_VALUE", "Returns a value of the group, which can be any of them.", "(value: T) -> T where T: ANY", any_value_udaf)
             .keeps_scale()
@@ -123,6 +134,7 @@ pub(super) fn functions() -> Vec<Function> {
             .limit()
             .example(&format!("{NUMBERS} |> AGGREGATE ARRAY_AGG(x IGNORE NULLS ORDER BY x DESC) AS values"), "values\n[3, 2, 2, 1]"),
         Function::aggregate("PERCENTILE_CONT", "Returns the value at a percentile of the values, interpolated between the two values nearest to it.")
+            .worded(Wording::Percentile)
             .keeps_scale()
             .description(&format!("The percentile 0.5 gives the median. The percentile falls at the position `percentile * (count - 1)` of the sorted values, from 0, and between two values, the result weighs each by the nearness of the position to it. {PERCENTILE_NULLS} With `RESPECT NULLS`, a position on a `NULL` gives `NULL`, and a position between a `NULL` and a value gives the value. Returns `NULL` when the group has no value. Its `OVER` takes only a `PARTITION BY`."))
             .note(PERCENTILE_NOTE)
@@ -139,6 +151,7 @@ pub(super) fn functions() -> Vec<Function> {
             .example("FROM UNNEST([1, 2, NULL, 40]) AS x |> AGGREGATE PERCENTILE_CONT(x, 0.5) AS ignoring, PERCENTILE_CONT(x, 0.5 RESPECT NULLS) AS respecting", "ignoring | respecting\n2.0 | 1.5")
             .example(&format!("{SKEWED} |> EXTEND PERCENTILE_CONT(x, 0.5) OVER () AS median"), "x | median\n1 | 2.5\n2 | 2.5\n3 | 2.5\n40 | 2.5"),
         Function::aggregate("PERCENTILE_DISC", "Returns the first of the sorted values at which the fraction of the values up to it reaches a percentile.")
+            .worded(Wording::Percentile)
             .keeps_scale()
             .description(&format!("The result is a value of the group, the one at the position `ceil(percentile * count) - 1` of the sorted values, from 0, and the least value for the percentile 0. It takes values of any type that sorts, and returns a value of their type. {PERCENTILE_NULLS} With `RESPECT NULLS`, a position on a `NULL` gives `NULL`. Returns `NULL` when the group has no value. Its `OVER` takes only a `PARTITION BY`."))
             .note(PERCENTILE_NOTE)

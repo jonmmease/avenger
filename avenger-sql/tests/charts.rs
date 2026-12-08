@@ -1003,3 +1003,112 @@ FROM p |> IF heavy THEN (|> WHERE mass > 4000) ELSE (|> WHERE mass <= 4000)
     );
     assert!(holds(&texts, "Body mass"), "{texts:?}");
 }
+
+#[tokio::test]
+async fn a_worded_call_titles_its_channel_by_its_argument() {
+    for (call, title) in [
+        ("AVG(body_mass_g)", "Average of body_mass_g"),
+        ("MIN(body_mass_g)", "Minimum of body_mass_g"),
+        ("MAX(body_mass_g)", "Maximum of body_mass_g"),
+        ("SUM(body_mass_g)", "Sum of body_mass_g"),
+        ("COUNT(body_mass_g)", "Count of body_mass_g"),
+        ("STDDEV(body_mass_g)", "Standard deviation of body_mass_g"),
+        ("VAR_POP(body_mass_g)", "Variance of body_mass_g"),
+        ("PERCENTILE_CONT(body_mass_g, 0.5)", "Median of body_mass_g"),
+        (
+            "PERCENTILE_CONT(body_mass_g, 0.9)",
+            "90th percentile of body_mass_g",
+        ),
+        (
+            "PERCENTILE_DISC(body_mass_g, 0.25)",
+            "25th percentile of body_mass_g",
+        ),
+        (
+            "PERCENTILE_DISC(body_mass_g, 0.01)",
+            "1st percentile of body_mass_g",
+        ),
+        // The argument that titles a call.
+        ("stack(SUM(body_mass_g))", "Sum of body_mass_g"),
+        // A call whose clauses change what it summarizes, `COUNT(*)`, and a call of arithmetic
+        // keep their text.
+        ("COUNT(DISTINCT island)", "COUNT(DISTINCT island)"),
+        ("COUNT(*)", "COUNT(*)"),
+        ("AVG(body_mass_g / 1000)", "AVG(body_mass_g / 1000)"),
+    ] {
+        let texts = drawn(
+            &one(&format!(
+                "FROM penguins |> WHERE body_mass_g IS NOT NULL \
+                 |> AGGREGATE mark_bar(x => species, y => {call}) AS chart"
+            ))
+            .await,
+        );
+        assert!(holds(&texts, title), "{call}: {texts:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_worded_call_wraps_the_title_of_a_column_and_passes_its_options_when_it_keeps_its_scale()
+{
+    let table = masses(MASS_OPTIONS);
+    let chart = |channel: &str| {
+        let query = format!(
+            "{table}\nFROM p |> AGGREGATE mark_symbol(x => species, y => {channel}) AS chart"
+        );
+        async move { one(&query).await.message().clone() }
+    };
+    // `AVG` keeps the scale of its argument, and `SUM` passes only the title.
+    assert_eq!(
+        chart("AVG(mass)").await,
+        chart(
+            "y(AVG(mass), title => 'Average of Body mass', scale => scale(zero => FALSE), \
+             axis => axis(orient => 'right'))"
+        )
+        .await
+    );
+    assert_eq!(
+        chart("SUM(mass)").await,
+        chart("y(SUM(mass), title => 'Sum of Body mass')").await
+    );
+    // A call with a `WHERE` modifier keeps its text and passes the options on.
+    assert_eq!(
+        chart("MIN(mass WHERE mass > 0)").await,
+        chart(
+            "y(MIN(mass WHERE mass > 0), scale => scale(zero => FALSE), \
+             axis => axis(orient => 'right'))"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn an_alias_names_a_plain_column_and_keeps_the_title_of_a_titled_one() {
+    let staged = |table: String| async move {
+        drawn(
+            &one(&format!(
+                "{table}\nFROM p |> AGGREGATE AVG(mass) AS m GROUP BY species \
+                 |> AGGREGATE mark_bar(x => species, y => m) AS chart"
+            ))
+            .await,
+        )
+    };
+    let texts = staged(masses("")).await;
+    assert!(
+        holds(&texts, "m") && !holds(&texts, "Average of mass"),
+        "{texts:?}"
+    );
+    let texts = staged(masses(MASS_OPTIONS)).await;
+    assert!(holds(&texts, "Average of Body mass"), "{texts:?}");
+    // A worded call of the column of a stage wraps its title.
+    let texts = drawn(
+        &one(&format!(
+            "{}\nFROM p |> AGGREGATE AVG(mass) AS m GROUP BY species \
+             |> AGGREGATE mark_rule(y => MAX(m)) AS chart",
+            masses(MASS_OPTIONS)
+        ))
+        .await,
+    );
+    assert!(
+        holds(&texts, "Maximum of Average of Body mass"),
+        "{texts:?}"
+    );
+}
