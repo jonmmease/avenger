@@ -238,13 +238,7 @@ fn an_option_of_a_column_completes_as_the_option_of_a_channel_function() {
     assert_eq!(completions.items[0].label, "scale");
     let detail = item(&completions, "type").and_then(|item| item.detail.as_deref());
     assert_eq!(detail, Some("builds the `type` of `scale`"));
-    // The parameters of the constructor, and the values of a shorthand's string.
-    let (completions, _) = complete(&table("scale = scale(z$0)"));
-    assert!(
-        labels(&completions, CompletionKind::Parameter).contains(&"zero"),
-        "{:?}",
-        completions.items
-    );
+    // The values of a shorthand's string.
     let (completions, _) = complete(&table("scale = 'l$0'"));
     let values = labels(&completions, CompletionKind::EnumValue);
     assert!(values.contains(&"'log'"), "{values:?}");

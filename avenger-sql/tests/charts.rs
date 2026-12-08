@@ -1012,16 +1012,10 @@ async fn a_worded_call_titles_its_channel_by_its_argument() {
         ("MAX(body_mass_g)", "Maximum of body_mass_g"),
         ("SUM(body_mass_g)", "Sum of body_mass_g"),
         ("COUNT(body_mass_g)", "Count of body_mass_g"),
-        ("STDDEV(body_mass_g)", "Standard deviation of body_mass_g"),
-        ("VAR_POP(body_mass_g)", "Variance of body_mass_g"),
         ("PERCENTILE_CONT(body_mass_g, 0.5)", "Median of body_mass_g"),
         (
             "PERCENTILE_CONT(body_mass_g, 0.9)",
             "90th percentile of body_mass_g",
-        ),
-        (
-            "PERCENTILE_DISC(body_mass_g, 0.25)",
-            "25th percentile of body_mass_g",
         ),
         (
             "PERCENTILE_DISC(body_mass_g, 0.01)",

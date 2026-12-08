@@ -67,6 +67,13 @@ pub(crate) struct Record {
     parents: Vec<usize>,
 }
 
+impl Record {
+    /// The options that the record carries from the `OPTIONS (...)` of a column.
+    fn column_options(&self) -> impl Iterator<Item = &RecordOption> {
+        (self.options.iter()).filter(|option| option.origin == Origin::Column)
+    }
+}
+
 /// An option of a channel function that a record carries.
 #[derive(Clone, Debug)]
 struct RecordOption {
@@ -175,20 +182,16 @@ impl Pass<'_> {
         // over its own, and it gives the rest of its title and of a column's options.
         let carried_record = (self.record_of(&lifting::channel_node(node, channel.name), scope))
             .map(|index| self.records[index].clone());
-        let title = match (
-            title,
-            carried_record
-                .as_ref()
-                .and_then(|record| record.title.clone()),
-        ) {
-            (Some(title), _) | (None, Some(title)) => title,
-            (None, None) => self.default_title(node, channel.name, &value),
+        let title = match title.or_else(|| carried_record.as_ref()?.title.clone()) {
+            Some(title) => title,
+            None => self.default_title(node, channel.name, &value),
         };
-        let column_options = (carried_record.iter())
-            .flat_map(|record| record.options.iter())
-            .filter(|option| option.origin == Origin::Column)
-            .filter(|option| !carried.iter().any(|own| own.name == option.name));
-        carried.extend(column_options.cloned().collect::<Vec<_>>());
+        let under: Vec<_> = (carried_record.iter())
+            .flat_map(Record::column_options)
+            .filter(|option| !carried.iter().any(|own| own.name == option.name))
+            .cloned()
+            .collect();
+        carried.extend(under);
         let record = self.new_record(function, Some(title), carried, range, null);
         Some((value, record))
     }
@@ -366,42 +369,21 @@ impl Pass<'_> {
     }
 
     /// The options of the column `name`, planned from `description` and `channel`, the syntax of
-    /// the options of a channel function that its `OPTIONS (...)` sets. Each value is a constant
-    /// that the option of a channel function of its name takes, and another is an error at the
-    /// value, which leaves the option unset.
+    /// the options of a channel function that its `OPTIONS (...)` sets, as `column_option` plans
+    /// each.
     pub(super) fn column_options(
         &mut self,
         name: &str,
         description: Option<String>,
         channel: &[(&'static str, ast::Expr)],
     ) -> ColumnOptions {
-        let empty = DFSchema::empty();
         let mut title = None;
         let mut options = Vec::new();
         for (option, value) in channel {
-            let param = self.library.column_options().param_named(option);
-            if let Some(message) = param.and_then(|param| self.unaccepted(param, value)) {
-                self.error(value.syntax().text_range(), message);
-                continue;
-            }
-            let scope = Scope::constant(&empty, "the OPTIONS of a column");
-            let Some(planned) = self.expr(value, scope) else {
-                continue;
-            };
-            if planned
-                .exists(|expr| Ok(matches!(expr, Expr::Placeholder(_))))
-                .unwrap_or(false)
-            {
-                self.report(
-                    value.syntax().text_range(),
-                    format!("The option `{option}` of a column takes a constant, and a variable or a query parameter can change"),
-                )
-                .help("write the value in the channel function of a mark, which takes a variable");
-                continue;
-            }
-            match *option {
-                "title" => title = Some(planned),
-                _ => options.push((*option, planned)),
+            match (*option, self.column_option(option, value)) {
+                (_, None) => {}
+                ("title", planned) => title = planned,
+                (_, Some(planned)) => options.push((*option, planned)),
             }
         }
         ColumnOptions {
@@ -410,6 +392,31 @@ impl Pass<'_> {
             title,
             options,
         }
+    }
+
+    /// The value `value` of the option `option` in the `OPTIONS (...)` of a column, planned: a
+    /// constant that the option of a channel function of its name takes. Another value is an
+    /// error at the value, and `None`, which leaves the option unset.
+    pub(super) fn column_option(&mut self, option: &str, value: &ast::Expr) -> Option<Expr> {
+        let param = self.library.column_options().param_named(option);
+        if let Some(message) = param.and_then(|param| self.unaccepted(param, value)) {
+            self.error(value.syntax().text_range(), message);
+            return None;
+        }
+        let empty = DFSchema::empty();
+        let planned = self.expr(value, Scope::constant(&empty, "the OPTIONS of a column"))?;
+        if planned
+            .exists(|expr| Ok(matches!(expr, Expr::Placeholder(_))))
+            .unwrap_or(false)
+        {
+            self.report(
+                value.syntax().text_range(),
+                format!("The option `{option}` of a column takes a constant, and a variable or a query parameter can change"),
+            )
+            .help("write the value in the channel function of a mark, which takes a variable");
+            return None;
+        }
+        Some(planned)
     }
 
     /// The record of the column of `options`, read at `range`, when its options set a title or
@@ -444,17 +451,7 @@ impl Pass<'_> {
         if own.title.is_none() && own.options.is_empty() {
             return carried;
         }
-        let mut merged = own.clone();
-        if let Some(record) = carried.map(|index| self.records[index].clone()) {
-            merged.title = merged.title.or(record.title);
-            let options = (record.options.iter())
-                .filter(|option| option.origin == Origin::Column)
-                .filter(|option| !merged.options.iter().any(|(name, _)| *name == option.name));
-            let options: Vec<_> = options
-                .map(|option| (option.name, option.value.clone()))
-                .collect();
-            merged.options.extend(options);
-        }
+        let merged = own.clone().over(self.carried_options(carried));
         self.column_record(Some(&merged), range)
     }
 
@@ -462,16 +459,24 @@ impl Pass<'_> {
     /// table: its description, and the title and the options of a column that its record holds.
     /// The options of an argument, which a data script has none of, are not a column's.
     pub(super) fn stored_options(&self, col: &Col) -> ColumnOptions {
-        let record = col.record.map(|index| &self.records[index]);
         ColumnOptions {
             name: col.name.clone(),
             description: col.description.as_deref().map(String::from),
+            ..self.carried_options(col.record)
+        }
+    }
+
+    /// The title and the options of a column that `record` holds, without a name or a
+    /// description.
+    fn carried_options(&self, record: Option<usize>) -> ColumnOptions {
+        let record = record.map(|index| &self.records[index]);
+        ColumnOptions {
             title: record.and_then(|record| record.title.clone()),
             options: (record.iter())
-                .flat_map(|record| record.options.iter())
-                .filter(|option| option.origin == Origin::Column)
+                .flat_map(|record| record.column_options())
                 .map(|option| (option.name, option.value.clone()))
                 .collect(),
+            ..ColumnOptions::default()
         }
     }
 
@@ -812,7 +817,8 @@ fn title_text(title: &Expr) -> Option<String> {
 /// The words of the percentile `p`, a fraction: "Median of" for 0.5, and its ordinal otherwise,
 /// as "90th percentile of" for 0.9.
 fn percentile_words(p: f64) -> String {
-    let percent = p * 100.0;
+    // Rounded, as 0.07 * 100.0 is not 7.0.
+    let percent = (p * 1e8).round() / 1e6;
     if percent == 50.0 {
         return "Median of".to_string();
     }
@@ -828,7 +834,7 @@ fn percentile_words(p: f64) -> String {
             };
             format!("{n}{suffix}")
         }
-        false => format!("{}th", (percent * 1e6).round() / 1e6),
+        false => format!("{percent}th"),
     };
     format!("{ordinal} percentile of")
 }

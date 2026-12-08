@@ -1515,7 +1515,6 @@ fn push_parameter_values(parameter: &ast::Parameter, items: &mut Items) {
     }
 }
 
-/// The values of the sets that `param` of `function` takes, as string literals.
 /// The name of the chart's option of a column whose value starts after `before`, the `=` of its
 /// entry in the `OPTIONS (...)` of a column.
 fn column_option(before: &SyntaxToken) -> Option<String> {
@@ -1534,6 +1533,7 @@ fn column_option(before: &SyntaxToken) -> Option<String> {
         .then(|| option.name.to_string())
 }
 
+/// The values of the sets that `param` of `function` takes, as string literals.
 fn push_values(function: &Function, param: &str, items: &mut Items) {
     let named = function.param_named(param);
     let doc = named.map(|param| param.doc.clone());

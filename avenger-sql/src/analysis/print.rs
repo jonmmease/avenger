@@ -370,12 +370,12 @@ fn quoted(name: &str) -> String {
     format!("`{}`", name.replace('\\', "\\\\").replace('`', "\\`"))
 }
 
-/// The alias of an item named `name`, which an item without a name takes none of.
 /// `text` as a string literal.
 fn string(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// The alias of an item named `name`, which an item without a name takes none of.
 fn alias(name: &str) -> String {
     match name.is_empty() {
         true => String::new(),

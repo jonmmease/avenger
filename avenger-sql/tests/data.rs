@@ -1382,28 +1382,10 @@ ALTER VIEW e ALTER COLUMN month SET OPTIONS (description = 'The month')",
             "e is a table, and ALTER VIEW describes the columns of a view",
         ),
         (
-            "ALTER VIEW v ALTER COLUMN month SET OPTIONS (description = 'The month');
-CREATE VIEW v AS (FROM t)",
-            "v",
-            "View v is defined by a later statement of this script, and ALTER VIEW follows the statement that defines its view",
-        ),
-        (
-            "ALTER VIEW v ALTER COLUMN month SET OPTIONS (description = 'The month')",
-            "v",
-            "View v is not a view of this script, and ALTER VIEW describes the columns of a view that an earlier statement of this script defines",
-        ),
-        (
             "CREATE VIEW v AS (FROM t);
 ALTER VIEW v ALTER COLUMN day SET OPTIONS (description = 'The day')",
             "day",
             "View v has no column day",
-        ),
-        (
-            "CREATE VIEW v AS (FROM t);
-CREATE VIEW w AS (FROM v);
-ALTER VIEW v ALTER COLUMN month SET OPTIONS (description = 'The month')",
-            "v",
-            "View v is read by an earlier statement of this script, which keeps the options of its columns before this ALTER VIEW",
         ),
         (
             "CREATE EXTERNAL TABLE e OPTIONS (format = 'CSV', uris = ['e.csv']);

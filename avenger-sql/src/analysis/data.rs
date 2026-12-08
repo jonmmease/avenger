@@ -409,8 +409,7 @@ impl DataScript {
         };
         let name = names.join(".");
         let range = path.syntax().text_range();
-        let (noun, statement) = altered.words();
-        let titled = altered.titled();
+        let (noun, titled, statement) = altered.words();
         let Some(index) = self.existing(&names, false) else {
             let message = match (self.defined.iter().flatten())
                 .any(|later| !later.target.schema && same_path(&later.target.names, &names))
@@ -425,12 +424,12 @@ impl DataScript {
             pass.error(range, message);
             return;
         };
-        let view = matches!(self.definitions[index].kind, DefinitionKind::View { .. });
-        if view != (altered == Altered::View) {
-            let (other, other_statement) = match altered {
-                Altered::Table => Altered::View.words(),
-                Altered::View => Altered::Table.words(),
-            };
+        let defined = match self.definitions[index].kind {
+            DefinitionKind::View { .. } => Altered::View,
+            _ => Altered::Table,
+        };
+        if defined != altered {
+            let (other, _, other_statement) = defined.words();
             pass.report(
                 range,
                 format!("{name} is a {other}, and {statement} describes the columns of a {noun}"),
@@ -478,12 +477,6 @@ impl DataScript {
                 );
                 continue;
             };
-            // The options that the ALTER COLUMN sets replace the column's, and `NULL` removes
-            // one. A value with an error leaves its option as it was.
-            let values: Vec<(&'static str, ast::Expr)> = (set.channel.iter())
-                .filter_map(|(name, value)| Some((*name, value.clone()?)))
-                .collect();
-            let planned = pass.column_options(&column, None, &values);
             let columns = &mut self.definitions[index].columns;
             let at = (columns.iter()).position(|other| other.name.eq_ignore_ascii_case(&column));
             let at = at.unwrap_or_else(|| {
@@ -497,16 +490,13 @@ impl DataScript {
             if let Some(description) = set.description {
                 options.description = description;
             }
+            // The options that the ALTER COLUMN sets replace the column's, and `NULL` removes
+            // one. A value with an error leaves its option as it was.
             for (name, value) in &set.channel {
-                let value = match (*name, value) {
-                    (_, None) => None,
-                    ("title", Some(_)) => match &planned.title {
-                        Some(title) => Some(title.clone()),
-                        None => continue,
-                    },
-                    (_, Some(_)) => match (planned.options.iter()).find(|(other, _)| other == name)
-                    {
-                        Some((_, value)) => Some(value.clone()),
+                let value = match value {
+                    None => None,
+                    Some(value) => match pass.column_option(name, value) {
+                        Some(planned) => Some(planned),
                         None => continue,
                     },
                 };
@@ -987,19 +977,12 @@ enum Altered {
 }
 
 impl Altered {
-    /// The noun of what it changes, and its statement, as `table` and `ALTER TABLE`.
-    fn words(self) -> (&'static str, &'static str) {
+    /// The noun of what it changes, at the start of a message too, and its statement, as
+    /// `table`, `Table`, and `ALTER TABLE`.
+    fn words(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Altered::Table => ("table", "ALTER TABLE"),
-            Altered::View => ("view", "ALTER VIEW"),
-        }
-    }
-
-    /// The noun of what it changes at the start of a message, as `Table`.
-    fn titled(self) -> &'static str {
-        match self {
-            Altered::Table => "Table",
-            Altered::View => "View",
+            Altered::Table => ("table", "Table", "ALTER TABLE"),
+            Altered::View => ("view", "View", "ALTER VIEW"),
         }
     }
 }

@@ -161,7 +161,7 @@ pub struct ColumnOptions {
     /// The name of the column, as its table names it.
     pub name: String,
     pub description: Option<String>,
-    /// The title, planned: a string or a `title(...)` constructor.
+    /// The title, planned: a string.
     pub title: Option<Expr>,
     /// The options `scale`, `axis`, and `legend` of a channel function that it sets, planned, in
     /// the order that its definition writes them.
@@ -181,6 +181,17 @@ impl ColumnOptions {
     /// Whether it sets nothing.
     pub fn is_empty(&self) -> bool {
         self.description.is_none() && self.title.is_none() && self.options.is_empty()
+    }
+
+    /// These options over `under`: `under` gives the title and the options of a channel that
+    /// these leave unset.
+    pub(crate) fn over(mut self, under: ColumnOptions) -> Self {
+        self.title = self.title.or(under.title);
+        let rest: Vec<_> = (under.options.into_iter())
+            .filter(|(name, _)| !self.options.iter().any(|(own, _)| own == name))
+            .collect();
+        self.options.extend(rest);
+        self
     }
 }
 
