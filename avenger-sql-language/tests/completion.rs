@@ -642,6 +642,19 @@ fn a_call_of_a_temporary_function_completes_its_parameters() {
 }
 
 #[test]
+fn an_argument_of_a_sql_aggregate_completes_columns() {
+    let create = "CREATE TEMP AGGREGATE FUNCTION total(v FLOAT64) AS (SUM(v));\n";
+    for query in [
+        "FROM penguins |> AGGREGATE total(body$0) AS t",
+        "FROM penguins |> AGGREGATE total(v => body$0) AS t",
+    ] {
+        let (completions, _) = complete(&format!("{create}{query}"));
+        let columns = labels(&completions, CompletionKind::Column);
+        assert!(columns.contains(&"body_mass_g"), "{query}: {columns:?}");
+    }
+}
+
+#[test]
 fn a_subquery_or_a_window_in_an_argument_completes_as_its_own_place() {
     // The named argument of the call around them doesn't make their lists take only names.
     let (completions, _) = complete(
