@@ -521,3 +521,117 @@ async fn the_parts_of_a_box_plot_have_roles_alone_overlaid_and_in_a_facet() {
         .collect();
     assert_eq!(layer_roles(&faceted), [panel.clone(), panel].concat());
 }
+
+/// A SQL function that draws a symbol at each value `v` of the category `k`.
+const DOTS: &str = "CREATE TEMP AGGREGATE FUNCTION dots(k ANY TYPE, v FLOAT64) AS ((
+  FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v)
+));";
+
+/// The drawn texts of the one chart of `query` after the function `DOTS`.
+async fn dots(query: &str) -> Vec<String> {
+    drawn(&one(&format!("{DOTS}\n{query}")).await)
+}
+
+#[tokio::test]
+async fn an_argument_of_a_sql_function_titles_the_channels_of_its_marks() {
+    // The text of each argument, as a mark's channel names its column.
+    for (call, direct) in [
+        (
+            "dots(species, body_mass_g)",
+            "mark_symbol(x => species, y => body_mass_g)",
+        ),
+        (
+            "dots(penguins.species, penguins.body_mass_g)",
+            "mark_symbol(x => penguins.species, y => penguins.body_mass_g)",
+        ),
+        (
+            "dots(species, body_mass_g / 1000)",
+            "mark_symbol(x => species, y => body_mass_g / 1000)",
+        ),
+    ] {
+        let rows = "FROM penguins |> WHERE body_mass_g IS NOT NULL";
+        let through = dots(&format!("{rows} |> AGGREGATE {call} AS chart")).await;
+        let marked = dots(&format!("{rows} |> AGGREGATE {direct} AS chart")).await;
+        assert_eq!(through, marked, "{call}");
+    }
+    // The title of the argument's channel function, and its scale.
+    let texts = dots(
+        "FROM penguins |> WHERE body_mass_g IS NOT NULL |> AGGREGATE dots(species, \
+         y(body_mass_g, title => 'Body mass', scale => scale(zero => FALSE))) AS chart",
+    )
+    .await;
+    assert!(holds(&texts, "Body mass"), "{texts:?}");
+    assert!(!holds(&texts, "body_mass_g"), "{texts:?}");
+    assert!(!holds(&texts, "0"), "{texts:?}");
+}
+
+#[tokio::test]
+async fn a_title_of_a_mark_in_the_body_wins_over_the_argument() {
+    let query = "CREATE TEMP AGGREGATE FUNCTION dots(k ANY TYPE, v FLOAT64) AS ((
+  FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => y(v, title => 'Inner'))
+));
+FROM penguins |> WHERE body_mass_g IS NOT NULL
+|> AGGREGATE dots(species, y(body_mass_g, title => 'Outer')) AS chart";
+    let texts = drawn(&one(query).await);
+    assert!(holds(&texts, "Inner"), "{texts:?}");
+    assert!(!holds(&texts, "Outer"), "{texts:?}");
+}
+
+#[tokio::test]
+async fn a_title_passes_through_the_steps_that_keep_the_scale_of_a_value() {
+    let rows = "FROM penguins |> WHERE body_mass_g IS NOT NULL";
+    for body in [
+        // An aggregate, with a WHERE modifier, and a window.
+        "FROM GROUP ROWS |> AGGREGATE mark_bar(x => k, y => AVG(v))",
+        "FROM GROUP ROWS |> AGGREGATE mark_bar(x => k, y => MIN(v WHERE v > 0))",
+        "FROM GROUP ROWS |> AGGREGATE mark_rule(x => k, y => PERCENTILE_CONT(v, 0.5))",
+        // A column of EXTEND, of a window and of a parenthesized value, and the columns of an
+        // aggregate's key and item.
+        "FROM GROUP ROWS |> EXTEND PERCENTILE_CONT(v, 0.5) OVER (PARTITION BY k) AS m \
+         |> AGGREGATE mark_rule(x => k, y => ANY_VALUE(m))",
+        "FROM GROUP ROWS |> EXTEND (v) AS w |> AGGREGATE mark_symbol(x => k, y => w)",
+        "FROM GROUP ROWS |> AGGREGATE MIN(v) AS lo GROUP BY k \
+         |> AGGREGATE mark_rule(x => ANY_VALUE(k), y => ANY_VALUE(lo))",
+        // A function that passes its parameter on.
+        "FROM GROUP ROWS |> AGGREGATE inner_dots(k, v)",
+    ] {
+        let query = format!(
+            "CREATE TEMP AGGREGATE FUNCTION inner_dots(k ANY TYPE, v FLOAT64) AS ((
+  FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v)
+));
+CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
+{rows} |> AGGREGATE f(species, y(body_mass_g, title => 'Body mass')) AS chart"
+        );
+        let texts = drawn(&one(&query).await);
+        assert!(holds(&texts, "Body mass"), "{body}: {texts:?}");
+        assert!(holds(&texts, "species"), "{body}: {texts:?}");
+    }
+    // A call that a mark titles by its argument takes the title of the argument's record.
+    let query = format!(
+        "CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS ((
+  FROM GROUP ROWS |> AGGREGATE mark_bar(x => k, y => stack(MAX(v)))
+));
+{rows} |> AGGREGATE f(species, y(body_mass_g, title => 'Body mass')) AS chart"
+    );
+    let texts = drawn(&one(&query).await);
+    assert!(holds(&texts, "Body mass"), "{texts:?}");
+    // A literal, which a mark's channel draws without a title, gives no title.
+    let texts = dots(&format!(
+        "{rows} |> AGGREGATE dots(species, 3000.0) AS chart"
+    ))
+    .await;
+    assert!(!holds(&texts, "3000.0") && !holds(&texts, "v"), "{texts:?}");
+    // A sum, arithmetic, and a CASE take no title of the argument.
+    for body in [
+        "FROM GROUP ROWS |> AGGREGATE mark_bar(x => k, y => SUM(v))",
+        "FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v * 2)",
+        "FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => CASE WHEN v > 0 THEN v ELSE v END)",
+    ] {
+        let query = format!(
+            "CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
+{rows} |> AGGREGATE f(species, y(body_mass_g, title => 'Body mass')) AS chart"
+        );
+        let texts = drawn(&one(&query).await);
+        assert!(!holds(&texts, "Body mass"), "{body}: {texts:?}");
+    }
+}

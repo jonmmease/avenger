@@ -267,6 +267,28 @@ fn hover_shows_a_channel_function_and_the_channel_that_takes_it() {
 }
 
 #[test]
+fn hover_shows_a_channel_function_in_an_argument_of_a_sql_function() {
+    let document = common::document(
+        "CREATE TEMP AGGREGATE FUNCTION f(v FLOAT64) AS ((
+  FROM GROUP ROWS |> AGGREGATE mark_symbol(y => v)
+));
+FROM penguins |> AGGREGATE f(y(body_mass_g, title => 'Body mass')) AS chart",
+    );
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let (range, markdown) = hover(&document, "y(body", 0).unwrap();
+    assert_eq!(range, "y");
+    assert!(
+        markdown.contains("Builds an argument of `f(...)`."),
+        "{markdown}"
+    );
+    assert!(markdown.contains("Sets the channel `y`"), "{markdown}");
+}
+
+#[test]
 fn a_keyword_has_no_hover() {
     let document = document(TEXT);
     assert_eq!(hover(&document, "WHERE", 0), None);

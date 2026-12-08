@@ -1,0 +1,408 @@
+//! The records of the arguments of the calls of SQL functions: the title and the options of a
+//! channel that an argument carries to the marks of the function's body.
+//!
+//! Each argument of a call of a SQL function takes a record. An argument that is a channel
+//! function, as `y => y(miles_per_gallon, title => 'Miles per gallon')`, binds its parameter to
+//! the function's value, and its record holds the function's `title` and its options `scale`,
+//! `axis`, and `legend`. Another argument's record holds the title that the value gives as a
+//! mark's channel: a column's name, or the text of the value. An argument whose value already
+//! carries a record, as a parameter that the body passes on to another function, keeps that
+//! record.
+//!
+//! A value carries the record of a parameter, of a column that carries one, of a parenthesized
+//! value that carries one, and of the first argument of a call of a function of the library that
+//! keeps its scale, as `MIN(y)`. A mark's channel whose channel function takes a `title` is a destination: its value's
+//! record gives the channel the title and the options that the mark leaves unset. A channel whose
+//! value is a call that a mark titles by an argument, as `stack(y)`, takes only the title of the
+//! argument's record.
+
+use std::sync::Arc;
+
+use avenger_chart::functions::ChannelFunction;
+use avenger_sql_syntax::{
+    ast::{self, AstNode},
+    TextRange,
+};
+use datafusion::{
+    logical_expr::{expr::ScalarFunction, Expr, ScalarUDF},
+    scalar::ScalarValue,
+};
+
+use super::{expr::Scope, lifting, Pass};
+use crate::functions::kind;
+
+/// The options of a channel function that only a mark's channel takes, as they place a value in
+/// its band or name its field in a selection.
+const MARK_ONLY: [&str; 3] = ["band_position", "band_level", "selection_field"];
+
+/// The title and the options of a channel that an argument of a call of a SQL function carries.
+#[derive(Clone, Debug)]
+pub(crate) struct Record {
+    /// The name of the function of the call.
+    function: String,
+    /// The title, a string or a `title(...)` constructor.
+    title: Expr,
+    options: Vec<RecordOption>,
+    /// The range of the argument.
+    range: TextRange,
+    /// Whether a mark's channel took the options.
+    taken: bool,
+    /// The errors of the options that a mark's channel does not take, with their helps, which
+    /// the call reports at the argument after its body.
+    misfits: Vec<(String, String)>,
+}
+
+/// An option of a channel function that a record carries.
+#[derive(Clone, Debug)]
+struct RecordOption {
+    name: &'static str,
+    value: Expr,
+    range: TextRange,
+}
+
+impl Pass<'_> {
+    /// The value and the record of the argument `node`, planned as `planned`, of a call of the SQL
+    /// function `function`: the value inside the argument's channel function, and the record of
+    /// the value, which the call makes unless the value carries one. `None` after an error.
+    pub(super) fn argument_record(
+        &mut self,
+        function: &str,
+        node: &ast::Expr,
+        planned: Expr,
+        scope: Scope,
+    ) -> Option<(Expr, usize)> {
+        let range = node.syntax().text_range();
+        let wrapped = kind::unwrap(&planned);
+        if let Some(marker) = wrapped.kind {
+            let name = match marker {
+                avenger_chart::functions::Kind::Scaled => "datum",
+                avenger_chart::functions::Kind::Direct => "value",
+            };
+            self.report(
+                range,
+                format!("An argument of {function} takes no `{name}(...)`, which only a mark's channel holds"),
+            )
+            .help("the marks of the function's body decide how their channels draw a value, so write `datum` or `value` in the body");
+            return None;
+        }
+        let Some((channel, options)) = wrapped.function else {
+            if let Some(record) = self.record_of(node, scope) {
+                return Some((planned, record));
+            }
+            let title = self.default_title(node, "", &planned);
+            return Some((
+                planned.clone(),
+                self.new_record(function, title, Vec::new(), range),
+            ));
+        };
+        let value = wrapped.value.clone();
+        let ranges = option_ranges(node, channel);
+        let mut title = None;
+        let mut carried = Vec::new();
+        let mut ok = true;
+        for (option, given) in channel.options.iter().zip(options) {
+            if is_null(given) {
+                continue;
+            }
+            let at = (ranges.iter())
+                .find(|(name, _)| name.eq_ignore_ascii_case(option.name))
+                .map_or(range, |(_, at)| *at);
+            if MARK_ONLY.contains(&option.name) {
+                self.report(
+                    at,
+                    format!(
+                        "An argument of {function} takes no `{}` in `{}(...)`, which only a mark's channel takes",
+                        option.name, channel.name
+                    ),
+                )
+                .help("set it on the channel of the mark in the function's body");
+                ok = false;
+            } else if option.name == "title" {
+                title = Some(given.clone());
+            } else {
+                carried.push(RecordOption {
+                    name: option.name,
+                    value: given.clone(),
+                    range: at,
+                });
+            }
+        }
+        if !ok {
+            return None;
+        }
+        let title = match title {
+            Some(title) => title,
+            None => self.default_title(node, channel.name, &value),
+        };
+        let record = self.new_record(function, title, carried, range);
+        Some((value, record))
+    }
+
+    /// The title of a channel that shows the value `value` of the syntax `node`, inside the
+    /// channel function `channel` when it has one, as the lifting names a channel's column: a
+    /// column by its name, and another value by its text. A literal, which a mark's channel draws
+    /// without a title, takes the empty title, which hides the title of the body's text.
+    fn default_title(&self, node: &ast::Expr, channel: &str, value: &Expr) -> Expr {
+        let mut literal = value;
+        while let Expr::Cast(cast) = literal {
+            literal = &cast.expr;
+        }
+        let title = match value {
+            _ if matches!(literal, Expr::Literal(..)) => String::new(),
+            Expr::Column(column) => column.name.clone(),
+            _ => lifting::channel_title(node, channel, &|call| self.titling_argument(call)),
+        };
+        Expr::Literal(ScalarValue::from(title), None)
+    }
+
+    fn new_record(
+        &mut self,
+        function: &str,
+        title: Expr,
+        options: Vec<RecordOption>,
+        range: TextRange,
+    ) -> usize {
+        self.records.push(Record {
+            function: function.to_string(),
+            title,
+            options,
+            range,
+            taken: false,
+            misfits: Vec::new(),
+        });
+        self.records.len() - 1
+    }
+
+    /// The record of the parameter `name` of the body that the pass plans.
+    pub(super) fn param_record(&self, name: &str) -> Option<usize> {
+        (self.param_records.iter())
+            .find(|(param, _)| param.eq_ignore_ascii_case(name))
+            .map(|(_, record)| *record)
+    }
+
+    /// The record that the value `node` carries in `scope`, as the module describes.
+    pub(super) fn record_of(&self, node: &ast::Expr, scope: Scope) -> Option<usize> {
+        match node {
+            ast::Expr::ParenExpr(paren) => self.record_of(&paren.expr()?, scope),
+            ast::Expr::PathExpr(path) => {
+                let names = path.path()?.names()?;
+                // A parameter, before a column, as `path` resolves a name.
+                if !self.group_rows_param(&names[0]) && self.param_arg(&names[0]).is_some() {
+                    return match names.as_slice() {
+                        [name] => self.param_record(name),
+                        _ => None,
+                    };
+                }
+                let columns = match names.as_slice() {
+                    [name] => {
+                        (scope.columns.iter()).find(|col| col.name.eq_ignore_ascii_case(name))
+                    }
+                    [var, name] => (scope.vars.iter())
+                        .find(|range_var| range_var.name.eq_ignore_ascii_case(var))
+                        .and_then(|range_var| {
+                            (range_var.columns.iter())
+                                .find(|col| col.name.eq_ignore_ascii_case(name))
+                        }),
+                    _ => None,
+                };
+                columns?.record
+            }
+            ast::Expr::CallExpr(call) => {
+                let names = call.path()?.names()?;
+                let [name] = names.as_slice() else {
+                    return None;
+                };
+                if self.temp_function(&names).is_some() {
+                    return None;
+                }
+                if !self.library.get(name)?.keeps_scale {
+                    return None;
+                }
+                match call.arg_list()?.arguments().next()? {
+                    ast::Argument::Arg(arg) => self.record_of(&arg.expr()?, scope),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The planned argument `planned` of the channel `channel` of a mark, whose syntax is `value`,
+    /// with the title and the options of its value's record in its channel function, when the
+    /// channel takes a title and its value carries a record.
+    pub(super) fn with_record(
+        &mut self,
+        value: &ast::Expr,
+        channel: &str,
+        planned: Expr,
+        mark: &str,
+        scope: Scope,
+    ) -> Expr {
+        let Some(function) = avenger_chart::functions::channel_function(channel) else {
+            return planned;
+        };
+        let Some(title_at) = (function.options.iter()).position(|option| option.name == "title")
+        else {
+            return planned;
+        };
+        // The record of the value, or the title of the record of the argument that titles a call
+        // of the value, as `stack(y)` is titled by `y`.
+        let mut node = lifting::channel_node(value, channel);
+        let mut title_only = false;
+        let record = loop {
+            if let Some(record) = self.record_of(&node, scope) {
+                break record;
+            }
+            let ast::Expr::CallExpr(call) = &node else {
+                return planned;
+            };
+            let Some(argument) = self.titling_argument(call) else {
+                return planned;
+            };
+            node = argument;
+            title_only = true;
+        };
+        let (inner, mut options) = match (kind::channel_function(&planned), &planned) {
+            (Some(own), Expr::ScalarFunction(call)) if own.name == function.name => {
+                let mut options: Vec<Option<Expr>> = (call.args[1..].iter())
+                    .map(|option| (!is_null(option)).then(|| option.clone()))
+                    .collect();
+                options.resize(function.options.len(), None);
+                (call.args[0].clone(), options)
+            }
+            _ => (planned, vec![None; function.options.len()]),
+        };
+        let index = record;
+        let record = self.records[index].clone();
+        options[title_at].get_or_insert(record.title);
+        if !title_only {
+            for option in &record.options {
+                match (function.options.iter()).position(|own| own.name == option.name) {
+                    Some(at) => {
+                        options[at].get_or_insert_with(|| option.value.clone());
+                    }
+                    None => {
+                        let misfit = (
+                            format!(
+                                "The argument of {} sets `{}`, which the channel `{channel}` of `{mark}(...)` in its body does not take",
+                                record.function, option.name
+                            ),
+                            format!("`{}(...)` takes {}", function.name, option_list(function)),
+                        );
+                        let misfits = &mut self.records[index].misfits;
+                        if !misfits.contains(&misfit) {
+                            misfits.push(misfit);
+                        }
+                    }
+                }
+            }
+        }
+        self.records[index].taken |= !title_only;
+        channel_call(function, inner, options)
+    }
+
+    /// Reports the errors of `records`, the records that the arguments of a call made, after the
+    /// call's body: each option that a mark's channel does not take, at its argument, and the
+    /// options that no mark's channel took, at the options.
+    pub(super) fn check_records(&mut self, records: &[usize]) {
+        let records: Vec<Record> = (records.iter())
+            .map(|&index| self.records[index].clone())
+            .collect();
+        for record in &records {
+            for (message, help) in &record.misfits {
+                self.report(record.range, message.clone())
+                    .help(help.clone());
+            }
+        }
+        let untaken =
+            (records.into_iter()).filter(|record| !record.taken && !record.options.is_empty());
+        for record in untaken {
+            let names: Vec<String> = (record.options.iter())
+                .map(|option| format!("`{}`", option.name))
+                .collect();
+            let first = record.options.first().expect("an option").range;
+            let last = record.options.last().expect("an option").range;
+            self.report(
+                first.cover(last),
+                format!(
+                    "No mark's channel in the body of {} shows the argument, so it takes no {}",
+                    record.function,
+                    names.join(" or ")
+                ),
+            )
+            .help("the options of an argument reach a mark's channel whose value is the parameter, a column of it, or a call that keeps its scale, as MIN(y)");
+        }
+    }
+}
+
+/// The channel function `function` of `value` with `options`, in the order of its options, up to
+/// the last that it sets.
+fn channel_call(
+    function: &'static ChannelFunction,
+    value: Expr,
+    options: Vec<Option<Expr>>,
+) -> Expr {
+    let given = options
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(0, |last| last + 1);
+    let args = std::iter::once(value)
+        .chain(
+            options
+                .into_iter()
+                .take(given)
+                .map(|option| option.unwrap_or(Expr::Literal(ScalarValue::Null, None))),
+        )
+        .collect();
+    Expr::ScalarFunction(ScalarFunction {
+        func: Arc::new(ScalarUDF::new_from_impl(kind::ChannelUdf::new(function))),
+        args,
+    })
+}
+
+/// The options of `function` in words.
+fn option_list(function: &ChannelFunction) -> String {
+    let names: Vec<String> = (function.options.iter())
+        .map(|option| format!("`{}`", option.name))
+        .collect();
+    match names.as_slice() {
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+        [] => "no option".to_string(),
+    }
+}
+
+/// Whether `expr` is the `NULL` of an option that a call leaves unset.
+fn is_null(expr: &Expr) -> bool {
+    matches!(expr, Expr::Literal(ScalarValue::Null, _))
+}
+
+/// The range of each named argument of the call of the channel function `function` that `node`
+/// is, inside its parentheses.
+fn option_ranges(node: &ast::Expr, function: &ChannelFunction) -> Vec<(String, TextRange)> {
+    let mut node = node.clone();
+    while let ast::Expr::ParenExpr(paren) = &node {
+        match paren.expr() {
+            Some(inner) => node = inner,
+            None => return Vec::new(),
+        }
+    }
+    let ast::Expr::CallExpr(call) = &node else {
+        return Vec::new();
+    };
+    let named = (call.path().and_then(|path| path.names())).is_some_and(
+        |names| matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case(function.name)),
+    );
+    if !named {
+        return Vec::new();
+    }
+    (call.arg_list().iter())
+        .flat_map(|list| list.arguments())
+        .filter_map(|argument| match argument {
+            ast::Argument::NamedArg(arg) => {
+                Some((arg.name_ref()?.text()?, arg.syntax().text_range()))
+            }
+            _ => None,
+        })
+        .collect()
+}

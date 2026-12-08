@@ -27,6 +27,7 @@ mod nested;
 mod pipe_if;
 mod print;
 mod query;
+mod records;
 mod recursive;
 mod reshape;
 mod rows;
@@ -1632,6 +1633,11 @@ pub(crate) struct Pass<'a> {
     resolved: script::Resolved,
     /// The arguments of the parameters of the body of a function that the pass inlines.
     params: Vec<(String, datafusion::logical_expr::Expr)>,
+    /// The record of each parameter of the body of the function that the pass inlines, by its
+    /// name, beside `params`.
+    param_records: Vec<(String, usize)>,
+    /// The records of the arguments of the calls of SQL functions, which a record's index names.
+    records: Vec<records::Record>,
     /// The keys of the imports of the modules whose bodies the pass plans, innermost last. A
     /// body reads the names of the last one, or of the script when there is none.
     module_context: Vec<String>,
@@ -1754,6 +1760,8 @@ impl<'a> Pass<'a> {
             resolving: Vec::new(),
             resolved: script::Resolved::default(),
             params: Vec::new(),
+            param_records: Vec::new(),
+            records: Vec::new(),
             module_context: Vec::new(),
             importing: Vec::new(),
             call_depth: 0,

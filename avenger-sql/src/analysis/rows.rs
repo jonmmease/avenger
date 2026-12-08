@@ -41,6 +41,9 @@ pub(crate) struct Col {
     /// The description of the column of a table that the column carries, through reads,
     /// renames, and the operators that pass it on as it is. A computed column has none.
     pub description: Option<Arc<str>>,
+    /// The record of the channel function of an argument of a SQL function that the column
+    /// carries, by its index among the records of the analysis, as [`super::records`] describes.
+    pub record: Option<usize>,
 }
 
 /// A range variable, and the columns of its row.
@@ -101,6 +104,7 @@ impl Item {
                 column: Column::from_name(name),
                 definition: *definition,
                 description: None,
+                record: None,
             },
         }
     }
@@ -210,6 +214,17 @@ pub(crate) fn carried_description(
     vars: &[RangeVar],
     expr: &Expr,
 ) -> Option<Arc<str>> {
+    carried(columns, vars, expr).and_then(|col| col.description.clone())
+}
+
+/// The record of the column of `columns` or of the range variables `vars` that `expr` is, as
+/// [`carried_description`] finds the column.
+pub(crate) fn carried_record(columns: &[Col], vars: &[RangeVar], expr: &Expr) -> Option<usize> {
+    carried(columns, vars, expr).and_then(|col| col.record)
+}
+
+/// The column of `columns` or of the range variables `vars` that `expr` is, as it is.
+fn carried<'c>(columns: &'c [Col], vars: &'c [RangeVar], expr: &Expr) -> Option<&'c Col> {
     let mut expr = expr;
     while let Expr::Alias(alias) = expr {
         expr = &alias.expr;
@@ -221,7 +236,6 @@ pub(crate) fn carried_description(
         .iter()
         .chain(vars.iter().flat_map(|var| var.columns.iter())))
     .find(|col| col.column == *column)
-    .and_then(|col| col.description.clone())
 }
 
 /// The rows of a projection of `items` over `rows`, which keeps the range variables when `vars`
@@ -257,6 +271,7 @@ pub(crate) fn project(
                 definition,
             } => {
                 let description = carried_description(&rows.columns, &rows.vars, &expr);
+                let record = carried_record(&rows.columns, &rows.vars, &expr);
                 let field = plan_name(&name, index);
                 let mut q = qualifier
                     .get_or_insert_with(|| qualifiers.fresh("_"))
@@ -272,6 +287,7 @@ pub(crate) fn project(
                     column,
                     definition,
                     description,
+                    record,
                 });
             }
         }

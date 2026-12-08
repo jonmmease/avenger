@@ -296,6 +296,7 @@ impl Pass<'_> {
                 column: Column::new(Some(qualifier.clone()), output_name(index)),
                 definition: col.definition,
                 description: description(index),
+                record: None,
             })
             .collect();
         let order = match ordered {

@@ -636,6 +636,10 @@ pub struct Function {
     /// Whether a mark's channel that holds a call takes the text of the call's first argument as
     /// the name of its column, as `bin(body_mass_g)` takes `body_mass_g`.
     pub titled_by_argument: bool,
+    /// Whether a call gives a value on the scale of its first argument, as `MIN(y)` does, so the
+    /// title and the options that the first argument carries from a call of a SQL function reach
+    /// the channel of a mark that shows the call.
+    pub keeps_scale: bool,
     /// The order of its window that a window function reads, which decides where the default
     /// orders of a mark call's windows apply.
     pub window_order: WindowOrder,
@@ -678,6 +682,7 @@ impl Function {
             examples: Vec::new(),
             default_window: None,
             titled_by_argument: false,
+            keeps_scale: false,
             window_order: WindowOrder::None,
         }
     }
@@ -726,6 +731,12 @@ impl Function {
     pub(crate) fn in_marks(mut self, window: DefaultWindow, titled_by_argument: bool) -> Self {
         self.default_window = Some(window);
         self.titled_by_argument = titled_by_argument;
+        self
+    }
+
+    /// Marks the function as one whose result is on the scale of its first argument.
+    pub(crate) fn keeps_scale(mut self) -> Self {
+        self.keeps_scale = true;
         self
     }
 
@@ -1555,6 +1566,8 @@ pub struct Library {
     /// The references of the standard modules other than the prelude, whose functions a call
     /// reaches only through an import, so [`Library::get`] does not find them.
     modules: Vec<standard::ModuleReference>,
+    /// The owner of each argument of a call of a function outside the library.
+    outside: Function,
 }
 
 impl fmt::Debug for Library {
@@ -1595,6 +1608,7 @@ impl Library {
             places: HashMap::new(),
             written: Default::default(),
             modules: standard::module_references(),
+            outside: avenger::outside(),
         };
         for function in (aggregate::functions().into_iter())
             .chain(aggregate::window_functions())
@@ -1668,6 +1682,17 @@ impl Library {
             }
         }
         places
+    }
+
+    /// The owner of each argument of a call of a function outside the library, such as a SQL
+    /// function of the script, which takes the channel functions by the channels' names.
+    pub fn outside(&self) -> &Function {
+        &self.outside
+    }
+
+    /// Whether `function` is [`Library::outside`].
+    pub fn is_outside(&self, function: &Function) -> bool {
+        std::ptr::eq(function, &self.outside)
     }
 
     /// The constructors of avenger's charts, by their unique names, in no order.

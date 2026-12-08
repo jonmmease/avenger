@@ -197,6 +197,7 @@ impl Pass<'_> {
             column: row_column.clone(),
             definition: None,
             description: None,
+            record: None,
         });
         let numbered = Rows {
             plan: Some(numbered),
@@ -477,6 +478,7 @@ impl Pass<'_> {
                 column: Column::from_name(name),
                 definition: *definition,
                 description: None,
+                record: None,
             }));
         if base.plan.is_none()
             || arrays.iter().any(|(expr, _, _)| expr.is_none())
