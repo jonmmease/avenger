@@ -194,7 +194,9 @@ FROM one_row
 | `shift`, `alt`, `ctrl`, `meta` | `BOOL` | Whether the modifier key is down |
 | `consumed` | `BOOL` | Whether a tool of the chart consumed the input |
 | `px`, `py` | `FLOAT64` | The position of the pointer, in pixels from the top-left corner of the chart |
-| `mark` | `STRING` | The `id` of the mark under the pointer |
+| `mark_id` | `STRING` | The `id` of the mark under the pointer |
+| `mark_type` | `STRING` | The name of the mark function that drew the instance under the pointer, as `mark_symbol` |
+| `mark_role` | `STRING` | The roles from the root of the chart down to the mark under the pointer, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role |
 | `instance` | `INT64` | The index of the instance under the pointer among the instances of its mark |
 | `variable` | `STRING` | The name of the variable that a row of the type `set` gives a new value, as "The rows of a variable" describes |
 
