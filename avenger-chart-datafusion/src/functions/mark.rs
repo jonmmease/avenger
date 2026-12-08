@@ -19,7 +19,8 @@ use super::rows::{self, Rows};
 
 /// One bound call of a mark: its template, the fields of the columns of its table, and the sort
 /// options of its draw order. It takes the data arguments of the call, then the keys of its
-/// `ORDER BY`.
+/// `ORDER BY`. A call whose table holds no column takes one argument, a constant, whose rows
+/// count the instances of the mark.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MarkInstance {
     template: MarkTemplate,
@@ -55,6 +56,17 @@ impl MarkInstance {
         }
     }
 
+    /// The types of the columns that the accumulator collects before the keys of the draw order:
+    /// those of the table, or the one constant that counts the rows of a table without columns.
+    fn row_types(&self) -> Vec<DataType> {
+        match self.fields.is_empty() {
+            true => vec![DataType::Boolean],
+            false => (self.fields.iter())
+                .map(|field| field.data_type().clone())
+                .collect(),
+        }
+    }
+
     /// The template, the fields of the table, and the sort options of the draw order.
     pub(crate) fn parts(&self) -> (&MarkTemplate, &[FieldRef], &[(bool, bool)]) {
         (&self.template, &self.fields, &self.order)
@@ -83,10 +95,7 @@ impl AggregateUDFImpl for MarkInstance {
     }
 
     fn state_fields(&self, args: StateFieldsArgs) -> Result<Vec<FieldRef>> {
-        let types: Vec<DataType> = (self.fields.iter())
-            .map(|field| field.data_type().clone())
-            .collect();
-        Ok(rows::state_fields(&args, &types))
+        Ok(rows::state_fields(&args, &self.row_types()))
     }
 
     fn accumulator(&self, args: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
@@ -94,12 +103,9 @@ impl AggregateUDFImpl for MarkInstance {
             .order_bys
             .iter()
             .map(|sort| sort.expr.data_type(args.schema));
-        let types = (self
-            .fields
-            .iter()
-            .map(|field| Ok(field.data_type().clone())))
-        .chain(keys)
-        .collect::<Result<Vec<_>>>()?;
+        let types = (self.row_types().into_iter().map(Ok))
+            .chain(keys)
+            .collect::<Result<Vec<_>>>()?;
         Ok(Box::new(MarkAccumulator {
             instance: self.clone(),
             rows: Rows::new(types),
@@ -144,8 +150,11 @@ impl Accumulator for MarkAccumulator {
 
     fn evaluate(&mut self) -> Result<ScalarValue> {
         let instance = &self.instance;
-        let columns = (self.rows).sorted(instance.fields.len(), &instance.order)?;
+        let mut columns = (self.rows).sorted(instance.row_types().len(), &instance.order)?;
         let rows = columns.first().map_or(0, |column| column.len());
+        if instance.fields.is_empty() {
+            columns.clear();
+        }
         let schema = Arc::new(Schema::new(instance.fields.clone()));
         let options = RecordBatchOptions::new().with_row_count(Some(rows));
         let table = RecordBatch::try_new_with_options(schema, columns, &options)?;
