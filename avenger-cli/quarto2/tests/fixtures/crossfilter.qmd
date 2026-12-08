@@ -18,7 +18,7 @@ FROM readings
 |> WHERE selected(brush, exclude => 'first')
 |> AGGREGATE mark_bar(x => bin(first, maxbins => 20),
      y => COUNT(*), id => 'first',
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart
+     tools => [select(&brush, type => interval(channels => ['x']))]) AS chart
 ```
 
 ```{avenger-sql}
@@ -26,7 +26,7 @@ FROM readings
 |> WHERE selected(brush, exclude => 'second')
 |> AGGREGATE mark_bar(x => bin(second, maxbins => 20),
      y => COUNT(*), id => 'second',
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart
+     tools => [select(&brush, type => interval(channels => ['x']))]) AS chart
 ```
 
 ```{avenger-sql}
@@ -34,5 +34,5 @@ FROM readings
 |> WHERE selected(brush, exclude => 'third')
 |> AGGREGATE mark_bar(x => bin(third, maxbins => 20),
      y => COUNT(*), id => 'third',
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart
+     tools => [select(&brush, type => interval(channels => ['x']))]) AS chart
 ```

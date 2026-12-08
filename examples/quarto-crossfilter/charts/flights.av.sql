@@ -8,7 +8,7 @@ FROM flights
      x => x(bin(ARR_DELAY, extent => [-60, 180], step => 5), title => 'Arrival delay (minutes)'),
      y => y(COUNT(*), title => 'Flights'),
      id => 'delay', height => 180,
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart;
+     tools => [select(&brush, type => interval(channels => ['x']))]) AS chart;
 
 FROM flights
 |> WHERE selected(brush, exclude => 'time')
@@ -16,7 +16,7 @@ FROM flights
      x => x(bin(DEP_TIME, extent => [0, 24], step => 0.5), title => 'Departure time (hour)'),
      y => y(COUNT(*), title => 'Flights'),
      id => 'time', height => 180,
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart;
+     tools => [select(&brush, type => interval(channels => ['x']))]) AS chart;
 
 FROM flights
 |> WHERE selected(brush, exclude => 'distance')
@@ -24,4 +24,4 @@ FROM flights
      x => x(bin(DISTANCE, extent => [0, 3000], step => 100), title => 'Distance (miles)'),
      y => y(COUNT(*), title => 'Flights'),
      id => 'distance', height => 180,
-     tools => [select(brush, type => interval(channels => ['x']))]) AS chart;
+     tools => [select(&brush, type => interval(channels => ['x']))]) AS chart;

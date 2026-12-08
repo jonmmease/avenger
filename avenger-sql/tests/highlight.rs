@@ -139,7 +139,7 @@ fn avengers_functions_and_their_enum_values() {
 #[test]
 fn a_widget_and_its_target() {
     let text = "DECLARE picks SELECTION;\n\
-                FROM penguins |> AGGREGATE slider(picks, body_mass_g, comparison => 'at_least', \
+                FROM penguins |> AGGREGATE slider(&picks, body_mass_g, comparison => 'at_least', \
                 title => 'Mass') AS chart";
     let analysis = pass::analysis(text);
     assert!(

@@ -268,6 +268,79 @@ impl Pass<'_> {
 }
 
 impl Pass<'_> {
+    /// Checks the marker `&` of `value`, the target that a call of `fname` writes: an error with
+    /// a fix that adds it when the target is a name without one, and otherwise a marker that
+    /// `check_markers` keeps. A target that is no name has the error of its target.
+    pub(super) fn target_marker(
+        &mut self,
+        marker: Option<&avenger_sql_syntax::SyntaxToken>,
+        value: &ast::Expr,
+        fname: &str,
+    ) {
+        if let Some(marker) = marker {
+            self.target_markers.push(marker.text_range());
+            return;
+        }
+        if single_name(value).is_none() {
+            return;
+        }
+        let range = value.syntax().text_range();
+        let target = value.syntax().text().to_string();
+        self.report(
+            range,
+            format!(
+                "`{target}` is the target that {fname} writes, and a call marks what it writes \
+                 with `&`"
+            ),
+        )
+        .help(format!("write `&{target}`"))
+        .fix(
+            "Add &",
+            vec![avenger_sql_syntax::TextEdit::new(
+                TextRange::empty(range.start()),
+                "&",
+            )],
+        );
+    }
+
+    /// The errors of the markers `&` of the arguments of the script that mark no target: each
+    /// `&` that `target_marker` did not keep, in calls without another error.
+    pub(super) fn check_markers(&mut self, root: &avenger_sql_syntax::SyntaxNode) {
+        use avenger_sql_syntax::SyntaxKind;
+        let markers = std::mem::take(&mut self.target_markers);
+        let stray: Vec<(TextRange, Vec<TextRange>)> = (root.descendants())
+            .filter(|node| matches!(node.kind(), SyntaxKind::ARG | SyntaxKind::NAMED_ARG))
+            .filter_map(|node| {
+                let amp = (node.children_with_tokens())
+                    .filter_map(|child| child.into_token())
+                    .find(|token| token.kind() == SyntaxKind::AMP)?;
+                let calls = (node.ancestors())
+                    .filter(|node| node.kind() == SyntaxKind::CALL_EXPR)
+                    .map(|call| call.text_range())
+                    .collect();
+                Some((amp.text_range(), calls))
+            })
+            .filter(|(amp, _)| !markers.contains(amp))
+            .collect();
+        for (amp, calls) in stray {
+            let reported = (self.diagnostics.iter()).any(|found| {
+                calls
+                    .iter()
+                    .any(|call| found.range.intersect(*call).is_some())
+            });
+            if reported {
+                continue;
+            }
+            self.report(
+                amp,
+                "`&` marks the variable or the selection that a call writes, as the target of a \
+                 widget or the selection of `select`, and this argument is no target",
+            )
+            .help("remove the `&`")
+            .fix("Remove &", vec![avenger_sql_syntax::TextEdit::new(amp, "")]);
+        }
+    }
+
     /// The name of the selection that `value`, the first argument of a select tool, writes: a
     /// selection that the script declares, by its name.
     pub(super) fn written_selection(&mut self, value: &ast::Expr) -> Option<String> {
@@ -276,7 +349,7 @@ impl Pass<'_> {
         if selection.is_none() {
             self.error(
                 value.syntax().text_range(),
-                "a select tool writes a selection that the script declares, as `select(brush)` \
+                "a select tool writes a selection that the script declares, as `select(&brush)` \
                  after `DECLARE brush SELECTION`",
             );
         }
@@ -301,8 +374,8 @@ impl Pass<'_> {
             value.syntax().text_range(),
             format!(
                 "a widget takes a selection or a variable as its target, by the name of its \
-                 declaration, as `{fname}(f, ...)` after `DECLARE f SELECTION`, or \
-                 `{fname}(v, ...)` after `DECLARE v INT64 DEFAULT 0`"
+                 declaration, as `{fname}(&f, ...)` after `DECLARE f SELECTION`, or \
+                 `{fname}(&v, ...)` after `DECLARE v INT64 DEFAULT 0`"
             ),
         );
         None

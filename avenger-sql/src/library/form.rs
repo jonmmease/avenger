@@ -285,6 +285,9 @@ pub struct FormArg {
     pub arity: Arity,
     /// Whether a call gives the argument only by name.
     pub named_only: bool,
+    /// Whether the argument is the target that a call writes, which the call marks with `&`, as
+    /// the target of a widget.
+    pub writes: bool,
 }
 
 /// The arguments and the result of a form, without its mapping.
@@ -347,7 +350,8 @@ impl Signature {
         for (index, arg) in self.args.iter().enumerate() {
             let sep = if index == 0 { "" } else { ", " };
             let marker = if arg.named_only { " => " } else { ": " };
-            let core = format!("{}{marker}{}", arg.param, accept(&arg.accept));
+            let written = if arg.writes { "&" } else { "" };
+            let core = format!("{written}{}{marker}{}", arg.param, accept(&arg.accept));
             if arg.arity == Arity::Optional {
                 out.push('[');
             }
@@ -739,6 +743,7 @@ impl<'a> Parser<'a> {
             accept,
             arity,
             named_only,
+            writes: false,
         })
     }
 

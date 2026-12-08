@@ -892,7 +892,7 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         assert!(item(&completions, name).is_some(), "{name}");
     }
     // A widget's options complete by name, after its target and its column.
-    let (completions, _) = complete(&script("slider(f, body_mass_g, $0) AS chart"));
+    let (completions, _) = complete(&script("slider(&f, body_mass_g, $0) AS chart"));
     let parameters = labels(&completions, CompletionKind::Parameter);
     for name in ["domain", "nice", "step", "comparison", "readout", "id"] {
         assert!(parameters.contains(&name), "{name}: {parameters:?}");
@@ -900,13 +900,15 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
     assert!(!parameters.contains(&"sort"), "{parameters:?}");
     assert_eq!(item(&completions, "step").unwrap().insert, "step => ");
     // The values of a set, and the constructors of an option.
-    let (completions, _) = complete(&script("slider(f, body_mass_g, comparison => $0) AS chart"));
+    let (completions, _) = complete(&script(
+        "slider(&f, body_mass_g, comparison => $0) AS chart",
+    ));
     assert!(
         item(&completions, "'at_least'").is_some(),
         "{:?}",
         completions.items
     );
-    let (completions, _) = complete(&script("slider(f, body_mass_g, pin => $0) AS chart"));
+    let (completions, _) = complete(&script("slider(&f, body_mass_g, pin => $0) AS chart"));
     let constructors = labels(
         &completions,
         CompletionKind::Function(FunctionRole::Constructor),

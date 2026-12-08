@@ -67,7 +67,7 @@ FROM geo.earthquakes
 DECLARE least FLOAT64 DEFAULT 7.5;
 
 FROM one_row
-|> AGGREGATE slider(least, domain => [6, 9], step => 0.1, title => 'Least magnitude') AS controls
+|> AGGREGATE slider(&least, domain => [6, 9], step => 0.1, title => 'Least magnitude') AS controls
 ```
 
 ```{avenger-sql}

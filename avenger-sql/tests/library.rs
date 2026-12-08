@@ -383,7 +383,13 @@ fn the_label_of_each_form_marks_each_argument() {
                 label.text
             );
             for (arg, range) in form.signature.args.iter().zip(&label.args) {
+                // A target that a call writes starts with its marker.
                 let text = &label.text[range.clone()];
+                let text = if arg.writes {
+                    text.strip_prefix('&').unwrap()
+                } else {
+                    text
+                };
                 assert!(
                     text.starts_with(&arg.param) && !text.ends_with(' '),
                     "{}: {text:?} for {}",

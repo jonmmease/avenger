@@ -1439,6 +1439,7 @@ pub fn analyze(
     });
     let shared = writes.chain(reads).chain(sets).collect();
     pass.check_selections(root);
+    pass.check_markers(root);
     pass.check_ids();
     let widget_variables = pass.check_variables();
     let event_variables = pass.row_variables();
@@ -1570,6 +1571,9 @@ pub(crate) struct Pass<'a> {
     /// The `DEFAULT`s of the script's variables, each with the name of its variable and the
     /// range of its expression, which `check_variables` checks after the pass.
     defaults: Vec<(String, TextRange)>,
+    /// The markers `&` of the targets of the script's calls, which `check_markers` checks
+    /// after the pass: an `&` of another argument is an error.
+    target_markers: Vec<TextRange>,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -1752,6 +1756,7 @@ impl<'a> Pass<'a> {
             new_event_reads: Vec::new(),
             previous_reads: Vec::new(),
             defaults: Vec::new(),
+            target_markers: Vec::new(),
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),

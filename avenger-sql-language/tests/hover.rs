@@ -350,7 +350,7 @@ fn hover_shows_a_selection_with_its_resolution() {
 #[test]
 fn hover_shows_a_widget_its_target_and_its_options() {
     let document = document(
-        "DECLARE f SELECTION;\nFROM penguins |> AGGREGATE range_slider(f, body_mass_g, \
+        "DECLARE f SELECTION;\nFROM penguins |> AGGREGATE range_slider(&f, body_mass_g, \
          nice => nice(enabled => TRUE), readout => '%.0f g', id => 'mass') AS chart",
     );
     assert!(
@@ -378,7 +378,7 @@ fn hover_shows_a_widget_its_target_and_its_options() {
     );
     // The target of a widget of a variable is the variable that the widget sets.
     let variable = self::document(
-        "DECLARE bins INT64 DEFAULT 20;\nFROM penguins |> AGGREGATE slider(bins, domain => [5, \
+        "DECLARE bins INT64 DEFAULT 20;\nFROM penguins |> AGGREGATE slider(&bins, domain => [5, \
          50]) AS chart",
     );
     assert!(
@@ -516,7 +516,7 @@ IMPORT MODULE util;
 FROM penguins
 |> SELECT species AS kind, util.twice(body_mass_g) + util.ten AS mass
 |> WHERE kind != '' AND mass > 0
-|> AGGREGATE slider(bins, domain => [2, 40]) AS controls",
+|> AGGREGATE slider(&bins, domain => [2, 40]) AS controls",
     );
     // A renamed column keeps the description of the column of its table.
     let (_, markdown) = hover(&document, "kind", 1).unwrap();

@@ -234,3 +234,16 @@ fn only_the_options_of_files_hold_formats_and_uris() {
     assert_ne!(class("NULL"), Highlight::Format);
     assert_eq!(class("1"), Highlight::Number);
 }
+
+/// The name that `&` marks as the target of a call is written: the call writes it, and the
+/// other names of the call are not.
+#[test]
+fn the_target_that_a_call_marks_is_written() {
+    let text = "FROM t |> AGGREGATE slider(&least, body_mass_g, title => &other.x) AS a";
+    let parse = avenger_sql_syntax::parse(text);
+    let written: Vec<&str> = (avenger_sql_syntax::highlight(&parse.syntax()).iter())
+        .filter(|range| range.written)
+        .map(|range| &text[std::ops::Range::from(range.range)])
+        .collect();
+    assert_eq!(written, ["least"]);
+}

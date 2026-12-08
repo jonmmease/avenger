@@ -993,13 +993,14 @@ Argument =
 | TableArg
 | NamedTableArg
 
-/// A value argument.
+/// A value argument. `&` marks the variable or the selection that the call writes, as the
+/// target of a widget.
 Arg =
-  Expr
+  '&'? Expr
 
-/// `name => value`
+/// `name => value`, or `name => &target`
 NamedArg =
-  NameRef '=>' Expr
+  NameRef '=>' '&'? Expr
 
 /// `*`, as in `COUNT(*)`
 StarArg =

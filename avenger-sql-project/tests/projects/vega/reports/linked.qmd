@@ -11,7 +11,7 @@ FROM vega_datasets.cars
     x => Horsepower,
     y => Miles_per_Gallon,
     id => 'scatter',
-    tools => [select(brush, type => interval(channels => ['x']))],
+    tools => [select(&brush, type => interval(channels => ['x']))],
    ) AS chart
 ```
 

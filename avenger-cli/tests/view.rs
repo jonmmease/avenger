@@ -500,7 +500,7 @@ FROM vega_datasets.cars
 |> WHERE f
 |> AGGREGATE layer(
     mark_symbol(x => Horsepower, y => Miles_per_Gallon),
-    range_slider(f, Horsepower, domain => [0, 250], id => 'power'),
+    range_slider(&f, Horsepower, domain => [0, 250], id => 'power'),
    ) AS chart
 ";
     std::fs::write(root.join("charts/filtered.av.sql"), text).unwrap();
@@ -575,15 +575,15 @@ async fn a_read_that_excludes_a_widget_skips_the_clause_of_its_gesture() {
     use avenger_chart_eval::WidgetValue;
     use avenger_style::HostInputs;
     let placements = [
-        ("alone", "range_slider(f, Horsepower, id => 'power')"),
+        ("alone", "range_slider(&f, Horsepower, id => 'power')"),
         (
             "concat",
-            "vconcat(checkboxes(f, Origin, id => 'origins'), range_slider(f, Horsepower, id => \
+            "vconcat(checkboxes(&f, Origin, id => 'origins'), range_slider(&f, Horsepower, id => \
              'power'))",
         ),
         (
             "layer",
-            "layer(mark_symbol(x => Horsepower, y => Miles_per_Gallon), range_slider(f, \
+            "layer(mark_symbol(x => Horsepower, y => Miles_per_Gallon), range_slider(&f, \
              Horsepower, id => 'power'))",
         ),
     ];
@@ -695,7 +695,7 @@ async fn a_widget_in_a_query_of_its_own_sets_the_variable_of_the_chart_of_the_sc
     use avenger_style::HostInputs;
     let (_directory, root) = project();
     let text = "DECLARE bins INT64 DEFAULT 20;
-FROM vega_datasets.cars |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls;
+FROM vega_datasets.cars |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls;
 FROM vega_datasets.cars
 |> AGGREGATE mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)) AS chart
 ";
@@ -766,7 +766,7 @@ async fn a_widget_beside_its_chart_runs_the_chart_again_and_keeps_its_value() {
     let text = "DECLARE bins INT64 DEFAULT 20;
 FROM vega_datasets.cars
 |> AGGREGATE hconcat(
-    slider(bins, domain => [5, 50], step => 5, id => 'bins'),
+    slider(&bins, domain => [5, 50], step => 5, id => 'bins'),
     mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)),
    ) AS chart
 ";
@@ -813,7 +813,7 @@ async fn a_set_that_reads_the_variable_of_a_widget_follows_the_widget() {
     let text = "DECLARE top INT64 DEFAULT 20;
 DECLARE shown INT64;
 SET shown = top * 2;
-FROM vega_datasets.cars |> AGGREGATE slider(top, domain => [5, 50], step => 5) AS controls;
+FROM vega_datasets.cars |> AGGREGATE slider(&top, domain => [5, 50], step => 5) AS controls;
 FROM vega_datasets.cars |> ORDER BY Name |> LIMIT shown |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 ";
     let path = root.join("charts/top.av.sql");
@@ -855,7 +855,7 @@ async fn a_brush_and_a_widget_keep_the_state_of_each_other() {
     let (_directory, root) = project();
     let text = "DECLARE brush SELECTION;
 DECLARE min_hp INT64 DEFAULT 0;
-FROM vega_datasets.cars |> AGGREGATE slider(min_hp, Horsepower) AS controls;
+FROM vega_datasets.cars |> AGGREGATE slider(&min_hp, Horsepower) AS controls;
 FROM vega_datasets.cars |> WHERE brush AND Horsepower >= min_hp |> AGGREGATE mark_symbol(x => Name, y => Origin) AS chart
 ";
     let path = root.join("charts/both.av.sql");
@@ -935,10 +935,10 @@ DECLARE cyl INT64;
 DECLARE heavy BOOL DEFAULT FALSE;
 {rows_of}
 |> AGGREGATE vconcat(
-    range_slider(power, Horsepower, id => 'power'),
-    checkboxes(origins, Origin, id => 'origins'),
-    radio(cyl, Cylinders, clear_label => 'All', id => 'cyl'),
-    checkbox(heavy, id => 'heavy'),
+    range_slider(&power, Horsepower, id => 'power'),
+    checkboxes(&origins, Origin, id => 'origins'),
+    radio(&cyl, Cylinders, clear_label => 'All', id => 'cyl'),
+    checkbox(&heavy, id => 'heavy'),
    ) AS controls;
 {rows_of}
 |> WHERE Horsepower BETWEEN power.low AND power.high
@@ -1029,7 +1029,7 @@ async fn a_value_of_another_type_than_its_variable_leaves_the_session() {
     use avenger_chart_eval::WidgetValue;
     let (_directory, root) = project();
     let text = "DECLARE least INT64 DEFAULT 3;
-FROM vega_datasets.cars |> AGGREGATE slider(least, domain => [3, 8], step => 1) AS controls;
+FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [3, 8], step => 1) AS controls;
 FROM vega_datasets.cars |> WHERE Cylinders >= least |> AGGREGATE mark_symbol(x => Name, y => Name) AS chart
 ";
     let path = root.join("charts/least.av.sql");
@@ -1088,7 +1088,7 @@ CREATE TEMP EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['data/files/pa
 FROM pairs
 |> WHERE v >= least
 |> AGGREGATE hconcat(
-    slider(least, domain => [0, 5], id => 'least'),
+    slider(&least, domain => [0, 5], id => 'least'),
     mark_symbol(x => k, y => v),
    ) AS chart
 ";
@@ -1120,7 +1120,7 @@ async fn a_widget_draws_a_null_first_value_and_sets_the_variable_at_its_first_ge
 );
 FROM vega_datasets.cars
 |> AGGREGATE hconcat(
-    slider(least, domain => [3, 8], step => 1, id => 'least'),
+    slider(&least, domain => [3, 8], step => 1, id => 'least'),
     mark_bar(x => Origin, y => COUNTIF(least IS NULL OR Cylinders >= least)),
    ) AS chart
 ";
@@ -1390,7 +1390,7 @@ title: Cars
 #| fig-cap: The least power of a car
 DECLARE least INT64 DEFAULT 100;
 DECLARE picked SELECTION;
-FROM vega_datasets.cars |> AGGREGATE slider(least, domain => [0, 200]) AS controls
+FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls
 ```
 
 ## Charts
@@ -1402,7 +1402,7 @@ FROM vega_datasets.cars |> AGGREGATE slider(least, domain => [0, 200]) AS contro
 FROM vega_datasets.cars
 |> WHERE Horsepower >= least
 |> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon,
-     tools => [select(picked, type => interval(channels => ['x']))]) AS chart
+     tools => [select(&picked, type => interval(channels => ['x']))]) AS chart
 ```
 
 ### Counts
@@ -1710,7 +1710,7 @@ async fn an_edit_moves_a_cell_into_its_column_and_out_of_it() {
 /// A chart script of a slider, a chart that reads its variable, and a chart that shares nothing.
 const QUERIES: &str = "\
 DECLARE least INT64 DEFAULT 100;
-FROM vega_datasets.cars |> AGGREGATE slider(least, domain => [0, 200]) AS controls;
+FROM vega_datasets.cars |> AGGREGATE slider(&least, domain => [0, 200]) AS controls;
 
 FROM vega_datasets.cars
 |> WHERE Horsepower >= least
@@ -1848,7 +1848,7 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
                 "FROM readings\n|> WHERE selected(brush, exclude => '{column}')\n\
                  |> AGGREGATE mark_bar(x => bin({column}, maxbins => 40), y => COUNT(*), \
                  id => '{column}',\n     \
-                 tools => [select(brush, type => point(channels => ['x']))]) AS chart;\n"
+                 tools => [select(&brush, type => point(channels => ['x']))]) AS chart;\n"
             )
         };
         let text = format!(

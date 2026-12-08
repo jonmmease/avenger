@@ -11,13 +11,13 @@ DECLARE most INT64 DEFAULT 100;
 DECLARE parity ARRAY<STRING> DEFAULT ['even', 'odd'];
 
 FROM one_row
-|> AGGREGATE slider(bins, domain => [2, 40], step => 2, title => 'Bins') AS controls
+|> AGGREGATE slider(&bins, domain => [2, 40], step => 2, title => 'Bins') AS controls
 ```
 
 ```{avenger-sql}
 FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
 |> EXTEND IF(MOD(n, 2) = 0, 'even', 'odd') AS kind
-|> AGGREGATE checkboxes(parity, kind, title => 'Numbers') AS controls
+|> AGGREGATE checkboxes(&parity, kind, title => 'Numbers') AS controls
 ```
 
 ## Column
@@ -26,7 +26,7 @@ FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
 #| content: card-toolbar
 FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
 |> EXTEND MOD(n * 37, 101) AS value
-|> AGGREGATE slider(most, value, title => 'At most') AS controls
+|> AGGREGATE slider(&most, value, title => 'At most') AS controls
 ```
 
 ```{avenger-sql}
