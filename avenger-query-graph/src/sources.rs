@@ -55,6 +55,7 @@ pub(crate) async fn check(store: &ResultStore, sources: &[usize]) -> Result<bool
         };
         if new {
             source.version += 1;
+            state.changes += 1;
             changed = true;
             state.purge();
         }

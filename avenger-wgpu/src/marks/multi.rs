@@ -47,9 +47,8 @@ use crate::{
     error::AvengerWgpuError,
     marks::{
         gradient::{to_color_or_gradient_coord, GradientAtlasBuilder},
-        image::ImageAtlasBuilder,
         pattern::{PatternRecords, PATTERN_TEXTURE_WIDTH},
-        texture_array::{ArraySlot, TextureArrays},
+        texture_array::{ArrayBinding, ArraySlot, TextureArrays},
     },
     target::PassTarget,
 };
@@ -133,18 +132,16 @@ pub struct MultiMarkBatch {
     pub indices_range: Range<u32>,
     pub clip: Clip,
     pub clip_indices_range: Option<Range<u32>>,
-    pub image_atlas_index: Option<usize>,
-    /// The texture array layer of a batch of mesh images, which draws through the array
-    /// pipelines. Other batches have none.
-    pub(crate) mesh_layer: Option<MeshLayer>,
+    /// The texture array layer of a batch of images. Other batches have none.
+    pub(crate) image_layer: Option<ImageLayer>,
     pub image_smooth: bool,
     pub gradient_atlas_index: Option<usize>,
     pub text_atlas_index: Option<usize>,
 }
 
-/// The texture array layer of a batch of mesh images.
+/// The texture array layer of a batch of images.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MeshLayer {
+pub(crate) enum ImageLayer {
     /// The layer that holds the batch's image.
     Assigned(ArraySlot),
     /// The batch waits for its image, and draws nothing until the image arrives.
@@ -159,8 +156,6 @@ pub(crate) enum MeshLayer {
 pub(crate) struct PreparedMulti {
     uniform_bind_group: BindGroup,
     gradient_texture_bind_groups: Vec<BindGroup>,
-    image_texture_bind_groups: Vec<BindGroup>,
-    image_texture_bind_groups_nearest: Vec<BindGroup>,
     stencil_buffer: Option<wgpu::Texture>,
     vertex_buffer: wgpu::Buffer,
     /// Where each chunk of `verts_inds` starts in the vertex buffer, in vertices.
@@ -176,20 +171,19 @@ pub struct MultiMarkRenderer {
     batches: Vec<MultiMarkBatch>,
     uniform: MultiUniform,
     gradient_atlas_builder: GradientAtlasBuilder,
-    image_atlas_builder: ImageAtlasBuilder,
     pattern_records: PatternRecords,
     dimensions: CanvasDimensions,
     /// The prepared resources and the target extent they were prepared for, kept until the
     /// marks or the dimensions change.
     prepared: Option<(Extent3d, Arc<PreparedMulti>)>,
-    /// The mesh images' textures, which stay from scene to scene.
+    /// The images' textures, which stay from scene to scene.
     texture_arrays: TextureArrays,
     /// The mesh image instances that wait for each URL's image, which draw it in place when it
     /// arrives.
     waiting: HashMap<String, Vec<Waiting>>,
-    /// The URLs whose images image marks draw from the atlas, which installs again when one
-    /// changes.
-    atlas_urls: HashSet<String>,
+    /// The URLs whose images image marks draw. A change to one of them installs the scene
+    /// again, since image marks don't wait for their images in place.
+    image_mark_urls: HashSet<String>,
 }
 
 /// A mesh image instance that waits for its image: its batch, and its chunk of `verts_inds`.
@@ -204,15 +198,13 @@ pub struct MultiMarkRenderResources {
     uniform_layout: BindGroupLayout,
     texture_layout: BindGroupLayout,
     text_layout: BindGroupLayout,
-    /// The layout of a mesh image texture array and its sampler.
-    array_layout: BindGroupLayout,
+    /// The layout of an image texture array, and the samplers that the arrays bind.
+    arrays: ArrayBinding,
+    /// The texture array that batches without images bind at group 2.
+    no_images: BindGroup,
     render_pipeline: RenderPipeline,
     stencil_render_pipeline: RenderPipeline,
     stencil_pipeline: RenderPipeline,
-    /// The pipelines of mesh images, which read texture arrays at group 2: one plain, and one
-    /// that draws where a path clip's stencil holds.
-    array_pipeline: RenderPipeline,
-    stencil_array_pipeline: RenderPipeline,
     sample_count: u32,
 }
 
@@ -250,20 +242,18 @@ impl MultiMarkRenderResources {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shader"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("multi.wgsl"), include_str!("image_atlas.wgsl")).into(),
-            ),
-        });
-        let array_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Mesh image shader"),
-            source: wgpu::ShaderSource::Wgsl(
                 concat!(include_str!("multi.wgsl"), include_str!("image_array.wgsl")).into(),
             ),
         });
-        let array_layout = Self::make_texture_bind_group_layout_with(
+        let arrays = ArrayBinding::new(
             device,
-            1,
-            wgpu::TextureViewDimension::D2Array,
+            Self::make_texture_bind_group_layout_with(
+                device,
+                1,
+                wgpu::TextureViewDimension::D2Array,
+            ),
         );
+        let no_images = arrays.empty(device);
 
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -271,18 +261,7 @@ impl MultiMarkRenderResources {
                 bind_group_layouts: &[
                     &uniform_layout,
                     &texture_layout,
-                    &texture_layout,
-                    &text_layout,
-                ],
-                push_constant_ranges: &[],
-            });
-        let array_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Mesh Image Pipeline Layout"),
-                bind_group_layouts: &[
-                    &uniform_layout,
-                    &texture_layout,
-                    &array_layout,
+                    arrays.layout(),
                     &text_layout,
                 ],
                 push_constant_ranges: &[],
@@ -302,17 +281,6 @@ impl MultiMarkRenderResources {
             sample_count,
             &render_pipeline_layout,
             &shader,
-            None,
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-            wgpu::ColorWrites::ALL,
-            primitive,
-        );
-        let array_pipeline = Self::make_render_pipeline(
-            device,
-            texture_format,
-            sample_count,
-            &array_pipeline_layout,
-            &array_shader,
             None,
             Some(wgpu::BlendState::ALPHA_BLENDING),
             wgpu::ColorWrites::ALL,
@@ -346,17 +314,6 @@ impl MultiMarkRenderResources {
             sample_count,
             &render_pipeline_layout,
             &shader,
-            Some(stencil_equal.clone()),
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-            wgpu::ColorWrites::ALL,
-            primitive,
-        );
-        let stencil_array_pipeline = Self::make_render_pipeline(
-            device,
-            texture_format,
-            sample_count,
-            &array_pipeline_layout,
-            &array_shader,
             Some(stencil_equal),
             Some(wgpu::BlendState::ALPHA_BLENDING),
             wgpu::ColorWrites::ALL,
@@ -389,12 +346,11 @@ impl MultiMarkRenderResources {
             uniform_layout,
             texture_layout,
             text_layout,
-            array_layout,
+            arrays,
+            no_images,
             render_pipeline,
             stencil_render_pipeline,
             stencil_pipeline,
-            array_pipeline,
-            stencil_array_pipeline,
             sample_count,
         }
     }
@@ -571,8 +527,7 @@ impl MultiMarkRenderer {
                     indices_range: start..end,
                     clip: clip.maybe_clip(mark.clip),
                     clip_indices_range: clip_indices_range.clone(),
-                    image_atlas_index: None,
-                    mesh_layer: Some(slot.map_or(MeshLayer::Waiting, MeshLayer::Assigned)),
+                    image_layer: Some(slot.map_or(ImageLayer::Waiting, ImageLayer::Assigned)),
                     image_smooth: mark.smooth,
                     gradient_atlas_index: None,
                     text_atlas_index: None,
@@ -585,8 +540,8 @@ impl MultiMarkRenderer {
             match &mut batch {
                 Some(current)
                     if matches!(
-                        current.mesh_layer,
-                        Some(MeshLayer::Assigned(current))
+                        current.image_layer,
+                        Some(ImageLayer::Assigned(current))
                             if (current.size, current.array) == (slot.size, slot.array)
                     ) =>
                 {
@@ -598,8 +553,7 @@ impl MultiMarkRenderer {
                         indices_range: start..end,
                         clip: clip.maybe_clip(mark.clip),
                         clip_indices_range: clip_indices_range.clone(),
-                        image_atlas_index: None,
-                        mesh_layer: Some(MeshLayer::Assigned(slot)),
+                        image_layer: Some(ImageLayer::Assigned(slot)),
                         image_smooth: mark.smooth,
                         gradient_atlas_index: None,
                         text_atlas_index: None,
@@ -620,115 +574,71 @@ impl MultiMarkRenderer {
         images: &ImageAnswers,
     ) -> Result<(), AvengerWgpuError> {
         let resolved = |url: &str| images.get(url).and_then(ImageState::ready).cloned();
-        self.atlas_urls.extend(
+        self.image_mark_urls.extend(
             mark.image_iter()
                 .filter_map(|source| source.url().map(str::to_string)),
         );
-        // A resource without pixels to draw draws nothing.
-        let verts_inds = izip!(mark.image_iter(), mark.transformed_path_iter(origin))
-            .filter_map(|(source, path)| Some((source.pixels(&resolved)?, path)))
-            .map(
-                |(img, path)| -> Result<(usize, Vec<MultiVertex>, Vec<u32>), AvengerWgpuError> {
-                    let Some(rgba_image) = img.to_image() else {
-                        return Err(AvengerWgpuError::ConversionError(
-                            "Failed to convert raw image to rgba image".to_string(),
-                        ));
-                    };
-
-                    let (atlas_index, tex_coords) =
-                        self.image_atlas_builder.register_image(&rgba_image)?;
-
-                    // Get bounding box of path
-                    let bbox = bounding_box(&path);
-                    let left = bbox.min.x;
-                    let top = bbox.min.y;
-                    let width = bbox.max.x - bbox.min.x;
-                    let height = bbox.max.y - bbox.min.y;
-
-                    let top_left = [top, left];
-                    let bottom_right = [top + height, left + width];
-                    let verts = vec![
-                        // Upper left
-                        MultiVertex {
-                            color: [IMAGE_TEXTURE_CODE, tex_coords.x0, tex_coords.y0, 0.0],
-                            position: [left, top],
-                            top_left,
-                            bottom_right,
-                            pattern: 0,
-                        },
-                        // Lower left
-                        MultiVertex {
-                            color: [IMAGE_TEXTURE_CODE, tex_coords.x0, tex_coords.y1, 0.0],
-                            position: [left, top + height],
-                            top_left,
-                            bottom_right,
-                            pattern: 0,
-                        },
-                        // Lower right
-                        MultiVertex {
-                            color: [IMAGE_TEXTURE_CODE, tex_coords.x1, tex_coords.y1, 0.0],
-                            position: [left + width, top + height],
-                            top_left,
-                            bottom_right,
-                            pattern: 0,
-                        },
-                        // Upper right
-                        MultiVertex {
-                            color: [IMAGE_TEXTURE_CODE, tex_coords.x1, tex_coords.y0, 0.0],
-                            position: [left + width, top],
-                            top_left,
-                            bottom_right,
-                            pattern: 0,
-                        },
-                    ];
-                    let indices: Vec<u32> = vec![0, 1, 2, 0, 2, 3];
-                    Ok((atlas_index, verts, indices))
-                },
-            )
-            .collect::<Result<Vec<_>, AvengerWgpuError>>()?;
-
-        // Construct batches, one batch per image atlas index
-        let start_ind = self.num_indices() as u32;
-        let mut next_batch = MultiMarkBatch {
-            indices_range: start_ind..start_ind,
-            clip: clip.maybe_clip(mark.clip),
-            clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-            image_smooth: mark.smooth,
-            image_atlas_index: None,
-            mesh_layer: None,
-            gradient_atlas_index: None,
-            text_atlas_index: None,
-        };
-
-        for (atlas_index, verts, inds) in verts_inds {
-            if next_batch.image_atlas_index.unwrap_or(atlas_index) == atlas_index {
-                // update next batch with atlas index and inds range
-                next_batch.image_atlas_index = Some(atlas_index);
-                next_batch.indices_range = next_batch.indices_range.start
-                    ..(next_batch.indices_range.end + inds.len() as u32);
-            } else {
-                // create new batch
-                let start_ind = next_batch.indices_range.end;
-                // Initialize new next_batch and swap to avoid extra mem copy
-                let mut full_batch = MultiMarkBatch {
-                    indices_range: start_ind..(start_ind + inds.len() as u32),
-                    clip: clip.maybe_clip(mark.clip),
-                    clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-                    image_smooth: mark.smooth,
-                    image_atlas_index: Some(atlas_index),
-                    mesh_layer: None,
-                    gradient_atlas_index: None,
-                    text_atlas_index: None,
-                };
-                std::mem::swap(&mut full_batch, &mut next_batch);
-                self.batches.push(full_batch);
+        // The clip path adds with the first batch, so a mark that draws no image adds none.
+        let mut clip_indices_range = None;
+        // Consecutive images in one texture array draw as one batch.
+        let mut batch: Option<MultiMarkBatch> = None;
+        for (source, path) in izip!(mark.image_iter(), mark.transformed_path_iter(origin)) {
+            // An image without pixels to draw, or whose pixels don't match its size, draws
+            // nothing, as in SVG and PDF.
+            let Some(image) = source.pixels(&resolved).filter(|image| image.has_pixels()) else {
+                continue;
+            };
+            let slot = self.texture_arrays.assign(&image)?;
+            let layer = slot.layer as f32;
+            let bbox = bounding_box(&path);
+            let [left, top, right, bottom] = [bbox.min.x, bbox.min.y, bbox.max.x, bbox.max.y];
+            let top_left = [top, left];
+            let bottom_right = [bottom, right];
+            let vertex = |position: [f32; 2], u: f32, v: f32| MultiVertex {
+                color: [IMAGE_TEXTURE_CODE, u, v, layer],
+                position,
+                top_left,
+                bottom_right,
+                pattern: 0,
+            };
+            let verts = vec![
+                vertex([left, top], 0.0, 0.0),
+                vertex([left, bottom], 0.0, 1.0),
+                vertex([right, bottom], 1.0, 1.0),
+                vertex([right, top], 1.0, 0.0),
+            ];
+            let indices = vec![0, 1, 2, 0, 2, 3];
+            let start = self.num_indices() as u32;
+            let end = start + indices.len() as u32;
+            self.verts_inds.push((verts, indices));
+            match &mut batch {
+                Some(current)
+                    if matches!(
+                        current.image_layer,
+                        Some(ImageLayer::Assigned(current))
+                            if (current.size, current.array) == (slot.size, slot.array)
+                    ) =>
+                {
+                    current.indices_range.end = end;
+                }
+                _ => {
+                    self.batches.extend(batch.take());
+                    if clip_indices_range.is_none() {
+                        clip_indices_range = Some(self.add_clip_path(clip, mark.clip)?);
+                    }
+                    batch = Some(MultiMarkBatch {
+                        indices_range: start..end,
+                        clip: clip.maybe_clip(mark.clip),
+                        clip_indices_range: clip_indices_range.clone().flatten(),
+                        image_layer: Some(ImageLayer::Assigned(slot)),
+                        image_smooth: mark.smooth,
+                        gradient_atlas_index: None,
+                        text_atlas_index: None,
+                    });
+                }
             }
-
-            // Add verts and indices
-            self.verts_inds.push((verts, inds))
         }
-
-        self.batches.push(next_batch);
+        self.batches.extend(batch);
         Ok(())
     }
 
@@ -744,12 +654,11 @@ impl MultiMarkRenderer {
                 _pad: [0.0],
             },
             gradient_atlas_builder: GradientAtlasBuilder::new(),
-            image_atlas_builder: ImageAtlasBuilder::new(),
             pattern_records: PatternRecords::default(),
             prepared: None,
             texture_arrays: TextureArrays::default(),
             waiting: HashMap::new(),
-            atlas_urls: HashSet::new(),
+            image_mark_urls: HashSet::new(),
         }
     }
 
@@ -758,12 +667,11 @@ impl MultiMarkRenderer {
         self.clip_verts_inds.clear();
         self.batches.clear();
         self.gradient_atlas_builder = GradientAtlasBuilder::new();
-        self.image_atlas_builder = ImageAtlasBuilder::new();
         self.pattern_records = PatternRecords::default();
         self.prepared = None;
         self.texture_arrays.begin_scene();
         self.waiting.clear();
-        self.atlas_urls.clear();
+        self.image_mark_urls.clear();
     }
 
     pub fn reset_for_frame(&mut self, dimensions: CanvasDimensions) {
@@ -776,12 +684,12 @@ impl MultiMarkRenderer {
         };
     }
 
-    /// The bytes of mesh image textures uploaded since the last call.
+    /// The bytes of image textures uploaded since the last call.
     pub(crate) fn take_uploaded_bytes(&mut self) -> u64 {
         self.texture_arrays.take_uploaded()
     }
 
-    /// The bytes of the mesh image texture arrays on the GPU.
+    /// The bytes of the image texture arrays on the GPU.
     pub(crate) fn texture_bytes(&self) -> u64 {
         self.texture_arrays.resident_bytes()
     }
@@ -789,7 +697,7 @@ impl MultiMarkRenderer {
     /// Whether only mesh image instances that wait for it draw `url`'s image, so that its
     /// arrival draws in place.
     pub(crate) fn waits_for(&self, url: &str) -> bool {
-        self.waiting.contains_key(url) && !self.atlas_urls.contains(url)
+        self.waiting.contains_key(url) && !self.image_mark_urls.contains(url)
     }
 
     /// Draw `url`'s image, which arrived after the scene installed, in the mesh image instances
@@ -822,10 +730,9 @@ impl MultiMarkRenderer {
                 queue.write_buffer(&prepared.vertex_buffer, offset, bytemuck::cast_slice(verts));
             }
             let batch = &mut self.batches[batch];
-            batch.mesh_layer = Some(slot.map_or(MeshLayer::Waiting, MeshLayer::Assigned));
+            batch.image_layer = Some(slot.map_or(ImageLayer::Waiting, ImageLayer::Assigned));
         }
-        self.texture_arrays
-            .upload(device, queue, &resources.array_layout);
+        self.texture_arrays.upload(device, queue, &resources.arrays);
         Ok(())
     }
 
@@ -859,8 +766,7 @@ impl MultiMarkRenderer {
                 return Ok((prepared.clone(), false));
             }
         }
-        self.texture_arrays
-            .upload(device, queue, &resources.array_layout);
+        self.texture_arrays.upload(device, queue, &resources.arrays);
         let prepared = Arc::new(self.prepare(device, queue, render_target_extent, resources)?);
         self.prepared = Some((render_target_extent, prepared.clone()));
         Ok((prepared, true))
@@ -994,8 +900,7 @@ impl MultiMarkRenderer {
             indices_range,
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-            image_atlas_index: None,
-            mesh_layer: None,
+            image_layer: None,
             image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
@@ -1201,8 +1106,7 @@ impl MultiMarkRenderer {
             indices_range,
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-            image_atlas_index: None,
-            mesh_layer: None,
+            image_layer: None,
             image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
@@ -1310,8 +1214,7 @@ impl MultiMarkRenderer {
             indices_range,
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-            image_atlas_index: None,
-            mesh_layer: None,
+            image_layer: None,
             image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
@@ -1456,8 +1359,7 @@ impl MultiMarkRenderer {
             indices_range,
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-            image_atlas_index: None,
-            mesh_layer: None,
+            image_layer: None,
             image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
@@ -1497,8 +1399,7 @@ impl MultiMarkRenderer {
             indices_range,
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-            image_atlas_index: None,
-            mesh_layer: None,
+            image_layer: None,
             image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
@@ -1576,8 +1477,7 @@ impl MultiMarkRenderer {
             indices_range,
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-            image_atlas_index: None,
-            mesh_layer: None,
+            image_layer: None,
             image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
@@ -1619,8 +1519,7 @@ impl MultiMarkRenderer {
             indices_range,
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-            image_atlas_index: None,
-            mesh_layer: None,
+            image_layer: None,
             image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
@@ -1710,8 +1609,7 @@ impl MultiMarkRenderer {
             indices_range,
             clip: clip.maybe_clip(mark.clip),
             clip_indices_range: self.add_clip_path(clip, mark.clip)?,
-            image_atlas_index: None,
-            mesh_layer: None,
+            image_layer: None,
             image_smooth: true,
             gradient_atlas_index,
             text_atlas_index: None,
@@ -1745,8 +1643,7 @@ impl MultiMarkRenderer {
             indices_range: start_ind..start_ind,
             clip: clip.maybe_clip(mark_clip),
             clip_indices_range: self.add_clip_path(clip, mark_clip)?,
-            image_atlas_index: None,
-            mesh_layer: None,
+            image_layer: None,
             image_smooth: true,
             gradient_atlas_index: None,
             text_atlas_index: None,
@@ -1771,8 +1668,7 @@ impl MultiMarkRenderer {
                     indices_range: start_ind..(start_ind + inds.len() as u32),
                     clip: clip.maybe_clip(mark_clip),
                     clip_indices_range: self.add_clip_path(clip, mark_clip)?,
-                    image_atlas_index: None,
-                    mesh_layer: None,
+                    image_layer: None,
                     image_smooth: true,
                     gradient_atlas_index: None,
                     text_atlas_index: Some(atlas_index),
@@ -1800,7 +1696,7 @@ impl MultiMarkRenderer {
             .sum()
     }
 
-    /// Build the per-frame GPU resources (uniform, gradient/image atlas bind groups,
+    /// Build the per-frame GPU resources (uniform, gradient atlas bind groups,
     /// stencil buffer, and the flattened vertex/index/clip buffers) once, so a single
     /// shared renderer's geometry/atlas/uniform are uploaded a single time per frame.
     pub(crate) fn prepare(
@@ -1868,18 +1764,6 @@ impl MultiMarkRenderer {
             &grad_images,
             &[wgpu::FilterMode::Nearest],
         );
-
-        // Image Textures (one texture + upload per page, two sampler
-        // variants).
-        let (image_texture_size, image_images) = self.image_atlas_builder.build();
-        let (image_texture_bind_groups, image_texture_bind_groups_nearest) =
-            Self::make_dual_sampler_texture_bind_groups(
-                device,
-                queue,
-                &resources.texture_layout,
-                image_texture_size,
-                &image_images,
-            );
 
         // Path clips need a stencil buffer.
         let uses_stencil = self.num_clip_indices() > 0;
@@ -1952,8 +1836,6 @@ impl MultiMarkRenderer {
         let prepared = PreparedMulti {
             uniform_bind_group,
             gradient_texture_bind_groups,
-            image_texture_bind_groups,
-            image_texture_bind_groups_nearest,
             stencil_buffer,
             vertex_buffer,
             chunk_offsets,
@@ -1965,24 +1847,13 @@ impl MultiMarkRenderer {
         Ok(prepared)
     }
 
-    fn image_texture_bind_group<'a>(
-        prepared: &'a PreparedMulti,
-        batch: &MultiMarkBatch,
-    ) -> &'a BindGroup {
-        let index = batch.image_atlas_index.unwrap_or(0);
-        if batch.image_smooth {
-            &prepared.image_texture_bind_groups[index]
-        } else {
-            &prepared.image_texture_bind_groups_nearest[index]
-        }
-    }
-
-    /// Bind a batch's gradient and text atlas pages, and its image atlas page or texture
-    /// array. Returns false for a batch that draws nothing: a mesh image that waits for its
-    /// image, or a texture array without a bind group.
+    /// Bind a batch's gradient and text atlas pages, and its images' texture array. Returns
+    /// false for a batch that draws nothing: images that wait for their image, or a texture
+    /// array without a bind group.
     fn set_batch_bind_groups(
         &self,
         rp: &mut wgpu::RenderPass<'_>,
+        resources: &MultiMarkRenderResources,
         prepared: &PreparedMulti,
         text_bind_groups: &[BindGroup],
         batch: &MultiMarkBatch,
@@ -1992,15 +1863,15 @@ impl MultiMarkRenderer {
             &prepared.gradient_texture_bind_groups[batch.gradient_atlas_index.unwrap_or(0)],
             &[],
         );
-        let images = match &batch.mesh_layer {
-            Some(MeshLayer::Assigned(slot)) => {
+        let images = match &batch.image_layer {
+            Some(ImageLayer::Assigned(slot)) => {
                 match self.texture_arrays.bind_group(slot, batch.image_smooth) {
                     Some(bind_group) => bind_group,
                     None => return false,
                 }
             }
-            Some(MeshLayer::Waiting) => return false,
-            None => Self::image_texture_bind_group(prepared, batch),
+            Some(ImageLayer::Waiting) => return false,
+            None => &resources.no_images,
         };
         rp.set_bind_group(2, images, &[]);
         rp.set_bind_group(
@@ -2009,21 +1880,6 @@ impl MultiMarkRenderer {
             &[],
         );
         true
-    }
-
-    /// The pipeline that draws a batch: the array pipeline for mesh images, in its stencil-tested
-    /// form inside a path clip.
-    fn batch_pipeline<'a>(
-        resources: &'a MultiMarkRenderResources,
-        batch: &MultiMarkBatch,
-        stencil: bool,
-    ) -> &'a RenderPipeline {
-        match (batch.mesh_layer.is_some(), stencil) {
-            (false, false) => &resources.render_pipeline,
-            (false, true) => &resources.stencil_render_pipeline,
-            (true, false) => &resources.array_pipeline,
-            (true, true) => &resources.stencil_array_pipeline,
-        }
     }
 
     /// Encode the draws for a set of batch ranges into a caller-provided command encoder, in
@@ -2103,9 +1959,9 @@ impl MultiMarkRenderer {
                 });
                 target.set_viewport(&mut rp);
                 rp.set_bind_group(0, &prepared.uniform_bind_group, &[]);
-                // The clip draws with the atlas pipeline's layout, so it binds atlas pages.
+                // The clip draws with the marks' pipeline layout, so it binds its groups.
                 rp.set_bind_group(1, &prepared.gradient_texture_bind_groups[0], &[]);
-                rp.set_bind_group(2, &prepared.image_texture_bind_groups[0], &[]);
+                rp.set_bind_group(2, &resources.no_images, &[]);
                 rp.set_bind_group(3, &text_bind_groups[0], &[]);
                 // Draw the clip shape into the stencil (ref 1), then the marks.
                 rp.set_stencil_reference(1);
@@ -2118,14 +1974,20 @@ impl MultiMarkRenderer {
                 rp.draw_indexed(clip_indices_range, 0, 0..1);
                 rp.set_vertex_buffer(0, prepared.vertex_buffer.slice(..));
                 rp.set_index_buffer(prepared.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                rp.set_pipeline(&resources.stencil_render_pipeline);
                 while i < order.len() {
                     let next = &self.batches[order[i]];
                     if !Self::shares_clip_pass(batch, next) {
                         break;
                     }
-                    rp.set_pipeline(Self::batch_pipeline(resources, next, true));
                     if !next.indices_range.is_empty()
-                        && self.set_batch_bind_groups(&mut rp, prepared, text_bind_groups, next)
+                        && self.set_batch_bind_groups(
+                            &mut rp,
+                            resources,
+                            prepared,
+                            text_bind_groups,
+                            next,
+                        )
                     {
                         Self::apply_scissor(&mut rp, &next.clip, scale, &target);
                         rp.draw_indexed(next.indices_range.clone(), 0, 0..1);
@@ -2145,15 +2007,21 @@ impl MultiMarkRenderer {
                 rp.set_bind_group(0, &prepared.uniform_bind_group, &[]);
                 rp.set_vertex_buffer(0, prepared.vertex_buffer.slice(..));
                 rp.set_index_buffer(prepared.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                rp.set_pipeline(&resources.render_pipeline);
                 while i < order.len() {
                     let batch = &self.batches[order[i]];
                     if batch.clip_indices_range.is_some() {
                         break;
                     }
-                    rp.set_pipeline(Self::batch_pipeline(resources, batch, false));
                     // A batch without a triangle draws nothing.
                     if !batch.indices_range.is_empty()
-                        && self.set_batch_bind_groups(&mut rp, prepared, text_bind_groups, batch)
+                        && self.set_batch_bind_groups(
+                            &mut rp,
+                            resources,
+                            prepared,
+                            text_bind_groups,
+                            batch,
+                        )
                     {
                         Self::apply_scissor(&mut rp, &batch.clip, scale, &target);
                         rp.draw_indexed(batch.indices_range.clone(), 0, 0..1);
@@ -2233,29 +2101,6 @@ impl MultiMarkRenderer {
                 make_texture_bind_group(device, layout, &view, &samplers)
             })
             .collect()
-    }
-
-    /// A texture per image, bound once with a linear sampler and once with a nearest one. Both
-    /// bind groups read the image's one upload.
-    fn make_dual_sampler_texture_bind_groups(
-        device: &Device,
-        queue: &Queue,
-        layout: &BindGroupLayout,
-        size: Extent3d,
-        images: &[DynamicImage],
-    ) -> (Vec<BindGroup>, Vec<BindGroup>) {
-        let linear = [make_sampler(device, wgpu::FilterMode::Linear)];
-        let nearest = [make_sampler(device, wgpu::FilterMode::Nearest)];
-        images
-            .iter()
-            .map(|image| {
-                let view = upload_texture(device, queue, size, image);
-                (
-                    make_texture_bind_group(device, layout, &view, &linear),
-                    make_texture_bind_group(device, layout, &view, &nearest),
-                )
-            })
-            .unzip()
     }
 }
 

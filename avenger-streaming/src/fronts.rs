@@ -18,7 +18,7 @@ use datafusion::{
     },
     catalog::TableProvider,
     common::{
-        ParamValues, Result, ScalarValue, plan_err,
+        DataFusionError, ParamValues, Result, ScalarValue, plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::{MemTable, provider_as_source},
@@ -28,7 +28,7 @@ use datafusion::{
 use futures::lock::Mutex;
 
 use crate::{
-    EventLog, Mode, execute, expr_param_names,
+    EventLog, Mode, Planned, expr_param_names,
     front::FrontState,
     param_names,
     small::small_state,
@@ -48,15 +48,31 @@ pub(crate) struct Sessions {
     small: SessionContext,
     /// The rows of a batch of the session.
     batch: usize,
+    /// The error of each plan whose reusable physical plan failed to build.
+    fallbacks: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Sessions {
     /// The session that runs a plan over `rows` rows.
     pub(crate) fn of(&self, rows: usize) -> &SessionContext {
-        match rows <= self.batch {
+        match self.small(rows) {
             true => &self.small,
             false => &self.ctx,
         }
+    }
+
+    /// Whether a plan over `rows` rows runs in the session of small plans.
+    pub(crate) fn small(&self, rows: usize) -> bool {
+        rows <= self.batch
+    }
+
+    /// Keep `error`, for which a plan plans its physical plan at each run.
+    pub(crate) fn fall_back(&self, error: &DataFusionError) {
+        let mut fallbacks = self
+            .fallbacks
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        fallbacks.push(error.to_string());
     }
 }
 
@@ -125,7 +141,7 @@ pub(crate) struct FrontRun {
     frame: Arc<MemTable>,
     events_schema: SchemaRef,
     /// The stages over the frame, bound to the parameters and optimized.
-    stages: LogicalPlan,
+    stages: Planned,
     state: FrontState,
     /// The number of the log's events that the front holds.
     applied: usize,
@@ -151,8 +167,8 @@ pub(crate) struct RunKey {
 /// stages' rows of the front's final rows, in the rest's order.
 struct LatestState {
     pieces: Latest,
-    stages: LogicalPlan,
-    top: LogicalPlan,
+    stages: Planned,
+    top: Planned,
     /// The parameters that the stages and the order read.
     reads: BTreeSet<String>,
     kept: Vec<RecordBatch>,
@@ -185,6 +201,7 @@ impl Fronts {
             small: SessionContext::new_with_state(small_state(&state)),
             batch: state.config().batch_size(),
             ctx: SessionContext::new_with_state(state),
+            fallbacks: Arc::default(),
         };
         let streaming = split(plan, &log.table()).and_then(|split| {
             let streaming = Streaming::new(split);
@@ -228,6 +245,14 @@ impl Fronts {
             tables,
             changed: BTreeSet::new(),
         })
+    }
+
+    /// The error of each plan of the fronts whose physical plan failed to build for reuse, which
+    /// then plans its physical plan at each run. A test of a host can assert that it is empty.
+    pub fn fallbacks(&self) -> Vec<String> {
+        let fallbacks =
+            (self.sessions.fallbacks.lock()).unwrap_or_else(|poison| poison.into_inner());
+        fallbacks.clone()
     }
 
     /// How the plan runs.
@@ -342,8 +367,8 @@ impl Streaming {
             let mut reads = param_names(&pieces.stages);
             reads.extend(param_names(&pieces.top));
             LatestState {
-                stages: LogicalPlan::default(),
-                top: LogicalPlan::default(),
+                stages: Planned::new(LogicalPlan::default()),
+                top: Planned::new(LogicalPlan::default()),
                 pieces,
                 reads,
                 kept: Vec::new(),
@@ -428,8 +453,8 @@ impl Streaming {
         let state = sessions.ctx.state();
         let params = (self.latest.as_ref()).and_then(|latest| self.param_values(&latest.reads));
         if let Some(latest) = &mut self.latest {
-            latest.stages = state.optimize(&bind(&latest.pieces.stages, &params)?)?;
-            latest.top = state.optimize(&bind(&latest.pieces.top, &params)?)?;
+            latest.stages = Planned::new(state.optimize(&bind(&latest.pieces.stages, &params)?)?);
+            latest.top = Planned::new(state.optimize(&bind(&latest.pieces.top, &params)?)?);
             latest.kept = Vec::new();
             latest.given = 0;
             for read in &mut self.fronts {
@@ -528,7 +553,7 @@ impl FrontRun {
                 params,
                 state.execution_props(),
             )?,
-            stages: state.optimize(&stages)?,
+            stages: Planned::new(state.optimize(&stages)?),
             sessions: sessions.clone(),
             frame,
             events_schema,
@@ -562,7 +587,7 @@ impl FrontRun {
                 rows = 0;
                 let count = events.num_rows();
                 *self.frame.batches[0].write().await = vec![events];
-                for kept in execute(self.sessions.of(count), &self.stages).await? {
+                for kept in self.stages.execute(&self.sessions, count).await? {
                     if kept.num_rows() > 0 && self.state.apply(&kept).await? {
                         self.version += 1;
                         self.output = None;
@@ -631,14 +656,14 @@ fn concat(batches: &[RecordBatch]) -> Result<Option<RecordBatch>> {
 async fn run_over(
     sessions: &Sessions,
     slot: &Slot,
-    plan: &LogicalPlan,
+    plan: &Planned,
     rows: &[RecordBatch],
 ) -> Result<Vec<RecordBatch>> {
     let Some(rows) = concat(rows)? else {
         return Ok(Vec::new());
     };
     slot.set(rows.columns().to_vec()).await;
-    execute(sessions.of(rows.num_rows()), plan).await
+    plan.execute(sessions, rows.num_rows()).await
 }
 
 /// The parameters that `front` reads.

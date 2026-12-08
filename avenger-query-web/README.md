@@ -46,8 +46,10 @@ The `<avenger-chart>` element of avenger-chart-web draws an element with a `grap
 ## Build
 
 ```bash
-avenger-chart-web/scripts/build.sh avenger-query-web [OUT_DIR]
+avenger-chart-web/scripts/build.sh avenger-query-web [OUT_DIR] speed
 ```
+
+The library builds for speed, with the `release-perf` profile and `wasm-opt -O3`, since its graphs run at each interaction and at each frame of a chart that reads its events. The CLI's runtime builds it so.
 
 ## Tests
 

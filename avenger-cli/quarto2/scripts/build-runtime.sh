@@ -16,9 +16,10 @@ set -euo pipefail
 quarto2="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$quarto2/../.." && pwd)"
 out="$quarto2/runtime"
-# The library, the crates that read the graphs that the CLI writes, and the crates that evaluate
-# and draw a chart, its widgets, its maps, and its images, whose trees RUNTIME records.
-trees=(avenger-chart-web avenger-query-web avenger-query-graph avenger-chart-datafusion avenger-selection-datafusion avenger-datafusion-shared avenger-datafusion-recursive avenger-datafusion-if avenger-datafusion-group-rows avenger-datafusion-transforms avenger-sql avenger-chart avenger-chart-eval avenger-chart-app avenger-style avenger-widgets avenger-geo avenger-guides-geo avenger-image)
+# The library, the crates that read the graphs that the CLI writes and run their events, and the
+# crates that evaluate and draw a chart, its widgets, its maps, and its images, whose trees
+# RUNTIME records.
+trees=(avenger-chart-web avenger-query-web avenger-query-graph avenger-streaming avenger-chart-datafusion avenger-selection-datafusion avenger-datafusion-shared avenger-datafusion-recursive avenger-datafusion-if avenger-datafusion-group-rows avenger-datafusion-transforms avenger-sql avenger-chart avenger-chart-eval avenger-chart-app avenger-style avenger-widgets avenger-geo avenger-guides-geo avenger-image avenger-wgpu)
 dirty=$(git -C "$repo" status --porcelain -- "${trees[@]}" | head -n 1)
 if [[ -n "$dirty" ]]; then
   echo "build-runtime.sh: commit the changes of ${trees[*]} first" >&2
@@ -29,10 +30,13 @@ trap 'rm -rf "$build"' EXIT
 
 # A page whose charts run again in it loads avenger-query-web's library, which runs the documents'
 # graphs, so its charts filter by their selections without a server. The other pages load
-# avenger-chart-web's, which is smaller.
-for crate in avenger-chart-web avenger-query-web; do
+# avenger-chart-web's, which is smaller. avenger-chart-web builds for size, since a page loads it
+# to draw its charts. avenger-query-web builds for speed, since its graphs run again at each
+# interaction and at each frame of a chart that reads its events.
+for build_of in avenger-chart-web:size avenger-query-web:speed; do
+  crate="${build_of%%:*}"
   stem="${crate//-/_}"
-  "$repo/avenger-chart-web/scripts/build.sh" "$crate" "$build/$crate"
+  "$repo/avenger-chart-web/scripts/build.sh" "$crate" "$build/$crate" "${build_of#*:}"
   gzip -9n -c "$build/$crate/${stem}_bg.wasm" >"$out/${stem}_bg.wasm.gz"
   cp "$build/$crate/$stem.js" "$out/$stem.js"
 done

@@ -228,8 +228,8 @@ var gradient_texture: texture_2d<f32>;
 @group(1) @binding(1)
 var gradient_sampler: sampler;
 
-// Images bind at group 2, which `image_atlas.wgsl` or `image_array.wgsl` declares with the
-// `sample_image` function that reads them.
+// Images bind at group 2, which `image_array.wgsl` declares with the `sample_image` function
+// that reads them.
 
 // Text texture bindings
 @group(3) @binding(0)

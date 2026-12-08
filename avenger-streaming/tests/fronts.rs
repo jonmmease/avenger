@@ -15,8 +15,11 @@ use avenger_streaming::{Fronts, Mode, reads_events};
 use common::{batch_rows, batches, context, log, plan, session};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::DataType},
-    common::{ParamValues, ScalarValue, tree_node::Transformed},
+    common::{ParamValues, ScalarValue, config::ConfigOptions, tree_node::Transformed},
+    execution::session_state::SessionStateBuilder,
     logical_expr::{ColumnarValue, Filter, LogicalPlan, ScalarUDF, Volatility, create_udf},
+    physical_optimizer::PhysicalOptimizerRule,
+    physical_plan::ExecutionPlan,
     prelude::SessionContext,
 };
 
@@ -403,4 +406,64 @@ async fn the_fronts_of_a_session_of_several_partitions_read_a_frame_in_its_order
     fronts.set_params(&HashMap::new()).await.unwrap();
     let want = batch_rows(&context(), &plan, None).await;
     assert_eq!(rest_rows(&context(), fronts.rest()).await, want);
+}
+
+/// A rule of the physical optimizer that counts the plans that it gets and changes nothing.
+#[derive(Debug, Default)]
+struct Counted(AtomicUsize);
+
+impl PhysicalOptimizerRule for Counted {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        _config: &ConfigOptions,
+    ) -> datafusion::common::Result<Arc<dyn ExecutionPlan>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(plan)
+    }
+
+    fn name(&self) -> &str {
+        "counted"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
+/// The plans of the fronts over the rows of a frame each plan their physical plan once, in the
+/// session of small plans, and run it again at each frame, with the rows of the batch plan. The
+/// latest matches run five such plans: the stages, the conditions and the measures of the
+/// matches, and the stages and the order of the latest rows.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plans_of_the_fronts_plan_their_physical_plans_once() {
+    let counted = Arc::new(Counted::default());
+    let state = SessionStateBuilder::new_from_existing(context().state())
+        .with_physical_optimizer_rule(counted.clone())
+        .build();
+    let ctx = SessionContext::new_with_state(state);
+    let log = log();
+    let query = "FROM events \
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
+             PATTERN (down move+ up?) \
+             DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup') \
+        |> WHERE last - first > @least \
+        |> ORDER BY last DESC |> LIMIT 1 |> SELECT first, last";
+    let plan = plan(query, &log);
+    let params = HashMap::from([("least".to_string(), ScalarValue::Int64(Some(0)))]);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+    fronts.set_params(&params).await.unwrap();
+    let (mut planned, mut frames_seen) = (0, 0);
+    for frame in frames(2_000, 11) {
+        log.append(frame).await.unwrap();
+        frames_seen += 1;
+        let before = counted.0.load(Ordering::SeqCst);
+        fronts.apply().await.unwrap();
+        planned += counted.0.load(Ordering::SeqCst) - before;
+        let want = batch_rows(&ctx, &plan, bound(&params)).await;
+        assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+    }
+    assert!(frames_seen > 100, "{frames_seen}");
+    assert!(planned <= 5, "{planned} plans in {frames_seen} frames");
+    assert!(fronts.fallbacks().is_empty(), "{:?}", fronts.fallbacks());
 }

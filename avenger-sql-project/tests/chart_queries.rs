@@ -3042,6 +3042,38 @@ async fn a_variable_that_reads_a_schedule_and_the_events_follows_both() {
     }
 }
 
+/// A frame between a tick and the run after it is in the run: the run computes again the
+/// variable without a schedule that reads the events, which the tick computed before the frame.
+#[tokio::test]
+async fn a_frame_between_a_tick_and_its_run_is_in_the_run() {
+    use datafusion::arrow::array::AsArray;
+    let text = "DECLARE beat INT64 DEFAULT 0;\n\
+                DECLARE level INT64;\n\
+                SET beat = beat + 1 OPTIONS (every = 'frame');\n\
+                SET level = beat \
+                + (FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*));\n\
+                FROM host |> WHERE v <= level |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let mut charts = Vec::new();
+    for level in 0..=4 {
+        charts.push(chart_with(&project, text, &[("level", level)]).await);
+    }
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        // The start: the beat is 1.
+        assert!(first_chart(graph).await == charts[1], "{kind}");
+        // The beat is 2, and a click comes before the run.
+        assert!(tick(graph, 16).await, "{kind}");
+        let click = clicks(&["a"]).into_iter().find(|frame| {
+            let types = frame.column_by_name("type").unwrap().as_string::<i32>();
+            types.iter().any(|ty| ty == Some("click"))
+        });
+        graph.push(click.unwrap()).await.unwrap();
+        assert!(first_chart(graph).await == charts[3], "{kind}");
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
+
 /// The variables of one `SET` with a schedule step as one: each value of a tick reads the values
 /// before the tick.
 #[tokio::test]

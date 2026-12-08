@@ -21,19 +21,29 @@ mod front;
 mod fronts;
 mod log;
 mod matching;
+pub mod reuse;
 pub mod small;
 pub mod split;
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, OnceLock},
+};
 
 use datafusion::{
     arrow::array::RecordBatch,
     common::{
         Result,
-        tree_node::{TreeNode, TreeNodeRecursion},
+        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
-    logical_expr::{Expr, LogicalPlan},
+    datasource::{provider_as_source, source_as_provider},
+    logical_expr::{Expr, LogicalPlan, TableScan},
     prelude::SessionContext,
+};
+
+use crate::{
+    fronts::Sessions,
+    reuse::{LiveTable, Reusable},
 };
 
 pub use fronts::Fronts;
@@ -51,13 +61,101 @@ pub enum Mode {
 }
 
 /// Runs the physical plan of the optimized `plan`.
-pub(crate) async fn execute(ctx: &SessionContext, plan: &LogicalPlan) -> Result<Vec<RecordBatch>> {
+async fn execute(ctx: &SessionContext, plan: &LogicalPlan) -> Result<Vec<RecordBatch>> {
     let state = ctx.state();
     let physical = state
         .query_planner()
         .create_physical_plan(plan, &state)
         .await?;
     datafusion::physical_plan::collect(physical, state.task_ctx()).await
+}
+
+/// An optimized plan of the fronts, over rows that a caller writes into the tables in memory
+/// that it scans before each run. A run over at most a batch of rows runs in the session of
+/// small plans and reuses the plan's physical plan, whose scans read the tables when they
+/// execute. Another run plans at each run.
+pub(crate) struct Planned {
+    plan: LogicalPlan,
+    /// The physical plan in the session of small plans, once a run built it, or `None` when the
+    /// plan is not [`reuse::reusable`], scans a table that is not in memory, or fails to plan.
+    reusable: OnceLock<Option<Arc<Reusable>>>,
+}
+
+impl Planned {
+    pub(crate) fn new(plan: LogicalPlan) -> Self {
+        Self {
+            plan,
+            reusable: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn plan(&self) -> &LogicalPlan {
+        &self.plan
+    }
+
+    /// The batches of the plan over `rows` rows, in the session that `sessions` gives for them.
+    /// A run plans its own physical plan when another run uses the reusable one.
+    pub(crate) async fn execute(
+        &self,
+        sessions: &Sessions,
+        rows: usize,
+    ) -> Result<Vec<RecordBatch>> {
+        let ctx = sessions.of(rows);
+        if sessions.small(rows) {
+            if self.reusable.get().is_none() {
+                // A plan that fails to build plans at each run, and the fronts report its error.
+                let built = match reusable_plan(ctx, &self.plan).await {
+                    Ok(built) => built,
+                    Err(error) => {
+                        sessions.fall_back(&error);
+                        None
+                    }
+                };
+                let _ = self.reusable.set(built);
+            }
+            let using = (self.reusable.get().and_then(Option::as_ref)).and_then(Reusable::take);
+            if let Some(using) = using {
+                return using.collect(ctx.task_ctx()).await;
+            }
+        }
+        execute(ctx, &self.plan).await
+    }
+}
+
+/// The reusable physical plan of `plan` in `ctx`, the session of small plans, with a live scan
+/// of each table in memory, or `None` when the plan is not [`reuse::reusable`] or scans another
+/// table.
+async fn reusable_plan(ctx: &SessionContext, plan: &LogicalPlan) -> Result<Option<Arc<Reusable>>> {
+    if !reuse::reusable(plan)? {
+        return Ok(None);
+    }
+    let mut other = false;
+    let live = (plan.clone())
+        .transform_up_with_subqueries(|plan| {
+            let LogicalPlan::TableScan(scan) = plan else {
+                return Ok(Transformed::no(plan));
+            };
+            let live = source_as_provider(&scan.source)
+                .ok()
+                .and_then(|table| LiveTable::of(&table));
+            let Some(live) = live else {
+                other = true;
+                return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
+            };
+            Ok(Transformed::yes(LogicalPlan::TableScan(TableScan {
+                source: provider_as_source(Arc::new(live)),
+                ..scan
+            })))
+        })?
+        .data;
+    if other {
+        return Ok(None);
+    }
+    let state = ctx.state();
+    let physical = (state.query_planner())
+        .create_physical_plan(&live, &state)
+        .await?;
+    Ok(Some(Reusable::new(physical)))
 }
 
 /// The names of the parameters that `plan` reads, in its subqueries too, without `$`.

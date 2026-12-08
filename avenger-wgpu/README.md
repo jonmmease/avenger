@@ -41,25 +41,27 @@ such as an avenger-image `ImageCache`.
   placeholder. An image draws on the frame after it arrives, without a new scene. A mesh image
   instance that waited for its image draws it in place: the renderer uploads the image to a
   texture array layer, writes the layer into the instance's vertices, and builds nothing else.
-  An image mark's image that changes installs the scene again, as a resize does, since image
-  marks draw from atlases that the renderer builds when it installs a scene.
+  An image mark's image that changes installs the scene again, as a resize does.
 - **Leases**: the renderer leases the installed scene's images, so the resolver keeps them in
   memory. It takes a new scene's lease before it releases the last scene's, so images that both
   draw stay.
 - **Status**: `image_status` reports the images that are pending and the ones that failed, as of
   the last frame. `frame_stats` reports whether the last frame installed its scene, whether it
   built its buffers and atlases again, which it does only after an install or a resize, the
-  bytes of mesh image textures that it uploaded, and the bytes that their arrays hold.
-- **Mesh image textures**: mesh images draw from texture arrays that stay on the GPU from scene
-  to scene, one set for each image size, with a layer for each image. An image keeps its layer,
-  found by the identity of its pixels' `Arc`, while it's alive and no scene needs the layer, so a
-  map tile uploads once while the resolver holds it, and a pan uploads only the tiles that come
-  into view. A scene's new image takes a layer whose image is gone, or else the least recently
-  used layer that the scene doesn't draw, and a size gets another array when a scene fills its
-  arrays. An array frees on the GPU once its images are gone, as when the scene stops drawing
-  them and the image cache evicts them, and `frame_stats` reports the bytes that the arrays
-  hold. Each layer clamps to its own edges. Image marks draw from atlases that the renderer
-  builds when it installs a scene.
+  bytes of image textures that it uploaded, and the bytes that their arrays hold.
+- **Image textures**: image marks and mesh images draw from texture arrays that stay on the GPU from
+  scene to scene, one set for each image size, with a layer for each image. An image keeps its
+  layer, found by the identity of its pixels' `Arc`, while it's alive and no scene needs the layer,
+  so a map tile uploads once while the resolver holds it, and a pan uploads only the tiles that come
+  into view. A scene's new image takes a layer whose image is gone, or else the least recently used
+  layer that the scene doesn't draw, and a size gets another array when a scene fills its arrays. An
+  array's texture has the layers that its images need, rounded up to a power of two, and grows when
+  a scene needs more, so an image whose size no other image shares holds twice its bytes.
+  Consecutive images of one array draw as one batch, so images of many sizes, mixed in a mark, draw
+  in many batches. An array frees on the GPU once its images are gone, as when the scene stops
+  drawing them and the image cache evicts them, and `frame_stats` reports the bytes that the arrays
+  hold. Each layer clamps to its own edges. A scene that moves an image mark, as each frame of a
+  drag does, uploads nothing.
 
 ## Integration
 

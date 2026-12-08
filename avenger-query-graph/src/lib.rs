@@ -13,6 +13,7 @@ pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/avenger.graph.v1.rs"));
 }
 mod reads;
+mod reuse;
 mod run;
 mod scheduled;
 mod sources;

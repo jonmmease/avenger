@@ -97,10 +97,10 @@ pub struct FrameStats {
     /// Whether the frame built and uploaded the multi-marks' buffers and atlases, which it does
     /// only after an install or when its target's size changes.
     pub prepared: bool,
-    /// The bytes of mesh image textures that the frame uploaded. A mesh image uploads when it
+    /// The bytes of image textures that the frame uploaded. An image uploads when it
     /// first draws, and again only when its layer held another image in between.
     pub texture_upload_bytes: u64,
-    /// The bytes of the mesh image texture arrays on the GPU after the frame. An array frees
+    /// The bytes of the image texture arrays on the GPU after the frame. An array frees
     /// once its images are gone, as when the scene stops drawing them and the image cache
     /// evicts them.
     pub texture_bytes: u64,

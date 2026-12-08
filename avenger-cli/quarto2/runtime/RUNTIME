@@ -1,6 +1,7 @@
-avenger-chart-web 6ee20db6ca728f204839f46f5001a017b2235fdb
-avenger-query-web 58c7db9ae8d2de972426fe4b32a7324e8edeb0d3
-avenger-query-graph 104da594818549997f1bacab092ba76ea61b90dd
+avenger-chart-web ef1d27e236a9c23d81494a079fdd85751406d7ee
+avenger-query-web 264ec34073fd4d16f266557312645f1c8a8d59ec
+avenger-query-graph 71ad5020603a5b111e84e4a183605aa5502cc2e0
+avenger-streaming 6b5e7643cc87496c44ce9e8d99c19c6bbd51b9f7
 avenger-chart-datafusion 1c6b12305e8793c4e4cc1ffac32fe7448b757e4f
 avenger-selection-datafusion 1d72f0bf43bedea9827e627ae2b1a85120ec3a6d
 avenger-datafusion-shared c6c46a569ef6063d46be330897fb0a73b141638d
@@ -17,5 +18,6 @@ avenger-widgets fddbe2e42e25d216c2780359b96acb078d42c60f
 avenger-geo 86a11a1adf51f8030c73c68aede05c87015884b6
 avenger-guides-geo 3aa7017ae3fd40e81884b461ba1950ceeee9da18
 avenger-image b505287bf61be81d74cdbbb0f3853facefec634d
+avenger-wgpu be988b009c8c6777169b5748174a0a37e3c9e30f
 datafusion 55.2.0
 format 8
