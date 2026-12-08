@@ -101,6 +101,19 @@ FROM penguins
 }
 
 #[tokio::test]
+async fn a_grouped_box_plot_of_body_mass_by_species_and_sex() {
+    let query = "IMPORT MODULE avenger.distribution.*;
+FROM penguins
+|> WHERE body_mass_g IS NOT NULL AND sex IS NOT NULL
+|> AGGREGATE mark_boxplot(
+     x => x(STRUCT(species AS species, sex AS sex), title => 'Species and sex'),
+     y => body_mass_g,
+     color => sex,
+   ) AS chart";
+    render(&one(query).await, "penguins-boxplot-grouped");
+}
+
+#[tokio::test]
 async fn a_chart_for_each_group() {
     let query = "FROM penguins
 |> AGGREGATE mark_symbol(
@@ -490,6 +503,185 @@ async fn a_stylesheet_restyles_the_median_of_a_box_plot() {
     assert!(restyled.contains(&[1.0, 0.0, 0.0, 1.0]), "{restyled:?}");
 }
 
+/// The paints and the sizes of the rules, the rects, and the symbols of the scene of `chart`
+/// evaluated under the base stylesheet and `css`, each as its kind, its property, and its value.
+fn mark_styles(chart: &Chart, css: &str) -> Vec<String> {
+    /// Each of `values` as the text of the kind `kind` and the property `property`.
+    fn texts<T>(
+        kind: &str,
+        property: &str,
+        values: &[T],
+        text: impl Fn(&T) -> String,
+    ) -> Vec<String> {
+        (values.iter())
+            .map(|value| format!("{kind} {property} {}", text(value)))
+            .collect()
+    }
+    fn walk(marks: &[SceneMark], out: &mut Vec<String>) {
+        for mark in marks {
+            match mark {
+                SceneMark::Group(group) => walk(&group.marks, out),
+                SceneMark::Rule(rule) => {
+                    let (len, indices) = (rule.len as usize, rule.indices.as_ref());
+                    out.extend(texts(
+                        "rule",
+                        "stroke",
+                        &rule.stroke.as_vec(len, indices),
+                        |c| format!("{:?}", c.color_or_transparent()),
+                    ));
+                    out.extend(texts(
+                        "rule",
+                        "stroke_width",
+                        &rule.stroke_width.as_vec(len, indices),
+                        f32::to_string,
+                    ));
+                }
+                SceneMark::Rect(rect) => {
+                    let (len, indices) = (rect.len as usize, rect.indices.as_ref());
+                    out.extend(texts(
+                        "rect",
+                        "fill",
+                        &rect.fill.as_vec(len, indices),
+                        |c| format!("{:?}", c.color_or_transparent()),
+                    ));
+                    out.extend(texts(
+                        "rect",
+                        "stroke",
+                        &rect.stroke.as_vec(len, indices),
+                        |c| format!("{:?}", c.color_or_transparent()),
+                    ));
+                    out.extend(texts(
+                        "rect",
+                        "stroke_width",
+                        &rect.stroke_width.as_vec(len, indices),
+                        f32::to_string,
+                    ));
+                }
+                SceneMark::Symbol(symbol) => {
+                    let (len, indices) = (symbol.len as usize, symbol.indices.as_ref());
+                    // A circle, or another shape as a path.
+                    out.extend(texts(
+                        "symbol",
+                        "shape",
+                        &symbol.shape_index.as_vec(len, indices),
+                        |index| match format!("{:?}", symbol.shapes[*index]).as_str() {
+                            "Circle" => "circle".to_string(),
+                            _ => "path".to_string(),
+                        },
+                    ));
+                    out.extend(texts(
+                        "symbol",
+                        "size",
+                        &symbol.size.as_vec(len, indices),
+                        f32::to_string,
+                    ));
+                    out.extend(texts(
+                        "symbol",
+                        "fill",
+                        &symbol.fill.as_vec(len, indices),
+                        |c| format!("{:?}", c.color_or_transparent()),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&evaluated(chart, css).scene.marks, &mut out);
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[tokio::test]
+async fn the_style_options_of_a_box_plot_win_over_the_stylesheet() {
+    let css = "mark[roles~=boxplot] { stroke: #0000ff; fill: #0000ff; stroke-width: 2; size: 40; shape: circle; }";
+    let blue = "[0.0, 0.0, 1.0, 1.0]";
+    // The options that a call leaves out leave the stylesheet in charge.
+    let chart = one(&format!("{BOXES} |> AGGREGATE mark_boxplot(k, v) AS chart")).await;
+    let styles = mark_styles(&chart, css);
+    for style in [
+        format!("rule stroke {blue}"),
+        "rule stroke_width 2".to_string(),
+        format!("rect fill {blue}"),
+        format!("rect stroke {blue}"),
+        "rect stroke_width 2".to_string(),
+        "symbol shape circle".to_string(),
+        "symbol size 40".to_string(),
+        format!("symbol fill {blue}"),
+    ] {
+        assert!(styles.contains(&style), "{style}: {styles:?}");
+    }
+    // Each option that a call sets wins, from a literal or a variable.
+    let (import, rows) = BOXES.split_once('\n').unwrap();
+    let query = format!(
+        "{import}\nDECLARE width FLOAT64 DEFAULT 7;\n{rows} |> AGGREGATE mark_boxplot(k, v, \
+         box_fill => '#ff0000', box_stroke => '#00ff00', box_stroke_width => 5, \
+         median_stroke => '#ffff00', median_stroke_width => 6, \
+         whiskers_stroke => '#00ffff', whiskers_stroke_width => width, \
+         outliers_shape => 'cross', outliers_size => 90, outliers_fill => '#ff00ff') AS chart"
+    );
+    let styles = mark_styles(&one(&query).await, css);
+    for style in [
+        "rect fill [1.0, 0.0, 0.0, 1.0]",
+        "rect stroke [0.0, 1.0, 0.0, 1.0]",
+        "rect stroke_width 5",
+        "rule stroke [1.0, 1.0, 0.0, 1.0]",
+        "rule stroke_width 6",
+        "rule stroke [0.0, 1.0, 1.0, 1.0]",
+        "rule stroke_width 7",
+        "symbol shape path",
+        "symbol size 90",
+        "symbol fill [1.0, 0.0, 1.0, 1.0]",
+    ] {
+        assert!(styles.contains(&style.to_string()), "{style}: {styles:?}");
+    }
+    for style in [
+        format!("rule stroke {blue}"),
+        format!("rect fill {blue}"),
+        format!("symbol fill {blue}"),
+        "symbol size 40".to_string(),
+    ] {
+        assert!(!styles.contains(&style), "{style}: {styles:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_box_plot_colors_its_parts_with_one_color_for_each_category() {
+    let chart = one(&format!(
+        "{BOXES} |> AGGREGATE mark_boxplot(k, v, color => k) AS chart"
+    ))
+    .await;
+    // One legend, which the argument titles, beside the axis of the categories.
+    let texts = drawn(&chart);
+    let count = |text: &str| texts.iter().filter(|t| *t == text).count();
+    assert_eq!((count("k"), count("a")), (2, 2), "{texts:?}");
+    // The base stylesheet keeps the median white.
+    assert!(rule_strokes(&chart, "").contains(&[1.0, 1.0, 1.0, 1.0]));
+    // A nested category puts a box for each pair side by side.
+    let grouped = one(&format!(
+        "{BOXES} |> EXTEND v > 5 AS big \
+         |> AGGREGATE mark_boxplot(STRUCT(k AS k, big AS big), v, color => big) AS chart"
+    ))
+    .await;
+    assert_eq!(table_rows(&grouped)[1].len(), 3);
+    // A color with two values for one category fails when the query runs.
+    let query = format!(
+        "{BOXES} |> EXTEND v > 5 AS big |> AGGREGATE mark_boxplot(k, v, color => big) AS chart"
+    );
+    let error = avenger_sql::sql(&common::session(), &query)
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("`color` takes one value for each `x`"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn the_parts_of_a_box_plot_have_roles_alone_overlaid_and_in_a_facet() {
     let part = |function: &str, roles: &str| (function.to_string(), roles.to_string());
@@ -578,6 +770,34 @@ FROM penguins |> WHERE body_mass_g IS NOT NULL
 }
 
 #[tokio::test]
+async fn a_null_argument_leaves_the_channels_that_show_it_unset() {
+    let function =
+        "CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64, c ANY TYPE DEFAULT NULL) AS ((
+  FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v, color => c)
+));
+FROM penguins |> WHERE body_mass_g IS NOT NULL |> AGGREGATE";
+    // A parameter that the call leaves out with a `NULL` default, and a `NULL` argument, draw no
+    // legend.
+    for call in [
+        "f(island, body_mass_g)",
+        "f(island, body_mass_g, c => NULL)",
+    ] {
+        let texts = drawn(&one(&format!("{function} {call} AS chart")).await);
+        assert!(!holds(&texts, "Adelie"), "{call}: {texts:?}");
+    }
+    let texts = drawn(
+        &one(&format!(
+            "{function} f(island, body_mass_g, c => species) AS chart"
+        ))
+        .await,
+    );
+    assert!(
+        holds(&texts, "species") && holds(&texts, "Adelie"),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_title_passes_through_the_steps_that_keep_the_scale_of_a_value() {
     let rows = "FROM penguins |> WHERE body_mass_g IS NOT NULL";
     for body in [
@@ -634,34 +854,6 @@ CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
         let texts = drawn(&one(&query).await);
         assert!(!holds(&texts, "Body mass"), "{body}: {texts:?}");
     }
-}
-
-#[tokio::test]
-async fn a_null_argument_leaves_the_channels_that_show_it_unset() {
-    let function =
-        "CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64, c ANY TYPE DEFAULT NULL) AS ((
-  FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v, color => c)
-));
-FROM penguins |> WHERE body_mass_g IS NOT NULL |> AGGREGATE";
-    // A parameter that the call leaves out with a `NULL` default, and a `NULL` argument, draw no
-    // legend.
-    for call in [
-        "f(island, body_mass_g)",
-        "f(island, body_mass_g, c => NULL)",
-    ] {
-        let texts = drawn(&one(&format!("{function} {call} AS chart")).await);
-        assert!(!holds(&texts, "Adelie"), "{call}: {texts:?}");
-    }
-    let texts = drawn(
-        &one(&format!(
-            "{function} f(island, body_mass_g, c => species) AS chart"
-        ))
-        .await,
-    );
-    assert!(
-        holds(&texts, "species") && holds(&texts, "Adelie"),
-        "{texts:?}"
-    );
 }
 
 #[tokio::test]

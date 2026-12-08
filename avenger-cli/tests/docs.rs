@@ -152,7 +152,9 @@ fn a_standard_module_and_its_functions_have_pages() {
             ),
             "{stdout}"
         );
-        assert!(stdout.contains("+ `extent`: "), "{stdout}");
+        for param in ["extent", "color", "median_stroke"] {
+            assert!(stdout.contains(&format!("+ `{param}`: ")), "{stdout}");
+        }
     }
     // The page of the module lists its public functions.
     let (status, stdout, _) = avenger(&here, &["docs", "avenger.distribution"]);
