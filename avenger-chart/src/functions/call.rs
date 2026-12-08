@@ -588,3 +588,16 @@ fn set_encoding(
 fn builder<M>(message: M, parts: Parts) -> Builder<M> {
     Builder { message, parts }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::marks;
+
+    #[test]
+    fn the_function_name_of_each_mark_is_its_mark_function() {
+        for mark in marks() {
+            let mut layer = (mark.mark)();
+            assert_eq!(layer.as_mark().function_name(), mark.name);
+        }
+    }
+}

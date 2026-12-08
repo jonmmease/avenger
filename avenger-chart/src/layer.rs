@@ -128,6 +128,16 @@ pub trait MarkMessage {
 }
 
 impl dyn MarkMessage + '_ {
+    /// The name of the mark function that draws the mark: `mark_` and the mark's name, after the
+    /// field of its coordinate system outside Cartesian plots, such as `mark_symbol` and
+    /// `mark_polar_bar`.
+    pub fn function_name(&self) -> String {
+        match self.kind() {
+            CoordKind::Cartesian => format!("mark_{}", self.name()),
+            kind => format!("mark_{}_{}", kind.field(), self.name()),
+        }
+    }
+
     /// The encodings of the mark with their channels, in the order of `Channel`.
     pub fn encodings(&self) -> impl Iterator<Item = (Channel, &Encoding)> {
         (self.channels().iter()).filter_map(|channel| Some((*channel, self.encoding(*channel)?)))

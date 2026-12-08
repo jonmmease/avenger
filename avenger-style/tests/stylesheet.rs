@@ -69,6 +69,19 @@ fn unknown_elements_and_attributes_are_errors() {
 }
 
 #[test]
+fn marks_have_roles_and_plots_have_a_role() {
+    let (_, diagnostics) = parse(
+        "mark[role=outliers] { opacity: 1; } mark[roles~=boxplot] { opacity: 1; } \
+         plot[role=panels] { padding: 4px; }",
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    error(
+        "plot[roles~=boxplot] { padding: 4px; }",
+        "the element `plot` has no attribute `roles`",
+    );
+}
+
+#[test]
 fn interaction_pseudo_classes_other_than_focus_visible_are_errors() {
     let hover = error(
         "mark:hover { opacity: 1; }",

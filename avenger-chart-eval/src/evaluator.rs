@@ -106,6 +106,11 @@ pub struct EvaluatedLayer {
     pub identity: Identity,
     /// The names of its marks with rows in `EvaluatedChart::data`, in the order that they draw.
     pub marks: Vec<String>,
+    /// The name of the mark function that draws its mark, such as `mark_symbol`.
+    pub mark_function: String,
+    /// The path of its roles from the root, such as `["boxplot", "outliers"]`, as the resolved
+    /// tree gives it.
+    pub roles: Vec<String>,
     /// The coordinates of the plot with the scales of the layer's `x` and `y`, which differ from
     /// the plot's for a layer with an independent scale.
     pub coords: PlotCoords,
@@ -769,6 +774,8 @@ impl ChartEvaluator {
                     path: layer.path.clone(),
                     identity: layer.identity.clone(),
                     marks: names,
+                    mark_function: layer.mark.function_name(),
+                    roles: layer.roles.clone(),
                     coords,
                 });
             }
