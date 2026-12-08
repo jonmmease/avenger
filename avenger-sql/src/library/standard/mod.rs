@@ -224,7 +224,6 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
         function = function.in_marks(DefaultWindow::Position, options.mark_title.is_some());
     }
     let mut args = Vec::new();
-    let mut optional = 0;
     for parameter in create
         .param_list()
         .iter()
@@ -256,18 +255,17 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
             false => format!("ONEOF({})", values.join(", ")),
         };
         let arg = format!("{param}: {accept}");
-        match default {
-            Some(_) => {
-                optional += 1;
-                args.push(format!("[{}{arg}", if args.is_empty() { "" } else { ", " }));
-            }
-            None => args.push(format!("{}{arg}", if args.is_empty() { "" } else { ", " })),
-        }
+        let comma = if args.is_empty() { "" } else { ", " };
+        // An optional argument takes brackets of its own.
+        args.push(match default {
+            Some(_) => format!("[{comma}{arg}]"),
+            None => format!("{comma}{arg}"),
+        });
     }
     let result = (create.returns_clause())
         .and_then(|returns| returns.ty())
         .map_or("ANY".to_string(), |ty| type_text(ty.syntax()));
-    let declaration = format!("({}{}) -> {result}", args.concat(), "]".repeat(optional));
+    let declaration = format!("({}) -> {result}", args.concat());
     let signature = Signature::parse(&declaration).ok()?;
     let unplanned = name.clone();
     function = function.with_signature(signature, move |_| -> Result<Planned, CallError> {
