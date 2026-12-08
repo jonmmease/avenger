@@ -1146,7 +1146,7 @@ FROM vega_datasets.cars
 }
 
 /// The latest click on the bars of a chart, as a query of one row.
-const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark = 'bars' \
+const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
 
 /// The bars of the cars of each origin, with the `id` `bars` and the origin as their key.

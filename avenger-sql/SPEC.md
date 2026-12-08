@@ -445,7 +445,7 @@ DECLARE picked STRING;
 
 SET picked = (
   FROM avenger.events
-  |> WHERE type = 'click' AND mark = 'bars'
+  |> WHERE type = 'click' AND mark_id = 'bars'
   |> ORDER BY seq DESC
   |> LIMIT 1
   |> SELECT keys.bars.species

@@ -600,7 +600,7 @@ impl Pass<'_> {
                         ]
                     })
                     .collect();
-                (log(events::MARK).eq(id), fields)
+                (log(events::MARK_ID).eq(id), fields)
             }
             StructColumn::Facet | StructColumn::Value => return None,
             StructColumn::Inverted => {

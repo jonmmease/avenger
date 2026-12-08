@@ -131,7 +131,7 @@ async fn a_click_on_an_instance_writes_its_mark_its_keys_and_its_position() {
     for row in &rows {
         assert_eq!(row.ts, TIME);
         assert_eq!((row.px, row.py), (Some(at[0].into()), Some(at[1].into())));
-        assert_eq!(row.mark.as_deref(), Some("points"));
+        assert_eq!(row.mark_id.as_deref(), Some("points"));
         assert_eq!(row.instance, Some(0));
         // The keys in the order of the layer's keys, as Arrow casts them to text.
         assert_eq!(row.key_texts, texts(&[Some("USA"), Some("1800.0")]));
@@ -179,7 +179,9 @@ async fn a_click_on_an_instance_writes_its_mark_its_keys_and_its_position() {
             (types::KEY_RELEASE, Some("Shift"), false),
         ]
     );
-    assert!(rows.iter().all(|row| row.mark.as_deref() == Some("points")));
+    assert!(rows
+        .iter()
+        .all(|row| row.mark_id.as_deref() == Some("points")));
     assert!(rows.iter().all(|row| row.px == Some(at[0].into())));
 
     // After the pointer leaves the chart, a key has no position and no mark.
@@ -194,7 +196,7 @@ async fn a_click_on_an_instance_writes_its_mark_its_keys_and_its_position() {
     let rows = events(&mut app);
     assert_eq!(types_of(&rows), [types::CURSOR_LEFT, types::KEY_PRESS]);
     for row in &rows {
-        assert_eq!((row.px, row.py, row.mark.as_deref()), (None, None, None));
+        assert_eq!((row.px, row.py, row.mark_id.as_deref()), (None, None, None));
         assert!(row.plot_marks.is_empty() && row.inverted_texts.is_empty());
     }
 }
@@ -313,6 +315,42 @@ fn grid() -> Chart {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_click_on_a_mark_with_a_role_writes_its_function_and_its_roles() {
+    let cars = cars();
+    // A plot of the role `boxplot`, whose symbols play `outliers`, overlaid in a plot of its own.
+    let boxplot = Plot::cartesian([points(cars.clone()).role("outliers")]).role("boxplot");
+    let chart = Chart::builder(Plot::overlay([boxplot])).build().unwrap();
+    let mut app = capturing(chart).await;
+    let at = car(&app, 0, &cars, 0);
+    send(&mut app, [moved(at)]).await;
+    let rows = events(&mut app);
+    let marks = |rows: &[Event]| -> Vec<(Option<String>, Option<String>, Option<String>)> {
+        (rows.iter())
+            .map(|row| {
+                (
+                    row.mark_id.clone(),
+                    row.mark_type.clone(),
+                    row.mark_role.clone(),
+                )
+            })
+            .collect()
+    };
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(
+        marks(&rows),
+        [(
+            some("points"),
+            some("mark_symbol"),
+            some("boxplot.outliers")
+        )]
+    );
+    // Off an instance, the three are NULL.
+    let [left, top, ..] = app.state().plots()[0].rect;
+    send(&mut app, [moved([left + 1.0, top + 1.0])]).await;
+    assert_eq!(marks(&events(&mut app)), [(None, None, None)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_row_holds_the_facets_around_its_plot_and_their_keys() {
     let mut app = capturing(grid()).await;
     // The plots in tree order: Europe heavy, Europe light, Japan heavy, and so on.
@@ -334,7 +372,7 @@ async fn a_row_holds_the_facets_around_its_plot_and_their_keys() {
         assert_eq!(row.plot_facets, texts(&[Some("origins"), Some("sizes")]));
         assert_eq!(row.facet_texts, texts(&[Some("Japan"), Some("light")]));
         assert_eq!(row.plot_marks, texts(&[Some("points")]));
-        assert_eq!((row.mark.as_deref(), row.instance), (None, None));
+        assert_eq!((row.mark_id.as_deref(), row.instance), (None, None));
         assert!(row.key_texts.is_empty());
     }
 }

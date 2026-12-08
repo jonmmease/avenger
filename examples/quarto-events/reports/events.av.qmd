@@ -53,7 +53,7 @@ CREATE TEMP TABLE places AS (
 SET here = ifnull(
     (
         FROM avenger.events
-        |> WHERE type = 'click' AND mark IN ('bars', 'crumbs')
+        |> WHERE type = 'click' AND mark_id IN ('bars', 'crumbs')
         |> ORDER BY seq DESC
         |> LIMIT 1
         |> SELECT coalesce(keys.bars.target, keys.crumbs.path)
@@ -108,7 +108,7 @@ FROM penguins
 ```{avenger-sql}
 CREATE TEMP TABLE picked AS (
     FROM avenger.events
-    |> WHERE type = 'click' AND mark = 'species_bars'
+    |> WHERE type = 'click' AND mark_id = 'species_bars'
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> JOIN penguins AS p ON p.species = keys.species_bars.species
@@ -188,7 +188,7 @@ CREATE TEMP TABLE drags AS (
         MEASURES
             min(seq) AS started,
             max(seq) AS latest,
-            any_value(press.mark) AS target,
+            any_value(press.mark_id) AS target,
             any_value(press.keys.boxes) AS box,
             any_value(press.keys.handles) AS handle,
             any_value(press.inverted.photo.x) AS px,
@@ -240,13 +240,13 @@ CREATE TEMP TABLE edits AS (
 CREATE TEMP TABLE deleted AS (
     FROM avenger.events
     |> WHERE type = 'click'
-        OR (type = 'mouse_down' AND mark = 'photo')
+        OR (type = 'mouse_down' AND mark_id = 'photo')
         OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
     |> MATCH_RECOGNIZE(
         ORDER BY seq
         MEASURES any_value(coalesce(pick.keys.boxes.id, pick.keys.handles.id)) AS id
         PATTERN (pick remove)
-        DEFINE pick AS type = 'click' AND mark IN ('boxes', 'handles'), remove AS type = 'key_press'
+        DEFINE pick AS type = 'click' AND mark_id IN ('boxes', 'handles'), remove AS type = 'key_press'
        )
 );
 
@@ -266,7 +266,7 @@ CREATE TEMP TABLE boxes (id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT
 -- click beside the rectangles and the start of a new rectangle both clear it.
 SET selected = (
     FROM avenger.events
-    |> WHERE type = 'click' OR (type = 'mouse_down' AND mark = 'photo')
+    |> WHERE type = 'click' OR (type = 'mouse_down' AND mark_id = 'photo')
     |> ORDER BY seq DESC
     |> LIMIT 1
     |> SELECT coalesce(keys.boxes.id, keys.handles.id)
@@ -414,7 +414,7 @@ CREATE TEMP TABLE deck AS (
 -- The turns: a click on a card that is face down, then a click on another one.
 CREATE TEMP TABLE turns AS (
     FROM avenger.events
-    |> WHERE type = 'click' AND mark = 'cards' AND NOT keys.cards.matched
+    |> WHERE type = 'click' AND mark_id = 'cards' AND NOT keys.cards.matched
     |> MATCH_RECOGNIZE(
         ORDER BY seq
         MEASURES

@@ -214,7 +214,9 @@ fn row(
     });
     if let Some((hit, position)) = drawn {
         let layer = &plot.layers[position];
-        event.mark = id(&layer.identity);
+        event.mark_id = id(&layer.identity);
+        event.mark_type = Some(layer.mark_function.clone());
+        event.mark_role = (!layer.roles.is_empty()).then(|| layer.roles.join("."));
         event.instance = hit.instance_index.map(|instance| instance as i64);
         if let Some(datum) = tree.datum(hit) {
             let keys = (state.evaluator.layer_keys(index, Some(position))).unwrap_or_default();
