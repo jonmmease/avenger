@@ -67,10 +67,11 @@ pub(super) const WIDGET_MESSAGES: [(&str, &[&str]); 6] = [
 ];
 
 /// The layer of the mark functions, with the fields that a mark call takes: its id, its classes,
-/// and its keys. Its other fields are its table, its partition, and its mark, which the call
+/// its keys, and its role. Its other fields are its table, its partition, and its mark, which the call
 /// builds, its tools, which the call places from the tools that it declares, and its widgets. The
 /// layers of the other coordinate systems have the same options.
-pub(super) const MARK_LAYER: (&str, &[&str]) = ("CartesianLayer", &["id", "classes", "keys"]);
+pub(super) const MARK_LAYER: (&str, &[&str]) =
+    ("CartesianLayer", &["id", "classes", "keys", "role"]);
 
 /// The full names of the messages of the option tree, in the order that a walk from the roots
 /// finds them.

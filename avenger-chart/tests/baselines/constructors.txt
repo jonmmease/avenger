@@ -381,7 +381,7 @@ selection_domain.fallback(value, explicit, summary)
   value (positional): Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit
   explicit: any constant
   summary: any constant
-layer(chart, id, title, attribution, tools, resolve, width, height, classes)
+layer(chart, id, title, attribution, tools, resolve, width, height, classes, role)
   id: string
   title: Boolean -> display; Typst markup -> text; title(...)
   attribution: attribution(...)
@@ -390,7 +390,8 @@ layer(chart, id, title, attribution, tools, resolve, width, height, classes)
   width: number
   height: number
   classes: array of string
-hconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, classes)
+  role: string
+hconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, classes, role)
   id: string
   resolve: resolve(...)
   gap: number
@@ -400,7 +401,8 @@ hconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_
   vertical_distribute: one of start, center, end, space_between, space_around, space_evenly
   title: Boolean -> display; Typst markup -> text; title(...)
   classes: array of string
-vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, classes)
+  role: string
+vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, classes, role)
   id: string
   resolve: resolve(...)
   gap: number
@@ -410,7 +412,8 @@ vconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_
   vertical_distribute: one of start, center, end, space_between, space_around, space_evenly
   title: Boolean -> display; Typst markup -> text; title(...)
   classes: array of string
-facet_row(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, facet, classes)
+  role: string
+facet_row(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, facet, classes, role)
   id: string
   resolve: resolve(...)
   gap: number
@@ -421,7 +424,8 @@ facet_row(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute, ve
   title: Boolean -> display; Typst markup -> text; title(...)
   facet: Boolean -> display; facet(...)
   classes: array of string
-facet_column(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, facet, classes)
+  role: string
+facet_column(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, facet, classes, role)
   id: string
   resolve: resolve(...)
   gap: number
@@ -432,7 +436,8 @@ facet_column(chart, key, id, resolve, gap, tracks, parts, horizontal_distribute,
   title: Boolean -> display; Typst markup -> text; title(...)
   facet: Boolean -> display; facet(...)
   classes: array of string
-facet_wrap(chart, key, id, resolve, min_column_width, max_columns, row_height, gap, parts, distribute, title, facet, classes)
+  role: string
+facet_wrap(chart, key, id, resolve, min_column_width, max_columns, row_height, gap, parts, distribute, title, facet, classes, role)
   id: string
   resolve: resolve(...)
   min_column_width: number
@@ -444,6 +449,7 @@ facet_wrap(chart, key, id, resolve, min_column_width, max_columns, row_height, g
   title: Boolean -> display; Typst markup -> text; title(...)
   facet: Boolean -> display; facet(...)
   classes: array of string
+  role: string
 slider(target, column, domain, zero, nice, pin, domain_empty, step, comparison, readout, selection_field, id, title, width, orient, classes)
   domain: Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit; domain(...)
   zero: Boolean

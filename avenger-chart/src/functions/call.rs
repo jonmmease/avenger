@@ -6,6 +6,7 @@ use arrow::array::{ArrayRef, RecordBatch};
 use prost::{bytes::Bytes, Message};
 
 use super::{
+    check_role,
     generated::{
         apply_all_encoding, apply_all_mark_options, to_cartesian, to_geo, to_polar,
         PARAMS_ENCODING, PARAMS_MARK_OPTIONS,
@@ -277,6 +278,7 @@ impl MarkCall {
                 .expect("an option of a mark is an option of every mark");
             all[index] = arg.clone();
         }
+        check_role(PARAMS_MARK_OPTIONS, &all)?;
         let plot = std::mem::take(&mut self.plot);
         let layer = std::mem::take(&mut self.layer_options);
         let (plot, layer) = apply_all_mark_options(plot, layer, &all)?;
@@ -348,7 +350,13 @@ impl MarkCall {
             tools.push(proto::LayerTool { kind: Some(kind) });
             false
         });
-        let (id, classes, keys) = (layer_options.id, layer_options.classes, layer_options.keys);
+        let proto::CartesianLayer {
+            id,
+            classes,
+            keys,
+            role,
+            ..
+        } = layer_options;
         let parts = self.parts;
         let layer = match self.layer {
             LayerMark::Cartesian(mark) => to_fragment(builder(
@@ -357,6 +365,7 @@ impl MarkCall {
                     id,
                     classes,
                     keys,
+                    role,
                     tools,
                     ..Default::default()
                 },
@@ -368,6 +377,7 @@ impl MarkCall {
                     id,
                     classes,
                     keys,
+                    role,
                     tools,
                     ..Default::default()
                 },
@@ -379,6 +389,7 @@ impl MarkCall {
                     id,
                     classes,
                     keys,
+                    role,
                     tools,
                     ..Default::default()
                 },

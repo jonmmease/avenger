@@ -245,6 +245,8 @@ impl PlotBuilder {
     ///   overlaid plots' classes that the plot lacks
     /// - the plot's own layers come first, then the layers of each overlaid plot in order, and the
     ///   partition values of each overlaid plot move to its layers
+    /// - the plot keeps its own role, and the role of each overlaid plot moves to its layers, before
+    ///   the roles that they hold from overlays inside it, so the outermost role comes first
     /// - the plot's own widgets come first, then the widgets of each overlaid plot in order, and a
     ///   plot declares the id of a widget once, so two overlaid plots that declare one widget
     ///   are an error of the chart
@@ -422,6 +424,7 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
             coord,
             child_coord,
             &child.partition,
+            &child.role,
             &path,
             own_options,
             &mut options_path,
@@ -442,12 +445,14 @@ fn has_options(coord: Option<&Coord>) -> bool {
 }
 
 /// `coord` with the layers of `child`, the overlaid plot at `path`, each with the plot partition
-/// `partition`. Unless the plot's own options win, the options of `child` merge into those of
+/// `partition` and with the overlaid plot's role `role` before the roles that overlays moved to
+/// it already. Unless the plot's own options win, the options of `child` merge into those of
 /// `coord`, where two different options are an error.
 fn merge_coord(
     coord: Option<Coord>,
     child: Coord,
     partition: &[proto::PartitionValue],
+    role: &str,
     path: &str,
     own_options: bool,
     options_path: &mut Option<String>,
@@ -475,6 +480,9 @@ fn merge_coord(
                 let mut values = partition.to_vec();
                 values.append(&mut layer.partition);
                 layer.partition = values;
+                if !role.is_empty() {
+                    layer.overlay_roles.insert(0, role.to_string());
+                }
                 own.layers.push(layer);
             }
             Coord::$variant(own)

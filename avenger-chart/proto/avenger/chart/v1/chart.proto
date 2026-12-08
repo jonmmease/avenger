@@ -317,6 +317,11 @@ message Plot {
   // The class names of the plot, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 13;
+  // The role of the plot: the part that it plays, as `boxplot`, which a stylesheet selects with
+  // `[role=...]` and the events report in the path of `mark_role`. Unlike an id, a role is not
+  // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
+  // role.
+  string role = 15;
   // The widgets that the plot declares, at most one for each id, which draw in its guide area,
   // as `Widget` describes.
   repeated Widget widgets = 14;
@@ -386,6 +391,11 @@ message Concat {
   // The class names of the concat, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 13;
+  // The role of the concat: the part that it plays, as `boxplot`, which a stylesheet selects with
+  // `[role=...]` and the events report in the path of `mark_role`. Unlike an id, a role is not
+  // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
+  // role.
+  string role = 14;
 }
 
 enum Direction {
@@ -437,6 +447,11 @@ message Wrap {
   // The class names of the wrap, which a stylesheet selects with `.name`, as the HTML `class`
   // attribute lists them. Each is not empty and holds no whitespace.
   repeated string classes = 13;
+  // The role of the wrap: the part that it plays, as `boxplot`, which a stylesheet selects with
+  // `[role=...]` and the events report in the path of `mark_role`. Unlike an id, a role is not
+  // unique and identifies nothing. A role holds no whitespace and no dot, and an empty role is no
+  // role.
+  string role = 14;
 }
 
 // The size of a child along the direction of its concat, or of a row of a wrap.

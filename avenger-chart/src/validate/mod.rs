@@ -613,6 +613,35 @@ fn shown_labels(labels: Option<&proto::Labels>, path: &str, what: &str) -> Resul
     Ok(())
 }
 
+/// Why `role` is not a role: a role holds no whitespace and no dot, which separates the roles of
+/// a path. An empty role is no role.
+pub(crate) fn role_error(role: &str) -> Option<&'static str> {
+    (role.chars().any(|c| c.is_whitespace() || c == '.'))
+        .then_some("a role holds no whitespace and no dot")
+}
+
+/// Checks the role of a node or a layer at `path`.
+fn role(role: &str, path: &str) -> Result<()> {
+    match role_error(role) {
+        Some(reason) => Err(fail(format!("{path}.role"), reason)),
+        None => Ok(()),
+    }
+}
+
+/// Checks the roles that overlays moved to a layer at `path`: each is a role, not empty.
+fn overlay_roles(roles: &[String], path: &str) -> Result<()> {
+    for (index, role) in roles.iter().enumerate() {
+        let reason = match role.is_empty() {
+            true => Some("a role that an overlay moved to a layer is not empty"),
+            false => role_error(role),
+        };
+        if let Some(reason) = reason {
+            return Err(fail(format!("{path}.overlay_roles[{index}]"), reason));
+        }
+    }
+    Ok(())
+}
+
 /// Checks the class names of a node, which stylesheets select: each is not empty and holds no
 /// whitespace.
 fn classes(classes: &[String], path: &str) -> Result<()> {

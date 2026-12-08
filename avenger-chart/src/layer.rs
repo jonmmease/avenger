@@ -179,6 +179,24 @@ impl<'a> LayerRef<'a> {
         }
     }
 
+    /// The role of the layer's mark, empty when it has none.
+    pub fn role(self) -> &'a str {
+        match self {
+            Self::Cartesian(layer) => &layer.role,
+            Self::Polar(layer) => &layer.role,
+            Self::Geo(layer) => &layer.role,
+        }
+    }
+
+    /// The roles of the plots that overlays merged into the layer's plot, outermost first.
+    pub fn overlay_roles(self) -> &'a [String] {
+        match self {
+            Self::Cartesian(layer) => &layer.overlay_roles,
+            Self::Polar(layer) => &layer.overlay_roles,
+            Self::Geo(layer) => &layer.overlay_roles,
+        }
+    }
+
     /// The columns that identify one instance of the layer's mark.
     pub fn keys(self) -> &'a [String] {
         match self {

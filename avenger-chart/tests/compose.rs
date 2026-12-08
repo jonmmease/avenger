@@ -508,6 +508,37 @@ fn an_overlay_joins_the_classes_of_its_plots() {
     assert_eq!(root_plot(&chart).classes, ["report", "a", "b"]);
 }
 
+#[test]
+fn an_overlay_moves_the_role_of_each_plot_to_its_layers() {
+    let symbols = |role: &str| {
+        Plot::cartesian([
+            CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b")).role(role),
+        ])
+    };
+    // A box plot in an overlay of its own, overlaid beside a plot without a role.
+    let inner = Plot::overlay([symbols("median"), symbols("")]).role("boxplot");
+    let middle = Plot::overlay([inner]).role("panel");
+    let chart = Chart::builder(Plot::overlay([middle, symbols("line")]).role("chart"))
+        .build()
+        .unwrap();
+    let plot = root_plot(&chart);
+    // The merged plot keeps its own role and takes no role of an overlaid plot.
+    assert_eq!(plot.role, "chart");
+    let roles: Vec<(&[String], &str)> = (layers(plot).iter())
+        .map(|layer| (layer.overlay_roles.as_slice(), layer.role.as_str()))
+        .collect();
+    // The outermost role of an overlaid plot comes first, and a layer keeps its own role.
+    let boxplot = ["panel".to_string(), "boxplot".to_string()];
+    assert_eq!(
+        roles,
+        [
+            (&boxplot[..], "median"),
+            (&boxplot[..], ""),
+            (&[][..], "line"),
+        ]
+    );
+}
+
 /// Charts built apart that each declare one filter combine in a concat into a chart with one
 /// widget. A plot declares an id once, so an overlay of the two is an error.
 #[test]

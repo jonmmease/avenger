@@ -1452,6 +1452,39 @@ fn a_class_is_not_empty_and_holds_no_whitespace() {
     read(parts).unwrap();
 }
 
+#[test]
+fn a_role_holds_no_whitespace_and_no_dot() {
+    let mut parts = base();
+    plot_mut(&mut parts.0).role = "box plot".into();
+    invalid(
+        parts,
+        "root.plot.role",
+        "a role holds no whitespace and no dot",
+    );
+
+    let mut parts = base();
+    layer_mut(&mut parts.0).role = "box.median".into();
+    invalid(
+        parts,
+        "root.plot.cartesian.layers[0].role",
+        "a role holds no whitespace and no dot",
+    );
+
+    let mut parts = base();
+    layer_mut(&mut parts.0).overlay_roles = vec!["boxplot".into(), String::new()];
+    invalid(
+        parts,
+        "root.plot.cartesian.layers[0].overlay_roles[1]",
+        "is not empty",
+    );
+
+    let mut parts = base();
+    plot_mut(&mut parts.0).role = "chart".into();
+    layer_mut(&mut parts.0).role = "outliers".into();
+    layer_mut(&mut parts.0).overlay_roles = vec!["boxplot".into()];
+    read(parts).unwrap();
+}
+
 /// The base chart with a selection `filters` and `widget` declared on its plot.
 fn with_widget(
     widget: proto::Widget,

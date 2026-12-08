@@ -15,7 +15,7 @@ use arrow::{
     row::{RowConverter, SortField},
 };
 
-use super::{generated, Arg, ArgError, FormatSyntaxes, Param};
+use super::{check_role, generated, Arg, ArgError, FormatSyntaxes, Param};
 use crate::{
     builder::Value,
     proto::{self, node::Node, Direction, NodeBuilder, PartitionValue},
@@ -104,6 +104,7 @@ impl Composition {
         }
         let mut options = options.to_vec();
         options.resize_with(self.params.len(), || None);
+        check_role(self.params, &options)?;
         let kind = self.kind;
         if kind.takes_key() {
             let column = column.ok_or_else(|| {
@@ -187,6 +188,7 @@ impl Composition {
         }
         let mut options = options.to_vec();
         options.resize_with(self.params.len(), || None);
+        check_role(self.params, &options)?;
         let column = column.unwrap_or_default();
         match self.kind {
             CompositionKind::Layer => {
