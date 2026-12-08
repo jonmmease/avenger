@@ -414,6 +414,41 @@ async fn a_scalar_composition_composes_the_charts_of_a_row() {
 }
 
 #[tokio::test]
+async fn a_scalar_composition_composes_the_chart_of_a_scalar_subquery() {
+    let a =
+        format!("({PENGUINS} |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm))");
+    for scalar in ["layer", "hconcat", "vconcat"] {
+        assert_eq!(
+            chart(&format!(
+                "FROM ({}) |> SELECT {scalar}({a}, b) AS chart",
+                three()
+            ))
+            .await,
+            chart(&format!(
+                "FROM ({}) |> SELECT {scalar}(a, b) AS chart",
+                three()
+            ))
+            .await,
+            "{scalar}"
+        );
+    }
+    // A subquery that gives no row is a NULL chart, which is no child.
+    let none = format!("({PENGUINS} |> WHERE FALSE |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart GROUP BY species |> SELECT chart)");
+    assert_eq!(
+        chart(&format!(
+            "FROM ({}) |> SELECT hconcat(a, {none}, b) AS chart",
+            three()
+        ))
+        .await,
+        chart(&format!(
+            "FROM ({}) |> SELECT hconcat(a, b) AS chart",
+            three()
+        ))
+        .await,
+    );
+}
+
+#[tokio::test]
 async fn a_null_chart_is_no_child_of_a_scalar_composition() {
     assert_eq!(
         chart(&format!(
