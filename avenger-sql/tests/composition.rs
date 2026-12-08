@@ -503,3 +503,78 @@ async fn the_errors_of_a_scalar_composition() {
         assert!(message.contains(expected), "{query}: {message}");
     }
 }
+
+/// The role of the node at the root of `chart`.
+fn root_role(chart: &Chart) -> &str {
+    match &chart.root().node {
+        Some(proto::node::Node::Plot(plot)) => &plot.role,
+        Some(proto::node::Node::Concat(concat)) => &concat.role,
+        Some(proto::node::Node::Wrap(wrap)) => &wrap.role,
+        _ => panic!("a plot, a concat, or a wrap"),
+    }
+}
+
+#[tokio::test]
+async fn each_composition_takes_a_role() {
+    let scalar = |function: &str| {
+        format!(
+            "FROM ({}) |> SELECT {function}(a, b, role => 'panels') AS chart",
+            three()
+        )
+    };
+    let aggregate = |function: &str| {
+        format!(
+            "{} |> AGGREGATE {function}(chart, role => 'panels' ORDER BY k) AS chart",
+            rows(&["a", "b"])
+        )
+    };
+    let facet = |function: &str| {
+        format!(
+            "{} |> AGGREGATE {function}(chart, island, role => 'panels') AS chart",
+            scatter("island")
+        )
+    };
+    let queries = (["layer", "hconcat", "vconcat"].map(scalar))
+        .into_iter()
+        .chain(["layer_agg", "hconcat_agg", "vconcat_agg"].map(aggregate))
+        .chain(["facet_row", "facet_column", "facet_wrap"].map(facet));
+    for query in queries {
+        assert_eq!(root_role(&chart(&query).await), "panels", "{query}");
+    }
+}
+
+#[tokio::test]
+async fn a_role_that_is_empty_or_holds_a_dot_is_an_error_of_its_call() {
+    let queries = [
+        (
+            "box.plot",
+            format!(
+                "FROM ({}) |> SELECT layer(a, b, role => 'box.plot') AS chart",
+                three()
+            ),
+        ),
+        (
+            "",
+            format!(
+                "{} |> AGGREGATE facet_wrap(chart, island, role => '') AS chart",
+                scatter("island")
+            ),
+        ),
+        (
+            "box plot",
+            format!(
+                "{PENGUINS} |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, \
+                 role => 'box plot') AS chart"
+            ),
+        ),
+    ];
+    for (role, query) in queries {
+        let message = error(&query).await;
+        assert!(
+            message.contains(&format!(
+                "`role` takes a role that is not empty and holds no whitespace and no dot, not '{role}'"
+            )),
+            "{query}: {message}"
+        );
+    }
+}
