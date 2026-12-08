@@ -23,9 +23,9 @@ use super::{
     Diagnostic, DiagnosticCode, Options, Pass,
 };
 use crate::{
-    catalog::{same_path, Catalog, Table, INFORMATION_SCHEMA},
+    catalog::{same_path, Catalog, ColumnOptions, Table, INFORMATION_SCHEMA},
     data::{
-        column_list, description, file_options, set_description, DataAnalysis, Definition,
+        column_list, column_syntax, description, file_options, ColumnDef, DataAnalysis, Definition,
         DefinitionKind, FileStatement, Files, LoadMode, ScriptTable,
     },
     library::{form::coercion, Library, Ty},
@@ -40,9 +40,9 @@ pub(super) struct DataTable {
     pub names: Vec<String>,
     pub table: Option<Table>,
     pub columns: Vec<String>,
-    /// The descriptions of its columns, as its definition gives them.
-    pub column_descriptions: Vec<(String, String)>,
-    /// Whether a later statement reads it, and keeps the descriptions of its columns so far.
+    /// The options of its columns, as its definition gives them.
+    pub options: Vec<ColumnOptions>,
+    /// Whether a later statement reads it, and keeps the options of its columns so far.
     pub read: bool,
 }
 
@@ -243,13 +243,13 @@ pub(super) struct DataScript {
 }
 
 /// The query of a view or a table: its plan, or `None` after an error, the names of its columns,
-/// and the descriptions of its columns, by their names: those that the query's columns carry, or
-/// that a column list gives.
+/// and the options of its columns: those that the query's columns carry, or that a column list
+/// gives.
 #[derive(Default)]
 struct Query {
     plan: Option<LogicalPlan>,
     names: Vec<String>,
-    descriptions: Vec<(String, String)>,
+    options: Vec<ColumnOptions>,
 }
 
 /// What a statement defines: its path, the range of the path, and whether it is `TEMP`.
@@ -301,7 +301,7 @@ impl DataScript {
                 let Query {
                     plan,
                     names: columns,
-                    descriptions,
+                    options,
                 } = (create.query())
                     .map(|query| {
                         let own = path.as_ref().filter(|(names, _)| {
@@ -319,7 +319,7 @@ impl DataScript {
                 let schema = plan.as_ref().map(plan_schema);
                 let kind = DefinitionKind::View { plan };
                 let mut definition = target.definition(create, description, schema, kind);
-                definition.column_descriptions = descriptions;
+                definition.columns = options;
                 self.define(pass, definition, columns);
             }
             ast::Stmt::CreateTableStmt(create) => {
@@ -331,7 +331,7 @@ impl DataScript {
                 let Query {
                     plan,
                     names: columns,
-                    descriptions,
+                    options,
                 } = (create.query())
                     .map(|query| {
                         let rows = |pass: &mut Pass| pass.query(&query);
@@ -341,7 +341,7 @@ impl DataScript {
                 let schema = plan.as_ref().map(plan_schema);
                 let kind = DefinitionKind::TableAs { plan };
                 let mut definition = target.definition(create, description, schema, kind);
-                definition.column_descriptions = descriptions;
+                definition.columns = options;
                 self.define(pass, definition, columns);
             }
             ast::Stmt::CreateSchemaStmt(create) => {
@@ -383,12 +383,12 @@ impl DataScript {
         };
         let description = options.description.map(|(text, _)| text);
         let mut definition = target.definition(create, description, schema, kind);
-        definition.column_descriptions = options.column_descriptions;
+        definition.columns = planned_columns(pass, &options.columns);
         self.define(pass, definition, syntax_columns(create.column_list()));
     }
 
-    /// Describes the columns of an earlier table of the script, as the `ALTER COLUMN`s of
-    /// `alter` set their descriptions.
+    /// Sets the options of the columns of an earlier table of the script, as the `ALTER COLUMN`s
+    /// of `alter` set or remove them.
     fn alter_table(&mut self, pass: &mut Pass, alter: &ast::AlterTableStmt) {
         let Some(path) = alter.path() else {
             return;
@@ -427,7 +427,7 @@ impl DataScript {
             pass.report(
                 range,
                 format!(
-                    "Table {name} is read by an earlier statement of this script, which keeps the descriptions of its columns before this ALTER TABLE"
+                    "Table {name} is read by an earlier statement of this script, which keeps the options of its columns before this ALTER TABLE"
                 ),
             )
             .help(format!(
@@ -442,8 +442,8 @@ impl DataScript {
             let Some(text) = name_ref.text() else {
                 continue;
             };
-            let described = set_description(column.options().as_ref(), &mut pass.diagnostics);
-            let definition = &mut self.definitions[index];
+            let set = column_syntax(column.options().as_ref(), &mut pass.diagnostics);
+            let definition = &self.definitions[index];
             // The column as its table names it, or as the ALTER names it when the table's
             // schema is unknown after an error.
             let column = match &definition.schema {
@@ -459,20 +459,54 @@ impl DataScript {
                 );
                 continue;
             };
-            let Some(described) = described else {
-                continue;
-            };
-            // `description = NULL` removes the column's description.
-            let descriptions = &mut definition.column_descriptions;
-            descriptions.retain(|(other, _)| !other.eq_ignore_ascii_case(&column));
-            descriptions.extend(described.map(|text| (column, text)));
+            // The options that the ALTER COLUMN sets replace the column's, and `NULL` removes
+            // one. A value with an error leaves its option as it was.
+            let values: Vec<(&'static str, ast::Expr)> = (set.channel.iter())
+                .filter_map(|(name, value)| Some((*name, value.clone()?)))
+                .collect();
+            let planned = pass.column_options(&column, None, &values);
+            let columns = &mut self.definitions[index].columns;
+            let at = (columns.iter()).position(|other| other.name.eq_ignore_ascii_case(&column));
+            let at = at.unwrap_or_else(|| {
+                columns.push(ColumnOptions {
+                    name: column,
+                    ..ColumnOptions::default()
+                });
+                columns.len() - 1
+            });
+            let options = &mut columns[at];
+            if let Some(description) = set.description {
+                options.description = description;
+            }
+            for (name, value) in &set.channel {
+                let value = match (*name, value) {
+                    (_, None) => None,
+                    ("title", Some(_)) => match &planned.title {
+                        Some(title) => Some(title.clone()),
+                        None => continue,
+                    },
+                    (_, Some(_)) => match (planned.options.iter()).find(|(other, _)| other == name)
+                    {
+                        Some((_, value)) => Some(value.clone()),
+                        None => continue,
+                    },
+                };
+                match *name {
+                    "title" => options.title = value,
+                    _ => {
+                        options.options.retain(|(other, _)| other != name);
+                        options.options.extend(value.map(|value| (*name, value)));
+                    }
+                }
+            }
+            columns.retain(|options| !options.is_empty());
         }
-        // The later statements read the table with the descriptions.
+        // The later statements read the table with the options.
         let definition = &self.definitions[index];
         if let Some(table) = (pass.data_tables.iter_mut().rev())
             .find(|table| same_path(&table.names, &definition.names))
         {
-            table.column_descriptions = definition.column_descriptions.clone();
+            table.options = definition.columns.clone();
         }
     }
 
@@ -560,10 +594,10 @@ impl DataScript {
                 schema
             }
         };
-        let (description, column_descriptions, columns) = match appends {
+        let (description, column_options, columns) = match appends {
             None => (
                 options.description.map(|(text, _)| text),
-                options.column_descriptions,
+                planned_columns(pass, &options.columns),
                 syntax_columns(load.column_list()),
             ),
             Some(root) => {
@@ -583,7 +617,7 @@ impl DataScript {
                     pass.error(
                         options.syntax().text_range(),
                         format!(
-                            "LOAD DATA INTO {name} appends to the table of an earlier statement, which gives the descriptions of its columns"
+                            "LOAD DATA INTO {name} appends to the table of an earlier statement, which gives the options of its columns"
                         ),
                     );
                 }
@@ -592,11 +626,7 @@ impl DataScript {
                 let columns = (pass.data_tables.iter().rev())
                     .find(|table| same_path(&table.names, &root.names))
                     .map_or_else(Vec::new, |table| table.columns.clone());
-                (
-                    root.description.clone(),
-                    root.column_descriptions.clone(),
-                    columns,
-                )
+                (root.description.clone(), root.columns.clone(), columns)
             }
         };
         let kind = DefinitionKind::LoadData {
@@ -605,7 +635,7 @@ impl DataScript {
             appends,
         };
         let mut definition = target.definition(load, description, schema, kind);
-        definition.column_descriptions = column_descriptions;
+        definition.columns = column_options;
         self.define(pass, definition, columns);
     }
 
@@ -632,13 +662,14 @@ impl DataScript {
             .iter()
             .map(|column| column.name.clone())
             .collect();
-        let descriptions = (rows.columns.iter())
-            .filter_map(|column| Some((column.name.clone(), column.description.as_deref()?.into())))
+        let options: Vec<ColumnOptions> = (rows.columns.iter())
+            .map(|column| pass.stored_options(column))
+            .filter(|options| !options.is_empty())
             .collect();
         let query = |plan| Query {
             plan,
             names,
-            descriptions,
+            options,
         };
         if rows.plan.is_none() {
             return query(None);
@@ -807,7 +838,7 @@ impl DataScript {
                 names: definition.names.clone(),
                 table,
                 columns,
-                column_descriptions: definition.column_descriptions.clone(),
+                options: definition.columns.clone(),
                 read,
             });
         }
@@ -831,10 +862,21 @@ impl Target {
             name_range: self.range,
             range: statement.syntax().text_range(),
             description,
-            column_descriptions: Vec::new(),
+            columns: Vec::new(),
             schema,
         }
     }
+}
+
+/// The options of the columns `columns` of a column list, planned, of the columns that have any.
+fn planned_columns(pass: &mut Pass, columns: &[ColumnDef]) -> Vec<ColumnOptions> {
+    (columns.iter())
+        .map(|column| {
+            let name = column.field.name();
+            pass.column_options(name, column.description.clone(), &column.channel)
+        })
+        .filter(|options| !options.is_empty())
+        .collect()
 }
 
 /// The schema of the rows of `plan`, a view's or a table's.

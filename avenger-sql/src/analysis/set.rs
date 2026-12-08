@@ -251,9 +251,14 @@ impl Pass<'_> {
                 definition: *definition,
             })
             .collect();
-        // A column of the result keeps a description that every input gives it.
+        // A column of the result keeps a description and a record that every input gives it.
         let described: Vec<Col> = (0..layout.names.len())
             .map(|position| {
+                let records: Vec<Option<usize>> = (inputs.iter().zip(&layout.columns))
+                    .map(|((rows, _, _), columns)| {
+                        columns[position].and_then(|index| rows.columns[index].record)
+                    })
+                    .collect();
                 let mut descriptions =
                     (inputs.iter().zip(&layout.columns)).map(|((rows, _, _), columns)| {
                         columns[position].and_then(|index| rows.columns[index].description.clone())
@@ -267,7 +272,7 @@ impl Pass<'_> {
                     column: Column::from_name(format!("$set{}", position + 1)),
                     definition: None,
                     description,
-                    record: None,
+                    record: self.agreed_record(&records),
                 }
             })
             .collect();

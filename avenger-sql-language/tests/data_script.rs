@@ -41,7 +41,7 @@ fn catalog(text: &str) -> MemoryCatalog {
                 file: "data/penguins.av.sql".to_string(),
                 range: TextRange::default(),
                 description: Some("The penguins of the Palmer archipelago".to_string()),
-                column_descriptions: Vec::new(),
+                columns: Vec::new(),
             },
         )
         .with_namespace(&["finance"])
@@ -51,7 +51,7 @@ fn catalog(text: &str) -> MemoryCatalog {
                 file: "data/finance.av.sql".to_string(),
                 range: TextRange::default(),
                 description: Some("The books".to_string()),
-                column_descriptions: Vec::new(),
+                columns: Vec::new(),
             },
         );
     let files = Schema::new(vec![
@@ -391,8 +391,8 @@ fn options_complete_by_the_format_of_their_statement() {
     let (completions, _, _) = complete("LOAD DATA INTO t FROM FILES (format = 'CSV', $0");
     let options = labels(&completions, CompletionKind::Option);
     assert!(options.contains(&"skip_leading_rows") && !options.contains(&"description"));
-    // A view, a function, and a partition column take a description, and a function that is not a
-    // table function takes the title of its marks.
+    // A view and a function take a description, a function that is not a table function takes
+    // the title of its marks, and a partition column takes the options of a column.
     for (text, options) in [
         (
             "CREATE VIEW v OPTIONS ($0) AS (FROM penguins)",
@@ -405,7 +405,7 @@ fn options_complete_by_the_format_of_their_statement() {
         (
             "CREATE EXTERNAL TABLE p WITH PARTITION COLUMNS (year INT64 OPTIONS ($0))
 OPTIONS (format = 'CSV', uris = ['p/'], hive_partition_uri_prefix = 'p/')",
-            &["description"],
+            &["axis", "description", "legend", "scale", "title"],
         ),
     ] {
         let (completions, _, _) = complete(text);

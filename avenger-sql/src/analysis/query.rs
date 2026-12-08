@@ -38,7 +38,10 @@ use super::{
 use avenger_datafusion_shared::shared;
 
 use crate::{
-    catalog::{in_catalog, same_path, InformationSchema, Reference, Table, INFORMATION_SCHEMA},
+    catalog::{
+        column_options, in_catalog, same_path, ColumnOptions, InformationSchema, Reference, Table,
+        INFORMATION_SCHEMA,
+    },
     library::{
         form::supertype,
         search::{closest_name, did_you_mean},
@@ -579,13 +582,7 @@ impl Pass<'_> {
         if !table.typed {
             return Some(Rows::failed(Vec::new(), Vec::new()));
         }
-        Some(self.scan_rows(
-            table.previous,
-            &table.descriptions,
-            name,
-            definition,
-            path_range,
-        ))
+        Some(self.scan_rows(table.previous, &table.options, name, definition, path_range))
     }
 
     /// The rows of the stored table at `names`, with the range variable `name`: a table that an
@@ -645,13 +642,7 @@ impl Pass<'_> {
                         definition: Some(table.definition),
                     },
                 );
-                return self.scan_rows(
-                    table.now,
-                    &table.descriptions,
-                    name,
-                    definition,
-                    path_range,
-                );
+                return self.scan_rows(table.now, &table.options, name, definition, path_range);
             }
             let message = match table.statement.cmp(&here) {
                 // The statement of the table has an error already.
@@ -675,7 +666,7 @@ impl Pass<'_> {
             if let Some(message) = message {
                 self.error(path_range, message);
             }
-            let rows = self.scan_rows(table.now, &table.descriptions, name, definition, path_range);
+            let rows = self.scan_rows(table.now, &table.options, name, definition, path_range);
             return Rows::failed(rows.columns, rows.vars);
         }
         let defined = (self.data_tables.iter_mut().rev())
@@ -690,12 +681,15 @@ impl Pass<'_> {
                 // columns.
                 let qualifier = self.qualifiers.fresh(&name);
                 let columns: Vec<Col> = (defined.columns.iter())
-                    .map(|column| Col {
-                        name: column.clone(),
-                        column: Column::new(Some(qualifier.clone()), column),
-                        definition: Some(path_range),
-                        description: described(&defined.column_descriptions, column),
-                        record: None,
+                    .map(|column| {
+                        let options = column_options(&defined.options, column);
+                        Col {
+                            name: column.clone(),
+                            column: Column::new(Some(qualifier.clone()), column),
+                            definition: Some(path_range),
+                            description: described(options),
+                            record: self.column_record(options, path_range),
+                        }
                     })
                     .collect();
                 let vars = vec![RangeVar {
@@ -706,8 +700,8 @@ impl Pass<'_> {
                 }];
                 return Rows::failed(columns, vars);
             };
-            let descriptions = defined.column_descriptions;
-            return self.scan_table(table, &descriptions, path_range, name, definition);
+            let options = defined.options;
+            return self.scan_table(table, &options, path_range, name, definition);
         }
         if (self.later_tables.iter()).any(|later| same_path(later, names)) {
             self.error(
@@ -725,10 +719,10 @@ impl Pass<'_> {
         });
         match self.catalog.table(names) {
             Some(table) => {
-                let descriptions = (self.catalog.definition(names))
-                    .map(|definition| definition.column_descriptions)
+                let options = (self.catalog.definition(names))
+                    .map(|definition| definition.columns)
                     .unwrap_or_default();
-                self.scan_table(table, &descriptions, path_range, name, definition)
+                self.scan_table(table, &options, path_range, name, definition)
             }
             // The built-in table of one row and no columns, which every other table of its
             // name comes before.
@@ -914,11 +908,11 @@ impl Pass<'_> {
     }
 
     /// The rows of a scan of `table`, read at `path_range`, with the range variable `name`, whose
-    /// columns have the descriptions `descriptions`.
+    /// columns have the options `options`.
     fn scan_table(
         &mut self,
         table: Table,
-        descriptions: &[(String, String)],
+        options: &[ColumnOptions],
         path_range: TextRange,
         name: String,
         definition: TextRange,
@@ -929,15 +923,16 @@ impl Pass<'_> {
                 names: table.names.clone(),
             },
         );
-        self.scan_rows(table.provider, descriptions, name, definition, path_range)
+        self.scan_rows(table.provider, options, name, definition, path_range)
     }
 
     /// The rows of a scan of the table `provider`, read at `path_range`, with the range
-    /// variable `name`, whose columns have the descriptions `descriptions`.
+    /// variable `name`, whose columns have the options `options`: their descriptions, and the
+    /// records of their titles and the options of their channels.
     pub(super) fn scan_rows(
         &mut self,
         provider: std::sync::Arc<dyn datafusion::catalog::TableProvider>,
-        descriptions: &[(String, String)],
+        options: &[ColumnOptions],
         name: String,
         definition: TextRange,
         path_range: TextRange,
@@ -954,12 +949,15 @@ impl Pass<'_> {
             }
         };
         let columns: Vec<Col> = (schema.fields().iter())
-            .map(|field| Col {
-                name: field.name().clone(),
-                column: Column::new(Some(qualifier.clone()), field.name()),
-                definition: Some(path_range),
-                description: described(descriptions, field.name()),
-                record: None,
+            .map(|field| {
+                let options = column_options(options, field.name());
+                Col {
+                    name: field.name().clone(),
+                    column: Column::new(Some(qualifier.clone()), field.name()),
+                    definition: Some(path_range),
+                    description: described(options),
+                    record: self.column_record(options, path_range),
+                }
             })
             .collect();
         let vars = vec![RangeVar {
@@ -2663,8 +2661,7 @@ impl Pass<'_> {
 
 /// The description of the column `name` among `descriptions`, the descriptions of the columns of
 /// a table.
-fn described(descriptions: &[(String, String)], name: &str) -> Option<Arc<str>> {
-    (descriptions.iter())
-        .find(|(column, _)| column.eq_ignore_ascii_case(name))
-        .map(|(_, description)| Arc::from(description.as_str()))
+/// The description of the column of `options`.
+fn described(options: Option<&ColumnOptions>) -> Option<Arc<str>> {
+    (options?.description.as_deref()).map(Arc::from)
 }

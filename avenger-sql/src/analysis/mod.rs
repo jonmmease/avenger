@@ -346,8 +346,9 @@ pub(crate) struct ScheduledTable {
     /// Whether the statement gives the columns of the table. A read of a table without them
     /// has an error at the statement, and none of its own.
     typed: bool,
-    /// The descriptions of the columns of its column list.
-    descriptions: Vec<(String, String)>,
+    /// The descriptions of the columns of its column list, which takes no other option of a
+    /// column.
+    options: Vec<crate::catalog::ColumnOptions>,
     now: Arc<dyn datafusion::catalog::TableProvider>,
     previous: Arc<dyn datafusion::catalog::TableProvider>,
 }
@@ -384,8 +385,14 @@ fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
         let columns: Vec<_> = (list.iter())
             .flat_map(|list| crate::data::column_list(list, &mut Vec::new()))
             .collect();
-        let descriptions = (columns.iter())
-            .filter_map(|column| Some((column.field.name().clone(), column.description.clone()?)))
+        let options = (columns.iter())
+            .filter_map(|column| {
+                let description = column.description.as_deref()?;
+                Some(crate::catalog::ColumnOptions::described(
+                    column.field.name(),
+                    description,
+                ))
+            })
             .collect();
         let fields: Vec<_> = (columns.into_iter())
             .map(|column| column.field.with_nullable(true))
@@ -398,7 +405,7 @@ fn scheduled_tables(stmts: &[ast::Stmt]) -> Vec<ScheduledTable> {
             statement,
             definition: path.syntax().text_range(),
             typed: list.is_some(),
-            descriptions,
+            options,
             now: rows(Tick::Now),
             previous: rows(Tick::Previous),
             name,

@@ -1568,6 +1568,8 @@ pub struct Library {
     modules: Vec<standard::ModuleReference>,
     /// The owner of each argument of a call of a function outside the library.
     outside: Function,
+    /// The owner of the options of a channel function in the `OPTIONS (...)` of a column.
+    column_options: Function,
 }
 
 impl fmt::Debug for Library {
@@ -1609,6 +1611,7 @@ impl Library {
             written: Default::default(),
             modules: standard::module_references(),
             outside: avenger::outside(),
+            column_options: avenger::column_options(),
         };
         for function in (aggregate::functions().into_iter())
             .chain(aggregate::window_functions())
@@ -1688,6 +1691,12 @@ impl Library {
     /// function of the script, which takes the channel functions by the channels' names.
     pub fn outside(&self) -> &Function {
         &self.outside
+    }
+
+    /// The owner of the values of `title`, `scale`, `axis`, and `legend` in the `OPTIONS (...)` of
+    /// a column, which take what the options of a channel function of their names take.
+    pub fn column_options(&self) -> &Function {
+        &self.column_options
     }
 
     /// Whether `function` is [`Library::outside`].

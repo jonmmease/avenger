@@ -2675,7 +2675,7 @@ impl Pass<'_> {
     /// constructors, when the parameter does not take its kind of value: what the parameter takes,
     /// and a constructor one level down whose first parameter takes the value, as
     /// `axis => title('Bill length')` for `axis => 'Bill length'`.
-    fn unaccepted(&self, param: &library::Param, value: &ast::Expr) -> Option<String> {
+    pub(super) fn unaccepted(&self, param: &library::Param, value: &ast::Expr) -> Option<String> {
         let takes = &param.takes;
         if takes.constructors.is_empty() {
             return None;

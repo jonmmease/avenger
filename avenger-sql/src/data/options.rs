@@ -29,6 +29,9 @@ pub enum OptionType {
     ParameterArray,
     /// `ARRAY<STRUCT<STRING, STRING>>`, as pairs of a query and its result.
     Examples,
+    /// The value of the option of a channel function of the option's name, as `scale(...)` or
+    /// `'log'` for `scale`, which the analysis plans.
+    ChannelOption,
 }
 
 impl fmt::Display for OptionType {
@@ -40,6 +43,7 @@ impl fmt::Display for OptionType {
             OptionType::StringArray => "ARRAY<STRING>",
             OptionType::ParameterArray => "ARRAY of the parameter's type",
             OptionType::Examples => "ARRAY<STRUCT<STRING, STRING>>",
+            OptionType::ChannelOption => "the value of a channel function's option",
         })
     }
 }
@@ -205,6 +209,42 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         places: DESCRIBED,
         formats: &Format::ALL,
         meaning: "The description of the definition, which hover and completion show.",
+        values: &[],
+    },
+    FileOption {
+        name: "title",
+        ty: OptionType::ChannelOption,
+        required: false,
+        places: &[OptionPlace::Column],
+        formats: &Format::ALL,
+        meaning: "The title of a mark channel that shows the column, a string, as a channel function's `title` sets it.",
+        values: &[],
+    },
+    FileOption {
+        name: "scale",
+        ty: OptionType::ChannelOption,
+        required: false,
+        places: &[OptionPlace::Column],
+        formats: &Format::ALL,
+        meaning: "The scale of a mark channel that shows the column, as a channel function's `scale` sets it: `scale(...)` or a shorthand, as `'log'`.",
+        values: &[],
+    },
+    FileOption {
+        name: "axis",
+        ty: OptionType::ChannelOption,
+        required: false,
+        places: &[OptionPlace::Column],
+        formats: &Format::ALL,
+        meaning: "The axis of a position that shows the column, as a channel function's `axis` sets it: `axis(...)` or a shorthand, as `FALSE`. A channel without an axis skips it.",
+        values: &[],
+    },
+    FileOption {
+        name: "legend",
+        ty: OptionType::ChannelOption,
+        required: false,
+        places: &[OptionPlace::Column],
+        formats: &Format::ALL,
+        meaning: "The legend of a channel other than a position that shows the column, as a channel function's `legend` sets it: `legend(...)` or a shorthand, as `FALSE`. A position skips it.",
         values: &[],
     },
     FileOption {
@@ -601,6 +641,8 @@ enum Value {
     Exprs(Vec<ast::Expr>),
     /// The pairs of a query and its result of `examples`.
     Examples(Vec<(String, String)>),
+    /// The value of a channel function's option, which the analysis plans.
+    Expr(ast::Expr),
     Null,
 }
 
@@ -690,6 +732,7 @@ fn of_type(value: &Value, ty: OptionType) -> bool {
             | (Value::Strings(_), OptionType::StringArray)
             | (Value::Exprs(_), OptionType::ParameterArray)
             | (Value::Examples(_), OptionType::Examples)
+            | (Value::Expr(_), OptionType::ChannelOption)
     )
 }
 
@@ -702,6 +745,7 @@ fn type_name(value: &Value) -> &'static str {
         Value::Strings(_) => "ARRAY<STRING>",
         Value::Exprs(_) => "ARRAY",
         Value::Examples(_) => "ARRAY<STRUCT<STRING, STRING>>",
+        Value::Expr(_) => "an expression",
         Value::Null => "NULL",
     }
 }
@@ -835,6 +879,10 @@ impl<'a> Reader<'a> {
                     _ => value(&expr),
                 },
                 OptionType::Examples => examples(&expr),
+                OptionType::ChannelOption => match value(&expr) {
+                    Ok(Value::Null) => Ok(Value::Null),
+                    _ => Ok(Value::Expr(expr.clone())),
+                },
                 _ => value(&expr),
             };
             let value = match value {
@@ -926,20 +974,44 @@ pub(crate) fn description(
     reader.description().map(|(text, _)| text)
 }
 
-/// The description that `options`, the `OPTIONS (...)` of an `ALTER COLUMN`, sets: `Some(None)`
-/// for `description = NULL`, which removes the column's description, or `None` when the list
-/// sets none, with the errors of the options.
-pub(crate) fn set_description(
+/// The options that the `OPTIONS (...)` of a column set, as its syntax writes them: each is
+/// `Some(None)` when the list sets it to `NULL`, which an `ALTER COLUMN` reads as its removal,
+/// and `None` when the list does not set it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ColumnSyntax {
+    pub description: Option<Option<String>>,
+    /// The options of a channel function, `title`, `scale`, `axis`, and `legend`, in the list's
+    /// order, whose values the analysis plans.
+    pub channel: Vec<(&'static str, Option<ast::Expr>)>,
+}
+
+/// The options that `options`, the `OPTIONS (...)` of a column, set, with the errors of the list.
+pub(crate) fn column_syntax(
     options: Option<&ast::Options>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<Option<String>> {
+) -> ColumnSyntax {
     let mut reader = Reader::new(diagnostics);
     if let Some(options) = options {
         reader.read(options.syntax(), "a column");
     }
-    match reader.nulls.contains(&"description") {
+    let description = match reader.nulls.contains(&"description") {
         true => Some(None),
         false => reader.description().map(|(text, _)| Some(text)),
+    };
+    let mut channel: Vec<(&'static str, Option<ast::Expr>)> = (reader.entries.iter())
+        .filter_map(|entry| match &entry.value {
+            Value::Expr(expr) => Some((entry.option.name, Some(expr.clone()))),
+            _ => None,
+        })
+        .collect();
+    let nulls = (reader.nulls.iter()).filter(|name| {
+        (FILE_OPTIONS.iter())
+            .any(|option| option.name == **name && option.ty == OptionType::ChannelOption)
+    });
+    channel.extend(nulls.map(|name| (*name, None)));
+    ColumnSyntax {
+        description,
+        channel,
     }
 }
 
@@ -1038,7 +1110,7 @@ pub fn option_literals(list: &SyntaxNode) -> Vec<(String, String, String)> {
                     .collect();
                 format!("[{}]", pairs.join(", "))
             }
-            Value::Exprs(_) | Value::Null => continue,
+            Value::Exprs(_) | Value::Expr(_) | Value::Null => continue,
         };
         options.push((
             option.name.to_string(),
@@ -1109,11 +1181,14 @@ pub(crate) fn function_options(
     }
 }
 
-/// A column of a column list, the range of its name, and its description.
+/// A column of a column list, the range of its name, and its options: its description, and the
+/// options of a channel function that it sets, which the analysis plans.
+#[derive(Clone, Debug)]
 pub(crate) struct ColumnDef {
     pub field: Field,
     pub range: TextRange,
     pub description: Option<String>,
+    pub channel: Vec<(&'static str, ast::Expr)>,
 }
 
 /// The columns of `list`, with the errors of their types, of a name that repeats, and of their
@@ -1145,11 +1220,14 @@ pub(crate) fn column_list(
             continue;
         }
         let nullable = column.not_kw().is_none();
-        let description = description(column.options().as_ref(), "a column", diagnostics);
+        let options = column_syntax(column.options().as_ref(), diagnostics);
         columns.push(ColumnDef {
             field: Field::new(text, ty, nullable),
             range: name.range(),
-            description,
+            description: options.description.flatten(),
+            channel: (options.channel.into_iter())
+                .filter_map(|(name, value)| Some((name, value?)))
+                .collect(),
         });
     }
     columns
@@ -1201,9 +1279,9 @@ pub(crate) struct FileOptions {
     pub uris: Option<TextRange>,
     /// The `description` of the table, and the range of the option's name.
     pub description: Option<(String, TextRange)>,
-    /// The descriptions of the columns of the column list and of the partition columns, by
-    /// their names.
-    pub column_descriptions: Vec<(String, String)>,
+    /// The columns of the column list and the partition columns, whose options the analysis
+    /// plans.
+    pub columns: Vec<ColumnDef>,
 }
 
 /// The files that `statement` reads, with the errors of its options, its column list and its
@@ -1394,8 +1472,8 @@ pub(crate) fn file_options(
             }
         }
     });
-    let column_descriptions = (columns.iter().flatten().chain(partition_keys.iter()))
-        .filter_map(|column| Some((column.field.name().clone(), column.description.clone()?)))
+    let column_defs = (columns.iter().flatten().chain(partition_keys.iter()))
+        .cloned()
         .collect();
     // DataFusion 55's CSV reader applies `null_regex` while it infers a schema and not while it
     // reads rows, where an empty field is null.
@@ -1432,7 +1510,7 @@ pub(crate) fn file_options(
         files,
         uris: uris_range,
         description,
-        column_descriptions,
+        columns: column_defs,
     }
 }
 

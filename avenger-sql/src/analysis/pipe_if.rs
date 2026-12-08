@@ -282,7 +282,8 @@ impl Pass<'_> {
                 return failed();
             }
         };
-        // A column keeps a description that every branch gives it, as a set operation's does.
+        // A column keeps a description and a record that every branch gives it, as a set
+        // operation's does.
         let description = |index: usize| {
             let mut descriptions = (branches.iter()).map(|(branch, _)| {
                 (branch.columns.get(index)).and_then(|col| col.description.clone())
@@ -290,13 +291,21 @@ impl Pass<'_> {
             let first = descriptions.next().flatten();
             first.filter(|first| descriptions.all(|other| other.as_deref() == Some(first.as_ref())))
         };
+        let records: Vec<Option<usize>> = (0..columns.len())
+            .map(|index| {
+                let records: Vec<Option<usize>> = (branches.iter())
+                    .map(|(branch, _)| branch.columns.get(index).and_then(|col| col.record))
+                    .collect();
+                self.agreed_record(&records)
+            })
+            .collect();
         let columns = (columns.iter().enumerate())
             .map(|(index, col)| Col {
                 name: col.name.clone(),
                 column: Column::new(Some(qualifier.clone()), output_name(index)),
                 definition: col.definition,
                 description: description(index),
-                record: None,
+                record: records[index],
             })
             .collect();
         let order = match ordered {

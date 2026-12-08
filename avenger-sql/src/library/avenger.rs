@@ -202,6 +202,24 @@ pub(super) fn outside() -> Function {
     )
 }
 
+/// The name of [`column_options`], which no call writes.
+pub(super) const COLUMN_OPTIONS: &str = "OPTIONS";
+
+/// The function that owns the values of the options of a channel function in the `OPTIONS (...)`
+/// of a column: a parameter for each of `title`, `scale`, `axis`, and `legend`, which takes what
+/// the option of its name takes in a channel function.
+pub(super) fn column_options() -> Function {
+    let mut function = Function::scalar(COLUMN_OPTIONS, "");
+    for name in ["title", "scale", "axis", "legend"] {
+        let option = (channel_functions().iter())
+            .flat_map(|function| function.options.iter())
+            .find(|option| option.name == name)
+            .expect("an option of a channel function");
+        function = function.chart_param(option.name, option.doc, takes(option));
+    }
+    function
+}
+
 /// The unique name of the channel function `function` among the constructors, which a channel
 /// argument of a mark calls by the channel's name.
 fn channel_key(function: &ChannelFunction) -> String {

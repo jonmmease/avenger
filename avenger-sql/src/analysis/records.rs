@@ -13,7 +13,8 @@
 //!
 //! A value carries the record of a parameter, of a column that carries one, of a parenthesized
 //! value that carries one, and of the first argument of a call of a function of the library that
-//! keeps its scale, as `MIN(y)`. A mark's channel whose channel function takes a `title` is a destination: its value's
+//! keeps its scale, as `MIN(y)`. A column of a set operation or a pipe `IF` carries the record that
+//! every input agrees on. A mark's channel whose channel function takes a `title` is a destination: its value's
 //! record gives the channel the title and the options that the mark leaves unset. A channel whose
 //! value is a call that a mark titles by an argument, as `stack(y)`, takes only the title of the
 //! argument's record.
@@ -26,12 +27,13 @@ use avenger_sql_syntax::{
     TextRange,
 };
 use datafusion::{
+    common::{tree_node::TreeNode, DFSchema},
     logical_expr::{expr::ScalarFunction, Expr, ScalarUDF},
     scalar::ScalarValue,
 };
 
-use super::{expr::Scope, lifting, Pass};
-use crate::functions::kind;
+use super::{expr::Scope, lifting, rows::Col, Pass};
+use crate::{catalog::ColumnOptions, functions::kind};
 
 /// The options of a channel function that only a mark's channel takes, as they place a value in
 /// its band or name its field in a selection.
@@ -42,8 +44,9 @@ const MARK_ONLY: [&str; 3] = ["band_position", "band_level", "selection_field"];
 pub(crate) struct Record {
     /// The name of the function of the call.
     function: String,
-    /// The title, a string or a `title(...)` constructor.
-    title: Expr,
+    /// The title, a string, or `None` for a column whose options set no title, which a mark
+    /// titles by the column's name.
+    title: Option<Expr>,
     options: Vec<RecordOption>,
     /// The range of the argument.
     range: TextRange,
@@ -54,6 +57,9 @@ pub(crate) struct Record {
     /// The errors of the options that a mark's channel does not take, with their helps, which
     /// the call reports at the argument after its body.
     misfits: Vec<(String, String)>,
+    /// The records that this one stands for, which a mark's channel takes with it: the records
+    /// that the inputs of a set operation agree on. None for a record of its own.
+    parents: Vec<usize>,
 }
 
 /// An option of a channel function that a record carries.
@@ -62,6 +68,18 @@ struct RecordOption {
     name: &'static str,
     value: Expr,
     range: TextRange,
+    origin: Origin,
+}
+
+/// Where an option of a record comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// The channel function of an argument of a call of a SQL function, which reports an option
+    /// that a mark's channel does not take, and options that no mark's channel takes.
+    Argument,
+    /// The `OPTIONS (...)` of a column of a table, written for every chart that shows the column,
+    /// so a mark's channel that does not take an option skips it.
+    Column,
 }
 
 impl Pass<'_> {
@@ -97,7 +115,7 @@ impl Pass<'_> {
             let null = null_value(&planned);
             return Some((
                 planned.clone(),
-                self.new_record(function, title, Vec::new(), range, null),
+                self.new_record(function, Some(title), Vec::new(), range, null),
             ));
         };
         let value = wrapped.value.clone();
@@ -132,6 +150,7 @@ impl Pass<'_> {
                     name: option.name,
                     value: given.clone(),
                     range: at,
+                    origin: Origin::Argument,
                 });
             }
         }
@@ -147,11 +166,25 @@ impl Pass<'_> {
             .help("give the argument a value, or leave out its options");
             return None;
         }
-        let title = match title {
-            Some(title) => title,
-            None => self.default_title(node, channel.name, &value),
+        // The record that the value carries, as a column's: the argument's title and options win
+        // over its own, and it gives the rest of its title and of a column's options.
+        let carried_record = (self.record_of(&lifting::channel_node(node, channel.name), scope))
+            .map(|index| self.records[index].clone());
+        let title = match (
+            title,
+            carried_record
+                .as_ref()
+                .and_then(|record| record.title.clone()),
+        ) {
+            (Some(title), _) | (None, Some(title)) => title,
+            (None, None) => self.default_title(node, channel.name, &value),
         };
-        let record = self.new_record(function, title, carried, range, null);
+        let column_options = (carried_record.iter())
+            .flat_map(|record| record.options.iter())
+            .filter(|option| option.origin == Origin::Column)
+            .filter(|option| !carried.iter().any(|own| own.name == option.name));
+        carried.extend(column_options.cloned().collect::<Vec<_>>());
+        let record = self.new_record(function, Some(title), carried, range, null);
         Some((value, record))
     }
 
@@ -175,7 +208,7 @@ impl Pass<'_> {
     fn new_record(
         &mut self,
         function: &str,
-        title: Expr,
+        title: Option<Expr>,
         options: Vec<RecordOption>,
         range: TextRange,
         null: bool,
@@ -188,15 +221,167 @@ impl Pass<'_> {
             taken: false,
             null,
             misfits: Vec::new(),
+            parents: Vec::new(),
         });
         self.records.len() - 1
+    }
+
+    /// The record that every one of `records` agrees on, the records of a column in the inputs
+    /// of a set operation or the branches of a pipe `IF`: a record with the same title and the
+    /// same options, which stands for them, or `None` when an input carries none or another.
+    pub(super) fn agreed_record(&mut self, records: &[Option<usize>]) -> Option<usize> {
+        let records: Option<Vec<usize>> = records.iter().copied().collect();
+        let mut records = records?;
+        records.dedup();
+        let (&first, rest) = records.split_first()?;
+        if rest.is_empty() {
+            return Some(first);
+        }
+        let same = |a: &Record, b: &Record| {
+            a.title == b.title
+                && a.null == b.null
+                && a.options.len() == b.options.len()
+                && (a.options.iter().zip(&b.options))
+                    .all(|(a, b)| a.name == b.name && a.value == b.value && a.origin == b.origin)
+        };
+        let agreed = &self.records[first];
+        if !rest.iter().all(|&other| same(agreed, &self.records[other])) {
+            return None;
+        }
+        let mut record = agreed.clone();
+        record.taken = false;
+        record.misfits = Vec::new();
+        record.parents = records;
+        self.records.push(record);
+        Some(self.records.len() - 1)
+    }
+
+    /// The records of their own that `index` stands for: itself, or the roots of its parents.
+    fn roots(&self, index: usize) -> Vec<usize> {
+        match self.records[index].parents.as_slice() {
+            [] => vec![index],
+            parents => parents
+                .iter()
+                .flat_map(|&parent| self.roots(parent))
+                .collect(),
+        }
     }
 
     /// The record of a parameter that a call of `function` at `range` leaves out with a `NULL`
     /// default, which leaves unset each mark channel that shows the parameter.
     pub(super) fn null_record(&mut self, function: &str, range: TextRange) -> usize {
         let title = Expr::Literal(ScalarValue::from(""), None);
-        self.new_record(function, title, Vec::new(), range, true)
+        self.new_record(function, Some(title), Vec::new(), range, true)
+    }
+
+    /// The options of the column `name`, planned from `description` and `channel`, the syntax of
+    /// the options of a channel function that its `OPTIONS (...)` sets. Each value is a constant
+    /// that the option of a channel function of its name takes, and another is an error at the
+    /// value, which leaves the option unset.
+    pub(super) fn column_options(
+        &mut self,
+        name: &str,
+        description: Option<String>,
+        channel: &[(&'static str, ast::Expr)],
+    ) -> ColumnOptions {
+        let empty = DFSchema::empty();
+        let mut title = None;
+        let mut options = Vec::new();
+        for (option, value) in channel {
+            let param = self.library.column_options().param_named(option);
+            if let Some(message) = param.and_then(|param| self.unaccepted(param, value)) {
+                self.error(value.syntax().text_range(), message);
+                continue;
+            }
+            let scope = Scope::constant(&empty, "the OPTIONS of a column");
+            let Some(planned) = self.expr(value, scope) else {
+                continue;
+            };
+            if planned
+                .exists(|expr| Ok(matches!(expr, Expr::Placeholder(_))))
+                .unwrap_or(false)
+            {
+                self.report(
+                    value.syntax().text_range(),
+                    format!("The option `{option}` of a column takes a constant, and a variable or a query parameter can change"),
+                )
+                .help("write the value in the channel function of a mark, which takes a variable");
+                continue;
+            }
+            match *option {
+                "title" => title = Some(planned),
+                _ => options.push((*option, planned)),
+            }
+        }
+        ColumnOptions {
+            name: name.to_string(),
+            description,
+            title,
+            options,
+        }
+    }
+
+    /// The record of the column of `options`, read at `range`, when its options set a title or
+    /// an option of a channel function.
+    pub(super) fn column_record(
+        &mut self,
+        options: Option<&ColumnOptions>,
+        range: TextRange,
+    ) -> Option<usize> {
+        let options =
+            options.filter(|options| options.title.is_some() || !options.options.is_empty())?;
+        let carried = (options.options.iter())
+            .map(|(name, value)| RecordOption {
+                name,
+                value: value.clone(),
+                range,
+                origin: Origin::Column,
+            })
+            .collect();
+        Some(self.new_record(&options.name, options.title.clone(), carried, range, false))
+    }
+
+    /// The record of a column whose own options are `own`, read at `range`, over `carried`, the
+    /// record of the value that it holds: its own title and options win, and the carried record
+    /// gives the rest of a column's title and options.
+    pub(super) fn merged_record(
+        &mut self,
+        own: &ColumnOptions,
+        carried: Option<usize>,
+        range: TextRange,
+    ) -> Option<usize> {
+        if own.title.is_none() && own.options.is_empty() {
+            return carried;
+        }
+        let mut merged = own.clone();
+        if let Some(record) = carried.map(|index| self.records[index].clone()) {
+            merged.title = merged.title.or(record.title);
+            let options = (record.options.iter())
+                .filter(|option| option.origin == Origin::Column)
+                .filter(|option| !merged.options.iter().any(|(name, _)| *name == option.name));
+            let options: Vec<_> = options
+                .map(|option| (option.name, option.value.clone()))
+                .collect();
+            merged.options.extend(options);
+        }
+        self.column_record(Some(&merged), range)
+    }
+
+    /// The options that a definition stores for `col`, a column of the query of a view or a
+    /// table: its description, and the title and the options of a column that its record holds.
+    /// The options of an argument, which a data script has none of, are not a column's.
+    pub(super) fn stored_options(&self, col: &Col) -> ColumnOptions {
+        let record = col.record.map(|index| &self.records[index]);
+        ColumnOptions {
+            name: col.name.clone(),
+            description: col.description.as_deref().map(String::from),
+            title: record.and_then(|record| record.title.clone()),
+            options: (record.iter())
+                .flat_map(|record| record.options.iter())
+                .filter(|option| option.origin == Origin::Column)
+                .map(|option| (option.name, option.value.clone()))
+                .collect(),
+        }
     }
 
     /// The record of the parameter `name` of the body that the pass plans.
@@ -304,13 +489,17 @@ impl Pass<'_> {
         if record.null && !title_only {
             return Expr::Literal(ScalarValue::Null, None);
         }
-        options[title_at].get_or_insert(record.title);
+        if let Some(title) = record.title {
+            options[title_at].get_or_insert(title);
+        }
         if !title_only {
             for option in &record.options {
                 match (function.options.iter()).position(|own| own.name == option.name) {
                     Some(at) => {
                         options[at].get_or_insert_with(|| option.value.clone());
                     }
+                    // A mark's channel skips a column's option that it does not take.
+                    None if option.origin == Origin::Column => {}
                     None => {
                         let misfit = (
                             format!(
@@ -319,15 +508,19 @@ impl Pass<'_> {
                             ),
                             format!("`{}(...)` takes {}", function.name, option_list(function)),
                         );
-                        let misfits = &mut self.records[index].misfits;
-                        if !misfits.contains(&misfit) {
-                            misfits.push(misfit);
+                        for root in self.roots(index) {
+                            let misfits = &mut self.records[root].misfits;
+                            if !misfits.contains(&misfit) {
+                                misfits.push(misfit.clone());
+                            }
                         }
                     }
                 }
             }
         }
-        self.records[index].taken |= !title_only;
+        for root in self.roots(index) {
+            self.records[root].taken |= !title_only;
+        }
         channel_call(function, inner, options)
     }
 
@@ -344,14 +537,17 @@ impl Pass<'_> {
                     .help(help.clone());
             }
         }
-        let untaken =
-            (records.into_iter()).filter(|record| !record.taken && !record.options.is_empty());
-        for record in untaken {
-            let names: Vec<String> = (record.options.iter())
+        for record in records.into_iter().filter(|record| !record.taken) {
+            let own: Vec<&RecordOption> = (record.options.iter())
+                .filter(|option| option.origin == Origin::Argument)
+                .collect();
+            let (Some(first), Some(last)) = (own.first(), own.last()) else {
+                continue;
+            };
+            let names: Vec<String> = (own.iter())
                 .map(|option| format!("`{}`", option.name))
                 .collect();
-            let first = record.options.first().expect("an option").range;
-            let last = record.options.last().expect("an option").range;
+            let (first, last) = (first.range, last.range);
             self.report(
                 first.cover(last),
                 format!(

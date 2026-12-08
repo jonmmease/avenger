@@ -449,9 +449,8 @@ impl Rows {
                 yes(partition),
             ]);
             self.columns.push(row);
-            let description = (definition.column_descriptions.iter())
-                .find(|(column, _)| column.eq_ignore_ascii_case(name))
-                .map(|(_, description)| description.clone());
+            let description = avenger_sql::catalog::column_options(&definition.columns, name)
+                .and_then(|options| options.description.clone());
             let mut row = key();
             row.extend([
                 name.as_str().into(),

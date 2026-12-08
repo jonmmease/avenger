@@ -42,9 +42,9 @@ pub fn described_catalog() -> MemoryCatalog {
                 file: "data/penguins.av.sql".to_string(),
                 range: Default::default(),
                 description: Some("The penguins of the Palmer archipelago".to_string()),
-                column_descriptions: vec![(
-                    "species".to_string(),
-                    "The species of the penguin".to_string(),
+                columns: vec![avenger_sql::catalog::ColumnOptions::described(
+                    "species",
+                    "The species of the penguin",
                 )],
             },
         )
