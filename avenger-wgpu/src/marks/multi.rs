@@ -48,7 +48,7 @@ use crate::{
     marks::{
         gradient::{to_color_or_gradient_coord, GradientAtlasBuilder},
         pattern::{PatternRecords, PATTERN_TEXTURE_WIDTH},
-        texture_array::{empty_array_bind_group, ArraySlot, TextureArrays},
+        texture_array::{ArrayBinding, ArraySlot, TextureArrays},
     },
     target::PassTarget,
 };
@@ -198,8 +198,8 @@ pub struct MultiMarkRenderResources {
     uniform_layout: BindGroupLayout,
     texture_layout: BindGroupLayout,
     text_layout: BindGroupLayout,
-    /// The layout of an image texture array and its sampler.
-    array_layout: BindGroupLayout,
+    /// The layout of an image texture array, and the samplers that the arrays bind.
+    arrays: ArrayBinding,
     /// The texture array that batches without images bind at group 2.
     no_images: BindGroup,
     render_pipeline: RenderPipeline,
@@ -245,12 +245,15 @@ impl MultiMarkRenderResources {
                 concat!(include_str!("multi.wgsl"), include_str!("image_array.wgsl")).into(),
             ),
         });
-        let array_layout = Self::make_texture_bind_group_layout_with(
+        let arrays = ArrayBinding::new(
             device,
-            1,
-            wgpu::TextureViewDimension::D2Array,
+            Self::make_texture_bind_group_layout_with(
+                device,
+                1,
+                wgpu::TextureViewDimension::D2Array,
+            ),
         );
-        let no_images = empty_array_bind_group(device, &array_layout);
+        let no_images = arrays.empty(device);
 
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -258,7 +261,7 @@ impl MultiMarkRenderResources {
                 bind_group_layouts: &[
                     &uniform_layout,
                     &texture_layout,
-                    &array_layout,
+                    arrays.layout(),
                     &text_layout,
                 ],
                 push_constant_ranges: &[],
@@ -343,7 +346,7 @@ impl MultiMarkRenderResources {
             uniform_layout,
             texture_layout,
             text_layout,
-            array_layout,
+            arrays,
             no_images,
             render_pipeline,
             stencil_render_pipeline,
@@ -575,7 +578,8 @@ impl MultiMarkRenderer {
             mark.image_iter()
                 .filter_map(|source| source.url().map(str::to_string)),
         );
-        let clip_indices_range = self.add_clip_path(clip, mark.clip)?;
+        // The clip path adds with the first batch, so a mark that draws no image adds none.
+        let mut clip_indices_range = None;
         // Consecutive images in one texture array draw as one batch.
         let mut batch: Option<MultiMarkBatch> = None;
         for (source, path) in izip!(mark.image_iter(), mark.transformed_path_iter(origin)) {
@@ -619,10 +623,13 @@ impl MultiMarkRenderer {
                 }
                 _ => {
                     self.batches.extend(batch.take());
+                    if clip_indices_range.is_none() {
+                        clip_indices_range = Some(self.add_clip_path(clip, mark.clip)?);
+                    }
                     batch = Some(MultiMarkBatch {
                         indices_range: start..end,
                         clip: clip.maybe_clip(mark.clip),
-                        clip_indices_range: clip_indices_range.clone(),
+                        clip_indices_range: clip_indices_range.clone().flatten(),
                         image_layer: Some(ImageLayer::Assigned(slot)),
                         image_smooth: mark.smooth,
                         gradient_atlas_index: None,
@@ -725,8 +732,7 @@ impl MultiMarkRenderer {
             let batch = &mut self.batches[batch];
             batch.image_layer = Some(slot.map_or(ImageLayer::Waiting, ImageLayer::Assigned));
         }
-        self.texture_arrays
-            .upload(device, queue, &resources.array_layout);
+        self.texture_arrays.upload(device, queue, &resources.arrays);
         Ok(())
     }
 
@@ -760,8 +766,7 @@ impl MultiMarkRenderer {
                 return Ok((prepared.clone(), false));
             }
         }
-        self.texture_arrays
-            .upload(device, queue, &resources.array_layout);
+        self.texture_arrays.upload(device, queue, &resources.arrays);
         let prepared = Arc::new(self.prepare(device, queue, render_target_extent, resources)?);
         self.prepared = Some((render_target_extent, prepared.clone()));
         Ok((prepared, true))

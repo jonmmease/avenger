@@ -49,17 +49,19 @@ such as an avenger-image `ImageCache`.
   the last frame. `frame_stats` reports whether the last frame installed its scene, whether it
   built its buffers and atlases again, which it does only after an install or a resize, the
   bytes of image textures that it uploaded, and the bytes that their arrays hold.
-- **Image textures**: image marks and mesh images draw from texture arrays that stay on the GPU
-  from scene to scene, one set for each image size, with a layer for each image. An image keeps its layer,
-  found by the identity of its pixels' `Arc`, while it's alive and no scene needs the layer, so a
-  map tile uploads once while the resolver holds it, and a pan uploads only the tiles that come
-  into view. A scene's new image takes a layer whose image is gone, or else the least recently
-  used layer that the scene doesn't draw, and a size gets another array when a scene fills its
-  arrays. An array's texture has the layers that its images need, rounded up to a power of two,
-  and grows when a scene needs more, so a size with one image holds two layers. An array frees on the GPU once its images are gone, as when the scene stops drawing
-  them and the image cache evicts them, and `frame_stats` reports the bytes that the arrays
-  hold. Each layer clamps to its own edges. A scene that moves an image mark, as each frame of
-  a drag does, uploads nothing.
+- **Image textures**: image marks and mesh images draw from texture arrays that stay on the GPU from
+  scene to scene, one set for each image size, with a layer for each image. An image keeps its
+  layer, found by the identity of its pixels' `Arc`, while it's alive and no scene needs the layer,
+  so a map tile uploads once while the resolver holds it, and a pan uploads only the tiles that come
+  into view. A scene's new image takes a layer whose image is gone, or else the least recently used
+  layer that the scene doesn't draw, and a size gets another array when a scene fills its arrays. An
+  array's texture has the layers that its images need, rounded up to a power of two, and grows when
+  a scene needs more, so an image whose size no other image shares holds twice its bytes.
+  Consecutive images of one array draw as one batch, so images of many sizes, mixed in a mark, draw
+  in many batches. An array frees on the GPU once its images are gone, as when the scene stops
+  drawing them and the image cache evicts them, and `frame_stats` reports the bytes that the arrays
+  hold. Each layer clamps to its own edges. A scene that moves an image mark, as each frame of a
+  drag does, uploads nothing.
 
 ## Integration
 

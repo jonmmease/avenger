@@ -215,8 +215,8 @@ struct GpuArray {
 /// The texture arrays of images and mesh images, kept across scenes by the renderer that draws
 /// them. A scene's install assigns its images to layers, and the next prepare frees the arrays
 /// whose images are gone, creates or grows the arrays that new layers need, and uploads the
-/// images that their layers don't hold. Several installs can come before a prepare, so an upload waits for the
-/// next prepare however many installs come first.
+/// images that their layers don't hold. Several installs can come before a prepare, so an
+/// upload waits for the next prepare however many installs come first.
 #[derive(Default)]
 pub(crate) struct TextureArrays {
     allocator: Allocator,
@@ -257,7 +257,7 @@ impl TextureArrays {
     /// and upload the pending layers. An array's texture has the layers that its used slots
     /// need, rounded up to a power of two, so a size with few images holds little memory. A
     /// texture that grows is a new one, into which the GPU copies the old one's layers.
-    pub(crate) fn upload(&mut self, device: &Device, queue: &Queue, layout: &BindGroupLayout) {
+    pub(crate) fn upload(&mut self, device: &Device, queue: &Queue, binding: &ArrayBinding) {
         for (size, array) in self.allocator.free() {
             if let Some(gpu) = self
                 .gpu
@@ -282,7 +282,7 @@ impl TextureArrays {
                 if gpu.as_ref().is_some_and(|gpu| gpu.layers >= layers) {
                     continue;
                 }
-                let grown = make_array(device, layout, size, layers);
+                let grown = make_array(device, binding, size, layers);
                 if let Some(old) = gpu.take() {
                     copies
                         .get_or_insert_with(|| device.create_command_encoder(&Default::default()))
@@ -387,15 +387,73 @@ fn premultiplied(data: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// The bind group of a one-pixel texture array, which batches without images bind, as every
-/// batch draws with the layout of the image pipelines.
-pub(crate) fn empty_array_bind_group(device: &Device, layout: &BindGroupLayout) -> BindGroup {
-    make_array(device, layout, [1, 1], MIN_LAYERS).linear
+/// The bind group layout of an image texture array and its sampler, with the two samplers that
+/// every array binds.
+#[derive(Clone)]
+pub(crate) struct ArrayBinding {
+    layout: BindGroupLayout,
+    linear: wgpu::Sampler,
+    nearest: wgpu::Sampler,
+}
+
+impl ArrayBinding {
+    pub(crate) fn new(device: &Device, layout: BindGroupLayout) -> Self {
+        let sampler = |filter: wgpu::FilterMode| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: filter,
+                min_filter: filter,
+                mipmap_filter: wgpu::FilterMode::Nearest,
+                ..Default::default()
+            })
+        };
+        Self {
+            linear: sampler(wgpu::FilterMode::Linear),
+            nearest: sampler(wgpu::FilterMode::Nearest),
+            layout,
+        }
+    }
+
+    pub(crate) fn layout(&self) -> &BindGroupLayout {
+        &self.layout
+    }
+
+    /// The bind group of a one-pixel texture array, which batches without images bind, as every
+    /// batch draws with the layout of the image pipelines.
+    pub(crate) fn empty(&self, device: &Device) -> BindGroup {
+        let texture = make_texture(device, [1, 1], MIN_LAYERS);
+        self.bind_group(device, &array_view(&texture), &self.linear)
+    }
+
+    fn bind_group(
+        &self,
+        device: &Device,
+        view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+            ],
+            label: Some("image_array_bind_group"),
+        })
+    }
 }
 
 /// The layers of the texture of an array with these slots: enough for the last slot that holds
-/// an image, rounded up to a power of two, and at least [`MIN_LAYERS`]. A power of two is never
-/// a multiple of six, and neither is the number of slots, so no texture is a cube map.
+/// an image, rounded up to a power of two, and at least [`MIN_LAYERS`]. No texture is a cube
+/// map: a power of two is never a multiple of six, and neither is the number of slots of a
+/// square size.
 fn texture_layers(slots: &[Slot]) -> u32 {
     let used = slots
         .iter()
@@ -420,8 +478,8 @@ fn array_layers(width: u32, height: u32) -> u32 {
     }
 }
 
-fn make_array(device: &Device, layout: &BindGroupLayout, size: [u32; 2], layers: u32) -> GpuArray {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+fn make_texture(device: &Device, size: [u32; 2], layers: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
         size: Extent3d {
             width: size[0],
             height: size[1],
@@ -437,39 +495,22 @@ fn make_array(device: &Device, layout: &BindGroupLayout, size: [u32; 2], layers:
             | wgpu::TextureUsages::COPY_SRC,
         label: Some("image_array"),
         view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+    })
+}
+
+fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
-    });
-    let bind_group = |filter: wgpu::FilterMode| {
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: filter,
-            min_filter: filter,
-            mipmap_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-            label: Some("image_array_bind_group"),
-        })
-    };
+    })
+}
+
+fn make_array(device: &Device, binding: &ArrayBinding, size: [u32; 2], layers: u32) -> GpuArray {
+    let texture = make_texture(device, size, layers);
+    let view = array_view(&texture);
     GpuArray {
-        linear: bind_group(wgpu::FilterMode::Linear),
-        nearest: bind_group(wgpu::FilterMode::Nearest),
+        linear: binding.bind_group(device, &view, &binding.linear),
+        nearest: binding.bind_group(device, &view, &binding.nearest),
         texture,
         layers,
     }

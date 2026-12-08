@@ -1183,6 +1183,7 @@ fn image_textures_hold_the_layers_their_images_need() {
         (64, 4 * 64)
     );
     assert_eq!(image.get_pixel(5, 5).0, [0, 0, 0, 255]);
+    assert_eq!(image.get_pixel(15, 5).0, [60, 0, 0, 255]);
     assert_eq!(image.get_pixel(25, 5).0, [120, 0, 0, 255]);
 }
 
@@ -1348,6 +1349,7 @@ fn an_arriving_tile_draws_in_place() {
     assert!(!stats.installed && !stats.prepared, "{stats:?}");
     assert_eq!(stats.texture_upload_bytes, 64);
 
+    // The third tile grows the tiles' texture to four layers, keeping the two that it holds.
     resolver.set("c", ImageState::Ready(tile_image(200)));
     let (colors, stats) = frame();
     assert_eq!(
@@ -1356,6 +1358,8 @@ fn an_arriving_tile_draws_in_place() {
     );
     assert!(!stats.installed && !stats.prepared, "{stats:?}");
     assert_eq!(stats.texture_upload_bytes, 64);
+    // Four layers of tiles, and two of the placeholder's one pixel.
+    assert_eq!(stats.texture_bytes, 4 * 64 + 2 * 4);
     assert_eq!(canvas.image_status().pending.len(), 0);
 }
 
