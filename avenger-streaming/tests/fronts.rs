@@ -465,4 +465,5 @@ async fn the_plans_of_the_fronts_plan_their_physical_plans_once() {
     }
     assert!(frames_seen > 100, "{frames_seen}");
     assert!(planned <= 5, "{planned} plans in {frames_seen} frames");
+    assert!(fronts.fallbacks().is_empty(), "{:?}", fronts.fallbacks());
 }

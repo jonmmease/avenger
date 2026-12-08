@@ -18,7 +18,7 @@ use datafusion::{
     },
     catalog::TableProvider,
     common::{
-        ParamValues, Result, ScalarValue, plan_err,
+        DataFusionError, ParamValues, Result, ScalarValue, plan_err,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::{MemTable, provider_as_source},
@@ -48,6 +48,8 @@ pub(crate) struct Sessions {
     small: SessionContext,
     /// The rows of a batch of the session.
     batch: usize,
+    /// The error of each plan whose reusable physical plan failed to build.
+    fallbacks: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Sessions {
@@ -62,6 +64,15 @@ impl Sessions {
     /// Whether a plan over `rows` rows runs in the session of small plans.
     pub(crate) fn small(&self, rows: usize) -> bool {
         rows <= self.batch
+    }
+
+    /// Keep `error`, for which a plan plans its physical plan at each run.
+    pub(crate) fn fall_back(&self, error: &DataFusionError) {
+        let mut fallbacks = self
+            .fallbacks
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        fallbacks.push(error.to_string());
     }
 }
 
@@ -190,6 +201,7 @@ impl Fronts {
             small: SessionContext::new_with_state(small_state(&state)),
             batch: state.config().batch_size(),
             ctx: SessionContext::new_with_state(state),
+            fallbacks: Arc::default(),
         };
         let streaming = split(plan, &log.table()).and_then(|split| {
             let streaming = Streaming::new(split);
@@ -233,6 +245,14 @@ impl Fronts {
             tables,
             changed: BTreeSet::new(),
         })
+    }
+
+    /// The error of each plan of the fronts whose physical plan failed to build for reuse, which
+    /// then plans its physical plan at each run. A test of a host can assert that it is empty.
+    pub fn fallbacks(&self) -> Vec<String> {
+        let fallbacks =
+            (self.sessions.fallbacks.lock()).unwrap_or_else(|poison| poison.into_inner());
+        fallbacks.clone()
     }
 
     /// How the plan runs.

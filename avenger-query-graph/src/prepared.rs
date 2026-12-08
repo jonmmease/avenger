@@ -25,11 +25,13 @@ use datafusion::{
     optimizer::simplify_expressions::ExprSimplifier,
 };
 
+use avenger_streaming::reuse::reusable;
+
 use crate::{
     cut::cut_requests,
     graph::QueryNode,
     key::SelectionKey,
-    reuse::{reusable, Reuses},
+    reuse::Reuses,
     run::{projected, selection_key, Inputs},
     store::lock,
 };

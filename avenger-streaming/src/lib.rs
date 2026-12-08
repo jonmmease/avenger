@@ -77,7 +77,7 @@ async fn execute(ctx: &SessionContext, plan: &LogicalPlan) -> Result<Vec<RecordB
 pub(crate) struct Planned {
     plan: LogicalPlan,
     /// The physical plan in the session of small plans, once a run built it, or `None` when the
-    /// plan scans a table that is not in memory or fails to plan.
+    /// plan is not [`reuse::reusable`], scans a table that is not in memory, or fails to plan.
     reusable: OnceLock<Option<Arc<Reusable>>>,
 }
 
@@ -103,8 +103,14 @@ impl Planned {
         let ctx = sessions.of(rows);
         if sessions.small(rows) {
             if self.reusable.get().is_none() {
-                // A plan that fails to build plans at each run, which reports its error.
-                let built = reusable(ctx, &self.plan).await.ok().flatten();
+                // A plan that fails to build plans at each run, and the fronts report its error.
+                let built = match reusable_plan(ctx, &self.plan).await {
+                    Ok(built) => built,
+                    Err(error) => {
+                        sessions.fall_back(&error);
+                        None
+                    }
+                };
                 let _ = self.reusable.set(built);
             }
             let using = (self.reusable.get().and_then(Option::as_ref)).and_then(Reusable::take);
@@ -117,8 +123,12 @@ impl Planned {
 }
 
 /// The reusable physical plan of `plan` in `ctx`, the session of small plans, with a live scan
-/// of each table in memory, or `None` when the plan scans another table.
-async fn reusable(ctx: &SessionContext, plan: &LogicalPlan) -> Result<Option<Arc<Reusable>>> {
+/// of each table in memory, or `None` when the plan is not [`reuse::reusable`] or scans another
+/// table.
+async fn reusable_plan(ctx: &SessionContext, plan: &LogicalPlan) -> Result<Option<Arc<Reusable>>> {
+    if !reuse::reusable(plan)? {
+        return Ok(None);
+    }
     let mut other = false;
     let live = (plan.clone())
         .transform_up_with_subqueries(|plan| {

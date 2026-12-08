@@ -23,7 +23,7 @@ use datafusion::{
     common::{Result, internal_err, tree_node::TreeNodeRecursion},
     datasource::{MemTable, TableType},
     execution::{SendableRecordBatchStream, TaskContext},
-    logical_expr::Expr,
+    logical_expr::{Expr, LogicalPlan},
     physical_expr::PhysicalExpr,
     physical_plan::{
         DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties,
@@ -31,6 +31,26 @@ use datafusion::{
     },
 };
 use futures::{StreamExt, TryStreamExt};
+
+/// Whether the physical plan of the optimized `plan` can run again. It cannot when `plan` holds a
+/// shared input, whose reset gives the rows of an earlier execution again, a pipe `IF`, whose
+/// branch the query planner chooses for the values of one run, or a recursive query of
+/// DataFusion, which a reset does not reach.
+pub fn reusable(plan: &LogicalPlan) -> Result<bool> {
+    let mut reusable = true;
+    plan.apply_with_subqueries(|plan| {
+        reusable &= match plan {
+            LogicalPlan::RecursiveQuery(_) => false,
+            LogicalPlan::Extension(extension) => !matches!(extension.node.name(), "Shared" | "If"),
+            _ => true,
+        };
+        Ok(match reusable {
+            true => TreeNodeRecursion::Continue,
+            false => TreeNodeRecursion::Stop,
+        })
+    })?;
+    Ok(reusable)
+}
 
 /// A physical plan that runs again, which one run uses at a time: a run takes it, resets the
 /// state of its operators, and collects it.

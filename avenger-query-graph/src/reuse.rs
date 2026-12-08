@@ -80,26 +80,6 @@ struct Reused {
     slots: Vec<Slot>,
 }
 
-/// Whether a node can reuse the physical plan of `plan`, its prepared plan. It plans at each run
-/// a plan that holds a shared input, whose reset gives the rows of an earlier execution again, a
-/// pipe `IF`, whose branch the query planner chooses for the values of one run, or a recursive
-/// query of DataFusion, which a reset does not reach.
-pub(crate) fn reusable(plan: &LogicalPlan) -> Result<bool> {
-    let mut reusable = true;
-    plan.apply_with_subqueries(|plan| {
-        reusable &= match plan {
-            LogicalPlan::RecursiveQuery(_) => false,
-            LogicalPlan::Extension(extension) => !matches!(extension.node.name(), "Shared" | "If"),
-            _ => true,
-        };
-        Ok(match reusable {
-            true => TreeNodeRecursion::Continue,
-            false => TreeNodeRecursion::Stop,
-        })
-    })?;
-    Ok(reusable)
-}
-
 /// The physical plans that a node reuses for one of its prepared plans, the latest used last.
 #[derive(Default)]
 pub(crate) struct Reuses {
@@ -351,13 +331,15 @@ async fn build(
                                 ordering: first.ordering.clone(),
                             })
                         }
-                        None => match source_as_provider(&scan.source) {
-                            Ok(table) => match LiveTable::of(&table) {
-                                Some(live) => Arc::new(live),
-                                None => return Ok(Transformed::no(LogicalPlan::TableScan(scan))),
-                            },
-                            Err(_) => return Ok(Transformed::no(LogicalPlan::TableScan(scan))),
-                        },
+                        None => {
+                            let live = source_as_provider(&scan.source)
+                                .ok()
+                                .and_then(|table| LiveTable::of(&table));
+                            let Some(live) = live else {
+                                return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
+                            };
+                            Arc::new(live)
+                        }
                     };
                 Ok(Transformed::yes(LogicalPlan::TableScan(TableScan {
                     source: provider_as_source(source),
