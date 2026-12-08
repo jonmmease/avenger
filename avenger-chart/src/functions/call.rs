@@ -311,7 +311,8 @@ impl MarkCall {
     }
 
     /// The template of the call, after the checks of the rules of its mark: a geo mark has
-    /// `coord`, each required channel has an argument, and a channel reads a column.
+    /// `coord`, and each required channel has an argument. A call whose channels read no column
+    /// draws one instance for each row of its table, which holds no column.
     pub fn bind(mut self) -> Result<MarkTemplate, ArgError> {
         let mark = self.mark;
         let name = mark.name;
@@ -326,11 +327,6 @@ impl MarkCall {
             return Err(ArgError::mark(format!(
                 "{name}() needs a value for `{}`",
                 declared.name
-            )));
-        }
-        if self.columns.is_empty() {
-            return Err(ArgError::mark(format!(
-                "{name}() needs a channel that reads a column"
             )));
         }
         let (mut plot, plot_parts) = self.plot.into_parts();

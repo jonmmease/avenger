@@ -513,10 +513,6 @@ async fn invalid_calls_fail_at_planning() {
             "FROM t |> AGGREGATE mark_symbol(x => a, y => b, color => datum(c))",
             "datum() takes a constant, and `color` of mark_symbol() holds `c`",
         ),
-        (
-            "FROM t |> AGGREGATE mark_symbol(x => 1, y => 2)",
-            "needs a channel that reads a column",
-        ),
     ] {
         let message = error(query).await;
         assert!(message.contains(expected), "{query}: {message}");
@@ -581,6 +577,38 @@ async fn a_polar_text_takes_a_text_orient_or_an_angle() {
         Err(error) => error.to_string(),
     };
     assert!(message.contains("not both"), "{message}");
+}
+
+#[tokio::test]
+async fn a_mark_of_constants_draws_an_instance_for_each_row_of_its_group() {
+    for (query, rows) in [
+        (
+            "FROM t |> AGGREGATE mark_symbol(x => 1, y => 2) AS chart",
+            vec![8],
+        ),
+        (
+            "FROM t |> LIMIT 1 |> AGGREGATE mark_rect(x => value(0), x2 => value(1), \
+             y => value(0), y2 => value(0.5)) AS chart",
+            vec![1],
+        ),
+        (
+            "FROM t |> AGGREGATE mark_symbol(x => value(0.5), y => 2) AS chart GROUP BY c",
+            vec![4, 4],
+        ),
+        (
+            "FROM t |> WHERE a > 100 |> AGGREGATE mark_symbol(x => 1, y => 2) AS chart",
+            vec![0],
+        ),
+    ] {
+        let found: Vec<usize> = (charts(query).await.iter())
+            .map(|chart| {
+                let table = table(chart);
+                assert_eq!(table.num_columns(), 0, "{query}");
+                table.num_rows()
+            })
+            .collect();
+        assert_eq!(found, rows, "{query}");
+    }
 }
 
 #[tokio::test]
