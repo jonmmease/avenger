@@ -11,9 +11,11 @@
 //! its declaration, for the editor and the reference: its summary, its parameters, a form, its
 //! window in a mark's channels, and its examples.
 
-use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
+use avenger_sql_syntax::ast::{self, AstNode, CreateStmt, Scope};
 
-use super::{form::Signature, CallError, DefaultWindow, Family, Function, Planned, WindowOrder};
+use super::{
+    form::Signature, CallError, DefaultWindow, Family, Function, Over, Planned, WindowOrder,
+};
 use crate::{
     analysis::ModuleAnalysis,
     catalog::{module_exports, same_path},
@@ -159,30 +161,23 @@ pub(super) fn module_references() -> Vec<ModuleReference> {
         let path = names.join(".");
         let mut reference_names = Vec::new();
         let mut functions = Vec::new();
-        for export in module_exports(&names, &text) {
-            if !same_path(&export.item.module, &names) {
-                continue;
+        // The module's own public functions, in the order of its text.
+        let creates = root.stmts().filter_map(|stmt| match stmt {
+            ast::Stmt::CreateFunctionStmt(create) if create.scope_kind() == Some(Scope::Public) => {
+                let mut declared = create.name_path()?.names()?;
+                let name = declared.pop().filter(|_| declared.is_empty())?;
+                Some((name, create))
             }
-            let create = root.stmts().find_map(|stmt| match stmt {
-                ast::Stmt::CreateFunctionStmt(create) => {
-                    let declared = create.name_path()?.names()?;
-                    (declared.len() == 1 && declared[0].eq_ignore_ascii_case(&export.item.name))
-                        .then_some(create)
-                }
-                _ => None,
-            });
-            let Some(create) = create else {
-                continue;
-            };
-            reference_names.push(export.item.name.clone());
+            _ => None,
+        });
+        for (name, create) in creates {
             let bound_by_prelude = bound.iter().any(|bound| {
-                same_path(&bound.item.module, &names)
-                    && bound.item.name.eq_ignore_ascii_case(&export.item.name)
+                same_path(&bound.item.module, &names) && bound.item.name.eq_ignore_ascii_case(&name)
             });
             if let (false, Some(family)) = (bound_by_prelude, module.family) {
-                let name = format!("{path}.{}", export.item.name);
-                functions.extend(reference(&create, family, &name));
+                functions.extend(reference(&create, family, &format!("{path}.{name}")));
             }
+            reference_names.push(name);
         }
         references.push(ModuleReference {
             path,
@@ -208,14 +203,13 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
         // A call of an aggregate function of avenger-sql takes none of the clauses of an
         // aggregate's arguments, and no `OVER` when its body reads `GROUP ROWS`.
         ast::FunctionKind::Aggregate => {
-            let function = Function::aggregate(&name, summary).without_where();
+            let mut function = Function::aggregate(&name, summary).without_where();
+            function.clauses.having = false;
             let reads_group_rows = (create.syntax().descendants())
                 .any(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE);
-            let mut function = match reads_group_rows {
-                true => function.without_window(),
-                false => function,
-            };
-            function.clauses.having = false;
+            if reads_group_rows {
+                function.clauses.over = Over::Forbidden;
+            }
             function
         }
         // A call's `OVER` of a function of avenger-sql takes an `ORDER BY` as its `order_by` says
