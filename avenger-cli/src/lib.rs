@@ -78,11 +78,13 @@ enum Command {
         check: bool,
     },
     /// Print the reference of a function, a constructor, a parameter path such as
-    /// `mark_bar.x.scale`, a style property or element as `style:NAME`, or a syntax form, or search
-    /// the reference with `docs search WORDS`.
+    /// `mark_bar.x.scale`, a standard module such as `avenger.distribution` or a function of one,
+    /// a style property or element as `style:NAME`, or a syntax form, or search the reference with
+    /// `docs search WORDS`.
     Docs {
-        /// A name, a dotted path, `style:NAME`, a syntax form such as `LOAD DATA`, or `search` and
-        /// its words.
+        /// A name, a dotted path, a standard module or a function of one by its path, such as
+        /// `avenger.distribution.mark_boxplot`, `style:NAME`, a syntax form such as `LOAD DATA`, or
+        /// `search` and its words.
         words: Vec<String>,
         /// The hover at a position, `PATH:LINE:COLUMN`.
         #[arg(long, conflicts_with_all = ["words", "all"])]

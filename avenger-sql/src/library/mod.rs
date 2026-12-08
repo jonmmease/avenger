@@ -1552,6 +1552,9 @@ pub struct Library {
     places: HashMap<String, Vec<String>>,
     /// The constructors by the names that calls write, from [`Library::find_written`].
     written: std::collections::BTreeMap<String, Vec<(String, String)>>,
+    /// The references of the standard modules other than the prelude, whose functions a call
+    /// reaches only through an import, so [`Library::get`] does not find them.
+    modules: Vec<standard::ModuleReference>,
 }
 
 impl fmt::Debug for Library {
@@ -1591,6 +1594,7 @@ impl Library {
                 .collect(),
             places: HashMap::new(),
             written: Default::default(),
+            modules: standard::module_references(),
         };
         for function in (aggregate::functions().into_iter())
             .chain(aggregate::window_functions())
@@ -1709,6 +1713,30 @@ impl Library {
     /// The functions of the library, in the order of their groups.
     pub fn functions(&self) -> impl Iterator<Item = &Function> {
         self.functions.iter()
+    }
+
+    /// The references of the standard modules other than the prelude, in the order of their
+    /// paths in [`standard::MODULES`].
+    pub fn modules(&self) -> &[standard::ModuleReference] {
+        &self.modules
+    }
+
+    /// The reference of the standard module at the dotted path `path`, without case.
+    pub fn module(&self, path: &str) -> Option<&standard::ModuleReference> {
+        (self.modules.iter()).find(|module| module.path.eq_ignore_ascii_case(path))
+    }
+
+    /// The entries of the functions of the standard modules that a script reaches only through an
+    /// import, each with its module, under their paths, as `avenger.distribution.mark_boxplot`.
+    pub fn module_functions(
+        &self,
+    ) -> impl Iterator<Item = (&standard::ModuleReference, &Function)> {
+        (self.modules.iter()).flat_map(|module| {
+            module
+                .functions
+                .iter()
+                .map(move |function| (module, function))
+        })
     }
 }
 

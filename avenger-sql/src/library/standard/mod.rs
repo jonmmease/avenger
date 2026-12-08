@@ -127,6 +127,73 @@ pub(super) fn functions() -> Vec<Function> {
     functions
 }
 
+/// The reference of a standard module other than the prelude, for `avenger docs` and the search
+/// of the library: its path, its description, the names of its public functions, and the
+/// reference entries of those that the prelude does not bind, each under its path, as
+/// `avenger.distribution.mark_boxplot`. A call reaches those only through an import of the
+/// module, so the library keeps them apart from its names.
+#[derive(Debug)]
+pub struct ModuleReference {
+    /// The path of the module, as `avenger.distribution`.
+    pub path: String,
+    pub description: String,
+    /// The names of its public functions, in the order of the module's text.
+    pub names: Vec<String>,
+    /// The entries of its public functions that the prelude does not bind.
+    pub functions: Vec<Function>,
+}
+
+/// The references of the standard modules other than the prelude.
+pub(super) fn module_references() -> Vec<ModuleReference> {
+    let prelude: Vec<String> = PRELUDE.iter().map(|name| name.to_string()).collect();
+    let bound = module_exports(&prelude, &text);
+    let mut references = Vec::new();
+    for module in MODULES.iter().filter(|module| module.path != PRELUDE) {
+        let names = module.names();
+        let Some(root) = avenger_sql_syntax::parse_module(module.text).module() else {
+            continue;
+        };
+        let description = (root.module_stmt().and_then(|stmt| stmt.options()))
+            .and_then(|options| crate::data::options_description(&options))
+            .unwrap_or_default();
+        let path = names.join(".");
+        let mut reference_names = Vec::new();
+        let mut functions = Vec::new();
+        for export in module_exports(&names, &text) {
+            if !same_path(&export.item.module, &names) {
+                continue;
+            }
+            let create = root.stmts().find_map(|stmt| match stmt {
+                ast::Stmt::CreateFunctionStmt(create) => {
+                    let declared = create.name_path()?.names()?;
+                    (declared.len() == 1 && declared[0].eq_ignore_ascii_case(&export.item.name))
+                        .then_some(create)
+                }
+                _ => None,
+            });
+            let Some(create) = create else {
+                continue;
+            };
+            reference_names.push(export.item.name.clone());
+            let bound_by_prelude = bound.iter().any(|bound| {
+                same_path(&bound.item.module, &names)
+                    && bound.item.name.eq_ignore_ascii_case(&export.item.name)
+            });
+            if let (false, Some(family)) = (bound_by_prelude, module.family) {
+                let name = format!("{path}.{}", export.item.name);
+                functions.extend(reference(&create, family, &name));
+            }
+        }
+        references.push(ModuleReference {
+            path,
+            description,
+            names: reference_names,
+            functions,
+        });
+    }
+    references
+}
+
 /// The reference entry of the public function that `create` declares, under the name `name`.
 fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Option<Function> {
     let name = name.to_string();
@@ -138,7 +205,19 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
     };
     let function = match create.function_kind() {
         ast::FunctionKind::Scalar => Function::scalar(&name, summary),
-        ast::FunctionKind::Aggregate => Function::aggregate(&name, summary),
+        // A call of an aggregate function of avenger-sql takes none of the clauses of an
+        // aggregate's arguments, and no `OVER` when its body reads `GROUP ROWS`.
+        ast::FunctionKind::Aggregate => {
+            let function = Function::aggregate(&name, summary).without_where();
+            let reads_group_rows = (create.syntax().descendants())
+                .any(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE);
+            let mut function = match reads_group_rows {
+                true => function.without_window(),
+                false => function,
+            };
+            function.clauses.having = false;
+            function
+        }
         // A call's `OVER` of a function of avenger-sql takes an `ORDER BY` as its `order_by` says
         // and no frame, and its body reads the order of the call's rows.
         ast::FunctionKind::Window => {

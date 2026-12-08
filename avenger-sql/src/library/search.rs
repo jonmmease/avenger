@@ -160,8 +160,9 @@ impl Library {
             .collect()
     }
 
-    /// The entries of the library: its functions, then its constructors by the names that calls
-    /// write, in the order of those names.
+    /// The entries of the library: its functions, then the functions of the standard modules
+    /// that a script reaches through an import, under their paths, then its constructors by the
+    /// names that calls write, in the order of those names.
     pub fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
         let constructors = (self.written.values().flatten()).filter_map(|(written, unique)| {
             Some(Entry::Constructor {
@@ -169,7 +170,10 @@ impl Library {
                 constructor: self.constructor(unique)?,
             })
         });
-        self.functions().map(Entry::Function).chain(constructors)
+        let modules = self.module_functions().map(|(_, function)| function);
+        (self.functions().chain(modules))
+            .map(Entry::Function)
+            .chain(constructors)
     }
 
     /// The functions and the constructors that match every word of `query`, best first: by the
