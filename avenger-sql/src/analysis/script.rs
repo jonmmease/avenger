@@ -1131,10 +1131,8 @@ impl Pass<'_> {
         };
         let path_range = path.syntax().text_range();
         if create.scope_kind() != Some(CreateScope::Temp) {
-            self.error(
-                range,
-                "avenger-sql creates temporary tables only, with CREATE TEMP TABLE",
-            );
+            self.report(range, "A chart script shares no table, so its tables are TEMP")
+                .help("`CREATE TEMP TABLE t AS (FROM u)` keeps the table in this file, and a project's data scripts share the tables that its scripts read");
             return StatementPlan::Definition;
         }
         let name = names.join(".");
@@ -1521,10 +1519,8 @@ impl Pass<'_> {
             (Some(_), _) => false,
             (None, Some(CreateScope::Temp)) => true,
             (None, _) => {
-                self.error(
-                    range,
-                    "avenger-sql creates temporary functions only, with CREATE TEMP FUNCTION",
-                );
+                self.report(range, "A chart script shares no function, so its functions are TEMP")
+                    .help("`CREATE TEMP FUNCTION` keeps a function in this file, and a module shares functions with `CREATE PUBLIC FUNCTION`");
                 return None;
             }
         };

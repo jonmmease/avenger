@@ -1253,7 +1253,7 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
     // The statements of data scripts, and a table that the charts read.
     (
         "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'])",
-        "an EXTERNAL TABLE without TEMP belongs to a data script",
+        "a chart script shares no table, so an EXTERNAL TABLE in it is TEMP",
         "EXTERNAL TABLE",
     ),
     (
@@ -1268,12 +1268,12 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
     ),
     (
         "LOAD DATA INTO t FROM FILES (format = 'CSV', uris = ['t.csv'])",
-        "LOAD DATA without TEMP TABLE belongs to a data script",
+        "a chart script shares no table, so its LOAD DATA loads a TEMP TABLE",
         "t",
     ),
     (
         "CREATE TABLE t AS FROM u",
-        "a table without TEMP belongs to a data script",
+        "a chart script shares no table, so its tables are TEMP",
         "TABLE",
     ),
     // As in GoogleSQL, a recursive set operation is a UNION.
@@ -1335,7 +1335,7 @@ pub const VALIDATED_DATA: &[(&str, &str, &str)] = &[
     ),
     (
         "CREATE AGGREGATE FUNCTION f(x INT64) AS (SUM(x))",
-        "a function of a data script is TEMP",
+        "a data script shares no function, so its functions are TEMP",
         "AGGREGATE FUNCTION",
     ),
     (
