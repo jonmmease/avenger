@@ -167,6 +167,9 @@
 (column_def
   (name) @variable)
 
+(alter_column
+  (name_ref) @variable)
+
 (declare_stmt
   (name) @variable)
 
@@ -276,6 +279,10 @@
     (name_ref) @type))
 
 (load_data_stmt
+  (path
+    (name_ref) @type))
+
+(alter_table_stmt
   (path
     (name_ref) @type))
 
@@ -409,6 +416,7 @@
   "AFTER"
   "AGGREGATE"
   "ALL"
+  "ALTER"
   "AND"
   "ANY"
   "ARRAY"
@@ -422,6 +430,7 @@
   "CALL"
   "CASE"
   "CAST"
+  "COLUMN"
   "COLUMNS"
   "CONSTANT"
   "CORRESPONDING"
