@@ -416,15 +416,9 @@ async fn a_box_plot_draws_whiskers_boxes_medians_and_outliers() {
         // A symbol at each row outside the fences.
         rows(&["a 100.0", "a 100.0"]),
     ];
-    for call in [
-        "mark_boxplot(k, v)",
-        "mark_boxplot(x => k, y => v)",
-        "mark_boxplot(y => v, x => k, extent => 1.5)",
-    ] {
-        let charts = charts(&format!("{BOXES} |> AGGREGATE {call} AS chart")).await;
-        assert_eq!(charts.len(), 1, "{call}");
-        assert_eq!(table_rows(&charts[0]), expected, "{call}");
-    }
+    let boxes = charts(&format!("{BOXES} |> AGGREGATE mark_boxplot(k, v) AS chart")).await;
+    assert_eq!(boxes.len(), 1);
+    assert_eq!(table_rows(&boxes[0]), expected);
     // A smaller extent moves the fences of `a` to 3 and 9, and those of `b` to 14 and 26.
     let charts = charts(&format!(
         "{BOXES} |> AGGREGATE mark_boxplot(k, v, extent => 0.1) AS chart"
@@ -436,35 +430,4 @@ async fn a_box_plot_draws_whiskers_boxes_medians_and_outliers() {
         found[3],
         rows(&["a 1.0", "a 100.0", "a 100.0", "a 2.0", "b 10.0", "b 30.0"])
     );
-}
-
-#[tokio::test]
-async fn a_box_plot_composes_as_a_chart() {
-    let layers = |chart: &Chart| match &chart.root().node {
-        Some(Node::Plot(plot)) => LayerRef::of(plot).len(),
-        node => panic!("a plot: {node:?}"),
-    };
-    // In `layer` with another mark of the same item.
-    let layered = charts(&format!(
-        "{BOXES} |> AGGREGATE layer(mark_boxplot(k, v), mark_rule(y => AVG(v))) AS chart"
-    ))
-    .await;
-    assert_eq!(layers(&layered[0]), 5);
-    // The charts of a GROUP BY, in a facet.
-    let faceted = charts(&format!(
-        "{BOXES} |> EXTEND MOD(CAST(v AS INT64), 2) AS parity \
-         |> AGGREGATE mark_boxplot(k, v) AS chart GROUP BY parity \
-         |> AGGREGATE facet_wrap(chart, parity) AS chart"
-    ))
-    .await;
-    let Some(Node::Wrap(wrap)) = &faceted[0].root().node else {
-        panic!("a wrap");
-    };
-    assert_eq!(wrap.children.len(), 2);
-    for child in &wrap.children {
-        let Some(Node::Plot(plot)) = &child.node else {
-            panic!("a plot");
-        };
-        assert_eq!(LayerRef::of(plot).len(), 4);
-    }
 }

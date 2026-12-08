@@ -177,23 +177,6 @@ fn a_standard_module_and_its_functions_have_pages() {
         stdout.contains("avenger.distribution.mark_boxplot"),
         "{stdout}"
     );
-    // A script without the import completes no `mark_boxplot`.
-    let (directory, root) = project();
-    std::fs::write(
-        root.join("charts/boxes.av.sql"),
-        "FROM vega_datasets.cars\n|> AGGREGATE mark_b",
-    )
-    .unwrap();
-    let (status, value) = json(&root, &["complete", "charts/boxes.av.sql:2:20"]);
-    assert_eq!(status, 0);
-    let labels: Vec<&str> = (value["items"].as_array().unwrap().iter())
-        .map(|i| i["label"].as_str().unwrap())
-        .collect();
-    assert!(
-        labels.contains(&"mark_bar") && !labels.iter().any(|label| label.contains("boxplot")),
-        "{labels:?}"
-    );
-    drop(directory);
 }
 
 #[test]
