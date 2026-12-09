@@ -221,6 +221,21 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "words()",
         ),
         (
+            counter("click_counter(&clicks, id => 'a.b')"),
+            "the `id` of a component's call has no dot, because the ids of its instance's marks and widgets are qualified by the `id` and a dot",
+            "'a.b'",
+        ),
+        (
+            counter("click_counter(&clicks, id => '')"),
+            "the `id` of a component's call is not empty",
+            "''",
+        ),
+        (
+            counter("vconcat(click_counter(&clicks, id => 'one'), click_counter(&clicks, id => 'one'))"),
+            "the calls of the id `one` show one instance, which draws in one place of its chart, and this chart calls it twice: give this call an `id` of its own",
+            "click_counter(&clicks, id => 'one')",
+        ),
+        (
             counter("vconcat(click_counter(&clicks, id => 'one'), click_counter(&clicks, id => 'two'))"),
             "the instances `one` and `two` write `clicks`, and one writer sets a variable: give this call a variable of its own, or the `id` of the other call, as `id => 'one'`, so the two calls show one instance",
             "click_counter(&clicks, id => 'two')",
@@ -231,7 +246,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "clicks",
         ),
         (
-            counter("vconcat(click_counter(&clicks, id => 'one'), click_counter(id => 'one'))"),
+            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(id => 'one') AS chart"),
             "the calls of the id `one` show one instance, and its first call gives `&clicks` at the target `n_clicks`: give this call the target of the first, or an `id` of its own",
             "click_counter(id => 'one')",
         ),
@@ -251,7 +266,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "CREATE TEMP FUNCTION twice(v INT64) AS (v * 2)",
         ),
         (
-            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT vconcat(click_counter(&clicks, color => 'red', id => 'one'), click_counter(&clicks, color => 'blue', id => 'one')) AS chart"),
+            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, color => 'red', id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(&clicks, color => 'blue', id => 'one') AS chart"),
             "the calls of the id `one` show one instance, and its first call gives `color` another value: give this call the value of the first, or an `id` of its own",
             "click_counter(&clicks, color => 'blue', id => 'one')",
         ),
@@ -322,8 +337,8 @@ async fn the_marks_of_two_instances_have_identities_of_their_own() {
 async fn calls_of_one_id_show_one_instance() {
     let text = format!(
         "DECLARE a INT64;\n{CLICK_COUNTER}\n\
-         FROM one_row\n\
-         |> SELECT vconcat(click_counter(&a, id => 'counter'), click_counter(&a, id => 'counter')) AS chart"
+         FROM one_row |> SELECT click_counter(&a, id => 'counter') AS chart;\n\
+         FROM one_row |> SELECT click_counter(&a, id => 'counter') AS chart"
     );
     let analysis = pass::analysis(&text);
     assert!(
@@ -418,4 +433,29 @@ FROM one_row |> SELECT vconcat(timer(&a, id => 'one'), timer(&b, id => 'two')) A
         .collect();
     assert_eq!(rows, ["one.t", "two.t"]);
     chart(text).await;
+}
+
+#[tokio::test]
+async fn the_widgets_of_two_instances_have_ids_of_their_own() {
+    let text = "DECLARE x INT64 DEFAULT 20;
+DECLARE y INT64 DEFAULT 20;
+CREATE TEMP COMPONENT bins_slider(INOUT n INT64) BEGIN
+    FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5, id => 'knob') AS chart;
+END;
+FROM one_row |> SELECT vconcat(bins_slider(&x, id => 'one'), bins_slider(&y, id => 'two')) AS chart";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let names: Vec<&str> = (analysis.widget_variables.iter())
+        .map(|variable| variable.name.as_str())
+        .collect();
+    assert_eq!(names, ["x", "y"]);
+    let chart = chart(text).await;
+    let ids: Vec<String> = (chart.resolve().widgets.iter())
+        .map(|widget| widget.id.clone())
+        .collect();
+    assert_eq!(ids, ["one.knob", "two.knob"]);
 }

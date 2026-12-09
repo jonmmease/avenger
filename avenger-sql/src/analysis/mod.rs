@@ -1642,6 +1642,8 @@ pub(crate) struct Pass<'a> {
     /// The targets of the instances, each with the name of its variable, the instance's id,
     /// and the range of its first call, which `check_variables` checks after the pass.
     component_targets: Vec<component::Target>,
+    /// The calls of the instances, each with its instance and the index of its statement.
+    instance_calls: Vec<(usize, usize, TextRange)>,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -1830,6 +1832,7 @@ impl<'a> Pass<'a> {
             bindings: Vec::new(),
             instance: None,
             component_targets: Vec::new(),
+            instance_calls: Vec::new(),
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),

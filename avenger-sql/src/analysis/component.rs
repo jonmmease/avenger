@@ -506,12 +506,28 @@ impl super::Pass<'_> {
                         return None;
                     };
                     if name.eq_ignore_ascii_case("id") {
-                        if super::expr::literal_string(&expr).is_none() {
-                            self.error(
-                                expr.syntax().text_range(),
-                                "the `id` of a component's call is a string literal",
-                            );
-                            ok = false;
+                        match super::expr::literal_string(&expr) {
+                            None => {
+                                self.error(
+                                    expr.syntax().text_range(),
+                                    "the `id` of a component's call is a string literal",
+                                );
+                                ok = false;
+                            }
+                            // The names of an instance's marks, widgets, and variables are
+                            // qualified by its id and a dot.
+                            Some(id) if id.is_empty() || id.contains('.') => {
+                                self.error(
+                                    expr.syntax().text_range(),
+                                    if id.is_empty() {
+                                        "the `id` of a component's call is not empty"
+                                    } else {
+                                        "the `id` of a component's call has no dot, because the ids of its instance's marks and widgets are qualified by the `id` and a dot"
+                                    },
+                                );
+                                ok = false;
+                            }
+                            Some(_) => {}
                         }
                         continue;
                     }
@@ -881,6 +897,24 @@ impl super::Pass<'_> {
         self.bindings[instance].as_ref()?;
         let definition = self.instance_component(instance)?;
         let view = definition.view()?;
+        // An instance draws in one place of its chart, so a statement calls it once.
+        let statement = self.statement;
+        let twice = (self.instance_calls.iter())
+            .any(|(known, at, call)| *known == instance && *at == statement && *call != range);
+        if twice {
+            let id = &self.instances[instance].id;
+            self.error(
+                range,
+                format!(
+                    "the calls of the id `{id}` show one instance, which draws in one place of \
+                     its chart, and this chart calls it twice: give this call an `id` of its own"
+                ),
+            );
+            return None;
+        }
+        if !(self.instance_calls.iter()).any(|(_, _, call)| *call == range) {
+            self.instance_calls.push((instance, statement, range));
+        }
         let args = self.component_args(&definition, call)?;
         if range != self.instances[instance].range() {
             self.later_call_targets(instance, &definition, &args, range)?;

@@ -2682,6 +2682,65 @@ FROM one_row
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
+/// The calls of one id in two charts of a file show one instance: its body runs once, and the
+/// two charts follow a click on its button.
+#[tokio::test]
+async fn the_calls_of_one_id_in_two_charts_show_one_instance_in_a_live_graph() {
+    let text = "DECLARE clicks INT64;
+CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT FORMAT('count %d', IFNULL(n_clicks, 0)) AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(n)),
+    ) AS chart;
+END;
+FROM one_row |> SELECT click_counter(&clicks, id => 'counter') AS first;
+FROM host |> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar(x => k, y => SUM(v))) AS second";
+    let (_root, project) = one_partition().await;
+    let queries = [
+        run_part(&project, text, "FROM one_row |> SELECT click_counter")
+            .await
+            .unwrap(),
+        run_part(&project, text, "FROM host").await.unwrap(),
+    ];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let counts = |batches: &[RecordBatch]| {
+        let chart = avenger_chart::Chart::from_bytes(chart_bytes(batches)).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("count ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let run = || async {
+        let (clauses, values) = (Default::default(), Default::default());
+        let charts = graph.run(&clauses, &values, None).await.unwrap();
+        charts
+            .iter()
+            .map(|batches| counts(batches))
+            .collect::<Vec<_>>()
+    };
+    let count = |n: &str| Some(format!("count {n}"));
+    assert_eq!(run().await, [count("0"), count("0")]);
+    for frame in clicks_on("counter.button", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(run().await, [count("2"), count("2")]);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
 /// The row of the latest click on the bars of `host`, whose key the scripts select.
 const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";

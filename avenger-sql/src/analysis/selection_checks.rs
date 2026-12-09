@@ -335,9 +335,13 @@ impl Pass<'_> {
             .find(|selection| selection.name.eq_ignore_ascii_case(&name))
             .map(|selection| selection.name.clone());
         let Some(selection) = selection else {
-            // A widget of a variable, once for its range, as a lifted call plans its arguments
-            // again.
-            let known = (self.variable_widgets.iter()).any(|widget| widget.call == range);
+            // A widget of a variable, once for its range in each instance, as a lifted call plans
+            // its arguments again. The id of a widget of an instance is qualified by it, as the
+            // chart of the instance's view qualifies it.
+            let instance = (self.instance).map(|instance| self.instances[instance].id.clone());
+            let known = (self.variable_widgets.iter())
+                .any(|widget| widget.call == range && widget.instance == instance);
+            let id = id.map(|id| self.instance_qualified(&id));
             if let (false, Some(variable), Some(id), Some(kind)) =
                 (known, self.declared_variable(&name), id, kind)
             {
@@ -347,7 +351,7 @@ impl Pass<'_> {
                     kind,
                     call: range,
                     target: at,
-                    instance: (self.instance).map(|instance| self.instances[instance].id.clone()),
+                    instance,
                 });
             }
             return generated;

@@ -157,29 +157,42 @@ impl Chart {
         crate::resolve::resolve_tree(self, tree).expect("a valid chart resolves")
     }
 
-    /// The chart with `component` as the component of each of its layers: the view of the
-    /// instance of a component whose id is `component`, whose marks then have identities
-    /// qualified by it.
+    /// The chart with `component` as the component of each of its layers, and with the id of
+    /// each of its widgets qualified by `component`: the view of the instance of a component
+    /// whose id is `component`, whose marks and widgets then have identities of their own.
     pub fn with_component(mut self, component: &str) -> Self {
+        fn widget(widget: &mut proto::Widget, component: &str) {
+            if !widget.id.is_empty() {
+                widget.id = format!("{component}.{}", widget.id);
+            }
+        }
         fn stamp(node: &mut proto::Node, component: &str) {
             use proto::{node::Node, plot::Coord};
             match &mut node.node {
-                Some(Node::Plot(plot)) => match &mut plot.coord {
-                    Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter_mut())
-                        .for_each(|layer| layer.component = component.to_string()),
-                    Some(Coord::Polar(polar)) => (polar.layers.iter_mut())
-                        .for_each(|layer| layer.component = component.to_string()),
-                    Some(Coord::Geo(geo)) => (geo.layers.iter_mut())
-                        .for_each(|layer| layer.component = component.to_string()),
-                    None => {}
-                },
+                Some(Node::Plot(plot)) => {
+                    (plot.widgets.iter_mut()).for_each(|each| widget(each, component));
+                    match &mut plot.coord {
+                        Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter_mut())
+                            .for_each(|layer| layer.component = component.to_string()),
+                        Some(Coord::Polar(polar)) => (polar.layers.iter_mut())
+                            .for_each(|layer| layer.component = component.to_string()),
+                        Some(Coord::Geo(geo)) => (geo.layers.iter_mut())
+                            .for_each(|layer| layer.component = component.to_string()),
+                        None => {}
+                    }
+                }
+                Some(Node::Widget(leaf)) => {
+                    if let Some(each) = leaf.widget.as_mut() {
+                        widget(each, component);
+                    }
+                }
                 Some(Node::Concat(concat)) => {
                     (concat.children.iter_mut()).for_each(|child| stamp(child, component))
                 }
                 Some(Node::Wrap(wrap)) => {
                     (wrap.children.iter_mut()).for_each(|child| stamp(child, component))
                 }
-                Some(Node::Widget(_)) | Some(Node::Empty(_)) | None => {}
+                Some(Node::Empty(_)) | None => {}
             }
         }
         if let Some(root) = self.message.root.as_mut() {
