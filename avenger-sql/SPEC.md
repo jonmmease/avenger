@@ -434,7 +434,54 @@ FROM penguins
 ```
 
 - A channel of the view that the host does not encode, such as a `color`, takes a scale and a legend of its own. `inverted.<id>` in the body gives the pointer through the host's scales, also in a drag that starts off every mark.
-- A component without a placement draws in a cell of its own, and its call in a `layer` is an error. `placement = 'guide'` is an error.
+
+A component without a placement, or with `placement = 'guide'`, draws in a cell of its own. Its call in a `layer` draws the view in the guide area of the plot instead, as a widget in a `layer` draws, on the side of the call's `orient`, or of `OPTIONS (orient = ...)`, or at the bottom. The guide spans the plot's length, and its thickness is the `height` of its view, or the `width` on the left and the right:
+
+```sql
+DECLARE least FLOAT64 DEFAULT 4000;
+
+CREATE TEMP COMPONENT mass_slider(INOUT v FLOAT64, col FLOAT64)
+OPTIONS (orient = 'bottom')
+BEGIN
+    SET v = IFNULL((
+        FROM avenger.events
+        |> WHERE type IN ('mouse_down', 'cursor_moved') AND inverted.track.x IS NOT NULL
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT ROUND(inverted.track.x / 50) * 50
+    ), v);
+    FROM GROUP ROWS
+    |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
+    |> AGGREGATE layer(
+        mark_rule(
+            x => x(lo, scale => scale(zero => FALSE)),
+            x2 => hi,
+            y => value(0.5),
+            stroke_width => 6,
+            id => 'track',
+        ),
+        mark_symbol(x => v, y => value(0.5), size => 300, id => 'thumb'),
+        height => 40,
+       ) AS chart;
+END;
+
+FROM penguins
+|> AGGREGATE layer(
+    mark_symbol(
+        x => bill_length_mm,
+        y => bill_depth_mm,
+        fill => value(IF(body_mass_g >= least, 'steelblue', 'lightgray')),
+    ),
+    mass_slider(&least, body_mass_g, id => 'mass'),
+   ) AS chart
+```
+
+- A guide draws as a control: no axis, no grid lines, and no border. An `axis` on a position channel of its view is an error when the call is in a `layer`.
+- The positions of a guide have scales of its own, fitted to its marks, also when its call reads the column of the plot's `x`. Its other channels, as a `fill`, take the scales of its plot and fit none of them.
+- A drag that starts on a guide stays with the guide: `inverted.<id>` gives the pointer through the guide's scales, and a pointer past its edge gives the value at the edge.
+- A `layer` of guide components alone is an error, since no plot holds them. A call in an `AGGREGATE` with `GROUP BY` draws a guide in each panel of a later facet, fitted to the rows of its group.
+- A pipe `WHERE` above the call, in its query, that reads a target of the call warns when the view reads the call's rows and the call gives no `domain`, since the filter changes the rows that the view fits as the target moves.
+- `orient` is an option of the call, so a parameter takes another name, as it does for `id`. `orient` on a plot component is an error.
 
 A module holds `CREATE PUBLIC COMPONENT` and `CREATE PRIVATE COMPONENT`. A script calls a public component through an import, as `controls.toggle(...)` after `IMPORT MODULE controls`, or `toggle(...)` after `IMPORT MODULE controls.*`. The body of a module's component reads the items of its module, its private functions among them, and the names that the module's imports bind, and none of the script's.
 

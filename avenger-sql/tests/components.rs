@@ -1495,3 +1495,99 @@ fn a_filter_by_the_target_of_a_call_above_the_call_warns_when_its_view_fits_the_
         assert_eq!(warnings(&query), [], "{query}");
     }
 }
+
+/// A histogram of its rows, in the guide area of its plot.
+const HISTOGRAM: &str = "CREATE TEMP COMPONENT histogram(col FLOAT64)
+BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_bar(x => bin(col), y => COUNT(*), id => 'bars') AS chart;
+END;";
+
+/// Bars of the count of each category of its rows, colored by the category.
+const SWATCHES: &str = "CREATE TEMP COMPONENT swatches(cat STRING)
+BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE COUNT(*) AS n GROUP BY cat
+    |> AGGREGATE mark_bar(x => cat, y => n, fill => cat, id => 'swatch') AS chart;
+END;";
+
+#[tokio::test]
+async fn a_guide_fits_scales_of_its_own_positions_and_shares_the_other_scales_of_its_host() {
+    let plot =
+        "mark_symbol(x => bill_length_mm, y => bill_depth_mm, fill => species, id => 'dots')";
+    let alone = domains(
+        &chart(&format!(
+            "FROM penguins |> AGGREGATE layer({plot}) AS chart"
+        ))
+        .await,
+    );
+    for (component, call) in [
+        (HISTOGRAM, "histogram(body_mass_g, id => 'mass')"),
+        (SWATCHES, "swatches(species, id => 'kinds')"),
+    ] {
+        let joined = domains(
+            &chart(&format!(
+                "{component}\nFROM penguins |> AGGREGATE layer({plot}, {call}) AS chart"
+            ))
+            .await,
+        );
+        // The host keeps each of its domains, and the guide adds a scale of each of its two
+        // positions, and none of its `fill`, which is the host's.
+        for domain in &alone {
+            assert!(joined.contains(domain), "{call}: {domain} in {joined:#?}");
+        }
+        assert_eq!(joined.len(), alone.len() + 2, "{call}: {joined:#?}");
+    }
+}
+
+/// The count of the chart's events, at the right end of a strip above its plot.
+const METER: &str = "CREATE TEMP COMPONENT meter(OUT n INT64)
+OPTIONS (orient = 'top')
+BEGIN
+    SET n = (FROM avenger.events |> AGGREGATE COUNT(*));
+    FROM one_row
+    |> SELECT FORMAT('%d events', IFNULL(n, 0)) AS label
+    |> AGGREGATE mark_text(
+        text => label, x => value(1), y => value(0.5), align => 'right', baseline => 'middle',
+        height => 20, id => 'label') AS chart;
+END;";
+
+#[tokio::test]
+async fn a_guide_of_direct_positions_changes_no_scale_of_its_plot() {
+    let plot = "mark_symbol(x => bill_length_mm, y => body_mass_g, id => 'dots')";
+    let alone = chart(&format!(
+        "FROM penguins |> AGGREGATE layer({plot}) AS chart"
+    ))
+    .await;
+    let joined = chart(&format!(
+        "{METER}\nFROM penguins |> AGGREGATE layer({plot}, meter(id => 'meter')) AS chart"
+    ))
+    .await;
+    assert_eq!(domains(&joined), domains(&alone));
+    let resolved = joined.resolve();
+    let hosts: Vec<Option<usize>> = (resolved.tree.plots.iter()).map(|plot| plot.host).collect();
+    assert_eq!(hosts, [None, Some(0)]);
+}
+
+#[tokio::test]
+async fn a_grouped_call_of_a_guide_draws_a_guide_in_each_panel() {
+    let text = format!(
+        "{HISTOGRAM}\n\
+         FROM penguins\n\
+         |> AGGREGATE layer(\n\
+              mark_symbol(x => bill_length_mm, y => bill_depth_mm, fill => sex),\n\
+              histogram(body_mass_g, id => 'mass')\n\
+            ) AS chart GROUP BY island\n\
+         |> AGGREGATE facet_wrap(chart, island, resolve => resolve(fill => 'independent')) AS chart"
+    );
+    let chart = chart(&text).await;
+    let resolved = chart.resolve();
+    let plots = &resolved.tree.plots;
+    let guides: Vec<usize> = (plots.iter()).filter_map(|plot| plot.host).collect();
+    let hosts: Vec<usize> = (0..plots.len())
+        .filter(|index| plots[*index].host.is_none())
+        .collect();
+    // Each panel holds a guide of its own, which its marks fit.
+    assert_eq!(hosts.len(), 3, "{guides:?}");
+    assert_eq!(guides, hosts);
+}
