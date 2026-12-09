@@ -834,9 +834,10 @@ impl Analysis {
     /// The variables and the tables with a schedule of `statements`, one for each `DECLARE`,
     /// each `SET`, and each table, in their order. A variable has its value, evaluated in
     /// `ctx` with the values before it bound, or the value of `overrides` for a variable that
-    /// it names. A table has the rows of one run of its query, which reads no row of a tick
-    /// before, and the plans after it read those rows. The plans read `tables` in place of the
-    /// placeholders of the script's own tables of files.
+    /// it names. A `DEFAULT`, which a host computes once, reads the values that the variables
+    /// before it have without `overrides`. A table has the rows of one run of its query, which
+    /// reads no row of a tick before, and the plans after it read those rows. The plans read
+    /// `tables` in place of the placeholders of the script's own tables of files.
     ///
     /// The run is the first tick of the script, so a statement with a schedule runs only
     /// when [`Every::runs_first`] holds for it and its condition `enabled` is true, with the
@@ -857,12 +858,18 @@ impl Analysis {
         // The values of the statement at hand, which the plans after the statement read: the
         // values of one `SET` of several variables all read the values before the statement.
         let mut assigned: Vec<(String, ScalarValue)> = Vec::new();
+        // The values and the assigned values that the variables have without `overrides`, which
+        // a `DEFAULT` reads, by their placeholders, and the last of each variable, by its name.
+        let mut initial: std::collections::HashMap<String, ScalarValue> = Default::default();
+        let mut initial_assigned: Vec<(String, ScalarValue)> = Vec::new();
+        let mut initial_last: std::collections::HashMap<String, ScalarValue> = Default::default();
         let mut at = None;
         // Whether the statement at hand is enabled, which its plans share.
         let mut on = true;
         for statement in statements {
             if at != Some(statement.range) {
                 values.extend(assigned.drain(..));
+                initial.extend(initial_assigned.drain(..));
                 at = Some(statement.range);
                 on = match &statement.plan {
                     StatementPlan::Variable {
@@ -919,24 +926,31 @@ impl Analysis {
                         _ => None,
                     })
                     .filter(|_| waits);
-                let value = match (overrides.get(name), before) {
-                    (Some(value), _) => value.clone(),
-                    (None, Some(before)) => before.cast_to(plan.schema().field(0).data_type())?,
-                    (None, None) => {
-                        let bound = with_rows(&plan, &held)?;
-                        let bound = bound.with_param_values(param_values(&values))?;
-                        let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
-                        match batches.iter().find(|batch| batch.num_rows() > 0) {
-                            Some(batch) => ScalarValue::try_from_array(batch.column(0), 0)?,
-                            None => ScalarValue::try_from(plan.schema().field(0).data_type())?,
-                        }
+                let held_plan = with_rows(&plan, &held)?;
+                // The value without `overrides`, when they could change it.
+                let unchanged = match overrides.is_empty() {
+                    true => None,
+                    false => {
+                        let before = initial_last.get(name).filter(|_| waits);
+                        Some(one_value(&held_plan, before, &initial, ctx).await?)
                     }
                 };
-                assigned.push((id.clone(), value.clone()));
-                if every.is_none() {
-                    // The value of the tick before, before the first tick of a schedule.
-                    assigned.push((previous_id(name), value.clone()));
+                let value = match (overrides.get(name), &unchanged) {
+                    (Some(value), _) => value.clone(),
+                    (None, Some(unchanged)) if *default => unchanged.clone(),
+                    (None, _) => one_value(&held_plan, before, &values, ctx).await?,
+                };
+                let unchanged = unchanged.unwrap_or_else(|| value.clone());
+                for (assigned, value) in
+                    [(&mut assigned, &value), (&mut initial_assigned, &unchanged)]
+                {
+                    assigned.push((id.clone(), value.clone()));
+                    if every.is_none() {
+                        // The value of the tick before, before the first tick of a schedule.
+                        assigned.push((previous_id(name), value.clone()));
+                    }
                 }
+                initial_last.insert(name.clone(), unchanged);
                 variables.push(Bound::Variable(PlannedVariable {
                     name: name.clone(),
                     id: id.clone(),
@@ -1144,6 +1158,28 @@ impl Bound {
             }
         }
         (variables, tables)
+    }
+}
+
+/// The value of the variable whose plan is `plan`, of one row and one column: `before`, the
+/// value that the variable has before a `SET` that does not run, or the value of `plan` with the
+/// values `values` of the variables, in `ctx`, which is null for a plan without a row.
+async fn one_value(
+    plan: &LogicalPlan,
+    before: Option<&datafusion::scalar::ScalarValue>,
+    values: &std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
+    ctx: &datafusion::prelude::SessionContext,
+) -> datafusion::common::Result<datafusion::scalar::ScalarValue> {
+    use datafusion::scalar::ScalarValue;
+    let ty = plan.schema().field(0).data_type();
+    if let Some(before) = before {
+        return before.cast_to(ty);
+    }
+    let bound = plan.clone().with_param_values(param_values(values))?;
+    let batches = ctx.execute_logical_plan(bound).await?.collect().await?;
+    match batches.iter().find(|batch| batch.num_rows() > 0) {
+        Some(batch) => ScalarValue::try_from_array(batch.column(0), 0),
+        None => ScalarValue::try_from(ty),
     }
 }
 
