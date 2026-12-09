@@ -578,3 +578,25 @@ async fn a_role_that_is_empty_or_holds_a_dot_is_an_error_of_its_call() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_mark_call_that_is_not_interactive_sets_its_layers_flag() {
+    for (option, interactive) in [
+        ("", None),
+        (", interactive => TRUE", Some(true)),
+        (", interactive => FALSE", Some(false)),
+    ] {
+        let query = format!(
+            "{PENGUINS} |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm{option}) \
+             AS chart"
+        );
+        let chart = chart(&query).await;
+        let Some(proto::node::Node::Plot(plot)) = &chart.root().node else {
+            panic!("a plot");
+        };
+        let Some(proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+            panic!("a Cartesian plot");
+        };
+        assert_eq!(cartesian.layers[0].interactive, interactive, "{query}");
+    }
+}
