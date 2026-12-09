@@ -233,6 +233,21 @@ FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
             "{exclude}"
         );
     }
+    // A statement above the instance's call names it too.
+    let above = script("TRUE")
+        .replace(
+            "CREATE TEMP TABLE controls",
+            "CREATE TEMP TABLE counted AS (\n  FROM penguins |> WHERE selected(f, exclude => 'mass') |> AGGREGATE COUNT(*) AS n\n);\nCREATE TEMP TABLE controls",
+        )
+        .replace(
+            "FROM penguins |> WHERE TRUE |> AGGREGATE COUNT(*) AS n",
+            "FROM counted",
+        );
+    assert_eq!(
+        value(&above, &[("f", mass(3000.0, 4000.0))]).await,
+        "344",
+        "{above}"
+    );
 }
 
 #[tokio::test]

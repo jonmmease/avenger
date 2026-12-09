@@ -902,3 +902,140 @@ fn a_restyle_by_a_selection_of_two_columns_in_the_view_of_a_component_is_an_erro
         );
     }
 }
+
+/// A module of a button that counts its clicks into its target, whose text a private function
+/// of the module gives, and a private component.
+const WIDGETS: &str = "MODULE widgets;
+CREATE PRIVATE FUNCTION label(n INT64) AS (CONCAT('clicks: ', CAST(n AS STRING)));
+CREATE PUBLIC COMPONENT counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT label(n_clicks) AS text
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => text),
+    ) AS chart;
+END;
+CREATE PRIVATE COMPONENT hidden()
+BEGIN
+    FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart;
+END;
+";
+
+/// The catalog of the tests with the module `widgets`.
+fn widgets_catalog() -> avenger_sql::catalog::MemoryCatalog {
+    pass::catalog().with_module(&["widgets"], WIDGETS)
+}
+
+#[tokio::test]
+async fn a_script_calls_the_public_component_of_a_module_that_it_imports() {
+    let calls = [
+        "DECLARE clicks INT64;\nIMPORT MODULE widgets;\nFROM one_row |> SELECT widgets.counter(&clicks) AS chart",
+        "DECLARE clicks INT64;\nIMPORT MODULE widgets AS w;\nFROM one_row |> SELECT w.counter(&clicks) AS chart",
+        "DECLARE clicks INT64;\nIMPORT MODULE widgets.*;\nFROM one_row |> SELECT counter(&clicks) AS chart",
+        "DECLARE clicks INT64;\nIMPORT MODULE widgets.counter AS clicker;\nFROM one_row |> SELECT clicker(&clicks) AS chart",
+    ];
+    for text in calls {
+        let batches = pass::run_in(&pass::session(), &widgets_catalog(), text)
+            .await
+            .unwrap_or_else(|errors| panic!("{text}: {errors:?}"));
+        let charts = charts_of(&batches);
+        assert_eq!(charts.len(), 1, "{text}");
+        assert!(
+            tables(&charts[0])
+                .iter()
+                .any(|table| table.contains("clicks: 0")),
+            "{text}: {:#?}",
+            tables(&charts[0])
+        );
+    }
+}
+
+#[test]
+fn a_body_of_a_component_of_a_module_reads_the_names_of_its_module_and_none_of_the_script() {
+    let module =
+        |body: &str| format!("MODULE probes;\nCREATE PUBLIC COMPONENT probe() BEGIN {body} END;\n");
+    let cases: Vec<(String, &str, &str)> = vec![
+        (
+            module("FROM one_row |> AGGREGATE mark_text(text => CAST(shown AS STRING)) AS chart;"),
+            "DECLARE shown INT64 DEFAULT 1;\nIMPORT MODULE probes;\nFROM one_row |> SELECT probes.probe() AS chart",
+            "In probe: Unrecognized name: shown",
+        ),
+        (
+            module("FROM words |> AGGREGATE mark_text(text => word) AS chart;"),
+            "IMPORT MODULE probes;\nCREATE TEMP TABLE words AS (FROM UNNEST(['a']) AS word);\nFROM one_row |> SELECT probes.probe() AS chart",
+            "In probe: Table not found: words",
+        ),
+        (
+            module("FROM one_row |> AGGREGATE mark_text(text => shout('a')) AS chart;"),
+            "IMPORT MODULE probes;\nCREATE TEMP FUNCTION shout(s STRING) AS (UPPER(s));\nFROM one_row |> SELECT probes.probe() AS chart",
+            "In probe: Function not found: shout",
+        ),
+        (
+            WIDGETS.to_string(),
+            "IMPORT MODULE widgets;\nFROM one_row |> SELECT widgets.hidden() AS chart",
+            "`hidden` is private to the module `widgets`",
+        ),
+        (
+            WIDGETS.to_string(),
+            "IMPORT MODULE widgets.*;\nFROM one_row |> SELECT hidden() AS chart",
+            "`hidden` is private to the module `widgets`",
+        ),
+        // A bare name of a component of a module that no import binds.
+        (
+            WIDGETS.to_string(),
+            "IMPORT MODULE widgets;\nFROM one_row |> SELECT counter() AS chart",
+            "Function not found: counter",
+        ),
+    ];
+    for (module_text, script, want) in cases {
+        let name = if module_text.starts_with("MODULE widgets") {
+            "widgets"
+        } else {
+            "probes"
+        };
+        let catalog = pass::catalog().with_module(&[name], &module_text);
+        let analysis = pass::analysis_in(&catalog, script);
+        let messages: Vec<String> = (analysis.diagnostics.iter())
+            .map(|diagnostic| format!("{} [{:?}]", diagnostic.message, diagnostic.help))
+            .collect();
+        assert!(
+            messages.iter().any(|message| message.contains(want)),
+            "{script}: {messages:?}"
+        );
+    }
+}
+
+/// A module of a strip of the values of a row parameter.
+const STRIPS: &str = "MODULE strips;
+CREATE PUBLIC COMPONENT strip(v FLOAT64)
+BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_symbol(x => v, y => value(0.5), id => 'dots') AS chart;
+END;
+";
+
+#[tokio::test]
+async fn the_arguments_of_the_row_parameters_of_a_component_of_a_module_read_the_names_of_the_script(
+) {
+    let catalog = pass::catalog().with_module(&["strips"], STRIPS);
+    let text = "IMPORT MODULE strips;
+CREATE TEMP FUNCTION twice(x FLOAT64) AS (x * 2);
+FROM penguins |> AGGREGATE strips.strip(twice(body_mass_g), id => 'mass') AS chart";
+    let batches = pass::run_in(&pass::session(), &catalog, text)
+        .await
+        .unwrap_or_else(|errors| panic!("{text}: {errors:?}"));
+    let charts = charts_of(&batches);
+    assert!(
+        tables(&charts[0])
+            .iter()
+            .any(|table| table.contains("8400")),
+        "{:#?}",
+        tables(&charts[0])
+    );
+}

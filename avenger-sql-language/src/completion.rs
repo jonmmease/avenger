@@ -1043,10 +1043,10 @@ impl Document {
         let called = self.called(&call);
         let contextual = called.as_ref().is_some_and(|called| called.fills.is_some());
         let temporary = (!contextual)
-            .then(|| temporary_function(&self.root(), &callee(&call)?, end))
+            .then(|| crate::signature::temporary_header(&self.root(), &callee(&call)?, end))
             .flatten();
-        if let Some(create) = temporary {
-            for item in sql_parameters(&create, &list, end) {
+        if let Some(header) = temporary {
+            for item in sql_parameters(&header, &list, end) {
                 items.push(item);
             }
             return;
@@ -1376,15 +1376,15 @@ fn named_before(list: &ast::ArgList, end: Offset) -> HashSet<String> {
         .collect()
 }
 
-/// `name => ` for each parameter of the function that `create` defines, which a call can name,
-/// and that the arguments of `list` before `end` have not named.
+/// `name => ` for each parameter of `header`, the header of a function or of a component, which
+/// a call can name, and that the arguments of `list` before `end` have not named.
 pub(crate) fn sql_parameters(
-    create: &ast::CreateFunctionStmt,
+    header: &crate::signature::Header,
     list: &ast::ArgList,
     end: Offset,
 ) -> Vec<CompletionItem> {
     let named = named_before(list, end);
-    (create.param_list().iter())
+    (header.params.iter())
         .flat_map(|list| list.parameters())
         .filter_map(|parameter| {
             let name = parameter.name()?.text()?;

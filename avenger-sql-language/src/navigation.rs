@@ -58,7 +58,10 @@ impl Key {
             Definition::Variable { definition, .. } | Definition::Selection { definition, .. } => {
                 Key::Variable((*definition)?)
             }
-            Definition::Function { definition, .. } => Key::Function((*definition)?),
+            // A component and a function share the names of calls.
+            Definition::Function { definition, .. } | Definition::Component { definition, .. } => {
+                Key::Function((*definition)?)
+            }
             Definition::Field { .. }
             | Definition::Table { .. }
             | Definition::Module { .. }
@@ -115,8 +118,9 @@ impl Document {
     }
 
     /// The range of the name at `offset` when a rename can change it: an alias of a column or a
-    /// range variable, a variable of a `DECLARE`, a pipe `WITH` name, a temporary table, or a
-    /// temporary function. Otherwise the reason that it cannot, which an editor shows.
+    /// range variable, a variable of a `DECLARE`, a pipe `WITH` name, a temporary table, a
+    /// temporary function, or a component of the script. Otherwise the reason that it cannot,
+    /// which an editor shows.
     pub fn prepare_rename(&self, offset: Offset) -> Result<TextRange, String> {
         let root = self.root();
         let offset = self.clamp(offset);
@@ -151,6 +155,7 @@ impl Document {
             Definition::Module { .. } => "A module has no rename",
             Definition::Field { .. } => "A field of a struct has no rename",
             Definition::Function { .. } => "A function of the library or of a module has no rename",
+            Definition::Component { .. } => "A component of a module renames in its module",
             _ => "The name has no definition in the script",
         }
         .to_string())
@@ -397,7 +402,9 @@ fn defining_name(root: &SyntaxNode, range: TextRange) -> bool {
             .is_some_and(|parent| {
                 matches!(
                     parent.kind(),
-                    SyntaxKind::CREATE_TABLE_STMT | SyntaxKind::CREATE_FUNCTION_STMT
+                    SyntaxKind::CREATE_TABLE_STMT
+                        | SyntaxKind::CREATE_FUNCTION_STMT
+                        | SyntaxKind::CREATE_COMPONENT_STMT
                 )
             })
 }

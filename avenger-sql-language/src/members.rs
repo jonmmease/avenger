@@ -1,13 +1,13 @@
-//! The members of a project's modules: a module's `CREATE PUBLIC` functions and constants, which a
-//! script, a cell, or another module reaches by a qualified name after it imports the module, as
-//! `weather.warm` after `IMPORT MODULE weather`, or by a bare name that an import of the member or
-//! of all of the module's members binds, as `warm` after `IMPORT MODULE weather.warm` or
-//! `IMPORT MODULE weather.*`. The qualifier is the import's alias, or the last name of the
-//! module's path without one, and the member is the public statement of its name in the file of
-//! the module that defines it, which can be a module whose members a public import of the
-//! imported module gives. Definition, hover, signature help, completion, references, and rename
-//! read the one resolution here, so they agree. Completion, and signature help of a call, read
-//! the members of a standard module from its text too, as `stack.stack` after
+//! The members of a project's modules: a module's `CREATE PUBLIC` functions, components, and
+//! constants, which a script, a cell, or another module reaches by a qualified name after it
+//! imports the module, as `weather.warm` after `IMPORT MODULE weather`, or by a bare name that an
+//! import of the member or of all of the module's members binds, as `warm` after
+//! `IMPORT MODULE weather.warm` or `IMPORT MODULE weather.*`. The qualifier is the import's alias,
+//! or the last name of the module's path without one, and the member is the public statement of its
+//! name in the file of the module that defines it, which can be a module whose members a public
+//! import of the imported module gives. Definition, hover, signature help, completion, references,
+//! and rename read the one resolution here, so they agree. Completion, and signature help of a
+//! call, read the members of a standard module from its text too, as `stack.stack` after
 //! `IMPORT MODULE avenger.stack`.
 
 use std::collections::BTreeMap;
@@ -29,11 +29,11 @@ use crate::{
         argument_list, member_sort, merge, sql_parameters, CompletionItem, CompletionKind,
         Completions,
     },
-    hover::{create_header, describe, parameter_notes, typed, Hover},
+    hover::{component_header, create_header, describe, parameter_notes, typed, Hover},
     navigation::check_name,
     project::{FileRole, ProjectLink, ProjectReference},
     quote,
-    signature::{call_at, function_help, SignatureHelp},
+    signature::{call_at, function_help, Header, SignatureHelp},
     token_before, trimmed, Document, Offset, Project,
 };
 
@@ -41,6 +41,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) enum Statement {
     Function(ast::CreateFunctionStmt),
+    Component(ast::CreateComponentStmt),
     Constant(ast::CreateConstantStmt),
 }
 
@@ -140,6 +141,11 @@ fn module_members(root: &SyntaxNode) -> Vec<Member> {
                 Statement::Function(create.clone()),
                 create.scope_kind(),
             ),
+            ast::Stmt::CreateComponentStmt(create) => member(
+                create.name_path(),
+                Statement::Component(create.clone()),
+                create.scope_kind(),
+            ),
             ast::Stmt::CreateConstantStmt(create) => member(
                 create.name_path(),
                 Statement::Constant(create.clone()),
@@ -192,6 +198,7 @@ fn local_uses(document: &Document, member: &Member) -> Vec<TextRange> {
             SyntaxKind::TVF_SOURCE,
             SyntaxKind::PIPE_CALL,
         ],
+        Statement::Component(_) => &[SyntaxKind::CALL_EXPR],
         Statement::Constant(_) => &[SyntaxKind::PATH_EXPR],
     };
     (document.root().descendants())
@@ -250,26 +257,24 @@ impl Project {
             .find(|member| member.public && member.name.eq_ignore_ascii_case(&item.name))
     }
 
-    /// The `CREATE` of the public function `item`, of a standard module or of the project's.
-    fn member_function(&self, item: &ModuleItem) -> Option<ast::CreateFunctionStmt> {
+    /// The header of the public function or component `item`, of a standard module or of the
+    /// project's.
+    fn member_header(&self, item: &ModuleItem) -> Option<Header> {
         match self.exported_member(item)?.statement {
-            Statement::Function(create) => Some(create),
+            Statement::Function(create) => Some(Header::from(&create)),
+            Statement::Component(create) => Some(Header::from(&create)),
             Statement::Constant(_) => None,
         }
     }
 
-    /// The `CREATE` of the module's function that the call `call` names, by a qualified name or
-    /// by a bare name that an import binds.
-    fn called_member(
-        &self,
-        document: &Document,
-        call: &SyntaxNode,
-    ) -> Option<ast::CreateFunctionStmt> {
+    /// The header of the module's function or component that the call `call` names, by a
+    /// qualified name or by a bare name that an import binds.
+    fn called_member(&self, document: &Document, call: &SyntaxNode) -> Option<Header> {
         let path = call.children().find_map(ast::Path::cast)?;
         let start = path.syntax().text_range().start();
         let qualified = (self.qualified_names(document).into_iter())
             .find(|qualified| qualified.start() == start)?;
-        self.member_function(&qualified.reaches)
+        self.member_header(&qualified.reaches)
     }
 
     /// The names of `document` that reach members of modules, in the order of its text: a call
@@ -287,6 +292,9 @@ impl Project {
         let item_at =
             |range: TextRange| match model.name_at(range.start()).map(|name| &name.definition) {
                 Some(Definition::Function {
+                    item: Some(item), ..
+                })
+                | Some(Definition::Component {
                     item: Some(item), ..
                 })
                 | Some(Definition::Constant {
@@ -456,6 +464,11 @@ impl Project {
                 create.syntax().clone(),
                 create.options(),
             ),
+            Statement::Component(create) => (
+                component_header(create).unwrap_or_else(|| member.name.clone()),
+                create.syntax().clone(),
+                create.options(),
+            ),
             // A constant's path as the name writes it, with the type of its value, and not the
             // value, which can be long.
             Statement::Constant(create) => {
@@ -474,6 +487,7 @@ impl Project {
         };
         let kind = match &member.statement {
             Statement::Function(_) => "A function",
+            Statement::Component(_) => "A component",
             Statement::Constant(_) => "A constant",
         };
         let mut markdown = format!("```googlesql\n{header}\n```");
@@ -612,6 +626,12 @@ impl Project {
                 let header = create_header(create);
                 (CompletionKind::Function(role), header, create.options())
             }
+            // A call of a component gives one chart, where a scalar function's value goes.
+            Statement::Component(create) => (
+                CompletionKind::Function(FunctionRole::Scalar),
+                component_header(create).unwrap_or_else(|| member.name.clone()),
+                create.options(),
+            ),
             Statement::Constant(constant) => (
                 CompletionKind::Constant,
                 format!("CONSTANT {}", member.name),
@@ -836,6 +856,7 @@ impl Project {
         if let Some(other) = collision {
             let kind = match other.statement {
                 Statement::Function(_) => "function",
+                Statement::Component(_) => "component",
                 Statement::Constant(_) => "constant",
             };
             return Err(format!(

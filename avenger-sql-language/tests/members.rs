@@ -501,3 +501,132 @@ fn a_module_s_own_member_hides_a_name_of_its_public_import_of_all_members() {
         .collect();
     assert_eq!(labels, ["freezing", "cold", "warm"]);
 }
+
+const CONTROLS: &str = "modules/controls.av.sqlm";
+const COUNTERS: &str = "charts/counters.av.sql";
+
+const CONTROLS_TEXT: &str = "MODULE controls;
+
+-- A button that counts its clicks.
+CREATE PUBLIC COMPONENT counter(
+    OUT n_clicks INT64,
+    color STRING DEFAULT 'steelblue' NOT AGGREGATE,
+)
+OPTIONS (description = 'Counts the clicks of a button')
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), fill => value(color), id => 'button') AS chart;
+END;
+";
+
+const COUNTERS_TEXT: &str = "DECLARE clicks INT64;
+DECLARE more INT64;
+IMPORT MODULE controls AS c;
+IMPORT MODULE controls.*;
+FROM one_row
+|> SELECT vconcat(c.counter(&clicks, id => 'first'), counter(&more, color => 'red', id => 'second')) AS chart
+";
+
+/// The project of `project`, with the module `controls` of a component and a script that calls
+/// it by a qualified name and by a bare name.
+fn component_project() -> Project {
+    let mut project = project();
+    let controls = FileRole::Module {
+        names: vec!["controls".to_string()],
+    };
+    project.add(CONTROLS, controls, CONTROLS_TEXT);
+    project.add(COUNTERS, FileRole::Chart, COUNTERS_TEXT);
+    project
+}
+
+#[test]
+fn the_component_of_a_module_takes_definition_hover_signature_help_completion_references_and_rename(
+) {
+    let project = component_project();
+    for path in [CONTROLS, COUNTERS] {
+        let errors: Vec<String> = (project.diagnostics(path).into_iter())
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        assert!(errors.is_empty(), "{path}: {errors:?}");
+    }
+    let name = range(&project, CONTROLS, "counter", 0);
+    // A qualified name and a bare name go to the component's name in its module.
+    for (needle, delta) in [("c.counter", 2), ("counter(&more", 1)] {
+        let link = (project.definition(COUNTERS, at(&project, COUNTERS, needle, 0, delta)))
+            .unwrap_or_else(|| panic!("{needle}"));
+        assert_eq!(
+            (link.path.as_str(), link.target),
+            (CONTROLS, name),
+            "{needle}"
+        );
+    }
+    let hover = project
+        .hover(COUNTERS, at(&project, COUNTERS, "c.counter", 0, 3))
+        .unwrap();
+    for part in [
+        "CREATE PUBLIC COMPONENT counter( OUT n_clicks INT64,",
+        "Counts the clicks of a button",
+        "A component of the module `controls`",
+        "A button that counts its clicks.",
+    ] {
+        assert!(hover.markdown.contains(part), "{part}: {}", hover.markdown);
+    }
+    let help = project
+        .signature_help(COUNTERS, at(&project, COUNTERS, "red'", 0, 0))
+        .unwrap();
+    let signature = &help.signatures[0];
+    assert_eq!(
+        signature.label,
+        "counter(OUT n_clicks INT64, color STRING DEFAULT 'steelblue' NOT AGGREGATE)"
+    );
+    let parameter = &signature.parameters[signature.active_parameter.unwrap()];
+    assert!(signature.label[parameter.range.clone()].starts_with("color STRING"));
+    // The references from the module: its name and each call.
+    let references: Vec<(String, TextRange)> = (project
+        .references(CONTROLS, name.start() + Offset::from(1))
+        .into_iter())
+    .map(|reference| (reference.path, reference.range))
+    .collect();
+    assert!(
+        references.contains(&(
+            COUNTERS.to_string(),
+            range(&project, COUNTERS, "counter", 0)
+        )) && references.contains(&(
+            COUNTERS.to_string(),
+            range(&project, COUNTERS, "counter", 1)
+        )),
+        "{references:?}"
+    );
+    let edits = project
+        .rename(COUNTERS, at(&project, COUNTERS, "c.counter", 0, 3), "tally")
+        .unwrap();
+    assert!(
+        edits.contains_key(CONTROLS) && edits.contains_key(COUNTERS),
+        "{edits:?}"
+    );
+}
+
+#[test]
+fn a_qualifier_completes_the_component_of_its_module_and_a_call_its_parameters() {
+    let mut project = component_project();
+    let typing = "DECLARE clicks INT64;\nIMPORT MODULE controls AS c;\nFROM one_row\n|> SELECT c.counter(&clicks, ) AS chart\n|> SELECT c.\n";
+    project.add(TYPING, FileRole::Chart, typing);
+    let offset = at(&project, TYPING, "c.\n", 0, "c.".len());
+    let labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(labels, ["counter"]);
+    let needle = "c.counter(&clicks, ";
+    let offset = at(&project, TYPING, needle, 0, needle.len());
+    let parameters: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .filter(|item| item.kind == CompletionKind::Parameter)
+        .map(|item| item.label)
+        .collect();
+    assert!(parameters.contains(&"color".to_string()), "{parameters:?}");
+}

@@ -200,6 +200,27 @@ impl Document {
                     markdown
                 }
             },
+            Definition::Component {
+                name: component_name,
+                definition,
+                description,
+                ..
+            } => {
+                let create = (definition.as_ref())
+                    .and_then(|definition| node_at(&root, *definition, SyntaxKind::PATH))
+                    .and_then(|path| path.parent())
+                    .and_then(ast::CreateComponentStmt::cast);
+                let header = (create.as_ref())
+                    .and_then(component_header)
+                    .unwrap_or_else(|| component_name.clone());
+                let mut markdown = format!("```googlesql\n{header}\n```");
+                describe(&mut markdown, description.as_deref());
+                markdown.push_str(match definition {
+                    Some(_) => "\n\nA component of the script, whose call shows an instance of it.",
+                    None => "\n\nA component of a module, whose call shows an instance of it.",
+                });
+                markdown
+            }
         };
         Some(Hover {
             range: name.range,
@@ -431,7 +452,6 @@ fn call_range(root: &SyntaxNode, range: TextRange) -> Option<TextRange> {
     .then(|| call.text_range())
 }
 
-/// The text of a `CREATE FUNCTION` before its body, on one line.
 /// Adds to `markdown` what a call of a function of the script does in a mark's channel: the window
 /// of a mark call, `mark_window`, that a call of a window function without `OVER` takes, and the
 /// parameter, `mark_title`, whose argument titles a call.
@@ -448,6 +468,16 @@ fn mark_notes(markdown: &mut String, mark_window: Option<&str>, mark_title: Opti
     }
 }
 
+/// The header of a component: the text of its `CREATE` before its body, with its whitespace
+/// collapsed.
+pub(crate) fn component_header(create: &ast::CreateComponentStmt) -> Option<String> {
+    let start = create.syntax().text_range().start();
+    let end = create.component_body()?.syntax().text_range().start();
+    let text = create.syntax().text().to_string();
+    Some(crate::collapse(&text[..usize::from(end - start)]))
+}
+
+/// The text of a `CREATE FUNCTION` before its body, on one line.
 pub(crate) fn create_header(create: &ast::CreateFunctionStmt) -> String {
     let text = create.syntax().to_string();
     let start = create.syntax().text_range().start();

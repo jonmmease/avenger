@@ -78,6 +78,24 @@ pub(crate) struct Component {
     pub body: ast::ComponentBody,
     /// The range of the name that its `CREATE` writes.
     pub definition: TextRange,
+    /// The key of the import of its module, or `None` for a component of the script.
+    pub module: Option<String>,
+    /// Whether the importers of its module call it, by `CREATE PUBLIC COMPONENT`.
+    pub public: bool,
+    /// The `description` of its `OPTIONS`.
+    pub description: Option<String>,
+}
+
+impl super::script::ScopeItem for Component {
+    fn module_key(&self) -> Option<&str> {
+        self.module.as_deref()
+    }
+    fn item_name(&self) -> &str {
+        &self.name
+    }
+    fn is_public(&self) -> bool {
+        self.public
+    }
 }
 
 impl Component {
@@ -102,10 +120,95 @@ pub(crate) fn body_statements(body: &ast::ComponentBody) -> Vec<ast::Stmt> {
 #[derive(Clone, Debug)]
 pub(crate) struct Instance {
     pub id: String,
-    /// The name of the component, as the first call writes it.
+    /// The name of the component, as its `CREATE` writes it.
     pub component: String,
+    /// The path of the first call, as `brush` or `charts.brush`.
+    pub path: Vec<String>,
     /// The first call of the instance, whose arguments bind its parameters.
     pub call: ast::CallExpr,
+    /// The body of the component that the path names, as the text of its `CREATE` reads before
+    /// the pass.
+    pub body: Option<ast::ComponentBody>,
+    /// The component that the head finds for the path, in the scope of the script.
+    pub definition: Option<Component>,
+}
+
+/// A component that a call of the script names by `path`: one of the script, by its own name,
+/// or one that an import of the script binds, which the texts of the catalog's modules give
+/// before the pass plans the imports.
+#[derive(Clone, Debug)]
+pub(super) struct Callable {
+    pub path: Vec<String>,
+    pub create: ast::CreateComponentStmt,
+}
+
+/// The `CREATE ... COMPONENT` named `name` of the text of a module.
+fn module_component(text: &str, name: &str) -> Option<ast::CreateComponentStmt> {
+    let module = avenger_sql_syntax::parse_module(text).module()?;
+    module.stmts().find_map(|stmt| match stmt {
+        ast::Stmt::CreateComponentStmt(create)
+            if create_name(&create).is_some_and(|known| known.eq_ignore_ascii_case(name)) =>
+        {
+            Some(create)
+        }
+        _ => None,
+    })
+}
+
+/// The name that the `CREATE` of a component writes.
+fn create_name(create: &ast::CreateComponentStmt) -> Option<String> {
+    create.name_path()?.names()?.pop()
+}
+
+/// The components that the calls of `stmts` name: the script's own, then those that its imports
+/// bind, from the texts that `modules` gives: with `.*` or for one item, by the names that the
+/// import binds, and for an import of a module, by its alias and the name that the module gives
+/// its importers.
+pub(super) fn callables(
+    stmts: &[ast::Stmt],
+    modules: &dyn Fn(&[String]) -> Option<String>,
+) -> Vec<Callable> {
+    let mut found: Vec<Callable> = (stmts.iter())
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateComponentStmt(create) => Some(Callable {
+                path: vec![create_name(create)?],
+                create: create.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    let component = |export: &crate::catalog::Export| {
+        module_component(&modules(&export.item.module)?, &export.item.name)
+    };
+    for stmt in stmts {
+        let ast::Stmt::ImportStmt(import) = stmt else {
+            continue;
+        };
+        let Some(names) = import.path().and_then(|path| path.names()) else {
+            continue;
+        };
+        if import.star().is_none() && modules(&names).is_some() {
+            let alias = super::script::import_alias(import, &names);
+            for export in crate::catalog::module_exports(&names, modules) {
+                if let Some(create) = component(&export) {
+                    found.push(Callable {
+                        path: vec![alias.clone(), export.name],
+                        create,
+                    });
+                }
+            }
+            continue;
+        }
+        for export in crate::catalog::import_exports(import, modules) {
+            if let Some(create) = component(&export) {
+                found.push(Callable {
+                    path: vec![export.name],
+                    create,
+                });
+            }
+        }
+    }
+    found
 }
 
 impl Instance {
@@ -163,29 +266,43 @@ pub(super) fn called<'n>(call: &ast::CallExpr, names: &'n [String]) -> Option<&'
     names.iter().find(|known| known.eq_ignore_ascii_case(name))
 }
 
-/// The instances of the calls of the components of `stmts`, in the order of their first calls,
-/// and the entries of the statement loop, which put each instance's head and body above the
-/// first statement that calls it.
-pub(super) fn instances(stmts: &[ast::Stmt]) -> (Vec<Instance>, Vec<Entry>) {
-    let names: Vec<String> = (stmts.iter())
-        .filter_map(|stmt| match stmt {
-            ast::Stmt::CreateComponentStmt(create) => create.name_path()?.names()?.pop(),
-            _ => None,
-        })
-        .collect();
+/// The callable of `callables` that `call` calls, the first of its path.
+fn called_component<'c>(call: &ast::CallExpr, callables: &'c [Callable]) -> Option<&'c Callable> {
+    let path = call.path()?.names()?;
+    callables.iter().find(|callable| {
+        callable.path.len() == path.len()
+            && (callable.path.iter().zip(&path)).all(|(a, b)| a.eq_ignore_ascii_case(b))
+    })
+}
+
+/// The instances of the calls of `callables` in `stmts`, in the order of their first calls, and
+/// the entries of the statement loop, which put each instance's head and body above the first
+/// statement that calls it.
+pub(super) fn instances(
+    stmts: &[ast::Stmt],
+    callables: &[Callable],
+) -> (Vec<Instance>, Vec<Entry>) {
     let mut instances: Vec<Instance> = Vec::new();
     let mut entries = Vec::new();
     let mut generated: Vec<(String, usize)> = Vec::new();
     for stmt in stmts {
-        if matches!(stmt, ast::Stmt::CreateComponentStmt(_)) || names.is_empty() {
+        if matches!(stmt, ast::Stmt::CreateComponentStmt(_)) || callables.is_empty() {
             entries.push(Entry::Script(stmt.clone()));
             continue;
         }
         let calls = (stmt.syntax().descendants()).filter_map(ast::CallExpr::cast);
         for call in calls {
-            let Some(component) = called(&call, &names) else {
+            let Some(callable) = called_component(&call, callables) else {
                 continue;
             };
+            let path = call
+                .path()
+                .and_then(|path| path.names())
+                .unwrap_or_default();
+            let Some(component) = create_name(&callable.create) else {
+                continue;
+            };
+            let component = &component;
             let id = super::selection::named(call.arg_list().as_ref(), "id")
                 .as_ref()
                 .and_then(super::expr::literal_string);
@@ -209,22 +326,13 @@ pub(super) fn instances(stmts: &[ast::Stmt]) -> (Vec<Instance>, Vec<Entry>) {
             instances.push(Instance {
                 id,
                 component: component.clone(),
+                path: path.clone(),
                 call: call.clone(),
+                body: callable.create.component_body(),
+                definition: None,
             });
             entries.push(Entry::Head(index));
-            let create = stmts.iter().find_map(|stmt| match stmt {
-                ast::Stmt::CreateComponentStmt(create)
-                    if create
-                        .name_path()
-                        .and_then(|path| path.names())
-                        .and_then(|mut names| names.pop())
-                        .is_some_and(|name| name.eq_ignore_ascii_case(component)) =>
-                {
-                    Some(create.clone())
-                }
-                _ => None,
-            });
-            let body = create.and_then(|create| create.component_body());
+            let body = callable.create.component_body();
             let mut statements = body.as_ref().map(body_statements).unwrap_or_default();
             if matches!(statements.last(), Some(ast::Stmt::Query(_))) {
                 statements.pop();
@@ -281,24 +389,12 @@ pub(super) fn written_ids(
             .iter()
             .position(|e| matches!(e, Entry::Script(_))))
         .map(|offset| index + offset);
-        let create = stmts.iter().find_map(|stmt| match stmt {
-            ast::Stmt::CreateComponentStmt(create)
-                if (create.name_path().and_then(|path| path.names()))
-                    .and_then(|mut names| names.pop())
-                    .is_some_and(|name| {
-                        name.eq_ignore_ascii_case(&instances[*instance].component)
-                    }) =>
-            {
-                Some(create.clone())
-            }
-            _ => None,
-        });
-        let view = (create.as_ref())
-            .and_then(|create| create.component_body())
-            .and_then(|body| match body_statements(&body).pop() {
+        let view = (instances[*instance].body.as_ref()).and_then(|body| {
+            match body_statements(body).pop() {
                 Some(ast::Stmt::Query(query)) => Some(query),
                 _ => None,
-            });
+            }
+        });
         let (Some(caller), Some(view)) = (caller, view) else {
             continue;
         };
@@ -327,7 +423,11 @@ impl super::Pass<'_> {
         };
         let name = names.join(".");
         let definition = name_path.syntax().text_range();
-        if (self.components.iter()).any(|known| known.name.eq_ignore_ascii_case(&name)) {
+        let module = self.module_context.last().cloned();
+        let public = create.scope_kind() == Some(ast::Scope::Public);
+        if (self.components.iter())
+            .any(|known| known.module == module && known.name.eq_ignore_ascii_case(&name))
+        {
             self.error(definition, format!("Component {name} is already defined"));
             return;
         }
@@ -569,7 +669,65 @@ impl super::Pass<'_> {
             params,
             body,
             definition,
+            module,
+            public,
+            description: crate::data::description(
+                create.options().as_ref(),
+                "a component",
+                &mut Vec::new(),
+            ),
         });
+    }
+
+    /// The result of `plan`, which plans a statement of the body or the view of `instance`: for
+    /// a component of a module, in the scope of its module, as a function of the module plans,
+    /// where the body reads the module's items and the names that the module's imports bind,
+    /// with the instance's own tables and none of the script's.
+    pub(super) fn in_component_scope<R>(
+        &mut self,
+        instance: usize,
+        plan: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let Some(module) = (self.instances[instance].definition.as_ref())
+            .and_then(|component| component.module.clone())
+        else {
+            return plan(self);
+        };
+        let own = format!("{}.", self.instances[instance].id).to_ascii_lowercase();
+        let is_own = |name: &str| name.to_ascii_lowercase().starts_with(&own);
+        let (mine, script): (Vec<_>, Vec<_>) = std::mem::take(&mut self.temp_tables)
+            .into_iter()
+            .partition(|table| is_own(&table.name));
+        let saved = (
+            std::mem::take(&mut self.with_names),
+            script,
+            std::mem::take(&mut self.data_tables),
+            std::mem::take(&mut self.later_tables),
+        );
+        self.temp_tables = mine;
+        self.module_context.push(module);
+        let result = plan(self);
+        self.module_context.pop();
+        // The tables that the statement creates are the instance's own.
+        let mine = std::mem::take(&mut self.temp_tables);
+        (
+            self.with_names,
+            self.temp_tables,
+            self.data_tables,
+            self.later_tables,
+        ) = saved;
+        self.temp_tables.extend(mine);
+        result
+    }
+
+    /// The model's definition of `component`, which the name of a call reads.
+    pub(super) fn component_definition(&self, component: &Component) -> super::Definition {
+        super::Definition::Component {
+            name: component.name.clone(),
+            definition: component.module.is_none().then_some(component.definition),
+            description: component.description.clone(),
+            item: self.module_item(component.module.as_deref(), &component.name),
+        }
     }
 
     /// The prefix of the errors of the body of `instance`, and the range where they go: its
@@ -588,12 +746,67 @@ impl super::Pass<'_> {
             .then(|| component.name.clone())
     }
 
-    /// The component of `instance`, when the script defines it above its first call.
-    fn instance_component(&self, instance: usize) -> Option<Component> {
-        let name = &self.instances[instance].component;
-        (self.components.iter())
-            .find(|component| component.name.eq_ignore_ascii_case(name))
-            .cloned()
+    /// The component of `instance`, which its head finds: one that the script defines above its
+    /// first call, or one of an imported module.
+    pub(super) fn instance_component(&self, instance: usize) -> Option<Component> {
+        self.instances[instance].definition.clone()
+    }
+
+    /// Finds the component that the path of the first call of `instance` names, in the scope of
+    /// the script, and keeps it for the instance, or `None` with an error.
+    fn find_component(&mut self, instance: usize) -> Option<Component> {
+        use super::script::Found;
+        let range = self.instances[instance].range();
+        let path = self.instances[instance].path.clone();
+        let found = match self.in_scope(&self.components, &path) {
+            Found::One(component) => Ok(component.clone()),
+            Found::Missing => Err(None),
+            Found::Ambiguous(modules) => Err(Some(modules)),
+        };
+        match found {
+            Ok(component) => {
+                self.instances[instance].definition = Some(component.clone());
+                Some(component)
+            }
+            Err(None) => {
+                let name = path.join(".");
+                match path.len() {
+                    1 => self.error(
+                        range,
+                        format!(
+                            "Component {name} is created below this call, or its definition has \
+                             an error: a call follows the CREATE TEMP COMPONENT of its component"
+                        ),
+                    ),
+                    _ => self.error(
+                        range,
+                        format!(
+                            "Component {name} is imported below this call, or its definition has \
+                             an error: a call follows the IMPORT MODULE of its component"
+                        ),
+                    ),
+                }
+                None
+            }
+            Err(Some(modules)) => {
+                let name = path.join(".");
+                let listed = (modules.iter())
+                    .map(|module| format!("`{module}`"))
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                self.report(
+                    range,
+                    format!(
+                        "Component name {name} is ambiguous: the imports of all of the items of {listed} bind it"
+                    ),
+                )
+                .help(format!(
+                    "import the one to call by its name, as `IMPORT MODULE {}.{name}`",
+                    modules[0]
+                ));
+                None
+            }
+        }
     }
 
     /// The arguments of `call` by the parameters of `component`, in order, each with its
@@ -696,15 +909,7 @@ impl super::Pass<'_> {
         let range = self.instances[instance].range();
         let call = self.instances[instance].call.clone();
         let id = self.instances[instance].id.clone();
-        let Some(component) = self.instance_component(instance) else {
-            let name = self.instances[instance].component.clone();
-            self.error(
-                range,
-                format!(
-                    "Component {name} is created below this call, or its definition has an \
-                     error: a call follows the CREATE TEMP COMPONENT of its component"
-                ),
-            );
+        let Some(component) = self.find_component(instance) else {
             return Vec::new();
         };
         let Some(args) = self.component_args(&component, &call) else {
@@ -1004,10 +1209,11 @@ impl super::Pass<'_> {
         let Some(instance) = self.instances.iter().position(|instance| instance.id == id) else {
             return vec![id.to_string()];
         };
-        let Some(component) = self.instance_component(instance) else {
+        // The body as the text reads before the pass, also above the instance's head.
+        let Some(body) = self.instances[instance].body.as_ref() else {
             return vec![id.to_string()];
         };
-        let mut ids: Vec<String> = (component.body.syntax().descendants())
+        let mut ids: Vec<String> = (body.syntax().descendants())
             .filter_map(ast::NamedArg::cast)
             .filter(|arg| {
                 (arg.name_ref().and_then(|name| name.text()))
@@ -1103,6 +1309,10 @@ impl super::Pass<'_> {
         // The head reported the errors of the call.
         self.bindings[instance].as_ref()?;
         let definition = self.instance_component(instance)?;
+        if let Some(path) = call.path() {
+            let used = self.component_definition(&definition);
+            self.use_name(path.syntax().text_range(), used);
+        }
         let view = definition.view()?;
         let layered = in_layer(call);
         match (definition.placement, layered) {
@@ -1186,11 +1396,13 @@ impl super::Pass<'_> {
         let saved_instance = self.instance.replace(instance);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_outers = std::mem::take(&mut self.outers);
-        let rows = self.inlined(&prefix, at, |pass| {
-            pass.subqueries += 1;
-            let rows = pass.query(&view);
-            pass.subqueries -= 1;
-            rows
+        let rows = self.in_component_scope(instance, |pass| {
+            pass.inlined(&prefix, at, |pass| {
+                pass.subqueries += 1;
+                let rows = pass.query(&view);
+                pass.subqueries -= 1;
+                rows
+            })
         });
         self.outers = saved_outers;
         self.params = saved_params;
@@ -1298,7 +1510,8 @@ impl super::Pass<'_> {
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
-        let value = self.with_body_rows(Some(rows), |pass| {
+        // The arguments plan in the caller's scope, above, and the view in its component's.
+        let value = self.in_component_scope(instance, |pass| pass.with_body_rows(Some(rows), |pass| {
             pass.inlined(&prefix, at, |pass| {
                 // The view is a subquery of the call, over the rows of its group, and reads no
                 // column of the caller.
@@ -1332,7 +1545,7 @@ impl super::Pass<'_> {
                 // The view's `GROUP ROWS` is its first source, by the check of the definition.
                 pass.group_rows_value(rows, read?, range)
             })
-        });
+        }));
         self.outers = saved_outers;
         self.param_records = saved_records;
         self.params = saved_params;

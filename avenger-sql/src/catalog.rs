@@ -321,8 +321,8 @@ pub struct Export {
     pub item: ModuleItem,
 }
 
-/// The names that the module at `names` gives its importers, from the texts that `modules`
-/// gives, as its text reads before an analysis: its public functions and constants, and the
+/// The names that the module at `names` gives its importers, from the texts that `modules` gives,
+/// as its text reads before an analysis: its public functions, components, and constants, and the
 /// names that its public imports bind, of the modules that those read in turn. A module that
 /// `modules` lacks, and a public import that comes back to a module that it reads already, give
 /// nothing.
@@ -406,6 +406,9 @@ fn exports_of(
                 own.extend(create(create_stmt.name_path(), create_stmt.scope_kind()))
             }
             ast::Stmt::CreateConstantStmt(create_stmt) => {
+                own.extend(create(create_stmt.name_path(), create_stmt.scope_kind()))
+            }
+            ast::Stmt::CreateComponentStmt(create_stmt) => {
                 own.extend(create(create_stmt.name_path(), create_stmt.scope_kind()))
             }
             ast::Stmt::ImportStmt(import) if import.public_kw().is_some() => {

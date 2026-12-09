@@ -363,3 +363,23 @@ fn the_names_of_a_recursion_go_to_their_definitions() {
             .replace("FROM t", "FROM chain")
     );
 }
+
+#[test]
+fn a_call_of_a_component_of_the_script_goes_to_its_definition_and_renames_with_it() {
+    let text = "DECLARE clicks INT64;
+CREATE TEMP COMPONENT tally(OUT n INT64) BEGIN
+    SET n = (FROM avenger.events |> AGGREGATE COUNT(*));
+    FROM one_row |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;
+END;
+FROM one_row |> SELECT tally(&clicks) AS chart";
+    let document = document(text);
+    let offset = usize::from(find(&document, "tally", 0));
+    assert_eq!(target(&document, "tally", 1), Some(("tally", offset)));
+    let edits = document
+        .rename(find(&document, "tally", 1), "count_clicks")
+        .unwrap();
+    let renamed: Vec<&str> = (edits.iter())
+        .map(|edit| at(&document, edit.range))
+        .collect();
+    assert_eq!(renamed, ["tally", "tally"]);
+}

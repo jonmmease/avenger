@@ -1518,7 +1518,8 @@ impl<'a> Round<'a> {
         round.data = DataScript::new(stmts);
         // The statements of the loop: the script's, and the heads and the bodies of the
         // instances of its components above the statements that call them.
-        let (instances, entries) = component::instances(stmts);
+        let callables = component::callables(stmts, &|names| pass.module_text(names));
+        let (instances, entries) = component::instances(stmts, &callables);
         pass.written_ids = component::written_ids(stmts, &instances, &entries, library);
         pass.bindings = vec![None; instances.len()];
         pass.instances = instances;
@@ -1569,8 +1570,9 @@ impl<'a> Round<'a> {
                         .unwrap_or_default();
                     let saved = std::mem::replace(&mut pass.params, params);
                     let data = &mut round.data;
-                    let planned =
-                        pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data));
+                    let planned = pass.in_component_scope(*instance, |pass| {
+                        pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
+                    });
                     pass.params = saved;
                     (stmt.syntax().text_range(), planned)
                 }

@@ -2098,7 +2098,11 @@ impl Pass<'_> {
     /// the innermost module whose body it plans, or the script. The path is the name of an item
     /// that the scope binds, as [`Pass::bound_names`] lists them, or the alias of an import of a module
     /// and the name that the module gives its importers.
-    fn in_scope<'i, T: ScopeItem>(&self, items: &'i [T], names: &[String]) -> Found<'i, T> {
+    pub(super) fn in_scope<'i, T: ScopeItem>(
+        &self,
+        items: &'i [T],
+        names: &[String],
+    ) -> Found<'i, T> {
         let scope = self.module_context.last().map(String::as_str);
         let path = names.join(".");
         let own = (items.iter()).find(|item| {
@@ -2214,9 +2218,14 @@ impl Pass<'_> {
             Item::Function => ("call", "functions"),
             Item::Constant => ("read", "constants"),
         };
+        // A call names a function or a component.
         let exists = |module: Option<&String>, name: &str| match what {
-            Item::Function => (self.functions.iter())
-                .any(|f| f.module.as_ref() == module && f.name.eq_ignore_ascii_case(name)),
+            Item::Function => {
+                (self.functions.iter())
+                    .any(|f| f.module.as_ref() == module && f.name.eq_ignore_ascii_case(name))
+                    || (self.components.iter())
+                        .any(|c| c.module.as_ref() == module && c.name.eq_ignore_ascii_case(name))
+            }
             Item::Constant => (self.constants.iter())
                 .any(|c| Some(&c.module) == module && c.name.eq_ignore_ascii_case(name)),
         };
@@ -3426,6 +3435,11 @@ impl Pass<'_> {
         if let Some(constant) = self.given(&self.constants, &key, &item) {
             let definition = self.constant_definition(&constant, std::slice::from_ref(&item));
             self.use_name(at, definition);
+            return;
+        }
+        if let Some(component) = self.given(&self.components, &key, &item) {
+            let definition = self.component_definition(&component);
+            self.use_name(at, definition);
         }
     }
 
@@ -3460,7 +3474,7 @@ impl Pass<'_> {
                 let help = match private_item(&text, last) {
                     true => format!("`{last}` is private to the module `{prefix}`"),
                     false => format!(
-                        "the module `{prefix}` gives its importers no function or constant `{last}`"
+                        "the module `{prefix}` gives its importers no function, component, or constant `{last}`"
                     ),
                 };
                 Target::Missing(Some(help))
@@ -3609,7 +3623,7 @@ impl Pass<'_> {
 
     /// The text of the module at the path `names` of an import: of the standard library for a
     /// path that starts with `avenger`, and otherwise of the catalog.
-    fn module_text(&self, names: &[String]) -> Option<String> {
+    pub(super) fn module_text(&self, names: &[String]) -> Option<String> {
         match standard::is_standard(names) {
             true => standard::text(names),
             false => self.catalog.module(names),
@@ -3632,7 +3646,8 @@ impl Pass<'_> {
     /// The statements of the module `module` of the import `context`, and the module's
     /// description. A module's statements hold in any order: the pass plans its imports, then
     /// declares its functions and constants, then resolves each of them in the order of the
-    /// text, and each item that a body reads first. The aliases of its imports and the names of
+    /// text, and each item that a body reads first, then records its components, whose bodies
+    /// plan at the instances of their calls. The aliases of its imports and the names of
     /// its constants differ, without regard to case.
     pub(super) fn module_body(
         &mut self,
@@ -3686,10 +3701,10 @@ impl Pass<'_> {
                     }
                     constants.push((name, index));
                 }
-                ast::Stmt::CreateFunctionStmt(_) => {}
+                ast::Stmt::CreateFunctionStmt(_) | ast::Stmt::CreateComponentStmt(_) => {}
                 other => self.error(
                     other.syntax().text_range(),
-                    "A module holds functions, constants and imports",
+                    "A module holds functions, components, constants and imports",
                 ),
             }
         }
@@ -3776,6 +3791,12 @@ impl Pass<'_> {
                 Decl::Constant(constant) => constant.syntax().text_range(),
             };
             self.resolve_member(item, key, &name, at);
+        }
+        // The components, whose bodies plan at each instance of their calls.
+        for (stmt, _) in stmts.iter().zip(&skipped).filter(|(_, skipped)| !**skipped) {
+            if let ast::Stmt::CreateComponentStmt(create) = stmt {
+                self.component(create);
+            }
         }
         let resolved = std::mem::take(&mut self.resolved);
         self.model.names.extend(resolved.names);
@@ -4062,7 +4083,8 @@ enum Target {
     Missing(Option<String>),
 }
 
-/// Whether the module of the text `text` creates a private function or constant named `name`.
+/// Whether the module of the text `text` creates a private function, component, or constant
+/// named `name`.
 fn private_item(text: &str, name: &str) -> bool {
     let parse = avenger_sql_syntax::parse_module(text);
     let Some(module) = ast::Module::cast(parse.syntax()) else {
@@ -4076,6 +4098,7 @@ fn private_item(text: &str, name: &str) -> bool {
     module.stmts().any(|stmt| match stmt {
         ast::Stmt::CreateFunctionStmt(create) => private(create.name_path(), create.scope_kind()),
         ast::Stmt::CreateConstantStmt(create) => private(create.name_path(), create.scope_kind()),
+        ast::Stmt::CreateComponentStmt(create) => private(create.name_path(), create.scope_kind()),
         _ => false,
     })
 }
@@ -4091,7 +4114,7 @@ fn same_module(a: Option<&[String]>, b: Option<&[String]>) -> bool {
 
 /// The alias of the import `import` of the module at `names`: the alias that it writes, or the
 /// last name of the path.
-fn import_alias(import: &ast::ImportStmt, names: &[String]) -> String {
+pub(super) fn import_alias(import: &ast::ImportStmt, names: &[String]) -> String {
     (alias_name(import.alias()).map(|(name, _)| name))
         .unwrap_or_else(|| names.last().cloned().unwrap_or_default())
 }
