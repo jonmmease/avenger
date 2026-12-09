@@ -82,6 +82,13 @@ fn marks_have_roles_and_plots_have_a_role() {
 }
 
 #[test]
+fn a_component_holds_the_marks_of_its_instance() {
+    let (_, diagnostics) =
+        parse("component#counter mark#button { opacity: 1; } plot > component { opacity: 1; }");
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[test]
 fn interaction_pseudo_classes_other_than_focus_visible_are_errors() {
     let hover = error(
         "mark:hover { opacity: 1; }",

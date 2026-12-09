@@ -28,6 +28,7 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `subtitle` | The subtitle of a chart's title, below the `title` | |
 | `plot` | The coordinate system of a chart, or the layout of a composition | `type`, `projection`, `discrete`, `role` |
 | `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store`, `role`, `roles` |
+| `component` | The instance of a component in a plot, whose id is the instance's id, and whose `mark` children are the marks of the instance's view. So `component#counter mark#button` selects the mark `button` of the instance `counter`, and `#button` selects the mark `button` of each instance. | |
 | `axis` | An axis | `channel`, `scale`, `kind` |
 | `legend` | A legend or a colorbar | `type`, `channel`, `scale`, `kind` |
 | `facet` | The title and the labels of a facet | `type` |
@@ -241,8 +242,8 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `outline-style` | `auto \| none \| solid` | `auto` | no | `widget` |
 | `outline-color` | `auto \| <color>` | `auto` | no | `widget` |
 | `outline-offset` | `<length>` | `2` | no | `widget` |
-| `display` | `true \| false \| block \| none` | `true` | no | every node |
-| `forced-color-adjust` | `auto \| none` | `auto` | yes | every node |
+| `display` | `true \| false \| block \| none` | `true` | no | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout` |
+| `forced-color-adjust` | `auto \| none` | `auto` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout` |
 | `scheme` | `auto \| <palette-name> <integer>? reverse?` | `auto` | no | `scale` |
 | `range` | `auto \| <output>#` | `auto` | no | `scale` |
 | `unknown` | `auto \| <output>` | `auto` | no | `scale` |

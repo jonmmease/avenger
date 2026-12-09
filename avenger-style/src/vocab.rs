@@ -37,6 +37,7 @@ elements! {
     Subtitle = "subtitle",
     Plot = "plot",
     Mark = "mark",
+    Component = "component",
     Axis = "axis",
     Legend = "legend",
     Facet = "facet",
@@ -70,7 +71,8 @@ impl Element {
 
     /// The elements of the children that a node of the element can have, its parts. A chart is a
     /// part of a plot, as the charts of a composition stand in its plot, a widget is a part of a
-    /// chart whose root is a widget, and the variants are parts of the marks and the labels whose
+    /// chart whose root is a widget, a component is the instance of a component whose view holds
+    /// the marks under it, and the variants are parts of the marks and the labels whose
     /// categories they style.
     pub fn parts(self) -> &'static [Element] {
         use Element::*;
@@ -79,6 +81,7 @@ impl Element {
             Title => &[Subtitle],
             Plot => &[
                 Mark,
+                Component,
                 Axis,
                 Legend,
                 Facet,
@@ -89,6 +92,7 @@ impl Element {
                 Widget,
                 Chart,
             ],
+            Component => &[Mark],
             Mark | Label => &[Other, Null],
             Axis => &[Title, Label, Tick, Rule, Grid, Level],
             Level => &[Label],
