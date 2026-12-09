@@ -16,16 +16,12 @@ use datafusion::arrow::datatypes::DataType;
 pub(crate) enum Mode {
     /// A value of the call, the parameter without a mode or with `IN`.
     In,
-    /// A target that the body writes and never reads before it writes, which a call can leave
-    /// out.
+    /// A target that the body writes, which starts as `NULL`, and which a call can leave out,
+    /// giving the instance a variable of its own.
     Out,
     /// A target that the body reads and writes.
     InOut,
 }
-
-/// The clause of the view of a component with row parameters, which takes no check of its body
-/// apart from a call.
-const COMPONENT_VIEW: &str = "the view of a component";
 
 /// A parameter of a component.
 #[derive(Clone, Debug)]
@@ -52,9 +48,6 @@ pub(super) struct Target {
     pub instance: String,
     /// The range of the instance's first call.
     pub call: TextRange,
-    /// The range of the body of the instance's component, which holds the `SET`s that write
-    /// the target for the instance.
-    pub body: TextRange,
 }
 
 /// Where the view of a component draws, which its `placement` option chooses.
@@ -211,6 +204,31 @@ pub(super) fn callables(
     found
 }
 
+/// `callables` without those that a call of one name does not reach, since it calls a function
+/// of the script or of the library of the name first. The definition of such a component is an
+/// error.
+pub(super) fn reached(
+    callables: Vec<Callable>,
+    stmts: &[ast::Stmt],
+    library: &crate::library::Library,
+) -> Vec<Callable> {
+    let functions: Vec<String> = (stmts.iter())
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateFunctionStmt(create) => create.name_path()?.names()?.pop(),
+            _ => None,
+        })
+        .collect();
+    (callables.into_iter())
+        .filter(|callable| match callable.path.as_slice() {
+            [name] => {
+                library.get(name).is_none()
+                    && !(functions.iter()).any(|function| function.eq_ignore_ascii_case(name))
+            }
+            _ => true,
+        })
+        .collect()
+}
+
 impl Instance {
     /// The range of the first call, where the errors of the body go.
     pub fn range(&self) -> TextRange {
@@ -246,7 +264,6 @@ impl Entry {
     }
 }
 
-/// The name of the component that `call` calls, when it calls one of `names`.
 /// Whether `call` is an argument of a call of `layer`.
 fn in_layer(call: &ast::CallExpr) -> bool {
     let argument = call.syntax().parent();
@@ -258,12 +275,20 @@ fn in_layer(call: &ast::CallExpr) -> bool {
     outer.is_some_and(|outer| called(&outer, &["layer".to_string()]).is_some())
 }
 
+/// The name of the component that `call` calls, when it calls one of `names`.
 pub(super) fn called<'n>(call: &ast::CallExpr, names: &'n [String]) -> Option<&'n String> {
     let path = call.path()?.names()?;
     let [name] = path.as_slice() else {
         return None;
     };
     names.iter().find(|known| known.eq_ignore_ascii_case(name))
+}
+
+/// The `id` that `call` writes, a string literal.
+fn call_id(call: &ast::CallExpr) -> Option<String> {
+    super::selection::named(call.arg_list().as_ref(), "id")
+        .as_ref()
+        .and_then(super::expr::literal_string)
 }
 
 /// The callable of `callables` that `call` calls, the first of its path.
@@ -284,17 +309,21 @@ pub(super) fn instances(
 ) -> (Vec<Instance>, Vec<Entry>) {
     let mut instances: Vec<Instance> = Vec::new();
     let mut entries = Vec::new();
+    let calls = |stmt: &ast::Stmt| {
+        let calls = (stmt.syntax().descendants()).filter_map(ast::CallExpr::cast);
+        let script = !matches!(stmt, ast::Stmt::CreateComponentStmt(_));
+        calls
+            .filter(move |_| script)
+            .filter_map(|call| Some((called_component(&call, callables)?, call)))
+            .collect::<Vec<_>>()
+    };
+    // The ids that the calls write, which no generated id takes.
+    let explicit: Vec<String> = (stmts.iter().flat_map(calls))
+        .filter_map(|(_, call)| call_id(&call))
+        .collect();
     let mut generated: Vec<(String, usize)> = Vec::new();
     for stmt in stmts {
-        if matches!(stmt, ast::Stmt::CreateComponentStmt(_)) || callables.is_empty() {
-            entries.push(Entry::Script(stmt.clone()));
-            continue;
-        }
-        let calls = (stmt.syntax().descendants()).filter_map(ast::CallExpr::cast);
-        for call in calls {
-            let Some(callable) = called_component(&call, callables) else {
-                continue;
-            };
+        for (callable, call) in calls(stmt) {
             let path = call
                 .path()
                 .and_then(|path| path.names())
@@ -303,23 +332,25 @@ pub(super) fn instances(
                 continue;
             };
             let component = &component;
-            let id = super::selection::named(call.arg_list().as_ref(), "id")
-                .as_ref()
-                .and_then(super::expr::literal_string);
-            let id = id.unwrap_or_else(|| {
+            let id = call_id(&call).unwrap_or_else(|| {
                 let count = match generated.iter_mut().find(|(name, _)| name == component) {
-                    Some((_, count)) => {
-                        *count += 1;
-                        *count
-                    }
+                    Some((_, count)) => count,
                     None => {
-                        generated.push((component.clone(), 1));
-                        1
+                        generated.push((component.clone(), 0));
+                        &mut generated.last_mut().expect("pushed").1
                     }
                 };
-                format!("{component}_{count}")
+                loop {
+                    *count += 1;
+                    let id = format!("{component}_{count}");
+                    if !(explicit.iter()).any(|known| known.eq_ignore_ascii_case(&id)) {
+                        break id;
+                    }
+                }
             });
-            if instances.iter().any(|instance| instance.id == id) {
+            // The names of an instance ignore case, as the script's names do, so a call whose id
+            // differs from an instance's only in case, which the call reports, shows no other.
+            if (instances.iter()).any(|instance| instance.id.eq_ignore_ascii_case(&id)) {
                 continue;
             }
             let index = instances.len();
@@ -413,7 +444,7 @@ impl super::Pass<'_> {
     /// Records the component that `create` defines. A form that avenger-sql does not run yet is
     /// an error at its place.
     pub(super) fn component(&mut self, create: &ast::CreateComponentStmt) {
-        use super::script::ParamTy;
+        use super::script::{Found, ParamTy};
         use crate::library::Ty;
         let Some(name_path) = create.path() else {
             return;
@@ -429,6 +460,18 @@ impl super::Pass<'_> {
             .any(|known| known.module == module && known.name.eq_ignore_ascii_case(&name))
         {
             self.error(definition, format!("Component {name} is already defined"));
+            return;
+        }
+        // A call calls a function of its name first, the scope's and then the library's.
+        let function = (self.functions.iter())
+            .any(|known| known.module == module && known.name.eq_ignore_ascii_case(&name))
+            || self.library.get(&name).is_some();
+        if function {
+            self.report(
+                definition,
+                format!("Component {name} has the name of a function, which its calls would call"),
+            )
+            .help("give the component a name of its own");
             return;
         }
         let mut placement = Placement::Guide;
@@ -571,16 +614,19 @@ impl super::Pass<'_> {
         if !valid {
             return;
         }
+        // A call names a component of the scope, or this one, unless a function of the scope
+        // has the name, which a call calls first.
         let nested = (body.syntax().descendants())
             .filter_map(ast::CallExpr::cast)
             .find(|call| {
-                let names: Vec<String> = self
-                    .components
-                    .iter()
-                    .map(|c| c.name.clone())
-                    .chain([name.clone()])
-                    .collect();
-                called(call, &names).is_some()
+                let Some(path) = call.path().and_then(|path| path.names()) else {
+                    return false;
+                };
+                if !matches!(self.in_scope(&self.functions, &path), Found::Missing) {
+                    return false;
+                }
+                matches!(path.as_slice(), [one] if one.eq_ignore_ascii_case(&name))
+                    || !matches!(self.in_scope(&self.components, &path), Found::Missing)
             });
         if let Some(call) = nested {
             self.error(
@@ -588,6 +634,32 @@ impl super::Pass<'_> {
                 "avenger-sql runs no call of a component in a component's body yet",
             );
             return;
+        }
+        // The body reads a parameter by its name, so a variable or a table of the body takes
+        // another.
+        let local_names = body_statements(&body)
+            .into_iter()
+            .flat_map(|stmt| match stmt {
+                ast::Stmt::DeclareStmt(declare) => (declare.names())
+                    .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
+                    .collect::<Vec<_>>(),
+                ast::Stmt::CreateTableStmt(create) => (create.name_path())
+                    .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            });
+        for (local, at) in local_names {
+            if (params.iter()).any(|param| param.name.eq_ignore_ascii_case(&local)) {
+                self.report(
+                    at,
+                    format!(
+                        "`{local}` is a parameter of component {name}, which the body reads by its name"
+                    ),
+                )
+                .help("give the variable or the table of the body a name of its own");
+                return;
+            }
         }
         // The view reads the rows of the call through `GROUP ROWS`, which a component without
         // row parameters has no columns of.
@@ -691,31 +763,27 @@ impl super::Pass<'_> {
         let Some(module) = (self.instances[instance].definition.as_ref())
             .and_then(|component| component.module.clone())
         else {
-            return plan(self);
+            // A script's component reads the script's tables and functions, and not the pipe
+            // `WITH` names of the query that calls it.
+            let saved = std::mem::take(&mut self.with_names);
+            let result = plan(self);
+            self.with_names = saved;
+            return result;
         };
         let own = format!("{}.", self.instances[instance].id).to_ascii_lowercase();
         let is_own = |name: &str| name.to_ascii_lowercase().starts_with(&own);
         let (mine, script): (Vec<_>, Vec<_>) = std::mem::take(&mut self.temp_tables)
             .into_iter()
             .partition(|table| is_own(&table.name));
-        let saved = (
-            std::mem::take(&mut self.with_names),
-            script,
-            std::mem::take(&mut self.data_tables),
-            std::mem::take(&mut self.later_tables),
-        );
-        self.temp_tables = mine;
-        self.module_context.push(module);
-        let result = plan(self);
-        self.module_context.pop();
-        // The tables that the statement creates are the instance's own.
-        let mine = std::mem::take(&mut self.temp_tables);
-        (
-            self.with_names,
-            self.temp_tables,
-            self.data_tables,
-            self.later_tables,
-        ) = saved;
+        self.temp_tables = script;
+        let (result, mine) = self.in_module(|pass| {
+            pass.temp_tables = mine;
+            pass.module_context.push(module);
+            let result = plan(pass);
+            pass.module_context.pop();
+            // The tables that the statement creates are the instance's own.
+            (result, std::mem::take(&mut pass.temp_tables))
+        });
         self.temp_tables.extend(mine);
         result
     }
@@ -944,6 +1012,10 @@ impl super::Pass<'_> {
                 }
                 // The instance's own variable of an `OUT` target that the call leaves out.
                 let own = own_name(&id, &param.name);
+                if self.declared(&own) {
+                    self.own_name_taken(&id, &param.name, &own, range);
+                    continue;
+                }
                 let value = datafusion::logical_expr::cast(
                     datafusion::logical_expr::Expr::Literal(
                         datafusion::scalar::ScalarValue::Null,
@@ -959,7 +1031,11 @@ impl super::Pass<'_> {
                     name: own.clone(),
                     id: placeholder.clone(),
                     ty: param.ty.clone(),
-                    definition: component.definition,
+                    // The definition of a module's component is in the module's text.
+                    definition: match component.module {
+                        Some(_) => range,
+                        None => component.definition,
+                    },
                     default: false,
                     description: None,
                 });
@@ -1028,8 +1104,8 @@ impl super::Pass<'_> {
             }
             if param.mode == Mode::Out {
                 let default = (self.defaults.iter())
-                    .find(|(name, _)| name == &variable.name)
-                    .map(|(_, at)| *at);
+                    .find(|(name, _, _)| name == &variable.name)
+                    .map(|(_, at, _)| *at);
                 if let Some(default) = default {
                     self.report(
                         default,
@@ -1047,7 +1123,6 @@ impl super::Pass<'_> {
                 variable: variable.name.clone(),
                 instance: id.clone(),
                 call: range,
-                body: component.body.syntax().text_range(),
             });
             names.push((param.name.clone(), variable.name.clone()));
         }
@@ -1230,12 +1305,15 @@ impl super::Pass<'_> {
     }
 
     /// Whether the clauses of `owner`, the id of a writer of a selection, are the clauses that
-    /// `exclude` skips by `id`: the writer's own id, or the id of its instance.
-    pub(super) fn excludes(id: &str, owner: &str) -> bool {
+    /// `exclude` skips by `id`: the writer's own id, or, when `id` names an instance, the id of
+    /// its instance.
+    pub(super) fn excludes(&self, id: &str, owner: &str) -> bool {
+        let instance = (self.instances.iter()).any(|instance| instance.id == id);
         owner == id
-            || owner
-                .strip_prefix(id)
-                .is_some_and(|rest| rest.starts_with('.'))
+            || instance
+                && owner
+                    .strip_prefix(id)
+                    .is_some_and(|rest| rest.starts_with('.'))
     }
 
     /// The script variable that `name` names in the body or the view of the instance that the
@@ -1260,6 +1338,37 @@ impl super::Pass<'_> {
             bindings.names.push((name, own.clone()));
         }
         own
+    }
+
+    /// The definitions of the script that the bodies and the views of the instances of the
+    /// script's components read, each at the range of the read and of each call of its
+    /// instance, since a view is part of the statement of its call. A body of a module's
+    /// component reads no definition of the script.
+    pub(super) fn instance_reads(&self) -> Vec<(TextRange, TextRange)> {
+        let mut reads = Vec::new();
+        for (instance, name) in &self.instance_names {
+            let script = (self.instances[*instance].definition.as_ref())
+                .is_some_and(|component| component.module.is_none());
+            let Some(definition) = name.definition.range().filter(|_| script) else {
+                continue;
+            };
+            reads.push((name.range, definition));
+            let calls = (self.instance_calls.iter()).filter(|(of, _, _)| of == instance);
+            reads.extend(calls.map(|(_, _, call)| (*call, definition)));
+        }
+        reads
+    }
+
+    /// The error of the own name `own` of the instance `id` for its body's name `local`, which a
+    /// name of the script takes.
+    pub(super) fn own_name_taken(&mut self, id: &str, local: &str, own: &str, at: TextRange) {
+        self.report(
+            at,
+            format!(
+                "the instance `{id}` keeps its `{local}` as `{own}`, which a name of the script takes"
+            ),
+        )
+        .help(format!("give the script's `{own}` another name, or the instance another id"));
     }
 
     /// The name of the temporary table that a `CREATE` of the name `name` defines: the
@@ -1292,23 +1401,67 @@ impl super::Pass<'_> {
     ) -> Option<datafusion::logical_expr::Expr> {
         use datafusion::logical_expr::Expr;
         let range = call.syntax().text_range();
-        let id = super::selection::named(call.arg_list().as_ref(), "id")
-            .as_ref()
-            .and_then(super::expr::literal_string);
+        let id = call_id(call);
         let instance = (self.instances.iter()).position(|instance| match &id {
-            Some(id) => &instance.id == id,
+            Some(id) => instance.id.eq_ignore_ascii_case(id),
             None => instance.range() == range,
         });
         let Some(instance) = instance else {
-            self.error(
-                range,
-                format!("avenger-sql runs no call of the component {component} here yet"),
-            );
+            // A body that calls a component created below it, which its definition could not
+            // tell from a function.
+            let message = match self.instance {
+                Some(_) => {
+                    "avenger-sql runs no call of a component in a component's body yet".to_string()
+                }
+                None => format!("avenger-sql runs no call of the component {component} here yet"),
+            };
+            self.error(range, message);
             return None;
         };
-        // The head reported the errors of the call.
-        self.bindings[instance].as_ref()?;
+        let known = self.instances[instance].id.clone();
+        if let Some(id) = id.as_ref().filter(|id| **id != known) {
+            self.report(
+                range,
+                format!(
+                    "the ids `{known}` and `{id}` differ only in case, and the names of an \
+                     instance ignore case"
+                ),
+            )
+            .help("give the calls the same id, for one instance, or ids that differ in more than case");
+            return None;
+        }
+        // The head reported the errors of the instance, whose calls then take no check, nor do
+        // the markers of their arguments.
+        if self.bindings[instance].is_none() {
+            let args = call
+                .arg_list()
+                .into_iter()
+                .flat_map(|list| list.syntax().children());
+            (self.target_markers).extend(args.filter_map(|arg| super::selection::marker(&arg)));
+            return None;
+        }
         let definition = self.instance_component(instance)?;
+        // The calls of one id call one component.
+        let path = (call.path().and_then(|path| path.names())).unwrap_or_default();
+        let same = match self.in_scope(&self.components, &path) {
+            super::script::Found::One(called) => {
+                called.module == definition.module
+                    && called.name.eq_ignore_ascii_case(&definition.name)
+            }
+            _ => true,
+        };
+        if !same {
+            self.report(
+                range,
+                format!(
+                    "the id `{known}` names an instance of component {}, and this call calls \
+                     component {component}",
+                    definition.name
+                ),
+            )
+            .help("give this call an `id` of its own");
+            return None;
+        }
         if let Some(path) = call.path() {
             let used = self.component_definition(&definition);
             self.use_name(path.syntax().text_range(), used);
@@ -1372,7 +1525,16 @@ impl super::Pass<'_> {
             false => {
                 let params = self.instance_params(&definition, &args)?;
                 let id = &self.instances[instance].id;
-                let differ = (params.iter().zip(&first)).find(|(this, first)| this != first);
+                // A literal and the same value in another form, as the DEFAULT's cast, are one.
+                let same = |a: &Expr, b: &Expr| match (
+                    super::script::literal_value(a),
+                    super::script::literal_value(b),
+                ) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => a == b,
+                };
+                let differ =
+                    (params.iter().zip(&first)).find(|((_, this), (_, first))| !same(this, first));
                 if let Some(((name, _), _)) = differ {
                     self.error(
                         range,
@@ -1388,6 +1550,10 @@ impl super::Pass<'_> {
             }
         };
         let (prefix, at) = (format!("In {}: ", definition.name), range);
+        // The range of a module's component is in the module's text.
+        if definition.module.is_none() {
+            self.planned_bodies.push(definition.definition);
+        }
         if definition.params.iter().any(|param| param.row) {
             let id = self.instances[instance].id.clone();
             let value = self.row_view(&definition, &args, instance, bound, scope, range)?;
@@ -1504,7 +1670,7 @@ impl super::Pass<'_> {
             let planned = self.coerce_to(planned, &want, arg_scope)?;
             columns.push((param.name.clone(), planned));
         }
-        let rows = self.begin_body_rows(view.syntax(), columns, scope, COMPONENT_VIEW)?;
+        let rows = self.begin_body_rows(view.syntax(), columns, scope, None)?;
         let (prefix, at) = (format!("In {}: ", definition.name), range);
         let saved_instance = self.instance.replace(instance);
         let saved_params = std::mem::replace(&mut self.params, bound);

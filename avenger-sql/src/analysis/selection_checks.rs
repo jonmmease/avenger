@@ -520,7 +520,7 @@ impl Pass<'_> {
                     write
                         .id
                         .as_deref()
-                        .is_some_and(|owner| Self::excludes(id, owner))
+                        .is_some_and(|owner| self.excludes(id, owner))
                 });
                 if !writes_it {
                     self.error(
@@ -549,7 +549,7 @@ impl Pass<'_> {
                     write
                         .id
                         .as_deref()
-                        .is_some_and(|owner| Self::excludes(id, owner))
+                        .is_some_and(|owner| self.excludes(id, owner))
                 });
                 if skipped {
                     continue;

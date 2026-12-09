@@ -1101,7 +1101,6 @@ impl Parser<'_> {
         entry.complete(self, OPTION_ENTRY);
     }
 
-    /// The rest of `CREATE [AGGREGATE | TABLE] FUNCTION`, after its name.
     /// The parameters, the options, and the body of a component: `BEGIN`, its statements, each
     /// with its `;`, and `END`. The body holds the statements of a script, as the validation pass
     /// checks, in a module too.
@@ -1160,6 +1159,7 @@ impl Parser<'_> {
         body.complete(self, COMPONENT_BODY);
     }
 
+    /// The rest of `CREATE [AGGREGATE | TABLE] FUNCTION`, after its name.
     fn create_function(&mut self, kind: FunctionKind) {
         let list = self.start();
         let table = kind == FunctionKind::Table;

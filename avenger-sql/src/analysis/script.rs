@@ -131,6 +131,18 @@ struct Schedule {
 pub(super) struct ScheduledSet {
     pub names: Vec<String>,
     pub statement: TextRange,
+    /// The instance whose body holds the `SET`.
+    pub instance: Option<usize>,
+}
+
+/// What the checks of the schedules and of the `DEFAULT`s read after the pass, for the script
+/// and for the body of each instance.
+pub(super) struct Checked<'c> {
+    pub scheduled: Vec<ScheduledSet>,
+    pub defaults: Vec<(String, TextRange, Option<usize>)>,
+    pub previous: Vec<(String, TextRange, Option<usize>)>,
+    pub sets: &'c [(String, TextRange, Option<usize>)],
+    pub widgets: &'c [VariableWidget],
 }
 
 /// The prefix of the name of the placeholder of a variable's value.
@@ -585,7 +597,16 @@ impl Pass<'_> {
         };
         let mut plans = Vec::new();
         for (name, definition) in names {
+            let local = name.clone();
             let name = self.declared_name(name);
+            if let Some(instance) = self
+                .instance
+                .filter(|_| self.declared(&name) && name != local)
+            {
+                let id = self.instances[instance].id.clone();
+                self.own_name_taken(&id, &local, &name, definition);
+                continue;
+            }
             if self.declared(&name) {
                 self.error(definition, format!("Variable '{name}' redeclaration"));
                 continue;
@@ -595,7 +616,8 @@ impl Pass<'_> {
                 continue;
             };
             if let Some(expr) = declare.expr() {
-                (self.defaults).push((name.clone(), expr.syntax().text_range()));
+                // The name that the text of the `DEFAULT` reads, which its errors name.
+                (self.defaults).push((local.clone(), expr.syntax().text_range(), self.instance));
             }
             self.variables.push(Variable {
                 name: name.clone(),
@@ -634,7 +656,8 @@ impl Pass<'_> {
             let at = target.syntax().text_range();
             match self.use_variable(&name, at) {
                 Some(variable) => {
-                    self.variable_sets.push((variable.name.clone(), at));
+                    self.variable_sets
+                        .push((variable.name.clone(), at, self.instance));
                     variables.push(variable)
                 }
                 None if self.use_selection(&name, at).is_some() => {
@@ -703,6 +726,7 @@ impl Pass<'_> {
             self.scheduled_sets.push(ScheduledSet {
                 names: variables.iter().map(|v| v.name.clone()).collect(),
                 statement: set.syntax().text_range(),
+                instance: self.instance,
             });
         }
         let mut plans = Vec::new();
@@ -1042,21 +1066,34 @@ impl Pass<'_> {
             }
             targeted.push((declared, widget));
         }
-        self.check_schedules(&sets, &widgets);
+        // The checks of the schedules and of the `DEFAULT`s of the script, then those of the body
+        // of each instance, whose ranges are in the text of its component.
+        let checked = Checked {
+            scheduled: std::mem::take(&mut self.scheduled_sets),
+            defaults: std::mem::take(&mut self.defaults),
+            previous: std::mem::take(&mut self.previous_reads),
+            sets: &sets,
+            widgets: &widgets,
+        };
+        let names = self.model.names.clone();
+        self.check_schedules(None, &checked, &names);
+        let instance_names = std::mem::take(&mut self.instance_names);
+        for instance in 0..self.instances.len() {
+            let names: Vec<_> = (instance_names.iter())
+                .filter(|(of, _)| *of == instance)
+                .map(|(_, name)| name.clone())
+                .collect();
+            self.check_schedules(Some(instance), &checked, &names);
+        }
         let targets = std::mem::take(&mut self.component_targets);
         self.check_component_targets(&targets, &targeted, &sets);
-        // A SET of a body writes a target of its instance, which its own check reports.
-        let body_set = |name: &String, at: &TextRange| {
-            (targets.iter())
-                .any(|target| &target.variable == name && target.body.contains_range(*at))
-        };
-        for (name, at) in sets {
-            if body_set(&name, &at) {
-                continue;
-            }
+        for (name, at, instance) in sets {
             let widget = targeted.iter().find(|(variable, _)| variable.name == name);
-            if let Some((_, widget)) = widget {
-                self.error(
+            let Some((_, widget)) = widget else {
+                continue;
+            };
+            match instance {
+                None => self.error(
                     at,
                     format!(
                         "the widget `{}` sets `{name}`, so SET can't assign it: give `{name}` \
@@ -1064,7 +1101,23 @@ impl Pass<'_> {
                          variable to a value that reads `{name}`",
                         widget.id
                     ),
-                );
+                ),
+                // A widget of another instance or of the script writes the target, which the
+                // check of the instance's targets reports.
+                Some(instance)
+                    if widget.instance.as_ref() != Some(&self.instances[instance].id) => {}
+                // The widget of the instance's own view writes its target.
+                Some(instance) => {
+                    let (prefix, call) = self.instance_errors(instance);
+                    self.error(
+                        call,
+                        format!(
+                            "{prefix}the widget `{}` of the view sets `{name}`, so a SET of the \
+                             body can't assign it: SET another variable to a value that reads it",
+                            widget.id
+                        ),
+                    );
+                }
             }
         }
         targeted.into_iter().map(|(variable, _)| variable).collect()
@@ -1078,7 +1131,7 @@ impl Pass<'_> {
         &mut self,
         targets: &[super::component::Target],
         widgets: &[(WidgetVariable, &VariableWidget)],
-        sets: &[(String, TextRange)],
+        sets: &[(String, TextRange, Option<usize>)],
     ) {
         let mut writers: Vec<&super::component::Target> = Vec::new();
         for target in targets {
@@ -1115,16 +1168,13 @@ impl Pass<'_> {
             }
             writers.push(target);
             // A SET in the body of a component writes the target for the instance.
-            let script_set = |known: &String, set: &TextRange| {
-                known == name && !(targets.iter()).any(|target| target.body.contains_range(*set))
-            };
-            let set = (sets.iter()).find(|(known, set)| script_set(known, set));
-            if let Some((_, set)) = set {
+            let set =
+                (sets.iter()).find(|(known, _, instance)| known == name && instance.is_none());
+            if let Some((_, set, _)) = set {
                 self.error(
                     *set,
                     format!(
-                        "the instance `{id}` writes `{name}`, so SET can't assign it: give \
-                         `{name}` its first value with the `DEFAULT` of its `DECLARE`, and SET \
+                        "the instance `{id}` writes `{name}`, so SET can't assign it: SET \
                          another variable to a value that reads `{name}`"
                     ),
                 );
@@ -1137,10 +1187,19 @@ impl Pass<'_> {
     /// value between the runs of the schedule. A read of the variable stands below the
     /// statement, as it does for every `SET`, so a run that happens once reads the value that
     /// the first tick gives the variable.
-    fn check_schedules(&mut self, sets: &[(String, TextRange)], widgets: &[VariableWidget]) {
-        let scheduled = std::mem::take(&mut self.scheduled_sets);
+    fn check_schedules(
+        &mut self,
+        scope: Option<usize>,
+        checked: &Checked,
+        names: &[super::model::NameUse],
+    ) {
+        let sets: Vec<(&String, TextRange)> = (checked.sets.iter())
+            .filter(|(_, _, instance)| *instance == scope)
+            .map(|(name, at, _)| (name, *at))
+            .collect();
+        let widgets = checked.widgets;
         let mut first: Vec<(&str, TextRange)> = Vec::new();
-        for set in &scheduled {
+        for set in (checked.scheduled.iter()).filter(|set| set.instance == scope) {
             for name in &set.names {
                 if !first.iter().any(|(known, _)| known == name) {
                     first.push((name, set.statement));
@@ -1148,49 +1207,71 @@ impl Pass<'_> {
             }
         }
         let mut errors = Vec::new();
+        // The name of a variable as the text that the errors stand for reads it: the name that a
+        // body declares, without its instance's id.
+        let prefix = scope.map(|instance| format!("{}.", self.instances[instance].id));
+        let shown = |name: &str| -> String {
+            match &prefix {
+                Some(prefix)
+                    if name.len() > prefix.len()
+                        && name.is_char_boundary(prefix.len())
+                        && name[..prefix.len()].eq_ignore_ascii_case(prefix) =>
+                {
+                    name[prefix.len()..].to_string()
+                }
+                _ => name.to_string(),
+            }
+        };
         // A `DEFAULT` is computed once, when the script opens, so it reads nothing that changes
         // while the script is open.
-        let defaults = std::mem::take(&mut self.defaults);
+        let defaults: Vec<&(String, TextRange, Option<usize>)> = (checked.defaults.iter())
+            .filter(|(_, _, instance)| *instance == scope)
+            .collect();
         let default_of = |at: TextRange| {
             (defaults.iter())
-                .find(|(_, default)| default.contains_range(at))
-                .map(|(variable, _)| variable.as_str())
+                .find(|(_, default, _)| default.contains_range(at))
+                .map(|(variable, _, _)| variable.as_str())
         };
         let mut changing: Vec<(TextRange, &str, String)> = Vec::new();
         // The value of a tick before is that of a variable with a schedule.
-        let previous = std::mem::take(&mut self.previous_reads);
+        let previous: Vec<(&String, TextRange)> = (checked.previous.iter())
+            .filter(|(_, _, instance)| *instance == scope)
+            .map(|(name, at, _)| (name, *at))
+            .collect();
         for (name, at) in &previous {
+            let local = shown(name);
             if let Some(variable) = default_of(*at) {
-                let what = format!("`avenger.previous.{name}`, which changes at each tick");
+                let what = format!("`avenger.previous.{local}`, which changes at each tick");
                 changing.push((*at, variable, what));
                 continue;
             }
-            if !first.iter().any(|(known, _)| known == name) {
+            if !first.iter().any(|(known, _)| known == *name) {
                 errors.push((
                     *at,
                     format!(
-                        "`{name}` has no SET with a schedule, so it has no value of a tick \
-                         before: `avenger.previous.{name}` is the value that a variable with a \
+                        "`{local}` has no SET with a schedule, so it has no value of a tick \
+                         before: `avenger.previous.{local}` is the value that a variable with a \
                          SET with `OPTIONS (every = ...)` held when the latest tick began"
                     ),
                 ));
             }
         }
         for (name, statement) in first {
-            for (set, at) in sets {
-                if set == name && !statement.contains_range(*at) {
+            let local = shown(name);
+            for (set, at) in &sets {
+                if *set == name && !statement.contains_range(*at) {
                     errors.push((
                         *at,
                         format!(
-                            "`{name}` has a SET with a schedule, which is its one SET, since \
-                             `{name}` keeps its value between the runs of the schedule: give \
-                             `{name}` its first value with the `DEFAULT` of its `DECLARE`, or \
+                            "`{local}` has a SET with a schedule, which is its one SET, since \
+                             `{local}` keeps its value between the runs of the schedule: give \
+                             `{local}` its first value with the `DEFAULT` of its `DECLARE`, or \
                              SET another variable"
                         ),
                     ));
                 }
             }
-            for used in &self.model.names {
+            for used in names {
                 let Definition::Variable {
                     name: variable,
                     definition,
@@ -1206,14 +1287,14 @@ impl Pass<'_> {
                     || previous.iter().any(|(_, at)| *at == used.range);
                 if variable == name && above && !declares && !assigned {
                     if let Some(default) = default_of(used.range) {
-                        let what = format!("`{name}`, which a SET with a schedule changes");
+                        let what = format!("`{local}`, which a SET with a schedule changes");
                         changing.push((used.range, default, what));
                         continue;
                     }
                     errors.push((
                         used.range,
                         format!(
-                            "`{name}` is read above its SET with a schedule, where it has \
+                            "`{local}` is read above its SET with a schedule, where it has \
                              the value of its `DECLARE` only: move the read below the SET"
                         ),
                     ));
@@ -1221,7 +1302,7 @@ impl Pass<'_> {
             }
         }
         // The events, and the rows of a table with a schedule.
-        for used in &self.model.names {
+        for used in names {
             let Some(variable) = default_of(used.range) else {
                 continue;
             };
@@ -1243,15 +1324,23 @@ impl Pass<'_> {
             };
             changing.push((used.range, variable, what));
         }
+        // The errors of a body stand at the first call of its instance.
+        let (prefix, call) = match scope {
+            Some(instance) => {
+                let (prefix, call) = self.instance_errors(instance);
+                (prefix, Some(call))
+            }
+            None => (String::new(), None),
+        };
         for (at, message) in errors {
-            self.error(at, message);
+            self.error(call.unwrap_or(at), format!("{prefix}{message}"));
         }
         for (at, variable, what) in changing {
             self.report(
-                at,
+                call.unwrap_or(at),
                 format!(
-                    "the `DEFAULT` of `{variable}` reads {what}, and a `DEFAULT` is computed \
-                     once, when the script opens"
+                    "{prefix}the `DEFAULT` of `{variable}` reads {what}, and a `DEFAULT` is \
+                     computed once, when the script opens"
                 ),
             )
             .help(format!(
@@ -1460,7 +1549,8 @@ impl Pass<'_> {
     /// began, when the script declares the variable: `avenger.previous.name`, read at `range`.
     pub(super) fn previous_variable(&mut self, name: &str, range: TextRange) -> Option<Expr> {
         let variable = self.use_variable(name, range)?;
-        self.previous_reads.push((variable.name.clone(), range));
+        self.previous_reads
+            .push((variable.name.clone(), range, self.instance));
         let id = format!("${}", previous_placeholder(&variable.name));
         let field = Arc::new(Field::new(id.clone(), variable.ty.clone(), true));
         Some(Expr::Placeholder(Placeholder::new_with_field(
@@ -1805,6 +1895,18 @@ impl Pass<'_> {
             f.module.as_deref() == module.map(|m| m.path.as_str())
                 && f.name.eq_ignore_ascii_case(&name)
         });
+        let component = (self.components.iter()).any(|c| {
+            c.module.as_deref() == module.map(|m| m.path.as_str())
+                && c.name.eq_ignore_ascii_case(&name)
+        });
+        if component {
+            self.report(
+                range,
+                format!("Function {name} has the name of a component"),
+            )
+            .help("give the function a name of its own");
+            return None;
+        }
         if existing.is_some() && create.if_not_exists() {
             return None;
         }
@@ -1904,6 +2006,7 @@ impl Pass<'_> {
             })
             .collect();
         if let Some(typed) = typed {
+            self.planned_bodies.extend(function.definition);
             match kind {
                 // A parameter of a table function is a query parameter of its body, which a
                 // `LIMIT` takes.
@@ -2349,7 +2452,7 @@ impl Pass<'_> {
                     .filter(|(param, _)| !param.not_aggregate)
                     .map(|(_, binding)| binding.clone())
                     .collect();
-                self.begin_body_rows(function.body.syntax(), params, scope, FUNCTION_BODY)
+                self.begin_body_rows(function.body.syntax(), params, scope, Some(FUNCTION_BODY))
             }
             _ => None,
         };
@@ -2631,6 +2734,7 @@ impl Pass<'_> {
                 return None;
             }
         }
+        self.planned_bodies.extend(function.definition);
         let definition = self.function_definition(&function);
         self.use_name(name_range, definition);
         if function.kind == Kind::Table {
@@ -4053,7 +4157,11 @@ impl Pass<'_> {
             self.reads.len(),
         );
         let result = plan(self);
-        self.model.names.truncate(names);
+        // The names of an instance's body stay out of the model, and its checks read them.
+        let dropped = self.model.names.split_off(names);
+        if let Some(instance) = self.instance {
+            (self.instance_names).extend(dropped.into_iter().map(|name| (instance, name)));
+        }
         self.model.operators.truncate(operators);
         self.model.calls.truncate(calls);
         self.model.places.truncate(places);
@@ -4133,7 +4241,8 @@ fn name_range(stmt: &ast::Stmt) -> TextRange {
 }
 
 /// Whether `value`, an argument in its parameter's type, is one value for the call: a literal,
-/// a variable or a query parameter, or a cast or a negation of one.
+/// a variable or a query parameter, an array literal of such values, or a cast or a negation of
+/// one.
 pub(super) fn one_value(value: &Expr) -> bool {
     match value {
         Expr::Literal(..) | Expr::Placeholder(_) => true,
@@ -4150,7 +4259,7 @@ pub(super) fn one_value(value: &Expr) -> bool {
 
 /// The value of `expr` when it is a literal, or a cast or a negation of one, as the analysis
 /// plans a literal in the type of a parameter.
-fn literal_value(expr: &Expr) -> Option<ScalarValue> {
+pub(super) fn literal_value(expr: &Expr) -> Option<ScalarValue> {
     match expr {
         Expr::Literal(value, _) => Some(value.clone()),
         Expr::Cast(cast) => literal_value(&cast.expr)?

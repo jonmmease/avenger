@@ -799,7 +799,7 @@ impl Pass<'_> {
             .map(|col| {
                 let logged = Expr::Column(col.column.clone());
                 match col.name.as_str() {
-                    events::MARK_ID if self.instance_marks() => self
+                    events::MARK_ID if !self.instances.is_empty() => self
                         .instance_mark_id(logged)
                         .alias_qualified(Some(qualifier.clone()), events::MARK_ID),
                     events::VARIABLE if self.instance.is_some() => self
@@ -860,14 +860,17 @@ impl Pass<'_> {
         case.end().unwrap_or(logged)
     }
 
-    /// The filter of the rows of the type `set` of a read of the events, when the script calls a
-    /// component: a body reads the rows of the variables that its instance binds, and the script
-    /// reads no row of a variable of an instance's own.
+    /// The filter of the rows of the type `set` of a read of the events, when a body of an
+    /// instance writes such rows or reads the events beside such rows of the script: a body
+    /// reads the rows of the variables that its instance binds, and the script reads no row of a
+    /// variable of an instance's own.
     fn instance_set_rows(&self, qualifier: &datafusion::common::TableReference) -> Option<Expr> {
         use avenger_chart::events;
-        if !self.instance_marks() {
-            return None;
-        }
+        let writes_rows = |instance: &super::component::Instance| {
+            (instance.body.as_ref()).is_some_and(|body| {
+                !super::events::row_variables(&super::component::body_statements(body)).is_empty()
+            })
+        };
         let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
         let set = log(events::TYPE).eq(lit(events::types::SET));
         let list = |names: Vec<String>| {
@@ -879,6 +882,9 @@ impl Pass<'_> {
                 let bound: Vec<String> = (self.bindings[instance].iter())
                     .flat_map(|bindings| bindings.names.iter().map(|(_, bound)| bound.clone()))
                     .collect();
+                if self.row_variables.is_empty() && !self.instances.iter().any(writes_rows) {
+                    return None;
+                }
                 let own = match bound.is_empty() {
                     true => lit(false),
                     false => list(bound),
@@ -890,6 +896,7 @@ impl Pass<'_> {
             None => {
                 use datafusion::functions::string::expr_fn::starts_with;
                 let own = (self.instances.iter())
+                    .filter(|instance| writes_rows(instance))
                     .map(|instance| {
                         starts_with(log(events::VARIABLE), lit(format!("{}.", instance.id)))
                     })
@@ -897,12 +904,6 @@ impl Pass<'_> {
                 Some(set.and(own).is_not_true())
             }
         }
-    }
-
-    /// Whether the script calls a component, whose instances qualify the ids of their marks in
-    /// the log of the events.
-    fn instance_marks(&self) -> bool {
-        !self.instances.is_empty()
     }
 
     /// The `mark_id` of a read of the events, whose log holds the ids of the marks of an

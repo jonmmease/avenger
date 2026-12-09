@@ -329,37 +329,47 @@ impl Pass<'_> {
     }
 
     /// The errors of the markers `&` of the arguments of the script that mark no target: each
-    /// `&` that `target_marker` did not keep, in calls without another error.
+    /// `&` that `target_marker` did not keep, in a call without another error, outside the body
+    /// of a function or a component that the pass did not plan, where no call reaches it.
     pub(super) fn check_markers(&mut self, root: &avenger_sql_syntax::SyntaxNode) {
         use avenger_sql_syntax::SyntaxKind;
         let markers = std::mem::take(&mut self.target_markers);
-        let stray: Vec<(TextRange, Vec<TextRange>)> = (root.descendants())
-            .filter(|node| matches!(node.kind(), SyntaxKind::ARG | SyntaxKind::NAMED_ARG))
+        let planned = std::mem::take(&mut self.planned_bodies);
+        let unplanned = |node: &avenger_sql_syntax::SyntaxNode| {
+            (node.ancestors()).any(|ancestor| {
+                let name = match ast::Stmt::cast(ancestor) {
+                    Some(ast::Stmt::CreateFunctionStmt(create)) => {
+                        ast::CreateStmt::name_path(&create)
+                    }
+                    Some(ast::Stmt::CreateComponentStmt(create)) => create.path(),
+                    _ => return false,
+                };
+                name.is_some_and(|name| !planned.contains(&name.syntax().text_range()))
+            })
+        };
+        let stray: Vec<(TextRange, Option<TextRange>)> = (root.descendants())
+            .filter(|node| !unplanned(node))
             .filter_map(|node| {
-                let amp = (node.children_with_tokens())
-                    .filter_map(|child| child.into_token())
-                    .find(|token| token.kind() == SyntaxKind::AMP)?;
-                let calls = (node.ancestors())
-                    .filter(|node| node.kind() == SyntaxKind::CALL_EXPR)
-                    .map(|call| call.text_range())
-                    .collect();
-                Some((amp.text_range(), calls))
+                let call = (node.ancestors())
+                    .find(|node| node.kind() == SyntaxKind::CALL_EXPR)
+                    .map(|call| call.text_range());
+                Some((marker(&node)?, call))
             })
             .filter(|(amp, _)| !markers.contains(amp))
             .collect();
-        for (amp, calls) in stray {
-            let reported = (self.diagnostics.iter()).any(|found| {
-                calls
-                    .iter()
-                    .any(|call| found.range.intersect(*call).is_some())
-            });
+        // The errors of the pass, and not those of the markers below.
+        let errors = self.diagnostics.len();
+        for (amp, call) in stray {
+            let reported = (self.diagnostics[..errors].iter())
+                .any(|found| call.is_some_and(|call| found.range.intersect(call).is_some()));
             if reported {
                 continue;
             }
             self.report(
                 amp,
                 "`&` marks the variable or the selection that a call writes, as the target of a \
-                 widget or the selection of `select`, and this argument is no target",
+                 widget, the selection of `select`, or a target of a component, and this argument \
+                 is no target",
             )
             .help("remove the `&`")
             .fix("Remove &", vec![avenger_sql_syntax::TextEdit::new(amp, "")]);
@@ -672,4 +682,16 @@ fn selected(selection: &Selection, empty: Option<&str>, without: &[String]) -> E
         avenger_selection_datafusion::selected(),
         args,
     ))
+}
+
+/// The range of the marker `&` of `arg`, an argument of a call.
+pub(super) fn marker(arg: &avenger_sql_syntax::SyntaxNode) -> Option<TextRange> {
+    use avenger_sql_syntax::SyntaxKind;
+    if !matches!(arg.kind(), SyntaxKind::ARG | SyntaxKind::NAMED_ARG) {
+        return None;
+    }
+    (arg.children_with_tokens())
+        .filter_map(|child| child.into_token())
+        .find(|token| token.kind() == SyntaxKind::AMP)
+        .map(|token| token.text_range())
 }

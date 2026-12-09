@@ -813,9 +813,10 @@ impl Pass<'_> {
             return;
         }
         let below = written.iter().find(|(_, at)| *at >= statement);
-        let message = match (below, written.first()) {
-            (Some((id, at)), _) => self.cycle(part, id, *at),
-            (None, Some((id, _))) => {
+        let instance = self.instance_of_mark(part, &name.id);
+        let message = match (below, written.first(), instance) {
+            (Some((id, at)), _, _) => self.cycle(part, id, *at),
+            (None, Some((id, _)), _) => {
                 let noun = part.noun();
                 format!(
                     "The {noun} `{id}` is of a statement above this read that has an error, so \
@@ -823,8 +824,7 @@ impl Pass<'_> {
                 )
             }
             // A mark of the view of an instance, which the script names by its own id.
-            (None, None) if self.instance_of_mark(part, &name.id).is_some() => {
-                let (id, component) = self.instance_of_mark(part, &name.id).unwrap_or_default();
+            (None, None, Some((id, component))) => {
                 format!(
                     "The mark `{}` is of the view of the instance `{id}` of the component \
                      {component}, and the script reads no field of a mark of an instance: read it \
@@ -833,7 +833,7 @@ impl Pass<'_> {
                     name.id
                 )
             }
-            (None, None) => {
+            (None, None, None) => {
                 let held: Vec<String> = match part {
                     Part::Mark => (self.recorded.marks.iter())
                         .chain((self.known.marks.iter()).filter(|mark| mark.statement > statement))

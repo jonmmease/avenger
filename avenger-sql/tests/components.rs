@@ -247,7 +247,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
         ),
         (
             format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nSET clicks = 3;\nFROM one_row |> SELECT click_counter(&clicks) AS chart"),
-            "the instance `click_counter_1` writes `clicks`, so SET can't assign it: give `clicks` its first value with the `DEFAULT` of its `DECLARE`, and SET another variable to a value that reads `clicks`",
+            "the instance `click_counter_1` writes `clicks`, so SET can't assign it: SET another variable to a value that reads `clicks`",
             "clicks",
         ),
         (
@@ -1038,4 +1038,224 @@ FROM penguins |> AGGREGATE strips.strip(twice(body_mass_g), id => 'mass') AS cha
         "{:#?}",
         tables(&charts[0])
     );
+}
+
+/// A component that shows `label`, whose call writes nothing.
+fn label_component(name: &str) -> String {
+    format!(
+        "CREATE TEMP COMPONENT {name}(label STRING NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, id => 't') AS chart; END;"
+    )
+}
+
+#[test]
+fn the_errors_of_the_ids_and_the_names_of_instances_and_of_their_bodies() {
+    let red = label_component("red");
+    let blue = label_component("blue");
+    let cases: Vec<(String, &str, &str)> = vec![
+        (
+            format!("DECLARE a1 INT64;\nDECLARE a2 INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&a1, id => 'a') AS chart;\nFROM one_row |> SELECT click_counter(&a2, id => 'A') AS chart"),
+            "the ids `a` and `A` differ only in case, and the names of an instance ignore case",
+            "click_counter(&a2, id => 'A')",
+        ),
+        (
+            format!("{red}\n{blue}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT blue('a', id => 'x') AS chart"),
+            "the id `x` names an instance of component red, and this call calls component blue",
+            "blue('a', id => 'x')",
+        ),
+        (
+            format!("{}\nFROM one_row |> SELECT upper('hello') AS chart", label_component("upper")),
+            "Component upper has the name of a function, which its calls would call",
+            "upper",
+        ),
+        (
+            format!("{red}\nCREATE TEMP FUNCTION red(v INT64) AS (v);\nFROM one_row |> SELECT 1 AS v"),
+            "Function red has the name of a component",
+            "CREATE TEMP FUNCTION red(v INT64) AS (v)",
+        ),
+        (
+            "DECLARE v INT64;\nCREATE TEMP COMPONENT c(OUT n INT64) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nSET v = 3;\nFROM one_row |> SELECT c(&v, id => 'a') AS chart, v".to_string(),
+            "the instance `a` writes `v`, so SET can't assign it: SET another variable to a value that reads `v`",
+            "v",
+        ),
+        (
+            "CREATE TEMP COMPONENT bars() BEGIN FROM gentoos |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row\n|> WITH gentoos AS (FROM penguins)\n|> SELECT bars(id => 'a') AS chart".to_string(),
+            "In bars: Table not found: gentoos",
+            "bars(id => 'a')",
+        ),
+        (
+            "CREATE TEMP COMPONENT c(OUT n INT64) BEGIN DECLARE n INT64 DEFAULT 5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "`n` is a parameter of component c, which the body reads by its name",
+            "n",
+        ),
+        (
+            "CREATE TEMP COMPONENT outer_c() BEGIN FROM one_row |> SELECT inner_c(id => 'i') AS chart; END;\nCREATE TEMP COMPONENT inner_c() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT outer_c(id => 'o') AS chart".to_string(),
+            "In outer_c: avenger-sql runs no call of a component in a component's body yet",
+            "outer_c(id => 'o')",
+        ),
+        (
+            "DECLARE total INT64;\nDECLARE `one.clicks` INT64 DEFAULT 7;\nCREATE TEMP COMPONENT counter(OUT n INT64) BEGIN DECLARE clicks INT64 DEFAULT 0; SET n = clicks; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT counter(&total, id => 'one') AS chart, `one.clicks` AS shown".to_string(),
+            "In counter: the instance `one` keeps its `clicks` as `one.clicks`, which a name of the script takes",
+            "counter(&total, id => 'one')",
+        ),
+        (
+            "CREATE TEMP COMPONENT c1() BEGIN DECLARE k INT64 DEFAULT (FROM avenger.events |> AGGREGATE COUNT(*)); FROM one_row |> AGGREGATE mark_text(text => format('%d', k)) AS chart; END;\nFROM one_row |> SELECT c1(id => 'one') AS chart".to_string(),
+            "In c1: the `DEFAULT` of `k` reads `avenger.events`, which grows while the script is open, and a `DEFAULT` is computed once, when the script opens",
+            "c1(id => 'one')",
+        ),
+        (
+            "CREATE TEMP COMPONENT c1() BEGIN DECLARE t INT64 DEFAULT 0; DECLARE a INT64; SET a = t * 2; SET t = t + 1 OPTIONS (every = 1000); FROM one_row |> AGGREGATE mark_text(text => format('%d', a)) AS chart; END;\nFROM one_row |> SELECT c1(id => 'one') AS chart".to_string(),
+            "In c1: `t` is read above its SET with a schedule, where it has the value of its `DECLARE` only: move the read below the SET",
+            "c1(id => 'one')",
+        ),
+        (
+            "DECLARE level FLOAT64 DEFAULT 3;\nCREATE TEMP COMPONENT knob(INOUT v FLOAT64) BEGIN SET v = 5; FROM one_row |> AGGREGATE slider(&v, domain => [0, 10], id => 'k') AS chart; END;\nFROM one_row |> SELECT knob(&level, id => 'one') AS chart".to_string(),
+            "In knob: the widget `one.k` of the view sets `level`, so a SET of the body can't assign it: SET another variable to a value that reads it",
+            "knob(&level, id => 'one')",
+        ),
+        (
+            "FROM penguins |> AGGREGATE mark_bar(x => &species, y => COUNT(*)) AS chart".to_string(),
+            "`&` marks the variable or the selection that a call writes, as the target of a widget, the selection of `select`, or a target of a component, and this argument is no target",
+            "&",
+        ),
+        (
+            format!("DECLARE c INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT hconcat(click_counter(c, id => 'one'), click_counter(&c, id => 'one')) AS chart"),
+            "`c` is the target that component click_counter writes, and a call marks what it writes with `&`",
+            "c",
+        ),
+        (
+            "DECLARE picked SELECTION;\nCREATE TEMP COMPONENT bh(INOUT sel SELECTION, v FLOAT64) BEGIN FROM GROUP ROWS |> AGGREGATE mark_bar(x => nope, y => COUNT(*), tools => [select(&sel)], id => 'bars') AS chart; END;\nFROM penguins |> AGGREGATE bh(&picked, body_mass_g, id => 'mass') AS chart".to_string(),
+            "In bh: Unrecognized name: nope",
+            "bh(&picked, body_mass_g, id => 'mass')",
+        ),
+        (
+            "DECLARE brush SELECTION;\nFROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, id => 'a.b', tools => [select(&brush)]) AS c;\nFROM penguins |> WHERE selected(brush, exclude => 'a') |> AGGREGATE mark_bar(x => species, y => COUNT(*)) AS chart".to_string(),
+            "`a` is not the `id` of a mark whose select tool writes `brush`, or of a widget that writes it, which `exclude` names",
+            "'a'",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(&text);
+        let errors: Vec<(&str, &str)> = (errors.iter())
+            .map(|(m, a)| (m.as_str(), a.as_str()))
+            .collect();
+        assert_eq!(errors, [(message, at)], "{text}");
+    }
+}
+
+#[test]
+fn instances_and_markers_that_take_no_error() {
+    let red = label_component("red");
+    let cases: Vec<String> = vec![
+        // An explicit id that a call without an id would take as its own.
+        format!("{red}\nFROM one_row |> SELECT red('a', id => 'red_1') AS chart;\nFROM one_row |> SELECT red('b') AS chart"),
+        // A later call that writes out the value of a DEFAULT, or the value of a variable.
+        "CREATE TEMP COMPONENT c(label STRING NOT AGGREGATE, color STRING DEFAULT 'steelblue' NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => label, fill => value(color)) AS chart; END;\nFROM one_row |> SELECT c('x', id => 'a') AS chart;\nFROM one_row |> SELECT c('x', color => 'steelblue', id => 'a') AS chart".to_string(),
+        // The markers of a later call of an instance, in another statement.
+        format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT click_counter(&clicks, id => 'one') AS chart;\nFROM one_row |> SELECT click_counter(&clicks, id => 'one') AS chart"),
+        // The markers of a component and of a function that no call reaches.
+        "DECLARE brush SELECTION;\nCREATE TEMP FUNCTION f(v ANY TYPE) AS (mark_bar(x => v, y => 1, tools => [select(&brush)]));\nFROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart".to_string(),
+        "DECLARE picked SELECTION;\nCREATE TEMP COMPONENT bh(INOUT sel SELECTION, v FLOAT64) BEGIN FROM GROUP ROWS |> AGGREGATE mark_bar(x => bin(v), y => COUNT(*), tools => [select(&sel, type => interval(channels => ['x']))], id => 'bars') AS chart; END;\nFROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart".to_string(),
+    ];
+    for text in cases {
+        assert_eq!(pass::errors(&text), [], "{text}");
+    }
+}
+
+#[tokio::test]
+async fn tables_with_a_schedule_run_below_a_call_and_in_a_view() {
+    let ticks = "CREATE TEMP TABLE ticks (n INT64) OPTIONS (every = 1000, immediate = TRUE) AS (FROM one_row |> SELECT 7 AS n);";
+    let shows = "CREATE TEMP COMPONENT shows() BEGIN FROM ticks |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => format('%d', MAX(n))) AS chart; END;";
+    let texts = [
+        // A view that reads the table.
+        format!("{ticks}\n{shows}\nFROM one_row |> SELECT shows(id => 's') AS chart"),
+        // A table below the call of an instance, which the last query reads.
+        format!("{}\nFROM one_row |> SELECT red('x', id => 'r') AS c;\n{ticks}\nFROM ticks |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => format('%d', MAX(n))) AS chart", label_component("red")),
+    ];
+    for text in texts {
+        let chart = chart(&text).await;
+        assert!(
+            tables(&chart).iter().any(|table| table.contains('7')),
+            "{text}: {:#?}",
+            tables(&chart)
+        );
+    }
+}
+
+#[test]
+fn a_read_of_the_events_skips_the_set_rows_only_of_instances_that_write_rows() {
+    let text = format!(
+        "{}\nFROM one_row |> SELECT red('x', id => 'r') AS c;\nFROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n",
+        label_component("red")
+    );
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let Some(StatementPlan::Query(plan)) =
+        analysis.statements.last().map(|statement| &statement.plan)
+    else {
+        panic!("the script ends with a query");
+    };
+    let plan = plan.display_indent().to_string();
+    assert!(!plan.contains(r#"Utf8("set")"#), "{plan}");
+}
+
+/// A module of a switch that a click flips.
+const CONTROLS: &str = "MODULE controls;
+CREATE PUBLIC COMPONENT toggle(OUT is_on BOOL, label STRING NOT AGGREGATE)
+BEGIN
+    SET is_on = mod((FROM avenger.events |> WHERE type = 'click' AND mark_id = 'switch' |> AGGREGATE count(*)), 2) = 1;
+    FROM one_row |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, id => 'switch') AS chart;
+END;
+";
+
+#[test]
+fn the_instances_of_a_component_of_a_module_in_a_script_and_in_a_body() {
+    let catalog = pass::catalog().with_module(&["controls"], CONTROLS);
+    let errors = |text: &str| -> Vec<(String, String)> {
+        let analysis = pass::analysis_in(&catalog, text);
+        (analysis.diagnostics.iter())
+            .map(|diagnostic| {
+                let range = std::ops::Range::<usize>::from(diagnostic.range);
+                (diagnostic.message.clone(), text[range].to_string())
+            })
+            .collect()
+    };
+    let cases: Vec<(&str, Vec<(&str, &str)>)> = vec![
+        (
+            "DECLARE on1 BOOL;\nIMPORT MODULE controls;\nSET on1 = TRUE;\nFROM one_row |> SELECT controls.toggle(&on1, 'x', id => 'a') AS chart",
+            vec![(
+                "the instance `a` writes `on1`, so SET can't assign it: SET another variable to a value that reads `on1`",
+                "on1",
+            )],
+        ),
+        (
+            "IMPORT MODULE controls;\nCREATE TEMP COMPONENT outer_c() BEGIN FROM one_row |> SELECT controls.toggle(label => 'top', id => 'i') AS chart; END",
+            vec![(
+                "avenger-sql runs no call of a component in a component's body yet",
+                "controls.toggle(label => 'top', id => 'i')",
+            )],
+        ),
+        // A body calls the script's function of the name of a component of a module.
+        (
+            "IMPORT MODULE controls;\nCREATE TEMP FUNCTION toggle(s STRING) AS (concat('fn ', s));\nCREATE TEMP COMPONENT c(label STRING NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => toggle(label)) AS chart; END;\nFROM one_row |> SELECT c('hello', id => 'a') AS chart",
+            vec![],
+        ),
+    ];
+    for (text, want) in cases {
+        let found = errors(text);
+        let found: Vec<(&str, &str)> = (found.iter())
+            .map(|(m, a)| (m.as_str(), a.as_str()))
+            .collect();
+        assert_eq!(found, want, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn two_instances_of_a_view_whose_plot_and_axis_have_ids_compose() {
+    let text = "CREATE TEMP COMPONENT panel() BEGIN FROM one_row |> AGGREGATE layer(mark_symbol(x => x(1.0, axis => axis(id => 'ax')), y => value(0.5), id => 'pt'), id => 'p', width => 100, height => 50) AS chart; END;
+FROM one_row |> SELECT hconcat(panel(id => 'a'), panel(id => 'b')) AS chart";
+    chart(text).await;
 }

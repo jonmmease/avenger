@@ -188,6 +188,10 @@ pub struct Analysis {
     /// each read of a selection, and each widget that sets a variable. They tell the parts of
     /// a script that change each other: see [`PlannedQuery::written_selections`].
     pub shared: Vec<SharedUse>,
+    /// The definitions of the script that the bodies and the views of the instances of its
+    /// components read, which the model leaves out, each at the range of the read, or of a call
+    /// of its instance.
+    instance_reads: Vec<(TextRange, TextRange)>,
 }
 
 /// A use of a name that the parts of a script share: the name, what the use does with it, and
@@ -735,9 +739,13 @@ impl Analysis {
                     }
                 }
             }
+            let reads = (self.instance_reads.iter())
+                .filter(|(read, _)| statement.range.contains_range(*read))
+                .map(|(_, definition)| *definition);
             let definitions = (self.model.names.iter())
                 .filter(|name| statement.range.contains_range(name.range))
-                .filter_map(|name| name.definition.range());
+                .filter_map(|name| name.definition.range())
+                .chain(reads);
             for definition in definitions {
                 for (index, before) in self.statements.iter().enumerate() {
                     let defines =
@@ -1446,6 +1454,7 @@ pub fn analyze(
     pass.check_selections(root);
     pass.check_markers(root);
     pass.check_ids();
+    let instance_reads = pass.instance_reads();
     let widget_variables = pass.check_variables();
     let event_variables = pass.row_variables();
     Analysis {
@@ -1469,6 +1478,7 @@ pub fn analyze(
         event_marks: pass.marks,
         event_facets: pass.facets,
         event_variables,
+        instance_reads,
     }
 }
 
@@ -1519,7 +1529,16 @@ impl<'a> Round<'a> {
         // The statements of the loop: the script's, and the heads and the bodies of the
         // instances of its components above the statements that call them.
         let callables = component::callables(stmts, &|names| pass.module_text(names));
+        let callables = component::reached(callables, stmts, library);
         let (instances, entries) = component::instances(stmts, &callables);
+        // A table with a schedule is at the entry of its statement.
+        let script_entries: Vec<usize> = (entries.iter().enumerate())
+            .filter(|(_, entry)| matches!(entry, component::Entry::Script(_)))
+            .map(|(index, _)| index)
+            .collect();
+        for table in &mut pass.scheduled {
+            table.statement = script_entries[table.statement];
+        }
         pass.written_ids = component::written_ids(stmts, &instances, &entries, library);
         pass.bindings = vec![None; instances.len()];
         pass.instances = instances;
@@ -1634,14 +1653,19 @@ pub(crate) struct Pass<'a> {
     statement_new_events: Vec<TextRange>,
     new_event_reads: Vec<TextRange>,
     /// The reads of the values of the tick before of variables, each with the name of its
-    /// variable and its range, which `check_variables` checks after the pass.
-    previous_reads: Vec<(String, TextRange)>,
+    /// variable, its range, and the instance whose body reads it, which `check_variables`
+    /// checks after the pass.
+    previous_reads: Vec<(String, TextRange, Option<usize>)>,
     /// The `DEFAULT`s of the script's variables, each with the name of its variable and the
-    /// range of its expression, which `check_variables` checks after the pass.
-    defaults: Vec<(String, TextRange)>,
+    /// range of its expression, and the instance whose body declares it, which
+    /// `check_variables` checks after the pass.
+    defaults: Vec<(String, TextRange, Option<usize>)>,
     /// The markers `&` of the targets of the script's calls, which `check_markers` checks
     /// after the pass: an `&` of another argument is an error.
     target_markers: Vec<TextRange>,
+    /// The ranges of the names of the functions and the components of the script whose bodies
+    /// the pass plans, whose markers `check_markers` checks.
+    planned_bodies: Vec<TextRange>,
     /// The script's components, by their `CREATE`s.
     components: Vec<component::Component>,
     /// The instances of the calls of the script's components, in the order of their first
@@ -1685,9 +1709,13 @@ pub(crate) struct Pass<'a> {
     selection_writes: Vec<selection_checks::Write>,
     selection_reads: Vec<selection_checks::Read>,
     /// The widgets of the script whose targets are variables, and the names that the script's
-    /// `SET`s assign, each with its range, which `check_variables` checks after the pass.
+    /// `SET`s assign, each with its range and the instance whose body holds the `SET`, which
+    /// `check_variables` checks after the pass.
     variable_widgets: Vec<script::VariableWidget>,
-    variable_sets: Vec<(String, TextRange)>,
+    variable_sets: Vec<(String, TextRange, Option<usize>)>,
+    /// The names that the statements and the views of the bodies of instances read, by their
+    /// instances, which the model leaves out, and which `check_variables` checks after the pass.
+    instance_names: Vec<(usize, model::NameUse)>,
     /// The `SET`s of the script with a schedule, which `check_variables` checks after the
     /// pass.
     scheduled_sets: Vec<script::ScheduledSet>,
@@ -1845,6 +1873,7 @@ impl<'a> Pass<'a> {
             previous_reads: Vec::new(),
             defaults: Vec::new(),
             target_markers: Vec::new(),
+            planned_bodies: Vec::new(),
             components: Vec::new(),
             instances: Vec::new(),
             bindings: Vec::new(),
@@ -1867,6 +1896,7 @@ impl<'a> Pass<'a> {
             selection_reads: Vec::new(),
             variable_widgets: Vec::new(),
             variable_sets: Vec::new(),
+            instance_names: Vec::new(),
             scheduled_sets: Vec::new(),
             option: false,
             owner_ids: Vec::new(),

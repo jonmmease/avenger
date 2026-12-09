@@ -353,13 +353,13 @@ impl Pass<'_> {
     /// The frame of the `GROUP ROWS` of `body`, the body of a SQL aggregate function, whose
     /// aggregate parameters take the arguments of `params`, for a call in `scope`, or `None` for
     /// a body without `GROUP ROWS`. The check of the body at its definition plans it in the
-    /// clause `check`.
+    /// clause `check`, which a body without a check apart from its calls leaves out.
     pub(super) fn begin_body_rows(
         &mut self,
         body: &SyntaxNode,
         params: Vec<(String, Expr)>,
         scope: super::expr::Scope,
-        check: &str,
+        check: Option<&str>,
     ) -> Option<BodyRows> {
         let reads = (body.descendants()).any(|node| node.kind() == SyntaxKind::GROUP_ROWS_SOURCE);
         if !reads {
@@ -369,7 +369,7 @@ impl Pass<'_> {
         let caller = (scope.clause == AGGREGATE_ITEMS)
             .then(|| (self.group_rows.iter()).rposition(|frame| frame.depth == depth))
             .flatten();
-        let runs = caller.is_some() || scope.clause == check;
+        let runs = caller.is_some() || Some(scope.clause) == check;
         let (names, columns) = (params.into_iter())
             .map(|(name, arg)| (name.clone(), arg.alias(name)))
             .unzip();
