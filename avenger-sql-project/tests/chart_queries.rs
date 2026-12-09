@@ -5068,3 +5068,317 @@ FROM events
     assert_eq!(state(first_chart(&graph).await).0, "5.5");
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
+
+/// A slider whose arrow keys step its value while it has the focus, kept inside the domain of
+/// its track that the events record: keys before any press step from the value before, a press
+/// starts the gesture again, and presses past an end count.
+#[tokio::test]
+async fn the_arrow_keys_of_a_focused_slider_step_its_value_inside_the_domain_of_its_track() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "DECLARE least FLOAT64 DEFAULT 2;
+CREATE TEMP COMPONENT value_slider(
+  INOUT v FLOAT64,
+  col FLOAT64,
+  step FLOAT64 DEFAULT NULL NOT AGGREGATE,
+  domain ARRAY<FLOAT64> DEFAULT NULL NOT AGGREGATE
+)
+OPTIONS (focusable = TRUE)
+BEGIN
+  SET v = IFNULL((
+    FROM avenger.events AS e
+    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'key_press')
+    |> EXTEND e.domain.track.x[SAFE_OFFSET(0)] AS shown_low, e.domain.track.x[SAFE_OFFSET(1)] AS shown_high
+    |> MATCH_RECOGNIZE(
+         ORDER BY seq
+         MEASURES
+           max(seq) AS latest,
+           COALESCE(last(move.inverted.track.x), any_value(press.inverted.track.x)) AS pointed,
+           COUNT(up.seq) - COUNT(down.seq) AS net,
+           MIN(shown_low) AS low,
+           MAX(shown_high) AS high
+         PATTERN (press move* release? (up | down | other)* | (up | down | other)+)
+         DEFINE
+           press AS type = 'mouse_down' AND mark_id IN ('track', 'thumb'),
+           move AS type = 'cursor_moved',
+           release AS type = 'mouse_up',
+           up AS key = 'ArrowRight',
+           down AS key = 'ArrowLeft',
+           other AS NOT IFNULL(type = 'mouse_down' AND mark_id IN ('track', 'thumb'), FALSE)
+       )
+    |> ORDER BY latest DESC
+    |> LIMIT 1
+    |> EXTEND IFNULL(IF(step IS NULL, pointed, ROUND(pointed / step) * step), v) + net * IFNULL(step, 0) AS moved
+    |> SELECT IF(low IS NULL, moved, GREATEST(low, LEAST(high, moved)))
+  ), v);
+  FROM GROUP ROWS
+  |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
+  |> EXTEND v AS thumb_at
+  |> AGGREGATE layer(
+       mark_rule(
+         x => x(IFNULL(domain[SAFE_OFFSET(0)], lo), scale => scale(domain => domain)),
+         x2 => IFNULL(domain[SAFE_OFFSET(1)], hi),
+         y => value(0.5),
+         id => 'track',
+       ),
+       mark_symbol(
+         x => x(thumb_at, scale => scale(domain => domain)),
+         y => value(0.5),
+         id => 'thumb',
+       ),
+       height => 40,
+     ) AS chart;
+END;
+FROM events
+|> AGGREGATE layer(
+    mark_bar(x => k, y => SUM(v)),
+    value_slider(&least, CAST(v AS FLOAT64), step => 1, domain => [0.0, 10.0], id => 'mass'),
+   ) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    // The value of the thumb.
+    let thumb = |bytes: Vec<u8>| {
+        use datafusion::arrow::util::display::array_value_to_string as text;
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let resolved = chart.resolve();
+        let layer = (resolved.tree.layers.iter())
+            .find(|layer| layer.identity.name() == "mass.thumb")
+            .expect("the thumb");
+        text(layer.table.column_by_name("thumb_at").unwrap(), 0).unwrap()
+    };
+    let marks = || {
+        vec![
+            Some("mass.track".to_string()),
+            Some("mass.thumb".to_string()),
+        ]
+    };
+    let domains = || {
+        let domain = Some(vec![Some("0.0".to_string()), Some("10.0".to_string())]);
+        vec![domain.clone(), None, domain, None]
+    };
+    let mut seq = 0;
+    let mut ts = || {
+        seq += 1;
+        seq * 16_667
+    };
+    // A key press, with the focus on `focused`, which holds the domains of the slider's plot
+    // when the slider has the focus.
+    let mut key = |name: &str, focused: &str| {
+        let on = focused == "mass";
+        Event {
+            ts: ts(),
+            ty: types::KEY_PRESS.to_string(),
+            key: Some(name.to_string()),
+            focused: Some(focused.to_string()),
+            domain_marks: if on { marks() } else { Vec::new() },
+            domain_texts: if on { domains() } else { Vec::new() },
+            ..Event::default()
+        }
+    };
+    let right = || "ArrowRight";
+    let mut frames = vec![
+        // Keys before any press step from the value before, and a key with the focus elsewhere
+        // reaches no body of the slider.
+        frame(&[key(right(), "mass")]),
+        frame(&[key(right(), "other")]),
+    ];
+    // A press on the track at 4.2 starts the gesture again, at the step 4.
+    let press = Event {
+        ts: 1_000_000,
+        ty: types::MOUSE_DOWN.to_string(),
+        px: Some(42.0),
+        py: Some(300.0),
+        mark_id: Some("mass.track".to_string()),
+        instance: Some(0),
+        plot_marks: marks(),
+        inverted_texts: (0..2)
+            .flat_map(|_| [Some("4.2".to_string()), Some("0.5".to_string())])
+            .collect(),
+        domain_marks: marks(),
+        domain_texts: domains(),
+        ..Event::default()
+    };
+    frames.push(frame(&[press]));
+    let mut after = Vec::new();
+    for _ in 0..3 {
+        after.push(key(right(), "mass"));
+    }
+    frames.push(frame(&after));
+    // Ten more presses pass the end, and one press of the left key keeps the value there.
+    let mut past: Vec<Event> = (0..10).map(|_| key(right(), "mass")).collect();
+    past.push(key("ArrowLeft", "mass"));
+    frames.push(frame(&past));
+    assert_eq!(thumb(first_chart(&graph).await), "2.0");
+    let expected = ["3.0", "3.0", "4.0", "7.0", "10.0"];
+    for (frame, expected) in frames.into_iter().zip(expected) {
+        graph.push(frame).await.unwrap();
+        assert_eq!(thumb(first_chart(&graph).await), expected);
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// A scrubber whose button and Space key start and stop a timer, whose ticks step its value and
+/// wrap inside the domain of its track, and whose drag holds the value against the ticks until
+/// its release.
+#[tokio::test]
+async fn the_ticks_of_a_playing_scrubber_step_its_value_and_wrap_inside_its_track() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "DECLARE chosen_year INT64 DEFAULT 3;
+CREATE TEMP COMPONENT play_scrubber(
+  INOUT chosen INT64,
+  col INT64,
+  step INT64 DEFAULT 1 NOT AGGREGATE,
+  period INT64 DEFAULT 500 NOT AGGREGATE
+)
+OPTIONS (focusable = TRUE)
+BEGIN
+  DECLARE playing BOOL;
+  DECLARE ticks INT64 DEFAULT 0;
+  SET playing = MOD((
+    FROM avenger.events
+    |> WHERE (type = 'click' AND mark_id = 'button') OR (type = 'key_press' AND key = 'Space')
+    |> AGGREGATE COUNT(*)
+  ), 2) = 1;
+  SET ticks = ticks + 1 OPTIONS (every = period, enabled = playing, events = TRUE);
+  SET chosen = IFNULL((
+    FROM avenger.events AS e
+    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'key_press', 'set')
+    |> EXTEND e.domain.track.x[SAFE_OFFSET(0)] AS shown_low, e.domain.track.x[SAFE_OFFSET(1)] AS shown_high
+    |> MATCH_RECOGNIZE(
+         ORDER BY seq
+         MEASURES
+           max(seq) AS latest,
+           COALESCE(last(move.inverted.track.x), any_value(press.inverted.track.x)) AS pointed,
+           COUNT(tick.seq) + COUNT(up.seq) - COUNT(down.seq) AS steps,
+           MIN(shown_low) AS low,
+           MAX(shown_high) AS high
+         PATTERN (press (move | held)* release? (tick | up | down | other)* | (tick | up | down | other)+)
+         DEFINE
+           press AS type = 'mouse_down' AND mark_id IN ('track', 'thumb'),
+           move AS type = 'cursor_moved',
+           held AS variable = 'ticks',
+           release AS type = 'mouse_up',
+           tick AS variable = 'ticks',
+           up AS key = 'ArrowRight',
+           down AS key = 'ArrowLeft',
+           other AS NOT IFNULL(type = 'mouse_down' AND mark_id IN ('track', 'thumb'), FALSE)
+       )
+    |> ORDER BY latest DESC
+    |> LIMIT 1
+    |> EXTEND
+         CAST(FLOOR((high - low) / step) AS INT64) + 1 AS stops,
+         CAST(ROUND((IFNULL(pointed, chosen) - low) / step) AS INT64) + steps AS stop
+    |> SELECT CAST(low AS INT64) + MOD(MOD(stop, stops) + stops, stops) * step
+  ), chosen);
+  FROM GROUP ROWS
+  |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
+  |> EXTEND chosen AS thumb_at
+  |> AGGREGATE layer(
+       mark_rule(
+         x => x(lo, scale => scale(zero => FALSE, nice => FALSE)),
+         x2 => hi,
+         y => value(0.5),
+         id => 'track',
+       ),
+       mark_symbol(x => thumb_at, y => value(0.5), id => 'thumb'),
+       mark_symbol(x => lo, y => value(0.5), id => 'button'),
+       height => 40,
+     ) AS chart;
+END;
+FROM events
+|> AGGREGATE layer(
+    mark_bar(x => k, y => SUM(v)),
+    play_scrubber(&chosen_year, CAST(v AS INT64), period => 400, id => 'years'),
+   ) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let thumb = |bytes: Vec<u8>| {
+        use datafusion::arrow::util::display::array_value_to_string as text;
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let resolved = chart.resolve();
+        let layer = (resolved.tree.layers.iter())
+            .find(|layer| layer.identity.name() == "years.thumb")
+            .expect("the thumb");
+        text(layer.table.column_by_name("thumb_at").unwrap(), 0).unwrap()
+    };
+    let marks = || {
+        ["track", "thumb", "button"]
+            .map(|id| Some(format!("years.{id}")))
+            .to_vec()
+    };
+    // The track's domain is the range 0 to 4.
+    let domains = || {
+        let domain = Some(vec![Some("0".to_string()), Some("4".to_string())]);
+        vec![domain.clone(), None, domain.clone(), None, domain, None]
+    };
+    // An event of the type `ty` on the mark `on` of the scrubber, at the position `x` of its
+    // track.
+    let mut seq = 0;
+    let mut event = |ty: &str, on: Option<&str>, x: f64| {
+        seq += 1;
+        Event {
+            ts: seq * 16_667,
+            ty: ty.to_string(),
+            px: Some(x * 10.0),
+            py: Some(300.0),
+            mark_id: on.map(|id| format!("years.{id}")),
+            instance: on.map(|_| 0),
+            plot_marks: marks(),
+            inverted_texts: (0..3)
+                .flat_map(|_| [Some(x.to_string()), Some("0.5".to_string())])
+                .collect(),
+            domain_marks: marks(),
+            domain_texts: domains(),
+            focused: Some("years".to_string()),
+            ..Event::default()
+        }
+    };
+    let mut seen = vec![thumb(first_chart(&graph).await)];
+    // A click on the button starts the timer.
+    let click = [
+        event(types::MOUSE_DOWN, Some("button"), 0.0),
+        event(types::MOUSE_UP, Some("button"), 0.0),
+        event(types::CLICK, Some("button"), 0.0),
+    ];
+    graph.push(frame(&click)).await.unwrap();
+    seen.push(thumb(first_chart(&graph).await));
+    for at in [50, 450, 850, 1250] {
+        tick(&graph, at).await;
+        seen.push(thumb(first_chart(&graph).await));
+    }
+    // The first tick waits, the next ones step, and the step after 4 wraps to 0.
+    assert_eq!(seen, ["3", "3", "3", "4", "0", "1"]);
+    // A press on the track at 2.2 moves the thumb to the step 2, and the ticks during the drag
+    // hold it, where the pointer holds it.
+    graph
+        .push(frame(&[event(types::MOUSE_DOWN, Some("track"), 2.2)]))
+        .await
+        .unwrap();
+    assert_eq!(thumb(first_chart(&graph).await), "2");
+    tick(&graph, 1650).await;
+    assert_eq!(thumb(first_chart(&graph).await), "2");
+    graph
+        .push(frame(&[event(types::CURSOR_MOVED, None, 3.1)]))
+        .await
+        .unwrap();
+    assert_eq!(thumb(first_chart(&graph).await), "3");
+    graph
+        .push(frame(&[event(types::MOUSE_UP, None, 3.1)]))
+        .await
+        .unwrap();
+    tick(&graph, 2050).await;
+    assert_eq!(thumb(first_chart(&graph).await), "4");
+    // The Space key stops the timer, and an arrow key still steps, wrapping to 0.
+    let mut key = |name: &str| {
+        let mut key = event(types::KEY_PRESS, None, 0.0);
+        key.key = Some(name.to_string());
+        key
+    };
+    graph.push(frame(&[key("Space")])).await.unwrap();
+    tick(&graph, 2450).await;
+    assert_eq!(thumb(first_chart(&graph).await), "4");
+    graph.push(frame(&[key("ArrowRight")])).await.unwrap();
+    assert_eq!(thumb(first_chart(&graph).await), "0");
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
