@@ -394,7 +394,10 @@ async fn a_label_under_a_mark_that_takes_hits_doesnt_select() {
     }
     // The chart hears the presses on its hidden label, and the cover's scene stops those on the
     // title.
-    assert_eq!(heard(&app), ["press", "click", "press", "double click"]);
+    assert_eq!(
+        heard(&app),
+        ["press", "click", "press", "click", "double click"]
+    );
 }
 
 /// A rebuild keeps a selection while its label shows the same text, wherever the label moves,

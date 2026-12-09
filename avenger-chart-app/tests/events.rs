@@ -584,6 +584,36 @@ async fn a_row_tells_whether_a_tool_consumed_its_input() {
     );
 }
 #[tokio::test(flavor = "multi_thread")]
+async fn two_quick_clicks_write_two_clicks_and_a_double_click() {
+    let cars = cars();
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone())]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let at = car(&app, 0, &cars, 0);
+    let press = [mouse(ElementState::Pressed), mouse(ElementState::Released)];
+    send(&mut app, [moved(at)]).await;
+    send(&mut app, press.clone().into_iter().chain(press)).await;
+    let rows = events(&mut app);
+    let types: Vec<&str> = (rows.iter())
+        .map(|row| row.ty.as_str())
+        .filter(|ty| *ty != types::CURSOR_MOVED)
+        .collect();
+    assert_eq!(
+        types,
+        [
+            types::MOUSE_DOWN,
+            types::MOUSE_UP,
+            types::CLICK,
+            types::MOUSE_DOWN,
+            types::MOUSE_UP,
+            types::CLICK,
+            types::DOUBLE_CLICK,
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_click_passes_through_a_mark_that_is_not_interactive_to_the_mark_under_it() {
     let cars = cars();
     let symbol = |id: &str| {

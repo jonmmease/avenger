@@ -668,8 +668,9 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
         }
     }
 
-    /// Dispatch a click to scenes marked by `same`. A left click whose press made the second
-    /// press in a row, `count`, is a double click instead.
+    /// Dispatch a click to scenes marked by `same`, as a browser does: every release on the mark
+    /// of its press clicks, and a left click whose press made the second press in a row, `count`,
+    /// is followed by a double click.
     #[allow(clippy::too_many_arguments)]
     async fn click(
         &mut self,
@@ -685,31 +686,32 @@ impl<State: Send + Sync + 'static> EventStreamManager<State> {
         dispatch: &mut Dispatch,
     ) {
         let modifiers = self.modifiers;
-        let event = if button == MouseButton::Left && count == 2 {
+        let click = SceneGraphEvent::Click(SceneClickEvent {
+            position,
+            button,
+            mark_instance: None,
+            modifiers,
+        });
+        let double = (button == MouseButton::Left && count == 2).then_some(
             SceneGraphEvent::DoubleClick(SceneDoubleClickEvent {
                 position,
                 mark_instance: None,
                 modifiers,
-            })
-        } else {
-            SceneGraphEvent::Click(SceneClickEvent {
-                position,
-                button,
-                mark_instance: None,
-                modifiers,
-            })
-        };
-        self.dispatch_from_top(
-            &event,
-            marks,
-            Some(same),
-            owner,
-            state,
-            trees,
-            instant,
-            dispatch,
-        )
-        .await;
+            }),
+        );
+        for event in std::iter::once(click).chain(double) {
+            self.dispatch_from_top(
+                &event,
+                marks,
+                Some(same),
+                owner,
+                state,
+                trees,
+                instant,
+                dispatch,
+            )
+            .await;
+        }
     }
 
     /// Count consecutive presses of `button` within the double-click time and distance

@@ -68,8 +68,8 @@ the mark under the pointer in the receiving scene's tree.
 - Focus loss sends `MouseCancel` to the press owner and scenes above it.
 - `SceneMouseDownEvent::count` counts consecutive presses of the same button within the
   double-click time and distance thresholds. It starts at 1, with 2 for a double press and 3 for a
-  triple press. The left click that ends the second press in a row is a `DoubleClick` instead of a
-  `Click`.
+  triple press. Every release on the target of its press makes a `Click`, as in a browser, and the
+  left click that ends the second press in a row is followed by a `DoubleClick`.
 - Hover tracking uses each scene's tree. Without a press, scenes below the topmost interactive hit
   have no hovered mark. During a press, only the owner and scenes above it track hovered marks.
 
@@ -81,7 +81,7 @@ requests, keeping the higher level for each scene.
 `dispatch_event` returns a `Dispatch`: the merged `Rebuild`, and an `Input` for each event that
 the manager offered to the scenes from the top, in the order of their dispatch. The inputs are the
 event of the window's input, a `MouseCancel`, and before the `MouseUp` of a release, the `Click`
-or the `DoubleClick` that the release makes. An `Input` holds the event, the interactive mark
+that the release makes and the `DoubleClick` after it. An `Input` holds the event, the interactive mark
 under the pointer in each scene, the lowest scene that the event reached, whether a stream
 consumed it, and which scenes hear it: every scene, and for a click, the scenes whose press and
 release have one target. The events that the manager sends to one scene, such as `MouseEnter` and
