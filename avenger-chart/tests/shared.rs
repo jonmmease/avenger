@@ -36,6 +36,34 @@ fn nodes_with_one_id_have_different_partitions() {
 }
 
 #[test]
+fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
+    let row = |first: &str, second: &str| {
+        let layer = |component: &str| proto::CartesianLayer {
+            id: "button".to_string(),
+            component: component.to_string(),
+            ..symbols(0)
+        };
+        concat(
+            proto::Direction::Row,
+            vec![plot(vec![layer(first)]), plot(vec![layer(second)])],
+        )
+    };
+    let chart = read(parts(row("first", "second"), vec![])).unwrap();
+    let resolved = chart.resolve();
+    let layers: Vec<String> = (resolved.tree.layers.iter())
+        .map(|layer| layer.identity.name())
+        .collect();
+    assert_eq!(layers, ["first.button", "second.button"]);
+    for (first, second) in [("", ""), ("first", "first")] {
+        invalid(
+            parts(row(first, second), vec![]),
+            "root.concat.children[1].plot.cartesian.layers[0]",
+            "one id and one partition",
+        );
+    }
+}
+
+#[test]
 fn a_plot_or_a_layer_without_an_id_is_identified_by_its_path() {
     let row = concat(
         proto::Direction::Row,

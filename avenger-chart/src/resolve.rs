@@ -397,9 +397,10 @@ impl<'a> Walk<'a> {
                     let layer_path = format!("{path}.{coord}.layers[{position}]");
                     let partition = self.add(&own, layer.partition(), &layer_path)?;
                     let identity = Identity {
-                        id: match layer.id() {
-                            "" => Id::Path(format!("{place}.{coord}.layers[{position}]")),
-                            id => Id::Given(id.to_string()),
+                        id: match (layer.id(), layer.component()) {
+                            ("", _) => Id::Path(format!("{place}.{coord}.layers[{position}]")),
+                            (id, "") => Id::Given(id.to_string()),
+                            (id, component) => Id::Given(format!("{component}.{id}")),
                         },
                         partition: partition.clone(),
                     };

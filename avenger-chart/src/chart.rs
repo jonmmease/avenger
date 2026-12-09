@@ -157,6 +157,37 @@ impl Chart {
         crate::resolve::resolve_tree(self, tree).expect("a valid chart resolves")
     }
 
+    /// The chart with `component` as the component of each of its layers: the view of the
+    /// instance of a component whose id is `component`, whose marks then have identities
+    /// qualified by it.
+    pub fn with_component(mut self, component: &str) -> Self {
+        fn stamp(node: &mut proto::Node, component: &str) {
+            use proto::{node::Node, plot::Coord};
+            match &mut node.node {
+                Some(Node::Plot(plot)) => match &mut plot.coord {
+                    Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter_mut())
+                        .for_each(|layer| layer.component = component.to_string()),
+                    Some(Coord::Polar(polar)) => (polar.layers.iter_mut())
+                        .for_each(|layer| layer.component = component.to_string()),
+                    Some(Coord::Geo(geo)) => (geo.layers.iter_mut())
+                        .for_each(|layer| layer.component = component.to_string()),
+                    None => {}
+                },
+                Some(Node::Concat(concat)) => {
+                    (concat.children.iter_mut()).for_each(|child| stamp(child, component))
+                }
+                Some(Node::Wrap(wrap)) => {
+                    (wrap.children.iter_mut()).for_each(|child| stamp(child, component))
+                }
+                Some(Node::Widget(_)) | Some(Node::Empty(_)) | None => {}
+            }
+        }
+        if let Some(root) = self.message.root.as_mut() {
+            stamp(root, component);
+        }
+        self
+    }
+
     /// The message, the tables, and the values of the chart.
     pub fn into_parts(self) -> (proto::Chart, Vec<RecordBatch>, Vec<ArrayRef>) {
         (self.message, self.tables, self.values)

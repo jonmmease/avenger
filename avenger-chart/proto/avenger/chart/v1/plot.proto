@@ -68,6 +68,11 @@ message CartesianLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
+  // The id of the instance of a component whose view holds the layer's mark, or empty. The
+  // identity of a layer with an id and a component is the id qualified by the component, as
+  // `counter.button`, so two instances of a component each hold their own mark of one id, and
+  // the events report the qualified id. A stylesheet selects the layer by its own `id`.
+  string component = 9;
 }
 
 // A polar plot: its options and its layers.
@@ -119,6 +124,11 @@ message PolarLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
+  // The id of the instance of a component whose view holds the layer's mark, or empty. The
+  // identity of a layer with an id and a component is the id qualified by the component, as
+  // `counter.button`, so two instances of a component each hold their own mark of one id, and
+  // the events report the qualified id. A stylesheet selects the layer by its own `id`.
+  string component = 9;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -171,4 +181,9 @@ message GeoLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
+  // The id of the instance of a component whose view holds the layer's mark, or empty. The
+  // identity of a layer with an id and a component is the id qualified by the component, as
+  // `counter.button`, so two instances of a component each hold their own mark of one id, and
+  // the events report the qualified id. A stylesheet selects the layer by its own `id`.
+  string component = 9;
 }
