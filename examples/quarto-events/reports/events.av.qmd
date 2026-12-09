@@ -324,9 +324,10 @@ FROM (
 ## A pen on an image
 
 Click on the image to add a corner to a shape, and double-click to close it. One pattern cuts
-the clicks into shapes, one match for each. The finish is optional in it, so the outline of a
-shape in progress grows with each click, and the click after a double click starts the next
-shape. A closed shape draws back to its first corner.
+the clicks into shapes, one match for each. A double click is two clicks and then a
+`double_click`, and the closed shape leaves out its second click, which repeats the last corner.
+A shape without a finish is in progress, so its outline grows with each click, and the click
+after a double click starts the next shape. A closed shape draws back to its first corner.
 
 ```{avenger-sql}
 -- One row for each shape: its corners in the order of their clicks, and whether it is closed.
@@ -346,8 +347,8 @@ CREATE TEMP TABLE shapes (
                 ORDER BY corner.seq
             ) AS corners,
             count(finish.seq) > 0 AS closed,
-        PATTERN (corner+ finish?)
-        DEFINE corner AS type = 'click', finish AS type = 'double_click'
+        PATTERN (corner+ again finish | corner+)
+        DEFINE corner AS type = 'click', again AS type = 'click', finish AS type = 'double_click'
        )
 );
 
