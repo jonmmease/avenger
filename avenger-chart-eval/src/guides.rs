@@ -362,7 +362,8 @@ pub(crate) fn title_syntax(title: Option<&proto::Title>) -> TextSyntaxMode {
 fn default_title(resolved: &Resolved, group: &ScaleGroup, columns: bool) -> String {
     let mut titles: Vec<String> = Vec::new();
     for member in &group.members {
-        if scale_channel(member.channel) != member.channel {
+        // A layer that fits no scale leaves the guide of the scale as the other layers give it.
+        if scale_channel(member.channel) != member.channel || !member.fits {
             continue;
         }
         let Some(encoding) = resolved.tree.layers[member.layer]
@@ -1002,6 +1003,7 @@ fn constant_string(
 /// The distinct columns that the encodings of `group` scale, in order.
 fn scaled_columns(resolved: &Resolved, group: &ScaleGroup) -> Vec<String> {
     let mut columns: Vec<String> = (group.members.iter())
+        .filter(|member| member.fits)
         .filter_map(|member| {
             let encoding = resolved.tree.layers[member.layer]
                 .mark
