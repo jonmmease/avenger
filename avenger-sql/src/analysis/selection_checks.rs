@@ -347,6 +347,7 @@ impl Pass<'_> {
                     kind,
                     call: range,
                     target: at,
+                    instance: (self.instance).map(|instance| self.instances[instance].id.clone()),
                 });
             }
             return generated;

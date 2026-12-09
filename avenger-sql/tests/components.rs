@@ -297,3 +297,22 @@ async fn calls_of_one_id_show_one_instance() {
         .collect();
     assert_eq!(names, ["a", "a"]);
 }
+
+#[test]
+fn a_widget_of_a_view_writes_the_target_of_its_instance() {
+    let text = "DECLARE bins INT64 DEFAULT 20;
+CREATE TEMP COMPONENT bins_slider(INOUT n INT64) BEGIN
+    FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
+END;
+FROM one_row |> SELECT bins_slider(&bins) AS chart";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let names: Vec<&str> = (analysis.widget_variables.iter())
+        .map(|variable| variable.name.as_str())
+        .collect();
+    assert_eq!(names, ["bins"]);
+}

@@ -76,6 +76,9 @@ pub(super) struct VariableWidget {
     /// The range of the call, and of its target.
     pub call: TextRange,
     pub target: TextRange,
+    /// The id of the instance of a component whose view holds the widget, which writes the
+    /// instance's target as the instance does.
+    pub instance: Option<String>,
 }
 
 /// A variable that a widget of a script sets: its name, as its `DECLARE` writes it, and its type.
@@ -1102,7 +1105,10 @@ impl Pass<'_> {
                 );
                 continue;
             }
-            let widget = widgets.iter().find(|(variable, _)| &variable.name == name);
+            // A widget of the instance's own view writes its target for the instance.
+            let widget = (widgets.iter()).find(|(variable, widget)| {
+                &variable.name == name && widget.instance.as_ref() != Some(id)
+            });
             if let Some((_, widget)) = widget {
                 self.error(
                     *at,
