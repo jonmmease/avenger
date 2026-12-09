@@ -67,21 +67,24 @@ pub(crate) fn id_of(state: &ChartAppState, focus: &KeyboardFocus) -> Option<Stri
 /// as the move of the page's focus at the Tab key and the scroll at Space and the arrow keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeptKeys {
-    /// The Tab key moves the focus to an instance of the chart.
+    /// The Tab key moves the focus to an instance or a widget of the chart.
     pub tab: bool,
-    /// Shift and the Tab key move the focus to an instance of the chart.
+    /// Shift and the Tab key move the focus to an instance or a widget of the chart.
     pub shift_tab: bool,
     /// Something in the chart has the keyboard focus, which reads Space and the arrow keys.
     pub focused: bool,
 }
 
 /// The keys that the chart of `state` keeps from its page. The Tab key moves through the
-/// instances without a focus or from an instance with a next stop, and a widget keeps its cycle
-/// to the widgets tool, which the page does not see, so the page keeps the Tab key from it.
+/// instances without a focus or from an instance with a next stop, and through the widgets from a
+/// widget with a next widget, or without a focus in a chart without instances, whose widgets
+/// the Tab key enters. Every widget that draws is a stop of the widgets tool.
 pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
     let stops = &state.stops;
+    let widgets = state.controls.stops();
     let next = |forward: bool| match &state.keyboard {
-        None => !stops.is_empty(),
+        None if stops.is_empty() => widgets > 0,
+        None => true,
         Some(KeyboardFocus::Instance(id)) => {
             let at = stops.iter().position(|stop| stop == id);
             at.is_some_and(|at| match forward {
@@ -89,7 +92,10 @@ pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
                 false => at > 0,
             })
         }
-        Some(KeyboardFocus::Widget(_)) => false,
+        Some(KeyboardFocus::Widget(focus)) => match forward {
+            true => focus.widget + 1 < widgets,
+            false => focus.widget > 0,
+        },
     };
     KeptKeys {
         tab: next(true),

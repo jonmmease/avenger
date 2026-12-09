@@ -60,13 +60,13 @@ fn slider() -> WidgetBuilder {
     .id("weight")
 }
 
-/// The scene of the widgets, the highest of the app's scenes, or with `chart`, the scene of the
-/// chart, the lowest.
+/// The scene of the widgets, below the focus rings, the highest of the app's scenes, or with
+/// `chart`, the scene of the chart, the lowest.
 fn scene(app: &AvengerApp<ChartAppState>, chart: bool) -> Arc<SceneGraph> {
     let scenes = app.scenes();
     match chart {
         true => scenes[0].clone(),
-        false => scenes[scenes.len() - 1].clone(),
+        false => scenes[scenes.len() - 2].clone(),
     }
 }
 

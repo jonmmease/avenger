@@ -153,8 +153,18 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
             SceneGraphEvent::WindowFocused(false) => (Some(None), None),
             _ => (None, None),
         };
+        // A press hides the focus, on the instance that has it too.
+        if matches!(input.event, SceneGraphEvent::MouseDown(_)) {
+            state.visible = false;
+        }
         if let Some(next) = next {
             move_focus(state, next, key, inputs.time);
+        }
+        // A key shows the focus that a press gave, so the instance has its ring.
+        if let SceneGraphEvent::KeyPress(press) = &input.event {
+            if matches!(state.keyboard, Some(KeyboardFocus::Instance(_))) {
+                state.visible |= avenger_widgets::shows_focus(&press.key);
+            }
         }
         if matches!(
             input.event,
@@ -222,6 +232,8 @@ fn move_focus(
         focus_row(state, types::BLUR, id, None, ts);
     }
     if let Some(id) = after {
+        // The Tab key shows the focus that it gives, and a press does not.
+        state.visible = key.is_some();
         focus_row(state, types::FOCUS, id, key, ts);
     }
 }

@@ -47,6 +47,11 @@ pub(crate) struct WidgetControls {
 }
 
 impl WidgetControls {
+    /// The count of the stops of the Tab key of the widgets tool: every drawing of a widget.
+    pub(crate) fn stops(&self) -> usize {
+        self.drawings.len()
+    }
+
     /// Takes the widgets of a new evaluation, and builds their controls again when they differ
     /// from the last.
     pub(crate) fn set(&mut self, widgets: Vec<EvaluatedWidget>) {

@@ -425,6 +425,9 @@ pub struct ChartAppState {
     pub(crate) capture: Capture,
     /// What holds the keyboard focus of the chart.
     pub(crate) keyboard: Option<KeyboardFocus>,
+    /// Whether the focus of an instance shows its ring: the Tab key gave it the focus, or a key
+    /// was pressed while it had the focus.
+    pub(crate) visible: bool,
     /// The focusable instances of the last evaluation, in the order of the Tab key.
     pub(crate) stops: Vec<String>,
 }
@@ -464,6 +467,7 @@ impl ChartAppState {
             preferences: Preferences::default(),
             capture: Capture::default(),
             keyboard: None,
+            visible: false,
             stops: Vec::new(),
         })
     }

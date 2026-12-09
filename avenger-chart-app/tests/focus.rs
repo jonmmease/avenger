@@ -10,7 +10,7 @@ use avenger_chart::{
     events::{types, Event},
     prelude::*,
 };
-use avenger_chart_app::ChartAppState;
+use avenger_chart_app::{ChartAppState, ChartUpdate};
 use avenger_eventstream::window::{ElementState, Key, NamedKey, WindowEvent, WindowKeyboardInput};
 use avenger_scenegraph::marks::mark::SceneMark;
 
@@ -231,8 +231,9 @@ fn label_at(app: &AvengerApp<ChartAppState>, text: &str) -> [f32; 2] {
             _ => None,
         })
     }
+    // The scene of the widgets is below the focus rings, the highest scene.
     let scenes = app.scenes();
-    let scene = &scenes[scenes.len() - 1];
+    let scene = &scenes[scenes.len() - 2];
     find(&scene.marks, scene.origin, text).expect("the label")
 }
 
@@ -329,4 +330,106 @@ async fn the_chart_keeps_the_tab_key_from_its_page_while_an_instance_is_next() {
     // Past the last instance, the focus ends.
     send(&mut app, [tab()]).await;
     assert_eq!(kept(&app), (true, true, false));
+}
+
+/// The left, top, width, height, and stroke width of each focus ring of `app`, in its highest
+/// scene.
+fn rings(app: &AvengerApp<ChartAppState>) -> Vec<[f32; 5]> {
+    let scene = app.scenes().last().unwrap();
+    (scene.marks.iter())
+        .filter_map(|mark| match mark {
+            SceneMark::Rect(rect) => Some([
+                rect.x.as_vec(1, None)[0],
+                rect.y.as_vec(1, None)[0],
+                rect.width.as_ref().unwrap().as_vec(1, None)[0],
+                rect.height.as_ref().unwrap().as_vec(1, None)[0],
+                rect.stroke_width.as_vec(1, None)[0],
+            ]),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ring of `width` around the plot at `plot`, `offset` outside it, as [`rings`] gives it.
+fn ring(app: &AvengerApp<ChartAppState>, plot: usize, width: f32, offset: f32) -> [f32; 5] {
+    let [x, y, w, h] = app.state().plots()[plot].rect;
+    let out = offset + width / 2.0;
+    [x - out, y - out, w + 2.0 * out, h + 2.0 * out, width]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_has_a_ring_while_the_tab_key_or_a_key_after_a_press_shows_its_focus() {
+    let cars = cars();
+    let chart = column([
+        instance(cars.clone(), "first", true),
+        instance(cars.clone(), "second", true),
+        instance(cars, "own", true).own_focus_ring(),
+    ]);
+    let (mut app, updates, _) = app(chart).await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+    // The Tab key shows the focus that it gives, with the outline of the widgets' ring.
+    send(&mut app, [tab()]).await;
+    assert_eq!(rings(&app), [ring(&app, 0, 2.0, 2.0)]);
+    // A press on the instance that has the focus hides it.
+    let first = center(&app, 0);
+    let click = [
+        moved(first),
+        mouse(ElementState::Pressed),
+        mouse(ElementState::Released),
+    ];
+    send(&mut app, click.clone()).await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+    send(&mut app, [tab()]).await;
+    assert_eq!(rings(&app), [ring(&app, 1, 2.0, 2.0)]);
+    // An instance whose view draws its own ring has none of the chart.
+    send(&mut app, [tab()]).await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+    // A press gives the focus without its ring, and a modifier keeps it hidden.
+    send(&mut app, click).await;
+    send(&mut app, [press(Key::Named(NamedKey::Shift))]).await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+    // Another key shows it.
+    send(&mut app, [press(Key::Character('a'))]).await;
+    assert_eq!(rings(&app), [ring(&app, 0, 2.0, 2.0)]);
+    // The outline of the instance's `component` styles its ring.
+    let css = "component#first:focus-visible { outline: 4 solid red; outline-offset: 1; }";
+    updates.send(ChartUpdate::styles(cascade_with(css)));
+    app.refresh().await;
+    assert_eq!(rings(&app), [ring(&app, 0, 4.0, 1.0)]);
+    let css = "component:focus-visible { outline-style: none; }";
+    updates.send(ChartUpdate::styles(cascade_with(css)));
+    app.refresh().await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chart_keeps_the_tab_key_from_its_page_while_a_widget_is_next() {
+    let origins = cars().column_by_name("origin").unwrap().clone();
+    let radio = |id: &str, selection: &str| {
+        Widget::radio(RadioWidget::new(
+            SelectionTarget::new(selection, "origin"),
+            WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(origins.clone()))),
+        ))
+        .id(id)
+    };
+    let points = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+    let plot = Plot::cartesian([points]).widgets(vec![radio("one", "a"), radio("two", "b")]);
+    let chart = Chart::builder(plot)
+        .selections([
+            Selection::new("a", SelectionResolution::Intersect),
+            Selection::new("b", SelectionResolution::Intersect),
+        ])
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let kept = |app: &AvengerApp<ChartAppState>| {
+        let keys = app.state().kept_keys();
+        (keys.tab, keys.shift_tab, keys.focused)
+    };
+    // Without instances, the Tab key without a focus enters the widgets.
+    assert_eq!(kept(&app), (true, true, false));
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (true, false, true));
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (false, true, true));
 }
