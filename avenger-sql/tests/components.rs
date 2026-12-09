@@ -585,3 +585,30 @@ FROM penguins |> AGGREGATE picker(&a, species, id => 'one') AS chart";
         .collect();
     assert_eq!(ids, ["one.dots"]);
 }
+
+#[tokio::test]
+async fn a_facet_of_the_views_of_the_groups_of_a_call_repeats_the_marks_of_its_instance_in_each_panel(
+) {
+    let text = format!(
+        "DECLARE a INT64;\n{STRIP}\n\
+         FROM penguins\n\
+         |> AGGREGATE strip(&a, body_mass_g, id => 'mass') AS chart GROUP BY species\n\
+         |> AGGREGATE facet_wrap(chart, species) AS chart"
+    );
+    let chart = chart(&text).await;
+    let resolved = chart.resolve();
+    let ids: Vec<String> = (resolved.tree.layers.iter())
+        .map(|layer| layer.identity.name())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "mass.dots[species=Adelie]",
+            "mass.count[species=Adelie]",
+            "mass.dots[species=Chinstrap]",
+            "mass.count[species=Chinstrap]",
+            "mass.dots[species=Gentoo]",
+            "mass.count[species=Gentoo]",
+        ]
+    );
+}
