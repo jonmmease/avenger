@@ -36,6 +36,8 @@ pub(super) enum StructColumn {
     Keys,
     /// The position of the pointer through the scales of a mark, by the `id` of the mark.
     Inverted,
+    /// The domains of the scales of the positions of a mark, by the `id` of the mark.
+    Domain,
     /// The key of the panel under the pointer, by the `id` of its facet.
     Facet,
     /// The value that a row gives a variable, by the name of the variable.
@@ -62,12 +64,19 @@ impl Part {
 }
 
 impl StructColumn {
-    const ALL: [Self; 4] = [Self::Keys, Self::Inverted, Self::Facet, Self::Value];
+    const ALL: [Self; 5] = [
+        Self::Keys,
+        Self::Inverted,
+        Self::Domain,
+        Self::Facet,
+        Self::Value,
+    ];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Keys => events::KEYS,
             Self::Inverted => events::INVERTED,
+            Self::Domain => events::DOMAIN,
             Self::Facet => events::FACET,
             Self::Value => events::VALUE,
         }
@@ -76,7 +85,7 @@ impl StructColumn {
     /// The part whose name is a field of the column.
     fn part(self) -> Part {
         match self {
-            Self::Keys | Self::Inverted => Part::Mark,
+            Self::Keys | Self::Inverted | Self::Domain => Part::Mark,
             Self::Facet => Part::Facet,
             Self::Value => Part::Variable,
         }
@@ -106,12 +115,14 @@ pub struct EventMark {
 
 impl EventMark {
     /// The type of the field of the mark in the struct column `column` of a read of the events,
-    /// `keys` or `inverted`, without regard to case: the struct of its keys or of its position.
-    /// `None` for another name, and for the keys of a mark without keys.
+    /// `keys`, `inverted`, or `domain`, without regard to case: the struct of its keys, of its
+    /// position, or of the domains of its positions. `None` for another name, and for the keys
+    /// of a mark without keys.
     pub fn field_type(&self, column: &str) -> Option<DataType> {
         let fields = match StructColumn::of(column)? {
-            StructColumn::Keys => &self.keys,
-            StructColumn::Inverted => &self.positions,
+            StructColumn::Keys => self.keys.clone(),
+            StructColumn::Inverted => self.positions.clone(),
+            StructColumn::Domain => domain_fields(&self.positions),
             StructColumn::Facet | StructColumn::Value => return None,
         };
         let fields: Vec<Field> = (fields.iter())
@@ -331,6 +342,14 @@ pub(super) fn shapes(statements: &[ast::Stmt]) -> Vec<Shape> {
                 .collect();
             Shape { untyped, names }
         })
+        .collect()
+}
+
+/// The fields of `domain` of a mark whose fields of `inverted` are `positions`: an array of the
+/// values of each position.
+fn domain_fields(positions: &[(String, DataType)]) -> Vec<(String, DataType)> {
+    (positions.iter())
+        .map(|(channel, ty)| (channel.clone(), DataType::new_list(ty.clone(), true)))
         .collect()
 }
 
@@ -627,6 +646,22 @@ impl Pass<'_> {
                     .collect();
                 (layer.clone().is_not_null(), fields)
             }
+            StructColumn::Domain => {
+                // The place of the mark among the layers whose domains the row holds, which are
+                // two lists for each layer.
+                let layer = datafusion::logical_expr::cast(
+                    array_position(log(events::DOMAIN_MARKS), id, lit(1_i64)),
+                    DataType::Int64,
+                );
+                let fields: Vec<Expr> = (domain_fields(&first.positions).iter().enumerate())
+                    .flat_map(|(index, (channel, ty))| {
+                        let place = layer.clone() * lit(2_i64) - lit(1_i64 - index as i64);
+                        let values = array_element(log(events::DOMAIN_TEXTS), place);
+                        [lit(channel.clone()), try_cast(values, ty.clone())]
+                    })
+                    .collect();
+                (layer.clone().is_not_null(), fields)
+            }
         };
         let field = when(set, core::named_struct(fields)).end().ok()?;
         let local = first.id[first.id.len() - name.id.len()..].to_string();
@@ -854,7 +889,7 @@ impl Pass<'_> {
                 });
                 let note = match mark {
                     true => format!(
-                        ". `{}` is the `id` of a mark, whose fields are in `keys` and `inverted`",
+                        ". `{}` is the `id` of a mark, whose fields are in `keys`, `inverted`, and `domain`",
                         name.id
                     ),
                     false => String::new(),
