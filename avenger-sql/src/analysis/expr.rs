@@ -2255,10 +2255,12 @@ impl Pass<'_> {
             // A mark's channel takes the title and the options of the record of its value, then
             // restyles by selections through a CASE or an IF of them.
             let mut worded = None;
+            let mut field = None;
             let planned = match (planned, mark) {
                 (Some(expr), true) => {
                     let (expr, title) = self.with_record(&value, &channel, expr, fname, arg_scope);
                     worded = title;
+                    field = super::records::planned_selection_field(&expr);
                     self.restyle(expr, value.syntax().text_range())
                 }
                 (planned, _) => planned,
@@ -2277,6 +2279,7 @@ impl Pass<'_> {
                             full: lifting::channel_text(&value, &channel),
                             title: worded
                                 .and_then(|title| lifting::printed_title(&value, &channel, title)),
+                            selection_field: field.clone(),
                             channel,
                         });
                     }

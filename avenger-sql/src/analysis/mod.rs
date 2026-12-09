@@ -1656,6 +1656,10 @@ pub(crate) struct Pass<'a> {
     /// The names of the temporary tables of the bodies of instances, which only the names of
     /// their instances read.
     private_tables: Vec<String>,
+    /// Whether the pass plans the body of a SQL function at its definition, for its errors and
+    /// its type, apart from a call: the body's select tools, widgets, and reads of selections
+    /// record nothing then, since their fields follow the arguments of each call.
+    defining: bool,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -1846,6 +1850,7 @@ impl<'a> Pass<'a> {
             component_targets: Vec::new(),
             instance_calls: Vec::new(),
             private_tables: Vec::new(),
+            defining: false,
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),

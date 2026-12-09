@@ -1938,7 +1938,10 @@ impl Pass<'_> {
                             false => cast(Expr::Literal(ScalarValue::Null, None), ty),
                         })
                         .collect();
-                    let Some(planned) = self.body(function, args, Vec::new(), scope) else {
+                    let saved = std::mem::replace(&mut self.defining, true);
+                    let planned = self.body(function, args, Vec::new(), scope);
+                    self.defining = saved;
+                    let Some(planned) = planned else {
                         return false;
                     };
                     function.result = self.type_of(&planned, scope);
@@ -1980,7 +1983,9 @@ impl Pass<'_> {
                         at_create: true,
                     };
                     let saved = self.caller_window.replace(caller);
+                    let defining = std::mem::replace(&mut self.defining, true);
                     let planned = self.body(function, args, Vec::new(), scope);
+                    self.defining = defining;
                     self.caller_window = saved;
                     let Some(planned) = planned else {
                         return false;

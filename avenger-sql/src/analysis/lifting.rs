@@ -196,6 +196,9 @@ pub(crate) struct Written {
     /// `AVG(weight)`, which the printout of the stages writes, since the column of a stage is
     /// titled by its name.
     pub title: Option<PrintedTitle>,
+    /// The `selection_field` of the channel, which names the column that a select tool's clause
+    /// through it tests.
+    pub selection_field: Option<String>,
 }
 
 /// The value of a channel argument, inside its channel function and `datum` or `value`.
