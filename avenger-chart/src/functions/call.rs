@@ -112,7 +112,7 @@ pub struct MarkCall {
     /// The options of the call's plot, which hold the tools that the call declares until `bind`
     /// places them.
     plot: Builder<proto::Plot>,
-    /// The options of the call's layer: its id, its classes, and its keys.
+    /// The options of the call's layer: its id, classes, keys, role, and interactivity.
     layer_options: Builder<proto::CartesianLayer>,
     columns: Vec<String>,
     selections: Vec<(String, proto::SelectionResolution)>,
@@ -355,6 +355,7 @@ impl MarkCall {
             classes,
             keys,
             role,
+            interactive,
             ..
         } = layer_options;
         let parts = self.parts;
@@ -366,6 +367,7 @@ impl MarkCall {
                     classes,
                     keys,
                     role,
+                    interactive,
                     tools,
                     ..Default::default()
                 },
@@ -378,6 +380,7 @@ impl MarkCall {
                     classes,
                     keys,
                     role,
+                    interactive,
                     tools,
                     ..Default::default()
                 },
@@ -390,6 +393,7 @@ impl MarkCall {
                     classes,
                     keys,
                     role,
+                    interactive,
                     tools,
                     ..Default::default()
                 },

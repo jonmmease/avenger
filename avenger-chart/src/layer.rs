@@ -207,6 +207,17 @@ impl<'a> LayerRef<'a> {
         }
     }
 
+    /// Whether pointer events find the layer's marks, as `interactive` of the format describes:
+    /// true unless the layer sets it false.
+    pub fn interactive(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.interactive,
+            Self::Polar(layer) => layer.interactive,
+            Self::Geo(layer) => layer.interactive,
+        }
+        .unwrap_or(true)
+    }
+
     /// The columns that identify one instance of the layer's mark.
     pub fn keys(self) -> &'a [String] {
         match self {

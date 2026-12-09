@@ -495,9 +495,9 @@ pub struct Mark {
     pub properties: &'static [Param],
     /// The options of its plot and its layer, which follow its properties and precede `coord`:
     /// the options of its plot that concern no other layer, `title`, `attribution`, `tools`,
-    /// `width`, and `height`, then the options of its layer, `id`, `classes`, `keys`, and `role`,
-    /// without an option whose name the mark's own parameters take, such as `width` of `text`. A
-    /// mark call places
+    /// `width`, and `height`, then the options of its layer, `id`, `classes`, `keys`, `role`, and
+    /// `interactive`, without an option whose name the mark's own parameters take, such as `width`
+    /// of `text`. A mark call places
     /// each of its tools on the narrowest part that holds it: a navigation on its plot, and a
     /// tooltip or a selection on its layer. The id is the layer's: the plot of a mark call has
     /// none, so its path identifies it, and a `layer` composition gives it one. A `layer`

@@ -313,6 +313,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "classes",
             "role",
             "overlay_roles",
+            "interactive",
         ],
     ),
     (
@@ -502,6 +503,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "classes",
             "role",
             "overlay_roles",
+            "interactive",
         ],
     ),
     ("Polar", &["start_angle", "end_angle", "inner_radius"]),
@@ -659,6 +661,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "classes",
             "role",
             "overlay_roles",
+            "interactive",
         ],
     ),
     (

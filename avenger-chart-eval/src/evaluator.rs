@@ -746,10 +746,15 @@ impl ChartEvaluator {
                     }
                     _ => unreachable!("a plot draws the layers of its coordinate system"),
                 };
-                for drawn in drawn {
+                let interactive = layer.layer.interactive();
+                for mut drawn in drawn {
                     let name = drawn.mark.mark_name().to_string();
                     data.insert(name.clone(), Arc::new(drawn.rows));
                     names.push(name);
+                    // The pointer passes through the marks of a layer that is not interactive.
+                    if !interactive {
+                        drawn.mark.set_interactive(false);
+                    }
                     plot_marks.push(drawn.mark);
                 }
                 let reach = prepared.reach[index].as_deref();

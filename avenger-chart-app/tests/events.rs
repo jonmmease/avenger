@@ -583,3 +583,83 @@ async fn a_row_tells_whether_a_tool_consumed_its_input() {
         ]
     );
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_passes_through_a_mark_that_is_not_interactive_to_the_mark_under_it() {
+    let cars = cars();
+    let symbol = |id: &str| {
+        CartesianLayer::symbol(
+            cars.slice(0, 1),
+            SymbolMark::builder()
+                .x(Encoding::direct_value(0.5))
+                .y(Encoding::direct_value(0.5))
+                .size(Encoding::direct_value(2000.0)),
+        )
+        .id(id)
+    };
+    let label = symbol("label");
+    for (interactive, hit) in [(true, "label"), (false, "button")] {
+        let chart = Chart::builder(Plot::cartesian([
+            symbol("button"),
+            label.clone().interactive(interactive),
+        ]))
+        .build()
+        .unwrap();
+        let mut app = capturing(chart).await;
+        let at = center(&app, 0);
+        send(
+            &mut app,
+            [
+                moved(at),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let marks: Vec<Option<&str>> = rows.iter().map(|row| row.mark_id.as_deref()).collect();
+        assert_eq!(marks, [Some(hit); 4], "interactive {interactive}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_passes_through_non_interactive_text_to_the_mark_under_it() {
+    let cars = cars();
+    let button = CartesianLayer::symbol(
+        cars.slice(0, 1),
+        SymbolMark::builder()
+            .x(Encoding::direct_value(0.5))
+            .y(Encoding::direct_value(0.5))
+            .size(Encoding::direct_value(2000.0)),
+    )
+    .id("button");
+    let label = CartesianLayer::text(
+        cars.slice(0, 1),
+        avenger_chart::TextMark::builder()
+            .x(Encoding::direct_value(0.5))
+            .y(Encoding::direct_value(0.5))
+            .text(Encoding::direct_value("OK")),
+    )
+    .id("label");
+    for (interactive, hit) in [(true, "label"), (false, "button")] {
+        let chart = Chart::builder(Plot::cartesian([
+            button.clone(),
+            label.clone().interactive(interactive),
+        ]))
+        .build()
+        .unwrap();
+        let mut app = capturing(chart).await;
+        let at = center(&app, 0);
+        send(
+            &mut app,
+            [
+                moved(at),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let marks: Vec<Option<&str>> = rows.iter().map(|row| row.mark_id.as_deref()).collect();
+        assert_eq!(marks, [Some(hit); 4], "interactive {interactive}");
+    }
+}

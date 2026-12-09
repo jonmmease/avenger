@@ -68,6 +68,10 @@ message CartesianLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
+  // Whether pointer events find the layer's marks: unset or true, a press, a click, or a hover
+  // on a mark hits it, and false, the pointer passes through to the marks under it, such as the
+  // label of a button whose rectangle takes the clicks. A mark that hits nothing still draws.
+  optional bool interactive = 21;
 }
 
 // A polar plot: its options and its layers.
@@ -119,6 +123,8 @@ message PolarLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
+  // As for `CartesianLayer.interactive`.
+  optional bool interactive = 19;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -171,4 +177,6 @@ message GeoLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
+  // As for `CartesianLayer.interactive`.
+  optional bool interactive = 19;
 }
