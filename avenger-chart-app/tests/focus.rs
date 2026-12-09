@@ -307,3 +307,26 @@ async fn a_key_row_holds_the_domains_of_the_plot_of_the_focused_instance() {
         .unwrap();
     assert_eq!(tab.domain_marks, [Some("plain.points".to_string())]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chart_keeps_the_tab_key_from_its_page_while_an_instance_is_next() {
+    let cars = cars();
+    let chart = column([
+        instance(cars.clone(), "first", true),
+        instance(cars, "second", true),
+    ]);
+    let mut app = capturing(chart).await;
+    let kept = |app: &AvengerApp<ChartAppState>| {
+        let keys = app.state().kept_keys();
+        (keys.tab, keys.shift_tab, keys.focused)
+    };
+    // Without a focus, either direction enters the instances.
+    assert_eq!(kept(&app), (true, true, false));
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (true, false, true));
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (false, true, true));
+    // Past the last instance, the focus ends.
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (true, true, false));
+}

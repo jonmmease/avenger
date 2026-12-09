@@ -489,6 +489,9 @@ struct State {
     modes: Option<Vec<String>>,
     views: Vec<(ScaleIdentity, ArrayRef)>,
     layout: Layout,
+    /// The keys that the chart keeps from the page, whose action the listener of `keydown`
+    /// stops before the key reaches the chart.
+    keys: avenger_chart_app::KeptKeys,
 }
 
 /// What the layout of an app asks of its canvas: the content size of the app, and the smallest
@@ -523,6 +526,7 @@ impl State {
             modes: (!app.chart().message().modes.is_empty())
                 .then(|| app.modes().into_iter().map(str::to_string).collect()),
             views: app.evaluator().scale_views(),
+            keys: app.kept_keys(),
         }
     }
 }
@@ -1376,7 +1380,7 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
         let delta = input::wheel(wheel.delta_x(), wheel.delta_y(), wheel.delta_mode());
         push(view, Input::Event(delta));
     })?;
-    on("keydown", true, |view, event| {
+    on("keydown", false, |view, event| {
         key(view, event, ElementState::Pressed)
     })?;
     on("keyup", true, |view, event| {
@@ -1475,6 +1479,20 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
         return;
     };
     let name = keyboard.key();
+    // The chart keeps the Tab key when it moves the focus to an instance of the chart, and Space
+    // and the arrow keys while something in the chart has the focus, as of its last frame.
+    if state == ElementState::Pressed {
+        let keys = view.state.borrow().keys;
+        let kept = match name.as_str() {
+            "Tab" if keyboard.shift_key() => keys.shift_tab,
+            "Tab" => keys.tab,
+            " " | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => keys.focused,
+            _ => false,
+        };
+        if kept {
+            event.prevent_default();
+        }
+    }
     if let Some(event) = input::key(&name, state) {
         push(view, Input::Event(event));
     }

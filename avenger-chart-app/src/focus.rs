@@ -63,6 +63,41 @@ pub(crate) fn id_of(state: &ChartAppState, focus: &KeyboardFocus) -> Option<Stri
     }
 }
 
+/// The keys that a chart keeps from its page, so a page stops the browser's own action of each,
+/// as the move of the page's focus at the Tab key and the scroll at Space and the arrow keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeptKeys {
+    /// The Tab key moves the focus to an instance of the chart.
+    pub tab: bool,
+    /// Shift and the Tab key move the focus to an instance of the chart.
+    pub shift_tab: bool,
+    /// Something in the chart has the keyboard focus, which reads Space and the arrow keys.
+    pub focused: bool,
+}
+
+/// The keys that the chart of `state` keeps from its page. The Tab key moves through the
+/// instances without a focus or from an instance with a next stop, and a widget keeps its cycle
+/// to the widgets tool, which the page does not see, so the page keeps the Tab key from it.
+pub(crate) fn kept_keys(state: &ChartAppState) -> KeptKeys {
+    let stops = &state.stops;
+    let next = |forward: bool| match &state.keyboard {
+        None => !stops.is_empty(),
+        Some(KeyboardFocus::Instance(id)) => {
+            let at = stops.iter().position(|stop| stop == id);
+            at.is_some_and(|at| match forward {
+                true => at + 1 < stops.len(),
+                false => at > 0,
+            })
+        }
+        Some(KeyboardFocus::Widget(_)) => false,
+    };
+    KeptKeys {
+        tab: next(true),
+        shift_tab: next(false),
+        focused: state.keyboard.is_some(),
+    }
+}
+
 /// The focus host of the widgets tool of a chart app, which keeps the focus of the widgets in
 /// the app beside the focus of the instances.
 pub(crate) struct Host;

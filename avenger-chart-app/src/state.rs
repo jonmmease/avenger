@@ -526,6 +526,12 @@ impl ChartAppState {
         self.content_size
     }
 
+    /// The keys that the chart keeps from its page after its last inputs, as
+    /// [`KeptKeys`](crate::KeptKeys) describes.
+    pub fn kept_keys(&self) -> crate::KeptKeys {
+        crate::focus::kept_keys(self)
+    }
+
     /// The smallest width at which the chart lays out inside the app, while the app is narrower
     /// than it or within a few pixels of it: the width that holds the plots of a fixed width, the
     /// columns of a wrap at their minimum, and the guides. In a narrower app the chart reaches
