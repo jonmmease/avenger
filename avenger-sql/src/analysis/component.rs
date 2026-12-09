@@ -34,7 +34,9 @@ pub(crate) struct ComponentParam {
     /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
     /// selection of the caller that the body's tools and widgets write and its view reads.
     pub selection: bool,
-    pub ty: DataType,
+    /// The declared type, or `None` for `ANY TYPE`, which takes the type of each instance's
+    /// argument, or of the caller's variable for a target.
+    pub ty: Option<DataType>,
     /// The value of a call that leaves out an `IN` parameter, which its `DEFAULT` gives.
     pub default: Option<datafusion::logical_expr::Expr>,
 }
@@ -543,24 +545,16 @@ impl super::Pass<'_> {
                     valid = false;
                     continue;
                 }
-                Some(ast::ParamType::Type(_)) if selection => DataType::Boolean,
+                Some(ast::ParamType::Type(_)) if selection => Some(DataType::Boolean),
                 Some(ast::ParamType::Type(ty)) => match crate::types::arrow_type(&ty) {
-                    Ok(ty) => ty,
+                    Ok(ty) => Some(ty),
                     Err(error) => {
                         self.error(error.range, error.message);
                         valid = false;
                         continue;
                     }
                 },
-                Some(ast::ParamType::AnyType(any)) => {
-                    self.error(
-                        any.syntax().text_range(),
-                        "a parameter of a component takes a type, since avenger-sql takes no \
-                         ANY TYPE parameter of a component yet",
-                    );
-                    valid = false;
-                    continue;
-                }
+                Some(ast::ParamType::AnyType(_)) => None,
                 // A table parameter is an error of the validation pass.
                 _ => return,
             };
@@ -588,11 +582,17 @@ impl super::Pass<'_> {
             }
             let default = match parameter.expr() {
                 Some(default) => {
-                    let Some(want) = Ty::of_arrow(&ty) else {
-                        valid = false;
-                        continue;
+                    let want = match &ty {
+                        Some(ty) => match Ty::of_arrow(ty) {
+                            Some(want) => ParamTy::Value(want),
+                            None => {
+                                valid = false;
+                                continue;
+                            }
+                        },
+                        None => ParamTy::Any,
                     };
-                    match self.param_default(&default, &ParamTy::Value(want)) {
+                    match self.param_default(&default, &want) {
                         Some(default) => Some(default),
                         None => {
                             valid = false;
@@ -1010,7 +1010,21 @@ impl super::Pass<'_> {
                     );
                     continue;
                 }
-                // The instance's own variable of an `OUT` target that the call leaves out.
+                // The instance's own variable of an `OUT` target that the call leaves out, which
+                // takes the declared type of the target.
+                let Some(ty) = param.ty.clone() else {
+                    self.report(
+                        range,
+                        format!(
+                            "Component {} writes its target `{}` of ANY TYPE, which takes the \
+                             type of the caller's variable, so the call gives a variable of it, \
+                             as `&{}`",
+                            component.name, param.name, param.name
+                        ),
+                    )
+                    .help("declare the variable in the script, with the type to write");
+                    continue;
+                };
                 let own = own_name(&id, &param.name);
                 if self.declared(&own) {
                     self.own_name_taken(&id, &param.name, &own, range);
@@ -1021,7 +1035,7 @@ impl super::Pass<'_> {
                         datafusion::scalar::ScalarValue::Null,
                         None,
                     ),
-                    param.ty.clone(),
+                    ty.clone(),
                 );
                 let Some(plan) = self.value_plan(value, range) else {
                     continue;
@@ -1030,7 +1044,7 @@ impl super::Pass<'_> {
                 self.variables.push(super::script::Variable {
                     name: own.clone(),
                     id: placeholder.clone(),
-                    ty: param.ty.clone(),
+                    ty,
                     // The definition of a module's component is in the module's text.
                     definition: match component.module {
                         Some(_) => range,
@@ -1088,14 +1102,16 @@ impl super::Pass<'_> {
                 self.error(at, format!("Unrecognized name: {target}"));
                 continue;
             };
-            if variable.ty != param.ty {
+            // A target of ANY TYPE takes the type of the caller's variable, which the `SET`s of
+            // the body coerce to, as a `SET` of the script does.
+            if let Some(ty) = param.ty.as_ref().filter(|ty| **ty != variable.ty) {
                 self.error(
                     at,
                     format!(
                         "The target `{}` of component {} is {}, and `{}` is {}",
                         param.name,
                         component.name,
-                        crate::types::googlesql_name(&param.ty),
+                        crate::types::googlesql_name(ty),
                         variable.name,
                         crate::types::googlesql_name(&variable.ty)
                     ),
@@ -1172,7 +1188,11 @@ impl super::Pass<'_> {
                         ok = false;
                         continue;
                     }
-                    datafusion::logical_expr::cast(planned, param.ty.clone())
+                    // An argument of ANY TYPE keeps its own type.
+                    match &param.ty {
+                        Some(ty) => datafusion::logical_expr::cast(planned, ty.clone()),
+                        None => planned,
+                    }
                 }
                 None => match param.default.clone() {
                     Some(default) => default,
@@ -1261,6 +1281,22 @@ impl super::Pass<'_> {
             ok = false;
         }
         ok.then_some(())
+    }
+
+    /// Whether `local`, a name that a `SET` of the body of the instance that the pass plans
+    /// writes, is a target that names the caller's variable `bound`, and not the instance's
+    /// own variable of an `OUT` target that the call leaves out.
+    pub(super) fn writes_caller(&self, local: &str, bound: &str) -> bool {
+        let Some(instance) = self.instance else {
+            return false;
+        };
+        let own = own_name(&self.instances[instance].id, local);
+        let target = (self.instances[instance].definition.as_ref()).is_some_and(|component| {
+            (component.params.iter()).any(|param| {
+                param.mode != Mode::In && !param.selection && param.name.eq_ignore_ascii_case(local)
+            })
+        });
+        target && !bound.eq_ignore_ascii_case(&own)
     }
 
     /// `id` qualified by the instance that the pass plans, as the marks of its view are, or `id`
@@ -1646,8 +1682,13 @@ impl super::Pass<'_> {
                 self.argument_record(&definition.name, value, planned, arg_scope)?;
             made.extend((record >= first).then_some(record));
             records.push((param.name.clone(), record));
+            // A row argument of ANY TYPE keeps its own type.
+            let Some(ty) = &param.ty else {
+                columns.push((param.name.clone(), planned));
+                continue;
+            };
             use crate::library::Ty;
-            let want = Ty::of_arrow(&param.ty)?;
+            let want = Ty::of_arrow(ty)?;
             let found = self
                 .type_of(&planned, arg_scope)
                 .and_then(|ty| Ty::of_arrow(&ty))?;

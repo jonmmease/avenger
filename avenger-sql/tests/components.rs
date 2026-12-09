@@ -196,11 +196,6 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "later()",
         ),
         (
-            "CREATE TEMP COMPONENT any_of(v ANY TYPE NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "a parameter of a component takes a type, since avenger-sql takes no ANY TYPE parameter of a component yet",
-            "ANY TYPE",
-        ),
-        (
             "CREATE TEMP COMPONENT picked(brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "a selection target is INOUT, since the caller's selection holds its clauses",
             "brush SELECTION",
@@ -1258,4 +1253,110 @@ async fn two_instances_of_a_view_whose_plot_and_axis_have_ids_compose() {
     let text = "CREATE TEMP COMPONENT panel() BEGIN FROM one_row |> AGGREGATE layer(mark_symbol(x => x(1.0, axis => axis(id => 'ax')), y => value(0.5), id => 'pt'), id => 'p', width => 100, height => 50) AS chart; END;
 FROM one_row |> SELECT hconcat(panel(id => 'a'), panel(id => 'b')) AS chart";
     chart(text).await;
+}
+
+/// A component that picks a value of the rows of its call into its target, whatever the type.
+const ANY_PICKER: &str = "CREATE TEMP COMPONENT picker(OUT picked ANY TYPE, k ANY TYPE) BEGIN
+    SET picked = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'dots'
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT keys.dots.k
+    );
+    FROM GROUP ROWS
+    |> AGGREGATE mark_symbol(x => k, y => k, id => 'dots', keys => ['k']) AS chart;
+END;";
+
+#[tokio::test]
+async fn a_parameter_of_any_type_takes_the_type_of_the_argument_or_the_target_of_each_instance() {
+    // A target of ANY TYPE takes the type of the caller's variable, and a row parameter the
+    // type of its argument.
+    let text = format!(
+        "DECLARE a STRING;\nDECLARE b INT64;\n{ANY_PICKER}\n\
+         FROM penguins\n\
+         |> AGGREGATE vconcat(picker(&a, species, id => 'one'), picker(&b, CAST(body_mass_g AS INT64), id => 'two')) AS chart"
+    );
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    chart(&text).await;
+    // A SET of a target of ANY TYPE coerces its value to the type of the caller's variable, as a
+    // SET of the script does.
+    let widened = "DECLARE f FLOAT64;
+CREATE TEMP COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+FROM one_row |> SELECT setter(&f) AS chart";
+    let analysis = pass::analysis(widened);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    // A NOT AGGREGATE parameter of ANY TYPE keeps the type of its argument, or of its DEFAULT.
+    let shown = "CREATE TEMP COMPONENT shown(t ANY TYPE DEFAULT 1 NOT AGGREGATE) BEGIN
+    FROM UNNEST([CAST(t AS STRING)]) AS word |> AGGREGATE mark_text(x => word, text => word, id => 'label') AS chart;
+END;
+FROM one_row |> SELECT vconcat(shown(id => 'a'), shown(2.5, id => 'b'), shown('x', id => 'c')) AS chart";
+    let texts = tables(&chart(shown).await).join("\n");
+    for value in ["| 1 ", "| 2.5 ", "| x "] {
+        assert!(texts.contains(value), "{value}: {texts}");
+    }
+}
+
+#[test]
+fn a_set_of_a_target_that_does_not_coerce_names_the_variable_of_the_call() {
+    let text = "DECLARE n INT64;
+CREATE TEMP COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;
+FROM one_row |> SELECT setter(&n) AS chart";
+    let analysis = pass::analysis(text);
+    let helps: Vec<Option<&str>> = (analysis.diagnostics.iter())
+        .map(|diagnostic| diagnostic.help.as_deref())
+        .collect();
+    assert_eq!(
+        helps,
+        [Some(
+            "the target `v` writes `n` of the call, which is INT64, so a value of another type takes `CAST(... AS INT64)` in the body"
+        )]
+    );
+}
+
+#[test]
+fn the_errors_of_the_parameters_of_any_type_stand_at_the_call_whose_types_give_them() {
+    let cases: Vec<(String, &str, &str)> = vec![
+        (
+            "DECLARE n INT64;\nCREATE TEMP COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2.5; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter(&n) AS chart".to_string(),
+            "In setter: Expected type INT64; found FLOAT64",
+            "setter(&n)",
+        ),
+        (
+            "CREATE TEMP COMPONENT setter(OUT v ANY TYPE) BEGIN SET v = 2; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT setter() AS chart".to_string(),
+            "Component setter writes its target `v` of ANY TYPE, which takes the type of the caller's variable, so the call gives a variable of it, as `&v`",
+            "setter()",
+        ),
+        (
+            "CREATE TEMP COMPONENT doubled(t ANY TYPE NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(t * 2 AS STRING)) AS chart; END;\nFROM one_row |> SELECT vconcat(doubled(2, id => 'a'), doubled('b', id => 'b')) AS chart".to_string(),
+            "In doubled: No matching signature for operator * for argument types: STRING, INT64",
+            "doubled('b', id => 'b')",
+        ),
+        (
+            "CREATE TEMP COMPONENT strip(v ANY TYPE) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v * 2, y => value(0.5), id => 'dots') AS chart; END;\nFROM penguins |> AGGREGATE vconcat(strip(body_mass_g), strip(species)) AS chart".to_string(),
+            "In strip: No matching signature for operator * for argument types: STRING, INT64",
+            "strip(species)",
+        ),
+        (
+            format!("DECLARE a STRING;\n{ANY_PICKER}\nFROM penguins |> AGGREGATE picker(&a, body_mass_g, id => 'one') AS chart"),
+            "In picker: Expected type STRING; found FLOAT64",
+            "picker(&a, body_mass_g, id => 'one')",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(&text);
+        let errors: Vec<(&str, &str)> = (errors.iter())
+            .map(|(m, a)| (m.as_str(), a.as_str()))
+            .collect();
+        assert_eq!(errors, [(message, at)], "{text}");
+    }
 }

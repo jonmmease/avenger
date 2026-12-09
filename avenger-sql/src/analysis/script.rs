@@ -729,9 +729,23 @@ impl Pass<'_> {
                 instance: self.instance,
             });
         }
+        let locals: Vec<String> = targets.iter().filter_map(|target| target.text()).collect();
         let mut plans = Vec::new();
-        for (variable, value) in variables.into_iter().zip(values) {
+        for ((variable, value), local) in variables.into_iter().zip(values).zip(&locals) {
+            let errors = self.diagnostics.len();
             let Some(value) = self.value_of_type(value, &variable.ty, at, scope) else {
+                // A target of a body writes the caller's variable, whose type the body may not
+                // know, as for a target of ANY TYPE.
+                if self.writes_caller(local, &variable.name) {
+                    let ty = types::googlesql_name(&variable.ty);
+                    if let Some(diagnostic) = self.diagnostics.get_mut(errors) {
+                        diagnostic.help = Some(format!(
+                            "the target `{local}` writes `{}` of the call, which is {ty}, so a \
+                             value of another type takes `CAST(... AS {ty})` in the body",
+                            variable.name
+                        ));
+                    }
+                }
                 return Vec::new();
             };
             if let Some(plan) = self.value_plan(value, at) {
