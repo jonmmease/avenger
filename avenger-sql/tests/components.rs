@@ -201,11 +201,6 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "ANY TYPE",
         ),
         (
-            "CREATE TEMP COMPONENT rows_of(v FLOAT64) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "avenger-sql takes no row parameter of a component yet, so `v` is NOT AGGREGATE, a value of the call",
-            "v FLOAT64",
-        ),
-        (
             "CREATE TEMP COMPONENT placed() OPTIONS (placement = 'guide') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "avenger-sql runs a component in a cell of its own, and takes no `placement` option of a component yet",
             "placement = 'guide'",
@@ -457,4 +452,136 @@ FROM one_row |> SELECT vconcat(bins_slider(&x, id => 'one'), bins_slider(&y, id 
         .map(|widget| widget.id.clone())
         .collect();
     assert_eq!(ids, ["one.knob", "two.knob"]);
+}
+
+/// A strip of the values of a column of the rows of the call, whose clicks count into its
+/// target, and which shows the count.
+const STRIP: &str = "CREATE TEMP COMPONENT strip(
+    OUT n_clicks INT64,
+    v FLOAT64,
+    color STRING DEFAULT 'steelblue' NOT AGGREGATE,
+)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'dots'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM GROUP ROWS
+    |> AGGREGATE layer(
+        mark_symbol(x => v, y => value(0.5), fill => value(color), id => 'dots'),
+        mark_text(x => value(0.5), y => value(0.9), text => CAST(n_clicks AS STRING), id => 'count'),
+    ) AS chart;
+END;";
+
+#[tokio::test]
+async fn the_view_of_a_component_reads_the_rows_of_its_call() {
+    let bare = format!(
+        "DECLARE a INT64;\n{STRIP}\nFROM penguins |> AGGREGATE strip(&a, body_mass_g, id => 'mass') AS chart"
+    );
+    let one = chart(&bare).await;
+    let resolved = one.resolve();
+    let ids: Vec<String> = (resolved.tree.layers.iter())
+        .map(|layer| layer.identity.name())
+        .filter(|name| !name.starts_with("root"))
+        .collect();
+    assert_eq!(ids, ["mass.dots", "mass.count"]);
+    assert!(
+        tables(&one).iter().any(|table| table.contains("4200")),
+        "{:#?}",
+        tables(&one)
+    );
+    let two = format!(
+        "DECLARE a INT64;\nDECLARE b INT64;\n{STRIP}\n\
+         FROM penguins\n\
+         |> AGGREGATE vconcat(strip(&a, body_mass_g, id => 'mass'), strip(&b, flipper_length_mm, color => 'red', id => 'flipper')) AS chart"
+    );
+    let both = chart(&two).await;
+    let resolved = both.resolve();
+    let ids: Vec<String> = (resolved.tree.layers.iter())
+        .map(|layer| layer.identity.name())
+        .filter(|name| !name.starts_with("root"))
+        .collect();
+    assert_eq!(
+        ids,
+        ["mass.dots", "mass.count", "flipper.dots", "flipper.count"]
+    );
+}
+
+#[test]
+fn the_errors_of_the_row_parameters_of_components() {
+    let strip = |call: &str| format!("DECLARE a INT64;\n{STRIP}\n{call}");
+    let cases: Vec<(String, &str, &str)> = vec![
+        (
+            strip("FROM penguins |> SELECT strip(&a, body_mass_g) AS chart"),
+            "Component strip reads the rows of its call, so a call goes in the items of a pipe AGGREGATE, not in pipe SELECT",
+            "strip(&a, body_mass_g)",
+        ),
+        (
+            strip("FROM penguins |> AGGREGATE strip(&a, species) AS chart"),
+            "The row parameter `v` of component strip is FLOAT64, and the call gives STRING",
+            "species",
+        ),
+        (
+            "CREATE TEMP COMPONENT c(v FLOAT64) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "Component c takes the row parameter `v`, so its view reads the rows of the call, as `FROM GROUP ROWS`",
+            "FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart",
+        ),
+        (
+            "CREATE TEMP COMPONENT c() BEGIN FROM GROUP ROWS |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "Component c takes no row parameter, so its view has no rows of the call to read",
+            "GROUP ROWS",
+        ),
+        (
+            "CREATE TEMP COMPONENT c(v FLOAT64 DEFAULT 1) BEGIN FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
+            "`v` is a row parameter of the component, a column of the rows of the call, so it takes no DEFAULT",
+            "1",
+        ),
+        (
+            "DECLARE a FLOAT64;\nCREATE TEMP COMPONENT c(OUT m FLOAT64, v FLOAT64) BEGIN SET m = (FROM one_row |> SELECT v); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END;\nFROM penguins |> AGGREGATE c(&a, body_mass_g) AS chart".to_string(),
+            "In c: `v` is a row parameter of component c, a column of the rows of the call, which only the view reads, through GROUP ROWS",
+            "c(&a, body_mass_g)",
+        ),
+        (
+            "CREATE TEMP COMPONENT c(v FLOAT64) BEGIN DECLARE x INT64 DEFAULT (FROM GROUP ROWS |> AGGREGATE COUNT(*)); FROM GROUP ROWS |> AGGREGATE mark_symbol(x => v) AS chart; END".to_string(),
+            "only the view of component c, the last query of its body, reads GROUP ROWS",
+            "GROUP ROWS",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(&text);
+        let errors: Vec<(&str, &str)> = (errors.iter())
+            .map(|(m, a)| (m.as_str(), a.as_str()))
+            .collect();
+        assert_eq!(errors, [(message, at)], "{text}");
+    }
+}
+
+#[tokio::test]
+async fn a_body_reads_the_keys_of_a_mark_of_a_view_over_the_rows_of_its_call() {
+    let text = "DECLARE a STRING;
+CREATE TEMP COMPONENT picker(OUT picked STRING, k STRING) BEGIN
+    SET picked = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'dots'
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT keys.dots.k
+    );
+    FROM GROUP ROWS
+    |> AGGREGATE mark_symbol(x => k, y => k, id => 'dots', keys => ['k']) AS chart;
+END;
+FROM penguins |> AGGREGATE picker(&a, species, id => 'one') AS chart";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let chart = chart(text).await;
+    let resolved = chart.resolve();
+    let ids: Vec<String> = (resolved.tree.layers.iter())
+        .map(|layer| layer.identity.name())
+        .collect();
+    assert_eq!(ids, ["one.dots"]);
 }

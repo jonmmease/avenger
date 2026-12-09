@@ -367,34 +367,41 @@ async fn a_chart_of_a_subquery_and_a_mark_of_constants_run_in_a_baked_session() 
 /// the identities that the instances qualify.
 #[tokio::test]
 async fn the_views_of_the_instances_of_a_component_run_in_a_baked_session() {
-    let text = "CREATE TEMP COMPONENT badge(label STRING NOT AGGREGATE) BEGIN \
+    // A view of constants, and a view over the rows of the call.
+    let constant = "CREATE TEMP COMPONENT badge(label STRING NOT AGGREGATE) BEGIN \
         FROM one_row |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, id => 'text') AS chart; \
         END;\n\
         FROM one_row |> SELECT vconcat(badge('a', id => 'one'), badge('b', id => 'two')) AS chart";
-    let session = pass::session();
-    let analysis = pass::analysis(text);
-    assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
-    let query = (analysis
-        .planned_query(&Default::default(), &session, &Overrides::new())
-        .await)
-        .unwrap();
-    let expected = chart(query.dataframe(&session).await.unwrap()).await;
-    let sent = bake_plan(query.plan.clone(), &Default::default(), &session.state()).unwrap();
-    let tables = tables(&sent);
-    let hosts = Hosts::of(session.state().config());
-    let bytes = PlanCodec::new(hosts, tables.clone()).encode(&sent).unwrap();
-    let runner = baked_session().unwrap();
-    let hosts = Hosts::of(runner.state().config());
-    let decoded = PlanCodec::new(hosts, tables)
-        .decode(&bytes, &runner.task_ctx())
-        .unwrap();
-    let ran = chart(DataFrame::new(runner.state(), decoded)).await;
-    assert_eq!(ran, expected);
-    let resolved = ran.resolve();
-    let ids: Vec<String> = (resolved.tree.layers.iter())
-        .map(|layer| layer.identity.name())
-        .collect();
-    assert_eq!(ids, ["one.text", "two.text"]);
+    let rows = "CREATE TEMP COMPONENT badge(v FLOAT64, label STRING NOT AGGREGATE) BEGIN \
+        FROM GROUP ROWS |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => FORMAT('%s %d', label, COUNT(v)), id => 'text') AS chart; \
+        END;\n\
+        FROM penguins |> AGGREGATE vconcat(badge(body_mass_g, 'a', id => 'one'), badge(flipper_length_mm, 'b', id => 'two')) AS chart";
+    for text in [constant, rows] {
+        let session = pass::session();
+        let analysis = pass::analysis(text);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
+        let query = (analysis
+            .planned_query(&Default::default(), &session, &Overrides::new())
+            .await)
+            .unwrap();
+        let expected = chart(query.dataframe(&session).await.unwrap()).await;
+        let sent = bake_plan(query.plan.clone(), &Default::default(), &session.state()).unwrap();
+        let tables = tables(&sent);
+        let hosts = Hosts::of(session.state().config());
+        let bytes = PlanCodec::new(hosts, tables.clone()).encode(&sent).unwrap();
+        let runner = baked_session().unwrap();
+        let hosts = Hosts::of(runner.state().config());
+        let decoded = PlanCodec::new(hosts, tables)
+            .decode(&bytes, &runner.task_ctx())
+            .unwrap();
+        let ran = chart(DataFrame::new(runner.state(), decoded)).await;
+        assert_eq!(ran, expected, "{text}");
+        let resolved = ran.resolve();
+        let ids: Vec<String> = (resolved.tree.layers.iter())
+            .map(|layer| layer.identity.name())
+            .collect();
+        assert_eq!(ids, ["one.text", "two.text"], "{text}");
+    }
 }
 
 #[tokio::test]

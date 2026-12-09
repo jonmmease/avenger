@@ -932,6 +932,18 @@ impl Pass<'_> {
                     ));
                 return None;
             }
+            if let Some(component) = self.row_param_component(&first) {
+                self.report(
+                    refs[0].syntax().text_range(),
+                    format!(
+                        "`{first}` is a row parameter of component {component}, a column of the rows of the call, which only the view reads, through GROUP ROWS"
+                    ),
+                )
+                .help(format!(
+                    "read `{first}` in the view's `FROM GROUP ROWS`, or make it `NOT AGGREGATE`, a value of the call that every statement of the body reads"
+                ));
+                return None;
+            }
             let path = names.clone();
             let names = self.scope_names(scope, names.len() > 1);
             let names = names.iter().map(String::as_str);
@@ -1849,7 +1861,7 @@ impl Pass<'_> {
                         || (self.instances.iter())
                             .any(|instance| instance.component.eq_ignore_ascii_case(&name)) =>
                     {
-                        return self.component_call(&name, call);
+                        return self.component_call(&name, call, scope);
                     }
                     None => {
                         let places = library.constructor_places(&name);

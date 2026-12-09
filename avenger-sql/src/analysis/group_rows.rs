@@ -122,6 +122,20 @@ fn direct(source: &SyntaxNode) -> bool {
     else {
         return false;
     };
+    // The view of a component, the last statement of its body, whose `GROUP ROWS` is the rows
+    // of its call.
+    let view = (from.parent())
+        .filter(|query| from.kind() == FROM_CLAUSE && query.kind() == QUERY)
+        .filter(|query| {
+            query
+                .parent()
+                .is_some_and(|body| body.kind() == COMPONENT_BODY)
+                && std::iter::successors(query.next_sibling(), |next| next.next_sibling())
+                    .all(|next| ast::Stmt::cast(next).is_none())
+        });
+    if view.is_some() {
+        return true;
+    }
     let paren = (from.parent())
         .filter(|query| from.kind() == FROM_CLAUSE && query.kind() == QUERY)
         .and_then(|query| query.parent())

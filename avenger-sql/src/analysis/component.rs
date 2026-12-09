@@ -23,11 +23,18 @@ pub(crate) enum Mode {
     InOut,
 }
 
+/// The clause of the view of a component with row parameters, which takes no check of its body
+/// apart from a call.
+const COMPONENT_VIEW: &str = "the view of a component";
+
 /// A parameter of a component.
 #[derive(Clone, Debug)]
 pub(crate) struct ComponentParam {
     pub name: String,
     pub mode: Mode,
+    /// Whether the parameter is a column of the rows of the call, an `IN` parameter without
+    /// `NOT AGGREGATE`, which only the view reads, through `GROUP ROWS`.
+    pub row: bool,
     pub ty: DataType,
     /// The value of a call that leaves out an `IN` parameter, which its `DEFAULT` gives.
     pub default: Option<datafusion::logical_expr::Expr>,
@@ -366,16 +373,20 @@ impl super::Pass<'_> {
                 // A table parameter is an error of the validation pass.
                 _ => return,
             };
-            if mode == Mode::In && parameter.aggregate_kw().is_none() {
+            // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
+            // which the view reads through `GROUP ROWS`.
+            let row = mode == Mode::In && parameter.aggregate_kw().is_none();
+            if let Some(default) = parameter.expr().filter(|_| row) {
                 self.report(
-                    at,
+                    default.syntax().text_range(),
                     format!(
-                        "avenger-sql takes no row parameter of a component yet, so `{param_name}` \
-                         is NOT AGGREGATE, a value of the call"
+                        "`{param_name}` is a row parameter of the component, a column of the rows \
+                         of the call, so it takes no DEFAULT"
                     ),
                 )
                 .help(format!(
-                    "write `{param_name} {} NOT AGGREGATE`",
+                    "remove the DEFAULT, or write `{param_name} {} DEFAULT ... NOT AGGREGATE` \
+                     for a value of the call",
                     parameter
                         .param_type()
                         .map(|ty| ty.syntax().text().to_string())
@@ -403,6 +414,7 @@ impl super::Pass<'_> {
             params.push(ComponentParam {
                 name: param_name,
                 mode,
+                row,
                 ty,
                 default,
             });
@@ -426,6 +438,54 @@ impl super::Pass<'_> {
                 call.syntax().text_range(),
                 "avenger-sql runs no call of a component in a component's body yet",
             );
+            return;
+        }
+        // The view reads the rows of the call through `GROUP ROWS`, which a component without
+        // row parameters has no columns of.
+        let reads_rows = |node: &avenger_sql_syntax::SyntaxNode| {
+            (node.descendants())
+                .find(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE)
+        };
+        let statements = body_statements(&body);
+        let view = match statements.last() {
+            Some(ast::Stmt::Query(query)) => Some(query.syntax().clone()),
+            _ => None,
+        };
+        let row = params.iter().find(|param| param.row);
+        let view_rows = view.as_ref().and_then(reads_rows);
+        match (row, &view_rows) {
+            (Some(param), None) => {
+                let at = (view.as_ref()).map_or(definition, |view| view.text_range());
+                self.report(
+                    at,
+                    format!(
+                        "Component {name} takes the row parameter `{}`, so its view reads the rows of the call, as `FROM GROUP ROWS`",
+                        param.name
+                    ),
+                )
+                .help("start the view with `FROM GROUP ROWS`, or make each parameter `NOT AGGREGATE`, a value of the call");
+                return;
+            }
+            (None, Some(source)) => {
+                self.report(
+                    source.text_range(),
+                    format!(
+                        "Component {name} takes no row parameter, so its view has no rows of the call to read"
+                    ),
+                )
+                .help("add a parameter without `NOT AGGREGATE`, a column of the rows of the call, or read a table of the script");
+                return;
+            }
+            _ => {}
+        }
+        // Only the view reads the rows of the call.
+        let early = (statements.iter().rev().skip(1)).find_map(|stmt| reads_rows(stmt.syntax()));
+        if let Some(source) = early {
+            self.report(
+                source.text_range(),
+                format!("only the view of component {name}, the last query of its body, reads GROUP ROWS"),
+            )
+            .help("the other statements of a body run once for each instance, above the statement of the call, where no rows of the call exist");
             return;
         }
         // A table or a function of a body would belong to its instance, with a name of its own.
@@ -461,6 +521,15 @@ impl super::Pass<'_> {
     pub(super) fn instance_errors(&self, instance: usize) -> (String, TextRange) {
         let instance = &self.instances[instance];
         (format!("In {}: ", instance.component), instance.range())
+    }
+
+    /// The component whose row parameter is `name`, when the pass plans the body of an instance
+    /// of it: a name that only the view reads, through `GROUP ROWS`.
+    pub(super) fn row_param_component(&self, name: &str) -> Option<String> {
+        let component = self.instance_component(self.instance?)?;
+        (component.params.iter())
+            .any(|param| param.row && param.name.eq_ignore_ascii_case(name))
+            .then(|| component.name.clone())
     }
 
     /// The component of `instance`, when the script defines it above its first call.
@@ -727,7 +796,7 @@ impl super::Pass<'_> {
         let mut params = Vec::new();
         let mut ok = true;
         for (param, arg) in component.params.iter().zip(args) {
-            if param.mode != Mode::In {
+            if param.mode != Mode::In || param.row {
                 continue;
             }
             let value = match arg {
@@ -881,6 +950,7 @@ impl super::Pass<'_> {
         &mut self,
         component: &str,
         call: &ast::CallExpr,
+        scope: super::expr::Scope,
     ) -> Option<datafusion::logical_expr::Expr> {
         use datafusion::logical_expr::Expr;
         let range = call.syntax().text_range();
@@ -946,6 +1016,11 @@ impl super::Pass<'_> {
             }
         };
         let (prefix, at) = (format!("In {}: ", definition.name), range);
+        if definition.params.iter().any(|param| param.row) {
+            let id = self.instances[instance].id.clone();
+            let value = self.row_view(&definition, &args, instance, bound, scope, range)?;
+            return Some(crate::library::subquery::component(value, &id));
+        }
         let saved_instance = self.instance.replace(instance);
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_outers = std::mem::take(&mut self.outers);
@@ -980,5 +1055,115 @@ impl super::Pass<'_> {
         let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
         let id = &self.instances[instance].id;
         Some(crate::library::subquery::component(chart, id))
+    }
+
+    /// The view of `instance` of `definition`, a component with row parameters, at the call
+    /// `range` in `scope`, the items of a pipe `AGGREGATE`: a subquery over the rows of the
+    /// group of the call, with a column for each row parameter, the argument of the call, as the
+    /// body of a SQL aggregate function reads its `GROUP ROWS`. `bound` holds the values of the
+    /// `NOT AGGREGATE` parameters.
+    fn row_view(
+        &mut self,
+        definition: &Component,
+        args: &[Option<Argument>],
+        instance: usize,
+        bound: Vec<(String, datafusion::logical_expr::Expr)>,
+        scope: super::expr::Scope,
+        range: TextRange,
+    ) -> Option<datafusion::logical_expr::Expr> {
+        let view = definition.view()?;
+        if scope.clause != super::expr::AGGREGATE_ITEMS || !scope.aggregates {
+            self.report(
+                range,
+                format!(
+                    "Component {} reads the rows of its call, so a call goes in the items of a pipe AGGREGATE, not in {}",
+                    definition.name, scope.clause
+                ),
+            )
+            .help(format!(
+                "write the call in `|> AGGREGATE`, as `FROM t |> AGGREGATE {}(...) AS chart`",
+                definition.name
+            ));
+            return None;
+        }
+        // The arguments of the row parameters, over the rows of the caller, before the pass
+        // leaves the caller's scope.
+        let arg_scope = scope.arguments();
+        let mut columns = Vec::new();
+        for (param, arg) in definition.params.iter().zip(args) {
+            if !param.row {
+                continue;
+            }
+            // The head reported a row parameter that the call leaves out.
+            let (value, _) = arg.as_ref()?;
+            let planned = self.expr(value, arg_scope)?;
+            use crate::library::Ty;
+            let want = Ty::of_arrow(&param.ty)?;
+            let found = self
+                .type_of(&planned, arg_scope)
+                .and_then(|ty| Ty::of_arrow(&ty))?;
+            if crate::library::form::coercion(
+                &found,
+                matches!(planned, datafusion::logical_expr::Expr::Literal(..)),
+                &want,
+            )
+            .is_none()
+            {
+                self.error(
+                    value.syntax().text_range(),
+                    format!(
+                        "The row parameter `{}` of component {} is {want}, and the call gives {found}",
+                        param.name, definition.name
+                    ),
+                );
+                return None;
+            }
+            let planned = self.coerce_to(planned, &want, arg_scope)?;
+            columns.push((param.name.clone(), planned));
+        }
+        let rows = self.begin_body_rows(view.syntax(), columns, scope, COMPONENT_VIEW)?;
+        let (prefix, at) = (format!("In {}: ", definition.name), range);
+        let saved_instance = self.instance.replace(instance);
+        let saved_params = std::mem::replace(&mut self.params, bound);
+        let saved_outers = std::mem::take(&mut self.outers);
+        let value = self.with_body_rows(Some(rows), |pass| {
+            pass.inlined(&prefix, at, |pass| {
+                // The view is a subquery of the call, over the rows of its group, and reads no
+                // column of the caller.
+                pass.outers.push(super::expr::Outer {
+                    columns: Vec::new(),
+                    vars: Vec::new(),
+                    schema: None,
+                    match_recognize: None,
+                    clause: scope.clause,
+                    group_rows: None,
+                });
+                pass.subqueries += 1;
+                let rows = pass.query(&view);
+                pass.subqueries -= 1;
+                let read = pass.outers.pop().and_then(|outer| outer.group_rows);
+                let field = (rows.plan.as_ref()).map(|plan| plan.schema().field(0).clone());
+                let chart = rows.columns.len() == 1
+                    && field
+                        .as_ref()
+                        .is_some_and(|field| crate::functions::composition::is_chart(field));
+                if rows.plan.is_some() && !chart {
+                    pass.error(
+                        view.syntax().text_range(),
+                        format!(
+                            "The view of component {} gives one column of a chart, its last query's",
+                            definition.name
+                        ),
+                    );
+                    return None;
+                }
+                // The view's `GROUP ROWS` is its first source, by the check of the definition.
+                pass.group_rows_value(rows, read?, range)
+            })
+        });
+        self.outers = saved_outers;
+        self.params = saved_params;
+        self.instance = saved_instance;
+        value
     }
 }

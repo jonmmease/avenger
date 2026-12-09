@@ -2682,6 +2682,59 @@ FROM one_row
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
+/// An instance of a component whose view reads the rows of its call through `GROUP ROWS` and
+/// the count of the clicks on its marks, its target, which a click on them moves.
+#[tokio::test]
+async fn the_view_of_a_component_over_the_rows_of_its_call_counts_the_clicks_on_its_marks() {
+    let text = "DECLARE a INT64;
+CREATE TEMP COMPONENT strip(OUT n_clicks INT64, v INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'dots'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM GROUP ROWS
+    |> AGGREGATE layer(
+        mark_symbol(x => v, y => value(0.5), id => 'dots'),
+        mark_text(x => value(0.5), y => value(0.9), text => FORMAT('clicks %d of %d rows', IFNULL(n_clicks, 0), COUNT(*))),
+    ) AS chart;
+END;
+FROM events
+|> AGGREGATE strip(&a, v, id => 'one') AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let label = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let text = (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ["clicks 0 of 6 rows", "clicks 2 of 6 rows"]
+            .into_iter()
+            .find(|label| text.contains(label))
+            .map(String::from)
+    };
+    assert_eq!(
+        label(first_chart(&graph).await).as_deref(),
+        Some("clicks 0 of 6 rows")
+    );
+    for frame in clicks_on("one.dots", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        label(first_chart(&graph).await).as_deref(),
+        Some("clicks 2 of 6 rows")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
 /// The calls of one id in two charts of a file show one instance: its body runs once, and the
 /// two charts follow a click on its button.
 #[tokio::test]
