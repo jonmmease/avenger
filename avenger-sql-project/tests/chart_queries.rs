@@ -5075,7 +5075,8 @@ FROM events
 /// Page Down by ten, and Home and End to the ends, each press inside the ends. Without a step, a
 /// key step is one hundredth of the domain. A value snaps to the start of the domain, each step
 /// after it, or its end. The thumb shades while the pointer is over it and while a drag holds
-/// it, and a focus ring stands around it while it has the focus from the keyboard. Two marks
+/// it, and a focus ring of its own stands around it while it has the focus from the keyboard,
+/// in place of the ring of the chart around its plot. Two marks
 /// without paint at the ends of the track give the domain room for the thumb, so the track stays
 /// inset by the same distance wherever the thumb stands.
 const VALUE_SLIDER: &str = "CREATE TEMP COMPONENT value_slider(
@@ -5087,7 +5088,7 @@ const VALUE_SLIDER: &str = "CREATE TEMP COMPONENT value_slider(
   readout BOOL DEFAULT FALSE NOT AGGREGATE,
   width FLOAT64 DEFAULT 200 NOT AGGREGATE
 )
-OPTIONS (focusable = TRUE)
+OPTIONS (focusable = TRUE, focus_ring = FALSE)
 BEGIN
   DECLARE dragging BOOL DEFAULT FALSE;
   DECLARE hovered BOOL DEFAULT FALSE;
@@ -5201,14 +5202,15 @@ BEGIN
   ), FALSE);
   SET ring = IFNULL((
     FROM avenger.events
-    |> WHERE type IN ('focus', 'blur', 'key_press')
+    |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down')
     |> AGGREGATE
          MAX(IF(type = 'focus', seq, NULL)) AS focused_at,
          MAX(IF(type = 'blur', seq, NULL)) AS blurred_at,
          MAX(IF(type = 'focus' AND key = 'Tab', seq, NULL)) AS tabbed_at,
-         MAX(IF(type = 'key_press', seq, NULL)) AS pressed_at
+         MAX(IF(type = 'key_press' AND key NOT IN ('Alt', 'CapsLock', 'Control', 'Shift', 'Super'), seq, NULL)) AS pressed_at,
+         MAX(IF(type = 'mouse_down', seq, NULL)) AS downed_at
     |> SELECT focused_at > IFNULL(blurred_at, 0)
-         AND (tabbed_at = focused_at OR pressed_at > focused_at)
+         AND GREATEST(IF(tabbed_at = focused_at, focused_at, 0), IFNULL(pressed_at, 0)) > IFNULL(downed_at, 0)
   ), FALSE);
   FROM GROUP ROWS
   |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
@@ -5284,6 +5286,9 @@ fn slider_field(bytes: &[u8], mark: &str, column: &str) -> String {
     text(values, 0).unwrap()
 }
 
+/// The text of the domains of the marks of an event, as `Event::domain_texts` holds them.
+type DomainTexts = Vec<Option<Vec<Option<String>>>>;
+
 /// The events of a slider `mass` over the domain `[low, high]`, in order, each a frame of its own
 /// unless a test groups them.
 struct SliderEvents {
@@ -5305,8 +5310,9 @@ impl SliderEvents {
         }
     }
 
-    /// The domains of the track, as the plot of the slider records them.
-    fn domains(&self) -> (Vec<Option<String>>, Vec<Option<Vec<Option<String>>>>) {
+    /// The domains of the track, as the plot of the slider records them: the marks, and the
+    /// domains of each as text.
+    fn domains(&self) -> (Vec<Option<String>>, DomainTexts) {
         let domain = self.domain.map(|end| Some(format!("{end:?}"))).to_vec();
         (
             vec![Some("mass.track".to_string())],
@@ -5487,9 +5493,13 @@ async fn the_thumb_of_a_slider_shades_for_the_pointer_and_rings_for_the_keyboard
         (vec![over], "#ebedf2", "0.0"),
         (vec![left], "#f7f7fa", "0.0"),
         (vec![tab], "#f7f7fa", "1.0"),
+        // A press on the focused slider hides its ring.
+        (vec![events.press(3.0, "thumb")], "#dbdee6", "0.0"),
+        (vec![events.release(3.0)], "#f7f7fa", "0.0"),
         (vec![blur], "#f7f7fa", "0.0"),
         (vec![pressed, events.press(3.0, "thumb")], "#dbdee6", "0.0"),
         (vec![events.release(3.0)], "#f7f7fa", "0.0"),
+        (vec![events.key("Shift", "mass")], "#f7f7fa", "0.0"),
         (vec![events.key("ArrowRight", "mass")], "#f7f7fa", "1.0"),
     ];
     for (index, (frame, shade, ring)) in steps.into_iter().enumerate() {

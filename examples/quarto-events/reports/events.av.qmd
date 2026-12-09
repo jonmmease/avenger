@@ -174,11 +174,12 @@ does: a press sets the value at the pointer, Escape during a drag restores the v
 it, and each key press stays inside the domain.
 
 The body reads the events of its instance in one query. A pattern finds each drag and each key
-press, and drops a drag that Escape or a canceled press ends. The value starts at the latest
-drag, Home, or End, and the key presses after it walk through the steps from there, in a
-recursive query over the runs of presses in one direction, each run held inside the domain. Two
-more statements keep whether the pointer is over the thumb and whether the slider has the focus
-from the keyboard, which shade the thumb and draw its focus ring. With a `width`, the slider
+press, and drops a drag that Escape or a canceled press ends. The value starts at the latest drag,
+Home, or End, and the key presses after it walk through the steps from there, in a recursive query
+over the runs of presses in one direction, each run held inside the domain. Two more statements
+keep whether the pointer is over the thumb and whether the slider has the focus from the keyboard,
+which shade the thumb and draw its focus ring around the thumb, as the built-in slider does, so
+`focus_ring = FALSE` turns off the ring of the chart around the slider. With a `width`, the slider
 stands in the row of the plot's widgets above it.
 
 ```{avenger-sql}
@@ -193,7 +194,7 @@ CREATE TEMP COMPONENT value_slider(
     readout BOOL DEFAULT FALSE NOT AGGREGATE,
     width FLOAT64 DEFAULT 200 NOT AGGREGATE
 )
-OPTIONS (focusable = TRUE)
+OPTIONS (focusable = TRUE, focus_ring = FALSE)
 BEGIN
     DECLARE dragging BOOL DEFAULT FALSE;
     DECLARE hovered BOOL DEFAULT FALSE;
@@ -307,14 +308,15 @@ BEGIN
     ), FALSE);
     SET ring = IFNULL((
         FROM avenger.events
-        |> WHERE type IN ('focus', 'blur', 'key_press')
+        |> WHERE type IN ('focus', 'blur', 'key_press', 'mouse_down')
         |> AGGREGATE
                   MAX(IF(type = 'focus', seq, NULL)) AS focused_at,
                   MAX(IF(type = 'blur', seq, NULL)) AS blurred_at,
                   MAX(IF(type = 'focus' AND key = 'Tab', seq, NULL)) AS tabbed_at,
-                  MAX(IF(type = 'key_press', seq, NULL)) AS pressed_at
+                  MAX(IF(type = 'key_press' AND key NOT IN ('Alt', 'CapsLock', 'Control', 'Shift', 'Super'), seq, NULL)) AS pressed_at,
+                  MAX(IF(type = 'mouse_down', seq, NULL)) AS downed_at
         |> SELECT focused_at > IFNULL(blurred_at, 0)
-                  AND (tabbed_at = focused_at OR pressed_at > focused_at)
+                  AND GREATEST(IF(tabbed_at = focused_at, focused_at, 0), IFNULL(pressed_at, 0)) > IFNULL(downed_at, 0)
     ), FALSE);
     FROM GROUP ROWS
     |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
