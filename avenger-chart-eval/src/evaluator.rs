@@ -589,7 +589,7 @@ impl ChartEvaluator {
             if matches!(group.channel, Channel::Theta | Channel::Radius) {
                 continue;
             }
-            let plot = resolved.tree.layers[group.members[0].layer].plot;
+            let plot = resolved.tree.layers[group.lead().layer].plot;
             let rect = rects[plot];
             let length = match group.channel {
                 Channel::Y => rect.height,

@@ -535,7 +535,7 @@ fn guide_nodes(
             };
             if let Some(message) = &group.axis {
                 identify(tree, axis, &message.id, &message.classes);
-                let plot = resolved.tree.layers[group.members[0].layer].plot;
+                let plot = resolved.tree.layers[group.lead().layer].plot;
                 let start = (Sector::of_plot(resolved.tree.plots[plot].plot))
                     .map_or(0.0, |sector| sector.start());
                 inline::polar_axis(tree, &nodes, message, start);
@@ -664,12 +664,12 @@ fn prefixed_name(mark: &dyn MarkMessage) -> String {
     }
 }
 
-/// The kinds and the prefixed names of the marks of the layers of a scale group, each once, in
-/// tree order, separated by spaces.
+/// The kinds and the prefixed names of the marks of the layers of a scale group whose values
+/// take part in its domain, each once, in tree order, separated by spaces.
 fn mark_names(resolved: &Resolved, group: &ScaleGroup) -> [String; 2] {
     let mut kinds: Vec<&str> = Vec::new();
     let mut prefixed: Vec<String> = Vec::new();
-    for member in &group.members {
+    for member in group.members.iter().filter(|member| member.fits) {
         let mark = resolved.tree.layers[member.layer].mark;
         if !kinds.contains(&mark.name()) {
             kinds.push(mark.name());
@@ -682,14 +682,14 @@ fn mark_names(resolved: &Resolved, group: &ScaleGroup) -> [String; 2] {
     [kinds.join(" "), prefixed.join(" ")]
 }
 
-/// The Arrow type of the values that a scale group maps: of its first member's scaled column or
+/// The Arrow type of the values that a scale group maps: of its lead member's scaled column or
 /// scaled constant, or of its explicit domain.
 pub(crate) fn values_type(
     chart: &Chart,
     resolved: &Resolved,
     group: &ScaleGroup,
 ) -> Option<DataType> {
-    let member = &group.members[0];
+    let member = group.lead();
     let layer = &resolved.tree.layers[member.layer];
     let from_encoding = match layer.mark.encoding(member.channel)?.kind.as_ref()? {
         encoding::Kind::ScaledField(name) => Some(avenger_chart::span::values_type(

@@ -1296,3 +1296,49 @@ mod panels {
         assert_eq!(place(&chart, "root.concat.children[2]"), (0, [2..3, 0..2]));
     }
 }
+
+#[test]
+fn layers_that_fit_no_scale_merge_their_scale_while_no_other_layer_fits_it() {
+    let flagged = |log: bool| {
+        let mut layer = symbols(0);
+        layer.fits_no_scale = true;
+        if log {
+            scale_of(&mut layer, false).r#type = Some(scale::Type::Log(proto::LogScale::default()));
+        }
+        layer
+    };
+    invalid(
+        parts(plot(vec![flagged(false), flagged(true)]), vec![]),
+        "root.plot.cartesian.layers[1]",
+        "share a scale",
+    );
+}
+
+#[test]
+fn a_layer_that_fits_no_scale_leads_no_scale_that_another_layer_fits() {
+    let mut first = symbols(0);
+    first.fits_no_scale = true;
+    let chart = read(parts(plot(vec![first, symbols(0)]), vec![])).unwrap();
+    let resolved = chart.resolve();
+    assert!(!resolved.scales.is_empty());
+    assert!(resolved.scales.iter().all(|group| group.lead().layer == 1));
+}
+
+#[test]
+fn layers_that_fit_no_scale_take_the_scale_of_a_layer_that_fits_it_after_them() {
+    let flagged = |log: bool| {
+        let mut layer = symbols(0);
+        layer.fits_no_scale = true;
+        if log {
+            scale_of(&mut layer, false).r#type = Some(scale::Type::Log(proto::LogScale::default()));
+        }
+        layer
+    };
+    // The layer that fits the scale gives its spec, whichever its place among the layers.
+    for layers in [
+        vec![flagged(false), flagged(true), symbols(0)],
+        vec![symbols(0), flagged(false), flagged(true)],
+    ] {
+        read(parts(plot(layers), vec![])).unwrap();
+    }
+}
