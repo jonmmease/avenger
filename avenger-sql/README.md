@@ -188,7 +188,7 @@ FROM one_row
 | --- | --- | --- |
 | `seq` | `INT64` | The place of the event among the events, from 1 |
 | `ts` | `TIMESTAMP` | The time of the event |
-| `type` | `STRING` | `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, or `double_click`, or `set` in a row of a variable |
+| `type` | `STRING` | `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, or `blur`, or `set` in a row of a variable |
 | `button` | `STRING` | The button of a press, a release, or a click |
 | `key` | `STRING` | The key of a key event |
 | `shift`, `alt`, `ctrl`, `meta` | `BOOL` | Whether the modifier key is down |
@@ -198,6 +198,7 @@ FROM one_row
 | `mark_type` | `STRING` | The name of the mark function that drew the instance under the pointer, as `mark_symbol` |
 | `mark_role` | `STRING` | The roles from the root of the chart down to the mark under the pointer, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role |
 | `instance` | `INT64` | The index of the instance under the pointer among the instances of its mark |
+| `focused` | `STRING` | The `id` of the component instance that has the keyboard focus before the event, or `NULL` |
 | `variable` | `STRING` | The name of the variable that a row of the type `set` gives a new value, as "The rows of a variable" describes |
 
 A mark with an `id` has a field of its name in two struct columns of the table, `keys` and `inverted`, and a facet with an `id` has one in the struct column `facet`:

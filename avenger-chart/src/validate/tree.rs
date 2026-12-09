@@ -248,6 +248,13 @@ impl Checker<'_> {
                     "a layer that declares a selection has an id, which its clauses name",
                 ));
             }
+            if layer.focusable() && layer.component().is_empty() {
+                return Err(fail(
+                    &path,
+                    "a focusable layer is of the view of an instance of a component, which takes \
+                     the focus, so it has a `component`",
+                ));
+            }
             classes(layer.classes(), &path)?;
             role(layer.role(), &path)?;
             overlay_roles(layer.overlay_roles(), &path)?;

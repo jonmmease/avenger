@@ -226,6 +226,16 @@ impl<'a> LayerRef<'a> {
         }
     }
 
+    /// Whether the instance of the layer's component takes the keyboard focus, as `focusable`
+    /// of the format describes.
+    pub fn focusable(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.focusable,
+            Self::Polar(layer) => layer.focusable,
+            Self::Geo(layer) => layer.focusable,
+        }
+    }
+
     /// Whether pointer events find the layer's marks, as `interactive` of the format describes:
     /// true unless the layer sets it false.
     pub fn interactive(self) -> bool {

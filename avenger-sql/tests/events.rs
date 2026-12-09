@@ -77,6 +77,7 @@ fn a_read_has_the_columns_that_every_script_reads() {
             "mark_type Utf8",
             "mark_role Utf8",
             "instance Int64",
+            "focused Utf8",
             "variable Utf8",
         ]
     );

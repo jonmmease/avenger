@@ -46,6 +46,9 @@ pub const MARK_TYPE: &str = "mark_type";
 pub const MARK_ROLE: &str = "mark_role";
 /// The index of the instance under the pointer among the instances that its mark draws.
 pub const INSTANCE: &str = "instance";
+/// The id of the instance of a component, or of the widget, that has the keyboard focus, or NULL
+/// when nothing in the chart has it.
+pub const FOCUSED: &str = "focused";
 /// The name of the variable that a row of [`types::SET`] sets, as its `DECLARE` writes it.
 pub const VARIABLE: &str = "variable";
 
@@ -78,9 +81,9 @@ pub const INVERTED: &str = "inverted";
 pub const VALUE: &str = "value";
 
 /// The columns of the table of events that are the same in every script, after `seq`.
-pub const SCRIPT_COLUMNS: [&str; 16] = [
+pub const SCRIPT_COLUMNS: [&str; 17] = [
     TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, MARK_ID, MARK_TYPE, MARK_ROLE,
-    INSTANCE, VARIABLE,
+    INSTANCE, FOCUSED, VARIABLE,
 ];
 
 /// The values of [`TYPE`].
@@ -97,6 +100,10 @@ pub mod types {
     pub const KEY_RELEASE: &str = "key_release";
     pub const CLICK: &str = "click";
     pub const DOUBLE_CLICK: &str = "double_click";
+    /// An instance of a component takes the keyboard focus.
+    pub const FOCUS: &str = "focus";
+    /// An instance of a component loses the keyboard focus.
+    pub const BLUR: &str = "blur";
     /// A new value of a variable, which no input of a window is.
     pub const SET: &str = "set";
 }
@@ -133,6 +140,7 @@ pub fn schema() -> SchemaRef {
         text(MARK_TYPE),
         text(MARK_ROLE),
         Field::new(INSTANCE, DataType::Int64, true),
+        text(FOCUSED),
         text(VARIABLE),
         list(PLOT_MARKS),
         list(PLOT_FACETS),
@@ -163,6 +171,7 @@ pub struct Event {
     pub mark_type: Option<String>,
     pub mark_role: Option<String>,
     pub instance: Option<i64>,
+    pub focused: Option<String>,
     pub variable: Option<String>,
     /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`], and
     /// [`INVERTED_TEXTS`].
@@ -213,6 +222,7 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         Arc::new(Int64Array::from_iter(
             events.iter().map(|event| event.instance),
         )),
+        text(&|event| event.focused.as_deref()),
         text(&|event| event.variable.as_deref()),
         list(&|event| &event.plot_marks),
         list(&|event| &event.plot_facets),

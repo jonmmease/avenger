@@ -111,6 +111,10 @@ pub struct EvaluatedLayer {
     /// The path of its roles from the root, such as `["boxplot", "outliers"]`, as the resolved
     /// tree gives it.
     pub roles: Vec<String>,
+    /// The id of the instance of a component whose view holds the layer, or empty.
+    pub component: String,
+    /// Whether that instance takes the keyboard focus.
+    pub focusable: bool,
     /// The coordinates of the plot with the scales of the layer's `x` and `y`, which differ from
     /// the plot's for a layer with an independent scale.
     pub coords: PlotCoords,
@@ -782,6 +786,8 @@ impl ChartEvaluator {
                     marks: names,
                     mark_function: layer.mark.function_name(),
                     roles: layer.roles.clone(),
+                    component: layer.layer.component().to_string(),
+                    focusable: layer.layer.focusable(),
                     coords,
                 });
             }

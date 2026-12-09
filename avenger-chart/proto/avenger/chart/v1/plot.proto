@@ -84,6 +84,11 @@ message CartesianLayer {
   // on a mark hits it, and false, the pointer passes through to the marks under it, such as the
   // label of a button whose rectangle takes the clicks. A mark that hits nothing still draws.
   optional bool interactive = 21;
+  // Whether the instance of `component` takes the keyboard focus: a press on its marks gives it
+  // the focus, the Tab key moves the focus through the focusable instances of the chart, and the
+  // events of the keys go to the instance that has the focus. Each layer of an instance has the
+  // same value.
+  bool focusable = 22;
 }
 
 // A polar plot: its options and its layers.
@@ -149,6 +154,8 @@ message PolarLayer {
   bool fits_no_scale = 18;
   // As for `CartesianLayer.interactive`.
   optional bool interactive = 19;
+  // As for `CartesianLayer.focusable`.
+  bool focusable = 20;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -215,4 +222,6 @@ message GeoLayer {
   bool fits_no_scale = 18;
   // As for `CartesianLayer.interactive`.
   optional bool interactive = 19;
+  // As for `CartesianLayer.focusable`.
+  bool focusable = 20;
 }
