@@ -81,6 +81,9 @@ pub(crate) struct Component {
     /// Whether an instance takes the keyboard focus, as `OPTIONS (focusable = TRUE)` writes,
     /// so its body reads the rows of the keys while it has the focus.
     pub focusable: bool,
+    /// Whether the app draws a focus ring around the plots of the view of a focused instance,
+    /// unless `OPTIONS (focus_ring = FALSE)` writes that the view draws its own.
+    pub focus_ring: bool,
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
     /// The range of the name that its `CREATE` writes.
@@ -553,6 +556,7 @@ impl super::Pass<'_> {
         let mut placement = Placement::Guide;
         let mut orient: Option<(String, TextRange)> = None;
         let mut focusable = false;
+        let mut focus_ring: Option<(bool, TextRange)> = None;
         if let Some(options) = create.options() {
             let entries = (options.syntax().children()).filter_map(ast::OptionEntry::cast);
             for entry in entries {
@@ -574,18 +578,25 @@ impl super::Pass<'_> {
                     }
                     continue;
                 }
-                if option.eq_ignore_ascii_case("focusable") {
+                if option.eq_ignore_ascii_case("focusable")
+                    || option.eq_ignore_ascii_case("focus_ring")
+                {
                     let value = entry.expr().map(|expr| expr.syntax().text().to_string());
-                    match value.as_deref().map(str::trim) {
-                        Some(value) if value.eq_ignore_ascii_case("TRUE") => focusable = true,
-                        Some(value) if value.eq_ignore_ascii_case("FALSE") => focusable = false,
+                    let value = match value.as_deref().map(str::trim) {
+                        Some(value) if value.eq_ignore_ascii_case("TRUE") => true,
+                        Some(value) if value.eq_ignore_ascii_case("FALSE") => false,
                         _ => {
+                            let option = option.to_ascii_lowercase();
                             self.error(
                                 entry.syntax().text_range(),
-                                "the `focusable` of a component is TRUE or FALSE",
+                                format!("the `{option}` of a component is TRUE or FALSE"),
                             );
                             return;
                         }
+                    };
+                    match option.eq_ignore_ascii_case("focusable") {
+                        true => focusable = value,
+                        false => focus_ring = Some((value, entry.syntax().text_range())),
                     }
                     continue;
                 }
@@ -620,6 +631,16 @@ impl super::Pass<'_> {
             .help("remove the `orient`, or draw the view in the guide area with `placement = 'guide'`");
             return;
         }
+        if let Some((_, at)) = focus_ring.filter(|_| !focusable) {
+            self.report(
+                at,
+                "a component without `focusable = TRUE` never has the focus, so it takes no \
+                 `focus_ring`",
+            )
+            .help("add `focusable = TRUE`, or remove the `focus_ring`");
+            return;
+        }
+        let focus_ring = focus_ring.is_none_or(|(ring, _)| ring);
         let orient = orient.map_or_else(|| "bottom".to_string(), |(side, _)| side);
         let Some(body) = create.component_body() else {
             return;
@@ -873,6 +894,7 @@ impl super::Pass<'_> {
             placement,
             orient,
             focusable,
+            focus_ring,
             params,
             body,
             definition,
@@ -1900,7 +1922,7 @@ impl super::Pass<'_> {
                 value,
                 &id,
                 placement.as_deref(),
-                definition.focusable,
+                focus(&definition),
             ));
         }
         let saved_instance = self.instance.replace(instance);
@@ -1942,7 +1964,7 @@ impl super::Pass<'_> {
             chart,
             id,
             placement.as_deref(),
-            definition.focusable,
+            focus(&definition),
         ))
     }
 
@@ -2072,5 +2094,15 @@ impl super::Pass<'_> {
         self.instance = saved_instance;
         self.check_records(&made);
         value
+    }
+}
+
+/// The focus of the instances of `definition`, which the view of each instance carries.
+fn focus(definition: &Component) -> crate::library::subquery::Focus {
+    use crate::library::subquery::Focus;
+    match (definition.focusable, definition.focus_ring) {
+        (false, _) => Focus::None,
+        (true, true) => Focus::Ring,
+        (true, false) => Focus::OwnRing,
     }
 }

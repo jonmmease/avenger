@@ -489,6 +489,7 @@ FROM penguins
 - The body of a focusable instance reads the key rows of `avenger.events` only while it has the focus, and its own `focus` and `blur` rows, whose `mark_id` is its `id`. A `focus` row from the Tab key has the `key` `Tab`.
 - The body of an instance without the option reads no key row and no `focus` or `blur` row, and a test of `type` against one of their types is an error, with a help that adds the option.
 - The instances of one `id`, as the views of a grouped call, are one stop of the Tab key.
+- While an instance has the focus from the Tab key, or from a key pressed after a press gave it the focus, the chart draws a focus ring around each plot of its view, which `component:focus-visible` styles with the outline properties. `OPTIONS (focus_ring = FALSE)` draws none, for a view that draws its own ring. `focus_ring` without `focusable = TRUE` is an error.
 
 A module holds `CREATE PUBLIC COMPONENT` and `CREATE PRIVATE COMPONENT`. A script calls a public component through an import, as `controls.toggle(...)` after `IMPORT MODULE controls`, or `toggle(...)` after `IMPORT MODULE controls.*`. The body of a module's component reads the items of its module, its private functions among them, and the names that the module's imports bind, and none of the script's.
 

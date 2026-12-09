@@ -1383,6 +1383,16 @@ fn a_body_reads_the_keys_only_of_a_component_that_takes_the_keyboard_focus() {
             "the `focusable` of a component is TRUE or FALSE",
             "focusable = 'yes'",
         ),
+        (
+            key_counter("OPTIONS (focusable = TRUE, focus_ring = 'no')"),
+            "the `focus_ring` of a component is TRUE or FALSE",
+            "focus_ring = 'no'",
+        ),
+        (
+            key_counter("OPTIONS (focus_ring = FALSE)"),
+            "a component without `focusable = TRUE` never has the focus, so it takes no `focus_ring`",
+            "focus_ring = FALSE",
+        ),
     ];
     for (text, message, at) in cases {
         let errors = pass::errors(&text);
@@ -1391,6 +1401,33 @@ fn a_body_reads_the_keys_only_of_a_component_that_takes_the_keyboard_focus() {
             .collect();
         assert_eq!(errors, [(message, at)], "{text}");
     }
+}
+
+#[tokio::test]
+async fn the_layers_of_a_focusable_instance_have_the_ring_of_the_chart_unless_its_view_draws_its_own(
+) {
+    let rings = |options: &'static str| async move {
+        let text = format!(
+            "DECLARE n INT64;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
+            key_counter(options)
+        );
+        let mut evaluator = evaluator(&chart(&text).await);
+        let evaluated = evaluator
+            .evaluate(&avenger_style::HostInputs::sized(400.0, 300.0))
+            .unwrap();
+        (evaluated.plots.iter())
+            .flat_map(|plot| &plot.layers)
+            .map(|layer| layer.focus_ring.map(|ring| (ring.width, ring.offset)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rings("OPTIONS (focusable = TRUE)").await,
+        [Some((2.0, 2.0))]
+    );
+    assert_eq!(
+        rings("OPTIONS (focusable = TRUE, focus_ring = FALSE)").await,
+        [None]
+    );
 }
 
 /// A module of a switch that a click flips.

@@ -97,15 +97,62 @@ impl ScalarUDFImpl for ChartValue {
 /// the component of each of its layers, so the marks of the instance have identities qualified by
 /// it. With `guide`, the side of a guide component, the view is a guide, which draws in the guide
 /// area of the plot that its call overlays, and without one, the view draws over the plot of its
-/// host, and its layers fit no scale. With `focusable`, the instance takes the keyboard focus.
-pub(crate) fn component(value: Expr, id: &str, guide: Option<&str>, focusable: bool) -> Expr {
+/// host, and its layers fit no scale. `focus` says whether the instance takes the keyboard focus,
+/// and whether its view draws its own focus ring.
+pub(crate) fn component(value: Expr, id: &str, guide: Option<&str>, focus: Focus) -> Expr {
     use datafusion::logical_expr::lit;
     COMPONENT.call(vec![
         value,
         lit(id),
         lit(guide.unwrap_or("")),
-        lit(focusable),
+        lit(focus.as_str()),
     ])
+}
+
+/// Whether an instance of a component takes the keyboard focus, and who draws its focus ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Focus {
+    /// The instance never has the focus.
+    None,
+    /// The instance takes the focus, and the app draws its ring.
+    Ring,
+    /// The instance takes the focus, and its view draws its own ring.
+    OwnRing,
+}
+
+impl Focus {
+    /// The literal that carries the focus to the call of `$component`.
+    fn as_str(self) -> &'static str {
+        match self {
+            Focus::None => "",
+            Focus::Ring => "ring",
+            Focus::OwnRing => "own_ring",
+        }
+    }
+
+    fn from_str(focus: &str) -> Self {
+        match focus {
+            "ring" => Focus::Ring,
+            "own_ring" => Focus::OwnRing,
+            _ => Focus::None,
+        }
+    }
+}
+
+/// The string literal of the argument `index` of a call of `$component`, or an error that names
+/// `what` the argument gives.
+fn literal_str<'a>(args: &'a ScalarFunctionArgs, index: usize, what: &str) -> Result<&'a str> {
+    use datafusion::{common::exec_datafusion_err, scalar::ScalarValue};
+    match &args.args[index] {
+        ColumnarValue::Scalar(
+            ScalarValue::Utf8(Some(text))
+            | ScalarValue::Utf8View(Some(text))
+            | ScalarValue::LargeUtf8(Some(text)),
+        ) => Ok(text),
+        _ => Err(exec_datafusion_err!(
+            "the {what} of a component is a literal"
+        )),
+    }
 }
 
 pub(super) static COMPONENT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
@@ -137,37 +184,16 @@ impl ScalarUDFImpl for Component {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        use datafusion::{common::exec_datafusion_err, scalar::ScalarValue};
-        let ColumnarValue::Scalar(
-            ScalarValue::Utf8(Some(id))
-            | ScalarValue::Utf8View(Some(id))
-            | ScalarValue::LargeUtf8(Some(id)),
-        ) = &args.args[1]
-        else {
-            return Err(exec_datafusion_err!("the id of a component is a literal"));
-        };
-        let ColumnarValue::Scalar(
-            ScalarValue::Utf8(Some(guide))
-            | ScalarValue::Utf8View(Some(guide))
-            | ScalarValue::LargeUtf8(Some(guide)),
-        ) = &args.args[2]
-        else {
-            return Err(exec_datafusion_err!(
-                "the placement of a component is a literal"
-            ));
-        };
-        let side = match guide.as_str() {
+        use datafusion::common::exec_datafusion_err;
+        let id = literal_str(&args, 1, "id")?;
+        let side = match literal_str(&args, 2, "guide side")? {
             "" => None,
             "top" => Some(avenger_chart::proto::Side::Top),
             "left" => Some(avenger_chart::proto::Side::Left),
             "right" => Some(avenger_chart::proto::Side::Right),
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
-        let ColumnarValue::Scalar(ScalarValue::Boolean(Some(focusable))) = &args.args[3] else {
-            return Err(exec_datafusion_err!(
-                "the focus of a component is a literal"
-            ));
-        };
+        let focus = Focus::from_str(literal_str(&args, 3, "focus")?);
         let error = |error: avenger_chart::ChartError| exec_datafusion_err!("{error}");
         let array = args.args[0].to_array(args.number_rows)?;
         let charts =
@@ -179,9 +205,10 @@ impl ScalarUDFImpl for Component {
                         None => chart.with_component(id).fitting_no_scale(),
                         Some(side) => chart.with_component(id).as_guide(side),
                     };
-                    match focusable {
-                        true => chart.focusable(),
-                        false => chart,
+                    match focus {
+                        Focus::None => chart,
+                        Focus::Ring => chart.focusable(),
+                        Focus::OwnRing => chart.focusable().own_focus_ring(),
                     }
                 })
             })
