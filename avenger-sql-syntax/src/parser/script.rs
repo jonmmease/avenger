@@ -12,6 +12,7 @@
 //! that names its place.
 
 use super::Parser;
+use crate::validation::COMPONENT_BODY_HOLDS;
 use crate::{
     ast::FunctionKind, diagnostic::DiagnosticCode, Expected, NameRole, Role, SyntaxKind,
     SyntaxKind::*,
@@ -50,6 +51,7 @@ enum Object {
     Table,
     Function(FunctionKind),
     Constant,
+    Component,
     ExternalTable,
     View,
     Schema,
@@ -58,6 +60,20 @@ enum Object {
 /// The help of a statement that a script doesn't hold.
 const SCRIPT_HOLDS: &str =
     "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, CREATE TEMP TABLE, CREATE TEMP FUNCTION, CREATE TEMP EXTERNAL TABLE and LOAD DATA ... TEMP TABLE";
+
+/// The help of a procedural statement of GoogleSQL in the body of a component: the form that
+/// takes its place in a body that runs again as events arrive.
+fn component_statement_help(word: &str) -> &'static str {
+    match word {
+        "IF" | "CASE" => {
+            "a SET or a CREATE TEMP TABLE of the body runs while the condition of its `OPTIONS (enabled = ...)` holds"
+        }
+        "LOOP" | "REPEAT" | "WHILE" | "FOR" | "BREAK" | "LEAVE" | "CONTINUE" | "ITERATE" => {
+            "a body runs again as events arrive, and a SET with `OPTIONS (every = ...)` steps its state at each period"
+        }
+        _ => COMPONENT_BODY_HOLDS,
+    }
+}
 
 /// The help of a statement that a data script doesn't hold.
 const DATA_SCRIPT_HOLDS: &str =
@@ -217,16 +233,19 @@ impl Parser<'_> {
             (UNSUPPORTED_STATEMENTS.iter()).find(|word| self.keyword_at(first, word))
         {
             let range = self.range();
-            let help = self.holds();
-            self.error(
-                DiagnosticCode::Unsupported,
-                range,
-                format!(
-                    "avenger-sql's scripts have no {} statement",
-                    word.to_ascii_uppercase()
+            let word = word.to_ascii_uppercase();
+            let (message, help) = match self.in_component {
+                true => (
+                    format!("a component's body has no {word} statement"),
+                    component_statement_help(&word),
                 ),
-            )
-            .help(help);
+                false => (
+                    format!("avenger-sql's scripts have no {word} statement"),
+                    self.holds(),
+                ),
+            };
+            self.error(DiagnosticCode::Unsupported, range, message)
+                .help(help);
             self.skip_statement();
             return None;
         }
@@ -453,6 +472,8 @@ impl Parser<'_> {
             Some(Object::Function(FunctionKind::Scalar))
         } else if self.eat_keyword("TABLE") {
             Some(Object::Table)
+        } else if self.eat_keyword("COMPONENT") {
+            Some(Object::Component)
         } else if (in_module && self.at_keyword("CONSTANT")) || self.keyword_at(0, "CONSTANT") {
             // A constant belongs to a module, so a script doesn't expect one.
             self.bump_keyword();
@@ -549,13 +570,17 @@ impl Parser<'_> {
         let role = match object {
             Object::Table | Object::ExternalTable | Object::View => NameRole::Table,
             Object::Function(kind) => NameRole::Function(kind.into()),
+            // A call of a component is an aggregate expression, as a widget's is.
+            Object::Component => NameRole::Function(FunctionKind::Aggregate.into()),
             Object::Constant => NameRole::Variable,
             Object::Schema => NameRole::Schema,
         };
         self.record_name(role);
         let named = match object {
             Object::Table | Object::ExternalTable | Object::View => self.table_path(),
-            Object::Function(_) | Object::Constant | Object::Schema => self.path(role).is_some(),
+            Object::Function(_) | Object::Component | Object::Constant | Object::Schema => {
+                self.path(role).is_some()
+            }
         };
         // The statements of a data script without a name skip the rest, whose errors would
         // follow from the missing name.
@@ -563,7 +588,7 @@ impl Parser<'_> {
             Object::ExternalTable => Some(CREATE_EXTERNAL_TABLE_STMT),
             Object::View => Some(CREATE_VIEW_STMT),
             Object::Schema => Some(CREATE_SCHEMA_STMT),
-            Object::Table | Object::Function(_) | Object::Constant => None,
+            Object::Table | Object::Function(_) | Object::Component | Object::Constant => None,
         };
         if let (false, Some(kind)) = (named, data_kind) {
             self.skip_until(|p| p.current() == SEMICOLON);
@@ -577,6 +602,10 @@ impl Parser<'_> {
             Object::Function(kind) => {
                 self.create_function(kind);
                 CREATE_FUNCTION_STMT
+            }
+            Object::Component => {
+                self.create_component();
+                CREATE_COMPONENT_STMT
             }
             Object::Constant => {
                 self.expect(EQ, "`=`");
@@ -1072,6 +1101,64 @@ impl Parser<'_> {
     }
 
     /// The rest of `CREATE [AGGREGATE | TABLE] FUNCTION`, after its name.
+    /// The parameters, the options, and the body of a component: `BEGIN`, its statements, each
+    /// with its `;`, and `END`. The body holds the statements of a script, as the validation pass
+    /// checks, in a module too.
+    fn create_component(&mut self) {
+        let list = self.start();
+        self.paren_list(|p| p.parameter(false), true);
+        list.complete(self, PARAM_LIST);
+        self.options();
+        let body = self.start();
+        if !self.expect_keyword("BEGIN") {
+            self.skip_until(|p| p.current() == SEMICOLON);
+            body.complete(self, COMPONENT_BODY);
+            return;
+        }
+        let role = std::mem::replace(&mut self.role, Role::Script);
+        let in_component = std::mem::replace(&mut self.in_component, true);
+        loop {
+            self.record(Expected::Statement);
+            if self.at_keyword("END") {
+                self.bump_keyword();
+                break;
+            }
+            if self.at_eof() {
+                self.error_expected("`END`");
+                break;
+            }
+            if self.at_keyword("EXCEPTION") {
+                let range = self.range();
+                self.error(
+                    DiagnosticCode::Unsupported,
+                    range,
+                    "a component's body has no EXCEPTION handler",
+                )
+                .help(COMPONENT_BODY_HOLDS);
+                self.skip_until(|p| p.keyword_at(0, "END"));
+                continue;
+            }
+            let start = self.position;
+            self.statement();
+            if self.eat(SEMICOLON) {
+                continue;
+            }
+            self.error_expected("`;`");
+            if self.at_keyword("END") {
+                continue;
+            }
+            let saved = self.paren_depth;
+            self.paren_depth = 0;
+            self.skip_until(|p| p.current() == SEMICOLON || p.keyword_at(0, "END"));
+            self.paren_depth = saved;
+            self.eat(SEMICOLON);
+            debug_assert!(self.position > start || self.at_eof() || self.at_keyword("END"));
+        }
+        self.in_component = in_component;
+        self.role = role;
+        body.complete(self, COMPONENT_BODY);
+    }
+
     fn create_function(&mut self, kind: FunctionKind) {
         let list = self.start();
         let table = kind == FunctionKind::Table;
@@ -1208,6 +1295,20 @@ impl Parser<'_> {
     /// the function.
     fn parameter(&mut self, table: bool) {
         let marker = self.start();
+        // The mode of a component's parameter, before a name and a type. `OUT` and `INOUT` are
+        // also names, as in `(out INT64)` and `(out ANY TYPE)`.
+        let mode = ["IN", "OUT", "INOUT"]
+            .iter()
+            .any(|word| self.keyword_at(0, word))
+            && matches!(self.nth(1), WORD | QUOTED_IDENT)
+            && !matches!(self.nth(2), COMMA | R_PAREN | LT | SEMICOLON | EOF)
+            && !["DEFAULT", "NOT", "OPTIONS", "AS"]
+                .iter()
+                .any(|word| self.keyword_at(2, word))
+            && !(self.keyword_at(1, "ANY") && self.keyword_at(2, "TYPE"));
+        if mode {
+            self.bump_keyword();
+        }
         // GoogleSQL's parameters without names, such as `(STRING, INT64)`, and its templated
         // parameters without names, such as `(ANY TYPE)`.
         let unnamed = matches!(self.nth(1), COMMA | R_PAREN)

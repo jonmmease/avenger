@@ -316,6 +316,7 @@ pub trait CreateStmt: AstNode {
 
 impl CreateStmt for CreateTableStmt {}
 impl CreateStmt for CreateFunctionStmt {}
+impl CreateStmt for CreateComponentStmt {}
 impl CreateStmt for CreateConstantStmt {}
 impl CreateStmt for CreateExternalTableStmt {}
 impl CreateStmt for CreateViewStmt {}
@@ -329,6 +330,13 @@ pub enum FunctionKind {
     /// A `CREATE FUNCTION` with the caller's window, `OVER name`.
     Window,
     Table,
+}
+
+impl ParamType {
+    /// Whether the type is `SELECTION`, the type of a selection target of a component.
+    pub fn is_selection(&self) -> bool {
+        matches!(self, ParamType::Type(ty) if ty.syntax().text().to_string().eq_ignore_ascii_case("SELECTION"))
+    }
 }
 
 impl CreateFunctionStmt {

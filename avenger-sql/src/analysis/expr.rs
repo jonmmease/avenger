@@ -1839,6 +1839,12 @@ impl Pass<'_> {
                 }
                 match library.get(&name) {
                     Some(function) => (function, None),
+                    None if (self.components.iter())
+                        .any(|component| component.eq_ignore_ascii_case(&name)) =>
+                    {
+                        self.error(name_range, super::COMPONENTS_NOT_RUN);
+                        return None;
+                    }
                     None => {
                         let places = library.constructor_places(&name);
                         let channel = avenger_chart::functions::channel_function(&name);

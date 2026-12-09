@@ -1590,6 +1590,9 @@ impl<'a> Round<'a> {
 }
 
 /// The state of the pass over a script.
+/// The error of a component's definition and of its calls, which avenger-sql does not run.
+pub(crate) const COMPONENTS_NOT_RUN: &str = "avenger-sql runs no components yet";
+
 pub(crate) struct Pass<'a> {
     catalog: &'a dyn Catalog,
     library: &'a Library,
@@ -1610,6 +1613,8 @@ pub(crate) struct Pass<'a> {
     /// The markers `&` of the targets of the script's calls, which `check_markers` checks
     /// after the pass: an `&` of another argument is an error.
     target_markers: Vec<TextRange>,
+    /// The names of the script's components, whose calls the pass reports.
+    components: Vec<String>,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -1793,6 +1798,7 @@ impl<'a> Pass<'a> {
             previous_reads: Vec::new(),
             defaults: Vec::new(),
             target_markers: Vec::new(),
+            components: Vec::new(),
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),
@@ -1907,6 +1913,10 @@ impl Pass<'_> {
                 );
                 Vec::new()
             }
+            ast::Stmt::CreateComponentStmt(create) => {
+                self.component(create);
+                Vec::new()
+            }
             // A script's own tables of files, which a script's parse reports without `TEMP`.
             ast::Stmt::CreateExternalTableStmt(_) | ast::Stmt::LoadDataStmt(_) => {
                 data.statement(self, stmt);
@@ -1918,6 +1928,20 @@ impl Pass<'_> {
             | ast::Stmt::AlterTableStmt(_)
             | ast::Stmt::AlterViewStmt(_) => Vec::new(),
         }
+    }
+
+    /// Records the name of the component `create`, and reports the statement, whose definition
+    /// the pass does not run.
+    fn component(&mut self, create: &ast::CreateComponentStmt) {
+        let syntax = create.syntax();
+        let end = (create.path().map(|path| path.syntax().text_range()))
+            .or(create.component_kw().map(|token| token.text_range()))
+            .unwrap_or(syntax.text_range());
+        let range = TextRange::new(syntax.text_range().start(), end.end());
+        if let Some(name) = create.path().and_then(|path| path.names()) {
+            self.components.push(name.join("."));
+        }
+        self.error(range, COMPONENTS_NOT_RUN);
     }
 
     /// The plan of the query statement `query`, sorted in its order, or `None` after an error.

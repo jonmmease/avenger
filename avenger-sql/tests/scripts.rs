@@ -1954,3 +1954,26 @@ FROM one_row |> SELECT a, b, c";
     // A `DEFAULT` is computed once, from the values of the script, and a `SET` follows `a`.
     assert!(rows.contains("| 5 | 2 | 15 |"), "{rows}");
 }
+
+/// A component parses and passes its checks, and the analysis reports that it does not run yet,
+/// at its definition and at each call.
+#[test]
+fn a_component_is_an_error_at_its_definition_and_at_its_calls() {
+    let text = "DECLARE clicks INT64 DEFAULT 0;\n\
+                CREATE TEMP COMPONENT counter(OUT n INT64) BEGIN FROM one_row |> SELECT n; END;\n\
+                FROM one_row |> AGGREGATE counter(&clicks) AS chart";
+    let analysis = pass::analysis_in(&catalog(), text);
+    let errors: Vec<(&str, &str)> = (analysis.diagnostics.iter())
+        .map(|diagnostic| (diagnostic.message.as_str(), &text[diagnostic.range]))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            (
+                "avenger-sql runs no components yet",
+                "CREATE TEMP COMPONENT counter"
+            ),
+            ("avenger-sql runs no components yet", "counter"),
+        ]
+    );
+}

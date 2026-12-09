@@ -183,3 +183,45 @@ fn a_cell_of_a_document_starts_with_its_declares() {
     let script = avenger_sql_syntax::parse(text);
     assert_eq!(script.diagnostics().len(), 2);
 }
+
+#[test]
+fn the_words_of_components_are_names_outside_their_places() {
+    use avenger_sql_syntax::ast::{AstNode, Parameter};
+    use avenger_sql_syntax::SyntaxKind;
+    for text in [
+        "FROM t |> SELECT out, inout, component, begin, `end` AS e",
+        "DECLARE component, begin, out INT64 DEFAULT 0; SET out = begin + component",
+        "CREATE TEMP FUNCTION f(out INT64, inout ARRAY<INT64>, component STRING, begin INT64) AS (1)",
+        "CREATE TEMP FUNCTION f(out ANY TYPE) AS (1)",
+    ] {
+        let parse = parse(text);
+        assert!(parse.ok(), "{text}: {:#?}", parse.diagnostics());
+        for parameter in nodes(&parse.syntax(), SyntaxKind::PARAMETER) {
+            let parameter = Parameter::cast(parameter).expect("a parameter");
+            assert!(parameter.mode().is_none(), "{text}");
+        }
+    }
+    // A mode before a name that is one of the words of components.
+    let text =
+        "CREATE TEMP COMPONENT component(OUT out INT64, INOUT inout SELECTION, IN begin INT64) \
+        BEGIN DECLARE k INT64 DEFAULT 0; FROM t |> SELECT begin, out; END";
+    let parse = parse(text);
+    assert!(parse.ok(), "{text}: {:#?}", parse.diagnostics());
+    let parameters: Vec<(String, String)> = nodes(&parse.syntax(), SyntaxKind::PARAMETER)
+        .into_iter()
+        .filter_map(Parameter::cast)
+        .map(|p| {
+            let mode = p.mode().map(|m| m.text().to_string()).unwrap_or_default();
+            let name = p
+                .name()
+                .map(|n| n.syntax().text().to_string())
+                .unwrap_or_default();
+            (mode, name)
+        })
+        .collect();
+    assert_eq!(
+        parameters,
+        [("OUT", "out"), ("INOUT", "inout"), ("IN", "begin")]
+            .map(|(m, n)| (m.to_string(), n.to_string()))
+    );
+}

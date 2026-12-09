@@ -272,6 +272,7 @@ pub fn symbol_kind(kind: SymbolKind) -> LspSymbolKind {
         SymbolKind::Table | SymbolKind::View => LspSymbolKind::CLASS,
         SymbolKind::Schema | SymbolKind::Module => LspSymbolKind::NAMESPACE,
         SymbolKind::Function => LspSymbolKind::FUNCTION,
+        SymbolKind::Component => LspSymbolKind::INTERFACE,
         SymbolKind::Query => LspSymbolKind::OBJECT,
         SymbolKind::Operator => LspSymbolKind::OPERATOR,
     }

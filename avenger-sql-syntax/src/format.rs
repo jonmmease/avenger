@@ -6,14 +6,15 @@
 //! leaves every other token as written. A statement with an error stays exactly as written.
 //!
 //! Each kind of part has its rule of layout: the pipe operators of a query start lines of their
-//! own, a call, an array, or another list in brackets breaks with one item to a line, the items
-//! of a pipe operator and of a clause break in the same way after its keyword, a chain of
-//! binary operators breaks before its operators, and the clauses of a statement that defines a
-//! table, such as `OPTIONS` and `FROM FILES`, go on lines of their own. A comma after the last item of a list keeps the
+//! own, a call, an array, or another list in brackets breaks with one item to a line, the items of
+//! a pipe operator and of a clause break in the same way after its keyword, a chain of binary
+//! operators breaks before its operators, and the clauses of a statement that defines a table, such
+//! as `OPTIONS` and `FROM FILES`, go on lines of their own, and the statements of a component go
+//! one to a line between its `BEGIN` and its `END`. A comma after the last item of a list keeps the
 //! list broken. A part without a rule keeps its tokens on one line, with one space between them
 //! where the style puts one. Each comment stays before or after the same tokens: a comment on a
-//! line of its own stays on a line of its own, and a comment at the end of a line stays at the
-//! end of its line and breaks the parts around it.
+//! line of its own stays on a line of its own, and a comment at the end of a line stays at the end
+//! of its line and breaks the parts around it.
 
 use std::collections::HashMap;
 
@@ -484,10 +485,25 @@ impl Formatter {
 
     /// The statements of a script, each followed by its `;`, with a line break between them.
     fn script(&self, root: &SyntaxNode) -> Doc {
+        let (mut docs, first) = self.statements(&solid_children(root));
+        for (index, (comment, blank)) in self.comments.end.iter().enumerate() {
+            if !first || index > 0 {
+                docs.push(Doc::HardLine);
+                if *blank {
+                    docs.push(Doc::HardLine);
+                }
+            }
+            docs.push(Doc::text(comment));
+        }
+        Doc::Concat(docs)
+    }
+
+    /// The docs of `children`, statements each followed by its `;`, with a line break between
+    /// them, and whether they hold no statement.
+    fn statements(&self, children: &[SyntaxElement]) -> (Vec<Doc>, bool) {
         let mut docs = Vec::new();
         let mut statement: Vec<SyntaxElement> = Vec::new();
         let mut first = true;
-        let children = solid_children(root);
         for (index, element) in children.iter().enumerate() {
             let end = element.kind() == K::SEMICOLON;
             if !end {
@@ -510,15 +526,34 @@ impl Formatter {
                 statement.clear();
             }
         }
-        for (index, (comment, blank)) in self.comments.end.iter().enumerate() {
-            if !first || index > 0 {
-                docs.push(Doc::HardLine);
-                if *blank {
-                    docs.push(Doc::HardLine);
-                }
-            }
-            docs.push(Doc::text(comment));
+        (docs, first)
+    }
+
+    /// A component: its header as a function's, then `BEGIN` on a line of its own, its
+    /// statements [`INDENT`] deeper, one to a line, and `END` on a line of its own.
+    fn component(&self, node: &SyntaxNode) -> Doc {
+        let children = solid_children(node);
+        let Some((body, header)) = children.split_last() else {
+            return self.row(&children);
+        };
+        let SyntaxElement::Node(body) = body else {
+            return self.row(&children);
+        };
+        if body.kind() != K::COMPONENT_BODY {
+            return self.row(&children);
         }
+        let parts = solid_children(body);
+        let [begin, statements @ .., end] = parts.as_slice() else {
+            return self.row(&children);
+        };
+        let (statements, empty) = self.nested(|| self.statements(statements));
+        let mut docs = vec![self.row(header), Doc::HardLine, self.element(begin)];
+        if !empty {
+            let mut nest = vec![Doc::HardLine];
+            nest.extend(statements);
+            docs.push(Doc::nest(INDENT, Doc::Concat(nest)));
+        }
+        docs.extend([Doc::HardLine, self.element(end)]);
         Doc::Concat(docs)
     }
 
@@ -588,6 +623,7 @@ impl Formatter {
             | K::CREATE_SCHEMA_STMT
             | K::LOAD_DATA_STMT => self.definition(node),
             K::ALTER_TABLE_STMT | K::ALTER_VIEW_STMT => self.alter(node),
+            K::CREATE_COMPONENT_STMT => self.component(node),
             K::BIN_EXPR => self.binary(node),
             K::CASE_EXPR => self.case(node),
             K::WINDOW_SPEC => self.window(node),

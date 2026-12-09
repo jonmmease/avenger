@@ -12,7 +12,7 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
 
 ## Statements
 
-- Each statement starts at column 0, and a statement other than the last ends with `;`.
+- Each statement starts at column 0, and a statement other than the last ends with `;`. The statements of a component's body start 4 columns deeper.
 - A blank line stays where the author wrote one: between statements, between pipe operators, and between the items of a list. A run of blank lines becomes one. Blank lines right after an opener, right before a closer, and at the start or end of the script are removed, and the formatter never adds one. A blank line inside a list keeps the list broken, as a comment does.
 - A `DECLARE`, `SET`, `IMPORT`, `CREATE`, or `LOAD DATA` statement stays on one line when it fits, and the expression or the query in it otherwise breaks by the rules below.
 - A window function's `OVER` and the name of its window follow the closing parenthesis of its parameters on the same line, as `CREATE TEMP FUNCTION change(v FLOAT64) OVER w AS (v - LAG(v) OVER w)`.
@@ -41,6 +41,21 @@ This is the layout of avenger-sql scripts, which nests by a unit of 4 spaces. av
       name STRING,
   )
   OPTIONS (description = 'The names of the carriers') AS (FROM raw_carriers);
+  ```
+
+- A component puts its header on lines as a function's header goes, then `BEGIN` on a line of its own at column 0, the statements of its body one to a line, each followed by its `;`, and `END` on a line of its own at column 0.
+
+  ```sql
+  CREATE TEMP COMPONENT counter(OUT clicks INT64, color STRING DEFAULT 'red' NOT AGGREGATE)
+  BEGIN
+      SET clicks = (
+          FROM avenger.events
+          |> WHERE type = 'click'
+          |> AGGREGATE COUNT(*)
+      );
+      FROM one_row
+      |> AGGREGATE mark_text(text => CAST(clicks AS STRING), fill => color) AS chart;
+  END;
   ```
 
 - An `ALTER TABLE` or an `ALTER VIEW` stays on one line when it fits, and otherwise puts each `ALTER COLUMN` on a line of its own at column 0, followed by its comma.

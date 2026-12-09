@@ -36,6 +36,8 @@ pub enum SymbolKind {
     Schema,
     /// A temporary function.
     Function,
+    /// A component.
+    Component,
     /// A module of an `IMPORT MODULE`.
     Module,
     /// A query of the script, or a pipe `WITH` name.
@@ -180,6 +182,21 @@ impl Document {
                     symbols.push(Symbol {
                         name: path_name(&path),
                         kind: SymbolKind::Function,
+                        detail,
+                        range,
+                        name_range: path.syntax().text_range(),
+                        children: Vec::new(),
+                    });
+                }
+                ast::Stmt::CreateComponentStmt(create) => {
+                    let Some(path) = create.name_path() else {
+                        continue;
+                    };
+                    let detail =
+                        (create.param_list()).map(|params| collapse(&params.syntax().to_string()));
+                    symbols.push(Symbol {
+                        name: path_name(&path),
+                        kind: SymbolKind::Component,
                         detail,
                         range,
                         name_range: path.syntax().text_range(),

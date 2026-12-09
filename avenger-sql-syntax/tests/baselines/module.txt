@@ -1,4 +1,4 @@
-MODULE@0..398
+MODULE@0..488
   MODULE_STMT@0..53
     MODULE_KW@0..6 "MODULE"
     WHITESPACE@6..7 " "
@@ -236,3 +236,53 @@ MODULE@0..398
               WORD@395..396 "w"
       R_PAREN@396..397 ")"
   SEMICOLON@397..398 ";"
+  WHITESPACE@398..399 "\n"
+  CREATE_COMPONENT_STMT@399..487
+    CREATE_KW@399..405 "CREATE"
+    WHITESPACE@405..406 " "
+    PUBLIC_KW@406..412 "PUBLIC"
+    WHITESPACE@412..413 " "
+    COMPONENT_KW@413..422 "COMPONENT"
+    WHITESPACE@422..423 " "
+    PATH@423..429
+      NAME_REF@423..429
+        WORD@423..429 "toggle"
+    PARAM_LIST@429..447
+      L_PAREN@429..430 "("
+      PARAMETER@430..446
+        INOUT_KW@430..435 "INOUT"
+        WHITESPACE@435..436 " "
+        NAME@436..441
+          WORD@436..441 "shown"
+        WHITESPACE@441..442 " "
+        NAMED_TYPE@442..446
+          NAME_REF@442..446
+            WORD@442..446 "BOOL"
+      R_PAREN@446..447 ")"
+    WHITESPACE@447..448 " "
+    COMPONENT_BODY@448..487
+      BEGIN_KW@448..453 "BEGIN"
+      WHITESPACE@453..454 " "
+      QUERY@454..482
+        FROM_CLAUSE@454..466
+          FROM_KW@454..458 "FROM"
+          WHITESPACE@458..459 " "
+          TABLE_SOURCE@459..466
+            PATH@459..466
+              NAME_REF@459..466
+                WORD@459..466 "one_row"
+        WHITESPACE@466..467 " "
+        PIPE_SELECT@467..482
+          PIPE@467..469 "|>"
+          WHITESPACE@469..470 " "
+          SELECT_KW@470..476 "SELECT"
+          WHITESPACE@476..477 " "
+          SELECT_ITEM@477..482
+            PATH_EXPR@477..482
+              PATH@477..482
+                NAME_REF@477..482
+                  WORD@477..482 "shown"
+      SEMICOLON@482..483 ";"
+      WHITESPACE@483..484 " "
+      END_KW@484..487 "END"
+  SEMICOLON@487..488 ";"
