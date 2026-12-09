@@ -2532,6 +2532,79 @@ async fn first_chart(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Ve
     chart_bytes(&graph.run(&clauses, &values, None).await.unwrap()[0])
 }
 
+/// Frames of `count` clicks on the mark `mark`, each after a move, as a host captures them.
+fn clicks_on(mark: &str, count: usize) -> Vec<RecordBatch> {
+    use avenger_chart::events::{frame, types, Event};
+    let event = |at: usize, ty: &str, on: bool| Event {
+        ts: at as i64 * 16_667,
+        ty: ty.to_string(),
+        px: Some(10.0),
+        py: Some(10.0),
+        mark_id: on.then(|| mark.to_string()),
+        instance: on.then_some(0),
+        plot_marks: vec![Some(mark.to_string())],
+        ..Event::default()
+    };
+    let mut frames = Vec::new();
+    for at in 0..count {
+        frames.push(frame(&[event(2 * at, types::CURSOR_MOVED, false)]));
+        frames.push(frame(&[
+            event(2 * at + 1, types::MOUSE_DOWN, true),
+            event(2 * at + 1, types::MOUSE_UP, true),
+            event(2 * at + 1, types::CLICK, true),
+        ]));
+    }
+    frames
+}
+
+/// An instance of a component whose body counts the clicks on its button into its target
+/// follows the frames that a host pushes to the live graph: the count of its view, and a chart
+/// that reads the target, change with each click, and no plan reads every event again.
+#[tokio::test]
+async fn an_instance_of_a_component_counts_the_clicks_on_its_button_in_a_live_graph() {
+    let text = "DECLARE clicks INT64;
+CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT n_clicks AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING)),
+    ) AS chart;
+END;
+FROM host
+|> WHERE v <= IFNULL(clicks, 0) + 1
+|> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar(x => k, y => SUM(v))) AS chart";
+    let (_root, project) = one_partition().await;
+    let run = || async {
+        let query = project.run_chart(CHART, text).await.unwrap();
+        chart_bytes(&query.collect().await.unwrap())
+    };
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert!(graph.reads_events());
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let mut charts = vec![run().await];
+    assert_eq!(first_chart(&graph).await, charts[0]);
+    for frame in clicks_on("button", 3) {
+        let changed = graph.push(frame).await.unwrap();
+        let want = run().await;
+        assert_eq!(first_chart(&graph).await, want);
+        if charts.last() != Some(&want) {
+            assert!(changed);
+            charts.push(want);
+        }
+    }
+    // The first chart, and one for each click.
+    assert_eq!(charts.len(), 4);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
 /// The row of the latest click on the bars of `host`, whose key the scripts select.
 const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
