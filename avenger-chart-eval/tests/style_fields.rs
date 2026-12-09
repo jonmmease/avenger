@@ -320,6 +320,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "fits_no_scale",
             "focusable",
             "interactive",
+            "own_focus_ring",
         ],
     ),
     (
@@ -513,6 +514,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "fits_no_scale",
             "focusable",
             "interactive",
+            "own_focus_ring",
         ],
     ),
     ("Polar", &["start_angle", "end_angle", "inner_radius"]),
@@ -674,6 +676,7 @@ const CONTENT: &[(&str, &[&str])] = &[
             "fits_no_scale",
             "focusable",
             "interactive",
+            "own_focus_ring",
         ],
     ),
     (

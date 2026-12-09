@@ -89,6 +89,10 @@ message CartesianLayer {
   // events of the keys go to the instance that has the focus. Each layer of an instance has the
   // same value.
   bool focusable = 22;
+  // Whether the view of the focusable instance of `component` draws its own focus ring, so the
+  // app draws no ring around the plots of the view while the instance has visible focus. Each
+  // layer of an instance has the same value.
+  bool own_focus_ring = 23;
 }
 
 // A polar plot: its options and its layers.
@@ -156,6 +160,8 @@ message PolarLayer {
   optional bool interactive = 19;
   // As for `CartesianLayer.focusable`.
   bool focusable = 20;
+  // As for `CartesianLayer.own_focus_ring`.
+  bool own_focus_ring = 21;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -224,4 +230,6 @@ message GeoLayer {
   optional bool interactive = 19;
   // As for `CartesianLayer.focusable`.
   bool focusable = 20;
+  // As for `CartesianLayer.own_focus_ring`.
+  bool own_focus_ring = 21;
 }

@@ -255,6 +255,13 @@ impl Checker<'_> {
                      the focus, so it has a `component`",
                 ));
             }
+            if layer.own_focus_ring() && !layer.focusable() {
+                return Err(fail(
+                    &path,
+                    "a layer with its own focus ring is of the view of a focusable instance, \
+                     whose ring it draws, so it is focusable",
+                ));
+            }
             classes(layer.classes(), &path)?;
             role(layer.role(), &path)?;
             overlay_roles(layer.overlay_roles(), &path)?;

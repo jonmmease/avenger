@@ -50,7 +50,8 @@ use crate::{
     style::tree::{self, StyleNodes},
     style::{color as style_color, number as style_number},
     widgets::{
-        self, EvaluatedWidget, PreparedWidget, WidgetInputs, WidgetSpec, WidgetTarget, WidgetValue,
+        self, focus_ring, own_widget_style, EvaluatedWidget, FocusRing, PreparedWidget,
+        WidgetInputs, WidgetSpec, WidgetTarget, WidgetValue,
     },
     EvalError, EvalWarning, Registry,
 };
@@ -115,6 +116,10 @@ pub struct EvaluatedLayer {
     pub component: String,
     /// Whether that instance takes the keyboard focus.
     pub focusable: bool,
+    /// The ring that surrounds the layer's plot while that instance has visible focus, from the
+    /// outline of its `component`: `None` for a layer of no focusable instance, of a view that
+    /// draws its own ring, or with an outline of no width.
+    pub focus_ring: Option<FocusRing>,
     /// The coordinates of the plot with the scales of the layer's `x` and `y`, which differ from
     /// the plot's for a layer with an independent scale.
     pub coords: PlotCoords,
@@ -797,6 +802,10 @@ impl ChartEvaluator {
                     roles: layer.roles.clone(),
                     component: layer.layer.component().to_string(),
                     focusable: layer.layer.focusable(),
+                    focus_ring: (self.nodes.components[index])
+                        .filter(|_| layer.layer.focusable() && !layer.layer.own_focus_ring())
+                        .map(|node| focus_ring(&styles[node], &own_widget_style(styles)))
+                        .filter(|ring| ring.width > 0.0),
                     coords,
                 });
             }

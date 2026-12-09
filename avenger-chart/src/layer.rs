@@ -236,6 +236,16 @@ impl<'a> LayerRef<'a> {
         }
     }
 
+    /// Whether the view of the instance of the layer's component draws its own focus ring, as
+    /// `own_focus_ring` of the format describes.
+    pub fn own_focus_ring(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.own_focus_ring,
+            Self::Polar(layer) => layer.own_focus_ring,
+            Self::Geo(layer) => layer.own_focus_ring,
+        }
+    }
+
     /// Whether pointer events find the layer's marks, as `interactive` of the format describes:
     /// true unless the layer sets it false.
     pub fn interactive(self) -> bool {
