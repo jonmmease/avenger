@@ -737,6 +737,9 @@ pub struct Member {
     /// The producer's summary when the domain of the layer's spec is a summary, which covers the
     /// values of both channels of a pair.
     pub summary: Option<proto::ValueRef>,
+    /// Whether the member's values take part in the domain of the scale: false for a layer that
+    /// fits no scale in a group that another layer fits.
+    pub fits: bool,
 }
 
 fn find(parents: &mut [usize], entry: usize) -> usize {
@@ -812,18 +815,45 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
     let mut groups: Vec<ScaleGroup> = Vec::new();
     let mut group_of: HashMap<usize, usize> = HashMap::new();
     let mut entries_of: Vec<Vec<usize>> = Vec::new();
+    // Whether a layer that fits the scale of each group is among its members.
+    let mut fitted: Vec<bool> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let layer = &tree.layers[entry.layer];
         let summary = match &entry.spec.domain {
             Some(scale::Domain::Summary(summary)) => Some(*summary),
             _ => None,
         };
+        // A layer that fits no scale stands on the scale of the other layers of its group,
+        // whose spec, axis, and legend it takes without merging its own.
+        let fits = !layer.layer.fits_no_scale();
         let member = Member {
             layer: entry.layer,
             channel: entry.channel,
             summary,
+            fits,
         };
         let group = match group_of.get(&roots[index]) {
+            Some(&group) if !fits => {
+                let merged = &mut groups[group];
+                merged.owner = common_path(&merged.owner, &layer.path);
+                merged.members.push(member);
+                entries_of[group].push(index);
+                group
+            }
+            // The first layer that fits the scale gives its spec, its axis, and its legend.
+            Some(&group) if !fitted[group] => {
+                let merged = &mut groups[group];
+                merged.spec = entry.spec.clone();
+                merged.axis = entry.encoding.axis.clone();
+                merged.legend = entry.encoding.legend.clone();
+                merged.owner = common_path(&merged.owner, &layer.path);
+                merged.members.push(member);
+                entries_of[group]
+                    .retain(|&earlier| !tree.layers[entries[earlier].layer].layer.fits_no_scale());
+                entries_of[group].push(index);
+                fitted[group] = true;
+                group
+            }
             Some(&group) => {
                 let merged = &mut groups[group];
                 let merge_into =
@@ -877,6 +907,7 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
                     kind: is_position(entry.channel).then(|| tree.plots[layer.plot].kind),
                 });
                 entries_of.push(vec![index]);
+                fitted.push(fits);
                 group_of.insert(roots[index], groups.len() - 1);
                 groups.len() - 1
             }
@@ -888,8 +919,16 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
                     layer: entry.layer,
                     channel,
                     summary,
+                    fits,
                 });
             }
+        }
+    }
+    // A group that only layers that fit no scale encode fits their values, since no other layer
+    // gives it a domain.
+    for (group, fitted) in groups.iter_mut().zip(fitted) {
+        if !fitted {
+            (group.members.iter_mut()).for_each(|member| member.fits = true);
         }
     }
     Ok(groups)

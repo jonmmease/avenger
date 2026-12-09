@@ -73,6 +73,13 @@ message CartesianLayer {
   // `counter.button`, so two instances of a component each hold their own mark of one id, and
   // the events report the qualified id. A stylesheet selects the layer by its own `id`.
   string component = 9;
+  // Whether the layer's encodings fit none of their scales: a layer of the view of a component
+  // that draws over the plot of its host, whose marks stand on the host's scales and never
+  // change them. Its values take no part in a domain, and the explicit domain of a scale that
+  // it shares with other layers is theirs. A scale that only such layers encode fits their
+  // values, since no other layer gives it a domain. A value outside the domain takes the
+  // scale's fallback.
+  bool fits_no_scale = 20;
   // Whether pointer events find the layer's marks: unset or true, a press, a click, or a hover
   // on a mark hits it, and false, the pointer passes through to the marks under it, such as the
   // label of a button whose rectangle takes the clicks. A mark that hits nothing still draws.
@@ -133,6 +140,13 @@ message PolarLayer {
   // `counter.button`, so two instances of a component each hold their own mark of one id, and
   // the events report the qualified id. A stylesheet selects the layer by its own `id`.
   string component = 9;
+  // Whether the layer's encodings fit none of their scales: a layer of the view of a component
+  // that draws over the plot of its host, whose marks stand on the host's scales and never
+  // change them. Its values take no part in a domain, and the explicit domain of a scale that
+  // it shares with other layers is theirs. A scale that only such layers encode fits their
+  // values, since no other layer gives it a domain. A value outside the domain takes the
+  // scale's fallback.
+  bool fits_no_scale = 18;
   // As for `CartesianLayer.interactive`.
   optional bool interactive = 19;
 }
@@ -192,6 +206,13 @@ message GeoLayer {
   // `counter.button`, so two instances of a component each hold their own mark of one id, and
   // the events report the qualified id. A stylesheet selects the layer by its own `id`.
   string component = 9;
+  // Whether the layer's encodings fit none of their scales: a layer of the view of a component
+  // that draws over the plot of its host, whose marks stand on the host's scales and never
+  // change them. Its values take no part in a domain, and the explicit domain of a scale that
+  // it shares with other layers is theirs. A scale that only such layers encode fits their
+  // values, since no other layer gives it a domain. A value outside the domain takes the
+  // scale's fallback.
+  bool fits_no_scale = 18;
   // As for `CartesianLayer.interactive`.
   optional bool interactive = 19;
 }

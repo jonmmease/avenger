@@ -226,6 +226,16 @@ impl<'a> LayerRef<'a> {
         }
     }
 
+    /// Whether the layer's encodings fit none of their scales, as `fits_no_scale` of the format
+    /// describes.
+    pub fn fits_no_scale(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.fits_no_scale,
+            Self::Polar(layer) => layer.fits_no_scale,
+            Self::Geo(layer) => layer.fits_no_scale,
+        }
+    }
+
     /// The columns that identify one instance of the layer's mark.
     pub fn keys(self) -> &'a [String] {
         match self {

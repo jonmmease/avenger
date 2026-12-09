@@ -121,17 +121,18 @@ pub(crate) fn source(
     let inferred = || DomainSource::Inferred {
         summaries: (group.members.iter())
             // The second channel of a pair shares its first's summary.
-            .filter(|member| scale_channel(member.channel) == member.channel)
+            .filter(|member| scale_channel(member.channel) == member.channel && member.fits)
             .filter_map(|member| member.summary.as_ref())
             .map(|summary| summary_of(chart, summary))
             .collect(),
         data: group
             .members
             .iter()
-            .map(|member| member.summary.is_none())
+            .map(|member| member.summary.is_none() && member.fits)
             .collect(),
         pin: None,
     };
+    let data = || (group.members.iter()).map(|member| member.fits).collect();
     Ok(match &group.spec.domain {
         Some(scale::Domain::Explicit(values)) => {
             DomainSource::Explicit(chart.list_elements(values))
@@ -149,7 +150,7 @@ pub(crate) fn source(
                 // An unset fallback is the data domain.
                 None => DomainSource::Inferred {
                     summaries: Vec::new(),
-                    data: vec![true; members],
+                    data: data(),
                     pin: None,
                 },
             };

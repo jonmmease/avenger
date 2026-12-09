@@ -157,6 +157,35 @@ impl Chart {
         crate::resolve::resolve_tree(self, tree).expect("a valid chart resolves")
     }
 
+    /// The chart with each of its layers fitting no scale, as `fits_no_scale` of the format
+    /// describes: the view of a component that draws over the plot of its host.
+    pub fn fitting_no_scale(mut self) -> Self {
+        fn stamp(node: &mut proto::Node) {
+            use proto::{node::Node, plot::Coord};
+            match &mut node.node {
+                Some(Node::Plot(plot)) => match &mut plot.coord {
+                    Some(Coord::Cartesian(cartesian)) => {
+                        (cartesian.layers.iter_mut()).for_each(|layer| layer.fits_no_scale = true)
+                    }
+                    Some(Coord::Polar(polar)) => {
+                        (polar.layers.iter_mut()).for_each(|layer| layer.fits_no_scale = true)
+                    }
+                    Some(Coord::Geo(geo)) => {
+                        (geo.layers.iter_mut()).for_each(|layer| layer.fits_no_scale = true)
+                    }
+                    None => {}
+                },
+                Some(Node::Concat(concat)) => concat.children.iter_mut().for_each(stamp),
+                Some(Node::Wrap(wrap)) => wrap.children.iter_mut().for_each(stamp),
+                Some(Node::Widget(_) | Node::Empty(_)) | None => {}
+            }
+        }
+        if let Some(root) = self.message.root.as_mut() {
+            stamp(root);
+        }
+        self
+    }
+
     /// The chart with `component` as the component of each of its layers, and with the id of
     /// each of its widgets qualified by `component`: the view of the instance of a component
     /// whose id is `component`, whose marks and widgets then have identities of their own.

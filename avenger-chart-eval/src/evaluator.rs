@@ -1854,7 +1854,11 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         states,
     };
     let mut warnings = Vec::new();
+    // A member that fits no scale gives its scale no values.
     let values_of = |member: &avenger_chart::resolve::Member| {
+        if !member.fits {
+            return Ok(None);
+        }
         member_values(
             chart,
             layers[member.layer].mark,
@@ -1873,6 +1877,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
             // A producer's summary of lumps holds the weights of categories that the rows may not.
             values.extend(
                 (group.members.iter())
+                    .filter(|member| member.fits)
                     .filter_map(|member| member.summary.as_ref())
                     .map(|summary| {
                         let summary = crate::convert::domain::raw_summary(chart, summary);
@@ -2203,7 +2208,7 @@ pub(crate) fn fit_defaults(resolved: &Resolved, index: usize, kinds: &[FitKind])
     let zero = linear
         && !selection
         && matches!(group.channel, Channel::X | Channel::Y | Channel::Size)
-        && group.members.iter().any(asks);
+        && (group.members.iter()).any(|member| member.fits && asks(member));
     let nice = (quantitative && matches!(group.channel, Channel::X | Channel::Y))
         .then_some(FitDefaults::NICE);
     FitDefaults { zero, nice }
