@@ -282,3 +282,28 @@ async fn the_focus_moves_between_an_instance_and_the_widgets() {
         [row(types::KEY_PRESS, None, Some("origin"))]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_row_holds_the_domains_of_the_plot_of_the_focused_instance() {
+    let cars = cars();
+    let chart = column([
+        instance(cars.clone(), "plain", false),
+        instance(cars, "first", true),
+    ]);
+    let mut app = capturing(chart).await;
+    // The pointer stands over the plot of the other instance.
+    let plain = center(&app, 0);
+    send(&mut app, [moved(plain), tab(), press(Key::Character('a'))]).await;
+    let rows = app.state_mut().take_events();
+    let key = rows.last().unwrap();
+    assert_eq!(key.key.as_deref(), Some("a"));
+    assert_eq!(key.plot_marks, [Some("plain.points".to_string())]);
+    assert_eq!(key.domain_marks, [Some("first.points".to_string())]);
+    assert_eq!(key.domain_texts.len(), 2);
+    // A key without a focus holds the domains of the plot under the pointer.
+    let tab = rows
+        .iter()
+        .find(|row| row.key.as_deref() == Some("Tab"))
+        .unwrap();
+    assert_eq!(tab.domain_marks, [Some("plain.points".to_string())]);
+}

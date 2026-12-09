@@ -9,6 +9,7 @@ use arrow::{
 };
 use avenger_app::app::Inputs;
 use avenger_chart::events::{types, Event};
+use avenger_chart_eval::EvaluatedPlot;
 use avenger_eventstream::{
     manager::Input,
     scene::{ModifiersState, SceneGraphEvent},
@@ -81,7 +82,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     };
     let others = inputs.inputs.iter().filter(|input| !click(input));
     let mut released = false;
-    // The focus before the inputs, which the widgets tool has not moved, decides the Tab key.
+    // The focus after the last capture, before the widgets tool moved it for these inputs.
     let seen = state.capture.seen.take();
     // An instance whose focus the widgets tool took for a widget before this capture, whose
     // `blur` row follows the press on the widget.
@@ -111,6 +112,16 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         let focused = (before.as_ref()).and_then(|focus| focus::id_of(state, focus));
         if state.capture.on {
             if let Some((mut row, plot)) = row(state, input, scene, tree, inputs.time) {
+                // A key row holds the domains of the plot of the instance that has the focus.
+                let key = [types::KEY_PRESS, types::KEY_RELEASE].contains(&row.ty.as_str());
+                if let (true, Some(KeyboardFocus::Instance(id))) = (key, &before) {
+                    let layers = |plot: &&EvaluatedPlot| {
+                        (plot.layers.iter()).any(|layer| layer.component == *id)
+                    };
+                    if let Some(plot) = state.plots.iter().find(layers) {
+                        (row.domain_marks, row.domain_texts) = domains(plot);
+                    }
+                }
                 if matches!(input.event, SceneGraphEvent::MouseDown(_)) {
                     state.capture.press = plot;
                 }
@@ -136,7 +147,7 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
                 }
             }
             SceneGraphEvent::KeyPress(press) if press.key == Key::Named(NamedKey::Tab) => {
-                let next = tab(state, seen.as_ref(), !press.modifiers.shift);
+                let next = tab(state, before.as_ref(), !press.modifiers.shift);
                 (next, Some("Tab".to_string()))
             }
             SceneGraphEvent::WindowFocused(false) => (Some(None), None),
@@ -161,16 +172,16 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
     state.capture.seen = Some(state.keyboard.clone());
 }
 
-/// The move of the Tab key from `seen`, the focus before the key, through the stops of the
+/// The move of the Tab key from `before`, the focus before the key, through the stops of the
 /// instances, forward or back: `None` for a key that the widgets keep, as for a focus in their
 /// cycle, and `Some(None)` for a key after the last stop, which ends the focus.
 fn tab(
     state: &ChartAppState,
-    seen: Option<&Option<KeyboardFocus>>,
+    before: Option<&KeyboardFocus>,
     forward: bool,
 ) -> Option<Option<KeyboardFocus>> {
     let stops = &state.stops;
-    let current = match seen.cloned().flatten() {
+    let current = match before.cloned() {
         Some(KeyboardFocus::Widget(_)) => return None,
         Some(KeyboardFocus::Instance(id)) => stops.iter().position(|stop| *stop == id),
         None if stops.is_empty() => return None,
@@ -349,6 +360,7 @@ fn row(
             })
         })
         .collect();
+    (event.domain_marks, event.domain_texts) = domains(plot);
     // The instance under the pointer, when a layer of the plot draws it.
     let drawn = hit.and_then(|hit| {
         let layer = (plot.layers.iter()).position(|layer| layer.marks.contains(&hit.name))?;
@@ -377,6 +389,26 @@ fn row(
         }
     }
     Some((event, Some(index)))
+}
+
+/// The texts of the values of a domain, with `None` for a null.
+type Texts = Vec<Option<String>>;
+
+/// The `id` of the mark of each layer of `plot`, and the domains of the scales of the positions
+/// of each layer, as texts: two for each layer, with `None` for a dimension without a scale.
+fn domains(plot: &EvaluatedPlot) -> (Vec<Option<String>>, Vec<Option<Texts>>) {
+    let marks = (plot.layers.iter())
+        .map(|layer| layer.identity.given_id().map(String::from))
+        .collect();
+    let texts = (plot.layers.iter())
+        .flat_map(|layer| {
+            [0, 1].map(|dimension| {
+                let domain = layer.coords.scale(dimension)?.domain();
+                Some((0..domain.len()).map(|row| text(domain, row)).collect())
+            })
+        })
+        .collect();
+    (marks, texts)
 }
 
 /// The text of the value of `values` at `row`, as Arrow casts it, which the cast of a typed
