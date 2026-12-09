@@ -10,7 +10,7 @@ use std::{
 use avenger_sql::{
     analysis::Options,
     analyze_data,
-    catalog::{in_catalog, references, FilesTable, SessionCatalog},
+    catalog::{imported_modules, in_catalog, references, FilesTable, SessionCatalog},
     data::{
         file_reads, file_table, file_urls, lower, DataAnalysis, Files, Registered, Registration,
         ScriptTables,
@@ -690,10 +690,11 @@ impl LoadedProject {
         kept: &[(Files, FilesTable)],
     ) -> Result<(ProjectCatalog, Vec<(Files, FilesTable)>), DataFusionError> {
         let name = &self.files.manifest().project.name;
-        let references = references(root).in_catalog(Some(name));
         let module = |names: &[String]| module_text(&self.files, &self.modules, names);
-        let base = (SessionCatalog::load(&self.ctx, &references).await?)
-            .with_modules(&references, &module);
+        let references = references(root);
+        let modules = imported_modules(&references, &module);
+        let references = (references.with_module_tables(&modules)).in_catalog(Some(name));
+        let base = (SessionCatalog::load(&self.ctx, &references).await?).with_modules(modules);
         let mut catalog = ProjectCatalog::new(Arc::new(base))
             .with_name(name)
             .with_information_schema(self.information_schema.clone());

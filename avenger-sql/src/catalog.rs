@@ -62,6 +62,18 @@ impl References {
         }
         self
     }
+
+    /// The references, with the tables that the texts of `modules`, the modules of the script's
+    /// imports as [`imported_modules`] finds them, name: a function or a component of a module
+    /// reads them in the script's session, as a component reads `avenger.events`. The range of
+    /// such a reference is in the text of its module.
+    pub fn with_module_tables(mut self, modules: &[(Vec<String>, String)]) -> References {
+        for (_, text) in modules {
+            let parse = avenger_sql_syntax::parse_module(text);
+            self.tables.extend(references(&parse.syntax()).tables);
+        }
+        self
+    }
 }
 
 /// The path `names` of a table without the project's catalog `catalog`: a path of three names
@@ -516,15 +528,10 @@ impl SessionCatalog {
         Ok(catalog)
     }
 
-    /// The catalog with the modules that `modules` gives for the paths that `references` imports,
-    /// and for the paths that those modules import in turn, as [`imported_modules`] finds them.
-    /// `modules` returns the text of the module at a path, or `None` when it has none.
-    pub fn with_modules(
-        mut self,
-        references: &References,
-        modules: &dyn Fn(&[String]) -> Option<String>,
-    ) -> Self {
-        self.modules.extend(imported_modules(references, modules));
+    /// The catalog with `modules`, the path and the text of each module that the script imports,
+    /// directly or through other modules, as [`imported_modules`] finds them.
+    pub fn with_modules(mut self, modules: Vec<(Vec<String>, String)>) -> Self {
+        self.modules.extend(modules);
         self
     }
 }
