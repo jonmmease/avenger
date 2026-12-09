@@ -487,7 +487,7 @@ impl ScopeItem for Pending {
 
 impl Pass<'_> {
     /// The plan of the value `expr` in one row, as its column `$value`.
-    fn value_plan(
+    pub(super) fn value_plan(
         &mut self,
         expr: Expr,
         range: TextRange,
@@ -582,6 +582,7 @@ impl Pass<'_> {
         };
         let mut plans = Vec::new();
         for (name, definition) in names {
+            let name = self.declared_name(name);
             if self.declared(&name) {
                 self.error(definition, format!("Variable '{name}' redeclaration"));
                 continue;
@@ -630,7 +631,13 @@ impl Pass<'_> {
             let at = target.syntax().text_range();
             match self.use_variable(&name, at) {
                 Some(variable) => {
-                    self.variable_sets.push((variable.name.clone(), at));
+                    // A body's SET of a target writes the caller's variable, which the
+                    // instance's call writes for the checks of one writer.
+                    let written = match self.instance {
+                        Some(instance) => self.instances[instance].range(),
+                        None => at,
+                    };
+                    self.variable_sets.push((variable.name.clone(), written));
                     variables.push(variable)
                 }
                 None if self.use_selection(&name, at).is_some() => {
@@ -925,7 +932,16 @@ impl Pass<'_> {
 
     /// The script variable `name`, as the name at `range` of the model, when the script declares
     /// one.
-    fn use_variable(&mut self, name: &str, range: TextRange) -> Option<Variable> {
+    pub(super) fn use_variable(&mut self, name: &str, range: TextRange) -> Option<Variable> {
+        // In a component's body or view, a name reads the instance's names alone.
+        let bound;
+        let name = match self.instance {
+            Some(instance) => {
+                bound = self.instance_variable(instance, name)?;
+                bound.as_str()
+            }
+            None => name,
+        };
         let variable = (self.variables.iter())
             .find(|v| v.name.eq_ignore_ascii_case(name))
             .cloned();
@@ -950,6 +966,14 @@ impl Pass<'_> {
     /// The name of the script variable `name` as its `DECLARE` writes it, when the script
     /// declares one.
     pub(super) fn declared_variable(&self, name: &str) -> Option<String> {
+        let bound;
+        let name = match self.instance {
+            Some(instance) => {
+                bound = self.instance_variable(instance, name)?;
+                bound.as_str()
+            }
+            None => name,
+        };
         (self.variables.iter())
             .find(|variable| variable.name.eq_ignore_ascii_case(name))
             .map(|variable| variable.name.clone())
@@ -2338,7 +2362,7 @@ impl Pass<'_> {
 
     /// The default of a parameter of the type `ty`: a literal, as GoogleSQL takes one, an array or
     /// a struct of literals, or a cast of one, in the parameter's type, or `None` with an error.
-    fn param_default(&mut self, default: &ast::Expr, ty: &ParamTy) -> Option<Expr> {
+    pub(super) fn param_default(&mut self, default: &ast::Expr, ty: &ParamTy) -> Option<Expr> {
         fn literal(expr: &Expr) -> bool {
             match expr {
                 Expr::Literal(..) => true,
@@ -3919,7 +3943,7 @@ impl Pass<'_> {
     /// model keeps the names, the operators, the call forms and the places of the code from the
     /// definition, and each error of the code goes to `range`, after `prefix`, as `In f: `, as
     /// does each read of a table of the catalog.
-    fn inlined<R>(
+    pub(super) fn inlined<R>(
         &mut self,
         prefix: &str,
         range: TextRange,
@@ -4013,7 +4037,7 @@ fn name_range(stmt: &ast::Stmt) -> TextRange {
 
 /// Whether `value`, an argument in its parameter's type, is one value for the call: a literal,
 /// a variable or a query parameter, or a cast or a negation of one.
-fn one_value(value: &Expr) -> bool {
+pub(super) fn one_value(value: &Expr) -> bool {
     match value {
         Expr::Literal(..) | Expr::Placeholder(_) => true,
         // An array literal of such values, as `[0.0, 20.0]`.

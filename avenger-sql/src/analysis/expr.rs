@@ -658,7 +658,12 @@ impl Pass<'_> {
 
     /// The subquery of the rows `rows`: whether they have rows when `exists`, and otherwise the
     /// value of their one column.
-    fn subquery_of(&mut self, rows: Rows, range: TextRange, exists: bool) -> Option<Subquery> {
+    pub(super) fn subquery_of(
+        &mut self,
+        rows: Rows,
+        range: TextRange,
+        exists: bool,
+    ) -> Option<Subquery> {
         let plan = rows.plan.clone()?;
         let built = match (exists, rows.columns.as_slice()) {
             // EXISTS reads whether the query has rows, through a projection of a constant, as
@@ -1840,10 +1845,11 @@ impl Pass<'_> {
                 match library.get(&name) {
                     Some(function) => (function, None),
                     None if (self.components.iter())
-                        .any(|component| component.eq_ignore_ascii_case(&name)) =>
+                        .any(|component| component.name.eq_ignore_ascii_case(&name))
+                        || (self.instances.iter())
+                            .any(|instance| instance.component.eq_ignore_ascii_case(&name)) =>
                     {
-                        self.error(name_range, super::COMPONENTS_NOT_RUN);
-                        return None;
+                        return self.component_call(&name, call, scope);
                     }
                     None => {
                         let places = library.constructor_places(&name);

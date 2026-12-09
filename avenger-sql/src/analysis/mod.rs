@@ -12,6 +12,7 @@
 //! [`crate::catalog::references`] tells what to load.
 
 mod build;
+mod component;
 mod data;
 mod events;
 mod expr;
@@ -1511,18 +1512,58 @@ impl<'a> Round<'a> {
         let pass = &mut round.pass;
         pass.scheduled = scheduled_tables(stmts);
         round.data = DataScript::new(stmts);
-        pass.written_ids = events::written_ids(stmts, library);
+        // The statements of the loop: the script's, and the heads and the bodies of the
+        // instances of its components above the statements that call them.
+        let (instances, entries) = component::instances(stmts);
+        pass.written_ids = component::written_ids(stmts, &instances, &entries, library);
+        pass.bindings = vec![None; instances.len()];
+        pass.instances = instances;
         pass.row_variables = events::row_variables(stmts);
         if strict {
-            pass.shapes = events::shapes(stmts);
+            pass.shapes = (entries.iter())
+                .map(|entry| match entry.statement() {
+                    Some(stmt) => events::shapes(std::slice::from_ref(stmt)).remove(0),
+                    None => events::Shape::default(),
+                })
+                .collect();
         }
-        for (index, stmt) in stmts.iter().enumerate() {
-            let range = stmt.syntax().text_range();
+        let mut script_index = 0;
+        for (index, entry) in entries.iter().enumerate() {
             let errors = pass.diagnostics.len();
             pass.statement = index;
-            pass.named = events::named_parts(stmt.syntax());
-            round.data.later(pass, index);
-            let planned = pass.script_statement(stmt, &mut round.data);
+            pass.instance = entry.instance();
+            round.data.later(pass, script_index);
+            let (range, planned) = match entry {
+                component::Entry::Head(instance) => {
+                    // The head reads the caller's names, those of the script.
+                    pass.instance = None;
+                    let planned = pass.instance_head(*instance);
+                    if pass.diagnostics.len() == errors {
+                        let range = pass.instances[*instance].range();
+                        (round.statements)
+                            .extend(planned.into_iter().map(|plan| Statement { range, plan }));
+                    }
+                    continue;
+                }
+                component::Entry::Body(instance, stmt) => {
+                    pass.named = events::named_parts(stmt.syntax());
+                    let (prefix, at) = pass.instance_errors(*instance);
+                    let data = &mut round.data;
+                    let planned =
+                        pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data));
+                    (stmt.syntax().text_range(), planned)
+                }
+                component::Entry::Script(stmt) => {
+                    script_index += 1;
+                    pass.named = events::named_parts(stmt.syntax());
+                    let planned = pass.script_statement(stmt, &mut round.data);
+                    (stmt.syntax().text_range(), planned)
+                }
+            };
+            pass.instance = None;
+            let stmt = entry
+                .statement()
+                .expect("a statement of the script or of a body");
             if std::mem::take(&mut pass.waited) {
                 pass.wait(stmt);
                 round.waits += 1;
@@ -1554,9 +1595,6 @@ impl<'a> Round<'a> {
 }
 
 /// The state of the pass over a script.
-/// The error of a component's definition and of its calls, which avenger-sql does not run.
-pub(crate) const COMPONENTS_NOT_RUN: &str = "avenger-sql runs no components yet";
-
 pub(crate) struct Pass<'a> {
     catalog: &'a dyn Catalog,
     library: &'a Library,
@@ -1577,8 +1615,17 @@ pub(crate) struct Pass<'a> {
     /// The markers `&` of the targets of the script's calls, which `check_markers` checks
     /// after the pass: an `&` of another argument is an error.
     target_markers: Vec<TextRange>,
-    /// The names of the script's components, whose calls the pass reports.
-    components: Vec<String>,
+    /// The script's components, by their `CREATE`s.
+    components: Vec<component::Component>,
+    /// The instances of the calls of the script's components, in the order of their first
+    /// calls, with what their heads bound.
+    instances: Vec<component::Instance>,
+    bindings: Vec<Option<component::Bindings>>,
+    /// The instance whose body or view the pass plans, whose names its variables read.
+    instance: Option<usize>,
+    /// The targets of the instances, each with the name of its variable, the instance's id,
+    /// and the range of its first call, which `check_variables` checks after the pass.
+    component_targets: Vec<(String, String, TextRange)>,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -1763,6 +1810,10 @@ impl<'a> Pass<'a> {
             defaults: Vec::new(),
             target_markers: Vec::new(),
             components: Vec::new(),
+            instances: Vec::new(),
+            bindings: Vec::new(),
+            instance: None,
+            component_targets: Vec::new(),
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),
@@ -1892,20 +1943,6 @@ impl Pass<'_> {
             | ast::Stmt::AlterTableStmt(_)
             | ast::Stmt::AlterViewStmt(_) => Vec::new(),
         }
-    }
-
-    /// Records the name of the component `create`, and reports the statement, whose definition
-    /// the pass does not run.
-    fn component(&mut self, create: &ast::CreateComponentStmt) {
-        let syntax = create.syntax();
-        let end = (create.path().map(|path| path.syntax().text_range()))
-            .or(create.component_kw().map(|token| token.text_range()))
-            .unwrap_or(syntax.text_range());
-        let range = TextRange::new(syntax.text_range().start(), end.end());
-        if let Some(name) = create.path().and_then(|path| path.names()) {
-            self.components.push(name.join("."));
-        }
-        self.error(range, COMPONENTS_NOT_RUN);
     }
 
     /// The plan of the query statement `query`, sorted in its order, or `None` after an error.
