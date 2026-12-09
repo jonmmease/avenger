@@ -76,7 +76,8 @@ The tool routes each event to at most one widget:
   Tab to the app. Pressing a focusable widget focuses it. Pressing outside every widget clears
   focus, including a press that a scene above takes, such as one that starts a text selection.
   A text input draws its focus ring whenever it has focus, and the other widgets only when focus
-  comes from the keyboard. Tab traversal is limited to one `Widgets` tool, so keep the app's
+  shows: Tab gave it, or a key other than a modifier was pressed while a press held it, as a
+  browser's `:focus-visible` shows it (`shows_focus`). Tab traversal is limited to one `Widgets` tool, so keep the app's
   widgets in a single tool.
 - The focused widget's copy text, such as a text input's selection, becomes the app's copy
   text, which the host copies on Cmd+C or Ctrl+C. A focused text input owns copy and cut, even

@@ -15,7 +15,7 @@ use avenger_scenegraph::marks::rect::SceneRectMark;
 use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_typst_label::LabelEngine;
 
-use crate::focus::{HostFocus, WidgetFocus};
+use crate::focus::{shows_focus, HostFocus, WidgetFocus};
 use crate::widget::{Look, Placed, WidgetContext, WidgetEvent};
 use crate::widgets::{Erased, Widgets};
 
@@ -287,6 +287,20 @@ impl<State: Send + Sync + 'static> Router<State> {
         focus_of(&self.widgets, app, own)
     }
 
+    /// The focus of a widget that a press gave, which `event`, a key that shows the focus, shows.
+    fn hidden_focus(
+        &self,
+        event: &SceneGraphEvent,
+        app: &State,
+        own: &WidgetsState,
+    ) -> Option<WidgetFocus> {
+        let SceneGraphEvent::KeyPress(press) = event else {
+            return None;
+        };
+        let focus = self.focus_of(app, own).filter(|focus| !focus.visible)?;
+        shows_focus(&press.key).then_some(focus)
+    }
+
     /// Moves the focus to `focus`, in the app's host or in the tool's own state.
     fn set_focus(&self, app: &mut State, own: &mut WidgetsState, focus: Option<WidgetFocus>) {
         match &self.widgets.host {
@@ -404,9 +418,13 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
             }
         };
         // The handler tells a widget that lost its rectangle or became disabled that it lost
-        // its press or focus, even when the event is for no widget.
+        // its press or focus, even when the event is for no widget, and shows the focus that a
+        // press gave at a key that the widget ignores.
         match disposition {
             Disposition::Ignore if self.stale(app, own) => Disposition::Handle,
+            Disposition::Ignore if self.hidden_focus(event, app, own).is_some() => {
+                Disposition::Handle
+            }
             disposition => disposition,
         }
     }
@@ -443,6 +461,14 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
         let focus = self.focus_of(app, own).map(|focus| focus.widget);
         if let Some(widget) = own.delivered.filter(|widget| Some(*widget) != focus) {
             rebuild.merge(self.deliver(widget, WidgetEvent::Blur, engine, app, own));
+        }
+        // A key shows the focus that a press gave, so the widget draws its ring.
+        if let Some(focus) = self.hidden_focus(event, app, own) {
+            let visible = WidgetFocus {
+                visible: true,
+                ..focus
+            };
+            self.set_focus(app, own, Some(visible));
         }
 
         use SceneGraphEvent::*;

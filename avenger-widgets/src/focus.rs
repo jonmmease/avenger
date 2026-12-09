@@ -1,8 +1,11 @@
 //! The keyboard focus of a [`Widgets`](crate::Widgets) tool, which the tool keeps itself, or
 //! which its app keeps for one focus among the tool's widgets and the app's other parts.
 
-/// The focus of a widget of a tool: the widget's index in the tool, and whether the focus came
-/// from the keyboard, so the widget draws its focus ring.
+use avenger_eventstream::window::{Key, NamedKey};
+
+/// The focus of a widget of a tool: the widget's index in the tool, and whether the focus shows,
+/// so the widget draws its focus ring: the Tab key gave it, or a key was pressed while it held
+/// it, as [`shows_focus`] tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WidgetFocus {
     pub widget: usize,
@@ -41,4 +44,11 @@ pub trait FocusHost<State>: Send + Sync {
     /// Whether the Tab key, while nothing has the focus, enters a cycle of the app's other
     /// parts before the cycle of the widgets, so the tool passes it on.
     fn tab_elsewhere(&self, app: &State) -> bool;
+}
+
+/// Whether a press of `key` shows the keyboard focus that a press of the pointer gave, as the
+/// `:focus-visible` of a browser shows it: every key but a modifier.
+pub fn shows_focus(key: &Key) -> bool {
+    use NamedKey::*;
+    !matches!(key, Key::Named(Alt | CapsLock | Control | Shift | Super))
 }
