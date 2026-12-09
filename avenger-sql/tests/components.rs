@@ -235,6 +235,11 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "the calls of the id `one` show one instance, and its first call gives `&clicks` at the target `n_clicks`: give this call the target of the first, or an `id` of its own",
             "click_counter(id => 'one')",
         ),
+        (
+            format!("DECLARE p STRING;\nDECLARE q STRING;\n{PICKER}\nSET q = (FROM avenger.events |> SELECT keys.dots.k |> LIMIT 1);\nFROM one_row |> SELECT picker(&p, id => 'one') AS chart"),
+            "The mark `dots` is of the view of the instance `one` of the component picker, and the script reads no field of a mark of an instance: read it in the body of picker, and give the script what it needs through a target",
+            "dots",
+        ),
     ];
     for (text, message, at) in cases {
         let errors = pass::errors(&text);
@@ -277,6 +282,28 @@ fn two_instances_with_variables_of_their_own_run_their_bodies_one_after_the_othe
 }
 
 #[tokio::test]
+async fn the_marks_of_two_instances_have_identities_of_their_own() {
+    let text = format!(
+        "DECLARE a INT64;\nDECLARE b INT64;\n{CLICK_COUNTER}\n\
+         FROM one_row\n\
+         |> SELECT vconcat(click_counter(&a, id => 'first'), click_counter(&b, id => 'second')) AS chart"
+    );
+    let chart = chart(&text).await;
+    let resolved = chart.resolve();
+    let ids: Vec<String> = (resolved.tree.layers.iter())
+        .map(|layer| layer.identity.name())
+        .filter(|name| !name.starts_with("root"))
+        .collect();
+    assert_eq!(ids, ["first.button", "second.button"]);
+    // The two counts are equal, so the chart holds one table of them.
+    assert!(
+        tables(&chart).iter().any(|table| table.contains("| 0 ")),
+        "{:#?}",
+        tables(&chart)
+    );
+}
+
+#[tokio::test]
 async fn calls_of_one_id_show_one_instance() {
     let text = format!(
         "DECLARE a INT64;\n{CLICK_COUNTER}\n\
@@ -315,4 +342,34 @@ FROM one_row |> SELECT bins_slider(&bins) AS chart";
         .map(|variable| variable.name.as_str())
         .collect();
     assert_eq!(names, ["bins"]);
+}
+
+/// A component whose body reads the key of the latest click on the marks of its view.
+const PICKER: &str = "CREATE TEMP COMPONENT picker(OUT picked STRING) BEGIN
+    SET picked = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'dots'
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT keys.dots.k
+    );
+    FROM UNNEST(['x', 'y']) AS k
+    |> AGGREGATE mark_symbol(x => k, y => k, id => 'dots', keys => ['k']) AS chart;
+END;";
+
+#[tokio::test]
+async fn a_body_reads_the_fields_of_the_marks_of_its_view_by_their_own_ids() {
+    let text = format!(
+        "DECLARE a STRING;\nDECLARE b STRING;\n{PICKER}\n\
+         FROM one_row |> SELECT vconcat(picker(&a, id => 'one'), picker(&b, id => 'two')) AS chart"
+    );
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    // The plans of the bodies, with the reads of the fields beside the instance's `mark_id`, run.
+    let chart = chart(&text).await;
+    assert_eq!(chart.resolve().tree.layers.len(), 2);
 }

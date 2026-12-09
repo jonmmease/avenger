@@ -796,7 +796,14 @@ impl Pass<'_> {
         };
         let mut columns: Vec<Col> = names.map(col).collect();
         let mut exprs: Vec<Expr> = (columns.iter())
-            .map(|col| Expr::Column(col.column.clone()))
+            .map(
+                |col| match col.name == events::MARK_ID && self.instance_marks() {
+                    true => self
+                        .instance_mark_id(Expr::Column(col.column.clone()))
+                        .alias_qualified(Some(qualifier.clone()), events::MARK_ID),
+                    false => Expr::Column(col.column.clone()),
+                },
+            )
             .collect();
         // The fields of the marks that the statement names, as casts of the text of the log.
         for (column, value) in self.struct_columns(&qualifier) {
@@ -825,6 +832,41 @@ impl Pass<'_> {
         }];
         Rows::new(plan, columns, vars)
     }
+    /// Whether the script calls a component, whose instances qualify the ids of their marks in
+    /// the log of the events.
+    fn instance_marks(&self) -> bool {
+        !self.instances.is_empty()
+    }
+
+    /// The `mark_id` of a read of the events, whose log holds the ids of the marks of an
+    /// instance qualified by the instance: in a body, the instance's own ids of its marks, and
+    /// `NULL` for another mark, and in the script, the id of the instance for a mark of its view.
+    fn instance_mark_id(&self, logged: Expr) -> Expr {
+        use datafusion::functions::{expr_fn::substr, string::expr_fn::starts_with};
+        let of = |id: &str| starts_with(logged.clone(), lit(format!("{id}.")));
+        match self.instance {
+            Some(instance) => {
+                let id = &self.instances[instance].id;
+                let start = lit(id.chars().count() as i64 + 2);
+                datafusion::logical_expr::when(of(id), substr(logged.clone(), start))
+                    .end()
+                    .unwrap_or(logged)
+            }
+            None => {
+                let mut ids = self.instances.iter().map(|instance| &instance.id);
+                let Some(first) = ids.next() else {
+                    return logged;
+                };
+                let case = (ids.fold(
+                    datafusion::logical_expr::when(of(first), lit(first.clone())),
+                    |mut case, id| case.when(of(id), lit(id.clone())),
+                ))
+                .otherwise(logged.clone());
+                case.unwrap_or(logged)
+            }
+        }
+    }
+
     /// The rows of the table of `INFORMATION_SCHEMA` at `names`, a path whose name before the
     /// last is the schema's, with the range variable `name`: of the whole project for
     /// `INFORMATION_SCHEMA.X`, and of one schema for `schema.INFORMATION_SCHEMA.X`, each with

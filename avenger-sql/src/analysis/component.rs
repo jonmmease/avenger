@@ -252,10 +252,12 @@ pub(super) fn written_ids(
         let (Some(caller), Some(view)) = (caller, view) else {
             continue;
         };
+        // The marks of the view have ids qualified by the instance.
         let wrapped = vec![ast::Stmt::Query(view)];
+        let qualifier = &instances[*instance].id;
         found.extend(
             (super::events::written_ids(&wrapped, library).into_iter())
-                .map(|(id, _, part)| (id, caller, part)),
+                .map(|(id, _, part)| (format!("{qualifier}.{id}"), caller, part)),
         );
     }
     found
@@ -701,6 +703,15 @@ impl super::Pass<'_> {
         ok.then_some(())
     }
 
+    /// `id` qualified by the instance that the pass plans, as the marks of its view are, or `id`
+    /// outside an instance.
+    pub(super) fn instance_qualified(&self, id: &str) -> String {
+        match self.instance {
+            Some(instance) => format!("{}.{id}", self.instances[instance].id),
+            None => id.to_string(),
+        }
+    }
+
     /// The script variable that `name` names in the body or the view of the instance that the
     /// pass plans: a target's variable, or the instance's own variable of a name that its body
     /// declares. `None` for another name, since a body reads its own names and its parameters
@@ -816,8 +827,8 @@ impl super::Pass<'_> {
             return None;
         }
         let subquery = self.subquery_of(rows, range, false)?;
-        Some(crate::library::subquery::chart(Expr::ScalarSubquery(
-            subquery,
-        )))
+        let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
+        let id = &self.instances[instance].id;
+        Some(crate::library::subquery::component(chart, id))
     }
 }

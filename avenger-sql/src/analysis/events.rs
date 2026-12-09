@@ -404,6 +404,7 @@ impl Pass<'_> {
         let Some(id) = id else {
             return;
         };
+        let id = self.instance_qualified(&id);
         let lifted = lifting::lifts(written).then(|| lifting::lifted_names(written));
         let keys: Vec<String> = match named(list, "keys") {
             Some(ast::Expr::ArrayExpr(array)) => (array.exprs())
@@ -446,7 +447,10 @@ impl Pass<'_> {
             keys,
             positions,
         };
-        match self.marks.iter_mut().find(|known| known.call == range) {
+        // The calls of the views of two instances of one component have one range.
+        let known =
+            (self.marks.iter_mut()).find(|known| known.call == range && known.id == mark.id);
+        match known {
             Some(known) => *known = mark,
             None => self.marks.push(mark),
         }
@@ -538,8 +542,10 @@ impl Pass<'_> {
         let statement = self.statement;
         let above = self.recorded.marks.iter();
         let below = (self.known.marks.iter()).filter(|mark| mark.statement > statement);
+        // A body names the marks of its instance's view by their own ids.
+        let wanted = self.instance_qualified(&name.id);
         let marks: Vec<EventMark> = (above.chain(below))
-            .filter(|mark| mark.id.eq_ignore_ascii_case(&name.id))
+            .filter(|mark| mark.id.eq_ignore_ascii_case(&wanted))
             .cloned()
             .collect();
         self.used_known |= marks.iter().any(|mark| mark.statement > statement);
@@ -623,7 +629,24 @@ impl Pass<'_> {
             }
         };
         let field = when(set, core::named_struct(fields)).end().ok()?;
-        Some((first.id.clone(), field))
+        let local = first.id[first.id.len() - name.id.len()..].to_string();
+        Some((local, field))
+    }
+
+    /// The id and the component of the instance whose view holds the mark `id` of `part`, when
+    /// the pass plans the script, outside every instance.
+    fn instance_of_mark(&self, part: Part, id: &str) -> Option<(String, String)> {
+        if part != Part::Mark || self.instance.is_some() {
+            return None;
+        }
+        (self.instances.iter())
+            .find(|instance| {
+                let qualified = format!("{}.{id}", instance.id);
+                (self.written_ids.iter()).any(|(written, _, kind)| {
+                    *kind == Part::Mark && written.eq_ignore_ascii_case(&qualified)
+                })
+            })
+            .map(|instance| (instance.id.clone(), instance.component.clone()))
     }
 
     /// The field of the facet that `name` names in `facet`, with the `id` of the facet, or
@@ -772,8 +795,9 @@ impl Pass<'_> {
     fn unheld(&mut self, name: &Named) {
         let statement = self.statement;
         let part = name.column.part();
+        let wanted = self.instance_qualified(&name.id);
         let written: Vec<(String, usize)> = (self.written_ids.iter())
-            .filter(|(id, _, kind)| *kind == part && id.eq_ignore_ascii_case(&name.id))
+            .filter(|(id, _, kind)| *kind == part && id.eq_ignore_ascii_case(&wanted))
             .map(|(id, at, _)| (id.clone(), *at))
             .collect();
         // The statement waits for the record, which a next round holds.
@@ -789,6 +813,17 @@ impl Pass<'_> {
                 format!(
                     "The {noun} `{id}` is of a statement above this read that has an error, so \
                      the read has no field of the {noun}"
+                )
+            }
+            // A mark of the view of an instance, which the script names by its own id.
+            (None, None) if self.instance_of_mark(part, &name.id).is_some() => {
+                let (id, component) = self.instance_of_mark(part, &name.id).unwrap_or_default();
+                format!(
+                    "The mark `{}` is of the view of the instance `{id}` of the component \
+                     {component}, and the script reads no field of a mark of an instance: read it \
+                     in the body of {component}, and give the script what it needs through a \
+                     target",
+                    name.id
                 )
             }
             (None, None) => {

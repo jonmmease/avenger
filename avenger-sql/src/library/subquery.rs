@@ -92,3 +92,61 @@ impl ScalarUDFImpl for ChartValue {
         Ok(args.args.swap_remove(0))
     }
 }
+
+/// `value`, the chart of the view of the instance of a component whose id is `id`, with `id` as
+/// the component of each of its layers, so the marks of the instance have identities qualified by
+/// it.
+pub(crate) fn component(value: Expr, id: &str) -> Expr {
+    COMPONENT.call(vec![value, datafusion::logical_expr::lit(id)])
+}
+
+pub(super) static COMPONENT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+    Arc::new(ScalarUDF::new_from_impl(Component {
+        signature: Signature::any(2, Volatility::Immutable),
+    }))
+});
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Component {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for Component {
+    fn name(&self) -> &str {
+        "$component"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
+        Ok(arg_types[0].clone())
+    }
+
+    fn return_field_from_args(&self, _args: ReturnFieldArgs) -> Result<FieldRef> {
+        Ok(Arc::new(avenger_chart::chart_field("chart", true)))
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        use datafusion::{common::exec_datafusion_err, scalar::ScalarValue};
+        let ColumnarValue::Scalar(
+            ScalarValue::Utf8(Some(id))
+            | ScalarValue::Utf8View(Some(id))
+            | ScalarValue::LargeUtf8(Some(id)),
+        ) = &args.args[1]
+        else {
+            return Err(exec_datafusion_err!("the id of a component is a literal"));
+        };
+        let error = |error: avenger_chart::ChartError| exec_datafusion_err!("{error}");
+        let array = args.args[0].to_array(args.number_rows)?;
+        let charts =
+            avenger_chart::charts_from_arrow(&array, avenger_chart::Decode::Auto).map_err(error)?;
+        let charts: Vec<Option<avenger_chart::Chart>> = (charts.into_iter())
+            .map(|chart| chart.map(|chart| chart.with_component(id)))
+            .collect();
+        let array =
+            avenger_chart::charts_to_arrow(charts.iter().map(Option::as_ref)).map_err(error)?;
+        Ok(ColumnarValue::Array(Arc::new(array)))
+    }
+}

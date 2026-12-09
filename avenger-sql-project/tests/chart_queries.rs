@@ -2591,7 +2591,8 @@ FROM host
     assert_eq!(graph.batch_plans(), Vec::<String>::new());
     let mut charts = vec![run().await];
     assert_eq!(first_chart(&graph).await, charts[0]);
-    for frame in clicks_on("button", 3) {
+    // The log holds the id of the instance's mark qualified by the instance.
+    for frame in clicks_on("counter.button", 3) {
         let changed = graph.push(frame).await.unwrap();
         let want = run().await;
         assert_eq!(first_chart(&graph).await, want);
@@ -2602,6 +2603,82 @@ FROM host
     }
     // The first chart, and one for each click.
     assert_eq!(charts.len(), 4);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// Two instances of a component each count the clicks on their own button: a click on the
+/// button of the first raises the count of the first alone, and a read of the events in the
+/// script sees the id of the instance as the `mark_id` of a click on its button.
+#[tokio::test]
+async fn two_instances_of_a_component_each_count_the_clicks_on_their_own_button() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+DECLARE last STRING;
+CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT n_clicks AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING)),
+    ) AS chart;
+END;
+SET last = (
+    FROM avenger.events
+    |> WHERE type = 'click'
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT mark_id
+);
+FROM one_row
+|> SELECT FORMAT('%d %d %s', IFNULL(a, 0), IFNULL(b, 0), IFNULL(last, 'none')) AS counts
+|> AGGREGATE vconcat(
+    click_counter(&a, id => 'first'),
+    click_counter(&b, id => 'second'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
+) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let counts = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let text = (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ["0 0 none", "2 0 first", "2 1 second"]
+            .into_iter()
+            .find(|counts| text.contains(counts))
+            .map(String::from)
+    };
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("0 0 none")
+    );
+    for frame in clicks_on("first.button", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("2 0 first")
+    );
+    for frame in clicks_on("second.button", 1) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("2 1 second")
+    );
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
