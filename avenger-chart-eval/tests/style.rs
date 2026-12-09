@@ -329,6 +329,12 @@ fn stylesheets_select_the_marks_of_an_instance_of_a_component_by_its_id() {
         [Some(0.25), Some(1.0), Some(1.0)]
     );
     assert_eq!(numbers(Property::StrokeWidth), [Some(7.0); 3]);
+    // The marks of an instance take the accent of the base stylesheet, as the script's own do.
+    let colors: Vec<Option<[f32; 4]>> = (marks.iter())
+        .map(|node| styles[*node].color(Property::Color))
+        .collect();
+    assert!(colors[0].is_some(), "{colors:?}");
+    assert_eq!(colors, [colors[2]; 3]);
 }
 
 #[test]
