@@ -27,7 +27,8 @@ FROM penguins
 - A parameter takes `OPTIONS (description = '...', values = [...])` last, after its `DEFAULT` and `NOT AGGREGATE`, beyond GoogleSQL. `description` describes it in the editor's hover and signature help. `values` lists the values that it takes, as `offset STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'normalize', 'center'])`, which the editor completes at the argument of a script's function or of a prelude function: a literal outside them is an error at the argument, as `` `offset` takes one of 'zero', 'normalize', 'center' ``, and the query checks any other argument, such as a variable or a column, when it runs, where `NULL` fails. The values are of the parameter's type, without `NULL` or a repeat, and a default is one of them.
 - An argument of a call of a SQL function gives a title to each mark channel of the function's body that shows it, beyond GoogleSQL: the title that the argument takes as a mark's channel, so a column gives its name and another value its text. An argument can be a channel function, as `y => y(body_mass_g, title => 'Body mass (g)', scale => scale(zero => FALSE))`: its parameter takes the function's value, and its `title`, `scale`, `axis`, and `legend` reach the channels that show the value. A channel shows the value of a parameter, of a column of the body whose value shows it, of a parenthesized value, and of the first argument of a call that keeps its scale (`MIN`, `MAX`, `ANY_VALUE`, `AVG`, `PERCENTILE_CONT`, `PERCENTILE_DISC`, `FIRST_VALUE`, `LAST_VALUE`, `LAG`, and `LEAD`, with or without a `WHERE` modifier). A call of another SQL function passes the value on with its title and options. An option that the body's mark sets on the channel wins, and a channel whose value is a call that a mark titles by its first argument, as `bin(v)`, takes the title alone. In an argument, `datum(...)`, `value(...)`, `band_position`, `band_level`, and `selection_field` are errors, and so are an option that a channel that shows the value does not take, as `axis` on `color`, and options that no channel takes. A `NULL` argument, and a parameter that a call leaves out with a `NULL` default, leave unset each mark channel that shows the value, as a `NULL` in a mark's own channel does, so the stylesheet styles it, and a `NULL` argument takes no options. A function of the script hides a channel function of its name in an argument.
 - `CREATE TEMP FUNCTION f(params) OVER w AS (...)` defines a window function, beyond GoogleSQL, and "Window functions" below describes it.
-- `IMPORT MODULE path [AS alias]` imports the public functions and constants of a module that the catalog holds, which the scope reads as `alias.name`, and the alias is the last name of the path when the import has none. `IMPORT MODULE path.name [AS alias]` imports one public function or constant of the module, which the scope reads by its name or its alias alone. `IMPORT MODULE path.*`, beyond GoogleSQL, imports all of the public functions and constants of the module by their names alone, and takes no alias. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions and constants, and its imports. `PRIVATE` keeps an item in its module, as `TEMP` keeps a script's definition in its file, so a module takes no `TEMP`.
+- `CREATE TEMP COMPONENT` defines a component, beyond GoogleSQL, a view with the state that it keeps, which "Components" below describes.
+- `IMPORT MODULE path [AS alias]` imports the public functions, components, and constants of a module that the catalog holds, which the scope reads as `alias.name`, and the alias is the last name of the path when the import has none. `IMPORT MODULE path.name [AS alias]` imports one public function, component, or constant of the module, which the scope reads by its name or its alias alone. `IMPORT MODULE path.*`, beyond GoogleSQL, imports all of the public functions, components, and constants of the module by their names alone, and takes no alias. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions, components, and constants, and its imports. `PRIVATE` keeps an item in its module, as `TEMP` keeps a script's definition in its file, so a module takes no `TEMP`.
 - A module's `IMPORT PUBLIC MODULE path.name` or `IMPORT PUBLIC MODULE path.*`, beyond GoogleSQL, also gives the names that it binds to the module's importers, as the module's public items. A public import of a whole module is an error.
 - A script and a module's function read the functions and constants of their own scope by their names alone, the private ones of a module included, and those of the scope's imports by the names that the imports bind. A name of the scope's own hides an import of all items, and an import of one item hides one of all items. A name that two imports of all items bind is an error where the scope reads it, unless both reach the same item, and an import of one item with the name of a function or a constant of the scope is an error. They read nothing else of another module: not the imports of an imported module, apart from its public imports, not its private items, and not the functions, variables, tables, or columns of the script that calls a module's function. A module's statements hold in any order, so a function calls a function or reads a constant that comes later in its module, and an `IMPORT` can follow the functions that read it. A function or a constant that reaches itself again through its calls and reads is an error. The aliases of the imports of one scope differ, a module's constants have names that differ from each other and from those aliases, and a module defines each function once. A `MODULE` statement and a module's `CREATE FUNCTION` take `OPTIONS (allowed_references = 'builtin')`, which is this scope, and no other value.
 - Query parameters are `@name`.
@@ -250,7 +251,7 @@ FROM penguins
 
 ## Widgets
 
-A widget is an aggregate function that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`. Its first argument is its target, a selection or a variable that the script declares, and its second is its column, an expression of the rows. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.
+A widget is an aggregate function that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`. It acts as a built-in component with an `INOUT` target, which the call marks with `&`: the widget of a variable starts from the variable's `DEFAULT` and writes it. Its first argument is its target, a selection or a variable that the script declares, and its second is its column, an expression of the rows. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.
 
 ```sql
 DECLARE f SELECTION;
@@ -304,6 +305,146 @@ FROM penguins
 |> WHERE body_mass_g >= least
 |> AGGREGATE mark_bar(x => bin(flipper_length_mm, maxbins => bins), y => COUNT(*)) AS chart
 ```
+
+## Components
+
+A component is a view with the state that it keeps, behind one call. `CREATE TEMP COMPONENT` defines it with parameters and a body between `BEGIN` and `END`. The body holds `DECLARE` statements, then `SET` and `CREATE TEMP TABLE` statements, then one query, its view, whose one column is the chart that a call returns. Each call is an instance: the statements of the body run for it alone, with variables and tables of its own, and the call draws its view.
+
+```sql
+DECLARE apples INT64;
+DECLARE pears INT64;
+
+CREATE TEMP COMPONENT counter(
+    OUT n_clicks INT64,
+    label STRING NOT AGGREGATE,
+    color STRING DEFAULT 'steelblue' NOT AGGREGATE,
+) OPTIONS (description = 'A button that counts its clicks')
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> AGGREGATE layer(
+        mark_rect(
+            x => value(0),
+            x2 => value(1),
+            y => value(0),
+            y2 => value(1),
+            fill => value(color),
+            id => 'button',
+        ),
+        mark_text(
+            x => value(0.5),
+            y => value(0.5),
+            text => format('%s: %d', label, n_clicks),
+            fill => 'white',
+            interactive => FALSE,
+        ),
+        width => 160,
+        height => 50,
+       ) AS chart;
+END;
+
+FROM UNNEST([STRUCT('Apples' AS fruit, IFNULL(apples, 0) AS n), ('Pears', IFNULL(pears, 0))])
+|> AGGREGATE vconcat(
+    hconcat(
+        counter(&apples, 'Apples', id => 'apples'),
+        counter(&pears, 'Pears', color => 'seagreen', id => 'pears'),
+    ),
+    mark_bar(x => fruit, y => n, height => 200),
+   ) AS chart
+```
+
+- A parameter without a mode, or with `IN`, is a value. With `NOT AGGREGATE` it is a constant of the call, which every statement of the body reads, and its `DEFAULT` lets a call leave it out. Without `NOT AGGREGATE` it is a row parameter, a column of the rows of the call, which only the view reads, through `FROM GROUP ROWS`, as the body of a SQL aggregate function reads its rows. A row parameter takes no `DEFAULT`. A component with row parameters is called in the items of a pipe `AGGREGATE`, and with `GROUP BY` each group draws the view over its own rows. A component without row parameters is a scalar, so its call goes in `|> SELECT` or in the argument of a composition. A table parameter and an `ANY TYPE` parameter are errors.
+- `OUT` and `INOUT` parameters are targets: variables of the script that the instance writes. The call passes a declared variable of the target's type with `&`. The body reads and sets the target by the parameter's name, and a query of the script that reads the variable follows the instance. An `OUT` target starts as `NULL`, so the `DECLARE` of its variable takes no `DEFAULT`, and a call can leave it out, which gives the instance a variable of its own. An `INOUT` target starts from the `DEFAULT` of the caller's variable, so the script gives the starting state, and a call gives it always. A variable has one writer: an instance, a widget, or a `SET`.
+- `INOUT name SELECTION` is a selection target. The call passes a declared selection with `&`, and the body reads it by the parameter's name in a select tool, a widget, a `WHERE`, a restyle, and `selected`. Several instances can write one selection. A select tool over a row parameter tests the caller's column, so `brush_histogram(&picked, body_mass_g)` writes clauses on `body_mass_g`, and `FROM penguins |> WHERE picked` holds. A selection target without `INOUT`, and a body that declares a selection, are errors.
+- `id` names the instance, as a string literal that is not empty and has no dot. A call without an `id` takes one that names the component and its number, such as `counter_1`. The marks and the widgets of the view have ids qualified by the instance, as `apples.button`. The calls of one `id` in several statements or cells are one instance, with equal targets and equal `NOT AGGREGATE` arguments. Two calls of one `id` in one chart, and a call above the definition, are errors.
+- The body reads its parameters, its own variables and tables by their names, and the script's temporary tables and functions. It reads none of the script's variables. The variables and the tables that it creates are private to the instance. An error of the body appears at the instance's first call, after the name of the component.
+- In `avenger.events`, a body reads `mark_id` as the id of its own mark, as `'button'`, and as `NULL` on a mark outside the instance, so `counter` counts only the clicks on its own button. `keys.button` and `inverted.button` take the local id too. A body reads the rows of the keyboard and of pointer moves anywhere on the charts. The script reads the instance's id in `mark_id`, as `'apples'`, for an event on any mark of the instance. A body takes a `SET` on a schedule and `avenger.previous`.
+- In a stylesheet, the element `component` is the instance, whose id is the instance's id: `component#apples mark#button` selects the mark `button` of the instance `apples`, and `#button` selects the mark `button` of every instance.
+- In the script, `exclude => 'mass'` skips every mark and widget of the instance `mass`, and `exclude => 'mass.bars'` skips one of them. In the body, `exclude => 'bars'` names the instance's own mark.
+
+A component with a row parameter and a selection target, called twice, puts a brush on two histograms, which narrows the rows of a scatter plot:
+
+```sql
+DECLARE picked SELECTION;
+
+CREATE TEMP COMPONENT brush_histogram(
+    INOUT sel SELECTION,
+    v FLOAT64,
+    maxbins INT64 DEFAULT 20 NOT AGGREGATE,
+)
+BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_bar(
+        x => bin(v, maxbins => maxbins),
+        y => COUNT(*),
+        tools => [select(&sel, type => interval(channels => ['x']))],
+        width => 260,
+        height => 140,
+        id => 'bars',
+       ) AS chart;
+END;
+
+FROM penguins
+|> AGGREGATE hconcat(
+    brush_histogram(&picked, body_mass_g, id => 'mass'),
+    brush_histogram(&picked, flipper_length_mm, maxbins => 12, id => 'flipper'),
+   ) AS controls;
+
+FROM penguins
+|> WHERE picked
+|> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, color => species) AS chart
+```
+
+`OPTIONS (placement = 'plot')` draws the view in the plot of its host. The call goes in a `layer` with the marks of a plot, and the marks of the view stand on the plot's scales and fit none of them: they add nothing to a domain, a default title, a default zero, or the edges of bins. So a component adds a decoration or an editor to a chart, and the chart keeps its scales:
+
+```sql
+DECLARE clicks INT64;
+DECLARE mean_mass FLOAT64 DEFAULT (FROM penguins |> AGGREGATE AVG(body_mass_g));
+
+CREATE TEMP COMPONENT mean_rule(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
+OPTIONS (placement = 'plot')
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'rule'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> AGGREGATE layer(
+        mark_rule(x => spot, stroke => 'firebrick', stroke_width => 2, id => 'rule'),
+        mark_text(
+            x => spot,
+            y => value(0.95),
+            text => format('%d clicks', n_clicks),
+            align => 'left',
+        ),
+       ) AS chart;
+END;
+
+FROM penguins
+|> AGGREGATE layer(
+    mark_bar(x => bin(body_mass_g), y => COUNT(*)),
+    mean_rule(&clicks, mean_mass, id => 'mean'),
+   ) AS chart
+```
+
+- A channel of the view that the host does not encode, such as a `color`, takes a scale and a legend of its own. `inverted.<id>` in the body gives the pointer through the host's scales, also in a drag that starts off every mark.
+- A component without a placement draws in a cell of its own, and its call in a `layer` is an error. `placement = 'guide'` is an error.
+
+A module holds `CREATE PUBLIC COMPONENT` and `CREATE PRIVATE COMPONENT`. A script calls a public component through an import, as `controls.toggle(...)` after `IMPORT MODULE controls`, or `toggle(...)` after `IMPORT MODULE controls.*`. The body of a module's component reads the items of its module, its private functions among them, and the names that the module's imports bind, and none of the script's.
+
+## Targets of a call
+
+`&` marks the target of a call, the variable or the selection that the call writes: the target of a widget, the selection of `select`, and a target of a component. A read of a variable or a selection takes no `&`, as `WHERE picked`.
+
+- `&` stands at the start of an argument, before a name.
+- A target without `&` is an error, with a help that adds it. `&` on an argument that is no target is an error, with a help that removes it.
+- `&` says that the call writes the target, and nothing of whether it reads it: `OUT` and `INOUT` targets both take it.
+- A selection that a body passes on to a tool or a widget takes `&` again, as `select(&sel, ...)` in the body of `brush_histogram(&picked, ...)`.
 
 ## Options of charts
 
