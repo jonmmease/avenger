@@ -1046,7 +1046,16 @@ impl Pass<'_> {
             targeted.push((declared, widget));
         }
         self.check_schedules(&sets, &widgets);
+        let targets = std::mem::take(&mut self.component_targets);
+        self.check_component_targets(&targets, &targeted, &sets);
+        // A SET of a body writes a target of its instance, which its own check reports.
+        let body_set = |name: &String, at: &TextRange| {
+            (targets.iter()).any(|(target, _, call)| target == name && call == at)
+        };
         for (name, at) in sets {
+            if body_set(&name, &at) {
+                continue;
+            }
             let widget = targeted.iter().find(|(variable, _)| variable.name == name);
             if let Some((_, widget)) = widget {
                 self.error(
@@ -1061,6 +1070,67 @@ impl Pass<'_> {
             }
         }
         targeted.into_iter().map(|(variable, _)| variable).collect()
+    }
+
+    /// The errors of the targets of the instances of components, by the rule of one writer:
+    /// a variable that an instance writes is written by no other instance, no widget, and no
+    /// `SET` of the script. Each error stands at the first call of the later writer, or at the
+    /// script's `SET`.
+    fn check_component_targets(
+        &mut self,
+        targets: &[(String, String, TextRange)],
+        widgets: &[(WidgetVariable, &VariableWidget)],
+        sets: &[(String, TextRange)],
+    ) {
+        let mut writers: Vec<&(String, String, TextRange)> = Vec::new();
+        for target in targets {
+            let (name, id, at) = target;
+            if writers
+                .iter()
+                .any(|(known, other, _)| known == name && other == id)
+            {
+                continue;
+            }
+            if let Some((_, other, _)) = (writers.iter()).find(|(known, _, _)| known == name) {
+                self.error(
+                    *at,
+                    format!(
+                        "the instances `{other}` and `{id}` write `{name}`, and one writer sets \
+                         a variable: give this call a variable of its own, or the `id` of the \
+                         other call, as `id => '{other}'`, so the two calls show one instance"
+                    ),
+                );
+                continue;
+            }
+            let widget = widgets.iter().find(|(variable, _)| &variable.name == name);
+            if let Some((_, widget)) = widget {
+                self.error(
+                    *at,
+                    format!(
+                        "the widget `{}` sets `{name}`, and the instance `{id}` writes it, and \
+                         one writer sets a variable: give the instance a variable of its own",
+                        widget.id
+                    ),
+                );
+                continue;
+            }
+            writers.push(target);
+            // A SET at the call of an instance is its body's.
+            let script_set = |known: &String, set: &TextRange| {
+                known == name && !(targets.iter()).any(|(_, _, call)| call == set)
+            };
+            let set = (sets.iter()).find(|(known, set)| script_set(known, set));
+            if let Some((_, set)) = set {
+                self.error(
+                    *set,
+                    format!(
+                        "the instance `{id}` writes `{name}`, so SET can't assign it: give \
+                         `{name}` its first value with the `DEFAULT` of its `DECLARE`, and SET \
+                         another variable to a value that reads `{name}`"
+                    ),
+                );
+            }
+        }
     }
 
     /// The errors of the variables of the `SET`s with a schedule. Such a `SET` is the one

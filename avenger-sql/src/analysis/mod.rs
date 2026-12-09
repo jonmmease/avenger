@@ -253,6 +253,10 @@ pub fn widget_value(
 pub struct Statement {
     pub range: TextRange,
     pub plan: StatementPlan,
+    /// The index of the statement that planned it, among the statements of the script and of
+    /// the bodies of its components' instances: the plans of one statement share it, where two
+    /// instances of one body give their statements one range.
+    pub index: usize,
 }
 
 /// What a statement of a script does when it runs.
@@ -580,7 +584,7 @@ impl Analysis {
                 continue;
             }
             let plans = (self.statements[first..].iter())
-                .take_while(|other| other.range == statement.range)
+                .take_while(|other| other.index == statement.index)
                 .count();
             let mut before = std::collections::BTreeSet::new();
             for at in first..first + plans {
@@ -862,9 +866,9 @@ impl Analysis {
         // Whether the statement at hand is enabled, which its plans share.
         let mut on = true;
         for statement in statements {
-            if at != Some(statement.range) {
+            if at != Some(statement.index) {
                 values.extend(assigned.drain(..));
-                at = Some(statement.range);
+                at = Some(statement.index);
                 on = match &statement.plan {
                     StatementPlan::Variable {
                         enabled: Some(enabled),
@@ -1540,8 +1544,11 @@ impl<'a> Round<'a> {
                     let planned = pass.instance_head(*instance);
                     if pass.diagnostics.len() == errors {
                         let range = pass.instances[*instance].range();
-                        (round.statements)
-                            .extend(planned.into_iter().map(|plan| Statement { range, plan }));
+                        (round.statements).extend(planned.into_iter().map(|plan| Statement {
+                            range,
+                            plan,
+                            index,
+                        }));
                     }
                     continue;
                 }
@@ -1587,6 +1594,7 @@ impl<'a> Round<'a> {
                 round.statements.push(Statement {
                     range,
                     plan: planned,
+                    index,
                 });
             }
         }

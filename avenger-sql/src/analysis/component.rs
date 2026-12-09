@@ -648,6 +648,59 @@ impl super::Pass<'_> {
         plans
     }
 
+    /// The checks of the targets of a call of `instance` after its first: the calls of one id
+    /// show one instance, so each target names the variable that the first call bound, and a
+    /// target that the first call left out is left out.
+    fn later_call_targets(
+        &mut self,
+        instance: usize,
+        component: &Component,
+        args: &[Option<Argument>],
+        range: TextRange,
+    ) -> Option<()> {
+        let id = self.instances[instance].id.clone();
+        let own = |param: &str| own_name(&id, param);
+        let mut ok = true;
+        for (param, arg) in component.params.iter().zip(args) {
+            if param.mode == Mode::In {
+                continue;
+            }
+            let bound = self.instance_variable(instance, &param.name)?;
+            let (given, at) = match arg {
+                Some((value, marker)) => {
+                    self.target_marker(
+                        marker.as_ref(),
+                        value,
+                        &format!("component {}", component.name),
+                    );
+                    match super::selection::single_name(value) {
+                        Some((name, _)) => (name, value.syntax().text_range()),
+                        None => (String::new(), value.syntax().text_range()),
+                    }
+                }
+                None => (own(&param.name), range),
+            };
+            if given.eq_ignore_ascii_case(&bound) {
+                continue;
+            }
+            let first = match bound == own(&param.name) {
+                true => "leaves it out".to_string(),
+                false => format!("gives `&{bound}`"),
+            };
+            self.error(
+                at,
+                format!(
+                    "the calls of the id `{id}` show one instance, and its first call {first} \
+                     at the target `{}`: give this call the target of the first, or an `id` of \
+                     its own",
+                    param.name
+                ),
+            );
+            ok = false;
+        }
+        ok.then_some(())
+    }
+
     /// The script variable that `name` names in the body or the view of the instance that the
     /// pass plans: a target's variable, or the instance's own variable of a name that its body
     /// declares. `None` for another name, since a body reads its own names and its parameters
@@ -702,6 +755,9 @@ impl super::Pass<'_> {
         let definition = self.instance_component(instance)?;
         let view = definition.view()?;
         let args = self.component_args(&definition, call)?;
+        if range != self.instances[instance].range() {
+            self.later_call_targets(instance, &definition, &args, range)?;
+        }
         let mut bound: Vec<(String, Expr)> = Vec::new();
         for (param, arg) in definition.params.iter().zip(args) {
             if param.mode != Mode::In {

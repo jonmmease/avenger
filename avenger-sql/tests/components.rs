@@ -220,6 +220,21 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "The view of component words gives one column of a chart, its last query's",
             "words()",
         ),
+        (
+            counter("vconcat(click_counter(&clicks, id => 'one'), click_counter(&clicks, id => 'two'))"),
+            "the instances `one` and `two` write `clicks`, and one writer sets a variable: give this call a variable of its own, or the `id` of the other call, as `id => 'one'`, so the two calls show one instance",
+            "click_counter(&clicks, id => 'two')",
+        ),
+        (
+            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nSET clicks = 3;\nFROM one_row |> SELECT click_counter(&clicks) AS chart"),
+            "the instance `click_counter_1` writes `clicks`, so SET can't assign it: give `clicks` its first value with the `DEFAULT` of its `DECLARE`, and SET another variable to a value that reads `clicks`",
+            "clicks",
+        ),
+        (
+            counter("vconcat(click_counter(&clicks, id => 'one'), click_counter(id => 'one'))"),
+            "the calls of the id `one` show one instance, and its first call gives `&clicks` at the target `n_clicks`: give this call the target of the first, or an `id` of its own",
+            "click_counter(id => 'one')",
+        ),
     ];
     for (text, message, at) in cases {
         let errors = pass::errors(&text);
@@ -229,4 +244,56 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "{text}: {errors:#?}"
         );
     }
+}
+
+#[test]
+fn two_instances_with_variables_of_their_own_run_their_bodies_one_after_the_other() {
+    let text = format!(
+        "DECLARE a INT64;\nDECLARE b INT64;\n{CLICK_COUNTER}\n\
+         FROM one_row\n\
+         |> SELECT vconcat(click_counter(&a, id => 'first'), click_counter(&b, id => 'second')) AS chart"
+    );
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    // The SETs of the two bodies stand at one call's range, and are statements of their own.
+    let plans: Vec<String> = (analysis.statements.iter())
+        .map(|statement| match &statement.plan {
+            StatementPlan::Variable { name, default, .. } => format!("{name} {default}"),
+            StatementPlan::Query(_) => "query".to_string(),
+            _ => "other".to_string(),
+        })
+        .collect();
+    assert_eq!(plans, ["a true", "b true", "a false", "b false", "query"]);
+    let indexes: Vec<usize> = (analysis.statements.iter())
+        .map(|statement| statement.index)
+        .collect();
+    let mut distinct = indexes.clone();
+    distinct.dedup();
+    assert_eq!(indexes, distinct, "{indexes:?}");
+}
+
+#[tokio::test]
+async fn calls_of_one_id_show_one_instance() {
+    let text = format!(
+        "DECLARE a INT64;\n{CLICK_COUNTER}\n\
+         FROM one_row\n\
+         |> SELECT vconcat(click_counter(&a, id => 'counter'), click_counter(&a, id => 'counter')) AS chart"
+    );
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let names: Vec<&str> = (analysis.statements.iter())
+        .filter_map(|statement| match &statement.plan {
+            StatementPlan::Variable { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["a", "a"]);
 }
