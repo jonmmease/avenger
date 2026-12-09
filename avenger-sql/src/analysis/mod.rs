@@ -1586,7 +1586,10 @@ impl<'a> Round<'a> {
                 .statement()
                 .expect("a statement of the script or of a body");
             if std::mem::take(&mut pass.waited) {
+                // A statement of a body waits with the names of its instance.
+                pass.instance = entry.instance();
                 pass.wait(stmt);
+                pass.instance = None;
                 round.waits += 1;
                 continue;
             }
@@ -1650,6 +1653,9 @@ pub(crate) struct Pass<'a> {
     component_targets: Vec<component::Target>,
     /// The calls of the instances, each with its instance and the index of its statement.
     instance_calls: Vec<(usize, usize, TextRange)>,
+    /// The names of the temporary tables of the bodies of instances, which only the names of
+    /// their instances read.
+    private_tables: Vec<String>,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -1839,6 +1845,7 @@ impl<'a> Pass<'a> {
             instance: None,
             component_targets: Vec::new(),
             instance_calls: Vec::new(),
+            private_tables: Vec::new(),
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),

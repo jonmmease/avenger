@@ -95,14 +95,15 @@ impl ScalarUDFImpl for ChartValue {
 
 /// `value`, the chart of the view of the instance of a component whose id is `id`, with `id` as
 /// the component of each of its layers, so the marks of the instance have identities qualified by
-/// it.
-pub(crate) fn component(value: Expr, id: &str) -> Expr {
-    COMPONENT.call(vec![value, datafusion::logical_expr::lit(id)])
+/// it. With `plot`, the view draws over the plot of its host, and its layers fit no scale.
+pub(crate) fn component(value: Expr, id: &str, plot: bool) -> Expr {
+    use datafusion::logical_expr::lit;
+    COMPONENT.call(vec![value, lit(id), lit(plot)])
 }
 
 pub(super) static COMPONENT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
     Arc::new(ScalarUDF::new_from_impl(Component {
-        signature: Signature::any(2, Volatility::Immutable),
+        signature: Signature::any(3, Volatility::Immutable),
     }))
 });
 
@@ -138,12 +139,22 @@ impl ScalarUDFImpl for Component {
         else {
             return Err(exec_datafusion_err!("the id of a component is a literal"));
         };
+        let ColumnarValue::Scalar(ScalarValue::Boolean(Some(plot))) = &args.args[2] else {
+            return Err(exec_datafusion_err!(
+                "the placement of a component is a literal"
+            ));
+        };
         let error = |error: avenger_chart::ChartError| exec_datafusion_err!("{error}");
         let array = args.args[0].to_array(args.number_rows)?;
         let charts =
             avenger_chart::charts_from_arrow(&array, avenger_chart::Decode::Auto).map_err(error)?;
         let charts: Vec<Option<avenger_chart::Chart>> = (charts.into_iter())
-            .map(|chart| chart.map(|chart| chart.with_component(id)))
+            .map(|chart| {
+                chart.map(|chart| match plot {
+                    true => chart.with_component(id).fitting_no_scale(),
+                    false => chart.with_component(id),
+                })
+            })
             .collect();
         let array =
             avenger_chart::charts_to_arrow(charts.iter().map(Option::as_ref)).map_err(error)?;

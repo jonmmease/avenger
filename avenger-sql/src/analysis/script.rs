@@ -1288,7 +1288,7 @@ impl Pass<'_> {
                 .help("`CREATE TEMP TABLE t AS (FROM u)` keeps the table in this file, and a project's data scripts share the tables that its scripts read");
             return StatementPlan::Definition;
         }
-        let name = names.join(".");
+        let name = self.created_table(names.join("."));
         let existing =
             (self.temp_tables.iter()).position(|table| table.name.eq_ignore_ascii_case(&name));
         // A table of files of the script has its name too.
@@ -1548,7 +1548,7 @@ impl Pass<'_> {
                 let Some(names) = path.names() else {
                     return;
                 };
-                let name = names.join(".");
+                let name = self.created_table(names.join("."));
                 if (self.temp_tables.iter()).any(|table| table.name.eq_ignore_ascii_case(&name)) {
                     return;
                 }
@@ -1617,7 +1617,7 @@ impl Pass<'_> {
 
     /// The rows of the temporary table `names`, or of a table argument of a table function.
     pub(super) fn temp_table(&mut self, names: &[String], range: TextRange) -> Option<WithName> {
-        let name = names.join(".");
+        let name = self.read_table(&names.join("."))?;
         let found = (self.temp_tables.iter().rev())
             .find(|table| table.name.eq_ignore_ascii_case(&name))
             .cloned();

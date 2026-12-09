@@ -54,11 +54,23 @@ pub(super) struct Target {
     pub body: TextRange,
 }
 
+/// Where the view of a component draws, which its `placement` option chooses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placement {
+    /// The default: in a cell of its own, and in the guide area of the plot of a `layer`, which
+    /// avenger-sql does not run yet.
+    Guide,
+    /// Over the plot of the `layer` that holds the call, on the scales of its host, which its
+    /// marks fit none of.
+    Plot,
+}
+
 /// A component of the script, by its `CREATE TEMP COMPONENT`.
 #[derive(Clone, Debug)]
 pub(crate) struct Component {
     /// The name as its `CREATE` writes it.
     pub name: String,
+    pub placement: Placement,
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
     /// The range of the name that its `CREATE` writes.
@@ -129,6 +141,17 @@ impl Entry {
 }
 
 /// The name of the component that `call` calls, when it calls one of `names`.
+/// Whether `call` is an argument of a call of `layer`.
+fn in_layer(call: &ast::CallExpr) -> bool {
+    let argument = call.syntax().parent();
+    let list = argument.as_ref().and_then(|argument| argument.parent());
+    let outer = list
+        .as_ref()
+        .and_then(|list| list.parent())
+        .and_then(ast::CallExpr::cast);
+    outer.is_some_and(|outer| called(&outer, &["layer".to_string()]).is_some())
+}
+
 pub(super) fn called<'n>(call: &ast::CallExpr, names: &'n [String]) -> Option<&'n String> {
     let path = call.path()?.names()?;
     let [name] = path.as_slice() else {
@@ -305,12 +328,35 @@ impl super::Pass<'_> {
             self.error(definition, format!("Component {name} is already defined"));
             return;
         }
+        let mut placement = Placement::Guide;
         if let Some(options) = create.options() {
             let entries = (options.syntax().children()).filter_map(ast::OptionEntry::cast);
             for entry in entries {
                 let Some(option) = entry.name().and_then(|name| name.text()) else {
                     continue;
                 };
+                if option.eq_ignore_ascii_case("placement") {
+                    let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
+                    match value.as_deref() {
+                        Some("plot") => placement = Placement::Plot,
+                        Some("guide") => {
+                            self.report(
+                                entry.syntax().text_range(),
+                                "avenger-sql places no component in the guide area of a plot yet, so a component takes `placement = 'plot'` or no placement",
+                            )
+                            .help("leave out the placement, and the view draws in a cell of its own");
+                            return;
+                        }
+                        _ => {
+                            self.error(
+                                entry.syntax().text_range(),
+                                "the `placement` of a component is 'plot' or 'guide'",
+                            );
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 if !option.eq_ignore_ascii_case("description") {
                     self.report(
                         entry.syntax().text_range(),
@@ -488,11 +534,17 @@ impl super::Pass<'_> {
             .help("the other statements of a body run once for each instance, above the statement of the call, where no rows of the call exist");
             return;
         }
-        // A table or a function of a body would belong to its instance, with a name of its own.
+        // A table of a body belongs to its instance, with a name of its own. A table with a
+        // schedule and a function of a body would too.
         let defined = body_statements(&body)
             .into_iter()
             .find_map(|stmt| match stmt {
-                ast::Stmt::CreateTableStmt(create) => Some((create.syntax().text_range(), "table")),
+                ast::Stmt::CreateTableStmt(create)
+                    if (create.options())
+                        .is_some_and(|options| super::script::names_every(options.syntax())) =>
+                {
+                    Some((create.syntax().text_range(), "table with a schedule"))
+                }
                 ast::Stmt::CreateFunctionStmt(create) => {
                     Some((create.syntax().text_range(), "function"))
                 }
@@ -510,6 +562,7 @@ impl super::Pass<'_> {
         }
         self.components.push(Component {
             name,
+            placement,
             params,
             body,
             definition,
@@ -943,6 +996,25 @@ impl super::Pass<'_> {
         own
     }
 
+    /// The name of the temporary table that a `CREATE` of the name `name` defines: the
+    /// instance's own, in a body, which the instance's names then bind, and which no other
+    /// instance and not the script reads.
+    pub(super) fn created_table(&mut self, name: String) -> String {
+        let own = self.declared_name(name.clone());
+        if own != name && !self.private_tables.contains(&own) {
+            self.private_tables.push(own.clone());
+        }
+        own
+    }
+
+    /// The name of the temporary table that the name `name` reads: the instance's own table of
+    /// the name, in a body, or `None` for a table of another instance.
+    pub(super) fn read_table(&self, name: &str) -> Option<String> {
+        let bound = self.instance_bound(name);
+        let private = (self.private_tables.iter()).any(|own| own.eq_ignore_ascii_case(&bound));
+        (bound != name || !private).then_some(bound)
+    }
+
     /// The value of the call `call` of the component `component`: the view of its instance, as
     /// a scalar subquery of one chart, with its `NOT AGGREGATE` parameters bound to the
     /// arguments of the call, and its names to those of the instance.
@@ -972,6 +1044,36 @@ impl super::Pass<'_> {
         self.bindings[instance].as_ref()?;
         let definition = self.instance_component(instance)?;
         let view = definition.view()?;
+        let layered = in_layer(call);
+        match (definition.placement, layered) {
+            (Placement::Plot, false) => {
+                self.report(
+                    range,
+                    format!(
+                        "Component {} draws over a plot, so a call goes in a `layer` with the marks of the plot",
+                        definition.name
+                    ),
+                )
+                .help(format!(
+                    "write the call beside the marks, as `layer(mark_image(...), {}(...))`",
+                    definition.name
+                ));
+                return None;
+            }
+            (Placement::Guide, true) => {
+                self.report(
+                    range,
+                    format!(
+                        "avenger-sql places no component in the guide area of a plot yet, so component {} takes no `layer`",
+                        definition.name
+                    ),
+                )
+                .help("call it outside the `layer`, where it draws in a cell of its own, or give its definition `OPTIONS (placement = 'plot')`");
+                return None;
+            }
+            _ => {}
+        }
+        let plot = definition.placement == Placement::Plot;
         // An instance draws in one place of its chart, so a statement calls it once.
         let statement = self.statement;
         let twice = (self.instance_calls.iter())
@@ -1019,7 +1121,7 @@ impl super::Pass<'_> {
         if definition.params.iter().any(|param| param.row) {
             let id = self.instances[instance].id.clone();
             let value = self.row_view(&definition, &args, instance, bound, scope, range)?;
-            return Some(crate::library::subquery::component(value, &id));
+            return Some(crate::library::subquery::component(value, &id, plot));
         }
         let saved_instance = self.instance.replace(instance);
         let saved_params = std::mem::replace(&mut self.params, bound);
@@ -1054,7 +1156,7 @@ impl super::Pass<'_> {
         let subquery = self.subquery_of(rows, range, false)?;
         let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
         let id = &self.instances[instance].id;
-        Some(crate::library::subquery::component(chart, id))
+        Some(crate::library::subquery::component(chart, id, plot))
     }
 
     /// The view of `instance` of `definition`, a component with row parameters, at the call

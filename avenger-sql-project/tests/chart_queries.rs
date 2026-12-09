@@ -2735,6 +2735,257 @@ FROM events
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
+/// Rectangles drawn, moved, and deleted over the plot of an image, as a plot component whose
+/// tables of drags and edits belong to its instance.
+const BOX_ANNOTATOR: &str = "CREATE TEMP COMPONENT box_annotator(
+  INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
+  stroke STRING DEFAULT 'white' NOT AGGREGATE,
+  accent STRING DEFAULT 'orange' NOT AGGREGATE
+)
+OPTIONS (placement = 'plot', description = 'Rectangles drawn, moved, and deleted on the plot of a layer')
+BEGIN
+  DECLARE selected STRING;
+
+  CREATE TEMP TABLE drags AS (
+    FROM avenger.events
+    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES
+          min(seq) AS started,
+          max(seq) AS latest,
+          any_value(press.mark_id) AS target,
+          any_value(press.ts) AS pressed_at,
+          any_value(press.keys.rects) AS box,
+          any_value(press.keys.handles) AS handle,
+          any_value(press.inverted.rects.x) AS px,
+          any_value(press.inverted.rects.y) AS py,
+          last(move.inverted.rects.x) AS mx,
+          last(move.inverted.rects.y) AS my,
+        PATTERN (press move+ release?)
+        DEFINE
+          press AS type = 'mouse_down',
+          move AS type = 'cursor_moved',
+          release AS type = 'mouse_up',
+       )
+  );
+
+  CREATE TEMP TABLE edits AS (
+    FROM drags
+    |> SELECT
+        latest,
+        CASE target
+          WHEN 'rects' THEN box.id
+          WHEN 'handles' THEN handle.id
+          ELSE FORMAT('box_%d_%d', UNIX_MILLIS(pressed_at), started)
+        END AS id,
+        CASE target
+          WHEN 'rects' THEN box.x0 + mx - px
+          WHEN 'handles' THEN if(starts_with(handle.corner, 'x0'), mx, handle.x0)
+          ELSE px
+        END AS x0,
+        CASE target
+          WHEN 'rects' THEN box.y0 + my - py
+          WHEN 'handles' THEN if(ends_with(handle.corner, 'y0'), my, handle.y0)
+          ELSE py
+        END AS y0,
+        CASE target
+          WHEN 'rects' THEN box.x1 + mx - px
+          WHEN 'handles' THEN if(starts_with(handle.corner, 'x1'), mx, handle.x1)
+          ELSE mx
+        END AS x1,
+        CASE target
+          WHEN 'rects' THEN box.y1 + my - py
+          WHEN 'handles' THEN if(ends_with(handle.corner, 'y1'), my, handle.y1)
+          ELSE my
+        END AS y1
+    |> UNION ALL (
+         FROM UNNEST(boxes) AS b
+         |> SELECT 0 AS latest, b.id, b.x0, b.y0, b.x1, b.y1
+       )
+  );
+
+  CREATE TEMP TABLE deleted AS (
+    FROM avenger.events
+    |> WHERE type = 'click'
+        OR (type = 'mouse_down' AND mark_id IS NULL)
+        OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES any_value(coalesce(pick.keys.rects.id, pick.keys.handles.id)) AS id
+        PATTERN (pick remove)
+        DEFINE pick AS type = 'click' AND mark_id IS NOT NULL, remove AS type = 'key_press'
+       )
+  );
+
+  SET selected = (
+    FROM avenger.events
+    |> WHERE type = 'click' OR (type = 'mouse_down' AND mark_id IS NULL)
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT coalesce(keys.rects.id, keys.handles.id)
+  );
+
+  SET boxes = ARRAY(
+    FROM edits
+    |> EXTEND row_number() OVER (PARTITION BY id ORDER BY latest DESC) AS recent
+    |> WHERE recent = 1 AND id NOT IN (FROM deleted |> SELECT id)
+    |> SELECT AS STRUCT id, least(x0, x1) AS x0, least(y0, y1) AS y0, greatest(x0, x1) AS x1, greatest(y0, y1) AS y1
+  );
+
+  FROM (
+    FROM UNNEST(boxes) AS b
+    |> AGGREGATE mark_rect(
+         x => b.x0, x2 => b.x1, y => b.y0, y2 => b.y1,
+         fill_opacity => 0.1,
+         stroke => value(if(b.id = selected, accent, stroke)),
+         id => 'rects', keys => ['id', 'x0', 'y0', 'x1', 'y1']) AS rects
+  ) CROSS JOIN (
+    FROM UNNEST(boxes) AS b
+    |> WHERE b.id = selected
+    |> CROSS JOIN UNNEST(['x0y0', 'x1y0', 'x0y1', 'x1y1']) AS corner
+    |> AGGREGATE mark_symbol(
+         x => if(starts_with(corner, 'x0'), b.x0, b.x1),
+         y => if(ends_with(corner, 'y0'), b.y0, b.y1),
+         fill => accent, size => 100, shape => 'square',
+         id => 'handles', keys => ['id', 'corner', 'x0', 'y0', 'x1', 'y1']) AS grips
+  )
+  |> SELECT layer(rects, grips);
+END;";
+
+/// A drag that draws a rectangle, a drag that moves it, and a click on it and the Delete key
+/// that delete it, over the plot of an image, on a live graph.
+#[tokio::test]
+async fn a_plot_component_draws_moves_and_deletes_rectangles_over_an_image() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = format!(
+        "DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
+{BOX_ANNOTATOR}
+FROM UNNEST(['https://example.com/photo.png']) AS file
+|> AGGREGATE layer(
+     mark_image(image => file,
+                x => x(0, scale => scale(domain => [0, 800]), axis => FALSE), x2 => 800,
+                y => y(0, scale => scale(domain => [0, 600]), axis => FALSE), y2 => 600),
+     box_annotator(&regions, id => 'notes'),
+     width => 640, height => 480) AS chart"
+    );
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    // The rows of the rectangles, as text.
+    let boxes = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let resolved = chart.resolve();
+        let layer = (resolved.tree.layers.iter())
+            .find(|layer| layer.identity.name() == "notes.rects")
+            .expect("the layer of the rectangles");
+        let mut rows = Vec::new();
+        let table = layer.table;
+        let column = |name: &str| table.column_by_name(name).cloned();
+        if let (Some(id), Some(x0), Some(y0), Some(x1), Some(y1)) = (
+            column("id"),
+            column("x0"),
+            column("y0"),
+            column("x1"),
+            column("y1"),
+        ) {
+            use datafusion::arrow::util::display::array_value_to_string as text;
+            for row in 0..table.num_rows() {
+                rows.push(
+                    [&id, &x0, &y0, &x1, &y1]
+                        .map(|column| text(column, row).unwrap())
+                        .join(" "),
+                );
+            }
+        }
+        rows
+    };
+    // An event at the position `at` of the image, on the rectangle of the keys `on`, or on no
+    // mark.
+    let mut seq = 0;
+    let mut event = |ty: &str, at: Option<(f64, f64)>, on: Option<&[String]>, key: Option<&str>| {
+        seq += 1;
+        let position = at.map(|(x, y)| [Some(x.to_string()), Some(y.to_string())]);
+        Event {
+            ts: seq * 16_667,
+            ty: ty.to_string(),
+            px: at.map(|(x, _)| x),
+            py: at.map(|(_, y)| y),
+            mark_id: on.map(|_| "notes.rects".to_string()),
+            instance: on.map(|_| 0),
+            key_texts: on.map_or(Vec::new(), |keys| keys.iter().cloned().map(Some).collect()),
+            plot_marks: match at {
+                Some(_) => vec![
+                    None,
+                    Some("notes.rects".to_string()),
+                    Some("notes.handles".to_string()),
+                ],
+                None => Vec::new(),
+            },
+            inverted_texts: position.map_or(Vec::new(), |position| {
+                (0..3).flat_map(|_| position.clone()).collect()
+            }),
+            key: key.map(String::from),
+            ..Event::default()
+        }
+    };
+    assert_eq!(boxes(first_chart(&graph).await), Vec::<String>::new());
+    // A drag on the image draws a rectangle.
+    let frames = [
+        frame(&[event(types::MOUSE_DOWN, Some((100.0, 100.0)), None, None)]),
+        frame(&[event(types::CURSOR_MOVED, Some((300.0, 250.0)), None, None)]),
+        frame(&[event(types::MOUSE_UP, Some((300.0, 250.0)), None, None)]),
+    ];
+    for frame in frames {
+        graph.push(frame).await.unwrap();
+    }
+    let drawn = boxes(first_chart(&graph).await);
+    let [row] = drawn.as_slice() else {
+        panic!("one rectangle: {drawn:?}");
+    };
+    let id = row.split(' ').next().unwrap().to_string();
+    assert!(id.starts_with("box_"), "{row}");
+    assert_eq!(row, &format!("{id} 100.0 100.0 300.0 250.0"));
+    // A drag on the rectangle moves it.
+    let keys: Vec<String> = [id.as_str(), "100", "100", "300", "250"]
+        .map(String::from)
+        .to_vec();
+    let frames = [
+        frame(&[event(
+            types::MOUSE_DOWN,
+            Some((120.0, 120.0)),
+            Some(&keys),
+            None,
+        )]),
+        frame(&[event(types::CURSOR_MOVED, Some((170.0, 140.0)), None, None)]),
+        frame(&[event(types::MOUSE_UP, Some((170.0, 140.0)), None, None)]),
+    ];
+    for frame in frames {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        boxes(first_chart(&graph).await),
+        [format!("{id} 150.0 120.0 350.0 270.0")]
+    );
+    // A click on the rectangle and the Delete key delete it.
+    let keys: Vec<String> = [id.as_str(), "150", "120", "350", "270"]
+        .map(String::from)
+        .to_vec();
+    let frames = [
+        frame(&[
+            event(types::MOUSE_DOWN, Some((200.0, 200.0)), Some(&keys), None),
+            event(types::MOUSE_UP, Some((200.0, 200.0)), Some(&keys), None),
+            event(types::CLICK, Some((200.0, 200.0)), Some(&keys), None),
+        ]),
+        frame(&[event(types::KEY_PRESS, None, None, Some("Delete"))]),
+    ];
+    for frame in frames {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(boxes(first_chart(&graph).await), Vec::<String>::new());
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
 /// The calls of one id in two charts of a file show one instance: its body runs once, and the
 /// two charts follow a click on its button.
 #[tokio::test]

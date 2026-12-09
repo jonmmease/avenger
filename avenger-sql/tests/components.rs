@@ -201,11 +201,6 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "ANY TYPE",
         ),
         (
-            "CREATE TEMP COMPONENT placed() OPTIONS (placement = 'guide') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "avenger-sql runs a component in a cell of its own, and takes no `placement` option of a component yet",
-            "placement = 'guide'",
-        ),
-        (
             "CREATE TEMP COMPONENT picked(INOUT brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
             "avenger-sql takes no selection target of a component yet",
             "INOUT brush SELECTION",
@@ -251,9 +246,29 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "dots",
         ),
         (
-            "CREATE TEMP COMPONENT tabled() BEGIN CREATE TEMP TABLE t AS (FROM UNNEST([1]) AS x); FROM t |> AGGREGATE mark_bar(x => x, y => x) AS chart; END".to_string(),
-            "avenger-sql takes no temporary table in the body of a component yet",
-            "CREATE TEMP TABLE t AS (FROM UNNEST([1]) AS x)",
+            "CREATE TEMP COMPONENT tabled() BEGIN CREATE TEMP TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x); FROM t |> AGGREGATE mark_bar(x => x, y => x) AS chart; END".to_string(),
+            "avenger-sql takes no temporary table with a schedule in the body of a component yet",
+            "CREATE TEMP TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x)",
+        ),
+        (
+            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'guide') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "avenger-sql places no component in the guide area of a plot yet, so a component takes `placement = 'plot'` or no placement",
+            "placement = 'guide'",
+        ),
+        (
+            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'corner') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "the `placement` of a component is 'plot' or 'guide'",
+            "placement = 'corner'",
+        ),
+        (
+            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'plot') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT c() AS chart".to_string(),
+            "Component c draws over a plot, so a call goes in a `layer` with the marks of the plot",
+            "c()",
+        ),
+        (
+            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> AGGREGATE layer(mark_text(text => 'x'), click_counter(&clicks)) AS chart"),
+            "avenger-sql places no component in the guide area of a plot yet, so component click_counter takes no `layer`",
+            "click_counter(&clicks)",
         ),
         (
             "CREATE TEMP COMPONENT doubled() BEGIN CREATE TEMP FUNCTION twice(v INT64) AS (v * 2); FROM one_row |> AGGREGATE mark_text(text => CAST(twice(2) AS STRING)) AS chart; END".to_string(),
@@ -611,4 +626,138 @@ async fn a_facet_of_the_views_of_the_groups_of_a_call_repeats_the_marks_of_its_i
             "mass.count[species=Gentoo]",
         ]
     );
+}
+
+#[tokio::test]
+async fn the_tables_of_a_body_belong_to_its_instance() {
+    let tagged = "CREATE TEMP COMPONENT tagged(tag STRING NOT AGGREGATE) BEGIN
+    CREATE TEMP TABLE words AS (FROM UNNEST([tag, CONCAT(tag, '!')]) AS word);
+    FROM words |> AGGREGATE mark_text(x => word, text => word, id => 'words') AS chart;
+END;";
+    let text = format!(
+        "{tagged}\nFROM one_row |> SELECT vconcat(tagged('a', id => 'one'), tagged('b', id => 'two')) AS chart"
+    );
+    let chart = chart(&text).await;
+    let words: Vec<String> = tables(&chart);
+    assert!(
+        words.iter().any(|table| table.contains("a!"))
+            && words.iter().any(|table| table.contains("b!")),
+        "{words:#?}"
+    );
+    // The script reads no table of a body, by its own name or by the instance's.
+    for read in ["words", "`one.words`"] {
+        let text = format!(
+            "{tagged}\nFROM one_row |> SELECT tagged('a', id => 'one') AS chart;\nFROM {read} |> SELECT word"
+        );
+        let errors = pass::errors(&text);
+        assert!(
+            errors
+                .iter()
+                .any(|(message, _)| message.contains("not found")),
+            "{read}: {errors:?}"
+        );
+    }
+}
+
+/// A rule at a value of the call, over the plot of its layer, whose clicks count into its target.
+const MARKER: &str = "CREATE TEMP COMPONENT marker(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
+OPTIONS (placement = 'plot')
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'rule'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> AGGREGATE layer(
+        mark_rule(x => spot, id => 'rule'),
+        mark_text(x => spot, y => -1000, text => 'far', id => 'label'),
+    ) AS chart;
+END;";
+
+/// The domains of the scales of `chart`, evaluated at 400 by 300, sorted.
+fn domains(chart: &Chart) -> Vec<String> {
+    use avenger_chart_eval::{ChartEvaluator, Registry};
+    use avenger_style::{Cascade, Env, HostInputs, ParseOptions, Sheet, SourceId, StyleTable};
+    let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
+    let options = ParseOptions {
+        allow_import: true,
+        ..Default::default()
+    };
+    let (sheet, _) = Sheet::load(
+        "@import 'std:base.css';",
+        None,
+        SourceId(1),
+        options,
+        &mut no_files,
+    );
+    let cascade = std::sync::Arc::new(Cascade::new(
+        &StyleTable::new().with_author(sheet, Env::new()),
+    ));
+    let engine = avenger_typst_label::LabelEngine::new(avenger_typst_label::EngineOptions {
+        fonts: avenger_render_fixtures::scene::fonts(),
+    })
+    .with_number_formatting(std::sync::Arc::new(
+        avenger_format_number_googlesql::GoogleSqlNumberFormatProvider::new(),
+    ))
+    .with_datetime_formatting(std::sync::Arc::new(
+        avenger_format_datetime_googlesql::GoogleSqlDateTimeFormatProvider::new(),
+    ));
+    let mut evaluator =
+        ChartEvaluator::new(chart.clone(), cascade, engine, Registry::new()).unwrap();
+    evaluator
+        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .unwrap();
+    let mut domains: Vec<String> = (evaluator.scales().iter())
+        .map(|scale| format!("{:?}", scale.scale.domain()))
+        .collect();
+    domains.sort();
+    domains
+}
+
+#[tokio::test]
+async fn a_plot_component_draws_on_the_scales_of_its_host_and_fits_none_of_them() {
+    let host = "mark_symbol(x => body_mass_g, y => flipper_length_mm, id => 'dots')";
+    let alone = chart(&format!(
+        "FROM penguins |> AGGREGATE layer({host}) AS chart"
+    ))
+    .await;
+    let text = format!(
+        "DECLARE n INT64;\n{MARKER}\n\
+         FROM penguins |> AGGREGATE layer({host}, marker(&n, 100000, id => 'far')) AS chart"
+    );
+    let joined = chart(&text).await;
+    // The marks of the instance join the plot of the host, with identities of their own, and fit
+    // no scale.
+    let resolved = joined.resolve();
+    let layers: Vec<(String, usize, bool)> = (resolved.tree.layers.iter())
+        .map(|layer| {
+            (
+                layer.identity.name(),
+                layer.plot,
+                layer.layer.fits_no_scale(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        layers,
+        [
+            ("dots".to_string(), 0, false),
+            ("far.rule".to_string(), 0, true),
+            ("far.label".to_string(), 0, true),
+        ]
+    );
+    assert_eq!(domains(&joined), domains(&alone));
+    // A host whose scale has an explicit domain takes the component, whose scale has none.
+    let explicit = "mark_rect(x => x(0, scale => scale(domain => [0, 800])), x2 => 800, y => y(0, scale => scale(domain => [0, 600])), y2 => 600, id => 'frame')";
+    let alone = chart(&format!(
+        "FROM one_row |> AGGREGATE layer({explicit}) AS chart"
+    ))
+    .await;
+    let text = format!(
+        "DECLARE n INT64;\n{MARKER}\n\
+         FROM one_row |> AGGREGATE layer({explicit}, marker(&n, 5000, id => 'far')) AS chart"
+    );
+    let joined = chart(&text).await;
+    assert_eq!(domains(&joined), domains(&alone));
 }
