@@ -25,6 +25,8 @@
 //! the rows of a group. DataFusion's default for an extension node keeps a predicate that names a
 //! column of the node above it, and avenger-datafusion-shared's `GuardedPushDownFilter`, in the
 //! place of DataFusion's `push_down_filter`, keeps a predicate that names no column above it too.
+//! [`LeafSubqueryJoins`] joins the uncorrelated scalar subqueries that read a leaf, which
+//! DataFusion would run once before the node fills its leaves.
 //! [`GroupRowsExtensionPlanner`] plans the node as a [`GroupRowsExec`], which reads one partition
 //! of its input at a time, partitioned by the keys, and starts no task. For each group, it fills
 //! the leaves, resets the plan of each subquery with DataFusion's `reset_plan_states`, and runs it.
@@ -50,8 +52,10 @@ use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_planner::{ExtensionPlanner, PhysicalPlanner};
 
 mod exec;
+mod subquery_joins;
 
 pub use exec::{GroupRowsExec, LeafExec, SubqueryExec};
+pub use subquery_joins::LeafSubqueryJoins;
 
 /// The error of a scalar subquery that gives more than one row, GoogleSQL's message.
 pub const MORE_THAN_ONE_ELEMENT: &str = "Scalar subquery produced more than one element";
