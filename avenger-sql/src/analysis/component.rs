@@ -286,6 +286,39 @@ fn in_layer(call: &ast::CallExpr) -> bool {
     outer.is_some_and(|outer| called(&outer, &["layer".to_string()]).is_some())
 }
 
+/// The position channels of a view, where a guide's view takes no `axis`.
+const POSITIONS: [&str; 8] = [
+    "x",
+    "y",
+    "x2",
+    "y2",
+    "theta",
+    "radius",
+    "longitude",
+    "latitude",
+];
+
+/// The channel and the range of the first `axis` option of a call of a position channel in
+/// `view`, as `x(v, axis => TRUE)`.
+fn guide_axis(view: &ast::Query) -> Option<(String, TextRange)> {
+    let positions = POSITIONS.map(String::from);
+    (view.syntax().descendants())
+        .filter_map(ast::CallExpr::cast)
+        .find_map(|call| {
+            let channel = called(&call, &positions)?;
+            let list = call.arg_list()?;
+            list.arguments().find_map(|argument| match argument {
+                ast::Argument::NamedArg(arg)
+                    if (arg.name_ref().and_then(|name| name.text()))
+                        .is_some_and(|name| name.eq_ignore_ascii_case("axis")) =>
+                {
+                    Some((channel.clone(), arg.syntax().text_range()))
+                }
+                _ => None,
+            })
+        })
+}
+
 /// The name of the component that `call` calls, when it calls one of `names`.
 pub(super) fn called<'n>(call: &ast::CallExpr, names: &'n [String]) -> Option<&'n String> {
     let path = call.path()?.names()?;
@@ -836,6 +869,136 @@ impl super::Pass<'_> {
             description: component.description.clone(),
             item: self.module_item(component.module.as_deref(), &component.name),
         }
+    }
+
+    /// Warns at a pipe `WHERE` above `call`, in its own query, whose condition reads a variable
+    /// that a target of the call writes, when the view reads the rows of the call and the call
+    /// gives no `domain`: the filter keeps the rows that the target lets through, so a scale that
+    /// the view fits to them shrinks as the target moves.
+    fn check_self_filter(
+        &mut self,
+        definition: &Component,
+        args: &[Option<(ast::Expr, Option<avenger_sql_syntax::SyntaxToken>)>],
+        call: &ast::CallExpr,
+    ) {
+        if !definition.params.iter().any(|param| param.row) {
+            return;
+        }
+        let params = || definition.params.iter().zip(args);
+        // A domain that the call gives does not follow the rows.
+        let domain = params().any(|(param, arg)| {
+            param.name.eq_ignore_ascii_case("domain")
+                && arg.as_ref().is_some_and(|(expr, _)| {
+                    !expr
+                        .syntax()
+                        .text()
+                        .to_string()
+                        .trim()
+                        .eq_ignore_ascii_case("NULL")
+                })
+        });
+        if domain {
+            return;
+        }
+        let targets: Vec<String> = params()
+            .filter(|(param, _)| param.mode != Mode::In && !param.selection)
+            .filter_map(|(_, arg)| arg.as_ref())
+            .map(|(expr, _)| expr.syntax().text().to_string().trim().to_string())
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let Some(query) = call.syntax().ancestors().find_map(ast::Query::cast) else {
+            return;
+        };
+        let start = call.syntax().text_range().start();
+        let filters = (query.syntax().descendants())
+            .filter_map(ast::PipeWhere::cast)
+            .filter(|op| op.syntax().text_range().end() <= start)
+            .filter(|op| {
+                (op.syntax().ancestors().find_map(ast::Query::cast)).as_ref() == Some(&query)
+            });
+        for op in filters {
+            let Some(condition) = op.condition() else {
+                continue;
+            };
+            let read = (condition.syntax().descendants())
+                .filter_map(ast::PathExpr::cast)
+                .filter_map(|path| path.path()?.names())
+                .find_map(|names| match names.as_slice() {
+                    [name] => (targets.iter()).find(|target| target.eq_ignore_ascii_case(name)),
+                    _ => None,
+                });
+            let Some(target) = read else {
+                continue;
+            };
+            let message = format!(
+                "this filter keeps the rows of the call of {} by `{target}`, which the call \
+                 writes, so the scale that its view fits to the rows follows the filter as \
+                 `{target}` moves",
+                definition.name
+            );
+            let mut warning = super::Diagnostic::new(condition.syntax().text_range(), message);
+            warning.help(format!(
+                "filter the rows after the call, test `{target}` in a channel of the marks, or \
+                 give the call a `domain`, which does not follow its rows"
+            ));
+            self.warnings.push(warning);
+        }
+    }
+
+    /// Whether the `layer` that holds `call`, a call of a guide component, holds an argument
+    /// that is not a call of a guide component, whose plot holds the guides; with an error at
+    /// the `layer` for the first guide of a `layer` of guides alone.
+    fn guide_layer_has_plot(&mut self, call: &ast::CallExpr) -> bool {
+        let Some(list) = (call.syntax().parent())
+            .and_then(|argument| argument.parent())
+            .and_then(ast::ArgList::cast)
+        else {
+            return true;
+        };
+        let calls: Vec<Option<ast::CallExpr>> = (list.arguments())
+            .filter_map(|argument| match argument {
+                ast::Argument::Arg(arg) => Some(
+                    arg.expr()
+                        .and_then(|expr| ast::CallExpr::cast(expr.syntax().clone())),
+                ),
+                _ => None,
+            })
+            .collect();
+        let is_guide = |sibling: &ast::CallExpr| {
+            let range = sibling.syntax().text_range();
+            let id = call_id(sibling);
+            (self.instances.iter())
+                .find(|instance| match &id {
+                    Some(id) => instance.id.eq_ignore_ascii_case(id),
+                    None => instance.range() == range,
+                })
+                .and_then(|instance| instance.definition.as_ref())
+                .is_some_and(|definition| definition.placement == Placement::Guide)
+        };
+        if !calls
+            .iter()
+            .all(|sibling| sibling.as_ref().is_some_and(is_guide))
+        {
+            return true;
+        }
+        let first = calls.first().cloned().flatten();
+        if first.is_some_and(|first| first.syntax() == call.syntax()) {
+            let layer = list
+                .syntax()
+                .parent()
+                .unwrap_or_else(|| list.syntax().clone());
+            self.report(
+                layer.text_range(),
+                "a `layer` of guide components alone has no plot that holds the guides",
+            )
+            .help(
+                "add the marks of the plot to the `layer`, or call the components outside it, \
+                 where each view draws in a cell of its own",
+            );
+        }
+        false
     }
 
     /// The prefix of the errors of the body of `instance`, and the range where they go: its
@@ -1575,6 +1738,32 @@ impl super::Pass<'_> {
             ));
             return None;
         }
+        if definition.placement == Placement::Guide && in_layer(call) {
+            if !self.guide_layer_has_plot(call) {
+                return None;
+            }
+            if let Some((channel, option)) = guide_axis(&view) {
+                // The range of a module's component is in the module's text.
+                let at = match definition.module {
+                    None => option,
+                    Some(_) => range,
+                };
+                self.report(
+                    at,
+                    format!(
+                        "In {}: a guide draws in the guide area of its plot as a control, without \
+                         axes, so the position `{channel}` of its view takes no `axis`",
+                        definition.name
+                    ),
+                )
+                .help(format!(
+                    "remove the `axis`, or call {} outside the `layer`, where its view draws in a \
+                     cell of its own with its axes",
+                    definition.name
+                ));
+                return None;
+            }
+        }
         let placement = match definition.placement {
             Placement::Plot => None,
             // The side of a guide, which draws in the guide area of the plot of its `layer`.
@@ -1603,6 +1792,7 @@ impl super::Pass<'_> {
             self.instance_calls.push((instance, statement, range));
         }
         let args = self.component_args(&definition, call)?;
+        self.check_self_filter(&definition, &args, call);
         if range != self.instances[instance].range() {
             self.later_call_targets(instance, &definition, &args, range)?;
         }

@@ -291,6 +291,16 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "'middle'",
         ),
         (
+            format!("{THUMB}\nFROM penguins |> AGGREGATE layer(thumb(1, id => 'a'), thumb(2, id => 'b')) AS chart"),
+            "a `layer` of guide components alone has no plot that holds the guides",
+            "layer(thumb(1, id => 'a'), thumb(2, id => 'b'))",
+        ),
+        (
+            "CREATE TEMP COMPONENT ruler(spot FLOAT64 NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_symbol(x => x(spot, axis => TRUE), y => 0) AS chart; END;\nFROM penguins |> AGGREGATE layer(mark_symbol(x => body_mass_g, y => flipper_length_mm), ruler(1)) AS chart".to_string(),
+            "In ruler: a guide draws in the guide area of its plot as a control, without axes, so the position `x` of its view takes no `axis`",
+            "axis => TRUE",
+        ),
+        (
             format!("DECLARE n INT64;\n{MARKER}\nFROM one_row |> AGGREGATE layer(mark_text(text => 'x'), marker(&n, 1, orient => 'top')) AS chart"),
             "Component marker draws over the plot, so its call takes no `orient`",
             "orient => 'top'",
@@ -1417,5 +1427,71 @@ fn the_errors_of_the_parameters_of_any_type_stand_at_the_call_whose_types_give_t
             .map(|(m, a)| (m.as_str(), a.as_str()))
             .collect();
         assert_eq!(errors, [(message, at)], "{text}");
+    }
+}
+
+/// A rail over the range of its rows, with a thumb at its target, in the guide area of its plot.
+const RAIL: &str = "CREATE TEMP COMPONENT rail(
+    INOUT v FLOAT64,
+    col FLOAT64,
+    domain ARRAY<FLOAT64> DEFAULT NULL NOT AGGREGATE,
+)
+BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
+    |> EXTEND v AS thumb_at
+    |> AGGREGATE layer(
+        mark_rule(x => x(lo, scale => scale(domain => domain)), x2 => hi, y => value(0.5), id => 'track'),
+        mark_symbol(x => x(thumb_at, scale => scale(domain => domain)), y => value(0.5), id => 'thumb'),
+    ) AS chart;
+END;";
+
+#[test]
+fn a_filter_by_the_target_of_a_call_above_the_call_warns_when_its_view_fits_the_rows() {
+    let warnings = |query: &str| -> Vec<(String, String)> {
+        let text = format!("DECLARE least FLOAT64 DEFAULT 4000;\n{RAIL}\n{query}");
+        let analysis = pass::analysis(&text);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{query}: {:?}",
+            analysis.diagnostics
+        );
+        (analysis.warnings.iter())
+            .map(|warning| {
+                let range = std::ops::Range::<usize>::from(warning.range);
+                (warning.message.clone(), text[range].to_string())
+            })
+            .collect()
+    };
+    let call = "rail(&least, body_mass_g, id => 'mass')";
+    let plot = "mark_symbol(x => bill_length_mm, y => bill_depth_mm)";
+    assert_eq!(
+        warnings(&format!(
+            "FROM penguins |> WHERE body_mass_g >= least |> AGGREGATE layer({plot}, {call}) AS chart"
+        )),
+        [(
+            "this filter keeps the rows of the call of rail by `least`, which the call writes, so \
+             the scale that its view fits to the rows follows the filter as `least` moves"
+                .to_string(),
+            "body_mass_g >= least".to_string()
+        )]
+    );
+    // A call with a `domain`, a read of the target outside a filter, a function of the same
+    // name, and a filter in a query that the call's query reads, warn of nothing.
+    for query in [
+        format!(
+            "FROM penguins |> WHERE body_mass_g >= least |> AGGREGATE layer({plot}, rail(&least, body_mass_g, domain => [2000, 7000], id => 'mass')) AS chart"
+        ),
+        format!(
+            "FROM penguins |> EXTEND body_mass_g >= least AS kept |> AGGREGATE layer({plot}, {call}) AS chart"
+        ),
+        format!(
+            "FROM penguins |> WHERE body_mass_g >= LEAST(3000, 4000) |> AGGREGATE layer({plot}, {call}) AS chart"
+        ),
+        format!(
+            "FROM (FROM penguins |> WHERE body_mass_g >= least) |> AGGREGATE layer({plot}, {call}) AS chart"
+        ),
+    ] {
+        assert_eq!(warnings(&query), [], "{query}");
     }
 }
