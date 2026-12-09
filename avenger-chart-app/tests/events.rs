@@ -752,3 +752,29 @@ async fn a_click_on_a_mark_of_a_component_writes_its_qualified_id() {
         assert_eq!(row.plot_marks, texts(&[Some("one.points")]));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_holds_the_position_through_the_scales_of_a_mark_without_rows() {
+    let cars = cars();
+    let empty =
+        CartesianLayer::symbol(cars.slice(0, 0), SymbolMark::builder().x("weight").y("mpg"))
+            .id("empty");
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone()), empty]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let at = center(&app, 0);
+    send(&mut app, [moved(at)]).await;
+    let rows = events(&mut app);
+    let row = &rows[0];
+    assert_eq!(row.plot_marks, texts(&[Some("points"), Some("empty")]));
+    assert_eq!(row.inverted_texts.len(), 4);
+    assert_eq!(
+        number(&row.inverted_texts, 2),
+        number(&row.inverted_texts, 0)
+    );
+    assert_eq!(
+        number(&row.inverted_texts, 3),
+        number(&row.inverted_texts, 1)
+    );
+}
