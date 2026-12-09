@@ -730,8 +730,10 @@ impl Pass<'_> {
         name: &Named,
         qualifier: &TableReference,
     ) -> Option<(String, Expr)> {
+        // A body names its variables and its targets by their own names.
+        let wanted = self.instance_bound(&name.id);
         let declared = (self.variables.iter())
-            .find(|variable| variable.name.eq_ignore_ascii_case(&name.id))
+            .find(|variable| variable.name.eq_ignore_ascii_case(&wanted))
             .map(|variable| (variable.name.clone(), variable.ty.clone()));
         let Some((variable, ty)) = declared else {
             // The variable of a statement that waits has no type in this round.
@@ -785,7 +787,12 @@ impl Pass<'_> {
         let field = when(set, try_cast(log(events::VALUE_TEXT), ty))
             .end()
             .ok()?;
-        Some((variable, field))
+        // The field of a body's variable has the body's name of it.
+        let field_name = match self.instance {
+            Some(_) => name.id.clone(),
+            None => variable,
+        };
+        Some((field_name, field))
     }
 
     /// The path of `name` names a part of which the pass holds no record. In a round that is not

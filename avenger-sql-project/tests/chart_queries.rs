@@ -3009,6 +3009,59 @@ FROM host
     }
 }
 
+/// Two instances of a component whose timers write rows of the events: the body of each counts
+/// the rows of its own timer alone, by the body's name of its variable, and the script reads no
+/// row of a variable of an instance's own.
+#[tokio::test]
+async fn the_instances_of_a_component_each_read_the_rows_of_their_own_timer() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+DECLARE seen INT64;
+CREATE TEMP COMPONENT timer(OUT ticks INT64) BEGIN
+    DECLARE t INT64 DEFAULT 0;
+    SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
+    SET ticks = (FROM avenger.events |> WHERE type = 'set' AND variable = 't' |> AGGREGATE COUNT(*));
+    FROM one_row
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(t AS STRING)) AS chart;
+END;
+SET seen = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE COUNT(*));
+FROM one_row
+|> SELECT FORMAT('counts %d %d %d', IFNULL(a, -1), IFNULL(b, -1), IFNULL(seen, -1)) AS counts
+|> AGGREGATE vconcat(
+    timer(&a, id => 'one'),
+    timer(&b, id => 'two'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
+) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let counts = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("counts ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("counts 0 0 0")
+    );
+    assert!(!tick(&graph, 50).await);
+    for n in 1..=2_u64 {
+        assert!(tick(&graph, 50 + 1000 * n).await);
+        assert_eq!(scheduled(&graph, "one.t"), ScalarValue::from(n as i64));
+        let want = format!("counts {n} {n} 0");
+        assert_eq!(counts(first_chart(&graph).await), Some(want));
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
 /// A `SET` with a period first runs when its first period ends, and then at each tick where
 /// its period ends and at no run between: the counter adds one, and the chart that reads it is
 /// the chart of a run of the script with that value. The first tick of its graph does not run

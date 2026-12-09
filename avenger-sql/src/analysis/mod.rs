@@ -1542,6 +1542,8 @@ impl<'a> Round<'a> {
                     // The head reads the caller's names, those of the script.
                     pass.instance = None;
                     let planned = pass.instance_head(*instance);
+                    let rows = pass.instance_row_variables(*instance);
+                    pass.row_variables.extend(rows);
                     if pass.diagnostics.len() == errors {
                         let range = pass.instances[*instance].range();
                         (round.statements).extend(planned.into_iter().map(|plan| Statement {

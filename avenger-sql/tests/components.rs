@@ -388,3 +388,34 @@ async fn a_body_reads_the_fields_of_the_marks_of_its_view_by_their_own_ids() {
     let chart = chart(&text).await;
     assert_eq!(chart.resolve().tree.layers.len(), 2);
 }
+
+#[tokio::test]
+async fn a_body_reads_the_values_of_the_rows_of_its_variables_by_their_own_names() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+CREATE TEMP COMPONENT timer(OUT last INT64) BEGIN
+    DECLARE t INT64 DEFAULT 0;
+    SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
+    SET last = (
+        FROM avenger.events
+        |> WHERE type = 'set' AND variable = 't'
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT value.t
+    );
+    FROM one_row
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(t AS STRING)) AS chart;
+END;
+FROM one_row |> SELECT vconcat(timer(&a, id => 'one'), timer(&b, id => 'two')) AS chart";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let rows: Vec<String> = (analysis.event_variables.into_iter())
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(rows, ["one.t", "two.t"]);
+    chart(text).await;
+}
