@@ -25,6 +25,7 @@
 
 mod app;
 mod events;
+mod focus;
 mod scene;
 mod selections;
 mod state;

@@ -95,6 +95,12 @@ fn control(index: usize, widget: &EvaluatedWidget) -> Control<ChartAppState> {
 }
 
 impl ChartAppState {
+    /// The id of the widget that the slot `position` of the widgets tool draws.
+    pub(crate) fn slot_widget_id(&self, position: usize) -> Option<String> {
+        let (index, _) = self.controls.drawings.get(position)?;
+        Some(self.controls.widgets.get(*index)?.id.clone())
+    }
+
     /// The widgets of the last evaluation, with the rectangles of their drawings.
     pub fn widgets(&self) -> &[EvaluatedWidget] {
         &self.controls.widgets
@@ -264,7 +270,8 @@ pub(crate) fn widgets() -> Widgets<ChartAppState> {
     let mut tool = Widgets::new(WIDGET_SCENE, 3, |state: &ChartAppState, id: &str| {
         let position: usize = id.strip_prefix("widget slot ")?.parse().ok()?;
         state.controls.drawings.get(position).map(|(_, rect)| *rect)
-    });
+    })
+    .with_focus_host(crate::focus::Host);
     for position in 0..SLOTS {
         tool = tool.with(Slot {
             id: format!("widget slot {position}"),

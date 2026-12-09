@@ -26,6 +26,7 @@ use avenger_typst_label::LabelEngine;
 
 use crate::{
     events::Capture,
+    focus::KeyboardFocus,
     updates::{ChartUpdates, PreparedUpdate},
     widgets::WidgetControls,
 };
@@ -422,6 +423,10 @@ pub struct ChartAppState {
     pub(crate) preferences: Preferences,
     /// The rows of the events that the app captures for its host.
     pub(crate) capture: Capture,
+    /// What holds the keyboard focus of the chart.
+    pub(crate) keyboard: Option<KeyboardFocus>,
+    /// The focusable instances of the last evaluation, in the order of the Tab key.
+    pub(crate) stops: Vec<String>,
 }
 
 impl ChartAppState {
@@ -458,6 +463,8 @@ impl ChartAppState {
             controls: WidgetControls::default(),
             preferences: Preferences::default(),
             capture: Capture::default(),
+            keyboard: None,
+            stops: Vec::new(),
         })
     }
 

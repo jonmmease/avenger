@@ -110,6 +110,13 @@ impl AppBuild<ChartAppState> for ChartBuild {
         };
         state.min_width = min_width(state, width).map_err(app_error)?;
         state.plots = evaluated.plots;
+        state.stops = crate::focus::stops(&state.plots);
+        // An instance that the chart no longer draws loses the focus.
+        if let Some(crate::focus::KeyboardFocus::Instance(id)) = &state.keyboard {
+            if !state.stops.contains(id) {
+                state.keyboard = None;
+            }
+        }
         state.warnings = evaluated.warnings;
         state.controls.set(evaluated.widgets);
         selections::refocus(state);
