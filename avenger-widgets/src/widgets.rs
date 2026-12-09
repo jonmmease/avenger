@@ -13,6 +13,7 @@ use avenger_layout::{
 use avenger_scenegraph::marks::mark::SceneMark;
 use avenger_typst_label::LabelEngine;
 
+use crate::focus::FocusHost;
 use crate::style::WidgetStyle;
 use crate::widget::{Look, Placed, Widget, WidgetContext, WidgetError, WidgetEvent};
 
@@ -36,6 +37,8 @@ pub struct Widgets<State> {
     pub(crate) place: Place<State>,
     pub(crate) widgets: Vec<Arc<dyn ErasedWidget<State>>>,
     index: HashMap<String, usize>,
+    /// The app that keeps the focus, or `None` for a tool that keeps it in its own state.
+    pub(crate) host: Option<Arc<dyn FocusHost<State>>>,
 }
 
 impl<State> Widgets<State> {
@@ -54,6 +57,7 @@ impl<State> Clone for Widgets<State> {
             place: self.place.clone(),
             widgets: self.widgets.clone(),
             index: self.index.clone(),
+            host: self.host.clone(),
         }
     }
 }
@@ -74,7 +78,15 @@ impl<State: Send + Sync + 'static> Widgets<State> {
             place: Arc::new(place),
             widgets: Vec::new(),
             index: HashMap::new(),
+            host: None,
         }
+    }
+
+    /// Keep the focus in the app through `host`, so the widgets share one focus with the app's
+    /// other parts. Without a host, the tool keeps the focus of its widgets itself.
+    pub fn with_focus_host(mut self, host: impl FocusHost<State> + 'static) -> Self {
+        self.host = Some(Arc::new(host));
+        self
     }
 
     /// Add `widget` above the existing widgets.
