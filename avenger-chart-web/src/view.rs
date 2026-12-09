@@ -31,8 +31,9 @@ use serde_wasm_bindgen::{from_value, to_value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::{future_to_promise, spawn_local, JsFuture};
 use web_sys::{
-    AddEventListenerOptions, ClipboardEvent, Event, FocusOptions, HtmlCanvasElement, KeyboardEvent,
-    MouseEvent, PointerEvent, ResizeObserver, ResizeObserverEntry, TouchEvent, WheelEvent,
+    AddEventListenerOptions, ClipboardEvent, Event, FocusEvent, FocusOptions, HtmlCanvasElement,
+    KeyboardEvent, MouseEvent, Node, PointerEvent, ResizeObserver, ResizeObserverEntry, TouchEvent,
+    WheelEvent,
 };
 
 use crate::{
@@ -474,6 +475,11 @@ struct View {
     frame_requested: Cell<bool>,
     destroyed: Cell<bool>,
     touches: RefCell<Touches>,
+    /// The keys of the Tab key that moved the page's focus to the canvas, which the chart heard
+    /// pressed, and whose releases the canvas waits for.
+    entered: RefCell<Vec<&'static str>>,
+    /// Whether a press is focusing the canvas, whose `focus` event is no entry of the Tab key.
+    pressing: Cell<bool>,
     listeners: RefCell<Vec<Listener>>,
     observer: RefCell<Option<Observer>>,
 }
@@ -656,6 +662,8 @@ impl ChartView {
             frame_requested: Cell::new(false),
             destroyed: Cell::new(false),
             touches: RefCell::default(),
+            entered: RefCell::default(),
+            pressing: Cell::new(false),
             listeners: RefCell::default(),
             observer: RefCell::default(),
         });
@@ -1386,10 +1394,17 @@ fn listen(view: &Rc<View>) -> Result<(), JsValue> {
     on("keyup", true, |view, event| {
         key(view, event, ElementState::Released)
     })?;
-    on("focus", true, |view, _| {
-        push(view, Input::Event(WindowEvent::WindowFocused(true)))
+    on("focus", true, |view, event| {
+        push(view, Input::Event(WindowEvent::WindowFocused(true)));
+        enter(view, &event);
     })?;
     on("blur", true, |view, _| {
+        // The keys of an entry that the canvas loses before their releases are released.
+        for name in view.entered.take().into_iter().rev() {
+            if let Some(event) = input::key(name, ElementState::Released) {
+                push(view, Input::Event(event));
+            }
+        }
         push(view, Input::Event(WindowEvent::WindowFocused(false)))
     })?;
     on("paste", true, |view, event| {
@@ -1437,7 +1452,9 @@ fn pointer_down(view: &Rc<View>, event: Event) {
     // A press focuses the canvas, so the wheel and the keys reach the chart after it.
     let options = FocusOptions::new();
     options.set_prevent_scroll(true);
+    view.pressing.set(true);
     let _ = view.canvas.focus_with_options(&options);
+    view.pressing.set(false);
     pointer(view, &event, Touches::down, |pointer, at| {
         // The canvas keeps the pointer during a drag that leaves it, and the page selects no text.
         event.prevent_default();
@@ -1479,8 +1496,9 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
         return;
     };
     let name = keyboard.key();
-    // The chart keeps the Tab key when it moves the focus to an instance of the chart, and Space
-    // and the arrow keys while something in the chart has the focus, as of its last frame.
+    // The chart keeps the Tab key when it moves the focus to an instance or a widget of the
+    // chart, and Space and the arrow keys while something in the chart has the focus, as of its
+    // last frame.
     if state == ElementState::Pressed {
         let keys = view.state.borrow().keys;
         let kept = match name.as_str() {
@@ -1493,6 +1511,9 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
             event.prevent_default();
         }
     }
+    if state == ElementState::Released {
+        view.entered.borrow_mut().retain(|entered| *entered != name);
+    }
     if let Some(event) = input::key(&name, state) {
         push(view, Input::Event(event));
     }
@@ -1500,6 +1521,35 @@ fn key(view: &Rc<View>, event: Event, state: ElementState) {
     if name == "Escape" && state == ElementState::Pressed {
         let _ = view.canvas.blur();
     }
+}
+
+/// Gives the chart the press of the Tab key that moved the page's focus to the canvas, which the
+/// canvas never hears, since the key moved the focus before it: the browser shows the focus as
+/// the keyboard's with `:focus-visible`, which a press does not. The key is Shift and the Tab key
+/// when the element that lost the focus follows the canvas in the page. The browser gives the
+/// releases of the keys to the canvas after it.
+fn enter(view: &Rc<View>, event: &Event) {
+    // A press focuses the canvas itself, and the browser can show that focus as the keyboard's
+    // when the element before it showed its own.
+    if view.pressing.get() || !view.canvas.matches(":focus-visible").unwrap_or(false) {
+        return;
+    }
+    let from = (event.dyn_ref::<FocusEvent>())
+        .and_then(FocusEvent::related_target)
+        .and_then(|target| target.dyn_into::<Node>().ok());
+    let back = from.is_some_and(|from| {
+        view.canvas.compare_document_position(&from) & Node::DOCUMENT_POSITION_FOLLOWING != 0
+    });
+    let keys: &[&'static str] = match back {
+        true => &["Shift", "Tab"],
+        false => &["Tab"],
+    };
+    for name in keys {
+        if let Some(event) = input::key(name, ElementState::Pressed) {
+            push(view, Input::Event(event));
+        }
+    }
+    *view.entered.borrow_mut() = keys.to_vec();
 }
 
 /// The device pixels of the content box of an observer's entry, where the browser gives them.
