@@ -736,3 +736,96 @@ async fn a_row_holds_the_position_through_the_scales_of_a_mark_without_rows() {
         number(&row.inverted_texts, 1)
     );
 }
+
+/// A drag that starts on a mark of a guide keeps the guide: its rows hold the guide's marks and
+/// the position through the guide's scales, at the edge of the guide where the pointer leaves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drag_from_a_mark_of_a_guide_keeps_the_guide() {
+    let knobs = RecordBatch::try_from_iter([
+        (
+            "v",
+            Arc::new(Float64Array::from(vec![2.0, 10.0])) as ArrayRef,
+        ),
+        (
+            "y",
+            Arc::new(Float64Array::from(vec![0.0, 0.0])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let guide = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+        knobs.clone(),
+        SymbolMark::builder().x("v").y("y"),
+    )
+    .id("knob")]))
+    .build()
+    .unwrap()
+    .as_guide(avenger_chart::proto::Side::Bottom);
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(Plot::cartesian([points(cars())])),
+        NodeBuilder::from(guide),
+    ]))
+    .build()
+    .unwrap();
+    let mut app = capturing(chart).await;
+    let plots = app.state().plots();
+    assert_eq!(plots.len(), 2);
+    let [host_left, host_top, host_width, host_height] = plots[0].rect;
+    let [left, top, width, height] = plots[1].rect;
+    // The guide stands under the plot, along its length.
+    assert!(
+        top >= host_top + host_height,
+        "{top} under {host_top} + {host_height}"
+    );
+    assert_eq!((left, width), (host_left, host_width));
+    let [x, y] = plots[1]
+        .coords
+        .pixels([&knobs.column(0).slice(0, 1), &knobs.column(1).slice(0, 1)])
+        .unwrap();
+    let knob = [left + x.value(0), top + y.value(0)];
+    // Past the right end of the guide, and up in the plot.
+    let past = [left + width + 30.0, host_top + 10.0];
+    send(
+        &mut app,
+        [
+            moved(knob),
+            mouse(ElementState::Pressed),
+            moved(past),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(
+        types_of(&rows[..4]),
+        [
+            types::CURSOR_MOVED,
+            types::MOUSE_DOWN,
+            types::CURSOR_MOVED,
+            types::MOUSE_UP
+        ]
+    );
+    assert_eq!(rows[1].mark_id.as_deref(), Some("knob"));
+    for row in &rows[1..4] {
+        assert_eq!(row.plot_marks, texts(&[Some("knob")]));
+    }
+    // The pointer is over the plot, and the row has the right edge of the guide, at the end of
+    // its scale of `x`, past the knob at 10.
+    assert_eq!(rows[2].px, Some(f64::from(past[0])));
+    assert_eq!(rows[2].mark_id, None);
+    let end = number(&rows[2].inverted_texts, 0);
+    assert!(end >= 10.0, "{end}");
+    let right = plots_x_end(&app, height);
+    assert!((end - right).abs() < 1e-6, "{end} and {right}");
+}
+
+/// The value of the guide's scale of `x` at its right edge, in the middle of its height.
+fn plots_x_end(app: &AvengerApp<ChartAppState>, height: f32) -> f64 {
+    let guide = &app.state().plots()[1];
+    let position = guide.layers.first().and_then(|layer| {
+        let projection = layer.coords.projection();
+        let position = projection.position([guide.rect[2], height / 2.0])?;
+        let datum = layer.coords.datum(0, position[0])?;
+        Some(datum.as_any().downcast_ref::<Float64Array>()?.value(0))
+    });
+    position.expect("a number at the right edge")
+}
