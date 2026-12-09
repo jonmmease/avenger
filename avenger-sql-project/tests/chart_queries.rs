@@ -5069,150 +5069,445 @@ FROM events
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
-/// A slider whose arrow keys step its value while it has the focus, kept inside the domain of
-/// its track that the events record: keys before any press step from the value before, a press
-/// starts the gesture again, and presses past an end count.
-#[tokio::test]
-async fn the_arrow_keys_of_a_focused_slider_step_its_value_inside_the_domain_of_its_track() {
-    use avenger_chart::events::{frame, types, Event};
-    let text = "DECLARE least FLOAT64 DEFAULT 2;
-CREATE TEMP COMPONENT value_slider(
+/// A slider of a variable, as a component, with the gestures of the built-in slider: a press on
+/// its track or its thumb sets the value at the pointer, a drag moves it, and Escape or a canceled
+/// press restores the value from before the drag. The arrow keys move it by one step, Page Up and
+/// Page Down by ten, and Home and End to the ends, each press inside the ends. Without a step, a
+/// key step is one hundredth of the domain. A value snaps to the start of the domain, each step
+/// after it, or its end. The thumb shades while the pointer is over it and while a drag holds
+/// it, and a focus ring stands around it while it has the focus from the keyboard. Two marks
+/// without paint at the ends of the track give the domain room for the thumb, so the track stays
+/// inset by the same distance wherever the thumb stands.
+const VALUE_SLIDER: &str = "CREATE TEMP COMPONENT value_slider(
   INOUT v FLOAT64,
   col FLOAT64,
   step FLOAT64 DEFAULT NULL NOT AGGREGATE,
-  domain ARRAY<FLOAT64> DEFAULT NULL NOT AGGREGATE
+  domain ARRAY<FLOAT64> DEFAULT NULL NOT AGGREGATE,
+  title STRING DEFAULT NULL NOT AGGREGATE,
+  readout BOOL DEFAULT FALSE NOT AGGREGATE,
+  width FLOAT64 DEFAULT 200 NOT AGGREGATE
 )
 OPTIONS (focusable = TRUE)
 BEGIN
-  SET v = IFNULL((
-    FROM avenger.events AS e
-    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'key_press')
-    |> EXTEND e.domain.track.x[SAFE_OFFSET(0)] AS shown_low, e.domain.track.x[SAFE_OFFSET(1)] AS shown_high
-    |> MATCH_RECOGNIZE(
-         ORDER BY seq
-         MEASURES
-           max(seq) AS latest,
-           COALESCE(last(move.inverted.track.x), any_value(press.inverted.track.x)) AS pointed,
-           COUNT(up.seq) - COUNT(down.seq) AS net,
-           MIN(shown_low) AS low,
-           MAX(shown_high) AS high
-         PATTERN (press move* release? (up | down | other)* | (up | down | other)+)
-         DEFINE
-           press AS type = 'mouse_down' AND mark_id IN ('track', 'thumb'),
-           move AS type = 'cursor_moved',
-           release AS type = 'mouse_up',
-           up AS key = 'ArrowRight',
-           down AS key = 'ArrowLeft',
-           other AS NOT IFNULL(type = 'mouse_down' AND mark_id IN ('track', 'thumb'), FALSE)
-       )
-    |> ORDER BY latest DESC
+  DECLARE dragging BOOL DEFAULT FALSE;
+  DECLARE hovered BOOL DEFAULT FALSE;
+  DECLARE ring BOOL DEFAULT FALSE;
+  SET (v, dragging) = (
+    FROM one_row
+    |> WITH RECURSIVE
+      gestures AS (
+        FROM avenger.events AS e
+        |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up', 'mouse_cancel', 'key_press')
+        |> EXTEND
+             IFNULL(domain[SAFE_OFFSET(0)], e.domain.track.x[SAFE_OFFSET(0)]) AS low,
+             IFNULL(domain[SAFE_OFFSET(1)], e.domain.track.x[SAFE_OFFSET(1)]) AS high
+        |> MATCH_RECOGNIZE(
+             ORDER BY seq
+             MEASURES
+               MIN(seq) AS began,
+               COUNT(press.seq) AS presses,
+               COUNT(cancel.seq) AS cancels,
+               COUNT(release.seq) AS releases,
+               COALESCE(last(move.inverted.track.x), any_value(press.inverted.track.x)) AS pointed,
+               any_value(moving.key) AS pressed,
+               MAX(low) AS low,
+               MAX(high) AS high
+             PATTERN (press move* (cancel move* release? | release)? | moving | stray)
+             DEFINE
+               press AS type = 'mouse_down' AND button = 'left'
+                 AND mark_id IN ('track', 'fill', 'thumb'),
+               move AS type = 'cursor_moved',
+               release AS type = 'mouse_up',
+               cancel AS type = 'mouse_cancel' OR key = 'Escape',
+               moving AS key IN (
+                 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'),
+               stray AS TRUE
+           )
+        |> EXTEND MAX(began) OVER () AS latest
+        |> WHERE (presses > 0 AND cancels = 0) OR pressed IS NOT NULL
+      ),
+      bounds AS (
+        FROM gestures
+        |> WHERE low IS NOT NULL
+        |> ORDER BY began DESC
+        |> LIMIT 1
+        |> SELECT low, high
+      ),
+      anchor AS (
+        FROM gestures
+        |> WHERE presses > 0 OR pressed IN ('Home', 'End')
+        |> ORDER BY began DESC
+        |> LIMIT 1
+        |> SELECT began, pointed, pressed, presses > 0 AND releases = 0 AND began = latest AS holds
+      ),
+      runs AS (
+        FROM gestures
+        |> WHERE pressed NOT IN ('Home', 'End') AND began > IFNULL((FROM anchor |> SELECT began), 0)
+        |> EXTEND CASE pressed
+             WHEN 'PageUp' THEN 10 WHEN 'PageDown' THEN -10
+             WHEN 'ArrowRight' THEN 1 WHEN 'ArrowUp' THEN 1 ELSE -1 END AS delta
+        |> EXTEND IFNULL(SIGN(delta) != LAG(SIGN(delta)) OVER (ORDER BY began), TRUE) AS turns
+        |> EXTEND SUM(IF(turns, 1, 0)) OVER (ORDER BY began) AS n
+        |> AGGREGATE SUM(delta) AS delta GROUP BY n
+      ),
+      start AS (
+        FROM one_row
+        |> LEFT JOIN bounds ON TRUE
+        |> LEFT JOIN anchor ON TRUE
+        |> EXTEND
+             IFNULL(step > 0, FALSE) AS stepped,
+             IF(IFNULL(step > 0, FALSE), step, (high - low) / 100) AS unit,
+             COALESCE(CASE pressed WHEN 'Home' THEN low WHEN 'End' THEN high END, pointed, v) AS x0,
+             anchor.began IS NOT NULL OR (FROM runs |> AGGREGATE COUNT(*)) > 0 AS moved,
+             IFNULL(holds, FALSE) AS held
+        |> EXTEND FLOOR((high - low) / unit) AS whole, GREATEST(low, LEAST(high, x0)) AS clamped
+        |> EXTEND
+             IF(stepped, whole + IF(low + whole * unit < high - unit * 1e-9, 1, 0), 100) AS last,
+             low + FLOOR((clamped - low) / unit) * unit AS lower
+        |> EXTEND IF(
+             stepped AND clamped - lower >= LEAST(lower + unit, high) - clamped,
+             LEAST(lower + unit, high),
+             IF(stepped, lower, clamped)) AS snapped
+        |> EXTEND IF(
+             stepped AND snapped >= high, last, IF(stepped, ROUND((snapped - low) / unit), (snapped - low) / unit)) AS p0
+      ),
+      walk AS (
+        FROM start
+        |> SELECT 0 AS n, p0 AS p
+        |> UNION ALL (
+             FROM walk
+             |> JOIN runs ON runs.n = walk.n + 1
+             |> CROSS JOIN start
+             |> SELECT walk.n + 1 AS n, GREATEST(0, LEAST(start.last, walk.p + runs.delta)) AS p
+           )
+      )
+    |> CROSS JOIN start
+    |> CROSS JOIN (FROM walk |> ORDER BY n DESC |> LIMIT 1 |> SELECT p)
+    |> SELECT AS STRUCT
+         CASE
+           WHEN NOT moved THEN v
+           WHEN low IS NULL THEN x0
+           WHEN stepped AND p > whole THEN high
+           ELSE low + p * unit
+         END,
+         held
+  );
+  SET hovered = IFNULL((
+    FROM avenger.events
+    |> WHERE type IN ('cursor_moved', 'cursor_left')
+    |> ORDER BY seq DESC
     |> LIMIT 1
-    |> EXTEND IFNULL(IF(step IS NULL, pointed, ROUND(pointed / step) * step), v) + net * IFNULL(step, 0) AS moved
-    |> SELECT IF(low IS NULL, moved, GREATEST(low, LEAST(high, moved)))
-  ), v);
+    |> SELECT type = 'cursor_moved' AND IFNULL(mark_id = 'thumb', FALSE)
+  ), FALSE);
+  SET ring = IFNULL((
+    FROM avenger.events
+    |> WHERE type IN ('focus', 'blur', 'key_press')
+    |> AGGREGATE
+         MAX(IF(type = 'focus', seq, NULL)) AS focused_at,
+         MAX(IF(type = 'blur', seq, NULL)) AS blurred_at,
+         MAX(IF(type = 'focus' AND key = 'Tab', seq, NULL)) AS tabbed_at,
+         MAX(IF(type = 'key_press', seq, NULL)) AS pressed_at
+    |> SELECT focused_at > IFNULL(blurred_at, 0)
+         AND (tabbed_at = focused_at OR pressed_at > focused_at)
+  ), FALSE);
   FROM GROUP ROWS
   |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
-  |> EXTEND v AS thumb_at
+  |> EXTEND IFNULL(domain[SAFE_OFFSET(0)], lo) AS low, IFNULL(domain[SAFE_OFFSET(1)], hi) AS high
+  |> EXTEND
+       GREATEST(low, LEAST(high, IFNULL(v, low))) AS thumb_at,
+       IFNULL(step, (high - low) / 100) AS unit,
+       IF(title IS NULL AND NOT readout, 0.5, 0.3) AS rail
+  |> EXTEND
+       CASE WHEN dragging THEN '#dbdee6' WHEN hovered THEN '#ebedf2' ELSE '#f7f7fa' END AS shade,
+       IF(ring, 1.0, 0.0) AS ring_opacity,
+       IF(readout, FORMAT('%.*f', CASE
+         WHEN ABS(unit - ROUND(unit)) < 1e-9 THEN 0
+         WHEN ABS(unit * 10 - ROUND(unit * 10)) < 1e-9 THEN 1
+         WHEN ABS(unit * 100 - ROUND(unit * 100)) < 1e-9 THEN 2
+         ELSE 3 END, thumb_at), '') AS readout_text
   |> AGGREGATE layer(
-       mark_rule(
-         x => x(IFNULL(domain[SAFE_OFFSET(0)], lo), scale => scale(domain => domain)),
-         x2 => IFNULL(domain[SAFE_OFFSET(1)], hi),
-         y => value(0.5),
-         id => 'track',
-       ),
        mark_symbol(
-         x => x(thumb_at, scale => scale(domain => domain)),
-         y => value(0.5),
-         id => 'thumb',
-       ),
-       height => 40,
+         x => x(low, scale => scale(zero => FALSE, nice => FALSE)), y => value(rail), size => 400,
+         opacity => 0, interactive => FALSE, id => 'start'),
+       mark_symbol(
+         x => high, y => value(rail), size => 400, opacity => 0, interactive => FALSE, id => 'end'),
+       mark_rule(
+         x => low, x2 => high, y => value(rail),
+         stroke => '#999ea8', stroke_width => 4, id => 'track'),
+       mark_rule(
+         x => low, x2 => thumb_at, y => value(rail),
+         stroke => '#296bd9', stroke_width => 4, id => 'fill'),
+       mark_symbol(
+         x => thumb_at, y => value(rail), size => 400, fill_opacity => 0, stroke => '#296bd9',
+         stroke_width => 2, opacity => value(ring_opacity), interactive => FALSE, id => 'ring'),
+       mark_symbol(
+         x => thumb_at, y => value(rail), size => 196, fill => value(shade), fill_opacity => 1,
+         stroke => '#999ea8', stroke_width => 1, id => 'thumb'),
+       mark_text(
+         text => IFNULL(title, ''), x => value(0), y => value(1), align => 'left', baseline => 'top',
+         fill => '#212429', size => 13, interactive => FALSE, id => 'title'),
+       mark_text(
+         text => readout_text, x => value(1), y => value(1), align => 'right', baseline => 'top',
+         fill => '#212429', size => 13, interactive => FALSE, id => 'readout'),
+       width => width,
+       height => IF(title IS NULL AND NOT readout, 24, 44),
      ) AS chart;
-END;
+END;";
+
+/// The live graph of a chart of `events` whose plot holds the slider `mass` over `least`, which
+/// starts at 2, with the arguments `args`.
+async fn slider_graph(args: &str) -> avenger_query_graph::chart_graph::ChartGraph {
+    let text = format!(
+        "DECLARE least FLOAT64 DEFAULT 2;
+{VALUE_SLIDER}
 FROM events
 |> AGGREGATE layer(
     mark_bar(x => k, y => SUM(v)),
-    value_slider(&least, CAST(v AS FLOAT64), step => 1, domain => [0.0, 10.0], id => 'mass'),
-   ) AS chart";
+    value_slider(&least, CAST(v AS FLOAT64), {args}, id => 'mass'),
+   ) AS chart"
+    );
     let (_root, project) = one_partition().await;
-    let queries = [project.run_chart(CHART, text).await.unwrap()];
-    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    // The value of the thumb.
-    let thumb = |bytes: Vec<u8>| {
-        use datafusion::arrow::util::display::array_value_to_string as text;
-        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
-        let resolved = chart.resolve();
-        let layer = (resolved.tree.layers.iter())
-            .find(|layer| layer.identity.name() == "mass.thumb")
-            .expect("the thumb");
-        text(layer.table.column_by_name("thumb_at").unwrap(), 0).unwrap()
-    };
-    let marks = || {
-        vec![
-            Some("mass.track".to_string()),
-            Some("mass.thumb".to_string()),
-        ]
-    };
-    let domains = || {
-        let domain = Some(vec![Some("0.0".to_string()), Some("10.0".to_string())]);
-        vec![domain.clone(), None, domain, None]
-    };
-    let mut seq = 0;
-    let mut ts = || {
-        seq += 1;
-        seq * 16_667
-    };
-    // A key press, with the focus on `focused`, which holds the domains of the slider's plot
-    // when the slider has the focus.
-    let mut key = |name: &str, focused: &str| {
-        let on = focused == "mass";
-        Event {
-            ts: ts(),
-            ty: types::KEY_PRESS.to_string(),
-            key: Some(name.to_string()),
-            focused: Some(focused.to_string()),
-            domain_marks: if on { marks() } else { Vec::new() },
-            domain_texts: if on { domains() } else { Vec::new() },
-            ..Event::default()
-        }
-    };
-    let right = || "ArrowRight";
-    let mut frames = vec![
-        // Keys before any press step from the value before, and a key with the focus elsewhere
-        // reaches no body of the slider.
-        frame(&[key(right(), "mass")]),
-        frame(&[key(right(), "other")]),
-    ];
-    // A press on the track at 4.2 starts the gesture again, at the step 4.
-    let press = Event {
-        ts: 1_000_000,
-        ty: types::MOUSE_DOWN.to_string(),
-        px: Some(42.0),
-        py: Some(300.0),
-        mark_id: Some("mass.track".to_string()),
-        instance: Some(0),
-        plot_marks: marks(),
-        inverted_texts: (0..2)
-            .flat_map(|_| [Some("4.2".to_string()), Some("0.5".to_string())])
-            .collect(),
-        domain_marks: marks(),
-        domain_texts: domains(),
-        ..Event::default()
-    };
-    frames.push(frame(&[press]));
-    let mut after = Vec::new();
-    for _ in 0..3 {
-        after.push(key(right(), "mass"));
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    ChartQuery::chart_graph_of(&queries).unwrap()
+}
+
+/// The text of the column `column` in the first row of the layer of the mark `mark` of `bytes`.
+fn slider_field(bytes: &[u8], mark: &str, column: &str) -> String {
+    use datafusion::arrow::util::display::array_value_to_string as text;
+    let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
+    let resolved = chart.resolve();
+    let layer = (resolved.tree.layers.iter())
+        .find(|layer| layer.identity.name() == format!("mass.{mark}"))
+        .unwrap_or_else(|| panic!("the mark {mark}"));
+    let values = (layer.table.column_by_name(column))
+        .unwrap_or_else(|| panic!("{column} in {:?}", layer.table.schema()));
+    text(values, 0).unwrap()
+}
+
+/// The events of a slider `mass` over the domain `[low, high]`, in order, each a frame of its own
+/// unless a test groups them.
+struct SliderEvents {
+    seq: i64,
+    domain: [f64; 2],
+}
+
+impl SliderEvents {
+    fn new(domain: [f64; 2]) -> Self {
+        Self { seq: 0, domain }
     }
-    frames.push(frame(&after));
-    // Ten more presses pass the end, and one press of the left key keeps the value there.
-    let mut past: Vec<Event> = (0..10).map(|_| key(right(), "mass")).collect();
-    past.push(key("ArrowLeft", "mass"));
-    frames.push(frame(&past));
-    assert_eq!(thumb(first_chart(&graph).await), "2.0");
-    let expected = ["3.0", "3.0", "4.0", "7.0", "10.0"];
-    for (frame, expected) in frames.into_iter().zip(expected) {
-        graph.push(frame).await.unwrap();
-        assert_eq!(thumb(first_chart(&graph).await), expected);
+
+    fn event(&mut self, ty: &str) -> avenger_chart::events::Event {
+        self.seq += 1;
+        avenger_chart::events::Event {
+            ts: self.seq * 16_667,
+            ty: ty.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// The domains of the track, as the plot of the slider records them.
+    fn domains(&self) -> (Vec<Option<String>>, Vec<Option<Vec<Option<String>>>>) {
+        let domain = self.domain.map(|end| Some(format!("{end:?}"))).to_vec();
+        (
+            vec![Some("mass.track".to_string())],
+            vec![Some(domain), None],
+        )
+    }
+
+    /// A press of the key `key`, with the focus on `focused`.
+    fn key(&mut self, key: &str, focused: &str) -> avenger_chart::events::Event {
+        let (domain_marks, domain_texts) = match focused == "mass" {
+            true => self.domains(),
+            false => Default::default(),
+        };
+        avenger_chart::events::Event {
+            key: Some(key.to_string()),
+            focused: Some(focused.to_string()),
+            domain_marks,
+            domain_texts,
+            ..self.event(avenger_chart::events::types::KEY_PRESS)
+        }
+    }
+
+    /// An event of the pointer at the value `x` along the track, on the mark `mark` of the slider.
+    fn pointer(&mut self, ty: &str, x: f64, mark: Option<&str>) -> avenger_chart::events::Event {
+        let (domain_marks, domain_texts) = self.domains();
+        avenger_chart::events::Event {
+            button: (ty != avenger_chart::events::types::CURSOR_MOVED).then(|| "left".to_string()),
+            px: Some(42.0),
+            py: Some(300.0),
+            mark_id: mark.map(|mark| format!("mass.{mark}")),
+            instance: mark.map(|_| 0),
+            plot_marks: vec![Some("mass.track".to_string())],
+            inverted_texts: vec![Some(format!("{x:?}")), Some("0.5".to_string())],
+            domain_marks,
+            domain_texts,
+            ..self.event(ty)
+        }
+    }
+
+    fn press(&mut self, x: f64, mark: &str) -> avenger_chart::events::Event {
+        self.pointer(avenger_chart::events::types::MOUSE_DOWN, x, Some(mark))
+    }
+
+    fn move_to(&mut self, x: f64) -> avenger_chart::events::Event {
+        self.pointer(avenger_chart::events::types::CURSOR_MOVED, x, None)
+    }
+
+    fn release(&mut self, x: f64) -> avenger_chart::events::Event {
+        self.pointer(avenger_chart::events::types::MOUSE_UP, x, None)
+    }
+}
+
+/// Pushes each frame of `frames` to `graph`, and checks the value of the thumb after each against
+/// `expected`, within a millionth.
+async fn push_slider(
+    graph: &avenger_query_graph::chart_graph::ChartGraph,
+    frames: Vec<Vec<avenger_chart::events::Event>>,
+    expected: &[f64],
+) {
+    assert_eq!(frames.len(), expected.len());
+    for (index, (events, expected)) in frames.into_iter().zip(expected).enumerate() {
+        graph
+            .push(avenger_chart::events::frame(&events))
+            .await
+            .unwrap();
+        let at: f64 = slider_field(&first_chart(graph).await, "thumb", "thumb_at")
+            .parse()
+            .unwrap();
+        assert!(
+            (at - expected).abs() < 1e-6,
+            "frame {index}: {at} for {expected}"
+        );
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// The keys of a focused slider move its value one step at a time, inside its domain at each
+/// press: keys before any press step from the value before, a press starts from the pointer, Page
+/// Up and Page Down move ten steps, and Home and End go to the ends.
+#[tokio::test]
+async fn the_keys_of_a_focused_slider_step_its_value_inside_its_domain_at_each_press() {
+    let graph = slider_graph("step => 1, domain => [0.0, 10.0], readout => TRUE").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    assert_eq!(
+        slider_field(&first_chart(&graph).await, "thumb", "thumb_at"),
+        "2.0"
+    );
+    let right = |events: &mut SliderEvents| events.key("ArrowRight", "mass");
+    let frames = vec![
+        // A key with the focus elsewhere reaches no body of the slider.
+        vec![right(&mut events)],
+        vec![events.key("ArrowRight", "other")],
+        vec![events.press(4.2, "track"), events.release(4.2)],
+        (0..3).map(|_| right(&mut events)).collect(),
+        // Ten presses past the end hold at the end, so the left key leaves it.
+        {
+            let mut past: Vec<_> = (0..10).map(|_| right(&mut events)).collect();
+            past.push(events.key("ArrowLeft", "mass"));
+            past
+        },
+        vec![events.key("PageDown", "mass")],
+        vec![events.key("End", "mass")],
+        vec![
+            events.key("PageDown", "mass"),
+            events.key("ArrowUp", "mass"),
+        ],
+        vec![events.key("Home", "mass"), events.key("ArrowDown", "mass")],
+    ];
+    push_slider(
+        &graph,
+        frames,
+        &[3.0, 3.0, 4.0, 7.0, 9.0, 0.0, 10.0, 1.0, 0.0],
+    )
+    .await;
+    assert_eq!(
+        slider_field(&first_chart(&graph).await, "readout", "readout_text"),
+        "0"
+    );
+}
+
+/// A drag of a slider sets the value at the pointer, snapped to the steps from the start of its
+/// domain, and Escape or a canceled press restores the value from before the drag, which the moves
+/// after it leave.
+#[tokio::test]
+async fn a_drag_of_a_slider_snaps_from_its_start_and_escape_restores_the_value_before_it() {
+    use avenger_chart::events::types;
+    let graph = slider_graph("step => 1, domain => [0.5, 10.0]").await;
+    let mut events = SliderEvents::new([0.5, 10.0]);
+    let mut cancel = events.event(types::MOUSE_CANCEL);
+    cancel.button = Some("left".to_string());
+    let frames = vec![
+        // 2.2 snaps to 2.5, the nearest of 0.5 and each step after it.
+        vec![events.press(2.2, "thumb")],
+        vec![events.move_to(6.9)],
+        vec![events.release(6.9)],
+        vec![events.press(1.2, "track"), events.move_to(3.1)],
+        vec![events.key("Escape", "mass"), events.move_to(9.0)],
+        vec![events.release(9.0)],
+        vec![events.press(4.0, "track"), events.move_to(5.0), cancel],
+        // The last step stops at the end, 10, and the left key goes back to 9.5.
+        vec![events.key("End", "mass"), events.key("ArrowLeft", "mass")],
+    ];
+    push_slider(&graph, frames, &[2.5, 6.5, 6.5, 3.5, 6.5, 6.5, 6.5, 9.5]).await;
+}
+
+/// A slider without a step moves by its pointer exactly, and its keys by a hundredth of its domain.
+#[tokio::test]
+async fn a_slider_without_a_step_moves_its_keys_by_a_hundredth_of_its_domain() {
+    let graph = slider_graph("domain => [0.0, 10.0]").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    let frames = vec![
+        vec![events.press(4.37, "track"), events.release(4.37)],
+        vec![events.key("ArrowRight", "mass")],
+        vec![events.key("PageUp", "mass")],
+        vec![events.key("End", "mass"), events.key("ArrowRight", "mass")],
+    ];
+    push_slider(&graph, frames, &[4.37, 4.47, 5.47, 10.0]).await;
+}
+
+/// The thumb of a slider shades while the pointer is over it and while a drag holds it, and its
+/// focus ring shows while it has the focus from the Tab key, or from a press once a key moves it.
+#[tokio::test]
+async fn the_thumb_of_a_slider_shades_for_the_pointer_and_rings_for_the_keyboard_focus() {
+    use avenger_chart::events::types;
+    let graph = slider_graph("step => 1, domain => [0.0, 10.0]").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    let mut over = events.move_to(2.0);
+    over.mark_id = Some("mass.thumb".to_string());
+    let mut tab = events.event(types::FOCUS);
+    tab.mark_id = Some("mass".to_string());
+    tab.key = Some("Tab".to_string());
+    let mut blur = events.event(types::BLUR);
+    blur.mark_id = Some("mass".to_string());
+    let mut pressed = events.event(types::FOCUS);
+    pressed.mark_id = Some("mass".to_string());
+    let left = events.event(types::CURSOR_LEFT);
+    let steps = [
+        (vec![over], "#ebedf2", "0.0"),
+        (vec![left], "#f7f7fa", "0.0"),
+        (vec![tab], "#f7f7fa", "1.0"),
+        (vec![blur], "#f7f7fa", "0.0"),
+        (vec![pressed, events.press(3.0, "thumb")], "#dbdee6", "0.0"),
+        (vec![events.release(3.0)], "#f7f7fa", "0.0"),
+        (vec![events.key("ArrowRight", "mass")], "#f7f7fa", "1.0"),
+    ];
+    for (index, (frame, shade, ring)) in steps.into_iter().enumerate() {
+        graph
+            .push(avenger_chart::events::frame(&frame))
+            .await
+            .unwrap();
+        let chart = first_chart(&graph).await;
+        assert_eq!(
+            slider_field(&chart, "thumb", "shade"),
+            shade,
+            "frame {index}"
+        );
+        assert_eq!(
+            slider_field(&chart, "ring", "ring_opacity"),
+            ring,
+            "frame {index}"
+        );
     }
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
