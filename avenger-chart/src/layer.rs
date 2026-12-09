@@ -217,6 +217,14 @@ impl<'a> LayerRef<'a> {
         }
         .unwrap_or(true)
     }
+    /// The id of the instance of a component whose view holds the layer's mark, or empty.
+    pub fn component(self) -> &'a str {
+        match self {
+            Self::Cartesian(layer) => &layer.component,
+            Self::Polar(layer) => &layer.component,
+            Self::Geo(layer) => &layer.component,
+        }
+    }
 
     /// The columns that identify one instance of the layer's mark.
     pub fn keys(self) -> &'a [String] {
