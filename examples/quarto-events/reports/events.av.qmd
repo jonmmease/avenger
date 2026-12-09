@@ -193,6 +193,7 @@ CREATE TEMP COMPONENT box_annotator(
     accent STRING DEFAULT 'orange' NOT AGGREGATE,
 ) OPTIONS (
     placement = 'plot',
+    focusable = TRUE,
     description = 'Rectangles drawn, moved, resized, and deleted on the plot of a layer',
 )
 BEGIN
