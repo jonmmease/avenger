@@ -114,7 +114,7 @@ const LINES: &[Element] = &[Mark, Tick, Rule, Grid];
 const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
 const BOXES: &[Element] = &[Chart, Plot, Legend, Attribution, Widget];
 /// The nodes that can have keyboard focus, which draw a focus ring.
-const FOCUS: &[Element] = &[Widget];
+const FOCUS: &[Element] = &[Widget, Component];
 const MARK: &[Element] = &[Mark];
 const PLOT: &[Element] = &[Plot];
 const SCALE: &[Element] = &[Scale];
@@ -288,8 +288,9 @@ properties! {
     BorderStyle = "border-style", false, LINE_STYLE, "none", BOXES;
     BorderColor = "border-color", false, Syntax::Color, "currentColor", BOXES;
     BorderRadius = "border-radius", false, SIZE, "0", BOXES;
-    // The focus ring of a widget, which applies only through `:focus-visible`. `auto` keeps the
-    // widget's own style and color.
+    // The focus ring of a widget or of a focusable instance of a component, which applies only
+    // through `:focus-visible`. `auto` keeps the widget's own style and color, and the ring of an
+    // instance takes the widgets' ring.
     OutlineWidth = "outline-width", false, SIZE, "2", FOCUS;
     OutlineStyle = "outline-style", false, Syntax::Keywords(&["auto", "none", "solid"]), "auto", FOCUS;
     OutlineColor = "outline-color", false, Syntax::Any(&[Syntax::Keywords(&["auto"]), Syntax::Color]), "auto", FOCUS;
