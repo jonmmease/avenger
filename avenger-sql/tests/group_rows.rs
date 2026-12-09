@@ -382,6 +382,15 @@ async fn an_aggregate_function_reads_the_rows_of_its_call() {
                 .to_string(),
             vec!["sp t", "A 3", "B 8"],
         ),
+        // A bin without an extent, whose extent is of the rows of each group.
+        (
+            "CREATE TEMP AGGREGATE FUNCTION spans(v INT64) AS (\
+             (FROM GROUP ROWS |> EXTEND bin(v, maxbins => 2) OVER () AS b \
+              |> AGGREGATE CAST(MIN(b.start) AS INT64))); \
+             FROM sales |> AGGREGATE spans(m) AS low, MIN(m) AS least GROUP BY sp"
+                .to_string(),
+            vec!["sp low least", "A 1 1", "B 3 3"],
+        ),
     ] {
         check(&text, &want).await;
     }
