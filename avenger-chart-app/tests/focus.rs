@@ -432,4 +432,10 @@ async fn the_chart_keeps_the_tab_key_from_its_page_while_a_widget_is_next() {
     assert_eq!(kept(&app), (true, false, true));
     send(&mut app, [tab()]).await;
     assert_eq!(kept(&app), (false, true, true));
+    // A canvas that loses the focus takes it from the widget, so the Tab key starts again at
+    // the first widget.
+    send(&mut app, [WindowEvent::WindowFocused(false)]).await;
+    assert_eq!(kept(&app), (true, true, false));
+    send(&mut app, [WindowEvent::WindowFocused(true), tab()]).await;
+    assert_eq!(kept(&app), (true, false, true));
 }

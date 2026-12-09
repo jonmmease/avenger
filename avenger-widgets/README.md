@@ -82,8 +82,9 @@ The tool routes each event to at most one widget:
 - The focused widget's copy text, such as a text input's selection, becomes the app's copy
   text, which the host copies on Cmd+C or Ctrl+C. A focused text input owns copy and cut, even
   without a selection, over other tools' selections, such as a text selection scene's.
-- Window focus loss sends `Cancel` to the focused widget to clear held-key state. The widget
-  keeps its keyboard focus.
+- Window focus loss sends `Cancel` to the focused widget to clear held-key state, and then
+  `Blur`, so the widget loses its keyboard focus, and the Tab key starts again at the first or
+  the last widget.
 
 Widgets consume pointer events by default, preventing scenes below them from handling those
 events. Built-in controls ignore keys they do not use, so app shortcuts remain available.

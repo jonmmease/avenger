@@ -489,12 +489,13 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
                 MouseCancel(_) => own.pressed_elsewhere = false,
                 MouseDownAbove(_) => rebuild.merge(self.blur(engine, app, own)),
                 KeyPress(_) => rebuild.merge(self.blur(engine, app, own)),
-                // The focused widget keeps its focus, but loses a key held across the change.
+                // The focused widget loses a key held across the change, and its focus.
                 WindowFocused(false) => {
                     if let Some(focus) = self.focus_of(app, own) {
                         let cancel = WidgetEvent::Cancel;
                         rebuild.merge(self.deliver(focus.widget, cancel, engine, app, own));
                     }
+                    rebuild.merge(self.blur(engine, app, own));
                 }
                 _ => own.hovered = None,
             },
