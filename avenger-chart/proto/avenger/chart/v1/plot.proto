@@ -80,6 +80,10 @@ message CartesianLayer {
   // values, since no other layer gives it a domain. A value outside the domain takes the
   // scale's fallback.
   bool fits_no_scale = 20;
+  // Whether pointer events find the layer's marks: unset or true, a press, a click, or a hover
+  // on a mark hits it, and false, the pointer passes through to the marks under it, such as the
+  // label of a button whose rectangle takes the clicks. A mark that hits nothing still draws.
+  optional bool interactive = 21;
 }
 
 // A polar plot: its options and its layers.
@@ -143,6 +147,8 @@ message PolarLayer {
   // values, since no other layer gives it a domain. A value outside the domain takes the
   // scale's fallback.
   bool fits_no_scale = 18;
+  // As for `CartesianLayer.interactive`.
+  optional bool interactive = 19;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -207,4 +213,6 @@ message GeoLayer {
   // values, since no other layer gives it a domain. A value outside the domain takes the
   // scale's fallback.
   bool fits_no_scale = 18;
+  // As for `CartesianLayer.interactive`.
+  optional bool interactive = 19;
 }

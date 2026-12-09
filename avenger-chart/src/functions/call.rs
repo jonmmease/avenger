@@ -351,6 +351,7 @@ impl MarkCall {
             classes,
             keys,
             role,
+            interactive,
             ..
         } = layer_options;
         let parts = self.parts;
@@ -362,6 +363,7 @@ impl MarkCall {
                     classes,
                     keys,
                     role,
+                    interactive,
                     tools,
                     ..Default::default()
                 },
@@ -374,6 +376,7 @@ impl MarkCall {
                     classes,
                     keys,
                     role,
+                    interactive,
                     tools,
                     ..Default::default()
                 },
@@ -386,6 +389,7 @@ impl MarkCall {
                     classes,
                     keys,
                     role,
+                    interactive,
                     tools,
                     ..Default::default()
                 },
