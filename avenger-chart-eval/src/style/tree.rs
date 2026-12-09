@@ -141,9 +141,20 @@ pub(crate) fn build(
         .collect();
     let mut marks = Vec::with_capacity(resolved.tree.layers.len());
     let mut variants = Vec::with_capacity(resolved.tree.layers.len());
+    // The node of the instance of a component in each plot, between the plot and the marks of
+    // the instance's view.
+    let mut components: HashMap<(NodeId, &str), NodeId> = HashMap::new();
     for (index, layer) in resolved.tree.layers.iter().enumerate() {
         let plot_node = nodes[&resolved.tree.plots[layer.plot].path].plot;
-        let node = tree.add(plot_node, Element::Mark);
+        let parent = match layer.layer.component() {
+            "" => plot_node,
+            component => *(components.entry((plot_node, component))).or_insert_with(|| {
+                let node = tree.add(plot_node, Element::Component);
+                identify(&mut tree, node, component, &[]);
+                node
+            }),
+        };
+        let node = tree.add(parent, Element::Mark);
         tree.set_attribute_forms(node, "type", layer.mark.name(), prefixed_name(layer.mark));
         identify(&mut tree, node, layer.layer.id(), layer.layer.classes());
         role(&mut tree, node, layer.layer.role());

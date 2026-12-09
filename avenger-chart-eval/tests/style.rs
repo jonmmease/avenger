@@ -293,6 +293,45 @@ fn stylesheets_select_marks_and_plots_by_their_roles() {
 }
 
 #[test]
+fn stylesheets_select_the_marks_of_an_instance_of_a_component_by_its_id() {
+    let button = |component: &str| {
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
+            .id("button")
+            .component(component)
+    };
+    // Two instances of one component, each with its mark `button`, beside a mark of the script
+    // with the same id.
+    let chart = Chart::builder(Concat::new(Direction::Row).children([
+        NodeBuilder::from(Plot::cartesian([button("first")])),
+        Plot::cartesian([button("second")]).into(),
+        Plot::cartesian([button("")]).into(),
+    ]))
+    .build()
+    .unwrap();
+    let css = "component#first mark#button { opacity: 0.25; } #button { stroke-width: 7px; }";
+    let mut evaluator = evaluator(chart, cascade(css));
+    let tree = evaluator.style_tree();
+    let components: Vec<String> = (nodes_of(tree, Element::Component).into_iter())
+        .map(|node| tree.node(node).id.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(components, ["first", "second"]);
+    let marks: Vec<NodeId> = (nodes_of(tree, Element::Mark).into_iter())
+        .filter(|node| tree.node(*node).attribute_str("store").is_none())
+        .collect();
+    let styles = evaluator.styles(&HostInputs::sized(400.0, 300.0));
+    let numbers = |property: Property| -> Vec<Option<f32>> {
+        (marks.iter())
+            .map(|node| styles[*node].number(property))
+            .collect()
+    };
+    assert_eq!(
+        numbers(Property::Opacity),
+        [Some(0.25), Some(1.0), Some(1.0)]
+    );
+    assert_eq!(numbers(Property::StrokeWidth), [Some(7.0); 3]);
+}
+
+#[test]
 fn style_fields_are_inline_styles_that_win_over_stylesheets() {
     let css = "axis > label { angle: 10deg; } mark { stroke-width: 3px; }";
     // Symbols of mass against flipper length, colored by species, and symbols filled by mass,
