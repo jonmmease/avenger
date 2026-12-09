@@ -1524,6 +1524,8 @@ async fn a_guide_fits_scales_of_its_own_positions_and_shares_the_other_scales_of
     for (component, call) in [
         (HISTOGRAM, "histogram(body_mass_g, id => 'mass')"),
         (SWATCHES, "swatches(species, id => 'kinds')"),
+        // The column of the plot's `x`, whose scale the guide does not share.
+        (HISTOGRAM, "histogram(bill_length_mm, id => 'length')"),
     ] {
         let joined = domains(
             &chart(&format!(

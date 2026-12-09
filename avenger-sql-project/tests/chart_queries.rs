@@ -4969,3 +4969,88 @@ async fn a_condition_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
         assert_eq!(first_rows(graph).await, table(header, &["4,3,3"]), "{kind}");
     }
 }
+
+/// A slider of a guide component under a plot: a press on its track and a drag set its target,
+/// which its thumb and the plot's colors follow.
+#[tokio::test]
+async fn a_guide_component_sets_its_target_from_a_drag_on_its_track_in_a_live_graph() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "DECLARE least FLOAT64 DEFAULT 2;
+CREATE TEMP COMPONENT level_slider(INOUT v FLOAT64, col FLOAT64)
+BEGIN
+    SET v = IFNULL((
+        FROM avenger.events
+        |> WHERE type IN ('mouse_down', 'cursor_moved') AND inverted.track.x IS NOT NULL
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT inverted.track.x
+    ), v);
+    FROM GROUP ROWS
+    |> AGGREGATE MIN(col) AS lo, MAX(col) AS hi
+    |> EXTEND v AS thumb_at
+    |> AGGREGATE layer(
+        mark_rule(x => lo, x2 => hi, y => value(0.5), id => 'track'),
+        mark_symbol(x => thumb_at, y => value(0.5), id => 'thumb'),
+        height => 40,
+       ) AS chart;
+END;
+FROM events
+|> AGGREGATE layer(
+    mark_bar(x => k, y => SUM(v), fill => value(IF(SUM(v) >= least * 3, 'steelblue', 'gray'))),
+    level_slider(&least, CAST(v AS FLOAT64), id => 'level'),
+   ) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    // The value of the thumb, and the colors of the bars.
+    let state = |bytes: Vec<u8>| {
+        use datafusion::arrow::util::display::array_value_to_string as text;
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let resolved = chart.resolve();
+        let table = |name: &str| {
+            (resolved.tree.layers.iter())
+                .find(|layer| layer.identity.name() == name)
+                .map(|layer| layer.table.clone())
+                .unwrap_or_else(|| panic!("the layer {name}"))
+        };
+        let thumb = table("level.thumb");
+        let at = text(thumb.column_by_name("thumb_at").unwrap(), 0).unwrap();
+        let guides: Vec<Option<usize>> =
+            (resolved.tree.plots.iter()).map(|plot| plot.host).collect();
+        (at, guides)
+    };
+    let mut seq = 0;
+    let mut event = |ty: &str, x: f64, on: bool| {
+        seq += 1;
+        Event {
+            ts: seq * 16_667,
+            ty: ty.to_string(),
+            px: Some(x * 10.0),
+            py: Some(300.0),
+            mark_id: on.then(|| "level.track".to_string()),
+            instance: on.then_some(0),
+            plot_marks: vec![
+                Some("level.track".to_string()),
+                Some("level.thumb".to_string()),
+            ],
+            inverted_texts: (0..2)
+                .flat_map(|_| [Some(x.to_string()), Some("0.5".to_string())])
+                .collect(),
+            ..Event::default()
+        }
+    };
+    assert_eq!(
+        state(first_chart(&graph).await),
+        ("2.0".to_string(), vec![None, Some(0)])
+    );
+    // A press on the track at 3, and a drag to 5.5.
+    let frames = [
+        frame(&[event(types::MOUSE_DOWN, 3.0, true)]),
+        frame(&[event(types::CURSOR_MOVED, 5.5, false)]),
+    ];
+    graph.push(frames[0].clone()).await.unwrap();
+    assert_eq!(state(first_chart(&graph).await).0, "3.0");
+    graph.push(frames[1].clone()).await.unwrap();
+    assert_eq!(state(first_chart(&graph).await).0, "5.5");
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
