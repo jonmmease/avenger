@@ -14,7 +14,8 @@
 //! its `|>`; a line that starts with a binary operator, or that follows a line that ends with
 //! one, continues the chain of the line before it; and any other line that continues a pipe
 //! operator's line goes under it. Each `ALTER COLUMN` of an `ALTER TABLE` or an `ALTER VIEW`
-//! takes the depth of its statement. A line's depth is the column of its first
+//! takes the depth of its statement. The statements of a component's body go [`INDENT`] deeper
+//! than its `BEGIN` and its `END`. A line's depth is the column of its first
 //! token, and of a pipe operator's line the column of its keyword, after `|> `, so that what breaks
 //! under a pipe operator's line, or under its clause's line, goes [`PIPE_STEP`] deeper than the
 //! depth of the line, and so [`INDENT`] deeper than the `|>`.
@@ -238,8 +239,19 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
         }
     };
     let mut frames: Vec<Frame> = Vec::new();
+    // The component bodies open at the line, each between its `BEGIN` and its `END`, whose
+    // statements go [`INDENT`] deeper than the component. A `BEGIN` opens one only at the top of
+    // a `CREATE` that has named `COMPONENT`, since `begin` is also a name.
+    let mut blocks = 0usize;
+    let mut statement_start = true;
+    let mut create = false;
+    let mut component = false;
     for token in &before {
         let start = usize::from(token.range.start());
+        if std::mem::take(&mut statement_start) {
+            create = is_word(text, token, "CREATE");
+            component = false;
+        }
         if let Some(frame) = frames.last_mut() {
             if frame.empty {
                 frame.empty = false;
@@ -247,7 +259,20 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
             }
         }
         match token.kind {
-            K::SEMICOLON => frames.clear(),
+            K::SEMICOLON => {
+                frames.clear();
+                statement_start = true;
+            }
+            K::WORD if frames.is_empty() && create && is_word(text, token, "COMPONENT") => {
+                component = true;
+            }
+            K::WORD if frames.is_empty() && component && is_word(text, token, "BEGIN") => {
+                blocks += 1;
+                statement_start = true;
+            }
+            K::WORD if frames.is_empty() && blocks > 0 && is_word(text, token, "END") => {
+                blocks -= 1;
+            }
             K::L_PAREN | K::L_BRACK => frames.push(open(start, false)),
             K::R_PAREN | K::R_BRACK => {
                 // A `CASE` without its `END` closes with the bracket around it.
@@ -266,25 +291,31 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
         }
     }
     let frame = frames.last();
+    // The depth of a statement at the line.
+    let top = blocks * INDENT;
     // The depth of the query that holds the line.
-    let base = frame.map_or(0, |frame| frame.items);
+    let base = frame.map_or(top, |frame| frame.items);
     let prev = before.last().copied();
 
     if let Some(first) = first {
         match first.kind {
             K::R_PAREN | K::R_BRACK => {
                 let frame = frames.iter().rev().find(|frame| !frame.case);
-                return Some(frame.map_or(0, |frame| match commented {
+                return Some(frame.map_or(top, |frame| match commented {
                     true => frame.items,
                     false => frame.close,
                 }));
             }
             K::PIPE => {
                 let query = frames.iter().rev().find(|frame| !frame.case);
-                return Some(query.map_or(0, |frame| frame.items));
+                return Some(query.map_or(top, |frame| frame.items));
             }
             K::WORD if is_word(text, first, "END") && frame.is_some_and(|frame| frame.case) => {
                 return frame.map(|frame| frame.close);
+            }
+            // The `END` of a component's body takes the depth of its component.
+            K::WORD if is_word(text, first, "END") && frame.is_none() && blocks > 0 => {
+                return Some(top - INDENT);
             }
             _ => {}
         }
@@ -293,7 +324,7 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
         return Some(0);
     };
     if prev.kind == K::SEMICOLON {
-        return Some(0);
+        return Some(top);
     }
     // The depth of a part that breaks under the line that opens what ends at `prev`.
     let under_previous = || {

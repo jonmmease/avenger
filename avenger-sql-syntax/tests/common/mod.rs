@@ -260,6 +260,16 @@ CREATE TEMP TABLE FUNCTION recent(input TABLE<day DATE, v INT64>, n INT64)
     RETURNS TABLE<day DATE, v INT64>
     AS FROM input |> ORDER BY day DESC |> LIMIT n;
 CREATE TABLE FUNCTION any_rows(input ANY TABLE) AS (FROM input);
+-- A component, beyond GoogleSQL: a body of statements that ends with its view.
+CREATE TEMP COMPONENT counter(OUT clicks INT64, INOUT brush SELECTION, IN color STRING DEFAULT 'red')
+    OPTIONS (description = 'counts clicks')
+BEGIN
+    DECLARE step INT64 DEFAULT 1;
+    SET clicks = clicks + step;
+    CREATE TEMP TABLE shown AS (FROM t |> WHERE v > hi);
+    CREATE TEMP FUNCTION label(n INT64) AS (CAST(n AS STRING));
+    FROM shown |> AGGREGATE mark_text(text => label(COUNT(*)), color => color);
+END;
 FROM recent(TABLE big, 10) |> EXTEND scaled(v, 2) AS w;
 ";
 
@@ -270,7 +280,8 @@ IMPORT PUBLIC MODULE charts.units.*;
 CREATE PRIVATE CONSTANT base = 10;
 CREATE PUBLIC CONSTANT unit = 'px' OPTIONS (description = 'the unit of a size');
 CREATE PUBLIC FUNCTION scaled(x FLOAT64, k ANY TYPE) AS (math.round(x * k / base));
-CREATE PUBLIC FUNCTION change(v FLOAT64) OVER w AS (v - LAG(v) OVER w);";
+CREATE PUBLIC FUNCTION change(v FLOAT64) OVER w AS (v - LAG(v) OVER w);
+CREATE PUBLIC COMPONENT toggle(INOUT shown BOOL) BEGIN FROM one_row |> SELECT shown; END;";
 
 /// A data script that holds every statement and clause of a data script.
 pub const DATA: &str = "
@@ -1106,6 +1117,61 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
 /// diagnostic: the checks that GoogleSQL makes after its parser.
 pub const VALIDATED: &[(&str, &str, &str)] = &[
     (
+        "CREATE COMPONENT c() BEGIN FROM t; END",
+        "a chart script shares no component, so its components are TEMP",
+        "COMPONENT",
+    ),
+    (
+        "CREATE TEMP COMPONENT c() BEGIN SET x = 1; DECLARE k INT64; FROM t; END",
+        "a DECLARE comes before the other statements of a component's body",
+        "DECLARE k INT64",
+    ),
+    (
+        "CREATE TEMP COMPONENT c() BEGIN FROM t; FROM u; END",
+        "a component's body has one query, its last statement, which is its view",
+        "FROM t",
+    ),
+    (
+        "CREATE TEMP COMPONENT c() BEGIN SET x = 1; END",
+        "a component's body ends with a query, its view",
+        "BEGIN SET x = 1; END",
+    ),
+    (
+        "CREATE TEMP COMPONENT c() BEGIN END",
+        "a component's body ends with a query, its view",
+        "BEGIN END",
+    ),
+    (
+        "CREATE TEMP COMPONENT c() BEGIN IMPORT MODULE m; FROM t; END",
+        "a component's body holds no such statement",
+        "IMPORT MODULE m",
+    ),
+    (
+        "CREATE TEMP COMPONENT c(OUT n INT64 DEFAULT 0) BEGIN FROM t; END",
+        "a target takes no DEFAULT",
+        "DEFAULT 0",
+    ),
+    (
+        "CREATE TEMP COMPONENT c(INOUT n INT64 NOT AGGREGATE) BEGIN FROM t; END",
+        "NOT AGGREGATE belongs to a parameter that a call gives a value, not to a target",
+        "NOT AGGREGATE",
+    ),
+    (
+        "CREATE TEMP COMPONENT c(OUT b SELECTION) BEGIN FROM t; END",
+        "a selection target is INOUT",
+        "OUT b SELECTION",
+    ),
+    (
+        "CREATE TEMP COMPONENT c(t TABLE<a INT64>) BEGIN FROM t; END",
+        "a table parameter belongs to a TABLE FUNCTION",
+        "TABLE<a INT64>",
+    ),
+    (
+        "CREATE TEMP FUNCTION f(OUT n INT64) AS (1)",
+        "a mode belongs to a parameter of a component",
+        "OUT",
+    ),
+    (
         "FROM t |> WHERE EXISTS (FROM u JOIN GROUP ROWS g USING (k))",
         "GROUP ROWS must be the left-most thing in the FROM clause",
         "GROUP ROWS g",
@@ -1313,6 +1379,11 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
 /// and the rules of a data script's statements.
 pub const VALIDATED_DATA: &[(&str, &str, &str)] = &[
     (
+        "CREATE TEMP COMPONENT c() BEGIN FROM t; END",
+        "a data script draws no chart, so it defines no component",
+        "COMPONENT",
+    ),
+    (
         "FROM t |> WHERE x > 1",
         "a data script runs no queries",
         "FROM t |> WHERE x > 1",
@@ -1357,6 +1428,11 @@ pub const VALIDATED_DATA: &[(&str, &str, &str)] = &[
 
 /// Modules that the validation pass rejects, as [`VALIDATED`].
 pub const VALIDATED_MODULES: &[(&str, &str, &str)] = &[
+    (
+        "MODULE m; CREATE TEMP COMPONENT c() BEGIN FROM t; END",
+        "is PUBLIC or PRIVATE",
+        "TEMP",
+    ),
     (
         "MODULE m; CREATE FUNCTION f() AS (1)",
         "is PUBLIC or PRIVATE",

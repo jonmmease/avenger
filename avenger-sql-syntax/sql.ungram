@@ -79,6 +79,7 @@ Stmt =
 | SetStmt
 | CreateTableStmt
 | CreateFunctionStmt
+| CreateComponentStmt
 | CreateConstantStmt
 | CreateExternalTableStmt
 | CreateViewStmt
@@ -127,6 +128,20 @@ CreateFunctionStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
   ('aggregate' | 'table')? 'function' ('if' 'not' 'exists')? Path ParamList CallerWindow?
   ReturnsClause? (Options FunctionBody | FunctionBody Options?)
+
+// A component has the header and the body of a GoogleSQL procedure, with `COMPONENT` in place
+// of `PROCEDURE`. Its scope follows the rules of a function's, its parameters take modes, and its
+// body holds `DECLARE` statements, then `SET`, `CREATE TEMP TABLE` and `CREATE TEMP FUNCTION`
+// statements, then one query: checks of the validation pass.
+/// `CREATE [TEMP | PUBLIC | PRIVATE] COMPONENT name (parameters) [OPTIONS (...)] BEGIN
+/// statements END`
+CreateComponentStmt =
+  'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
+  'component' ('if' 'not' 'exists')? Path ParamList Options? ComponentBody
+
+/// `BEGIN statement; ... END`
+ComponentBody =
+  'begin' (Stmt ';')* 'end'
 
 // GoogleSQL has no window functions of SQL. avenger-sql's `OVER name` after the parameters makes
 // a `CREATE FUNCTION` a window function, whose body reads the window of its call by the name, as
@@ -220,9 +235,10 @@ ParamList =
 // function or, beyond GoogleSQL, of a window function: checks of the validation pass. The
 // analysis checks that a default is a literal of the parameter's type. GoogleSQL's parameters
 // take no `OPTIONS`.
-/// `name type [DEFAULT value] [NOT AGGREGATE] [OPTIONS (...)]`
+// A mode belongs to a parameter of a component, as a check of the validation pass.
+/// `[IN | OUT | INOUT] name type [DEFAULT value] [NOT AGGREGATE] [OPTIONS (...)]`
 Parameter =
-  Name ParamType ('default' Expr)? ('not' 'aggregate')? Options?
+  mode:('in' | 'out' | 'inout')? Name ParamType ('default' Expr)? ('not' 'aggregate')? Options?
 
 ParamType =
   Type

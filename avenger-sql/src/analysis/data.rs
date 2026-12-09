@@ -360,7 +360,8 @@ impl DataScript {
             ast::Stmt::Query(_)
             | ast::Stmt::DeclareStmt(_)
             | ast::Stmt::SetStmt(_)
-            | ast::Stmt::CreateConstantStmt(_) => {}
+            | ast::Stmt::CreateConstantStmt(_)
+            | ast::Stmt::CreateComponentStmt(_) => {}
             ast::Stmt::AlterTableStmt(alter) => {
                 self.alter(pass, alter.path(), alter.alter_columns(), Altered::Table)
             }
