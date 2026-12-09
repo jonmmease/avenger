@@ -573,12 +573,21 @@ impl ChartEvaluator {
             });
         }
 
+        // A guide plot in a stack of widgets keeps its own thickness at the edge of its line
+        // nearest its host.
         let rects: Vec<avenger_layout::Rect> = (0..resolved.tree.plots.len())
             .map(|plot| {
-                solution
+                let rect = solution
                     .region(&SlabId::Plot(plot))
                     .expect("the layout has every plot")
-                    .content
+                    .content;
+                match prepared.lowered.stacked.get(&plot) {
+                    Some(&thickness) => {
+                        let side = layout::guide_side(resolved.tree.plots[plot].plot);
+                        layout::nearest_edge(rect, side, thickness)
+                    }
+                    None => rect,
+                }
             })
             .collect();
 

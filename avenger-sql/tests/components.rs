@@ -712,8 +712,21 @@ END;";
 
 /// The domains of the scales of `chart`, evaluated at 400 by 300, sorted.
 fn domains(chart: &Chart) -> Vec<String> {
+    let mut evaluator = evaluator(chart);
+    evaluator
+        .evaluate(&avenger_style::HostInputs::sized(400.0, 300.0))
+        .unwrap();
+    let mut domains: Vec<String> = (evaluator.scales().iter())
+        .map(|scale| format!("{:?}", scale.scale.domain()))
+        .collect();
+    domains.sort();
+    domains
+}
+
+/// An evaluator of `chart` with the base stylesheet.
+fn evaluator(chart: &Chart) -> avenger_chart_eval::ChartEvaluator {
     use avenger_chart_eval::{ChartEvaluator, Registry};
-    use avenger_style::{Cascade, Env, HostInputs, ParseOptions, Sheet, SourceId, StyleTable};
+    use avenger_style::{Cascade, Env, ParseOptions, Sheet, SourceId, StyleTable};
     let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
     let options = ParseOptions {
         allow_import: true,
@@ -738,16 +751,7 @@ fn domains(chart: &Chart) -> Vec<String> {
     .with_datetime_formatting(std::sync::Arc::new(
         avenger_format_datetime_googlesql::GoogleSqlDateTimeFormatProvider::new(),
     ));
-    let mut evaluator =
-        ChartEvaluator::new(chart.clone(), cascade, engine, Registry::new()).unwrap();
-    evaluator
-        .evaluate(&HostInputs::sized(400.0, 300.0))
-        .unwrap();
-    let mut domains: Vec<String> = (evaluator.scales().iter())
-        .map(|scale| format!("{:?}", scale.scale.domain()))
-        .collect();
-    domains.sort();
-    domains
+    ChartEvaluator::new(chart.clone(), cascade, engine, Registry::new()).unwrap()
 }
 
 #[tokio::test]
@@ -839,6 +843,84 @@ async fn a_guide_component_in_a_layer_is_a_guide_of_the_plot_on_the_side_of_its_
             "{call}"
         );
     }
+}
+
+/// A line above its plot, 120 pixels long and 20 thick.
+const SHORT_LINE: &str = "CREATE TEMP COMPONENT short_line()
+OPTIONS (orient = 'top')
+BEGIN
+    FROM one_row
+    |> AGGREGATE mark_rule(
+        x => value(0), x2 => value(1), y => value(0.5), width => 120, height => 20,
+        id => 'line') AS chart;
+END;";
+
+#[tokio::test]
+async fn a_guide_with_a_length_stands_in_the_row_of_the_widgets_of_its_side() {
+    use avenger_style::HostInputs;
+    let rect = |rect: [f32; 4]| (rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]);
+    let text = format!(
+        "DECLARE least FLOAT64 DEFAULT 4000;\n{SHORT_LINE}\n\
+         FROM penguins |> AGGREGATE layer(\n\
+             mark_symbol(x => bill_length_mm, y => bill_depth_mm, id => 'dots'),\n\
+             slider(&least, domain => [3000, 6000], orient => 'top', id => 'least'),\n\
+             short_line(id => 'short'),\n\
+         ) AS chart"
+    );
+    let mut stacked = evaluator(&chart(&text).await);
+
+    // A wide plot holds the guide beside the slider on one row, at the length and the thickness
+    // of its view.
+    let wide = stacked.evaluate(&HostInputs::sized(720.0, 400.0)).unwrap();
+    assert_eq!(wide.plots.len(), 2, "{:#?}", wide.plots);
+    let (gx0, gy0, gx1, gy1) = rect(wide.plots[1].rect);
+    let (wx0, wy0, wx1, wy1) = rect(wide.widgets[0].rect);
+    assert!(
+        gy0 < wy1 && wy0 < gy1,
+        "across: {:?} {:?}",
+        wide.plots[1].rect,
+        wide.widgets[0].rect
+    );
+    assert!(
+        gx0 >= wx1 || wx0 >= gx1,
+        "along: {:?} {:?}",
+        wide.plots[1].rect,
+        wide.widgets[0].rect
+    );
+    assert!(gx1 - gx0 <= 120.0 + 0.01, "{:?}", wide.plots[1].rect);
+    assert!((gy1 - gy0 - 20.0).abs() < 0.01, "{:?}", wide.plots[1].rect);
+    assert!(
+        gy1 <= wide.plots[0].rect[1],
+        "{:?} {:?}",
+        wide.plots[1].rect,
+        wide.plots[0].rect
+    );
+
+    // A narrow one moves the guide to a row farther from the plot.
+    let narrow = stacked.evaluate(&HostInputs::sized(240.0, 400.0)).unwrap();
+    let (_, _, _, gy1) = rect(narrow.plots[1].rect);
+    let (_, wy0, _, _) = rect(narrow.widgets[0].rect);
+    assert!(
+        gy1 <= wy0 + 0.01,
+        "{:?} {:?}",
+        narrow.plots[1].rect,
+        narrow.widgets[0].rect
+    );
+
+    // A guide without a length spans its plot's width.
+    let spanning = format!(
+        "{METER}\nFROM penguins |> AGGREGATE layer(\n\
+             mark_symbol(x => bill_length_mm, y => bill_depth_mm, id => 'dots'),\n\
+             meter(id => 'meter'),\n\
+         ) AS chart"
+    );
+    let mut alone = evaluator(&chart(&spanning).await);
+    let spanning = alone.evaluate(&HostInputs::sized(720.0, 400.0)).unwrap();
+    let [host, guide] = [0, 1].map(|plot| spanning.plots[plot].rect);
+    assert!(
+        (guide[0] - host[0]).abs() < 0.01 && (guide[2] - host[2]).abs() < 0.01,
+        "{guide:?} {host:?}"
+    );
 }
 
 /// A histogram whose brush writes the selection of its caller through the column of its call.
