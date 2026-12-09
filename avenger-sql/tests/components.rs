@@ -261,9 +261,19 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "CREATE TEMP TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x)",
         ),
         (
-            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'guide') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "avenger-sql places no component in the guide area of a plot yet, so a component takes `placement = 'plot'` or no placement",
-            "placement = 'guide'",
+            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'plot', orient = 'top') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "a component with `placement = 'plot'` draws over the plot, so it takes no `orient`",
+            "orient = 'top'",
+        ),
+        (
+            "CREATE TEMP COMPONENT c() OPTIONS (orient = 'middle') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "the `orient` of a component is 'bottom', 'top', 'left', or 'right'",
+            "orient = 'middle'",
+        ),
+        (
+            "CREATE TEMP COMPONENT c(orient STRING NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => orient) AS chart; END".to_string(),
+            "`orient` names an option of a component's call, so a parameter takes another name",
+            "orient STRING NOT AGGREGATE",
         ),
         (
             "CREATE TEMP COMPONENT c() OPTIONS (placement = 'corner') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
@@ -276,9 +286,14 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "c()",
         ),
         (
-            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> AGGREGATE layer(mark_text(text => 'x'), click_counter(&clicks)) AS chart"),
-            "avenger-sql places no component in the guide area of a plot yet, so component click_counter takes no `layer`",
-            "click_counter(&clicks)",
+            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> AGGREGATE layer(mark_text(text => 'x'), click_counter(&clicks, orient => 'middle')) AS chart"),
+            "the `orient` of a component is 'bottom', 'top', 'left', or 'right'",
+            "'middle'",
+        ),
+        (
+            format!("DECLARE n INT64;\n{MARKER}\nFROM one_row |> AGGREGATE layer(mark_text(text => 'x'), marker(&n, 1, orient => 'top')) AS chart"),
+            "Component marker draws over the plot, so its call takes no `orient`",
+            "orient => 'top'",
         ),
         (
             "CREATE TEMP COMPONENT doubled() BEGIN CREATE TEMP FUNCTION twice(v INT64) AS (v * 2); FROM one_row |> AGGREGATE mark_text(text => CAST(twice(2) AS STRING)) AS chart; END".to_string(),
@@ -770,6 +785,50 @@ async fn a_plot_component_draws_on_the_scales_of_its_host_and_fits_none_of_them(
     );
     let joined = chart(&text).await;
     assert_eq!(domains(&joined), domains(&alone));
+}
+
+/// A thumb at a value of the call, which draws in the guide area of the plot of its layer.
+const THUMB: &str = "CREATE TEMP COMPONENT thumb(spot FLOAT64 NOT AGGREGATE)
+OPTIONS (orient = 'top')
+BEGIN
+    FROM one_row
+    |> AGGREGATE mark_symbol(x => spot, y => 0, id => 'knob') AS chart;
+END;";
+
+#[tokio::test]
+async fn a_guide_component_in_a_layer_is_a_guide_of_the_plot_on_the_side_of_its_orient() {
+    let host = "mark_symbol(x => body_mass_g, y => flipper_length_mm, id => 'dots')";
+    for (call, side) in [
+        ("thumb(4000, id => 'up')", "Top"),
+        ("thumb(4000, orient => 'left', id => 'up')", "Left"),
+    ] {
+        let joined = chart(&format!(
+            "{THUMB}\nFROM penguins |> AGGREGATE layer({host}, {call}) AS chart"
+        ))
+        .await;
+        let resolved = joined.resolve();
+        let plots: Vec<(String, Option<usize>, Option<String>)> = (resolved.tree.plots.iter())
+            .map(|plot| {
+                let orient =
+                    (plot.plot.guide.as_ref()).map(|guide| format!("{:?}", guide.orient()));
+                (plot.path.clone(), plot.host, orient)
+            })
+            .collect();
+        assert_eq!(plots.len(), 2, "{call}: {plots:?}");
+        assert_eq!(plots[0].1, None, "{call}");
+        assert_eq!(plots[1].1, Some(0), "{call}");
+        assert_eq!(plots[1].2.as_deref(), Some(side), "{call}");
+        // The guide's marks are its own, with identities of the instance, and the host keeps the
+        // marks of the layer.
+        let layers: Vec<(String, usize)> = (resolved.tree.layers.iter())
+            .map(|layer| (layer.identity.name(), layer.plot))
+            .collect();
+        assert_eq!(
+            layers,
+            [("dots".to_string(), 0), ("up.knob".to_string(), 1)],
+            "{call}"
+        );
+    }
 }
 
 /// A histogram whose brush writes the selection of its caller through the column of its call.

@@ -313,6 +313,16 @@ impl Checker<'_> {
                  which the clauses of its navigation name",
             ));
         }
+        for (index, guide) in plot.guides.iter().enumerate() {
+            let path = format!("{path}.guides[{index}]");
+            if guide.guide.is_none() {
+                return Err(fail(&path, "a guide of a plot has its `guide` set"));
+            }
+            if !guide.guides.is_empty() {
+                return Err(fail(&path, "a guide has no guides of its own"));
+            }
+            self.plot(guide, &path, &scope)?;
+        }
         Ok(())
     }
 

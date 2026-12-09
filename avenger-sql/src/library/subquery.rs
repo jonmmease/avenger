@@ -95,10 +95,12 @@ impl ScalarUDFImpl for ChartValue {
 
 /// `value`, the chart of the view of the instance of a component whose id is `id`, with `id` as
 /// the component of each of its layers, so the marks of the instance have identities qualified by
-/// it. With `plot`, the view draws over the plot of its host, and its layers fit no scale.
-pub(crate) fn component(value: Expr, id: &str, plot: bool) -> Expr {
+/// it. With `guide`, the side of a guide component, the view is a guide, which draws in the guide
+/// area of the plot that its call overlays, and without one, the view draws over the plot of its
+/// host, and its layers fit no scale.
+pub(crate) fn component(value: Expr, id: &str, guide: Option<&str>) -> Expr {
     use datafusion::logical_expr::lit;
-    COMPONENT.call(vec![value, lit(id), lit(plot)])
+    COMPONENT.call(vec![value, lit(id), lit(guide.unwrap_or(""))])
 }
 
 pub(super) static COMPONENT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
@@ -139,10 +141,22 @@ impl ScalarUDFImpl for Component {
         else {
             return Err(exec_datafusion_err!("the id of a component is a literal"));
         };
-        let ColumnarValue::Scalar(ScalarValue::Boolean(Some(plot))) = &args.args[2] else {
+        let ColumnarValue::Scalar(
+            ScalarValue::Utf8(Some(guide))
+            | ScalarValue::Utf8View(Some(guide))
+            | ScalarValue::LargeUtf8(Some(guide)),
+        ) = &args.args[2]
+        else {
             return Err(exec_datafusion_err!(
                 "the placement of a component is a literal"
             ));
+        };
+        let side = match guide.as_str() {
+            "" => None,
+            "top" => Some(avenger_chart::proto::Side::Top),
+            "left" => Some(avenger_chart::proto::Side::Left),
+            "right" => Some(avenger_chart::proto::Side::Right),
+            _ => Some(avenger_chart::proto::Side::Bottom),
         };
         let error = |error: avenger_chart::ChartError| exec_datafusion_err!("{error}");
         let array = args.args[0].to_array(args.number_rows)?;
@@ -150,9 +164,9 @@ impl ScalarUDFImpl for Component {
             avenger_chart::charts_from_arrow(&array, avenger_chart::Decode::Auto).map_err(error)?;
         let charts: Vec<Option<avenger_chart::Chart>> = (charts.into_iter())
             .map(|chart| {
-                chart.map(|chart| match plot {
-                    true => chart.with_component(id).fitting_no_scale(),
-                    false => chart.with_component(id),
+                chart.map(|chart| match side {
+                    None => chart.with_component(id).fitting_no_scale(),
+                    Some(side) => chart.with_component(id).as_guide(side),
                 })
             })
             .collect();

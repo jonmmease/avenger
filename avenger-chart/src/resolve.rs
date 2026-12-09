@@ -148,6 +148,9 @@ pub struct PlotRef<'a> {
     pub layers: std::ops::Range<usize>,
     /// The concats and the wraps above the plot, from the root.
     pub(crate) ancestors: Vec<Ancestor<'a>>,
+    /// For a guide, the position of its host in the plots of the tree, the plot whose guide area
+    /// it draws in, as `Plot.guides` of the format describes.
+    pub host: Option<usize>,
 }
 
 /// A facet around a plot: a concat or a wrap above the plot that has a facet and an `id`.
@@ -366,6 +369,101 @@ impl<'a> Walk<'a> {
         Ok(partition)
     }
 
+    /// Visits `plot` at `path`, whose identities take the path `place`, with the partition of its
+    /// ancestors, and `host`, the position of the plot whose guide area it draws in for a guide,
+    /// and returns the partitions of its layers.
+    fn plot(
+        &mut self,
+        plot: &'a proto::Plot,
+        path: String,
+        place: String,
+        inherited: &BTreeMap<String, ArrayRef>,
+        host: Option<usize>,
+    ) -> Result<Vec<BTreeMap<String, ArrayRef>>> {
+        let own = self.add(inherited, &plot.partition, &path)?;
+        let kind = CoordKind::of(plot).expect("a valid plot has a coordinate system");
+        let index = self.tree.plots.len();
+        let start = self.tree.layers.len();
+        let coord = kind.field();
+        for (position, widget) in plot.widgets.iter().enumerate() {
+            self.tree.widgets.push(WidgetRef {
+                site: WidgetSite::Plot(index),
+                index: position,
+                path: format!("{path}.widgets[{position}]"),
+                widget,
+            });
+        }
+        let mut leaves = Vec::new();
+        for (position, layer) in LayerRef::of(plot).into_iter().enumerate() {
+            let layer_path = format!("{path}.{coord}.layers[{position}]");
+            let partition = self.add(&own, layer.partition(), &layer_path)?;
+            let identity = Identity {
+                id: match (layer.id(), layer.component()) {
+                    ("", _) => Id::Path(format!("{place}.{coord}.layers[{position}]")),
+                    (id, "") => Id::Given(id.to_string()),
+                    (id, component) => Id::Given(format!("{component}.{id}")),
+                },
+                partition: partition.clone(),
+            };
+            leaves.push(partition.clone());
+            let ancestors = self.ancestors.iter().map(|ancestor| match ancestor.node {
+                Node::Concat(concat) => concat.role.as_str(),
+                Node::Wrap(wrap) => wrap.role.as_str(),
+                _ => "",
+            });
+            let roles = (ancestors.chain([plot.role.as_str()]))
+                .chain(layer.overlay_roles().iter().map(String::as_str))
+                .chain([layer.role()])
+                .filter(|role| !role.is_empty())
+                .map(str::to_string)
+                .collect();
+            self.tree.layers.push(Layer {
+                path: layer_path,
+                layer,
+                mark: layer.mark().expect("a valid layer has a mark"),
+                table: self
+                    .chart
+                    .table(layer.table().expect("a valid layer has a table")),
+                plot: index,
+                position,
+                identity,
+                partition,
+                roles,
+            });
+        }
+        let partition = common(&leaves).unwrap_or(own);
+        self.tree.partitions.insert(path.clone(), partition.clone());
+        let identity = Identity {
+            id: match plot.id.as_str() {
+                "" => Id::Path(place.clone()),
+                id => Id::Given(id.to_string()),
+            },
+            partition: partition.clone(),
+        };
+        self.tree.plots.push(PlotRef {
+            name: identity.name(),
+            path: path.clone(),
+            plot,
+            kind,
+            identity,
+            partition: partition.clone(),
+            layers: start..self.tree.layers.len(),
+            ancestors: self.ancestors.clone(),
+            host,
+        });
+        // A guide is a plot of its own in the guide area of its host.
+        for (position, guide) in plot.guides.iter().enumerate() {
+            self.plot(
+                guide,
+                format!("{path}.guides[{position}]"),
+                format!("{place}.guides[{position}]"),
+                &partition,
+                Some(index),
+            )?;
+        }
+        Ok(leaves)
+    }
+
     /// Visits `node` at `path`, whose identities take the path `place`, with the partition of its
     /// ancestors, and returns the partitions of the layers and the empty cells below it.
     fn node(
@@ -376,81 +474,13 @@ impl<'a> Walk<'a> {
         inherited: &BTreeMap<String, ArrayRef>,
     ) -> Result<Vec<BTreeMap<String, ArrayRef>>> {
         match node.node.as_ref().expect("a valid node has a kind") {
-            Node::Plot(plot) => {
-                let path = format!("{path}.plot");
-                let place = format!("{place}.plot");
-                let own = self.add(inherited, &plot.partition, &path)?;
-                let kind = CoordKind::of(plot).expect("a valid plot has a coordinate system");
-                let index = self.tree.plots.len();
-                let start = self.tree.layers.len();
-                let coord = kind.field();
-                for (position, widget) in plot.widgets.iter().enumerate() {
-                    self.tree.widgets.push(WidgetRef {
-                        site: WidgetSite::Plot(index),
-                        index: position,
-                        path: format!("{path}.widgets[{position}]"),
-                        widget,
-                    });
-                }
-                let mut leaves = Vec::new();
-                for (position, layer) in LayerRef::of(plot).into_iter().enumerate() {
-                    let layer_path = format!("{path}.{coord}.layers[{position}]");
-                    let partition = self.add(&own, layer.partition(), &layer_path)?;
-                    let identity = Identity {
-                        id: match (layer.id(), layer.component()) {
-                            ("", _) => Id::Path(format!("{place}.{coord}.layers[{position}]")),
-                            (id, "") => Id::Given(id.to_string()),
-                            (id, component) => Id::Given(format!("{component}.{id}")),
-                        },
-                        partition: partition.clone(),
-                    };
-                    leaves.push(partition.clone());
-                    let ancestors = self.ancestors.iter().map(|ancestor| match ancestor.node {
-                        Node::Concat(concat) => concat.role.as_str(),
-                        Node::Wrap(wrap) => wrap.role.as_str(),
-                        _ => "",
-                    });
-                    let roles = (ancestors.chain([plot.role.as_str()]))
-                        .chain(layer.overlay_roles().iter().map(String::as_str))
-                        .chain([layer.role()])
-                        .filter(|role| !role.is_empty())
-                        .map(str::to_string)
-                        .collect();
-                    self.tree.layers.push(Layer {
-                        path: layer_path,
-                        layer,
-                        mark: layer.mark().expect("a valid layer has a mark"),
-                        table: self
-                            .chart
-                            .table(layer.table().expect("a valid layer has a table")),
-                        plot: index,
-                        position,
-                        identity,
-                        partition,
-                        roles,
-                    });
-                }
-                let partition = common(&leaves).unwrap_or(own);
-                self.tree.partitions.insert(path.clone(), partition.clone());
-                let identity = Identity {
-                    id: match plot.id.as_str() {
-                        "" => Id::Path(place),
-                        id => Id::Given(id.to_string()),
-                    },
-                    partition: partition.clone(),
-                };
-                self.tree.plots.push(PlotRef {
-                    name: identity.name(),
-                    path,
-                    plot,
-                    kind,
-                    identity,
-                    partition,
-                    layers: start..self.tree.layers.len(),
-                    ancestors: self.ancestors.clone(),
-                });
-                Ok(leaves)
-            }
+            Node::Plot(plot) => self.plot(
+                plot,
+                format!("{path}.plot"),
+                format!("{place}.plot"),
+                inherited,
+                None,
+            ),
             Node::Empty(empty) => {
                 let path = format!("{path}.empty");
                 let partition = self.add(inherited, &empty.partition, &path)?;
@@ -616,7 +646,14 @@ pub fn scale_channel(channel: Channel) -> Channel {
 /// shares it among its layers, then its outermost ancestor up to which each ancestor shares it
 /// among its children. An inner independent rule therefore wins over an outer shared rule.
 fn scope<'a>(tree: &'a Tree, layer: &'a Layer, channel: Channel) -> &'a str {
-    let plot = &tree.plots[layer.plot];
+    let mut plot = &tree.plots[layer.plot];
+    // A guide's positions are its own, and its other channels go through the scales of its host.
+    if let Some(host) = plot.host {
+        if is_position(channel) {
+            return &plot.path;
+        }
+        plot = &tree.plots[host];
+    }
     if rule(plot.plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared) != Sharing::Shared {
         return &layer.path;
     }
@@ -628,6 +665,14 @@ fn scope<'a>(tree: &'a Tree, layer: &'a Layer, channel: Channel) -> &'a str {
         scope = &ancestor.path;
     }
     scope
+}
+
+/// Whether the values of `layer` in `channel` take part in the domain of its scale: not for a
+/// layer that fits no scale, and not for a channel of a guide that goes through the scale of its
+/// host, whose marks fit none of the host's scales.
+fn fits_scale(tree: &Tree, layer: &Layer, channel: Channel) -> bool {
+    let guide = tree.plots[layer.plot].host.is_some();
+    !layer.layer.fits_no_scale() && (!guide || is_position(channel))
 }
 
 /// The innermost node that holds the nodes at `a` and `b`, by their paths.
@@ -864,7 +909,7 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             Some(scale::Domain::Summary(summary)) => Some(*summary),
             _ => None,
         };
-        let fits = !layer.layer.fits_no_scale();
+        let fits = fits_scale(tree, layer, entry.channel);
         let member = Member {
             layer: entry.layer,
             channel: entry.channel,
@@ -890,8 +935,13 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
                 merged.legend = entry.encoding.legend.clone();
                 merged.owner = common_path(&merged.owner, &layer.path);
                 merged.members.push(member);
-                entries_of[group]
-                    .retain(|&earlier| !tree.layers[entries[earlier].layer].layer.fits_no_scale());
+                entries_of[group].retain(|&earlier| {
+                    fits_scale(
+                        tree,
+                        &tree.layers[entries[earlier].layer],
+                        entries[earlier].channel,
+                    )
+                });
                 entries_of[group].push(index);
                 fitted[group] = true;
                 group

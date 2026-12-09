@@ -49,8 +49,11 @@ const CONTENT: &[(&str, &[&str])] = &[
             "classes",
             "role",
             "widgets",
+            "guide",
+            "guides",
         ],
     ),
+    ("Guide", &["orient"]),
     ("Title", &["text", "syntax"]),
     ("Subtitle", &["text"]),
     (

@@ -641,6 +641,7 @@ impl ChartEvaluator {
             "background",
             &styles[self.nodes.chart],
             [0.0, 0.0, canvas.width, canvas.height],
+            true,
         ));
         let mut data = SceneData::new();
         let sources = crate::convert::selection::sources(&resolved);
@@ -800,11 +801,12 @@ impl ChartEvaluator {
                 }
             };
             // The background and the border of every plot draw its box, and a geo plot's
-            // `sphere` draws its sphere.
+            // `sphere` draws its sphere. A guide draws as a control, without a border.
             marks.extend(backdrop(
                 &format!("{}/background", plot_ref.name),
                 &styles[self.nodes.plot(&plot_ref.path).plot],
                 [rect.x, rect.y, rect.width, rect.height],
+                plot_ref.host.is_none(),
             ));
             marks.push(
                 SceneGroup {
@@ -2283,12 +2285,18 @@ fn summary_reach(
 /// z-index across the whole scene, and the grid of an axis stands at -1, behind the data.
 const BACKGROUND_ZINDEX: i32 = -2;
 
-/// The rectangle `rect` with the computed background and border of `style`, behind the grid, or
-/// `None` when it paints neither.
-fn backdrop(name: &str, style: &ComputedStyle, rect: [f32; 4]) -> Option<SceneMark> {
+/// The rectangle `rect` with the computed background of `style`, and its border where `bordered`
+/// holds, behind the grid, or `None` when it paints neither.
+fn backdrop(
+    name: &str,
+    style: &ComputedStyle,
+    rect: [f32; 4],
+    bordered: bool,
+) -> Option<SceneMark> {
     let fill = style_color(style, Property::Background);
     let width = style_number(style, Property::BorderWidth);
     let border = (style.keyword(Property::BorderStyle))
+        .filter(|_| bordered)
         .is_some_and(|line| line != "none")
         .then(|| style.color(Property::BorderColor))
         .flatten()

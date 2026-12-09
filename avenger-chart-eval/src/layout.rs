@@ -181,6 +181,22 @@ impl From<TagKey> for Tag {
     }
 }
 
+/// The thickness of a guide without a `height`, on the top or the bottom, or a `width`, on the
+/// left or the right.
+const GUIDE_THICKNESS: f32 = 40.0;
+
+/// The side of the host that the guide `guide` stands on, the bottom when its `orient` is unset.
+pub(crate) fn guide_side(guide: &proto::Plot) -> GuideSide {
+    let side =
+        (guide.guide.as_ref()).and_then(|placement| proto::Side::try_from(placement.orient).ok());
+    match side {
+        Some(proto::Side::Top) => GuideSide::Top,
+        Some(proto::Side::Left) => GuideSide::Left,
+        Some(proto::Side::Right) => GuideSide::Right,
+        _ => GuideSide::Bottom,
+    }
+}
+
 fn layout_side(side: GuideSide) -> Side {
     match side {
         GuideSide::Top => Side::Top,
@@ -1176,6 +1192,30 @@ impl Lowering<'_> {
         }
         for (side, slab) in self.axis_slabs(AxisHost::Plot(plot), &plot_guides.axes, ids) {
             leaf = leaf.slab(side, slab);
+        }
+        // Each guide of the plot stands past its axes on its side, along the plot's length, at
+        // its own thickness: its height on the top or the bottom, and its width on the left or
+        // the right.
+        for (guide, guide_ref) in self.resolved.tree.plots.iter().enumerate() {
+            if guide_ref.host != Some(plot) {
+                continue;
+            }
+            let side = guide_side(guide_ref.plot);
+            let style = self.plot_style(&guide_ref.path);
+            let size = match side.is_vertical() {
+                true => Size::new(
+                    style.number(Property::Width).unwrap_or(GUIDE_THICKNESS),
+                    0.0,
+                ),
+                false => Size::new(
+                    0.0,
+                    style.number(Property::Height).unwrap_or(GUIDE_THICKNESS),
+                ),
+            };
+            let id = ids.slab(SlabId::Plot(guide));
+            ids.nodes.insert(guide_ref.path.clone(), id);
+            let slab = Slab::new().id(id).min_size(size).space();
+            leaf = leaf.slab(layout_side(side), slab);
         }
         // The legends of the scales that the plot owns stand in one stack on each side, and those
         // of each node that owns a scale of the plot and keeps or collapses its legends stand in a

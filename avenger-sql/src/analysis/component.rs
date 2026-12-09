@@ -11,6 +11,12 @@ use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
 use avenger_sql_syntax::TextRange;
 use datafusion::arrow::datatypes::DataType;
 
+/// The sides of a plot where a guide component draws, as its `orient` names them.
+const SIDES: [&str; 4] = ["bottom", "top", "left", "right"];
+
+/// The error of an `orient` that names no side.
+const ORIENT_SIDES: &str = "the `orient` of a component is 'bottom', 'top', 'left', or 'right'";
+
 /// How a component's parameter passes its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -55,8 +61,8 @@ pub(super) struct Target {
 /// Where the view of a component draws, which its `placement` option chooses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
-    /// The default: in a cell of its own, and in the guide area of the plot of a `layer`, which
-    /// avenger-sql does not run yet.
+    /// The default: in a cell of its own, and in the guide area of the plot of a `layer`, on the
+    /// side of its `orient`, where it draws as a control.
     Guide,
     /// Over the plot of the `layer` that holds the call, on the scales of its host, which its
     /// marks fit none of.
@@ -69,6 +75,9 @@ pub(crate) struct Component {
     /// The name as its `CREATE` writes it.
     pub name: String,
     pub placement: Placement,
+    /// The side of the plot where a call of a guide component in a `layer` draws, without an
+    /// `orient` of its own: the `orient` of its `OPTIONS`, or `'bottom'`.
+    pub orient: String,
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
     /// The range of the name that its `CREATE` writes.
@@ -477,6 +486,7 @@ impl super::Pass<'_> {
             return;
         }
         let mut placement = Placement::Guide;
+        let mut orient: Option<(String, TextRange)> = None;
         if let Some(options) = create.options() {
             let entries = (options.syntax().children()).filter_map(ast::OptionEntry::cast);
             for entry in entries {
@@ -487,19 +497,23 @@ impl super::Pass<'_> {
                     let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
                     match value.as_deref() {
                         Some("plot") => placement = Placement::Plot,
-                        Some("guide") => {
-                            self.report(
-                                entry.syntax().text_range(),
-                                "avenger-sql places no component in the guide area of a plot yet, so a component takes `placement = 'plot'` or no placement",
-                            )
-                            .help("leave out the placement, and the view draws in a cell of its own");
-                            return;
-                        }
+                        Some("guide") => placement = Placement::Guide,
                         _ => {
                             self.error(
                                 entry.syntax().text_range(),
                                 "the `placement` of a component is 'plot' or 'guide'",
                             );
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                if option.eq_ignore_ascii_case("orient") {
+                    let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
+                    match value.filter(|side| SIDES.contains(&side.as_str())) {
+                        Some(side) => orient = Some((side, entry.syntax().text_range())),
+                        None => {
+                            self.error(entry.syntax().text_range(), ORIENT_SIDES);
                             return;
                         }
                     }
@@ -517,6 +531,15 @@ impl super::Pass<'_> {
                 }
             }
         }
+        if let Some((_, at)) = orient.as_ref().filter(|_| placement == Placement::Plot) {
+            self.report(
+                *at,
+                "a component with `placement = 'plot'` draws over the plot, so it takes no `orient`",
+            )
+            .help("remove the `orient`, or draw the view in the guide area with `placement = 'guide'`");
+            return;
+        }
+        let orient = orient.map_or_else(|| "bottom".to_string(), |(side, _)| side);
         let Some(body) = create.component_body() else {
             return;
         };
@@ -527,6 +550,22 @@ impl super::Pass<'_> {
                 return;
             };
             let at = parameter.syntax().text_range();
+            // A call gives its `id` and its `orient` by these names.
+            if ["id", "orient"]
+                .iter()
+                .any(|option| param_name.eq_ignore_ascii_case(option))
+            {
+                self.report(
+                    at,
+                    format!(
+                        "`{param_name}` names an option of a component's call, so a parameter takes \
+                         another name"
+                    ),
+                )
+                .help("give the parameter a name of its own");
+                valid = false;
+                continue;
+            }
             let mode = match parameter.mode().map(|token| token.kind()) {
                 Some(avenger_sql_syntax::SyntaxKind::OUT_KW) => Mode::Out,
                 Some(avenger_sql_syntax::SyntaxKind::INOUT_KW) => Mode::InOut,
@@ -738,6 +777,7 @@ impl super::Pass<'_> {
         self.components.push(Component {
             name,
             placement,
+            orient,
             params,
             body,
             definition,
@@ -911,6 +951,24 @@ impl super::Pass<'_> {
                     else {
                         return None;
                     };
+                    if name.eq_ignore_ascii_case("orient") {
+                        let side = super::expr::literal_string(&expr);
+                        if component.placement == Placement::Plot {
+                            self.report(
+                                arg.syntax().text_range(),
+                                format!(
+                                    "Component {} draws over the plot, so its call takes no `orient`",
+                                    component.name
+                                ),
+                            )
+                            .help("remove the `orient`");
+                            ok = false;
+                        } else if !side.is_some_and(|side| SIDES.contains(&side.as_str())) {
+                            self.error(expr.syntax().text_range(), ORIENT_SIDES);
+                            ok = false;
+                        }
+                        continue;
+                    }
                     if name.eq_ignore_ascii_case("id") {
                         match super::expr::literal_string(&expr) {
                             None => {
@@ -1503,36 +1561,29 @@ impl super::Pass<'_> {
             self.use_name(path.syntax().text_range(), used);
         }
         let view = definition.view()?;
-        let layered = in_layer(call);
-        match (definition.placement, layered) {
-            (Placement::Plot, false) => {
-                self.report(
-                    range,
-                    format!(
-                        "Component {} draws over a plot, so a call goes in a `layer` with the marks of the plot",
-                        definition.name
-                    ),
-                )
-                .help(format!(
-                    "write the call beside the marks, as `layer(mark_image(...), {}(...))`",
+        if definition.placement == Placement::Plot && !in_layer(call) {
+            self.report(
+                range,
+                format!(
+                    "Component {} draws over a plot, so a call goes in a `layer` with the marks of the plot",
                     definition.name
-                ));
-                return None;
-            }
-            (Placement::Guide, true) => {
-                self.report(
-                    range,
-                    format!(
-                        "avenger-sql places no component in the guide area of a plot yet, so component {} takes no `layer`",
-                        definition.name
-                    ),
-                )
-                .help("call it outside the `layer`, where it draws in a cell of its own, or give its definition `OPTIONS (placement = 'plot')`");
-                return None;
-            }
-            _ => {}
+                ),
+            )
+            .help(format!(
+                "write the call beside the marks, as `layer(mark_image(...), {}(...))`",
+                definition.name
+            ));
+            return None;
         }
-        let plot = definition.placement == Placement::Plot;
+        let placement = match definition.placement {
+            Placement::Plot => None,
+            // The side of a guide, which draws in the guide area of the plot of its `layer`.
+            Placement::Guide => Some(
+                (super::selection::named(call.arg_list().as_ref(), "orient").as_ref())
+                    .and_then(super::expr::literal_string)
+                    .unwrap_or_else(|| definition.orient.clone()),
+            ),
+        };
         // An instance draws in one place of its chart, so a statement calls it once.
         let statement = self.statement;
         let twice = (self.instance_calls.iter())
@@ -1593,7 +1644,11 @@ impl super::Pass<'_> {
         if definition.params.iter().any(|param| param.row) {
             let id = self.instances[instance].id.clone();
             let value = self.row_view(&definition, &args, instance, bound, scope, range)?;
-            return Some(crate::library::subquery::component(value, &id, plot));
+            return Some(crate::library::subquery::component(
+                value,
+                &id,
+                placement.as_deref(),
+            ));
         }
         let saved_instance = self.instance.replace(instance);
         let saved_params = std::mem::replace(&mut self.params, bound);
@@ -1630,7 +1685,11 @@ impl super::Pass<'_> {
         let subquery = self.subquery_of(rows, range, false)?;
         let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
         let id = &self.instances[instance].id;
-        Some(crate::library::subquery::component(chart, id, plot))
+        Some(crate::library::subquery::component(
+            chart,
+            id,
+            placement.as_deref(),
+        ))
     }
 
     /// The view of `instance` of `definition`, a component with row parameters, at the call
