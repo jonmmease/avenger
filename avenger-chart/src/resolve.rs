@@ -667,6 +667,15 @@ pub struct ScaleGroup {
 }
 
 impl ScaleGroup {
+    /// The first member whose values take part in the domain of the scale, whose layer chooses
+    /// what the scale's kind and its guide follow: a layer that fits no scale never leads a group
+    /// that another layer fits.
+    pub fn lead(&self) -> &Member {
+        (self.members.iter())
+            .find(|member| member.fits)
+            .unwrap_or(&self.members[0])
+    }
+
     /// The identity of the scale's axis or legend, when it has an id: the id, with the partition
     /// values that every layer of the scale shares.
     pub fn axis_or_legend_identity(&self, tree: &Tree) -> Option<Identity> {
@@ -812,6 +821,38 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
     let same = |a: proto::ValueRef, b: proto::ValueRef| {
         chart.value(&a).as_ref() == chart.value(&b).as_ref()
     };
+    // Merges the spec, the axis, and the legend of `entry` into those of a group.
+    let merge_into = |entry: &Entry,
+                      spec: &mut proto::Scale,
+                      axis: &mut Option<proto::Axis>,
+                      legend: &mut Option<proto::Legend>| {
+        merge::merge(spec, entry.spec, &same)?;
+        merge::merge_guides(axis, legend, entry.encoding, &same)
+    };
+    // The error of `entry`, which disagrees with what the entries `merged` of its group merged
+    // for `reason`: the earliest of them whose own spec or guides disagree with it names the
+    // pair.
+    let disagreement = |entry: &Entry, merged: &[usize], reason: merge::Disagreement| {
+        let (earlier, reason) = (merged.iter())
+            .map(|&earlier| &entries[earlier])
+            .find_map(|earlier| {
+                let mut spec = earlier.spec.clone();
+                let mut axis = earlier.encoding.axis.clone();
+                let mut legend = earlier.encoding.legend.clone();
+                (merge_into(entry, &mut spec, &mut axis, &mut legend).err())
+                    .map(|reason| (earlier, reason))
+            })
+            .unwrap_or((&entries[merged[0]], reason));
+        let path = &tree.layers[entry.layer].path;
+        ChartError::invalid(
+            path.clone(),
+            format!(
+                "the `{}` encodings of `{}` and `{path}` share a scale and {reason}",
+                entry.channel.field_name(),
+                tree.layers[earlier.layer].path,
+            ),
+        )
+    };
     let mut groups: Vec<ScaleGroup> = Vec::new();
     let mut group_of: HashMap<usize, usize> = HashMap::new();
     let mut entries_of: Vec<Vec<usize>> = Vec::new();
@@ -823,8 +864,6 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             Some(scale::Domain::Summary(summary)) => Some(*summary),
             _ => None,
         };
-        // A layer that fits no scale stands on the scale of the other layers of its group,
-        // whose spec, axis, and legend it takes without merging its own.
         let fits = !layer.layer.fits_no_scale();
         let member = Member {
             layer: entry.layer,
@@ -833,6 +872,9 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             fits,
         };
         let group = match group_of.get(&roots[index]) {
+            // A layer that fits no scale stands on the scale of the other layers of its group,
+            // whose spec, axis, and legend it takes without merging its own. The specs of a group
+            // that only such layers encode merge after the walk.
             Some(&group) if !fits => {
                 let merged = &mut groups[group];
                 merged.owner = common_path(&merged.owner, &layer.path);
@@ -856,41 +898,14 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             }
             Some(&group) => {
                 let merged = &mut groups[group];
-                let merge_into =
-                    |spec: &mut proto::Scale,
-                     axis: &mut Option<proto::Axis>,
-                     legend: &mut Option<proto::Legend>| {
-                        merge::merge(spec, entry.spec, &same)?;
-                        merge::merge_guides(axis, legend, entry.encoding, &same)
-                    };
-                if let Err(reason) =
-                    merge_into(&mut merged.spec, &mut merged.axis, &mut merged.legend)
-                {
-                    // The earliest member whose own spec or guides disagree with this one names
-                    // the pair.
-                    let earlier = (entries_of[group].iter())
-                        .map(|&earlier| &entries[earlier])
-                        .find_map(|earlier| {
-                            let mut spec = earlier.spec.clone();
-                            let mut axis = earlier.encoding.axis.clone();
-                            let mut legend = earlier.encoding.legend.clone();
-                            merge_into(&mut spec, &mut axis, &mut legend)
-                                .err()
-                                .map(|reason| (earlier, reason))
-                        });
-                    let (earlier, reason) =
-                        earlier.unwrap_or((&entries[entries_of[group][0]], reason));
-                    return Err(ChartError::invalid(
-                        layer.path.clone(),
-                        format!(
-                            "the `{}` encodings of `{}` and `{}` share a scale and {reason}",
-                            entry.channel.field_name(),
-                            tree.layers[earlier.layer].path,
-                            layer.path,
-                        ),
-                    ));
+                if let Err(reason) = merge_into(
+                    entry,
+                    &mut merged.spec,
+                    &mut merged.axis,
+                    &mut merged.legend,
+                ) {
+                    return Err(disagreement(entry, &entries_of[group], reason));
                 }
-                let merged = &mut groups[group];
                 merged.owner = common_path(&merged.owner, &layer.path);
                 merged.members.push(member);
                 entries_of[group].push(index);
@@ -924,11 +939,20 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
             }
         }
     }
-    // A group that only layers that fit no scale encode fits their values, since no other layer
-    // gives it a domain.
-    for (group, fitted) in groups.iter_mut().zip(fitted) {
-        if !fitted {
-            (group.members.iter_mut()).for_each(|member| member.fits = true);
+    // A group that only layers that fit no scale encode merges their specs, axes, and legends,
+    // and fits their values, since no other layer gives it a domain.
+    for ((group, fitted), merged) in (groups.iter_mut()).zip(fitted).zip(&entries_of) {
+        if fitted {
+            continue;
+        }
+        (group.members.iter_mut()).for_each(|member| member.fits = true);
+        for (position, &index) in merged.iter().enumerate().skip(1) {
+            let entry = &entries[index];
+            if let Err(reason) =
+                merge_into(entry, &mut group.spec, &mut group.axis, &mut group.legend)
+            {
+                return Err(disagreement(entry, &merged[..position], reason));
+            }
         }
     }
     Ok(groups)

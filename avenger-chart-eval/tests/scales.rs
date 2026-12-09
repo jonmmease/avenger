@@ -155,3 +155,49 @@ fn a_layer_that_fits_no_scale_leaves_the_domains_and_the_titles_of_its_plot() {
     );
     assert_eq!(only, own);
 }
+
+#[test]
+fn a_layer_that_fits_no_scale_leaves_the_styles_of_the_scales_of_its_plot() {
+    let rows = || {
+        RecordBatch::try_from_iter([
+            ("s", Arc::new(StringArray::from(vec!["a", "b"])) as ArrayRef),
+            ("t", Arc::new(StringArray::from(vec!["u", "v"]))),
+            ("n", Arc::new(Float64Array::from(vec![1.0, 2.0]))),
+        ])
+        .unwrap()
+    };
+    let heat = || CartesianLayer::rect(rows(), RectMark::builder().x("s").y("t").color("n"));
+    let ticks =
+        || CartesianLayer::bar(rows(), BarMark::builder().x("s").y("t")).fits_no_scale(true);
+    let engine = || {
+        avenger_typst_label::bundled_label_engine()
+            .with_number_formatting(Arc::new(D3NumberFormatProvider::new()))
+    };
+    let scales = |chart: Chart| {
+        let mut evaluator =
+            ChartEvaluator::new(chart, cascade(), engine(), Registry::new()).unwrap();
+        evaluator
+            .evaluate(&HostInputs::sized(400.0, 300.0))
+            .unwrap();
+        let mut scales: Vec<String> = (evaluator.scales().iter())
+            .map(|scale| {
+                let config = &scale.scale.config;
+                let mut options: Vec<String> = (config.options.iter())
+                    .map(|(key, value)| format!("{key}: {value:?}"))
+                    .collect();
+                options.sort();
+                format!("{:?} {:?} {options:?}", config.domain, config.range)
+            })
+            .collect();
+        scales.sort();
+        scales
+    };
+    let alone = scales(Chart::builder(Plot::cartesian([heat()])).build().unwrap());
+    // The bars come first, so they would lead the scales and style their bands as those of bars.
+    let joined = scales(
+        Chart::builder(Plot::cartesian([ticks(), heat()]))
+            .build()
+            .unwrap(),
+    );
+    assert_eq!(joined, alone);
+}

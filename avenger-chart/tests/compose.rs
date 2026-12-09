@@ -870,3 +870,25 @@ fn overlaid_navigations_join_when_they_are_equal() {
         }] if channels.is_empty()
     ));
 }
+
+#[test]
+fn the_views_of_two_instances_of_a_component_hold_plots_of_their_own_ids() {
+    let view = || {
+        let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
+        Chart::builder(Plot::cartesian([symbols]).id("panel"))
+            .build()
+            .unwrap()
+    };
+    let twice = Chart::builder(Concat::new(Direction::Row).children([view(), view()])).build();
+    assert!(twice.is_err());
+    let chart = Chart::builder(
+        Concat::new(Direction::Row)
+            .children([view().with_component("one"), view().with_component("two")]),
+    )
+    .build()
+    .unwrap();
+    let ids: Vec<&str> = (chart.resolve().tree.plots.iter())
+        .map(|plot| plot.plot.id.as_str())
+        .collect();
+    assert_eq!(ids, ["one.panel", "two.panel"]);
+}

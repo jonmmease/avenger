@@ -590,12 +590,10 @@ impl Polars {
             if !matches!(group.channel, Channel::Theta | Channel::Radius) {
                 continue;
             }
-            let Some(plot) = (group.members.first())
-                .map(|member| tree.layers[member.layer].plot)
-                .filter(|plot| plots.contains_key(plot))
-            else {
+            let plot = tree.layers[group.lead().layer].plot;
+            if !plots.contains_key(&plot) {
                 continue;
-            };
+            }
             let Some(position) = &inputs.positions[index] else {
                 continue;
             };

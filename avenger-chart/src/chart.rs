@@ -7,6 +7,22 @@ use prost::bytes::Bytes;
 
 use crate::{codec, proto, read, ChartError};
 
+/// Runs `body` with `layer` bound to each layer of `plot`, whichever its coordinate system.
+macro_rules! each_layer {
+    ($plot:expr, |$layer:ident| $body:expr) => {
+        match &mut $plot.coord {
+            Some(proto::plot::Coord::Cartesian(cartesian)) => {
+                cartesian.layers.iter_mut().for_each(|$layer| $body)
+            }
+            Some(proto::plot::Coord::Polar(polar)) => {
+                polar.layers.iter_mut().for_each(|$layer| $body)
+            }
+            Some(proto::plot::Coord::Geo(geo)) => geo.layers.iter_mut().for_each(|$layer| $body),
+            None => {}
+        }
+    };
+}
+
 /// A chart: its protobuf message, in the canonical form of the format, with the data tables that
 /// its layers refer to and the values that its fields refer to, decoded as Arrow arrays.
 ///
@@ -160,79 +176,87 @@ impl Chart {
     /// The chart with each of its layers fitting no scale, as `fits_no_scale` of the format
     /// describes: the view of a component that draws over the plot of its host.
     pub fn fitting_no_scale(mut self) -> Self {
-        fn stamp(node: &mut proto::Node) {
-            use proto::{node::Node, plot::Coord};
-            match &mut node.node {
-                Some(Node::Plot(plot)) => match &mut plot.coord {
-                    Some(Coord::Cartesian(cartesian)) => {
-                        (cartesian.layers.iter_mut()).for_each(|layer| layer.fits_no_scale = true)
-                    }
-                    Some(Coord::Polar(polar)) => {
-                        (polar.layers.iter_mut()).for_each(|layer| layer.fits_no_scale = true)
-                    }
-                    Some(Coord::Geo(geo)) => {
-                        (geo.layers.iter_mut()).for_each(|layer| layer.fits_no_scale = true)
-                    }
-                    None => {}
-                },
-                Some(Node::Concat(concat)) => concat.children.iter_mut().for_each(stamp),
-                Some(Node::Wrap(wrap)) => wrap.children.iter_mut().for_each(stamp),
-                Some(Node::Widget(_) | Node::Empty(_)) | None => {}
+        self.each_node(&mut |node| {
+            if let Some(proto::node::Node::Plot(plot)) = &mut node.node {
+                each_layer!(plot, |layer| layer.fits_no_scale = true);
             }
-        }
-        if let Some(root) = self.message.root.as_mut() {
-            stamp(root);
-        }
+        });
         self
     }
 
     /// The chart with `component` as the component of each of its layers, and with the id of
-    /// each of its widgets qualified by `component`: the view of the instance of a component
-    /// whose id is `component`, whose marks and widgets then have identities of their own.
+    /// each of its widgets, plots, concats, wraps, facets, axes, and legends qualified by
+    /// `component`: the view
+    /// of the instance of a component whose id is `component`, whose parts then have identities
+    /// of their own.
     pub fn with_component(mut self, component: &str) -> Self {
-        fn widget(widget: &mut proto::Widget, component: &str) {
-            if !widget.id.is_empty() {
-                widget.id = format!("{component}.{}", widget.id);
+        use proto::node::Node;
+        let qualify = |id: &mut String| {
+            if !id.is_empty() {
+                *id = format!("{component}.{id}");
             }
-        }
-        fn stamp(node: &mut proto::Node, component: &str) {
-            use proto::{node::Node, plot::Coord};
+        };
+        self.each_node(&mut |node| match &mut node.node {
+            Some(Node::Plot(plot)) => {
+                qualify(&mut plot.id);
+                (plot.widgets.iter_mut()).for_each(|each| qualify(&mut each.id));
+                each_layer!(plot, |layer| {
+                    layer.component = component.to_string();
+                    if let Some(mark) = layer.mark.as_mut() {
+                        qualify_guides(mark, &qualify);
+                    }
+                });
+            }
+            Some(Node::Widget(leaf)) => leaf
+                .widget
+                .iter_mut()
+                .for_each(|each| qualify(&mut each.id)),
+            Some(Node::Concat(concat)) => {
+                qualify(&mut concat.id);
+                (concat.facet.iter_mut()).for_each(|facet| qualify(&mut facet.id));
+            }
+            Some(Node::Wrap(wrap)) => {
+                qualify(&mut wrap.id);
+                (wrap.facet.iter_mut()).for_each(|facet| qualify(&mut facet.id));
+            }
+            Some(Node::Empty(_)) | None => {}
+        });
+        self
+    }
+
+    /// Calls `visit` on each node of the chart, each node before its children.
+    fn each_node(&mut self, visit: &mut dyn FnMut(&mut proto::Node)) {
+        fn walk(node: &mut proto::Node, visit: &mut dyn FnMut(&mut proto::Node)) {
+            use proto::node::Node;
+            visit(node);
             match &mut node.node {
-                Some(Node::Plot(plot)) => {
-                    (plot.widgets.iter_mut()).for_each(|each| widget(each, component));
-                    match &mut plot.coord {
-                        Some(Coord::Cartesian(cartesian)) => (cartesian.layers.iter_mut())
-                            .for_each(|layer| layer.component = component.to_string()),
-                        Some(Coord::Polar(polar)) => (polar.layers.iter_mut())
-                            .for_each(|layer| layer.component = component.to_string()),
-                        Some(Coord::Geo(geo)) => (geo.layers.iter_mut())
-                            .for_each(|layer| layer.component = component.to_string()),
-                        None => {}
-                    }
-                }
-                Some(Node::Widget(leaf)) => {
-                    if let Some(each) = leaf.widget.as_mut() {
-                        widget(each, component);
-                    }
-                }
                 Some(Node::Concat(concat)) => {
-                    (concat.children.iter_mut()).for_each(|child| stamp(child, component))
+                    (concat.children.iter_mut()).for_each(|child| walk(child, visit))
                 }
                 Some(Node::Wrap(wrap)) => {
-                    (wrap.children.iter_mut()).for_each(|child| stamp(child, component))
+                    (wrap.children.iter_mut()).for_each(|child| walk(child, visit))
                 }
-                Some(Node::Empty(_)) | None => {}
+                _ => {}
             }
         }
         if let Some(root) = self.message.root.as_mut() {
-            stamp(root, component);
+            walk(root, visit);
         }
-        self
     }
 
     /// The message, the tables, and the values of the chart.
     pub fn into_parts(self) -> (proto::Chart, Vec<RecordBatch>, Vec<ArrayRef>) {
         (self.message, self.tables, self.values)
+    }
+}
+
+/// Calls `qualify` on the id of the axis and of the legend of each encoding of `mark`.
+fn qualify_guides(mark: &mut dyn crate::layer::MarkMessage, qualify: &dyn Fn(&mut String)) {
+    for &channel in mark.channels() {
+        if let Some(encoding) = mark.encoding_mut(channel) {
+            (encoding.axis.iter_mut()).for_each(|axis| qualify(&mut axis.id));
+            (encoding.legend.iter_mut()).for_each(|legend| qualify(&mut legend.id));
+        }
     }
 }
 

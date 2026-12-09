@@ -1198,7 +1198,7 @@ fn legend(inputs: &GuideInputs, draft: LegendDraft) -> Result<LegendSlot> {
         unreachable!("a symbol legend has the nodes of one");
     };
     let styles = inputs.styles;
-    let layer_index = group.members[0].layer;
+    let layer_index = group.lead().layer;
     let layer = &inputs.resolved.tree.layers[layer_index];
     let mark_style = &styles[inputs.nodes.marks[layer_index]];
     let len = draft.labels.len();
