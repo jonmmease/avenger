@@ -26,8 +26,8 @@ use avenger_sql_syntax::{
 
 use crate::{
     completion::{
-        argument_list, member_sort, merge, sql_parameters, CompletionItem, CompletionKind,
-        Completions,
+        argument_list, component_detail, member_sort, merge, reads_rows, sql_parameters,
+        CompletionItem, CompletionKind, Completions,
     },
     hover::{component_header, create_header, describe, parameter_notes, typed, Hover},
     navigation::check_name,
@@ -626,10 +626,9 @@ impl Project {
                 let header = create_header(create);
                 (CompletionKind::Function(role), header, create.options())
             }
-            // A call of a component gives one chart, where a scalar function's value goes.
             Statement::Component(create) => (
-                CompletionKind::Function(FunctionRole::Scalar),
-                component_header(create).unwrap_or_else(|| member.name.clone()),
+                CompletionKind::Function(FunctionRole::Component),
+                component_detail(&export.name, create),
                 create.options(),
             ),
             Statement::Constant(constant) => (
@@ -651,19 +650,26 @@ impl Project {
 
     /// Adds to `completions` of `document` the bare names that its imports of one member and of
     /// all of a module's members bind, where `completions` offers functions of the member's role,
-    /// and a constant where they offer scalar functions. A name that `completions` holds already
-    /// keeps its item.
+    /// and a constant or a component where they offer scalar functions. A component with a row
+    /// parameter is added only where an aggregate stands, as a script's own component is. A name
+    /// that `completions` holds already keeps its item.
     fn extend_bound(&self, document: &Document, completions: &mut Completions) {
         let offers = |kind: &CompletionKind| {
             let role = match kind {
-                CompletionKind::Constant => FunctionRole::Scalar,
+                CompletionKind::Constant | CompletionKind::Function(FunctionRole::Component) => {
+                    FunctionRole::Scalar
+                }
                 CompletionKind::Function(role) => *role,
                 _ => return false,
             };
             (completions.items.iter()).any(|item| item.kind == CompletionKind::Function(role))
         };
+        let rows = token_before(&document.root(), completions.range.start())
+            .and_then(|token| document.model().place_at(token.text_range().start()))
+            .is_some_and(|place| place.aggregates);
         let mut bound: Vec<CompletionItem> = (imports(&document.root()).iter())
             .flat_map(|import| self.import_exports(import))
+            .filter(|export| rows || !self.export_reads_rows(export))
             .filter_map(|export| self.export_item(&export))
             .collect();
         bound.retain(|item| offers(&item.kind));
@@ -672,6 +678,13 @@ impl Project {
             .collect();
         bound.retain(|item| !labels.contains(&item.label.to_lowercase()));
         merge(completions, bound);
+    }
+
+    /// Whether `export` names a component that takes a row parameter.
+    fn export_reads_rows(&self, export: &Export) -> bool {
+        (self.exported_member(&export.item)).is_some_and(|member| {
+            matches!(&member.statement, Statement::Component(create) if reads_rows(create))
+        })
     }
 
     /// Adds to `completions` of `document`, at the start of an argument of a call of a module's

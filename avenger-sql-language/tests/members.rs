@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library};
 use avenger_sql_language::{CompletionKind, FileRole, Offset, Project, Severity, TextRange};
+use avenger_sql_syntax::FunctionRole;
 
 const MODULE: &str = "modules/weather.av.sqlm";
 const PLAIN: &str = "charts/plain.av.sql";
@@ -618,10 +619,18 @@ fn a_qualifier_completes_the_component_of_its_module_and_a_call_its_parameters()
     let typing = "DECLARE clicks INT64;\nIMPORT MODULE controls AS c;\nFROM one_row\n|> SELECT c.counter(&clicks, ) AS chart\n|> SELECT c.\n";
     project.add(TYPING, FileRole::Chart, typing);
     let offset = at(&project, TYPING, "c.\n", 0, "c.".len());
-    let labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
-        .map(|item| item.label)
-        .collect();
-    assert_eq!(labels, ["counter"]);
+    let items: Vec<(String, CompletionKind, Option<String>)> =
+        (project.completions(TYPING, offset).items.into_iter())
+            .map(|item| (item.label, item.kind, item.detail))
+            .collect();
+    assert_eq!(
+        items,
+        [(
+            "counter".to_string(),
+            CompletionKind::Function(FunctionRole::Component),
+            Some("counter(OUT &n_clicks INT64, color STRING)".to_string())
+        )]
+    );
     let needle = "c.counter(&clicks, ";
     let offset = at(&project, TYPING, needle, 0, needle.len());
     let parameters: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
@@ -629,4 +638,41 @@ fn a_qualifier_completes_the_component_of_its_module_and_a_call_its_parameters()
         .map(|item| item.label)
         .collect();
     assert!(parameters.contains(&"color".to_string()), "{parameters:?}");
+}
+
+#[test]
+fn a_bare_name_of_an_imported_component_completes_where_its_call_can_stand() {
+    let mut project = component_project();
+    let strips = FileRole::Module {
+        names: vec!["strips".to_string()],
+    };
+    let strips_text = "MODULE strips;\n\
+                       CREATE PUBLIC COMPONENT strip(v FLOAT64) BEGIN\n\
+                       FROM GROUP ROWS |> AGGREGATE mark_tick(x => v) AS chart;\n\
+                       END;\n";
+    project.add("modules/strips.av.sqlm", strips, strips_text);
+    // The components that complete after `before` in a pipe operator of a script that imports
+    // both modules.
+    let mut components = |before: &str| {
+        let typing = format!(
+            "IMPORT MODULE controls.*;\nIMPORT MODULE strips.*;\nFROM penguins\n|> {before} AS chart\n"
+        );
+        project.add(TYPING, FileRole::Chart, &typing);
+        let offset = at(&project, TYPING, before, 0, before.len());
+        let mut labels: Vec<(String, Option<String>)> =
+            (project.completions(TYPING, offset).items.into_iter())
+                .filter(|item| item.kind == CompletionKind::Function(FunctionRole::Component))
+                .map(|item| (item.label, item.detail))
+                .collect();
+        labels.sort();
+        labels
+    };
+    let counter = (
+        "counter".to_string(),
+        Some("counter(OUT &n_clicks INT64, color STRING)".to_string()),
+    );
+    let strip = ("strip".to_string(), Some("strip(v FLOAT64)".to_string()));
+    // A component with a row parameter completes only where an aggregate stands.
+    assert_eq!(components("AGGREGATE "), [counter.clone(), strip]);
+    assert_eq!(components("SELECT "), [counter]);
 }

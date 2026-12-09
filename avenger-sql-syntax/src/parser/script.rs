@@ -14,8 +14,8 @@
 use super::Parser;
 use crate::validation::COMPONENT_BODY_HOLDS;
 use crate::{
-    ast::FunctionKind, diagnostic::DiagnosticCode, Expected, NameRole, Role, SyntaxKind,
-    SyntaxKind::*,
+    ast::FunctionKind, diagnostic::DiagnosticCode, Expected, FunctionRole, NameRole, Role,
+    SyntaxKind, SyntaxKind::*,
 };
 
 /// The first keywords of GoogleSQL's statements that avenger-sql doesn't run: procedural
@@ -570,8 +570,9 @@ impl Parser<'_> {
         let role = match object {
             Object::Table | Object::ExternalTable | Object::View => NameRole::Table,
             Object::Function(kind) => NameRole::Function(kind.into()),
-            // A call of a component is an aggregate expression, as a widget's is.
-            Object::Component => NameRole::Function(FunctionKind::Aggregate.into()),
+            // A component's name has a role of its own, whose call stands where an aggregate
+            // expression can, as a widget's does.
+            Object::Component => NameRole::Function(FunctionRole::Component),
             Object::Constant => NameRole::Variable,
             Object::Schema => NameRole::Schema,
         };

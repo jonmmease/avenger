@@ -937,6 +937,14 @@ impl Document {
                 items.extend_temporary(&create, role);
             }
         }
+        // A component of the script where an expression stands, and one that reads the rows of
+        // its call where an aggregate stands, since its call takes no window.
+        let rows = place.is_some_and(|place| place.aggregates);
+        for create in temporary_components(&self.text, root, start) {
+            if rows || !reads_rows(&create) {
+                items.extend_component(&create);
+            }
+        }
     }
 
     fn function_item(&self, function: &Function) -> CompletionItem {
@@ -1404,7 +1412,54 @@ pub(crate) fn sql_parameters(
         .collect()
 }
 
+/// Whether the component of `create` takes a row parameter, a column of the rows of its call:
+/// an `IN` parameter without `NOT AGGREGATE` that is not a selection.
+pub(crate) fn reads_rows(create: &ast::CreateComponentStmt) -> bool {
+    (create.param_list().iter())
+        .flat_map(|list| list.parameters())
+        .any(|parameter| {
+            let selection = (parameter.param_type()).is_some_and(|ty| ty.is_selection());
+            parameter.mode().is_none() && parameter.aggregate_kw().is_none() && !selection
+        })
+}
+
+/// The detail of an item of a component: its name and its parameters as a call gives them, each
+/// target with its mode and the `&` that its argument takes, as
+/// `counter(OUT &n_clicks INT64, color STRING)`.
+pub(crate) fn component_detail(name: &str, create: &ast::CreateComponentStmt) -> String {
+    let parameters: Vec<String> = (create.param_list().iter())
+        .flat_map(|list| list.parameters())
+        .map(|parameter| {
+            let name = (parameter.name().and_then(|name| name.text())).unwrap_or_default();
+            let ty = (parameter.param_type())
+                .map(|ty| crate::collapse(&ty.syntax().to_string()))
+                .unwrap_or_default();
+            match parameter.mode() {
+                Some(mode) => format!("{} &{name} {ty}", mode.text().to_ascii_uppercase()),
+                None => format!("{name} {ty}"),
+            }
+        })
+        .collect();
+    format!("{name}({})", parameters.join(", "))
+}
+
 impl Items {
+    /// Adds the item of the component of `create`.
+    fn extend_component(&mut self, create: &ast::CreateComponentStmt) {
+        let Some(name) = create.name_path().map(|path| path.syntax().to_string()) else {
+            return;
+        };
+        self.push(CompletionItem {
+            filter: None,
+            sort: sort(rank::FUNCTION, &name),
+            insert: name.clone(),
+            detail: Some(component_detail(&name, create)),
+            label: name,
+            kind: CompletionKind::Function(FunctionRole::Component),
+            documentation: create.options().as_ref().and_then(options_description),
+        });
+    }
+
     fn extend_temporary(&mut self, create: &ast::CreateFunctionStmt, role: FunctionRole) {
         let Some(name) = create.name_path().map(|path| path.syntax().to_string()) else {
             return;
@@ -1562,6 +1617,21 @@ fn temporary_functions(
         .filter(|stmt| before_statement(text, stmt, start))
         .filter_map(|stmt| match stmt {
             ast::Stmt::CreateFunctionStmt(create) => Some(create),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `CREATE TEMP COMPONENT`s of the script before `start`.
+fn temporary_components(
+    text: &str,
+    root: &SyntaxNode,
+    start: Offset,
+) -> Vec<ast::CreateComponentStmt> {
+    statements(root)
+        .filter(|stmt| before_statement(text, stmt, start))
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateComponentStmt(create) => Some(create),
             _ => None,
         })
         .collect()

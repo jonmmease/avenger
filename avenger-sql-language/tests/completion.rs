@@ -1107,3 +1107,32 @@ FROM penguins |> CALL pick($0)",
         ["'left'", "'right'"]
     );
 }
+
+#[test]
+fn a_component_completes_where_its_call_can_stand() {
+    let create = "DECLARE clicks INT64;\n\
+                  CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
+                  FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
+                  END;\n\
+                  CREATE TEMP COMPONENT strip(v FLOAT64) BEGIN\n\
+                  FROM GROUP ROWS |> AGGREGATE mark_tick(x => v) AS chart;\n\
+                  END;\n";
+    let components = |query: &str| {
+        let (completions, _) = complete(&format!("{create}{query}"));
+        let kind = CompletionKind::Function(FunctionRole::Component);
+        let mut found: Vec<String> = labels(&completions, kind)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        found.sort();
+        (found, completions)
+    };
+    // A component whose parameters read no rows stands in any expression, and one with a row
+    // parameter only where an aggregate stands.
+    let (found, completions) = components("FROM penguins |> AGGREGATE t$0 AS chart");
+    assert_eq!(found, ["strip", "tally"]);
+    let detail = item(&completions, "tally").and_then(|item| item.detail.as_deref());
+    assert_eq!(detail, Some("tally(OUT &n INT64, color STRING)"));
+    let (found, _) = components("FROM one_row |> SELECT t$0 AS chart");
+    assert_eq!(found, ["tally"]);
+}

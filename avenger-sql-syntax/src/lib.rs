@@ -369,6 +369,9 @@ pub enum FunctionRole {
     Composition,
     /// A widget of avenger-chart, which builds the chart of a widget, such as `slider`.
     Widget,
+    /// A component of a script or of a module, whose call shows an instance of it, with the
+    /// chart of its view.
+    Component,
 }
 
 impl From<ast::FunctionKind> for FunctionRole {
