@@ -809,7 +809,13 @@ impl Pass<'_> {
                 }
             })
             .collect();
-        let rows_of = self.instance_set_rows(&qualifier);
+        let rows_of = [
+            self.instance_set_rows(&qualifier),
+            self.instance_key_rows(&qualifier),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(Expr::and);
         // The fields of the marks that the statement names, as casts of the text of the log.
         for (column, value) in self.struct_columns(&qualifier) {
             columns.push(col(column.name()));
@@ -904,6 +910,35 @@ impl Pass<'_> {
                 Some(set.and(own).is_not_true())
             }
         }
+    }
+
+    /// The filter of the rows of the keys and of the focus of a read of the events in a body: a
+    /// focusable instance reads the rows of the keys while it has the focus, and its own `focus`
+    /// and `blur` rows, and another instance reads none of them. The script reads every row.
+    fn instance_key_rows(&self, qualifier: &datafusion::common::TableReference) -> Option<Expr> {
+        use avenger_chart::events::{self, types};
+        let instance = &self.instances[self.instance?];
+        let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
+        let of = |names: &[&str], negated: bool| {
+            let names = names.iter().map(|name| lit(*name)).collect();
+            log(events::TYPE).in_list(names, negated)
+        };
+        let all = [
+            types::KEY_PRESS,
+            types::KEY_RELEASE,
+            types::FOCUS,
+            types::BLUR,
+        ];
+        let others = of(&all, true);
+        let focusable = (instance.definition.as_ref()).is_some_and(|component| component.focusable);
+        if !focusable {
+            return Some(others);
+        }
+        let id = lit(instance.id.clone());
+        let keys = of(&[types::KEY_PRESS, types::KEY_RELEASE], false)
+            .and(log(events::FOCUSED).eq(id.clone()));
+        let focus = of(&[types::FOCUS, types::BLUR], false).and(log(events::MARK_ID).eq(id));
+        Some(others.or(keys).or(focus))
     }
 
     /// The `mark_id` of a read of the events, whose log holds the ids of the marks of an

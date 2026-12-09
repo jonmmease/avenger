@@ -78,6 +78,9 @@ pub(crate) struct Component {
     /// The side of the plot where a call of a guide component in a `layer` draws, without an
     /// `orient` of its own: the `orient` of its `OPTIONS`, or `'bottom'`.
     pub orient: String,
+    /// Whether an instance takes the keyboard focus, as `OPTIONS (focusable = TRUE)` writes,
+    /// so its body reads the rows of the keys while it has the focus.
+    pub focusable: bool,
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
     /// The range of the name that its `CREATE` writes.
@@ -284,6 +287,35 @@ fn in_layer(call: &ast::CallExpr) -> bool {
         .and_then(|list| list.parent())
         .and_then(ast::CallExpr::cast);
     outer.is_some_and(|outer| called(&outer, &["layer".to_string()]).is_some())
+}
+
+/// The value and the range of the first comparison of `type` with the type of a row of the
+/// keys or of the focus in `body`, as `type = 'key_press'` or `type IN ('focus', 'blur')`.
+fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
+    use avenger_chart::events::types;
+    let kinds = [
+        types::KEY_PRESS,
+        types::KEY_RELEASE,
+        types::FOCUS,
+        types::BLUR,
+    ];
+    let reads_type = |node: &avenger_sql_syntax::SyntaxNode| {
+        (node.descendants().filter_map(ast::PathExpr::cast))
+            .filter_map(|path| path.path()?.names())
+            .any(|names| {
+                names
+                    .last()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("type"))
+            })
+    };
+    (body.syntax().descendants().filter_map(ast::Expr::cast)).find_map(|expr| {
+        let value = super::expr::literal_string(&expr)?;
+        let kind = kinds.iter().find(|kind| value.eq_ignore_ascii_case(kind))?;
+        let test = expr.syntax().ancestors().find(|node| {
+            ast::BinExpr::can_cast(node.kind()) || ast::InExpr::can_cast(node.kind())
+        })?;
+        reads_type(&test).then(|| (kind.to_string(), test.text_range()))
+    })
 }
 
 /// The position channels of a view, where a guide's view takes no `axis`.
@@ -520,6 +552,7 @@ impl super::Pass<'_> {
         }
         let mut placement = Placement::Guide;
         let mut orient: Option<(String, TextRange)> = None;
+        let mut focusable = false;
         if let Some(options) = create.options() {
             let entries = (options.syntax().children()).filter_map(ast::OptionEntry::cast);
             for entry in entries {
@@ -535,6 +568,21 @@ impl super::Pass<'_> {
                             self.error(
                                 entry.syntax().text_range(),
                                 "the `placement` of a component is 'plot' or 'guide'",
+                            );
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                if option.eq_ignore_ascii_case("focusable") {
+                    let value = entry.expr().map(|expr| expr.syntax().text().to_string());
+                    match value.as_deref().map(str::trim) {
+                        Some(value) if value.eq_ignore_ascii_case("TRUE") => focusable = true,
+                        Some(value) if value.eq_ignore_ascii_case("FALSE") => focusable = false,
+                        _ => {
+                            self.error(
+                                entry.syntax().text_range(),
+                                "the `focusable` of a component is TRUE or FALSE",
                             );
                             return;
                         }
@@ -576,6 +624,19 @@ impl super::Pass<'_> {
         let Some(body) = create.component_body() else {
             return;
         };
+        if !focusable {
+            if let Some((value, at)) = key_type_test(&body) {
+                self.report(
+                    at,
+                    format!(
+                        "Component {name} does not take the keyboard focus, so its body reads no \
+                         row of the keys or of the focus, and `type` is never '{value}'"
+                    ),
+                )
+                .help("add `focusable = TRUE` to the OPTIONS of the component");
+                return;
+            }
+        }
         let mut params = Vec::new();
         let mut valid = true;
         for parameter in (create.param_list().iter()).flat_map(|list| list.parameters()) {
@@ -811,6 +872,7 @@ impl super::Pass<'_> {
             name,
             placement,
             orient,
+            focusable,
             params,
             body,
             definition,
@@ -1838,6 +1900,7 @@ impl super::Pass<'_> {
                 value,
                 &id,
                 placement.as_deref(),
+                definition.focusable,
             ));
         }
         let saved_instance = self.instance.replace(instance);
@@ -1879,6 +1942,7 @@ impl super::Pass<'_> {
             chart,
             id,
             placement.as_deref(),
+            definition.focusable,
         ))
     }
 

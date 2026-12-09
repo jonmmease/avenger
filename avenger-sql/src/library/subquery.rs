@@ -97,15 +97,20 @@ impl ScalarUDFImpl for ChartValue {
 /// the component of each of its layers, so the marks of the instance have identities qualified by
 /// it. With `guide`, the side of a guide component, the view is a guide, which draws in the guide
 /// area of the plot that its call overlays, and without one, the view draws over the plot of its
-/// host, and its layers fit no scale.
-pub(crate) fn component(value: Expr, id: &str, guide: Option<&str>) -> Expr {
+/// host, and its layers fit no scale. With `focusable`, the instance takes the keyboard focus.
+pub(crate) fn component(value: Expr, id: &str, guide: Option<&str>, focusable: bool) -> Expr {
     use datafusion::logical_expr::lit;
-    COMPONENT.call(vec![value, lit(id), lit(guide.unwrap_or(""))])
+    COMPONENT.call(vec![
+        value,
+        lit(id),
+        lit(guide.unwrap_or("")),
+        lit(focusable),
+    ])
 }
 
 pub(super) static COMPONENT: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
     Arc::new(ScalarUDF::new_from_impl(Component {
-        signature: Signature::any(3, Volatility::Immutable),
+        signature: Signature::any(4, Volatility::Immutable),
     }))
 });
 
@@ -158,15 +163,26 @@ impl ScalarUDFImpl for Component {
             "right" => Some(avenger_chart::proto::Side::Right),
             _ => Some(avenger_chart::proto::Side::Bottom),
         };
+        let ColumnarValue::Scalar(ScalarValue::Boolean(Some(focusable))) = &args.args[3] else {
+            return Err(exec_datafusion_err!(
+                "the focus of a component is a literal"
+            ));
+        };
         let error = |error: avenger_chart::ChartError| exec_datafusion_err!("{error}");
         let array = args.args[0].to_array(args.number_rows)?;
         let charts =
             avenger_chart::charts_from_arrow(&array, avenger_chart::Decode::Auto).map_err(error)?;
         let charts: Vec<Option<avenger_chart::Chart>> = (charts.into_iter())
             .map(|chart| {
-                chart.map(|chart| match side {
-                    None => chart.with_component(id).fitting_no_scale(),
-                    Some(side) => chart.with_component(id).as_guide(side),
+                chart.map(|chart| {
+                    let chart = match side {
+                        None => chart.with_component(id).fitting_no_scale(),
+                        Some(side) => chart.with_component(id).as_guide(side),
+                    };
+                    match focusable {
+                        true => chart.focusable(),
+                        false => chart,
+                    }
                 })
             })
             .collect();

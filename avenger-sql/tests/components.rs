@@ -1266,6 +1266,51 @@ fn a_read_of_the_events_skips_the_set_rows_only_of_instances_that_write_rows() {
     assert!(!plan.contains(r#"Utf8("set")"#), "{plan}");
 }
 
+/// A component that counts the presses of a key while its instance has the keyboard focus, with
+/// the OPTIONS `options`.
+fn key_counter(options: &str) -> String {
+    format!(
+        "CREATE TEMP COMPONENT key_counter(OUT presses INT64) {options}
+BEGIN
+  SET presses = (FROM avenger.events |> WHERE type = 'key_press' |> AGGREGATE COUNT(*));
+  FROM one_row |> AGGREGATE mark_text(text => 'keys', id => 'label') AS chart;
+END;"
+    )
+}
+
+#[test]
+fn a_body_reads_the_keys_only_of_a_component_that_takes_the_keyboard_focus() {
+    let text = format!(
+        "DECLARE n INT64;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
+        key_counter("OPTIONS (focusable = TRUE)")
+    );
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let cases = [
+        (
+            key_counter(""),
+            "Component key_counter does not take the keyboard focus, so its body reads no row of the keys or of the focus, and `type` is never 'key_press'",
+            "type = 'key_press'",
+        ),
+        (
+            key_counter("OPTIONS (focusable = 'yes')"),
+            "the `focusable` of a component is TRUE or FALSE",
+            "focusable = 'yes'",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(&text);
+        let errors: Vec<(&str, &str)> = (errors.iter())
+            .map(|(m, a)| (m.as_str(), a.as_str()))
+            .collect();
+        assert_eq!(errors, [(message, at)], "{text}");
+    }
+}
+
 /// A module of a switch that a click flips.
 const CONTROLS: &str = "MODULE controls;
 CREATE PUBLIC COMPONENT toggle(OUT is_on BOOL, label STRING NOT AGGREGATE)
