@@ -1555,6 +1555,12 @@ impl<'a> Round<'a> {
                     continue;
                 }
                 component::Entry::Body(instance, stmt) => {
+                    // The head reported the errors of a call that binds nothing, and the body,
+                    // whose names would be unbound, reports none of its own.
+                    if pass.bindings[*instance].is_none() {
+                        pass.instance = None;
+                        continue;
+                    }
                     pass.named = events::named_parts(stmt.syntax());
                     let (prefix, at) = pass.instance_errors(*instance);
                     // The body reads the values of the instance's parameters.

@@ -567,6 +567,7 @@ impl super::Pass<'_> {
     /// targets, and the instance's own variable of each `OUT` target that the call leaves out,
     /// which starts `NULL`.
     pub(super) fn instance_head(&mut self, instance: usize) -> Vec<super::StatementPlan> {
+        let errors = self.diagnostics.len();
         let range = self.instances[instance].range();
         let call = self.instances[instance].call.clone();
         let id = self.instances[instance].id.clone();
@@ -706,6 +707,10 @@ impl super::Pass<'_> {
         let Some(params) = self.instance_params(&component, &args) else {
             return plans;
         };
+        // A call with an error binds nothing, so its body reports no errors of names it lacks.
+        if self.diagnostics.len() != errors {
+            return plans;
+        }
         self.bindings[instance] = Some(Bindings { names, params });
         plans
     }

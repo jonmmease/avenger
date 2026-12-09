@@ -273,11 +273,10 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
     ];
     for (text, message, at) in cases {
         let errors = pass::errors(&text);
-        assert_eq!(
-            errors.first().map(|(m, a)| (m.as_str(), a.as_str())),
-            Some((message, at)),
-            "{text}: {errors:#?}"
-        );
+        let errors: Vec<(&str, &str)> = (errors.iter())
+            .map(|(m, a)| (m.as_str(), a.as_str()))
+            .collect();
+        assert_eq!(errors, [(message, at)], "{text}");
     }
 }
 
