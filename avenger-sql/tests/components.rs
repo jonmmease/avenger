@@ -240,6 +240,21 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "The mark `dots` is of the view of the instance `one` of the component picker, and the script reads no field of a mark of an instance: read it in the body of picker, and give the script what it needs through a target",
             "dots",
         ),
+        (
+            "CREATE TEMP COMPONENT tabled() BEGIN CREATE TEMP TABLE t AS (FROM UNNEST([1]) AS x); FROM t |> AGGREGATE mark_bar(x => x, y => x) AS chart; END".to_string(),
+            "avenger-sql takes no temporary table in the body of a component yet",
+            "CREATE TEMP TABLE t AS (FROM UNNEST([1]) AS x)",
+        ),
+        (
+            "CREATE TEMP COMPONENT doubled() BEGIN CREATE TEMP FUNCTION twice(v INT64) AS (v * 2); FROM one_row |> AGGREGATE mark_text(text => CAST(twice(2) AS STRING)) AS chart; END".to_string(),
+            "avenger-sql takes no temporary function in the body of a component yet",
+            "CREATE TEMP FUNCTION twice(v INT64) AS (v * 2)",
+        ),
+        (
+            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> SELECT vconcat(click_counter(&clicks, color => 'red', id => 'one'), click_counter(&clicks, color => 'blue', id => 'one')) AS chart"),
+            "the calls of the id `one` show one instance, and its first call gives `color` another value: give this call the value of the first, or an `id` of its own",
+            "click_counter(&clicks, color => 'blue', id => 'one')",
+        ),
     ];
     for (text, message, at) in cases {
         let errors = pass::errors(&text);

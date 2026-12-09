@@ -634,13 +634,7 @@ impl Pass<'_> {
             let at = target.syntax().text_range();
             match self.use_variable(&name, at) {
                 Some(variable) => {
-                    // A body's SET of a target writes the caller's variable, which the
-                    // instance's call writes for the checks of one writer.
-                    let written = match self.instance {
-                        Some(instance) => self.instances[instance].range(),
-                        None => at,
-                    };
-                    self.variable_sets.push((variable.name.clone(), written));
+                    self.variable_sets.push((variable.name.clone(), at));
                     variables.push(variable)
                 }
                 None if self.use_selection(&name, at).is_some() => {
@@ -1053,7 +1047,8 @@ impl Pass<'_> {
         self.check_component_targets(&targets, &targeted, &sets);
         // A SET of a body writes a target of its instance, which its own check reports.
         let body_set = |name: &String, at: &TextRange| {
-            (targets.iter()).any(|(target, _, call)| target == name && call == at)
+            (targets.iter())
+                .any(|target| &target.variable == name && target.body.contains_range(*at))
         };
         for (name, at) in sets {
             if body_set(&name, &at) {
@@ -1081,22 +1076,20 @@ impl Pass<'_> {
     /// script's `SET`.
     fn check_component_targets(
         &mut self,
-        targets: &[(String, String, TextRange)],
+        targets: &[super::component::Target],
         widgets: &[(WidgetVariable, &VariableWidget)],
         sets: &[(String, TextRange)],
     ) {
-        let mut writers: Vec<&(String, String, TextRange)> = Vec::new();
+        let mut writers: Vec<&super::component::Target> = Vec::new();
         for target in targets {
-            let (name, id, at) = target;
-            if writers
-                .iter()
-                .any(|(known, other, _)| known == name && other == id)
-            {
+            let (name, id, at) = (&target.variable, &target.instance, target.call);
+            if (writers.iter()).any(|known| &known.variable == name && &known.instance == id) {
                 continue;
             }
-            if let Some((_, other, _)) = (writers.iter()).find(|(known, _, _)| known == name) {
+            if let Some(other) = writers.iter().find(|known| &known.variable == name) {
+                let other = &other.instance;
                 self.error(
-                    *at,
+                    at,
                     format!(
                         "the instances `{other}` and `{id}` write `{name}`, and one writer sets \
                          a variable: give this call a variable of its own, or the `id` of the \
@@ -1111,7 +1104,7 @@ impl Pass<'_> {
             });
             if let Some((_, widget)) = widget {
                 self.error(
-                    *at,
+                    at,
                     format!(
                         "the widget `{}` sets `{name}`, and the instance `{id}` writes it, and \
                          one writer sets a variable: give the instance a variable of its own",
@@ -1121,9 +1114,9 @@ impl Pass<'_> {
                 continue;
             }
             writers.push(target);
-            // A SET at the call of an instance is its body's.
+            // A SET in the body of a component writes the target for the instance.
             let script_set = |known: &String, set: &TextRange| {
-                known == name && !(targets.iter()).any(|(_, _, call)| call == set)
+                known == name && !(targets.iter()).any(|target| target.body.contains_range(*set))
             };
             let set = (sets.iter()).find(|(known, set)| script_set(known, set));
             if let Some((_, set)) = set {

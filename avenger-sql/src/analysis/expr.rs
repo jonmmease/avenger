@@ -1849,7 +1849,7 @@ impl Pass<'_> {
                         || (self.instances.iter())
                             .any(|instance| instance.component.eq_ignore_ascii_case(&name)) =>
                     {
-                        return self.component_call(&name, call, scope);
+                        return self.component_call(&name, call);
                     }
                     None => {
                         let places = library.constructor_places(&name);

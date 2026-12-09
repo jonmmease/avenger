@@ -2974,6 +2974,41 @@ const COUNTER: &str = "DECLARE n INT64 DEFAULT 0;\n\
                        SET n = n + 1 OPTIONS (every = 1000);\n\
                        FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
 
+/// Two instances of a component whose body steps a variable of its own on a schedule, from
+/// its value at the tick before, by a parameter of the call: each instance keeps its own value,
+/// which its target follows, in the live graph, the graph baked, and the graph of the file.
+#[tokio::test]
+async fn the_instances_of_a_component_step_their_own_variables_on_a_schedule() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+CREATE TEMP COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
+    DECLARE k INT64 DEFAULT 0;
+    SET k = IFNULL(avenger.previous.k, 0) + step OPTIONS (every = 1000);
+    SET n = k;
+    FROM one_row
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(k AS STRING)) AS chart;
+END;
+FROM host
+|> WHERE v <= IFNULL(a, 0) + IFNULL(b, 0)
+|> AGGREGATE vconcat(ticker(&a, 1, id => 'one'), ticker(&b, 10, id => 'two'), mark_bar(x => k, y => SUM(v))) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        first_chart(graph).await;
+        assert!(!tick(graph, 50).await, "{kind}");
+        for n in 1..=2_i64 {
+            assert!(tick(graph, 50 + 1000 * n as u64).await, "{kind}");
+            assert_eq!(scheduled(graph, "one.k"), ScalarValue::from(n), "{kind}");
+            assert_eq!(
+                scheduled(graph, "two.k"),
+                ScalarValue::from(10 * n),
+                "{kind}"
+            );
+        }
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
+
 /// A `SET` with a period first runs when its first period ends, and then at each tick where
 /// its period ends and at no run between: the counter adds one, and the chart that reads it is
 /// the chart of a run of the script with that value. The first tick of its graph does not run

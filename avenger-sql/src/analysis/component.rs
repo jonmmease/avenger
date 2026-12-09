@@ -33,6 +33,20 @@ pub(crate) struct ComponentParam {
     pub default: Option<datafusion::logical_expr::Expr>,
 }
 
+/// A target of an instance, which the checks of one writer read after the pass.
+#[derive(Clone, Debug)]
+pub(super) struct Target {
+    /// The name of the caller's variable.
+    pub variable: String,
+    /// The id of the instance.
+    pub instance: String,
+    /// The range of the instance's first call.
+    pub call: TextRange,
+    /// The range of the body of the instance's component, which holds the `SET`s that write
+    /// the target for the instance.
+    pub body: TextRange,
+}
+
 /// A component of the script, by its `CREATE TEMP COMPONENT`.
 #[derive(Clone, Debug)]
 pub(crate) struct Component {
@@ -198,6 +212,9 @@ type Argument = (ast::Expr, Option<avenger_sql_syntax::SyntaxToken>);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bindings {
     pub names: Vec<(String, String)>,
+    /// The value of each `NOT AGGREGATE` parameter, by its name, which the body and the view
+    /// read: the argument of the instance's first call, or the parameter's `DEFAULT`.
+    pub params: Vec<(String, datafusion::logical_expr::Expr)>,
 }
 
 /// The name of the instance's own variable for the name `local` of its body.
@@ -409,6 +426,26 @@ impl super::Pass<'_> {
                 call.syntax().text_range(),
                 "avenger-sql runs no call of a component in a component's body yet",
             );
+            return;
+        }
+        // A table or a function of a body would belong to its instance, with a name of its own.
+        let defined = body_statements(&body)
+            .into_iter()
+            .find_map(|stmt| match stmt {
+                ast::Stmt::CreateTableStmt(create) => Some((create.syntax().text_range(), "table")),
+                ast::Stmt::CreateFunctionStmt(create) => {
+                    Some((create.syntax().text_range(), "function"))
+                }
+                _ => None,
+            });
+        if let Some((at, kind)) = defined {
+            self.report(
+                at,
+                format!("avenger-sql takes no temporary {kind} in the body of a component yet"),
+            )
+            .help(format!(
+                "create the {kind} in the script, above the component, where its body reads it"
+            ));
             return;
         }
         self.components.push(Component {
@@ -642,12 +679,69 @@ impl super::Pass<'_> {
                     continue;
                 }
             }
-            self.component_targets
-                .push((variable.name.clone(), id.clone(), range));
+            self.component_targets.push(Target {
+                variable: variable.name.clone(),
+                instance: id.clone(),
+                call: range,
+                body: component.body.syntax().text_range(),
+            });
             names.push((param.name.clone(), variable.name.clone()));
         }
-        self.bindings[instance] = Some(Bindings { names });
+        let Some(params) = self.instance_params(&component, &args) else {
+            return plans;
+        };
+        self.bindings[instance] = Some(Bindings { names, params });
         plans
+    }
+
+    /// The values of the `NOT AGGREGATE` parameters of `component` in a call whose arguments
+    /// are `args`: each a constant, which reads no column, cast to the parameter's type, or the
+    /// parameter's `DEFAULT`. `None` after an error.
+    fn instance_params(
+        &mut self,
+        component: &Component,
+        args: &[Option<Argument>],
+    ) -> Option<Vec<(String, datafusion::logical_expr::Expr)>> {
+        let empty = datafusion::common::DFSchema::empty();
+        let mut params = Vec::new();
+        let mut ok = true;
+        for (param, arg) in component.params.iter().zip(args) {
+            if param.mode != Mode::In {
+                continue;
+            }
+            let value = match arg {
+                Some((value, _)) => {
+                    let at = value.syntax().text_range();
+                    let scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
+                    let Some(planned) = self.expr(value, scope) else {
+                        ok = false;
+                        continue;
+                    };
+                    if !super::script::one_value(&planned) {
+                        self.error(
+                            at,
+                            format!(
+                                "`{}` of component {} is NOT AGGREGATE, so the call gives it a \
+                                 literal, an array of literals, a variable, or a query parameter",
+                                param.name, component.name
+                            ),
+                        );
+                        ok = false;
+                        continue;
+                    }
+                    datafusion::logical_expr::cast(planned, param.ty.clone())
+                }
+                None => match param.default.clone() {
+                    Some(default) => default,
+                    None => {
+                        ok = false;
+                        continue;
+                    }
+                },
+            };
+            params.push((param.name.clone(), value));
+        }
+        ok.then_some(params)
     }
 
     /// The checks of the targets of a call of `instance` after its first: the calls of one id
@@ -743,7 +837,6 @@ impl super::Pass<'_> {
         &mut self,
         component: &str,
         call: &ast::CallExpr,
-        scope: super::expr::Scope,
     ) -> Option<datafusion::logical_expr::Expr> {
         use datafusion::logical_expr::Expr;
         let range = call.syntax().text_range();
@@ -769,32 +862,27 @@ impl super::Pass<'_> {
         if range != self.instances[instance].range() {
             self.later_call_targets(instance, &definition, &args, range)?;
         }
-        let mut bound: Vec<(String, Expr)> = Vec::new();
-        for (param, arg) in definition.params.iter().zip(args) {
-            if param.mode != Mode::In {
-                continue;
-            }
-            let value = match arg {
-                Some((value, _)) => {
-                    let at = value.syntax().text_range();
-                    let planned = self.expr(&value, scope)?;
-                    if !super::script::one_value(&planned) {
-                        self.error(
-                            at,
-                            format!(
-                                "`{}` of component {} is NOT AGGREGATE, so the call gives it a \
-                                 literal, an array of literals, a variable, or a query parameter",
-                                param.name, definition.name
-                            ),
-                        );
-                        return None;
-                    }
-                    datafusion::logical_expr::cast(planned, param.ty.clone())
+        let first = self.bindings[instance].as_ref()?.params.clone();
+        let bound = match range == self.instances[instance].range() {
+            true => first,
+            false => {
+                let params = self.instance_params(&definition, &args)?;
+                let id = &self.instances[instance].id;
+                let differ = (params.iter().zip(&first)).find(|(this, first)| this != first);
+                if let Some(((name, _), _)) = differ {
+                    self.error(
+                        range,
+                        format!(
+                            "the calls of the id `{id}` show one instance, and its first call \
+                             gives `{name}` another value: give this call the value of the \
+                             first, or an `id` of its own"
+                        ),
+                    );
+                    return None;
                 }
-                None => param.default.clone()?,
-            };
-            bound.push((param.name.clone(), value));
-        }
+                params
+            }
+        };
         let (prefix, at) = (format!("In {}: ", definition.name), range);
         let saved_instance = self.instance.replace(instance);
         let saved_params = std::mem::replace(&mut self.params, bound);

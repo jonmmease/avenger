@@ -1555,9 +1555,15 @@ impl<'a> Round<'a> {
                 component::Entry::Body(instance, stmt) => {
                     pass.named = events::named_parts(stmt.syntax());
                     let (prefix, at) = pass.instance_errors(*instance);
+                    // The body reads the values of the instance's parameters.
+                    let params = (pass.bindings[*instance].as_ref())
+                        .map(|bindings| bindings.params.clone())
+                        .unwrap_or_default();
+                    let saved = std::mem::replace(&mut pass.params, params);
                     let data = &mut round.data;
                     let planned =
                         pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data));
+                    pass.params = saved;
                     (stmt.syntax().text_range(), planned)
                 }
                 component::Entry::Script(stmt) => {
@@ -1633,7 +1639,7 @@ pub(crate) struct Pass<'a> {
     instance: Option<usize>,
     /// The targets of the instances, each with the name of its variable, the instance's id,
     /// and the range of its first call, which `check_variables` checks after the pass.
-    component_targets: Vec<(String, String, TextRange)>,
+    component_targets: Vec<component::Target>,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
