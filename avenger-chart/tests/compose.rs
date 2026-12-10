@@ -700,6 +700,21 @@ fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
         "root.plot.guides[0]",
         "a guide has no guides of its own",
     );
+
+    // A guide holds no title or widgets of its own.
+    let titled = Chart::builder(scatter().title("Guide Title"))
+        .build()
+        .unwrap()
+        .as_guide(proto::Side::Bottom);
+    fails(
+        Chart::builder(Plot::overlay([
+            NodeBuilder::from(scatter()),
+            NodeBuilder::from(titled),
+        ]))
+        .build(),
+        "root.plot.guides[0]",
+        "a guide has no title of its own",
+    );
 }
 
 /// A widget leaf has no partition, and a plot that overlays two plots that each declare an id

@@ -64,6 +64,9 @@ pub(crate) struct StyleNodes {
     pub(crate) attributions: Vec<Option<NodeId>>,
     /// The `mark` of each layer, in the order of `Tree::layers`.
     pub(crate) marks: Vec<NodeId>,
+    /// The `component` of the instance whose view holds each layer, or `None` for a layer of no
+    /// instance, in the order of `Tree::layers`.
+    pub(crate) components: Vec<Option<NodeId>>,
     /// The variants of the `mark` of each layer, in the order of `Tree::layers`: an `other` where
     /// its encodings read a column of lumps, which styles the rows of the Other group, and a
     /// `null` where an encoding of a categorical scale reads a NULL category, which styles its
@@ -141,20 +144,25 @@ pub(crate) fn build(
         .flat_map(|(group, _)| group.members.iter().map(|member| member.layer))
         .collect();
     let mut marks = Vec::with_capacity(resolved.tree.layers.len());
+    let mut instances = Vec::with_capacity(resolved.tree.layers.len());
     let mut variants = Vec::with_capacity(resolved.tree.layers.len());
     // The node of the instance of a component in each plot, between the plot and the marks of
     // the instance's view.
     let mut components: HashMap<(NodeId, &str), NodeId> = HashMap::new();
     for (index, layer) in resolved.tree.layers.iter().enumerate() {
         let plot_node = nodes[&resolved.tree.plots[layer.plot].path].plot;
-        let parent = match layer.layer.component() {
-            "" => plot_node,
-            component => *(components.entry((plot_node, component))).or_insert_with(|| {
-                let node = tree.add(plot_node, Element::Component);
-                identify(&mut tree, node, component, &[]);
-                node
-            }),
+        let instance = match layer.layer.component() {
+            "" => None,
+            component => Some(
+                *(components.entry((plot_node, component))).or_insert_with(|| {
+                    let node = tree.add(plot_node, Element::Component);
+                    identify(&mut tree, node, component, &[]);
+                    node
+                }),
+            ),
         };
+        instances.push(instance);
+        let parent = instance.unwrap_or(plot_node);
         let node = tree.add(parent, Element::Mark);
         tree.set_attribute_forms(node, "type", layer.mark.name(), prefixed_name(layer.mark));
         identify(&mut tree, node, layer.layer.id(), layer.layer.classes());
@@ -256,6 +264,7 @@ pub(crate) fn build(
         nodes,
         attributions,
         marks,
+        components: instances,
         variants,
         scales,
         guides,

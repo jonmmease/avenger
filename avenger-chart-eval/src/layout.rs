@@ -567,6 +567,7 @@ impl Lowering<'_> {
             .find_map(|(index, _)| self.nodes.components[index])
             .and_then(|node| self.styles[node].number(Property::Offset))
             .unwrap_or(0.0)
+            .max(0.0)
     }
 
     /// The length that the view of the guide plot `guide` sets along its side, its width on the
@@ -1289,9 +1290,14 @@ impl Lowering<'_> {
             }
             let side = guide_side(guide_ref.plot);
             let thickness = self.guide_thickness(guide);
+            let offset = self.guide_offset(guide);
             let id = ids.slab(SlabId::Plot(guide));
             ids.nodes.insert(guide_ref.path.clone(), id);
-            let slab = Slab::new().id(id).min_size(across(side, thickness)).space();
+            ids.stacked.insert(guide, (thickness, offset));
+            let slab = Slab::new()
+                .id(id)
+                .min_size(across(side, thickness + offset))
+                .space();
             leaf = leaf.slab(layout_side(side), slab);
         }
         // The legends of the scales that the plot owns stand in one stack on each side, and those

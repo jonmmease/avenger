@@ -336,7 +336,7 @@ message Plot {
   // its thickness. A guide draws as a control: its scales of its positions are its own, fitted to
   // its own marks, and it draws no axes, no grid lines, and no border. Its other channels share
   // the plot's scales, and its marks fit none of them. A guide has no guides of its own.
-  repeated Plot guides = 17 [(avenger.chart.v1.element) = "guide_plot"];
+  repeated Plot guides = 17;
 }
 
 // The placement of a plot that is a guide, as `Plot.guide` describes.

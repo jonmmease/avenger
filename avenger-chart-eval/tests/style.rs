@@ -1653,3 +1653,51 @@ fn the_caps_and_joins_of_shapes_take_their_mark_styles() {
         [(StrokeCap::Round, Some(StrokeJoin::Bevel))]
     );
 }
+
+#[test]
+fn spanning_guides_respect_offset_and_clamp_negative_offsets() {
+    let host = Plot::cartesian([CartesianLayer::symbol(
+        penguins(),
+        SymbolMark::builder().x("flipper").y("mass"),
+    )]);
+    let guide_layer =
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
+            .component("scrub");
+    let guide = Chart::builder(Plot::cartesian([guide_layer]).height(24.0))
+        .build()
+        .unwrap()
+        .as_guide(avenger_chart::proto::Side::Bottom);
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(host),
+        NodeBuilder::from(guide),
+    ]))
+    .build()
+    .unwrap();
+    let zero = evaluated(&chart, "component#scrub { offset: 0; }");
+    let offset = evaluated(&chart, "component#scrub { offset: 20; }");
+    let neg = evaluated(&chart, "component#scrub { offset: -15; }");
+    let gap = |eval: &EvaluatedChart| {
+        eval.plots[1].rect[1] - (eval.plots[0].rect[1] + eval.plots[0].rect[3])
+    };
+    assert!(
+        (gap(&offset) - gap(&zero) - 20.0).abs() < 1.0,
+        "spanning guide should shift by its offset: zero={}, offset={}",
+        gap(&zero),
+        gap(&offset)
+    );
+    assert!(
+        (eval_height(&offset) - 24.0).abs() < 0.5,
+        "guide keeps its own thickness: {}",
+        eval_height(&offset)
+    );
+    assert!(
+        (gap(&neg) - gap(&zero)).abs() < 1.0 && eval_height(&neg) >= 0.0,
+        "negative offset clamps to zero: zero={}, neg={}, h={}",
+        gap(&zero),
+        gap(&neg),
+        eval_height(&neg)
+    );
+    fn eval_height(eval: &EvaluatedChart) -> f32 {
+        eval.plots[1].rect[3]
+    }
+}

@@ -38,7 +38,15 @@ const STOPS: [&str; 4] = ["ValueRef", "TableRef", "Table", "Encoding"];
 pub(super) const COMPOSITION_NODES: [(&str, &[&str]); 3] = [
     (
         "Plot",
-        &["partition", "cartesian", "polar", "geo", "widgets"],
+        &[
+            "partition",
+            "cartesian",
+            "polar",
+            "geo",
+            "widgets",
+            "guide",
+            "guides",
+        ],
     ),
     ("Concat", &["direction", "children", "partition"]),
     ("Wrap", &["children", "partition"]),

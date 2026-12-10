@@ -321,6 +321,15 @@ impl Checker<'_> {
             if !guide.guides.is_empty() {
                 return Err(fail(&path, "a guide has no guides of its own"));
             }
+            if !guide.widgets.is_empty() {
+                return Err(fail(&path, "a guide has no widgets of its own"));
+            }
+            if guide.title.is_some() {
+                return Err(fail(&path, "a guide has no title of its own"));
+            }
+            if guide.attribution.is_some() {
+                return Err(fail(&path, "a guide has no attribution of its own"));
+            }
             self.plot(guide, &path, &scope)?;
         }
         Ok(())

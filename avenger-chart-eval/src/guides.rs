@@ -1844,10 +1844,12 @@ pub(crate) fn guides(inputs: &GuideInputs) -> Result<Guides> {
         })
         .collect();
     // A legend shows in each plot of its scales, and its owner's rules decide how many draw.
+    // A guide plot has no guide area of its own, so a legend for its scales shows on its host.
     for (index, legend) in legends.iter().enumerate() {
         let mut shown: Vec<usize> = Vec::new();
         for member in &inputs.resolved.scales[legend.group].members {
-            let plot = tree.layers[member.layer].plot;
+            let layer_plot = tree.layers[member.layer].plot;
+            let plot = tree.plots[layer_plot].host.unwrap_or(layer_plot);
             if !shown.contains(&plot) {
                 shown.push(plot);
             }
@@ -1858,6 +1860,9 @@ pub(crate) fn guides(inputs: &GuideInputs) -> Result<Guides> {
     }
     let mut attributions = Vec::new();
     for (index, plot) in plots.iter_mut().enumerate() {
+        if tree.plots[index].host.is_some() {
+            continue;
+        }
         if let Some(attribution) = attribution(inputs, index)? {
             attributions.push(attribution);
             plot.attribution = Some(attributions.len() - 1);
