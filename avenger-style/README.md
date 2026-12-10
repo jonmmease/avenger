@@ -226,7 +226,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `max-entries` | `<integer [2,∞]> \| none` | `none` | no | `legend` |
 | `length` | `<length [0,∞]>` | `5` | no | `tick` |
 | `margin` | `<length>` | `0` | no | `label`, `title`, `ramp` |
-| `offset` | `<length>` | `0` | no | `axis`, `legend`, `facet`, `title`, `attribution`, `widget` |
+| `offset` | `<length>` | `0` | no | `axis`, `legend`, `facet`, `title`, `attribution`, `widget`, `component` |
 | `thickness` | `<length [0,∞]>` | `16` | no | `ramp` |
 | `max-length` | `<length [0,∞]> \| none` | `none` | no | `ramp` |
 | `overlap` | `none \| parity \| greedy` | `none` | no | `label` |
