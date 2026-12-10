@@ -262,3 +262,35 @@ fn the_strings_of_parameters_that_take_format_patterns_are_formats() {
     formats.sort();
     assert_eq!(formats, ["'%.1f'", "'%Y-%m'", "'%b %e'", "'%d'"]);
 }
+
+#[test]
+fn a_component_and_the_target_that_its_call_writes() {
+    let text = "DECLARE clicks INT64;\n\
+                CREATE TEMP COMPONENT tally(OUT n INT64) BEGIN\n\
+                SET n = (FROM avenger.events |> AGGREGATE COUNT(*));\n\
+                FROM one_row |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;\n\
+                END;\n\
+                FROM one_row |> SELECT tally(&clicks) AS chart";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let ranges = refined(text, &analysis);
+    // The name of its `CREATE` and of its call.
+    assert_eq!(
+        class(&ranges, "tally", 0),
+        function(FunctionRole::Component)
+    );
+    assert_eq!(
+        class(&ranges, "tally", 1),
+        function(FunctionRole::Component)
+    );
+    // The target that the call writes takes the modifier of a write.
+    let written: Vec<&str> = (highlight(&parse(text).syntax()).into_iter())
+        .filter(|range| range.written)
+        .map(|range| &text[range.range])
+        .collect();
+    assert_eq!(written, ["clicks"]);
+}

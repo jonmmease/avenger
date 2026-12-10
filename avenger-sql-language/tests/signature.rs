@@ -254,3 +254,24 @@ fn a_widget_shows_its_target_its_column_and_its_options() {
         Some("comparison => 'equal' | 'at_least' | 'at_most'")
     );
 }
+
+#[test]
+fn a_component_shows_the_modes_of_its_parameters_and_its_target_is_an_argument() {
+    let create = "DECLARE clicks INT64;\n\
+                  CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
+                  FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
+                  END;\n";
+    let at = |call: &str| {
+        let help = help(&format!("{create}FROM one_row |> SELECT {call} AS chart")).unwrap();
+        let signature = &help.signatures[help.active_signature];
+        assert!(
+            signature.label.starts_with("tally(OUT n"),
+            "{}",
+            signature.label
+        );
+        active(signature).map(str::to_string)
+    };
+    assert!(at("tally($0)").unwrap().starts_with("OUT n"));
+    assert!(at("tally(&cl$0)").unwrap().starts_with("OUT n"));
+    assert!(at("tally(&clicks, $0)").unwrap().starts_with("color"));
+}

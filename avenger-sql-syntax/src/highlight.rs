@@ -286,6 +286,7 @@ fn path_role(name: &SyntaxNode, path: &SyntaxNode) -> (NameRole, bool) {
                 .map_or(FunctionRole::Scalar, |stmt| stmt.function_kind().into());
             return (NameRole::Function(role), true);
         }
+        CREATE_COMPONENT_STMT => return (NameRole::Function(FunctionRole::Component), true),
         CREATE_CONSTANT_STMT => return (NameRole::Variable, true),
         PATH_EXPR if !first => NameRole::Field,
         PATH_EXPR if is_date_part(&holder) => NameRole::DatePart,

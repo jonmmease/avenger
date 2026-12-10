@@ -593,3 +593,45 @@ FROM penguins |> SELECT shift(1, 'up') AS y",
         "```googlesql\nCREATE TEMP FUNCTION shift(x INT64, step STRING DEFAULT 'none') OPTIONS (description = 'Moves x')\n```\n\nMoves x\n\n+ `step`: How x moves\n\n  Values: 'none', 'up'\n\nA temporary function."
     );
 }
+
+#[test]
+fn hover_on_a_call_of_a_component_shows_its_header_with_the_modes_and_its_description() {
+    let document = document(
+        "DECLARE clicks INT64;
+CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE)
+OPTIONS (description = 'Counts the clicks')
+BEGIN
+FROM one_row |> AGGREGATE mark_text(text => color) AS chart;
+END;
+FROM one_row |> SELECT tally(&clicks, 'red') AS chart",
+    );
+    let (range, markdown) = hover(&document, "tally", 1).unwrap();
+    assert_eq!(range, "tally");
+    for part in [
+        "CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE)",
+        "Counts the clicks",
+    ] {
+        assert!(markdown.contains(part), "{part}: {markdown}");
+    }
+}
+
+#[test]
+fn hover_on_a_call_of_a_tool_describes_it_as_a_tool() {
+    let document = document(
+        "CREATE TEMP TOOL crosshair(spot FLOAT64 NOT AGGREGATE)
+OPTIONS (description = 'Draws a guide line')
+BEGIN
+FROM one_row |> AGGREGATE mark_rule(x => spot) AS chart;
+END;
+FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => [crosshair(4000)]) AS chart",
+    );
+    let (range, markdown) = hover(&document, "crosshair", 1).unwrap();
+    assert_eq!(range, "crosshair");
+    for part in [
+        "CREATE TEMP TOOL crosshair(spot FLOAT64 NOT AGGREGATE)",
+        "Draws a guide line",
+        "A tool of the script",
+    ] {
+        assert!(markdown.contains(part), "{part}: {markdown}");
+    }
+}

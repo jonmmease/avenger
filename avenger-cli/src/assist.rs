@@ -148,6 +148,7 @@ fn kind(kind: CompletionKind) -> &'static str {
         CompletionKind::Function(FunctionRole::Aggregate) => "aggregate",
         CompletionKind::Function(FunctionRole::Window) => "window function",
         CompletionKind::Function(FunctionRole::Table) => "table function",
+        CompletionKind::Function(FunctionRole::Component) => "component",
         CompletionKind::Function(_) => "function",
         CompletionKind::Constant => "constant",
         CompletionKind::Parameter => "parameter",
