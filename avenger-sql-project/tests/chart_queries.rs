@@ -5060,3 +5060,364 @@ FROM one_row
         Some("2 0 lo r 1")
     );
 }
+
+/// The live graph of a chart of `events` whose plot holds the `sliders.value_slider` component
+/// `mass` over `least`, which starts at 2, with the arguments `args`.
+async fn slider_graph(args: &str) -> avenger_query_graph::chart_graph::ChartGraph {
+    let module = include_str!("../../examples/quarto-events/modules/sliders.av.sqlm");
+    let text = format!(
+        "DECLARE least FLOAT64 DEFAULT 2;
+IMPORT MODULE sliders;
+FROM events
+|> AGGREGATE mark_bar(
+    x => k,
+    y => SUM(v),
+    controls => [sliders.value_slider(&least, CAST(v AS FLOAT64), {args}, id => 'mass')],
+   ) AS chart"
+    );
+    let (root, mut project) = one_partition().await;
+    write(root.path(), "modules/sliders.av.sqlm", module);
+    project.reload_all().await.unwrap();
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    ChartQuery::chart_graph_of(&queries).unwrap()
+}
+
+/// The text of the column `column` in the first row of the layer of the mark `mark` of `bytes`.
+fn slider_field(bytes: &[u8], mark: &str, column: &str) -> String {
+    use datafusion::arrow::util::display::array_value_to_string as text;
+    let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
+    let resolved = chart.resolve();
+    let layer = (resolved.tree.layers.iter())
+        .find(|layer| layer.identity.name() == format!("mass.{mark}"))
+        .unwrap_or_else(|| panic!("the mark {mark}"));
+    let values = (layer.table.column_by_name(column))
+        .unwrap_or_else(|| panic!("{column} in {:?}", layer.table.schema()));
+    text(values, 0).unwrap()
+}
+
+type DomainTexts = Vec<Option<Vec<Option<String>>>>;
+
+struct SliderEvents {
+    seq: i64,
+    domain: [f64; 2],
+}
+
+impl SliderEvents {
+    fn new(domain: [f64; 2]) -> Self {
+        Self { seq: 0, domain }
+    }
+
+    fn event(&mut self, ty: &str) -> avenger_chart::events::Event {
+        self.seq += 1;
+        avenger_chart::events::Event {
+            ts: self.seq * 16_667,
+            ty: ty.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn domains(&self) -> (Vec<Option<String>>, DomainTexts) {
+        let domain = self.domain.map(|end| Some(format!("{end:?}"))).to_vec();
+        (
+            vec![Some("mass.track".to_string())],
+            vec![Some(domain), None],
+        )
+    }
+
+    fn key(&mut self, key: &str, focused: &str) -> avenger_chart::events::Event {
+        let (domain_marks, domain_texts) = match focused == "mass" {
+            true => self.domains(),
+            false => Default::default(),
+        };
+        avenger_chart::events::Event {
+            key: Some(key.to_string()),
+            focused: Some(focused.to_string()),
+            domain_marks,
+            domain_texts,
+            ..self.event(avenger_chart::events::types::KEY_PRESS)
+        }
+    }
+
+    fn pointer(&mut self, ty: &str, x: f64, mark: Option<&str>) -> avenger_chart::events::Event {
+        let (domain_marks, domain_texts) = self.domains();
+        avenger_chart::events::Event {
+            button: (ty != avenger_chart::events::types::CURSOR_MOVED).then(|| "left".to_string()),
+            px: Some(42.0),
+            py: Some(300.0),
+            mark_id: mark.map(|mark| format!("mass.{mark}")),
+            instance: mark.map(|_| 0),
+            plot_marks: vec![Some("mass.track".to_string())],
+            inverted_texts: vec![Some(format!("{x:?}")), Some("0.5".to_string())],
+            domain_marks,
+            domain_texts,
+            ..self.event(ty)
+        }
+    }
+
+    fn press(&mut self, x: f64, mark: &str) -> avenger_chart::events::Event {
+        self.pointer(avenger_chart::events::types::MOUSE_DOWN, x, Some(mark))
+    }
+
+    fn move_to(&mut self, x: f64) -> avenger_chart::events::Event {
+        self.pointer(avenger_chart::events::types::CURSOR_MOVED, x, None)
+    }
+
+    fn release(&mut self, x: f64) -> avenger_chart::events::Event {
+        self.pointer(avenger_chart::events::types::MOUSE_UP, x, None)
+    }
+}
+
+async fn push_slider(
+    graph: &avenger_query_graph::chart_graph::ChartGraph,
+    frames: Vec<Vec<avenger_chart::events::Event>>,
+    expected: &[f64],
+) {
+    assert_eq!(frames.len(), expected.len());
+    for (index, (events, expected)) in frames.into_iter().zip(expected).enumerate() {
+        graph
+            .push(avenger_chart::events::frame(&events))
+            .await
+            .unwrap();
+        let at: f64 = slider_field(&first_chart(graph).await, "thumb", "thumb_at")
+            .parse()
+            .unwrap();
+        assert!(
+            (at - expected).abs() < 1e-6,
+            "frame {index}: {at} for {expected}"
+        );
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_keys_of_a_focused_slider_step_its_value_inside_its_domain_at_each_press() {
+    let graph = slider_graph("step => 1, domain => [0.0, 10.0], readout => TRUE").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    assert_eq!(
+        slider_field(&first_chart(&graph).await, "thumb", "thumb_at"),
+        "2.0"
+    );
+    let right = |events: &mut SliderEvents| events.key("ArrowRight", "mass");
+    let frames = vec![
+        vec![right(&mut events)],
+        vec![events.key("ArrowRight", "other")],
+        vec![events.press(4.2, "track"), events.release(4.2)],
+        (0..3).map(|_| right(&mut events)).collect(),
+        {
+            let mut past: Vec<_> = (0..10).map(|_| right(&mut events)).collect();
+            past.push(events.key("ArrowLeft", "mass"));
+            past
+        },
+        vec![events.key("PageDown", "mass")],
+        vec![events.key("End", "mass")],
+        vec![
+            events.key("PageDown", "mass"),
+            events.key("ArrowUp", "mass"),
+        ],
+        vec![events.key("Home", "mass"), events.key("ArrowDown", "mass")],
+    ];
+    push_slider(
+        &graph,
+        frames,
+        &[3.0, 3.0, 4.0, 7.0, 9.0, 0.0, 10.0, 1.0, 0.0],
+    )
+    .await;
+    assert_eq!(
+        slider_field(&first_chart(&graph).await, "readout", "readout_text"),
+        "0"
+    );
+}
+
+#[tokio::test]
+async fn a_drag_of_a_slider_snaps_from_its_start_and_escape_restores_the_value_before_it() {
+    use avenger_chart::events::types;
+    let graph = slider_graph("step => 1, domain => [0.5, 10.0]").await;
+    let mut events = SliderEvents::new([0.5, 10.0]);
+    let mut cancel = events.event(types::MOUSE_CANCEL);
+    cancel.button = Some("left".to_string());
+    let frames = vec![
+        vec![events.press(2.2, "thumb")],
+        vec![events.move_to(6.9)],
+        vec![events.release(6.9)],
+        // A non-Escape key press mid-drag does not terminate the drag, and Escape still cancels it.
+        vec![
+            events.press(1.2, "track"),
+            events.key("Shift", "mass"),
+            events.move_to(3.1),
+        ],
+        vec![events.key("Escape", "mass"), events.move_to(9.0)],
+        vec![events.release(9.0)],
+        vec![events.press(4.0, "track"), events.move_to(5.0), cancel],
+        vec![events.key("End", "mass"), events.key("ArrowLeft", "mass")],
+    ];
+    push_slider(&graph, frames, &[2.5, 6.5, 6.5, 3.5, 6.5, 6.5, 6.5, 9.5]).await;
+}
+
+#[tokio::test]
+async fn a_slider_without_a_step_moves_its_keys_by_a_hundredth_of_its_domain() {
+    let graph = slider_graph("domain => [0.0, 10.0]").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    let frames = vec![
+        vec![events.press(4.37, "track"), events.release(4.37)],
+        vec![events.key("ArrowRight", "mass")],
+        vec![events.key("PageUp", "mass")],
+        vec![events.key("End", "mass"), events.key("ArrowRight", "mass")],
+    ];
+    push_slider(&graph, frames, &[4.37, 4.47, 5.47, 10.0]).await;
+}
+
+#[tokio::test]
+async fn a_slider_with_a_degenerate_domain_does_not_produce_nan() {
+    let graph = slider_graph("domain => [5.0, 5.0], readout => TRUE").await;
+    let mut events = SliderEvents::new([5.0, 5.0]);
+    let frames = vec![
+        vec![events.press(5.0, "track"), events.release(5.0)],
+        vec![events.key("ArrowRight", "mass")],
+    ];
+    push_slider(&graph, frames, &[5.0, 5.0]).await;
+    assert_eq!(
+        slider_field(&first_chart(&graph).await, "readout", "readout_text"),
+        "5"
+    );
+}
+
+#[tokio::test]
+async fn the_thumb_of_a_slider_shades_for_the_pointer_and_rings_for_the_keyboard_focus() {
+    use avenger_chart::events::types;
+    let graph = slider_graph("step => 1, domain => [0.0, 10.0]").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    let mut over = events.move_to(2.0);
+    over.mark_id = Some("mass.thumb".to_string());
+    let mut tab = events.event(types::FOCUS);
+    tab.mark_id = Some("mass".to_string());
+    tab.key = Some("Tab".to_string());
+    let mut blur = events.event(types::BLUR);
+    blur.mark_id = Some("mass".to_string());
+    let mut pressed = events.event(types::FOCUS);
+    pressed.mark_id = Some("mass".to_string());
+    let left = events.event(types::CURSOR_LEFT);
+    let steps = [
+        (vec![over], "#ebedf2", "0.0"),
+        (vec![left], "#f7f7fa", "0.0"),
+        (vec![tab], "#f7f7fa", "1.0"),
+        (vec![events.press(3.0, "thumb")], "#dbdee6", "0.0"),
+        (vec![events.release(3.0)], "#f7f7fa", "0.0"),
+        (vec![blur], "#f7f7fa", "0.0"),
+        (vec![pressed, events.press(3.0, "thumb")], "#dbdee6", "0.0"),
+        (vec![events.release(3.0)], "#f7f7fa", "0.0"),
+        (vec![events.key("Shift", "mass")], "#f7f7fa", "0.0"),
+        (vec![events.key("ArrowRight", "mass")], "#f7f7fa", "1.0"),
+    ];
+    for (index, (frame, shade, ring)) in steps.into_iter().enumerate() {
+        graph
+            .push(avenger_chart::events::frame(&frame))
+            .await
+            .unwrap();
+        let chart = first_chart(&graph).await;
+        assert_eq!(
+            slider_field(&chart, "thumb", "shade"),
+            shade,
+            "frame {index}"
+        );
+        assert_eq!(
+            slider_field(&chart, "ring", "ring_opacity"),
+            ring,
+            "frame {index}"
+        );
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// The range stepper of the events example, whose two knobs are private parts of its instance:
+/// a click steps the knob that it is on, clamping at low/high on every turn, clicks outside the
+/// stepper do not disrupt arrow-key ownership, and arrow keys step the last clicked knob (or the
+/// lower knob before any click inside the stepper).
+#[tokio::test]
+async fn the_range_stepper_of_the_example_steps_the_knob_that_the_reader_clicked_last() {
+    use avenger_chart::events::{frame, types, Event};
+    let module = include_str!("../../examples/quarto-events/modules/steppers.av.sqlm");
+    let text = "DECLARE lightest FLOAT64;
+DECLARE heaviest FLOAT64;
+IMPORT MODULE steppers;
+FROM one_row
+|> SELECT FORMAT('ends %.0f %.0f', IFNULL(lightest, 0), IFNULL(heaviest, 0)) AS ends
+|> AGGREGATE vconcat(
+    steppers.range_stepper(&lightest, &heaviest, 100, 2700, 6300, 'From', 'To', id => 'weights'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(ends)),
+) AS chart";
+    let (root, mut project) = one_partition().await;
+    write(root.path(), "modules/steppers.av.sqlm", module);
+    project.reload_all().await.unwrap();
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let ends = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|text| {
+                let at = text.find("ends ")?;
+                Some(text[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let key = |name: &str, at: i64| {
+        frame(&[Event {
+            ts: at * 16_667,
+            ty: types::KEY_PRESS.to_string(),
+            key: Some(name.to_string()),
+            focused: Some("weights".to_string()),
+            ..Event::default()
+        }])
+    };
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2700 6300")
+    );
+    // A click outside `weights` (e.g. on a plot) must not disable `lo`'s default arrow keys.
+    let outside = Event {
+        ts: 50 * 16_667,
+        ty: types::CLICK.to_string(),
+        px: Some(5.0),
+        py: Some(5.0),
+        mark_id: Some("scatter".to_string()),
+        ..Event::default()
+    };
+    graph.push(frame(&[outside])).await.unwrap();
+    // Pressing ArrowLeft past `low` clamps immediately, so one ArrowRight moves to 2800.
+    graph.push(key("ArrowLeft", 80)).await.unwrap();
+    graph.push(key("ArrowLeft", 90)).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2700 6300")
+    );
+    graph.push(key("ArrowRight", 100)).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2800 6300")
+    );
+    let click = Event {
+        ts: 200 * 16_667,
+        ty: types::CLICK.to_string(),
+        px: Some(10.0),
+        py: Some(10.0),
+        mark_id: Some("weights.hi.down".to_string()),
+        focused: Some("weights".to_string()),
+        instance: Some(0),
+        plot_marks: vec![Some("weights.hi.down".to_string())],
+        ..Event::default()
+    };
+    graph.push(frame(&[click])).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2800 6200")
+    );
+    graph.push(key("ArrowLeft", 300)).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2800 6100")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
