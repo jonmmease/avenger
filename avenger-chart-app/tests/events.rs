@@ -634,10 +634,9 @@ async fn a_click_passes_through_non_interactive_text_to_the_mark_under_it() {
     .id("button");
     let label = CartesianLayer::text(
         cars.slice(0, 1),
-        avenger_chart::TextMark::builder()
+        TextMark::new(Encoding::direct_value("OK"))
             .x(Encoding::direct_value(0.5))
-            .y(Encoding::direct_value(0.5))
-            .text(Encoding::direct_value("OK")),
+            .y(Encoding::direct_value(0.5)),
     )
     .id("label");
     for (interactive, hit) in [(true, "label"), (false, "button")] {
