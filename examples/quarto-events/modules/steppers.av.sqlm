@@ -1,8 +1,10 @@
 MODULE steppers;
 
--- A value that a click on the minus or the plus button steps from `start`, and that the arrow keys
--- step while the instance that holds it has the focus and `active` lets them, held between `low`
--- and `high`. The public components of the module call it, and the script calls none.
+-- A value that a click on the minus or the plus button steps from `start`, held between `low`
+-- and `high`. The arrow keys step it while the instance that holds it has the focus and the last
+-- click was on one of its buttons, or before any click when `active`. A click on another part
+-- has no `mark_id` in its body. The public components of the module call it, and the script
+-- calls none.
 CREATE PRIVATE COMPONENT knob(
     OUT v FLOAT64,
     start FLOAT64 NOT AGGREGATE,
@@ -16,9 +18,22 @@ OPTIONS (focusable = TRUE)
 BEGIN
     SET v = (
         FROM avenger.events
-        |> WHERE (type = 'click' AND mark_id IN ('down', 'up'))
-            OR (active AND type = 'key_press' AND key IN ('ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'))
-        |> AGGREGATE SUM(IF(mark_id = 'up' OR key IN ('ArrowRight', 'ArrowUp'), 1, -1)) AS steps
+        |> WHERE type = 'click' OR (type = 'key_press' AND key IN ('ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'))
+        |> EXTEND IF(key IN ('ArrowRight', 'ArrowUp'), 1, -1) AS delta
+        |> MATCH_RECOGNIZE(
+            ORDER BY seq
+            MEASURES
+                ANY_VALUE(press.mark_id) AS pressed,
+                COUNT(press.seq) AS presses,
+                SUM(arrow.delta) AS arrows
+            PATTERN (press arrow* | arrow+)
+            DEFINE
+                press AS type = 'click',
+                arrow AS type = 'key_press'
+        )
+        |> AGGREGATE SUM(
+            CASE pressed WHEN 'up' THEN 1 WHEN 'down' THEN -1 ELSE 0 END
+            + IF(pressed IS NOT NULL OR (presses = 0 AND active), IFNULL(arrows, 0), 0)) AS steps
         |> SELECT GREATEST(low, LEAST(high, start + IFNULL(steps, 0) * step))
     );
     FROM one_row
@@ -52,8 +67,8 @@ BEGIN
     FROM one_row |> SELECT knob(&v, start, step, low, high, label) AS chart;
 END;
 
--- A range, as two knobs: the arrow keys step the knob that the reader clicked last, the lower one
--- at first.
+-- A range, as two knobs: the arrow keys step the knob that the reader clicked last, and the lower
+-- one before any click, which `active` gives it.
 CREATE PUBLIC COMPONENT range_stepper(
     OUT lo FLOAT64,
     OUT hi FLOAT64,
@@ -65,19 +80,9 @@ CREATE PUBLIC COMPONENT range_stepper(
 )
 OPTIONS (focusable = TRUE)
 BEGIN
-    DECLARE lo_keys BOOL DEFAULT TRUE;
-    DECLARE hi_keys BOOL DEFAULT FALSE;
-    SET lo_keys = IFNULL((
-        FROM avenger.events
-        |> WHERE type = 'click' AND mark_id IN ('lo', 'hi')
-        |> ORDER BY seq DESC
-        |> LIMIT 1
-        |> SELECT mark_id = 'lo'
-    ), TRUE);
-    SET hi_keys = NOT lo_keys;
     FROM one_row
     |> SELECT vconcat(
-        knob(&lo, low, step, low, high, lo_label, lo_keys, id => 'lo'),
-        knob(&hi, high, step, low, high, hi_label, hi_keys, id => 'hi'),
+        knob(&lo, low, step, low, high, lo_label, TRUE, id => 'lo'),
+        knob(&hi, high, step, low, high, hi_label, FALSE, id => 'hi'),
     ) AS chart;
 END;

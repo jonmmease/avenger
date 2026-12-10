@@ -5765,3 +5765,79 @@ FROM one_row
         Some("2 0 lo r 1")
     );
 }
+
+/// The range stepper of the events example, whose two knobs are private parts of its instance:
+/// a click steps the knob that it is on, and the arrow keys step the knob that the reader clicked
+/// last, and the lower knob before any click, which the view of the range gives it by an
+/// argument.
+#[tokio::test]
+async fn the_range_stepper_of_the_example_steps_the_knob_that_the_reader_clicked_last() {
+    use avenger_chart::events::{frame, types, Event};
+    let module = include_str!("../../examples/quarto-events/modules/steppers.av.sqlm");
+    let text = "DECLARE lightest FLOAT64;
+DECLARE heaviest FLOAT64;
+IMPORT MODULE steppers;
+FROM one_row
+|> SELECT FORMAT('ends %.0f %.0f', IFNULL(lightest, 0), IFNULL(heaviest, 0)) AS ends
+|> AGGREGATE vconcat(
+    steppers.range_stepper(&lightest, &heaviest, 100, 2700, 6300, 'From', 'To', id => 'weights'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(ends)),
+) AS chart";
+    let (root, mut project) = one_partition().await;
+    write(root.path(), "modules/steppers.av.sqlm", module);
+    project.reload_all().await.unwrap();
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let ends = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|text| {
+                let at = text.find("ends ")?;
+                Some(text[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let key = |name: &str, at: i64| {
+        frame(&[Event {
+            ts: at * 16_667,
+            ty: types::KEY_PRESS.to_string(),
+            key: Some(name.to_string()),
+            focused: Some("weights".to_string()),
+            ..Event::default()
+        }])
+    };
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2700 6300")
+    );
+    // The lower knob takes the keys at first.
+    graph.push(key("ArrowRight", 100)).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2800 6300")
+    );
+    let click = Event {
+        ts: 200 * 16_667,
+        ty: types::CLICK.to_string(),
+        px: Some(10.0),
+        py: Some(10.0),
+        mark_id: Some("weights.hi.down".to_string()),
+        instance: Some(0),
+        plot_marks: vec![Some("weights.hi.down".to_string())],
+        ..Event::default()
+    };
+    graph.push(frame(&[click])).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2800 6200")
+    );
+    graph.push(key("ArrowLeft", 300)).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2800 6100")
+    );
+}

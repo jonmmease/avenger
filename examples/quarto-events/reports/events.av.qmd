@@ -388,10 +388,11 @@ FROM penguins
 The module `steppers` holds a private component, `knob`, a value that a minus and a plus button
 step, and two public components built from it: `stepper`, one knob, and `range_stepper`, two
 knobs for the ends of a range. The script calls the public components, and each instance holds
-knobs of its own, with their own state. A click on a knob of the range reads as a click on `lo`
-or `hi` in the body of `range_stepper`, which keeps the knob that the reader clicked last, and the
-arrow keys step that knob while the range has the focus. The Tab key stops once at each
-instance, and its focus ring goes around the plots of both knobs.
+knobs of its own, with their own state. While the range has the focus, the arrow keys step the
+knob that the reader clicked last: a knob counts the keys pressed after a click on its own
+buttons, since a click on the other knob has no `mark_id` in its body, and the view of
+`range_stepper` gives the lower knob the keys before any click by an argument. The Tab key stops
+once at each instance, and its focus ring goes around the plots of both knobs.
 
 ```{avenger-sql}
 DECLARE lightest FLOAT64;
