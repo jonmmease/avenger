@@ -1903,3 +1903,29 @@ fn the_errors_of_the_calls_of_components_in_the_view_of_a_component() {
     let analysis = pass::analysis(&text);
     assert_eq!(analysis.diagnostics.len(), 2, "{:?}", analysis.diagnostics);
 }
+
+#[test]
+fn two_instances_keep_the_variables_of_their_private_parts_apart() {
+    let text = format!(
+        "DECLARE t INT64;\nDECLARE u INT64;\n{KNOB}\n{PANEL}\n\
+         FROM one_row |> SELECT vconcat(panel(&t, id => 'p'), panel(&u, id => 'q')) AS chart"
+    );
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let mut names: Vec<&str> = (analysis.statements.iter())
+        .filter_map(|statement| match &statement.plan {
+            StatementPlan::Variable {
+                name,
+                default: true,
+                ..
+            } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    names.sort();
+    assert_eq!(names, ["p.b.v", "q.b.v", "t", "u"]);
+}
