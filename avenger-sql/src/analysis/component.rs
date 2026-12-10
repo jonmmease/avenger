@@ -1633,14 +1633,18 @@ impl super::Pass<'_> {
             // A target of ANY TYPE takes the type of the caller's variable, which the `SET`s of
             // the body coerce to, as a `SET` of the script does.
             if let Some(ty) = param.ty.as_ref().filter(|ty| **ty != variable.ty) {
+                // A part's call names the variable by the name of its parent's scope.
+                let named = match self.instances[instance].parent {
+                    Some(_) => target.clone(),
+                    None => variable.name.clone(),
+                };
                 self.error(
                     at,
                     format!(
-                        "The target `{}` of component {} is {}, and `{}` is {}",
+                        "The target `{}` of component {} is {}, and `{named}` is {}",
                         param.name,
                         component.name,
                         crate::types::googlesql_name(ty),
-                        variable.name,
                         crate::types::googlesql_name(&variable.ty)
                     ),
                 );
@@ -1651,15 +1655,33 @@ impl super::Pass<'_> {
                     .find(|(name, _, _)| name == &variable.name)
                     .map(|(_, at, _)| *at);
                 if let Some(default) = default {
-                    self.report(
-                        default,
-                        format!(
-                            "`{}` is the OUT target `{}` of the component `{id}`, which writes \
-                             its value, so its DECLARE takes no DEFAULT",
-                            variable.name, param.name
+                    // The view of a parent names the part by its local id and the target by the
+                    // name of the parent's scope, which binds the script's variable.
+                    let (message, help) = match self.instances[instance].parent {
+                        None => (
+                            format!(
+                                "`{}` is the OUT target `{}` of the component `{id}`, which \
+                                 writes its value, so its DECLARE takes no DEFAULT",
+                                variable.name, param.name
+                            ),
+                            "remove the DEFAULT, or make the target INOUT, which starts from it"
+                                .to_string(),
                         ),
-                    )
-                    .help("remove the DEFAULT, or make the target INOUT, which starts from it");
+                        Some(_) => (
+                            format!(
+                                "`{target}` is the OUT target `{}` of the instance `{}`, which \
+                                 writes its value, and the DECLARE of `{}`, which `{target}` \
+                                 binds, has a DEFAULT",
+                                param.name, self.instances[instance].local, variable.name
+                            ),
+                            format!(
+                                "remove the DEFAULT of `{}`, or make `{}` of component {} \
+                                 INOUT, which starts from it",
+                                variable.name, param.name, component.name
+                            ),
+                        ),
+                    };
+                    self.report(default, message).help(help);
                     continue;
                 }
             }

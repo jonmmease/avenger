@@ -2272,3 +2272,40 @@ fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
     );
     assert!(pass::analysis(&text).diagnostics.is_empty(), "{text}");
 }
+
+#[test]
+fn a_default_of_a_variable_that_a_parent_passes_to_an_out_target_of_a_part_is_an_error() {
+    let text = format!(
+        "DECLARE t INT64 DEFAULT 0;\n{KNOB}\nCREATE TEMP COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> SELECT knob(&total, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
+    );
+    let analysis = pass::analysis(&text);
+    let found: Vec<(String, Option<String>, String)> = (analysis.diagnostics.iter())
+        .map(|diagnostic| {
+            let range = std::ops::Range::<usize>::from(diagnostic.range);
+            (
+                diagnostic.message.clone(),
+                diagnostic.help.clone(),
+                text[range].to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "In twin: `total` is the OUT target `v` of the instance `a`, which writes its value, and the DECLARE of `t`, which `total` binds, has a DEFAULT".to_string(),
+            Some("remove the DEFAULT of `t`, or make `v` of component knob INOUT, which starts from it".to_string()),
+            "twin(&t, id => 'p')".to_string(),
+        )]
+    );
+    // A target of another type is named as the view of the parent names it.
+    let text = format!(
+        "DECLARE t STRING;\n{KNOB}\nCREATE TEMP COMPONENT twin(OUT total ANY TYPE) BEGIN FROM one_row |> SELECT knob(&total, 5, id => 'a') AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
+    );
+    let messages: Vec<String> = (pass::analysis(&text).diagnostics.iter())
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect();
+    assert_eq!(
+        messages,
+        ["In twin: The target `v` of component knob is INT64, and `total` is STRING"]
+    );
+}
