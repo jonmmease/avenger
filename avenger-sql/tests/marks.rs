@@ -596,6 +596,10 @@ async fn a_mark_of_constants_draws_an_instance_for_each_row_of_its_group() {
             vec![4, 4],
         ),
         (
+            "FROM t |> AGGREGATE mark_symbol(x => 1, y => 2 ORDER BY a) AS chart",
+            vec![8],
+        ),
+        (
             "FROM t |> WHERE a > 100 |> AGGREGATE mark_symbol(x => 1, y => 2) AS chart",
             vec![0],
         ),
