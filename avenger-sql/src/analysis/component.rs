@@ -114,11 +114,30 @@ impl super::script::ScopeItem for Component {
 impl Component {
     /// The view of the body: its last statement, a query.
     pub fn view(&self) -> Option<ast::Query> {
-        match body_statements(&self.body).last() {
-            Some(ast::Stmt::Query(query)) => Some(query.clone()),
-            _ => None,
-        }
+        split_view(&self.body).1
     }
+}
+
+/// The statements of `body` before its view, and its view: its last statement, when that is a
+/// query.
+fn split_view(body: &ast::ComponentBody) -> (Vec<ast::Stmt>, Option<ast::Query>) {
+    let mut statements = body_statements(body);
+    let view = match statements.pop() {
+        Some(ast::Stmt::Query(query)) => Some(query),
+        Some(last) => {
+            statements.push(last);
+            None
+        }
+        None => None,
+    };
+    (statements, view)
+}
+
+/// Whether `rows`, the rows of the view of a component, are one column of a chart.
+fn gives_chart(rows: &super::rows::Rows) -> bool {
+    rows.columns.len() == 1
+        && (rows.plan.as_ref())
+            .is_some_and(|plan| crate::functions::composition::is_chart(plan.schema().field(0)))
 }
 
 /// The statements of `body`, in order.
@@ -308,16 +327,21 @@ fn in_layer(call: &ast::CallExpr) -> bool {
     outer.is_some_and(|outer| called(&outer, &["layer".to_string()]).is_some())
 }
 
-/// The value and the range of the first comparison of `type` with the type of a row of the
-/// keys or of the focus in `body`, as `type = 'key_press'` or `type IN ('focus', 'blur')`.
-fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
+/// The types of the rows of the keys and of the focus, which the body of a focusable component
+/// reads while its instance has the focus.
+pub(super) const KEYBOARD_TYPES: [&str; 4] = {
     use avenger_chart::events::types;
-    let kinds = [
+    [
         types::KEY_PRESS,
         types::KEY_RELEASE,
         types::FOCUS,
         types::BLUR,
-    ];
+    ]
+};
+
+/// The value and the range of the first comparison of `type` with the type of a row of the
+/// keys or of the focus in `body`, as `type = 'key_press'` or `type IN ('focus', 'blur')`.
+fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
     let reads_type = |node: &avenger_sql_syntax::SyntaxNode| {
         (node.descendants().filter_map(ast::PathExpr::cast))
             .filter_map(|path| path.path()?.names())
@@ -329,7 +353,7 @@ fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
     };
     (body.syntax().descendants().filter_map(ast::Expr::cast)).find_map(|expr| {
         let value = super::expr::literal_string(&expr)?;
-        let kind = kinds.iter().find(|kind| value.eq_ignore_ascii_case(kind))?;
+        let kind = (KEYBOARD_TYPES.iter()).find(|kind| value.eq_ignore_ascii_case(kind))?;
         let test = expr.syntax().ancestors().find(|node| {
             ast::BinExpr::can_cast(node.kind()) || ast::InExpr::can_cast(node.kind())
         })?;
@@ -520,11 +544,7 @@ impl Collected {
             definition: None,
         });
         self.entries.push(Entry::Head(index));
-        let mut statements = body.as_ref().map(body_statements).unwrap_or_default();
-        let view = match statements.last() {
-            Some(ast::Stmt::Query(_)) => statements.pop(),
-            _ => None,
-        };
+        let (statements, view) = body.as_ref().map(split_view).unwrap_or_default();
         (self.entries).extend(statements.into_iter().map(|stmt| Entry::Body(index, stmt)));
         // The instances of the calls of the view run after the body, above the view.
         let key = (callable.module.clone(), component.to_ascii_lowercase());
@@ -583,6 +603,8 @@ type Argument = (ast::Expr, Option<avenger_sql_syntax::SyntaxToken>);
 /// variables that the body declares to the instance's own.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bindings {
+    /// Each name that the body reads, a target's or a variable's, with the script variable that
+    /// it binds.
     pub names: Vec<(String, String)>,
     /// The value of each `NOT AGGREGATE` parameter, by its name, which the body and the view
     /// read: the argument of the instance's first call, or the parameter's `DEFAULT`.
@@ -620,12 +642,7 @@ pub(super) fn written_ids(
             .iter()
             .position(|e| matches!(e, Entry::Script(_))))
         .map(|offset| index + offset);
-        let view = (instances[*instance].body.as_ref()).and_then(|body| {
-            match body_statements(body).pop() {
-                Some(ast::Stmt::Query(query)) => Some(query),
-                _ => None,
-            }
-        });
+        let view = (instances[*instance].body.as_ref()).and_then(|body| split_view(body).1);
         let (Some(caller), Some(view)) = (caller, view) else {
             continue;
         };
@@ -902,11 +919,7 @@ impl super::Pass<'_> {
             matches!(path.as_slice(), [one] if one.eq_ignore_ascii_case(&name))
                 || !matches!(pass.in_scope(&pass.components, &path), Found::Missing)
         };
-        let mut statements = body_statements(&body);
-        let view = match statements.last() {
-            Some(ast::Stmt::Query(_)) => statements.pop(),
-            _ => None,
-        };
+        let (statements, view) = split_view(&body);
         let early = (statements.iter())
             .flat_map(|stmt| stmt.syntax().descendants().filter_map(ast::CallExpr::cast))
             .find(|call| is_component(self, call));
@@ -923,7 +936,7 @@ impl super::Pass<'_> {
         }
         if let Some((call, chain)) = view
             .as_ref()
-            .and_then(|view| self.component_cycle(&name, view))
+            .and_then(|view| self.component_cycle(&name, view.syntax()))
         {
             self.error(
                 call,
@@ -936,18 +949,16 @@ impl super::Pass<'_> {
         }
         // The body reads a parameter by its name, so a variable or a table of the body takes
         // another.
-        let local_names = body_statements(&body)
-            .into_iter()
-            .flat_map(|stmt| match stmt {
-                ast::Stmt::DeclareStmt(declare) => (declare.names())
-                    .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
-                    .collect::<Vec<_>>(),
-                ast::Stmt::CreateTableStmt(create) => (create.name_path())
-                    .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
-                    .into_iter()
-                    .collect(),
-                _ => Vec::new(),
-            });
+        let local_names = (statements.iter()).flat_map(|stmt| match stmt {
+            ast::Stmt::DeclareStmt(declare) => (declare.names())
+                .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
+                .collect::<Vec<_>>(),
+            ast::Stmt::CreateTableStmt(create) => (create.name_path())
+                .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        });
         for (local, at) in local_names {
             if (params.iter()).any(|param| param.name.eq_ignore_ascii_case(&local)) {
                 self.report(
@@ -966,16 +977,11 @@ impl super::Pass<'_> {
             (node.descendants())
                 .find(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE)
         };
-        let statements = body_statements(&body);
-        let view = match statements.last() {
-            Some(ast::Stmt::Query(query)) => Some(query.syntax().clone()),
-            _ => None,
-        };
         let row = params.iter().find(|param| param.row);
-        let view_rows = view.as_ref().and_then(reads_rows);
+        let view_rows = view.as_ref().and_then(|view| reads_rows(view.syntax()));
         match (row, &view_rows) {
             (Some(param), None) => {
-                let at = (view.as_ref()).map_or(definition, |view| view.text_range());
+                let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
                 self.report(
                     at,
                     format!(
@@ -999,7 +1005,7 @@ impl super::Pass<'_> {
             _ => {}
         }
         // Only the view reads the rows of the call.
-        let early = (statements.iter().rev().skip(1)).find_map(|stmt| reads_rows(stmt.syntax()));
+        let early = (statements.iter().rev()).find_map(|stmt| reads_rows(stmt.syntax()));
         if let Some(source) = early {
             self.report(
                 source.text_range(),
@@ -1010,20 +1016,18 @@ impl super::Pass<'_> {
         }
         // A table of a body belongs to its instance, with a name of its own. A table with a
         // schedule and a function of a body would too.
-        let defined = body_statements(&body)
-            .into_iter()
-            .find_map(|stmt| match stmt {
-                ast::Stmt::CreateTableStmt(create)
-                    if (create.options())
-                        .is_some_and(|options| super::script::names_every(options.syntax())) =>
-                {
-                    Some((create.syntax().text_range(), "table with a schedule"))
-                }
-                ast::Stmt::CreateFunctionStmt(create) => {
-                    Some((create.syntax().text_range(), "function"))
-                }
-                _ => None,
-            });
+        let defined = (statements.iter()).find_map(|stmt| match stmt {
+            ast::Stmt::CreateTableStmt(create)
+                if (create.options())
+                    .is_some_and(|options| super::script::names_every(options.syntax())) =>
+            {
+                Some((create.syntax().text_range(), "table with a schedule"))
+            }
+            ast::Stmt::CreateFunctionStmt(create) => {
+                Some((create.syntax().text_range(), "function"))
+            }
+            _ => None,
+        });
         if let Some((at, kind)) = defined {
             self.report(
                 at,
@@ -1196,17 +1200,8 @@ impl super::Pass<'_> {
             })
             .collect();
         let is_guide = |sibling: &ast::CallExpr| {
-            let range = sibling.syntax().text_range();
-            let id = call_id(sibling);
-            (self.instances.iter())
-                .find(|instance| {
-                    instance.parent == self.instance
-                        && match &id {
-                            Some(id) => instance.local.eq_ignore_ascii_case(id),
-                            None => instance.range() == range,
-                        }
-                })
-                .and_then(|instance| instance.definition.as_ref())
+            (self.call_instance(sibling))
+                .and_then(|instance| self.instances[instance].definition.as_ref())
                 .is_some_and(|definition| definition.placement == Placement::Guide)
         };
         if !calls
@@ -1233,12 +1228,30 @@ impl super::Pass<'_> {
         false
     }
 
+    /// The instance of `call`: a call of the script calls an instance of the script, and a call
+    /// of a view calls an instance of the instance whose view it is.
+    fn call_instance(&self, call: &ast::CallExpr) -> Option<usize> {
+        let range = call.syntax().text_range();
+        let id = call_id(call);
+        (self.instances.iter()).position(|instance| {
+            instance.parent == self.instance
+                && match &id {
+                    Some(id) => instance.local.eq_ignore_ascii_case(id),
+                    None => instance.range() == range,
+                }
+        })
+    }
+
     /// The call in `view`, the view of the component `name` that the pass defines, that leads
     /// back to `name`, with the chain of the components that it calls, as `["a", "b", "a"]`.
     /// A cycle stays in one scope, the script's or one module's, since a module reads no
     /// component of its importers, and it reaches `name` through the components of the scope
     /// defined above it, so the definition of its last component reports it.
-    fn component_cycle(&self, name: &str, view: &ast::Stmt) -> Option<(TextRange, Vec<String>)> {
+    fn component_cycle(
+        &self,
+        name: &str,
+        view: &avenger_sql_syntax::SyntaxNode,
+    ) -> Option<(TextRange, Vec<String>)> {
         let module = self.module_context.last().cloned();
         let calls = |node: &avenger_sql_syntax::SyntaxNode| -> Vec<(String, TextRange)> {
             (node.descendants().filter_map(ast::CallExpr::cast))
@@ -1257,7 +1270,7 @@ impl super::Pass<'_> {
         };
         // A search of the components that the view reaches, each with the chain to it.
         let mut seen: Vec<String> = Vec::new();
-        for (first, at) in calls(view.syntax()) {
+        for (first, at) in calls(view) {
             let mut stack = vec![(first, vec![name.to_string()])];
             while let Some((called, mut chain)) = stack.pop() {
                 if called.eq_ignore_ascii_case(name) {
@@ -1956,10 +1969,9 @@ impl super::Pass<'_> {
                     .is_some_and(|rest| rest.starts_with('.'))
     }
 
-    /// The script variable that `name` names in the body or the view of the instance that the
-    /// pass plans: a target's variable, or the instance's own variable of a name that its body
-    /// declares. `None` for another name, since a body reads its own names and its parameters
-    /// alone.
+    /// The script variable that `name` names in the body or the view of `instance`: a target's
+    /// variable, or the instance's own variable of a name that its body declares. `None` for
+    /// another name, since a body reads its own names and its parameters alone.
     pub(super) fn instance_variable(&self, instance: usize, name: &str) -> Option<String> {
         let bindings = self.bindings[instance].as_ref()?;
         (bindings.names.iter())
@@ -2042,17 +2054,7 @@ impl super::Pass<'_> {
         use datafusion::logical_expr::Expr;
         let range = call.syntax().text_range();
         let id = call_id(call);
-        // A call of the script calls an instance of the script, and a call of a view calls an
-        // instance of the instance whose view it is.
-        let parent = self.instance;
-        let instance = (self.instances.iter()).position(|instance| {
-            instance.parent == parent
-                && match &id {
-                    Some(id) => instance.local.eq_ignore_ascii_case(id),
-                    None => instance.range() == range,
-                }
-        });
-        let Some(instance) = instance else {
+        let Some(instance) = self.call_instance(call) else {
             // A call of a component that the statements before the view of a body make, which
             // the definition reports, or that a body calls before its definition.
             self.error(
@@ -2265,15 +2267,7 @@ impl super::Pass<'_> {
         self.params = saved_params;
         self.instance = saved_instance;
         self.in_guide = saved_guide;
-        let field = rows
-            .plan
-            .as_ref()
-            .map(|plan| plan.schema().field(0).clone());
-        let chart = rows.columns.len() == 1
-            && field
-                .as_ref()
-                .is_some_and(|field| crate::functions::composition::is_chart(field));
-        if rows.plan.is_some() && !chart {
+        if rows.plan.is_some() && !gives_chart(&rows) {
             self.error(
                 range,
                 format!(
@@ -2394,12 +2388,7 @@ impl super::Pass<'_> {
                 let rows = pass.query(&view);
                 pass.subqueries -= 1;
                 let read = pass.outers.pop().and_then(|outer| outer.group_rows);
-                let field = (rows.plan.as_ref()).map(|plan| plan.schema().field(0).clone());
-                let chart = rows.columns.len() == 1
-                    && field
-                        .as_ref()
-                        .is_some_and(|field| crate::functions::composition::is_chart(field));
-                if rows.plan.is_some() && !chart {
+                if rows.plan.is_some() && !gives_chart(&rows) {
                     pass.error(
                         view.syntax().text_range(),
                         format!(

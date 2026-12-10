@@ -1257,11 +1257,11 @@ impl Pass<'_> {
         }
     }
 
-    /// The errors of the variables of the `SET`s with a schedule. Such a `SET` is the one
-    /// `SET` of each of its variables, wherever another stands, since the variable keeps its
-    /// value between the runs of the schedule. A read of the variable stands below the
-    /// statement, as it does for every `SET`, so a run that happens once reads the value that
-    /// the first tick gives the variable.
+    /// The errors of the variables of the `SET`s with a schedule of the script, for a `scope` of
+    /// `None`, or of the body of the instance `scope`. Such a `SET` is the one `SET` of each of its
+    /// variables, wherever another stands, since the variable keeps its value between the runs of
+    /// the schedule. A read of the variable stands below the statement, as it does for every `SET`,
+    /// so a run that happens once reads the value that the first tick gives the variable.
     fn check_schedules(
         &mut self,
         scope: Option<usize>,

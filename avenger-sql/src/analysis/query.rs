@@ -926,13 +926,7 @@ impl Pass<'_> {
             let names = names.iter().map(|name| lit(*name)).collect();
             log(events::TYPE).in_list(names, negated)
         };
-        let all = [
-            types::KEY_PRESS,
-            types::KEY_RELEASE,
-            types::FOCUS,
-            types::BLUR,
-        ];
-        let others = of(&all, true);
+        let others = of(&super::component::KEYBOARD_TYPES, true);
         let focusable = (instance.definition.as_ref()).is_some_and(|component| component.focusable);
         if !focusable {
             return Some(others);
