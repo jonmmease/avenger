@@ -477,6 +477,7 @@ FROM penguins
 ```
 
 - A view that sets its length along its side, a `width` on the top or the bottom or a `height` on the left or the right, stands at that length in the row of the plot's widgets on its side instead, after the widgets, and moves to a row farther out when the row is full, as a widget does. On a row that a thicker widget sets, the guide keeps its own thickness at the edge nearest the plot.
+- A guide stands past the `offset` of its instance from its plot, which `component { offset: 12; }` sets in the base stylesheet, as `widget { offset: 12; }` sets for widgets. The guides and the widgets of one row stand apart by the largest offset among them, so `component#mass { offset: 20; }` moves one instance farther from its plot and from its neighbors.
 - A guide draws as a control: no axis, no grid lines, and no border. An `axis` on a position channel of its view is an error when the call is in a `layer`.
 - The positions of a guide have scales of its own, fitted to its marks, also when its call reads the column of the plot's `x`. Its other channels, as a `fill`, take the scales of its plot and fit none of them.
 - A drag that starts on a guide stays with the guide: `inverted.<id>` gives the pointer through the guide's scales, and a pointer past its edge gives the value at the edge.

@@ -725,6 +725,11 @@ fn domains(chart: &Chart) -> Vec<String> {
 
 /// An evaluator of `chart` with the base stylesheet.
 fn evaluator(chart: &Chart) -> avenger_chart_eval::ChartEvaluator {
+    styled_evaluator(chart, "")
+}
+
+/// The evaluator of `chart` with the base stylesheet and the rules `css` after it.
+fn styled_evaluator(chart: &Chart, css: &str) -> avenger_chart_eval::ChartEvaluator {
     use avenger_chart_eval::{ChartEvaluator, Registry};
     use avenger_style::{Cascade, Env, ParseOptions, Sheet, SourceId, StyleTable};
     let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
@@ -733,7 +738,7 @@ fn evaluator(chart: &Chart) -> avenger_chart_eval::ChartEvaluator {
         ..Default::default()
     };
     let (sheet, _) = Sheet::load(
-        "@import 'std:base.css';",
+        &format!("@import 'std:base.css';\n{css}"),
         None,
         SourceId(1),
         options,
@@ -854,6 +859,39 @@ BEGIN
         x => value(0), x2 => value(1), y => value(0.5), width => 120, height => 20,
         id => 'line') AS chart;
 END;";
+
+/// The guides of one side stand apart by the largest offset of their instances, and each stands
+/// past its own offset from its plot: 12 pixels from the base stylesheet, or what a stylesheet
+/// sets.
+#[tokio::test]
+async fn the_guides_of_one_side_stand_apart_by_the_offsets_of_their_instances() {
+    use avenger_style::HostInputs;
+    let text = format!(
+        "{SHORT_LINE}\n\
+         FROM penguins |> AGGREGATE layer(\n\
+             mark_symbol(x => bill_length_mm, y => bill_depth_mm, id => 'dots'),\n\
+             short_line(id => 'a'),\n\
+             short_line(id => 'b'),\n\
+         ) AS chart"
+    );
+    let joined = chart(&text).await;
+    for (css, [a_offset, b_offset]) in [
+        ("", [12.0, 12.0]),
+        ("component#b { offset: 20; }", [12.0, 20.0]),
+    ] {
+        let mut evaluator = styled_evaluator(&joined, css);
+        let evaluated = evaluator
+            .evaluate(&HostInputs::sized(720.0, 400.0))
+            .unwrap();
+        let [host, a, b] = [0, 1, 2].map(|plot| evaluated.plots[plot].rect);
+        let gap = b[0] - (a[0] + a[2]);
+        assert!((gap - b_offset).abs() < 0.01, "{css}: {a:?} {b:?}");
+        for (guide, offset) in [(a, a_offset), (b, b_offset)] {
+            let past = host[1] - (guide[1] + guide[3]);
+            assert!((past - offset).abs() < 0.01, "{css}: {guide:?} {host:?}");
+        }
+    }
+}
 
 #[tokio::test]
 async fn a_guide_with_a_length_stands_in_the_row_of_the_widgets_of_its_side() {

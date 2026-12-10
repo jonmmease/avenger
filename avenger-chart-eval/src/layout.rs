@@ -284,10 +284,10 @@ pub(crate) struct Lowered {
     /// The content key of each strip that has one. The layout asks one answer for the strips of
     /// one key.
     pub(crate) contents: HashMap<SlabId, String>,
-    /// The thickness of each guide plot that stands in a widget stack, by its plot index. Its
-    /// slab spans its line, and the guide keeps its own thickness at the line's edge nearest its
-    /// host.
-    pub(crate) stacked: HashMap<usize, f32>,
+    /// The thickness and the offset of each guide plot that stands in a widget stack, by its plot
+    /// index. Its slab spans its line, and the guide keeps its own thickness at the line's edge
+    /// nearest its host, past its offset.
+    pub(crate) stacked: HashMap<usize, (f32, f32)>,
 }
 
 /// The ids that the lowering hands out, with the tracks that take the sizes of their contents.
@@ -301,7 +301,7 @@ struct Ids {
     content: HashSet<(usize, usize, usize)>,
     strips: HashMap<SlabId, StripKey>,
     contents: HashMap<SlabId, String>,
-    stacked: HashMap<usize, f32>,
+    stacked: HashMap<usize, (f32, f32)>,
 }
 
 impl Ids {
@@ -490,11 +490,11 @@ impl Lowering<'_> {
         content
     }
 
-    /// The widgets `members` and the guide plots `guides` with their lengths, by their sides, in a stack on each
-    /// side that wraps: the widgets first, then the guides, each at its length, apart by the
-    /// largest offset among the widgets of the side along a line, and each line past the offset
-    /// that its widgets' thickness holds, with the id of each widget from `id`. A guide takes its
-    /// own thickness and stands at most at the length that its view sets.
+    /// The widgets `members` and the guide plots `guides` with their lengths, by their sides, in a
+    /// stack on each side that wraps: the widgets first, then the guides, each at its length, apart
+    /// by the largest offset among the widgets and the guides of the side along a line, and each
+    /// line past the offset that its members' thickness holds, with the id of each widget from
+    /// `id`. A guide takes its own thickness and stands at most at the length that its view sets.
     fn widget_stacks(
         &self,
         members: impl Iterator<Item = usize>,
@@ -518,9 +518,9 @@ impl Lowering<'_> {
             .into_iter()
             .map(|(side, members)| {
                 let gap = (members.iter())
-                    .filter_map(|member| match member {
-                        Member::Widget(widget) => Some(self.widgets[*widget].offset),
-                        Member::Guide(..) => None,
+                    .map(|member| match *member {
+                        Member::Widget(widget) => self.widgets[widget].offset,
+                        Member::Guide(guide, _) => self.guide_offset(guide),
                     })
                     .fold(0.0f32, f32::max);
                 let slabs = members.iter().map(|member| match *member {
@@ -532,17 +532,14 @@ impl Lowering<'_> {
                     }
                     Member::Guide(guide, length) => {
                         let thickness = self.guide_thickness(guide);
+                        let offset = self.guide_offset(guide);
                         let id = ids.slab(SlabId::Plot(guide));
                         let path = &self.resolved.tree.plots[guide].path;
                         ids.nodes.insert(path.clone(), id);
-                        ids.stacked.insert(guide, thickness);
-                        let min = match side.is_vertical() {
-                            true => Size::new(thickness, 0.0),
-                            false => Size::new(0.0, thickness),
-                        };
+                        ids.stacked.insert(guide, (thickness, offset));
                         Slab::new()
                             .id(id)
-                            .min_size(min)
+                            .min_size(across(side, thickness + offset))
                             .max_content(length)
                             .max_length(length)
                     }
@@ -560,6 +557,16 @@ impl Lowering<'_> {
     /// bottom, and its width on the left or the right.
     fn guide_thickness(&self, guide: usize) -> f32 {
         self.guide_extent(guide, true).unwrap_or(GUIDE_THICKNESS)
+    }
+
+    /// The offset of the guide plot `guide` from what stands inside it and from its neighbors in
+    /// its stack: the computed `offset` of the instance whose view it draws.
+    fn guide_offset(&self, guide: usize) -> f32 {
+        let layers = self.resolved.tree.layers.iter().enumerate();
+        (layers.filter(|(_, layer)| layer.plot == guide))
+            .find_map(|(index, _)| self.nodes.components[index])
+            .and_then(|node| self.styles[node].number(Property::Offset))
+            .unwrap_or(0.0)
     }
 
     /// The length that the view of the guide plot `guide` sets along its side, its width on the
@@ -1609,20 +1616,23 @@ impl Measure<SlabId> for Measurer<'_> {
     }
 }
 
-/// The part of `rect` of the thickness `thickness` across the side `side`, at the edge of `rect`
-/// nearest what stands inside it, or all of `rect` when it is thinner.
-pub(crate) fn nearest_edge(rect: Rect, side: GuideSide, thickness: f32) -> Rect {
+/// The part of `rect` of the thickness `thickness` across the side `side`, `offset` from the edge
+/// of `rect` nearest what stands inside it, or all of `rect` past the offset when it is thinner.
+pub(crate) fn nearest_edge(rect: Rect, side: GuideSide, thickness: f32, offset: f32) -> Rect {
+    let [x, y, width, height] =
+        past_offset([rect.x, rect.y, rect.width, rect.height], side, offset);
+    let (width, height) = (width.max(0.0), height.max(0.0));
     match side {
         GuideSide::Top => {
-            let height = rect.height.min(thickness);
-            Rect::new(rect.x, rect.y + rect.height - height, rect.width, height)
+            let thick = height.min(thickness);
+            Rect::new(x, y + height - thick, width, thick)
         }
-        GuideSide::Bottom => Rect::new(rect.x, rect.y, rect.width, rect.height.min(thickness)),
+        GuideSide::Bottom => Rect::new(x, y, width, height.min(thickness)),
         GuideSide::Left => {
-            let width = rect.width.min(thickness);
-            Rect::new(rect.x + rect.width - width, rect.y, width, rect.height)
+            let thick = width.min(thickness);
+            Rect::new(x + width - thick, y, thick, height)
         }
-        GuideSide::Right => Rect::new(rect.x, rect.y, rect.width.min(thickness), rect.height),
+        GuideSide::Right => Rect::new(x, y, width.min(thickness), height),
     }
 }
 

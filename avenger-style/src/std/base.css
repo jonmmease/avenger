@@ -26,8 +26,10 @@ label { font-size: 1rem; }
    continuous scale has about 5 entries. */
 legend { offset: 12; }
 /* Widgets stand above their plots, apart from them as legends are. Their texts take the widget's
-   font, and their rails and thumbs the widget's own paint. */
+   font, and their rails and thumbs the widget's own paint. The instances of components in the
+   guide area of a plot stand apart from the plot and from each other as widgets do. */
 widget { orient: top; offset: 12; }
+component { offset: 12; }
 widget > label { font-size: inherit; }
 legend[type=symbol] { value-count: 5; max-entries: 30; }
 legend[type=colorbar] > ramp { max-length: 200; }

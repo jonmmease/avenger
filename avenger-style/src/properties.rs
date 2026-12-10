@@ -274,7 +274,7 @@ properties! {
     MaxEntries = "max-entries", false, Syntax::Any(&[Syntax::Integer { min: 2 }, Syntax::Keywords(&["none"])]), "none", &[Legend];
     Length = "length", false, SIZE, "5", &[Tick];
     Margin = "margin", false, LENGTH, "0", &[Label, Title, Ramp];
-    Offset = "offset", false, LENGTH, "0", &[Axis, Legend, Facet, Title, Attribution, Widget];
+    Offset = "offset", false, LENGTH, "0", &[Axis, Legend, Facet, Title, Attribution, Widget, Component];
     Thickness = "thickness", false, SIZE, "16", &[Ramp];
     MaxLength = "max-length", false, SIZE_OR_NONE, "none", &[Ramp];
     Overlap = "overlap", false, Syntax::Keywords(&["none", "parity", "greedy"]), "none", &[Label];
