@@ -238,6 +238,62 @@ impl Chart {
         self
     }
 
+    /// The ids of the instances of components whose views hold the layers of the chart, each
+    /// the outermost instance, as `range` for a layer of its part `range.lo`.
+    pub fn instances(&self) -> std::collections::BTreeSet<String> {
+        use std::collections::BTreeSet;
+        fn add(found: &mut BTreeSet<String>, component: &str) {
+            if let Some(outer) = component.split('.').next().filter(|id| !id.is_empty()) {
+                found.insert(outer.to_string());
+            }
+        }
+        fn widget(each: &proto::Widget, found: &mut BTreeSet<String>) {
+            if let Some((outer, _)) = each.id.split_once('.') {
+                add(found, outer);
+            }
+        }
+        fn plot(each: &proto::Plot, found: &mut BTreeSet<String>) {
+            use proto::plot::Coord;
+            match &each.coord {
+                Some(Coord::Cartesian(cartesian)) => {
+                    (cartesian.layers.iter()).for_each(|layer| add(found, &layer.component))
+                }
+                Some(Coord::Polar(polar)) => {
+                    (polar.layers.iter()).for_each(|layer| add(found, &layer.component))
+                }
+                Some(Coord::Geo(geo)) => {
+                    (geo.layers.iter()).for_each(|layer| add(found, &layer.component))
+                }
+                None => {}
+            }
+            (each.widgets.iter()).for_each(|w| widget(w, found));
+            (each.guides.iter()).for_each(|guide| plot(guide, found));
+        }
+        fn node(each: &proto::Node, found: &mut BTreeSet<String>) {
+            use proto::node::Node;
+            match &each.node {
+                Some(Node::Plot(each)) => plot(each, found),
+                Some(Node::Concat(concat)) => {
+                    (concat.children.iter()).for_each(|child| node(child, found))
+                }
+                Some(Node::Wrap(wrap)) => {
+                    (wrap.children.iter()).for_each(|child| node(child, found))
+                }
+                Some(Node::Widget(leaf)) => {
+                    if let Some(w) = leaf.widget.as_ref() {
+                        widget(w, found);
+                    }
+                }
+                Some(Node::Empty(_)) | None => {}
+            }
+        }
+        let mut found = BTreeSet::new();
+        if let Some(root) = self.message.root.as_ref() {
+            node(root, &mut found);
+        }
+        found
+    }
+
     /// Calls `visit` on each plot of the chart, each plot before its guides.
     fn each_plot(&mut self, visit: &mut dyn FnMut(&mut proto::Plot)) {
         fn walk(plot: &mut proto::Plot, visit: &mut dyn FnMut(&mut proto::Plot)) {

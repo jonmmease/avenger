@@ -2532,6 +2532,519 @@ async fn first_chart(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Ve
     chart_bytes(&graph.run(&clauses, &values, None).await.unwrap()[0])
 }
 
+/// Frames of `count` clicks on the mark `mark`, each after a move, as a host captures them.
+fn clicks_on(mark: &str, count: usize) -> Vec<RecordBatch> {
+    use avenger_chart::events::{frame, types, Event};
+    let event = |at: usize, ty: &str, on: bool| Event {
+        ts: at as i64 * 16_667,
+        ty: ty.to_string(),
+        px: Some(10.0),
+        py: Some(10.0),
+        mark_id: on.then(|| mark.to_string()),
+        instance: on.then_some(0),
+        plot_marks: vec![Some(mark.to_string())],
+        ..Event::default()
+    };
+    let mut frames = Vec::new();
+    for at in 0..count {
+        frames.push(frame(&[event(2 * at, types::CURSOR_MOVED, false)]));
+        frames.push(frame(&[
+            event(2 * at + 1, types::MOUSE_DOWN, true),
+            event(2 * at + 1, types::MOUSE_UP, true),
+            event(2 * at + 1, types::CLICK, true),
+        ]));
+    }
+    frames
+}
+
+/// An instance of a component whose body counts the clicks on its button into its target
+/// follows the frames that a host pushes to the live graph: the count of its view, and a chart
+/// that reads the target, change with each click, and no plan reads every event again.
+#[tokio::test]
+async fn an_instance_of_a_component_counts_the_clicks_on_its_button_in_a_live_graph() {
+    let text = "DECLARE clicks INT64;
+CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT n_clicks AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING)),
+    ) AS chart;
+END;
+FROM host
+|> WHERE v <= IFNULL(clicks, 0) + 1
+|> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar(x => k, y => SUM(v))) AS chart";
+    let (_root, project) = one_partition().await;
+    let run = || async {
+        let query = project.run_chart(CHART, text).await.unwrap();
+        chart_bytes(&query.collect().await.unwrap())
+    };
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert!(graph.reads_events());
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let mut charts = vec![run().await];
+    assert_eq!(first_chart(&graph).await, charts[0]);
+    // The log holds the id of the instance's mark qualified by the instance.
+    for frame in clicks_on("counter.button", 3) {
+        let changed = graph.push(frame).await.unwrap();
+        let want = run().await;
+        assert_eq!(first_chart(&graph).await, want);
+        if charts.last() != Some(&want) {
+            assert!(changed);
+            charts.push(want);
+        }
+    }
+    // The first chart, and one for each click.
+    assert_eq!(charts.len(), 4);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// Two instances of a component each count the clicks on their own button: a click on the
+/// button of the first raises the count of the first alone, and a read of the events in the
+/// script sees the id of the instance as the `mark_id` of a click on its button.
+#[tokio::test]
+async fn two_instances_of_a_component_each_count_the_clicks_on_their_own_button() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+DECLARE last STRING;
+CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT n_clicks AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING)),
+    ) AS chart;
+END;
+SET last = (
+    FROM avenger.events
+    |> WHERE type = 'click'
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT mark_id
+);
+FROM one_row
+|> SELECT FORMAT('%d %d %s', IFNULL(a, 0), IFNULL(b, 0), IFNULL(last, 'none')) AS counts
+|> AGGREGATE vconcat(
+    click_counter(&a, id => 'first'),
+    click_counter(&b, id => 'second'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
+) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let counts = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let text = (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ["0 0 none", "2 0 first", "2 1 second"]
+            .into_iter()
+            .find(|counts| text.contains(counts))
+            .map(String::from)
+    };
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("0 0 none")
+    );
+    for frame in clicks_on("first.button", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("2 0 first")
+    );
+    for frame in clicks_on("second.button", 1) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("2 1 second")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// An instance of a component whose view reads the rows of its call through `GROUP ROWS` and
+/// the count of the clicks on its marks, its target, which a click on them moves.
+#[tokio::test]
+async fn the_view_of_a_component_over_the_rows_of_its_call_counts_the_clicks_on_its_marks() {
+    let text = "DECLARE a INT64;
+CREATE TEMP COMPONENT strip(OUT n_clicks INT64, v INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'dots'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM GROUP ROWS
+    |> AGGREGATE layer(
+        mark_symbol(x => v, y => value(0.5), id => 'dots'),
+        mark_text(x => value(0.5), y => value(0.9), text => FORMAT('clicks %d of %d rows', IFNULL(n_clicks, 0), COUNT(*))),
+    ) AS chart;
+END;
+FROM events
+|> AGGREGATE strip(&a, v, id => 'one') AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let label = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let text = (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ["clicks 0 of 6 rows", "clicks 2 of 6 rows"]
+            .into_iter()
+            .find(|label| text.contains(label))
+            .map(String::from)
+    };
+    assert_eq!(
+        label(first_chart(&graph).await).as_deref(),
+        Some("clicks 0 of 6 rows")
+    );
+    for frame in clicks_on("one.dots", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        label(first_chart(&graph).await).as_deref(),
+        Some("clicks 2 of 6 rows")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// Rectangles drawn, moved, and deleted over the plot of an image, as a plot component whose
+/// tables of drags and edits belong to its instance.
+const BOX_ANNOTATOR: &str = "CREATE TEMP TOOL box_annotator(
+  INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
+  stroke STRING DEFAULT 'white' NOT AGGREGATE,
+  accent STRING DEFAULT 'orange' NOT AGGREGATE
+)
+OPTIONS (description = 'Rectangles drawn, moved, and deleted on the plot of a layer')
+BEGIN
+  DECLARE selected STRING;
+
+  CREATE TEMP TABLE drags AS (
+    FROM avenger.events
+    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES
+          min(seq) AS started,
+          max(seq) AS latest,
+          any_value(press.mark_id) AS target,
+          any_value(press.ts) AS pressed_at,
+          any_value(press.keys.rects) AS box,
+          any_value(press.keys.handles) AS handle,
+          any_value(press.inverted.rects.x) AS px,
+          any_value(press.inverted.rects.y) AS py,
+          last(move.inverted.rects.x) AS mx,
+          last(move.inverted.rects.y) AS my,
+        PATTERN (press move+ release?)
+        DEFINE
+          press AS type = 'mouse_down',
+          move AS type = 'cursor_moved',
+          release AS type = 'mouse_up',
+       )
+  );
+
+  CREATE TEMP TABLE edits AS (
+    FROM drags
+    |> SELECT
+        latest,
+        CASE target
+          WHEN 'rects' THEN box.id
+          WHEN 'handles' THEN handle.id
+          ELSE FORMAT('box_%d_%d', UNIX_MILLIS(pressed_at), started)
+        END AS id,
+        CASE target
+          WHEN 'rects' THEN box.x0 + mx - px
+          WHEN 'handles' THEN if(starts_with(handle.corner, 'x0'), mx, handle.x0)
+          ELSE px
+        END AS x0,
+        CASE target
+          WHEN 'rects' THEN box.y0 + my - py
+          WHEN 'handles' THEN if(ends_with(handle.corner, 'y0'), my, handle.y0)
+          ELSE py
+        END AS y0,
+        CASE target
+          WHEN 'rects' THEN box.x1 + mx - px
+          WHEN 'handles' THEN if(starts_with(handle.corner, 'x1'), mx, handle.x1)
+          ELSE mx
+        END AS x1,
+        CASE target
+          WHEN 'rects' THEN box.y1 + my - py
+          WHEN 'handles' THEN if(ends_with(handle.corner, 'y1'), my, handle.y1)
+          ELSE my
+        END AS y1
+    |> UNION ALL (
+         FROM UNNEST(boxes) AS b
+         |> SELECT 0 AS latest, b.id, b.x0, b.y0, b.x1, b.y1
+       )
+  );
+
+  CREATE TEMP TABLE deleted AS (
+    FROM avenger.events
+    |> WHERE type = 'click'
+        OR (type = 'mouse_down' AND mark_id IS NULL)
+        OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES any_value(coalesce(pick.keys.rects.id, pick.keys.handles.id)) AS id
+        PATTERN (pick remove)
+        DEFINE pick AS type = 'click' AND mark_id IS NOT NULL, remove AS type = 'key_press'
+       )
+  );
+
+  SET selected = (
+    FROM avenger.events
+    |> WHERE type = 'click' OR (type = 'mouse_down' AND mark_id IS NULL)
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT coalesce(keys.rects.id, keys.handles.id)
+  );
+
+  SET boxes = ARRAY(
+    FROM edits
+    |> EXTEND row_number() OVER (PARTITION BY id ORDER BY latest DESC) AS recent
+    |> WHERE recent = 1 AND id NOT IN (FROM deleted |> SELECT id)
+    |> SELECT AS STRUCT id, least(x0, x1) AS x0, least(y0, y1) AS y0, greatest(x0, x1) AS x1, greatest(y0, y1) AS y1
+  );
+
+  FROM (
+    FROM UNNEST(boxes) AS b
+    |> AGGREGATE mark_rect(
+         x => b.x0, x2 => b.x1, y => b.y0, y2 => b.y1,
+         fill_opacity => 0.1,
+         stroke => value(if(b.id = selected, accent, stroke)),
+         id => 'rects', keys => ['id', 'x0', 'y0', 'x1', 'y1']) AS rects
+  ) CROSS JOIN (
+    FROM UNNEST(boxes) AS b
+    |> WHERE b.id = selected
+    |> CROSS JOIN UNNEST(['x0y0', 'x1y0', 'x0y1', 'x1y1']) AS corner
+    |> AGGREGATE mark_symbol(
+         x => if(starts_with(corner, 'x0'), b.x0, b.x1),
+         y => if(ends_with(corner, 'y0'), b.y0, b.y1),
+         fill => accent, size => 100, shape => 'square',
+         id => 'handles', keys => ['id', 'corner', 'x0', 'y0', 'x1', 'y1']) AS grips
+  )
+  |> SELECT layer(rects, grips);
+END;";
+
+/// A drag that draws a rectangle, a drag that moves it, and a click on it and the Delete key
+/// that delete it, over the plot of an image, on a live graph.
+#[tokio::test]
+async fn a_plot_component_draws_moves_and_deletes_rectangles_over_an_image() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = format!(
+        "DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
+{BOX_ANNOTATOR}
+FROM UNNEST(['https://example.com/photo.png']) AS file
+|> AGGREGATE layer(
+     mark_image(image => file,
+                x => x(0, scale => scale(domain => [0, 800]), axis => FALSE), x2 => 800,
+                y => y(0, scale => scale(domain => [0, 600]), axis => FALSE), y2 => 600),
+     tools => [box_annotator(&regions, id => 'notes')],
+     width => 640, height => 480) AS chart"
+    );
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    // The rows of the rectangles, as text.
+    let boxes = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let resolved = chart.resolve();
+        let layer = (resolved.tree.layers.iter())
+            .find(|layer| layer.identity.name() == "notes.rects")
+            .expect("the layer of the rectangles");
+        let mut rows = Vec::new();
+        let table = layer.table;
+        let column = |name: &str| table.column_by_name(name).cloned();
+        if let (Some(id), Some(x0), Some(y0), Some(x1), Some(y1)) = (
+            column("id"),
+            column("x0"),
+            column("y0"),
+            column("x1"),
+            column("y1"),
+        ) {
+            use datafusion::arrow::util::display::array_value_to_string as text;
+            for row in 0..table.num_rows() {
+                rows.push(
+                    [&id, &x0, &y0, &x1, &y1]
+                        .map(|column| text(column, row).unwrap())
+                        .join(" "),
+                );
+            }
+        }
+        rows
+    };
+    // An event at the position `at` of the image, on the rectangle of the keys `on`, or on no
+    // mark.
+    let mut seq = 0;
+    let mut event = |ty: &str, at: Option<(f64, f64)>, on: Option<&[String]>, key: Option<&str>| {
+        seq += 1;
+        let position = at.map(|(x, y)| [Some(x.to_string()), Some(y.to_string())]);
+        Event {
+            ts: seq * 16_667,
+            ty: ty.to_string(),
+            px: at.map(|(x, _)| x),
+            py: at.map(|(_, y)| y),
+            mark_id: on.map(|_| "notes.rects".to_string()),
+            instance: on.map(|_| 0),
+            key_texts: on.map_or(Vec::new(), |keys| keys.iter().cloned().map(Some).collect()),
+            plot_marks: match at {
+                Some(_) => vec![
+                    None,
+                    Some("notes.rects".to_string()),
+                    Some("notes.handles".to_string()),
+                ],
+                None => Vec::new(),
+            },
+            inverted_texts: position.map_or(Vec::new(), |position| {
+                (0..3).flat_map(|_| position.clone()).collect()
+            }),
+            key: key.map(String::from),
+            ..Event::default()
+        }
+    };
+    assert_eq!(boxes(first_chart(&graph).await), Vec::<String>::new());
+    // A drag on the image draws a rectangle.
+    let frames = [
+        frame(&[event(types::MOUSE_DOWN, Some((100.0, 100.0)), None, None)]),
+        frame(&[event(types::CURSOR_MOVED, Some((300.0, 250.0)), None, None)]),
+        frame(&[event(types::MOUSE_UP, Some((300.0, 250.0)), None, None)]),
+    ];
+    for frame in frames {
+        graph.push(frame).await.unwrap();
+    }
+    let drawn = boxes(first_chart(&graph).await);
+    let [row] = drawn.as_slice() else {
+        panic!("one rectangle: {drawn:?}");
+    };
+    let id = row.split(' ').next().unwrap().to_string();
+    assert!(id.starts_with("box_"), "{row}");
+    assert_eq!(row, &format!("{id} 100.0 100.0 300.0 250.0"));
+    // A drag on the rectangle moves it.
+    let keys: Vec<String> = [id.as_str(), "100", "100", "300", "250"]
+        .map(String::from)
+        .to_vec();
+    let frames = [
+        frame(&[event(
+            types::MOUSE_DOWN,
+            Some((120.0, 120.0)),
+            Some(&keys),
+            None,
+        )]),
+        frame(&[event(types::CURSOR_MOVED, Some((170.0, 140.0)), None, None)]),
+        frame(&[event(types::MOUSE_UP, Some((170.0, 140.0)), None, None)]),
+    ];
+    for frame in frames {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        boxes(first_chart(&graph).await),
+        [format!("{id} 150.0 120.0 350.0 270.0")]
+    );
+    // A click on the rectangle and the Delete key delete it.
+    let keys: Vec<String> = [id.as_str(), "150", "120", "350", "270"]
+        .map(String::from)
+        .to_vec();
+    let frames = [
+        frame(&[
+            event(types::MOUSE_DOWN, Some((200.0, 200.0)), Some(&keys), None),
+            event(types::MOUSE_UP, Some((200.0, 200.0)), Some(&keys), None),
+            event(types::CLICK, Some((200.0, 200.0)), Some(&keys), None),
+        ]),
+        frame(&[event(types::KEY_PRESS, None, None, Some("Delete"))]),
+    ];
+    for frame in frames {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(boxes(first_chart(&graph).await), Vec::<String>::new());
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// The calls of one id in two charts of a file show one instance: its body runs once, and the
+/// two charts follow a click on its button.
+#[tokio::test]
+async fn the_calls_of_one_id_in_two_charts_show_one_instance_in_a_live_graph() {
+    let text = "DECLARE clicks INT64;
+CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT FORMAT('count %d', IFNULL(n_clicks, 0)) AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(n)),
+    ) AS chart;
+END;
+FROM one_row |> SELECT click_counter(&clicks, id => 'counter') AS first;
+FROM host |> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar(x => k, y => SUM(v))) AS second";
+    let (_root, project) = one_partition().await;
+    let queries = [
+        run_part(&project, text, "FROM one_row |> SELECT click_counter")
+            .await
+            .unwrap(),
+        run_part(&project, text, "FROM host").await.unwrap(),
+    ];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let counts = |batches: &[RecordBatch]| {
+        let chart = avenger_chart::Chart::from_bytes(chart_bytes(batches)).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("count ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let run = || async {
+        let (clauses, values) = (Default::default(), Default::default());
+        let charts = graph.run(&clauses, &values, None).await.unwrap();
+        charts
+            .iter()
+            .map(|batches| counts(batches))
+            .collect::<Vec<_>>()
+    };
+    let count = |n: &str| Some(format!("count {n}"));
+    assert_eq!(run().await, [count("0"), count("0")]);
+    for frame in clicks_on("counter.button", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(run().await, [count("2"), count("2")]);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
 /// The row of the latest click on the bars of `host`, whose key the scripts select.
 const CLICKED: &str = "FROM avenger.events |> WHERE type = 'click' AND mark_id = 'bars' \
                        |> ORDER BY seq DESC |> LIMIT 1";
@@ -2823,6 +3336,94 @@ async fn tick(graph: &avenger_query_graph::chart_graph::ChartGraph, at: u64) -> 
 const COUNTER: &str = "DECLARE n INT64 DEFAULT 0;\n\
                        SET n = n + 1 OPTIONS (every = 1000);\n\
                        FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+
+/// Two instances of a component whose body steps a variable of its own on a schedule, from
+/// its value at the tick before, by a parameter of the call: each instance keeps its own value,
+/// which its target follows, in the live graph, the graph baked, and the graph of the file.
+#[tokio::test]
+async fn the_instances_of_a_component_step_their_own_variables_on_a_schedule() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+CREATE TEMP COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
+    DECLARE k INT64 DEFAULT 0;
+    SET k = IFNULL(avenger.previous.k, 0) + step OPTIONS (every = 1000);
+    SET n = k;
+    FROM one_row
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(k AS STRING)) AS chart;
+END;
+FROM host
+|> WHERE v <= IFNULL(a, 0) + IFNULL(b, 0)
+|> AGGREGATE vconcat(ticker(&a, 1, id => 'one'), ticker(&b, 10, id => 'two'), mark_bar(x => k, y => SUM(v))) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        first_chart(graph).await;
+        assert!(!tick(graph, 50).await, "{kind}");
+        for n in 1..=2_i64 {
+            assert!(tick(graph, 50 + 1000 * n as u64).await, "{kind}");
+            assert_eq!(scheduled(graph, "one.k"), ScalarValue::from(n), "{kind}");
+            assert_eq!(
+                scheduled(graph, "two.k"),
+                ScalarValue::from(10 * n),
+                "{kind}"
+            );
+        }
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
+
+/// Two instances of a component whose timers write rows of the events: the body of each counts
+/// the rows of its own timer alone, by the body's name of its variable, and the script reads no
+/// row of a variable of an instance's own.
+#[tokio::test]
+async fn the_instances_of_a_component_each_read_the_rows_of_their_own_timer() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+DECLARE seen INT64;
+CREATE TEMP COMPONENT timer(OUT ticks INT64) BEGIN
+    DECLARE t INT64 DEFAULT 0;
+    SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
+    SET ticks = (FROM avenger.events |> WHERE type = 'set' AND variable = 't' |> AGGREGATE COUNT(*));
+    FROM one_row
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(t AS STRING)) AS chart;
+END;
+SET seen = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE COUNT(*));
+FROM one_row
+|> SELECT FORMAT('counts %d %d %d', IFNULL(a, -1), IFNULL(b, -1), IFNULL(seen, -1)) AS counts
+|> AGGREGATE vconcat(
+    timer(&a, id => 'one'),
+    timer(&b, id => 'two'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
+) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let counts = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("counts ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("counts 0 0 0")
+    );
+    assert!(!tick(&graph, 50).await);
+    for n in 1..=2_u64 {
+        assert!(tick(&graph, 50 + 1000 * n).await);
+        assert_eq!(scheduled(&graph, "one.t"), ScalarValue::from(n as i64));
+        let want = format!("counts {n} {n} 0");
+        assert_eq!(counts(first_chart(&graph).await), Some(want));
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
 
 /// A `SET` with a period first runs when its first period ends, and then at each tick where
 /// its period ends and at no run between: the counter adds one, and the chart that reads it is

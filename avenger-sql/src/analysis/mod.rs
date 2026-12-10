@@ -12,6 +12,7 @@
 //! [`crate::catalog::references`] tells what to load.
 
 mod build;
+mod component;
 mod data;
 mod events;
 mod expr;
@@ -187,6 +188,10 @@ pub struct Analysis {
     /// each read of a selection, and each widget that sets a variable. They tell the parts of
     /// a script that change each other: see [`PlannedQuery::written_selections`].
     pub shared: Vec<SharedUse>,
+    /// The definitions of the script that the bodies and the views of the instances of its
+    /// components read, which the model leaves out, each at the range of the read, or of a call
+    /// of its instance.
+    instance_reads: Vec<(TextRange, TextRange)>,
 }
 
 /// A use of a name that the parts of a script share: the name, what the use does with it, and
@@ -252,6 +257,10 @@ pub fn widget_value(
 pub struct Statement {
     pub range: TextRange,
     pub plan: StatementPlan,
+    /// The index of the statement that planned it, among the statements of the script and of
+    /// the bodies of its components' instances: the plans of one statement share it, where two
+    /// instances of one body give their statements one range.
+    pub index: usize,
 }
 
 /// What a statement of a script does when it runs.
@@ -579,7 +588,7 @@ impl Analysis {
                 continue;
             }
             let plans = (self.statements[first..].iter())
-                .take_while(|other| other.range == statement.range)
+                .take_while(|other| other.index == statement.index)
                 .count();
             let mut before = std::collections::BTreeSet::new();
             for at in first..first + plans {
@@ -730,9 +739,13 @@ impl Analysis {
                     }
                 }
             }
+            let reads = (self.instance_reads.iter())
+                .filter(|(read, _)| statement.range.contains_range(*read))
+                .map(|(_, definition)| *definition);
             let definitions = (self.model.names.iter())
                 .filter(|name| statement.range.contains_range(name.range))
-                .filter_map(|name| name.definition.range());
+                .filter_map(|name| name.definition.range())
+                .chain(reads);
             for definition in definitions {
                 for (index, before) in self.statements.iter().enumerate() {
                     let defines =
@@ -867,10 +880,10 @@ impl Analysis {
         // Whether the statement at hand is enabled, which its plans share.
         let mut on = true;
         for statement in statements {
-            if at != Some(statement.range) {
+            if at != Some(statement.index) {
                 values.extend(assigned.drain(..));
                 initial.extend(initial_assigned.drain(..));
-                at = Some(statement.range);
+                at = Some(statement.index);
                 on = match &statement.plan {
                     StatementPlan::Variable {
                         enabled: Some(enabled),
@@ -1477,6 +1490,7 @@ pub fn analyze(
     pass.check_selections(root);
     pass.check_markers(root);
     pass.check_ids();
+    let instance_reads = pass.instance_reads();
     let widget_variables = pass.check_variables();
     let event_variables = pass.row_variables();
     Analysis {
@@ -1500,6 +1514,7 @@ pub fn analyze(
         event_marks: pass.marks,
         event_facets: pass.facets,
         event_variables,
+        instance_reads,
     }
 }
 
@@ -1547,20 +1562,88 @@ impl<'a> Round<'a> {
         let pass = &mut round.pass;
         pass.scheduled = scheduled_tables(stmts);
         round.data = DataScript::new(stmts);
-        pass.written_ids = events::written_ids(stmts, library);
+        // The statements of the loop: the script's, and the heads and the bodies of the
+        // instances of its components above the statements that call them.
+        let (instances, entries) = component::instances(stmts, library);
+        // A table with a schedule is at the entry of its statement.
+        let script_entries: Vec<usize> = (entries.iter().enumerate())
+            .filter(|(_, entry)| matches!(entry, component::Entry::Script(_)))
+            .map(|(index, _)| index)
+            .collect();
+        for table in &mut pass.scheduled {
+            table.statement = script_entries[table.statement];
+        }
+        pass.written_ids = component::written_ids(stmts, &instances, &entries, library);
+        pass.bindings = vec![None; instances.len()];
+        pass.instances = instances;
         pass.row_variables = events::row_variables(stmts);
         if strict {
-            pass.shapes = events::shapes(stmts);
+            pass.shapes = (entries.iter())
+                .map(|entry| match entry.statement() {
+                    Some(stmt) => events::shapes(std::slice::from_ref(stmt)).remove(0),
+                    None => events::Shape::default(),
+                })
+                .collect();
         }
-        for (index, stmt) in stmts.iter().enumerate() {
-            let range = stmt.syntax().text_range();
+        let mut script_index = 0;
+        for (index, entry) in entries.iter().enumerate() {
             let errors = pass.diagnostics.len();
             pass.statement = index;
-            pass.named = events::named_parts(stmt.syntax());
-            round.data.later(pass, index);
-            let planned = pass.script_statement(stmt, &mut round.data);
+            pass.instance = entry.instance();
+            round.data.later(pass, script_index);
+            let (range, planned) = match entry {
+                component::Entry::Head(instance) => {
+                    // The head reads the caller's names, those of the script.
+                    pass.instance = None;
+                    let planned = pass.instance_head(*instance);
+                    let rows = pass.instance_row_variables(*instance);
+                    pass.row_variables.extend(rows);
+                    if pass.diagnostics.len() == errors {
+                        let range = pass.instances[*instance].range();
+                        (round.statements).extend(planned.into_iter().map(|plan| Statement {
+                            range,
+                            plan,
+                            index,
+                        }));
+                    }
+                    continue;
+                }
+                component::Entry::Body(instance, stmt) => {
+                    // The head reported the errors of a call that binds nothing, and the body,
+                    // whose names would be unbound, reports none of its own.
+                    if pass.bindings[*instance].is_none() {
+                        pass.instance = None;
+                        continue;
+                    }
+                    pass.named = events::named_parts(stmt.syntax());
+                    let (prefix, at) = pass.instance_errors(*instance);
+                    // The body reads the values of the instance's parameters.
+                    let params = (pass.bindings[*instance].as_ref())
+                        .map(|bindings| bindings.params.clone())
+                        .unwrap_or_default();
+                    let saved = std::mem::replace(&mut pass.params, params);
+                    let data = &mut round.data;
+                    let planned =
+                        pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data));
+                    pass.params = saved;
+                    (stmt.syntax().text_range(), planned)
+                }
+                component::Entry::Script(stmt) => {
+                    script_index += 1;
+                    pass.named = events::named_parts(stmt.syntax());
+                    let planned = pass.script_statement(stmt, &mut round.data);
+                    (stmt.syntax().text_range(), planned)
+                }
+            };
+            pass.instance = None;
+            let stmt = entry
+                .statement()
+                .expect("a statement of the script or of a body");
             if std::mem::take(&mut pass.waited) {
+                // A statement of a body waits with the names of its instance.
+                pass.instance = entry.instance();
                 pass.wait(stmt);
+                pass.instance = None;
                 round.waits += 1;
                 continue;
             }
@@ -1582,6 +1665,7 @@ impl<'a> Round<'a> {
                 round.statements.push(Statement {
                     range,
                     plan: planned,
+                    index,
                 });
             }
         }
@@ -1590,9 +1674,6 @@ impl<'a> Round<'a> {
 }
 
 /// The state of the pass over a script.
-/// The error of a component's definition and of its calls, which avenger-sql does not run.
-pub(crate) const COMPONENTS_NOT_RUN: &str = "avenger-sql runs no components yet";
-
 pub(crate) struct Pass<'a> {
     catalog: &'a dyn Catalog,
     library: &'a Library,
@@ -1605,16 +1686,35 @@ pub(crate) struct Pass<'a> {
     statement_new_events: Vec<TextRange>,
     new_event_reads: Vec<TextRange>,
     /// The reads of the values of the tick before of variables, each with the name of its
-    /// variable and its range, which `check_variables` checks after the pass.
-    previous_reads: Vec<(String, TextRange)>,
-    /// The `DEFAULT`s of the script's variables, each with the name of its variable and the
-    /// range of its expression, which `check_variables` checks after the pass.
-    defaults: Vec<(String, TextRange)>,
+    /// variable, its range, and the instance whose body reads it, which `check_variables`
+    /// checks after the pass.
+    previous_reads: Vec<(String, TextRange, Option<usize>)>,
+    /// The `DEFAULT`s of the script's variables, each with the name of its variable, the
+    /// range of its expression, and the instance whose body declares it, which
+    /// `check_variables` checks after the pass.
+    defaults: Vec<(String, TextRange, Option<usize>)>,
     /// The markers `&` of the targets of the script's calls, which `check_markers` checks
     /// after the pass: an `&` of another argument is an error.
     target_markers: Vec<TextRange>,
-    /// The names of the script's components, whose calls the pass reports.
-    components: Vec<String>,
+    /// The ranges of the names of the functions and the components of the script whose bodies
+    /// the pass plans, whose markers `check_markers` checks.
+    planned_bodies: Vec<TextRange>,
+    /// The script's components, by their `CREATE`s.
+    components: Vec<component::Component>,
+    /// The instances of the calls of the script's components, in the order of their first
+    /// calls, with what their heads bound.
+    instances: Vec<component::Instance>,
+    bindings: Vec<Option<component::Bindings>>,
+    /// The instance whose body or view the pass plans, whose names its variables read.
+    instance: Option<usize>,
+    /// The targets of the instances, each with the name of its variable, the instance's id,
+    /// and the range of its first call, which `check_variables` checks after the pass.
+    component_targets: Vec<component::Target>,
+    /// The calls of the instances, each with its instance and the index of its statement.
+    instance_calls: Vec<(usize, usize, TextRange)>,
+    /// The names of the temporary tables of the bodies of instances, which only the names of
+    /// their instances read.
+    private_tables: Vec<String>,
     qualifiers: Qualifiers,
     diagnostics: Vec<Diagnostic>,
     model: Model,
@@ -1638,9 +1738,13 @@ pub(crate) struct Pass<'a> {
     selection_writes: Vec<selection_checks::Write>,
     selection_reads: Vec<selection_checks::Read>,
     /// The widgets of the script whose targets are variables, and the names that the script's
-    /// `SET`s assign, each with its range, which `check_variables` checks after the pass.
+    /// `SET`s assign, each with its range and the instance whose body holds the `SET`, which
+    /// `check_variables` checks after the pass.
     variable_widgets: Vec<script::VariableWidget>,
-    variable_sets: Vec<(String, TextRange)>,
+    variable_sets: Vec<(String, TextRange, Option<usize>)>,
+    /// The names that the statements and the views of the bodies of instances read, by their
+    /// instances, which the model leaves out, and which `check_variables` checks after the pass.
+    instance_names: Vec<(usize, model::NameUse)>,
     /// The `SET`s of the script with a schedule, which `check_variables` checks after the
     /// pass.
     scheduled_sets: Vec<script::ScheduledSet>,
@@ -1798,7 +1902,14 @@ impl<'a> Pass<'a> {
             previous_reads: Vec::new(),
             defaults: Vec::new(),
             target_markers: Vec::new(),
+            planned_bodies: Vec::new(),
             components: Vec::new(),
+            instances: Vec::new(),
+            bindings: Vec::new(),
+            instance: None,
+            component_targets: Vec::new(),
+            instance_calls: Vec::new(),
+            private_tables: Vec::new(),
             qualifiers: Qualifiers::default(),
             diagnostics: Vec::new(),
             model: Model::default(),
@@ -1813,6 +1924,7 @@ impl<'a> Pass<'a> {
             selection_reads: Vec::new(),
             variable_widgets: Vec::new(),
             variable_sets: Vec::new(),
+            instance_names: Vec::new(),
             scheduled_sets: Vec::new(),
             option: false,
             owner_ids: Vec::new(),
@@ -1928,20 +2040,6 @@ impl Pass<'_> {
             | ast::Stmt::AlterTableStmt(_)
             | ast::Stmt::AlterViewStmt(_) => Vec::new(),
         }
-    }
-
-    /// Records the name of the component `create`, and reports the statement, whose definition
-    /// the pass does not run.
-    fn component(&mut self, create: &ast::CreateComponentStmt) {
-        let syntax = create.syntax();
-        let end = (create.path().map(|path| path.syntax().text_range()))
-            .or(create.component_kw().map(|token| token.text_range()))
-            .unwrap_or(syntax.text_range());
-        let range = TextRange::new(syntax.text_range().start(), end.end());
-        if let Some(name) = create.path().and_then(|path| path.names()) {
-            self.components.push(name.join("."));
-        }
-        self.error(range, COMPONENTS_NOT_RUN);
     }
 
     /// The plan of the query statement `query`, sorted in its order, or `None` after an error.

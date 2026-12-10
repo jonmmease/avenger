@@ -758,6 +758,7 @@ impl Pass<'_> {
                 Some((condition.syntax().text_range(), expr.syntax().text_range()))
             }),
             controls: None,
+            tools: None,
         };
         self.liftings.push(Lifting {
             mark: mark.clone(),

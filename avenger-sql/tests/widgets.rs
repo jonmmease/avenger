@@ -622,7 +622,7 @@ FROM penguins
     let errors = pass::errors(text);
     assert!(
         errors.iter().any(|(message, at)| message
-            .contains("a `layer` with only `controls` has no plot that holds them")
+            .contains("a `layer` with only `tools` or `controls` has no plot that holds them")
             && at == "layer(controls => [range_slider(&f, body_mass_g), checkboxes(&f, species)])"),
         "{errors:?}"
     );
@@ -1873,7 +1873,7 @@ fn a_call_marks_the_target_that_it_writes() {
     assert_eq!(
         found(&text),
         [(
-            "`&` marks the variable or the selection that a call writes, as the target of a widget or the selection of `select`, and this argument is no target"
+            "`&` marks the variable or the selection that a call writes, as the target of a widget, the selection of `select`, or a target of a component, and this argument is no target"
                 .to_string(),
             "&".to_string(),
             Some("remove the `&`".to_string()),

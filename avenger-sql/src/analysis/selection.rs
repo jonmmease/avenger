@@ -305,17 +305,30 @@ impl Pass<'_> {
 
     /// The errors of the markers `&` of the arguments of the script that mark no target: each
     /// `&` that `target_marker` did not keep, in arguments whose own call reported no error on
-    /// the argument or its callee.
+    /// the argument or its callee, outside the body of a function or a component that the pass did
+    /// not plan, where no call reaches it.
     pub(super) fn check_markers(&mut self, root: &avenger_sql_syntax::SyntaxNode) {
         use avenger_sql_syntax::SyntaxKind;
         let markers = std::mem::take(&mut self.target_markers);
+        let planned = std::mem::take(&mut self.planned_bodies);
+        let unplanned = |node: &avenger_sql_syntax::SyntaxNode| {
+            (node.ancestors()).any(|ancestor| {
+                let name = match ast::Stmt::cast(ancestor) {
+                    Some(ast::Stmt::CreateFunctionStmt(create)) => {
+                        ast::CreateStmt::name_path(&create)
+                    }
+                    Some(ast::Stmt::CreateComponentStmt(create)) => create.path(),
+                    _ => return false,
+                };
+                name.is_some_and(|name| !planned.contains(&name.syntax().text_range()))
+            })
+        };
         let stray: Vec<(TextRange, TextRange, Option<TextRange>, Option<TextRange>)> = (root
             .descendants())
+        .filter(|node| !unplanned(node))
         .filter(|node| matches!(node.kind(), SyntaxKind::ARG | SyntaxKind::NAMED_ARG))
         .filter_map(|node| {
-            let amp = (node.children_with_tokens())
-                .filter_map(|child| child.into_token())
-                .find(|token| token.kind() == SyntaxKind::AMP)?;
+            let amp = marker(&node)?;
             let call = node
                 .ancestors()
                 .find(|node| node.kind() == SyntaxKind::CALL_EXPR);
@@ -324,12 +337,14 @@ impl Pass<'_> {
                 .and_then(|call| call.first_child())
                 .map(|callee| callee.text_range());
             let call_range = call.map(|call| call.text_range());
-            Some((amp.text_range(), node.text_range(), callee, call_range))
+            Some((amp, node.text_range(), callee, call_range))
         })
         .filter(|(amp, ..)| !markers.contains(amp))
         .collect();
+        // The errors of the pass, and not those of the markers below.
+        let errors = self.diagnostics.len();
         for (amp, arg, callee, call) in stray {
-            let reported = (self.diagnostics.iter()).any(|found| {
+            let reported = (self.diagnostics[..errors].iter()).any(|found| {
                 found.range.intersect(arg).is_some()
                     || callee.is_some_and(|callee| found.range.intersect(callee).is_some())
                     || call.is_some_and(|call| found.range == call)
@@ -340,7 +355,8 @@ impl Pass<'_> {
             self.report(
                 amp,
                 "`&` marks the variable or the selection that a call writes, as the target of a \
-                 widget or the selection of `select`, and this argument is no target",
+                 widget, the selection of `select`, or a target of a component, and this argument \
+                 is no target",
             )
             .help("remove the `&`")
             .fix("Remove &", vec![avenger_sql_syntax::TextEdit::new(amp, "")]);
@@ -653,4 +669,16 @@ fn selected(selection: &Selection, empty: Option<&str>, without: &[String]) -> E
         avenger_selection_datafusion::selected(),
         args,
     ))
+}
+
+/// The range of the marker `&` of `arg`, an argument of a call.
+pub(super) fn marker(arg: &avenger_sql_syntax::SyntaxNode) -> Option<TextRange> {
+    use avenger_sql_syntax::SyntaxKind;
+    if !matches!(arg.kind(), SyntaxKind::ARG | SyntaxKind::NAMED_ARG) {
+        return None;
+    }
+    (arg.children_with_tokens())
+        .filter_map(|child| child.into_token())
+        .find(|token| token.kind() == SyntaxKind::AMP)
+        .map(|token| token.text_range())
 }

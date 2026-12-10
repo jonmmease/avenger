@@ -78,12 +78,24 @@ pub(crate) struct PrintedCall {
     /// argument to omit inside the lifted branch and the ranges of its control elements to wrap
     /// with `layer(...)` outside the branch.
     pub controls: Option<PrintedControls>,
+    /// The call's inline `tools => [...]` argument when it contains SQL `CREATE TOOL` calls:
+    /// built-in tool elements remain inside the lifted branch while SQL tool elements wrap the
+    /// lifted mark in `layer(...)` outside the branch.
+    pub tools: Option<PrintedTools>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct PrintedControls {
     pub arg: TextRange,
     pub elements: Vec<TextRange>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PrintedTools {
+    pub arg: TextRange,
+    pub array: TextRange,
+    pub builtin: Vec<TextRange>,
+    pub sql: Vec<TextRange>,
 }
 
 /// A channel value, inside its channel function and `datum` or `value`, the name of its column,
@@ -353,6 +365,10 @@ pub(crate) fn aggregates(
                         .iter()
                         .any(|elem| elem.contains_range(range))
                 })
+                && !call
+                    .tools
+                    .as_ref()
+                    .is_some_and(|tools| tools.sql.iter().any(|elem| elem.contains_range(range)))
         });
         if in_lifted || found.iter().any(|outer| outer.contains_range(range)) {
             continue;
@@ -584,6 +600,14 @@ impl PrintedCall {
         }
         if let Some(controls) = &self.controls {
             writer.dropped.push(controls.arg);
+        }
+        if let Some(tools) = &self.tools {
+            if tools.builtin.is_empty() {
+                writer.dropped.push(tools.arg);
+            } else {
+                let kept: Vec<String> = tools.builtin.iter().map(|elem| writer.at(*elem)).collect();
+                writer.replace(tools.array, format!("[{}]", kept.join(", ")));
+            }
         }
         let mut extended: Vec<String> = Vec::new();
         let by_size = |kind: PartKind| {
@@ -945,7 +969,10 @@ impl LiftedOperator {
         // One item that is one lifted call plans as its stages alone.
         if let [item] = self.items.as_slice() {
             if let [call] = item.calls.as_slice() {
-                if call.range == item.range && item.aggregates.is_empty() && call.controls.is_none()
+                if call.range == item.range
+                    && item.aggregates.is_empty()
+                    && call.controls.is_none()
+                    && call.tools.is_none()
                 {
                     let mut writer = Writer {
                         text,
@@ -1019,16 +1046,24 @@ impl LiftedOperator {
                     }
                 };
                 branches.push(join);
-                let replacement = match &call.controls {
-                    Some(controls) => {
-                        let items: Vec<String> = controls
-                            .elements
-                            .iter()
-                            .map(|elem| writer.at(*elem))
-                            .collect();
-                        format!("layer({alias}.__mark, controls => [{}])", items.join(", "))
-                    }
-                    None => format!("{alias}.__mark"),
+                let mut extra = Vec::new();
+                if let Some(tools) = &call.tools {
+                    let items: Vec<String> =
+                        tools.sql.iter().map(|elem| writer.at(*elem)).collect();
+                    extra.push(format!("tools => [{}]", items.join(", ")));
+                }
+                if let Some(controls) = &call.controls {
+                    let items: Vec<String> = controls
+                        .elements
+                        .iter()
+                        .map(|elem| writer.at(*elem))
+                        .collect();
+                    extra.push(format!("controls => [{}]", items.join(", ")));
+                }
+                let replacement = if extra.is_empty() {
+                    format!("{alias}.__mark")
+                } else {
+                    format!("layer({alias}.__mark, {})", extra.join(", "))
                 };
                 writer.replace(call.range, replacement);
             }

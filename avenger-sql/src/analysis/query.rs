@@ -796,14 +796,30 @@ impl Pass<'_> {
         };
         let mut columns: Vec<Col> = names.map(col).collect();
         let mut exprs: Vec<Expr> = (columns.iter())
-            .map(|col| Expr::Column(col.column.clone()))
+            .map(|col| {
+                let logged = Expr::Column(col.column.clone());
+                match col.name.as_str() {
+                    events::MARK_ID if !self.instances.is_empty() => self
+                        .instance_mark_id(logged)
+                        .alias_qualified(Some(qualifier.clone()), events::MARK_ID),
+                    events::VARIABLE if self.instance.is_some() => self
+                        .instance_variable_names(logged)
+                        .alias_qualified(Some(qualifier.clone()), events::VARIABLE),
+                    _ => logged,
+                }
+            })
             .collect();
+        let rows_of = self.instance_set_rows(&qualifier);
         // The fields of the marks that the statement names, as casts of the text of the log.
         for (column, value) in self.struct_columns(&qualifier) {
             columns.push(col(column.name()));
             exprs.push(value.alias_qualified(Some(qualifier.clone()), column.name()));
         }
         let plan = LogicalPlanBuilder::scan(qualifier.clone(), provider_as_source(provider), None)
+            .and_then(|builder| match rows_of {
+                Some(predicate) => builder.filter(predicate),
+                None => Ok(builder),
+            })
             .and_then(|builder| builder.project(exprs))
             .and_then(|builder| builder.build());
         let plan = match plan {
@@ -825,6 +841,101 @@ impl Pass<'_> {
         }];
         Rows::new(plan, columns, vars)
     }
+    /// The `variable` of a read of the events in a body: the body's name of each variable that
+    /// its instance binds, and `NULL` for another variable.
+    fn instance_variable_names(&self, logged: Expr) -> Expr {
+        let names = (self.instance)
+            .and_then(|instance| self.bindings[instance].as_ref())
+            .map(|bindings| bindings.names.clone())
+            .unwrap_or_default();
+        let mut names = names.into_iter();
+        let Some((local, bound)) = names.next() else {
+            return lit(datafusion::scalar::ScalarValue::Utf8(None));
+        };
+        let of = |bound: String| logged.clone().eq(lit(bound));
+        let case = names.fold(
+            datafusion::logical_expr::when(of(bound), lit(local)),
+            |mut case, (local, bound)| case.when(of(bound), lit(local)),
+        );
+        case.end().unwrap_or(logged)
+    }
+
+    /// The filter of the rows of the type `set` of a read of the events, when a body of an
+    /// instance writes such rows or reads the events beside such rows of the script: a body
+    /// reads the rows of the variables that its instance binds, and the script reads no row of a
+    /// variable of an instance's own.
+    fn instance_set_rows(&self, qualifier: &datafusion::common::TableReference) -> Option<Expr> {
+        use avenger_chart::events;
+        let writes_rows = |instance: &super::component::Instance| {
+            (self.instance_component_by_name(&instance.component)).is_some_and(|c| {
+                !super::events::row_variables(&super::component::body_statements(&c.body))
+                    .is_empty()
+            })
+        };
+        let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
+        let set = log(events::TYPE).eq(lit(events::types::SET));
+        let list = |names: Vec<String>| {
+            let names = names.into_iter().map(lit).collect();
+            log(events::VARIABLE).in_list(names, false)
+        };
+        match self.instance {
+            Some(instance) => {
+                let bound: Vec<String> = (self.bindings[instance].iter())
+                    .flat_map(|bindings| bindings.names.iter().map(|(_, bound)| bound.clone()))
+                    .collect();
+                if self.row_variables.is_empty() && !self.instances.iter().any(writes_rows) {
+                    return None;
+                }
+                let own = match bound.is_empty() {
+                    true => lit(false),
+                    false => list(bound),
+                };
+                Some(set.is_not_true().or(own))
+            }
+            // The name of an instance's own variable starts with the instance's id and a dot,
+            // which the name of a variable of the script holds nowhere.
+            None => {
+                use datafusion::functions::string::expr_fn::starts_with;
+                let own = (self.instances.iter())
+                    .filter(|instance| writes_rows(instance))
+                    .map(|instance| {
+                        starts_with(log(events::VARIABLE), lit(format!("{}.", instance.id)))
+                    })
+                    .reduce(Expr::or)?;
+                Some(set.and(own).is_not_true())
+            }
+        }
+    }
+
+    /// The `mark_id` of a read of the events, whose log holds the ids of the marks of an
+    /// instance qualified by the instance: in a body, the instance's own ids of its marks, and
+    /// `NULL` for another mark, and in the script, the id of the instance for a mark of its view.
+    fn instance_mark_id(&self, logged: Expr) -> Expr {
+        use datafusion::functions::{expr_fn::substr, string::expr_fn::starts_with};
+        let of = |id: &str| starts_with(logged.clone(), lit(format!("{id}.")));
+        match self.instance {
+            Some(instance) => {
+                let id = &self.instances[instance].id;
+                let start = lit(id.chars().count() as i64 + 2);
+                datafusion::logical_expr::when(of(id), substr(logged.clone(), start))
+                    .end()
+                    .unwrap_or(logged)
+            }
+            None => {
+                let mut ids = self.instances.iter().map(|instance| &instance.id);
+                let Some(first) = ids.next() else {
+                    return logged;
+                };
+                let case = (ids.fold(
+                    datafusion::logical_expr::when(of(first), lit(first.clone())),
+                    |mut case, id| case.when(of(id), lit(id.clone())),
+                ))
+                .otherwise(logged.clone());
+                case.unwrap_or(logged)
+            }
+        }
+    }
+
     /// The rows of the table of `INFORMATION_SCHEMA` at `names`, a path whose name before the
     /// last is the schema's, with the range variable `name`: of the whole project for
     /// `INFORMATION_SCHEMA.X`, and of one schema for `schema.INFORMATION_SCHEMA.X`, each with

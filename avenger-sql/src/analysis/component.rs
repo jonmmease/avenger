@@ -1,0 +1,1824 @@
+//! Components and tools: the definitions of `CREATE TEMP COMPONENT` and `CREATE TEMP TOOL`,
+//! and the instances of their calls.
+//!
+//! An instance is one id of a component's or tool's calls: the call's own `id`, or
+//! `{component}_{n}` for the n-th call without one. The statements of its body, apart from its
+//! view, run as statements of the script above the first statement that calls it, with private
+//! names: a variable or temporary table that the body declares is the instance's own, and a
+//! target names the caller's variable. The view takes the place of each call of the instance, as
+//! a scalar subquery of one chart.
+
+use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
+use avenger_sql_syntax::TextRange;
+use datafusion::arrow::datatypes::DataType;
+
+/// The sides of a plot where a component in `controls => [...]` draws, as its `orient` names them.
+const SIDES: [&str; 4] = ["bottom", "top", "left", "right"];
+
+/// The error of an `orient` that names no side.
+const ORIENT_SIDES: &str = "the `orient` of a component is 'bottom', 'top', 'left', or 'right'";
+
+/// The position channels of a view, where a component in `controls => [...]` takes no `axis`.
+const POSITIONS: [&str; 8] = [
+    "x",
+    "y",
+    "x2",
+    "y2",
+    "theta",
+    "radius",
+    "longitude",
+    "latitude",
+];
+
+/// How a component's parameter passes its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// A value of the call, the parameter without a mode or with `IN`.
+    In,
+    /// A target that the body writes, which starts as `NULL`, and which a call can leave out,
+    /// giving the instance a variable of its own.
+    Out,
+    /// A target that the body reads and writes.
+    InOut,
+}
+
+/// A parameter of a component or tool.
+#[derive(Clone, Debug)]
+pub(crate) struct ComponentParam {
+    pub name: String,
+    pub mode: Mode,
+    /// Whether the parameter is a column of the rows of the call, an `IN` parameter without
+    /// `NOT AGGREGATE`, which only the view reads, through `GROUP ROWS`.
+    pub row: bool,
+    pub ty: DataType,
+    /// The value of a call that leaves out an `IN` parameter, which its `DEFAULT` gives.
+    pub default: Option<datafusion::logical_expr::Expr>,
+}
+
+/// A target of an instance, which the checks of one writer read after the pass.
+#[derive(Clone, Debug)]
+pub(super) struct Target {
+    /// The name of the caller's variable.
+    pub variable: String,
+    /// The id of the instance.
+    pub instance: String,
+    /// The range of the instance's first call.
+    pub call: TextRange,
+}
+
+/// A component or a tool of the script, by its `CREATE TEMP COMPONENT` or `CREATE TEMP TOOL`.
+#[derive(Clone, Debug)]
+pub(crate) struct Component {
+    /// The name as its `CREATE` writes it.
+    pub name: String,
+    /// Whether this definition is a tool (`CREATE ... TOOL`), which draws over a host plot in
+    /// `tools => [...]` on its host's scales without fitting them, rather than a component
+    /// (`CREATE ... COMPONENT`), which draws in a cell of its own or in `controls => [...]`.
+    pub is_tool: bool,
+    /// The side of the plot where a call of a component in `controls => [...]` draws, without an
+    /// `orient` of its own: the `orient` of its `OPTIONS`, or `'bottom'`.
+    pub orient: String,
+    pub params: Vec<ComponentParam>,
+    pub body: ast::ComponentBody,
+    /// The range of the name that its `CREATE` writes.
+    pub definition: TextRange,
+}
+
+impl Component {
+    /// The view of the body: its last statement, a query.
+    pub fn view(&self) -> Option<ast::Query> {
+        split_view(&self.body).1
+    }
+
+    /// `"Tool"` or `"Component"` for diagnostic messages.
+    pub(super) fn title(&self) -> &'static str {
+        match self.is_tool {
+            true => "Tool",
+            false => "Component",
+        }
+    }
+
+    /// `"tool"` or `"component"` for diagnostic messages.
+    pub(super) fn noun(&self) -> &'static str {
+        match self.is_tool {
+            true => "tool",
+            false => "component",
+        }
+    }
+}
+
+/// The statements of `body` before its view, and its view: its last statement, when that is a
+/// query.
+fn split_view(body: &ast::ComponentBody) -> (Vec<ast::Stmt>, Option<ast::Query>) {
+    let mut statements = body_statements(body);
+    let view = match statements.pop() {
+        Some(ast::Stmt::Query(query)) => Some(query),
+        Some(last) => {
+            statements.push(last);
+            None
+        }
+        None => None,
+    };
+    (statements, view)
+}
+
+/// Whether `rows`, the rows of the view of a component, are one column of a chart.
+fn gives_chart(rows: &super::rows::Rows) -> bool {
+    rows.columns.len() == 1
+        && (rows.plan.as_ref())
+            .is_some_and(|plan| crate::functions::composition::is_chart(plan.schema().field(0)))
+}
+
+/// The statements of `body`, in order.
+pub(crate) fn body_statements(body: &ast::ComponentBody) -> Vec<ast::Stmt> {
+    body.syntax()
+        .children()
+        .filter_map(ast::Stmt::cast)
+        .collect()
+}
+
+/// An instance of a component or tool: one id of its calls.
+#[derive(Clone, Debug)]
+pub(crate) struct Instance {
+    pub id: String,
+    /// The name of the component or tool, as the first call writes it.
+    pub component: String,
+    /// The first call of the instance, whose arguments bind its parameters.
+    pub call: ast::CallExpr,
+}
+
+impl Instance {
+    /// The range of the first call, where the errors of the body go.
+    pub fn range(&self) -> TextRange {
+        self.call.syntax().text_range()
+    }
+}
+
+/// What the statement loop of a round plans, in order: the statements of the script, and, above
+/// the first statement that calls an instance, the instance's head, which checks the call and
+/// declares the targets that it leaves out, and the statements of its body before the view.
+#[derive(Clone, Debug)]
+pub(super) enum Entry {
+    Script(ast::Stmt),
+    Head(usize),
+    Body(usize, ast::Stmt),
+}
+
+impl Entry {
+    /// The statement of the script or of a body, or `None` for an instance's head.
+    pub fn statement(&self) -> Option<&ast::Stmt> {
+        match self {
+            Entry::Script(stmt) | Entry::Body(_, stmt) => Some(stmt),
+            Entry::Head(_) => None,
+        }
+    }
+
+    /// The instance whose names the entry reads.
+    pub fn instance(&self) -> Option<usize> {
+        match self {
+            Entry::Script(_) => None,
+            Entry::Head(instance) | Entry::Body(instance, _) => Some(*instance),
+        }
+    }
+}
+
+/// Whether `call` is an element of the array argument `param` (such as `"tools"` or `"controls"`)
+/// of a call to a mark function or `layer`.
+pub(super) fn in_host_array(
+    call: &ast::CallExpr,
+    param: &str,
+    library: &crate::library::Library,
+) -> bool {
+    let Some(array) = call.syntax().parent().and_then(ast::ArrayExpr::cast) else {
+        return false;
+    };
+    let Some(named) = array.syntax().parent().and_then(ast::NamedArg::cast) else {
+        return false;
+    };
+    if !named
+        .name_ref()
+        .and_then(|name| name.text())
+        .is_some_and(|name| name.eq_ignore_ascii_case(param))
+    {
+        return false;
+    }
+    let Some(outer) = named
+        .syntax()
+        .parent()
+        .and_then(|list| list.parent())
+        .and_then(ast::CallExpr::cast)
+    else {
+        return false;
+    };
+    let Some(names) = outer.path().and_then(|path| path.names()) else {
+        return false;
+    };
+    let [fname] = names.as_slice() else {
+        return false;
+    };
+    library.get(fname).is_some_and(|function| {
+        function.family == crate::library::Family::Mark
+            || (function.family == crate::library::Family::Composition && function.name == "layer")
+    })
+}
+
+/// Whether `call` is a positional argument of a call of `layer`.
+fn in_layer_positional(call: &ast::CallExpr) -> bool {
+    let Some(arg) = call.syntax().parent().and_then(ast::Arg::cast) else {
+        return false;
+    };
+    let outer = arg
+        .syntax()
+        .parent()
+        .and_then(|list| list.parent())
+        .and_then(ast::CallExpr::cast);
+    outer.is_some_and(|outer| called(&outer, &["layer".to_string()]).is_some())
+}
+
+/// The channel and the range of the first `axis` option of a call of a position channel in
+/// `view` that enables or configures an axis (anything other than literal `FALSE` or `NULL`).
+fn guide_axis(view: &ast::Query) -> Option<(String, TextRange)> {
+    let positions = POSITIONS.map(String::from);
+    (view.syntax().descendants())
+        .filter_map(ast::CallExpr::cast)
+        .find_map(|call| {
+            let channel = called(&call, &positions)?;
+            let list = call.arg_list()?;
+            list.arguments().find_map(|argument| match argument {
+                ast::Argument::NamedArg(arg)
+                    if (arg.name_ref().and_then(|name| name.text()))
+                        .is_some_and(|name| name.eq_ignore_ascii_case("axis")) =>
+                {
+                    let disabled = arg.expr().is_some_and(|expr| {
+                        matches!(
+                            expr,
+                            ast::Expr::Literal(lit)
+                                if matches!(
+                                    lit.kind(),
+                                    Some(ast::LiteralKind::False | ast::LiteralKind::Null)
+                                )
+                        )
+                    });
+                    (!disabled).then(|| (channel.clone(), arg.syntax().text_range()))
+                }
+                _ => None,
+            })
+        })
+}
+
+/// The `GROUP BY` of a pipe `AGGREGATE` that holds `call` in its items, or in a subquery of
+/// them, with more than the one group of `()`.
+fn grouped_by(call: &ast::CallExpr) -> Option<ast::GroupBy> {
+    let range = call.syntax().text_range();
+    (call.syntax().ancestors())
+        .filter_map(ast::PipeAggregate::cast)
+        .find_map(|op| {
+            let groups = op.group_by()?;
+            let one = (groups.grouping_items())
+                .all(|item| matches!(item, ast::GroupingItem::GroupingEmpty(_)));
+            (!one && !groups.syntax().text_range().contains_range(range)).then_some(groups)
+        })
+}
+
+/// The name of the component that `call` calls, when it calls one of `names`.
+pub(super) fn called<'n>(call: &ast::CallExpr, names: &'n [String]) -> Option<&'n String> {
+    let path = call.path()?.names()?;
+    let [name] = path.as_slice() else {
+        return None;
+    };
+    names.iter().find(|known| known.eq_ignore_ascii_case(name))
+}
+
+/// The `id` that `call` writes, a string literal.
+fn call_id(call: &ast::CallExpr) -> Option<String> {
+    super::selection::named(call.arg_list().as_ref(), "id")
+        .as_ref()
+        .and_then(super::expr::literal_string)
+}
+
+/// The instances of the calls of the components of `stmts`, in the order of their first calls,
+/// and the entries of the statement loop, which put each instance's head and body above the
+/// first statement that calls it.
+pub(super) fn instances(
+    stmts: &[ast::Stmt],
+    library: &crate::library::Library,
+) -> (Vec<Instance>, Vec<Entry>) {
+    let functions: Vec<String> = (stmts.iter())
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateFunctionStmt(create) => create.name_path()?.names()?.pop(),
+            _ => None,
+        })
+        .collect();
+    // Skip component names shadowed by a script or library function (their definition is an error).
+    let names: Vec<String> = (stmts.iter())
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateComponentStmt(create) => create.name_path()?.names()?.pop(),
+            _ => None,
+        })
+        .filter(|name| {
+            library.get(name).is_none()
+                && !(functions.iter()).any(|function| function.eq_ignore_ascii_case(name))
+        })
+        .collect();
+    let calls = |stmt: &ast::Stmt| {
+        let calls = (stmt.syntax().descendants()).filter_map(ast::CallExpr::cast);
+        let script = !matches!(stmt, ast::Stmt::CreateComponentStmt(_));
+        calls
+            .filter(move |_| script)
+            .filter_map(|call| Some((called(&call, &names)?, call)))
+            .collect::<Vec<_>>()
+    };
+    // The explicit ids that calls write, which no generated id takes.
+    let explicit: Vec<String> = (stmts.iter().flat_map(calls))
+        .filter_map(|(_, call)| call_id(&call))
+        .collect();
+    let mut instances: Vec<Instance> = Vec::new();
+    let mut entries = Vec::new();
+    let mut generated: Vec<(String, usize)> = Vec::new();
+    for stmt in stmts {
+        for (component, call) in calls(stmt) {
+            let id = call_id(&call).unwrap_or_else(|| {
+                let count = match generated.iter_mut().find(|(name, _)| name == component) {
+                    Some((_, count)) => count,
+                    None => {
+                        generated.push((component.clone(), 0));
+                        &mut generated.last_mut().expect("pushed").1
+                    }
+                };
+                loop {
+                    *count += 1;
+                    let id = format!("{component}_{count}");
+                    if !(explicit.iter()).any(|known| known.eq_ignore_ascii_case(&id)) {
+                        break id;
+                    }
+                }
+            });
+            // The names of an instance ignore case, as the script's names do, so a call whose id
+            // differs from an instance's only in case, which the call reports, shows no other.
+            if (instances.iter()).any(|instance| instance.id.eq_ignore_ascii_case(&id)) {
+                continue;
+            }
+            let index = instances.len();
+            instances.push(Instance {
+                id,
+                component: component.clone(),
+                call: call.clone(),
+            });
+            entries.push(Entry::Head(index));
+            let create = stmts.iter().find_map(|stmt| match stmt {
+                ast::Stmt::CreateComponentStmt(create)
+                    if create
+                        .name_path()
+                        .and_then(|path| path.names())
+                        .and_then(|mut names| names.pop())
+                        .is_some_and(|name| name.eq_ignore_ascii_case(component)) =>
+                {
+                    Some(create.clone())
+                }
+                _ => None,
+            });
+            let body = create.and_then(|create| create.component_body());
+            let (statements, _) = body.as_ref().map(split_view).unwrap_or_default();
+            entries.extend(statements.into_iter().map(|stmt| Entry::Body(index, stmt)));
+        }
+        entries.push(Entry::Script(stmt.clone()));
+    }
+    (instances, entries)
+}
+
+/// An argument of a component's call, with its marker `&`.
+type Argument = (ast::Expr, Option<avenger_sql_syntax::SyntaxToken>);
+
+/// What the head of an instance binds: each target to the script variable that it names, the
+/// caller's or the instance's own for an `OUT` target that the call leaves out, the variables
+/// that the body declares to the instance's own, and the temporary tables that the body creates.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Bindings {
+    /// Each variable name that the body reads, a target's or a declared variable's, with the
+    /// script variable that it binds.
+    pub names: Vec<(String, String)>,
+    /// Each temporary table that the body creates, with the instance-private table name that it
+    /// binds. Kept separate from `names` so table names never collide with variables or leak into
+    /// `avenger.events.variable` filters.
+    pub tables: Vec<(String, String)>,
+    /// The value of each `NOT AGGREGATE` parameter, by its name, which the body and the view
+    /// read: the argument of the instance's first call, or the parameter's `DEFAULT`.
+    pub params: Vec<(String, datafusion::logical_expr::Expr)>,
+}
+
+/// The name of the instance's own variable or table for the name `local` of its body.
+fn own_name(id: &str, local: &str) -> String {
+    format!("{id}.{local}")
+}
+
+/// The ids that the mark calls and the facet calls of the script write, each with the index of
+/// its entry: those of the script's statements, and those of the view of each instance, at the
+/// entry of the statement that calls it first. A component's definition writes none itself.
+pub(super) fn written_ids(
+    stmts: &[ast::Stmt],
+    instances: &[Instance],
+    entries: &[Entry],
+    library: &crate::library::Library,
+) -> Vec<(String, usize, super::events::Part)> {
+    let script: Vec<usize> = (entries.iter().enumerate())
+        .filter(|(_, entry)| matches!(entry, Entry::Script(_)))
+        .map(|(index, _)| index)
+        .collect();
+    let mut found: Vec<(String, usize, super::events::Part)> =
+        (super::events::written_ids(stmts, library).into_iter())
+            .filter(|(_, at, _)| !matches!(stmts[*at], ast::Stmt::CreateComponentStmt(_)))
+            .map(|(id, at, part)| (id, script[at], part))
+            .collect();
+    for (index, entry) in entries.iter().enumerate() {
+        let Entry::Head(instance) = entry else {
+            continue;
+        };
+        let caller = (entries[index..]
+            .iter()
+            .position(|e| matches!(e, Entry::Script(_))))
+        .map(|offset| index + offset);
+        let create = stmts.iter().find_map(|stmt| match stmt {
+            ast::Stmt::CreateComponentStmt(create)
+                if (create.name_path().and_then(|path| path.names()))
+                    .and_then(|mut names| names.pop())
+                    .is_some_and(|name| {
+                        name.eq_ignore_ascii_case(&instances[*instance].component)
+                    }) =>
+            {
+                Some(create.clone())
+            }
+            _ => None,
+        });
+        let view = (create.as_ref())
+            .and_then(|create| create.component_body())
+            .and_then(|body| split_view(&body).1);
+        let (Some(caller), Some(view)) = (caller, view) else {
+            continue;
+        };
+        // The marks of the view have ids qualified by the instance.
+        let wrapped = vec![ast::Stmt::Query(view)];
+        let qualifier = &instances[*instance].id;
+        found.extend(
+            (super::events::written_ids(&wrapped, library).into_iter())
+                .map(|(id, _, part)| (format!("{qualifier}.{id}"), caller, part)),
+        );
+    }
+    found
+}
+
+impl super::Pass<'_> {
+    /// Records the component or tool that `create` defines. A form that avenger-sql does not run
+    /// yet is an error at its place.
+    pub(super) fn component(&mut self, create: &ast::CreateComponentStmt) {
+        use super::script::{Found, ParamTy};
+        use crate::library::Ty;
+        let Some(name_path) = create.path() else {
+            return;
+        };
+        let Some(names) = name_path.names() else {
+            return;
+        };
+        let name = names.join(".");
+        let is_tool = create.is_tool();
+        let (title, noun) = match is_tool {
+            true => ("Tool", "tool"),
+            false => ("Component", "component"),
+        };
+        let definition = name_path.syntax().text_range();
+        if (self.components.iter()).any(|known| known.name.eq_ignore_ascii_case(&name)) {
+            self.error(definition, format!("{title} {name} is already defined"));
+            return;
+        }
+        // A call calls a function of its name first, the scope's and then the library's.
+        let function = (self.functions.iter())
+            .any(|known| known.module.is_none() && known.name.eq_ignore_ascii_case(&name))
+            || self.library.get(&name).is_some();
+        if function {
+            self.report(
+                definition,
+                format!("{title} {name} has the name of a function, which its calls would call"),
+            )
+            .help(format!("give the {noun} a name of its own"));
+            return;
+        }
+        let mut orient: Option<(String, TextRange)> = None;
+        if let Some(options) = create.options() {
+            let entries = (options.syntax().children()).filter_map(ast::OptionEntry::cast);
+            for entry in entries {
+                let Some(option) = entry.name().and_then(|name| name.text()) else {
+                    continue;
+                };
+                if option.eq_ignore_ascii_case("placement") {
+                    let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
+                    let help = match value.as_deref() {
+                        Some("plot") => {
+                            "define a plot overlay with `CREATE TEMP TOOL` and call it in `tools => [...]`"
+                        }
+                        _ => {
+                            "use `CREATE COMPONENT` for controls and standalone views, and `CREATE TOOL` for plot overlays in `tools => [...]`"
+                        }
+                    };
+                    self.report(
+                        entry.syntax().text_range(),
+                        format!("a {noun} takes no `placement` option"),
+                    )
+                    .help(help);
+                    return;
+                }
+                if option.eq_ignore_ascii_case("orient") {
+                    let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
+                    match value.filter(|side| SIDES.contains(&side.as_str())) {
+                        Some(side) => orient = Some((side, entry.syntax().text_range())),
+                        None => {
+                            self.error(entry.syntax().text_range(), ORIENT_SIDES);
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                if !option.eq_ignore_ascii_case("description") {
+                    self.report(
+                        entry.syntax().text_range(),
+                        format!("avenger-sql takes no `{option}` option of a {noun} yet"),
+                    );
+                    return;
+                }
+            }
+        }
+        if let Some((_, at)) = orient.as_ref().filter(|_| is_tool) {
+            self.report(*at, "a tool draws over the plot, so it takes no `orient`")
+                .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
+            return;
+        }
+        let orient = orient.map_or_else(|| "bottom".to_string(), |(side, _)| side);
+        let Some(body) = create.component_body() else {
+            return;
+        };
+        let mut params = Vec::new();
+        let mut valid = true;
+        for parameter in (create.param_list().iter()).flat_map(|list| list.parameters()) {
+            let Some(param_name) = parameter.name().and_then(|n| n.text()) else {
+                return;
+            };
+            let at = parameter.syntax().text_range();
+            // A call gives its `id` and its `orient` by these names.
+            if ["id", "orient"]
+                .iter()
+                .any(|option| param_name.eq_ignore_ascii_case(option))
+            {
+                self.report(
+                    at,
+                    format!(
+                        "`{param_name}` names an option of a {noun}'s call, so a parameter takes \
+                         another name"
+                    ),
+                )
+                .help("give the parameter a name of its own");
+                valid = false;
+                continue;
+            }
+            let mode = match parameter.mode().map(|token| token.kind()) {
+                Some(avenger_sql_syntax::SyntaxKind::OUT_KW) => Mode::Out,
+                Some(avenger_sql_syntax::SyntaxKind::INOUT_KW) => Mode::InOut,
+                _ => Mode::In,
+            };
+            let ty = match parameter.param_type() {
+                Some(ast::ParamType::Type(ty))
+                    if ty
+                        .syntax()
+                        .text()
+                        .to_string()
+                        .eq_ignore_ascii_case("SELECTION") =>
+                {
+                    self.error(
+                        at,
+                        format!("avenger-sql takes no selection target of a {noun} yet"),
+                    );
+                    valid = false;
+                    continue;
+                }
+                Some(ast::ParamType::Type(ty)) => match crate::types::arrow_type(&ty) {
+                    Ok(ty) => ty,
+                    Err(error) => {
+                        self.error(error.range, error.message);
+                        valid = false;
+                        continue;
+                    }
+                },
+                Some(ast::ParamType::AnyType(any)) => {
+                    self.error(
+                        any.syntax().text_range(),
+                        format!(
+                            "a parameter of a {noun} takes a type, since avenger-sql takes no \
+                             ANY TYPE parameter of a {noun} yet"
+                        ),
+                    );
+                    valid = false;
+                    continue;
+                }
+                // A table parameter is an error of the validation pass.
+                _ => return,
+            };
+            // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
+            // which the view reads through `GROUP ROWS`.
+            let row = mode == Mode::In && parameter.aggregate_kw().is_none();
+            if let Some(default) = parameter.expr().filter(|_| row) {
+                self.report(
+                    default.syntax().text_range(),
+                    format!(
+                        "`{param_name}` is a row parameter of the {noun}, a column of the rows \
+                         of the call, so it takes no DEFAULT"
+                    ),
+                )
+                .help(format!(
+                    "remove the DEFAULT, or write `{param_name} {} DEFAULT ... NOT AGGREGATE` \
+                     for a value of the call",
+                    parameter
+                        .param_type()
+                        .map(|ty| ty.syntax().text().to_string())
+                        .unwrap_or_default()
+                ));
+                valid = false;
+                continue;
+            }
+            let default = match parameter.expr() {
+                Some(default) => {
+                    let Some(want) = Ty::of_arrow(&ty) else {
+                        valid = false;
+                        continue;
+                    };
+                    match self.param_default(&default, &ParamTy::Value(want)) {
+                        Some(default) => Some(default),
+                        None => {
+                            valid = false;
+                            continue;
+                        }
+                    }
+                }
+                None => None,
+            };
+            params.push(ComponentParam {
+                name: param_name,
+                mode,
+                row,
+                ty,
+                default,
+            });
+        }
+        if !valid {
+            return;
+        }
+        // A call names a component or tool of the scope, or this one, unless a function of the
+        // scope has the name, which a call calls first.
+        let nested = (body.syntax().descendants())
+            .filter_map(ast::CallExpr::cast)
+            .find(|call| {
+                let Some(path) = call.path().and_then(|path| path.names()) else {
+                    return false;
+                };
+                if !matches!(self.in_scope(&self.functions, &path), Found::Missing) {
+                    return false;
+                }
+                matches!(path.as_slice(), [one] if one.eq_ignore_ascii_case(&name)
+                    || (self.components.iter()).any(|c| c.name.eq_ignore_ascii_case(one)))
+            });
+        if let Some(call) = nested {
+            self.error(
+                call.syntax().text_range(),
+                format!("avenger-sql runs no call of a component in a {noun}'s body yet"),
+            );
+            return;
+        }
+        let (statements, view) = split_view(&body);
+        // The body reads a parameter by its name, so a variable or a table of the body takes
+        // another.
+        let local_names = (statements.iter()).flat_map(|stmt| match stmt {
+            ast::Stmt::DeclareStmt(declare) => (declare.names())
+                .filter_map(|name| Some((name.text()?, name.syntax().text_range())))
+                .collect::<Vec<_>>(),
+            ast::Stmt::CreateTableStmt(create) => (create.name_path())
+                .and_then(|path| Some((path.names()?.join("."), path.syntax().text_range())))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        });
+        for (local, at) in local_names {
+            if (params.iter()).any(|param| param.name.eq_ignore_ascii_case(&local)) {
+                self.report(
+                    at,
+                    format!(
+                        "`{local}` is a parameter of {noun} {name}, which the body reads by its name"
+                    ),
+                )
+                .help("give the variable or the table of the body a name of its own");
+                return;
+            }
+        }
+        // The view reads the rows of the call through `GROUP ROWS`, which a component without
+        // row parameters has no columns of.
+        let reads_rows = |node: &avenger_sql_syntax::SyntaxNode| {
+            (node.descendants())
+                .find(|node| node.kind() == avenger_sql_syntax::SyntaxKind::GROUP_ROWS_SOURCE)
+        };
+        let row = params.iter().find(|param| param.row);
+        let view_rows = view.as_ref().and_then(|view| reads_rows(view.syntax()));
+        match (row, &view_rows) {
+            (Some(param), None) => {
+                let at = (view.as_ref()).map_or(definition, |view| view.syntax().text_range());
+                self.report(
+                    at,
+                    format!(
+                        "{title} {name} takes the row parameter `{}`, so its view reads the rows of the call, as `FROM GROUP ROWS`",
+                        param.name
+                    ),
+                )
+                .help("start the view with `FROM GROUP ROWS`, or make each parameter `NOT AGGREGATE`, a value of the call");
+                return;
+            }
+            (None, Some(source)) => {
+                self.report(
+                    source.text_range(),
+                    format!(
+                        "{title} {name} takes no row parameter, so its view has no rows of the call to read"
+                    ),
+                )
+                .help("add a parameter without `NOT AGGREGATE`, a column of the rows of the call, or read a table of the script");
+                return;
+            }
+            _ => {}
+        }
+        // Only the view reads the rows of the call.
+        let early = (statements.iter().rev()).find_map(|stmt| reads_rows(stmt.syntax()));
+        if let Some(source) = early {
+            self.report(
+                source.text_range(),
+                format!("only the view of {noun} {name}, the last query of its body, reads GROUP ROWS"),
+            )
+            .help("the other statements of a body run once for each instance, above the statement of the call, where no rows of the call exist");
+            return;
+        }
+        // A table of a body belongs to its instance, with a name of its own. A table with a
+        // schedule and a function of a body would too.
+        let defined = (statements.iter()).find_map(|stmt| match stmt {
+            ast::Stmt::CreateTableStmt(create)
+                if (create.options())
+                    .is_some_and(|options| super::script::names_every(options.syntax())) =>
+            {
+                Some((create.syntax().text_range(), "table with a schedule"))
+            }
+            ast::Stmt::CreateFunctionStmt(create) => {
+                Some((create.syntax().text_range(), "function"))
+            }
+            _ => None,
+        });
+        if let Some((at, kind)) = defined {
+            self.report(
+                at,
+                format!("avenger-sql takes no temporary {kind} in the body of a {noun} yet"),
+            )
+            .help(format!(
+                "create the {kind} in the script, above the {noun}, where its body reads it"
+            ));
+            return;
+        }
+        self.components.push(Component {
+            name,
+            is_tool,
+            orient,
+            params,
+            body,
+            definition,
+        });
+    }
+
+    /// The component or tool definition that `call` resolves to in scope (if not shadowed by a
+    /// function in scope or a library function).
+    pub(super) fn resolved_component(&self, call: &ast::CallExpr) -> Option<&Component> {
+        let names = call.path()?.names()?;
+        let [name] = names.as_slice() else {
+            return None;
+        };
+        if !matches!(
+            self.in_scope(&self.functions, &names),
+            super::script::Found::Missing
+        ) {
+            return None;
+        }
+        if self.library.get(name).is_some() {
+            return None;
+        }
+        (self.components.iter()).find(|component| component.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether `call` calls a component or tool (including a forward call to one defined below,
+    /// whose error is reported when its instance head runs).
+    pub(super) fn is_component_call(&self, call: &ast::CallExpr) -> bool {
+        if self.resolved_component(call).is_some() {
+            return true;
+        }
+        let Some(names) = call.path().and_then(|path| path.names()) else {
+            return false;
+        };
+        let [name] = names.as_slice() else {
+            return false;
+        };
+        if !matches!(
+            self.in_scope(&self.functions, &names),
+            super::script::Found::Missing
+        ) || self.library.get(name).is_some()
+        {
+            return false;
+        }
+        (self.instances.iter()).any(|instance| instance.component.eq_ignore_ascii_case(name))
+    }
+
+    /// Warns at a pipe `WHERE` above `call`, in its own pipe pipeline, whose condition reads a
+    /// variable that a target of the call writes, when the view reads the rows of the call and the
+    /// call gives no `domain`: the filter keeps the rows that the target lets through, so a scale
+    /// that the view fits to them shrinks as the target moves.
+    fn check_self_filter(
+        &mut self,
+        definition: &Component,
+        args: &[Option<Argument>],
+        call: &ast::CallExpr,
+    ) {
+        if !definition.params.iter().any(|param| param.row) {
+            return;
+        }
+        let params = || definition.params.iter().zip(args);
+        // A domain that the call gives does not follow the rows.
+        let domain = params().any(|(param, arg)| {
+            param.name.eq_ignore_ascii_case("domain")
+                && arg.as_ref().is_some_and(|(expr, _)| {
+                    !matches!(
+                        expr,
+                        ast::Expr::Literal(lit) if lit.kind() == Some(ast::LiteralKind::Null)
+                    )
+                })
+        });
+        if domain {
+            return;
+        }
+        let targets: Vec<String> = params()
+            .filter(|(param, _)| param.mode != Mode::In)
+            .filter_map(|(_, arg)| arg.as_ref())
+            .filter_map(|(expr, _)| super::selection::single_name(expr).map(|(name, _)| name))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        // Stay within the enclosing query's direct pipe operators so filters from sibling
+        // `UNION ALL` branches or unrelated subqueries are never blamed.
+        let Some(query) = call.syntax().ancestors().find_map(ast::Query::cast) else {
+            return;
+        };
+        let start = call.syntax().text_range().start();
+        let filters = query
+            .pipe_operators()
+            .filter_map(|op| match op {
+                ast::PipeOperator::PipeWhere(where_op) => Some(where_op),
+                _ => None,
+            })
+            .filter(|op| op.syntax().text_range().end() <= start);
+        for op in filters {
+            let Some(condition) = op.condition() else {
+                continue;
+            };
+            let read = (condition.syntax().descendants())
+                .filter_map(ast::PathExpr::cast)
+                .filter_map(|path| path.path()?.names())
+                .find_map(|names| match names.as_slice() {
+                    [name] => (targets.iter()).find(|target| target.eq_ignore_ascii_case(name)),
+                    _ => None,
+                });
+            let Some(target) = read else {
+                continue;
+            };
+            let message = format!(
+                "this filter keeps the rows of the call of {} by `{target}`, which the call \
+                 writes, so the scale that its view fits to the rows follows the filter as \
+                 `{target}` moves",
+                definition.name
+            );
+            let mut warning = super::Diagnostic::new(condition.syntax().text_range(), message);
+            warning.help(format!(
+                "filter the rows after the call, test `{target}` in a channel of the marks, or \
+                 give the call a `domain`, which does not follow its rows"
+            ));
+            self.warnings.push(warning);
+        }
+    }
+
+    /// The prefix of the errors of the body of `instance`, and the range where they go: its
+    /// first call.
+    pub(super) fn instance_errors(&self, instance: usize) -> (String, TextRange) {
+        let instance = &self.instances[instance];
+        (format!("In {}: ", instance.component), instance.range())
+    }
+
+    /// The component whose row parameter is `name`, when the pass plans the body of an instance
+    /// of it: a name that only the view reads, through `GROUP ROWS`.
+    pub(super) fn row_param_component(&self, name: &str) -> Option<String> {
+        let component = self.instance_component(self.instance?)?;
+        (component.params.iter())
+            .any(|param| param.row && param.name.eq_ignore_ascii_case(name))
+            .then(|| component.name.clone())
+    }
+
+    /// The component or tool named `name`, when the script defines it above this point.
+    pub(super) fn instance_component_by_name(&self, name: &str) -> Option<&Component> {
+        (self.components.iter()).find(|component| component.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The component or tool of `instance`, when the script defines it above its first call.
+    fn instance_component(&self, instance: usize) -> Option<Component> {
+        self.instance_component_by_name(&self.instances[instance].component)
+            .cloned()
+    }
+
+    /// The arguments of `call` by the parameters of `component`, in order, each with its
+    /// marker, or `None` for a parameter that the call leaves out, or `None` with an error.
+    fn component_args(
+        &mut self,
+        component: &Component,
+        call: &ast::CallExpr,
+    ) -> Option<Vec<Option<Argument>>> {
+        let mut args = vec![None; component.params.len()];
+        let mut position = 0;
+        let mut ok = true;
+        for argument in call.arg_list().iter().flat_map(|list| list.arguments()) {
+            match argument {
+                ast::Argument::Arg(arg) => {
+                    let expr = arg.expr()?;
+                    if position >= component.params.len() {
+                        self.error(
+                            arg.syntax().text_range(),
+                            format!(
+                                "{} {} takes {} arguments",
+                                component.title(),
+                                component.name,
+                                component.params.len()
+                            ),
+                        );
+                        return None;
+                    }
+                    args[position] = Some((expr, arg.amp()));
+                    position += 1;
+                }
+                ast::Argument::NamedArg(arg) => {
+                    let (Some(name), Some(expr)) =
+                        (arg.name_ref().and_then(|name| name.text()), arg.expr())
+                    else {
+                        return None;
+                    };
+                    if name.eq_ignore_ascii_case("orient") {
+                        let side = super::expr::literal_string(&expr);
+                        if component.is_tool {
+                            self.report(
+                                arg.syntax().text_range(),
+                                format!(
+                                    "Tool {} draws over the plot, so its call takes no `orient`",
+                                    component.name
+                                ),
+                            )
+                            .help("remove the `orient`");
+                            ok = false;
+                        } else if !side.is_some_and(|side| SIDES.contains(&side.as_str())) {
+                            self.error(expr.syntax().text_range(), ORIENT_SIDES);
+                            ok = false;
+                        }
+                        continue;
+                    }
+                    if name.eq_ignore_ascii_case("id") {
+                        match super::expr::literal_string(&expr) {
+                            None => {
+                                self.error(
+                                    expr.syntax().text_range(),
+                                    format!(
+                                        "the `id` of a {}'s call is a string literal",
+                                        component.noun()
+                                    ),
+                                );
+                                ok = false;
+                            }
+                            // The names of an instance's marks, widgets, and variables are
+                            // qualified by its id and a dot.
+                            Some(id) if id.is_empty() || id.contains('.') => {
+                                self.error(
+                                    expr.syntax().text_range(),
+                                    if id.is_empty() {
+                                        format!("the `id` of a {}'s call is not empty", component.noun())
+                                    } else {
+                                        format!(
+                                            "the `id` of a {}'s call has no dot, because the ids of its instance's marks and widgets are qualified by the `id` and a dot",
+                                            component.noun()
+                                        )
+                                    },
+                                );
+                                ok = false;
+                            }
+                            Some(_) => {}
+                        }
+                        continue;
+                    }
+                    let at = (component.params.iter())
+                        .position(|param| param.name.eq_ignore_ascii_case(&name));
+                    match at {
+                        Some(at) if args[at].is_none() => args[at] = Some((expr, arg.amp())),
+                        Some(_) => {
+                            self.error(
+                                arg.syntax().text_range(),
+                                format!("The call gives `{name}` twice"),
+                            );
+                            ok = false;
+                        }
+                        None => {
+                            self.error(
+                                arg.syntax().text_range(),
+                                format!(
+                                    "{} {} has no parameter `{name}`",
+                                    component.title(),
+                                    component.name
+                                ),
+                            );
+                            ok = false;
+                        }
+                    }
+                }
+                _ => {
+                    self.error(
+                        argument.syntax().text_range(),
+                        format!("a {} takes no table argument", component.noun()),
+                    );
+                    ok = false;
+                }
+            }
+        }
+        ok.then_some(args)
+    }
+
+    /// The plans of the head of `instance`: the checks of its first call, the bindings of its
+    /// targets, and the instance's own variable of each `OUT` target that the call leaves out,
+    /// which starts `NULL`.
+    pub(super) fn instance_head(&mut self, instance: usize) -> Vec<super::StatementPlan> {
+        let errors = self.diagnostics.len();
+        let range = self.instances[instance].range();
+        let call = self.instances[instance].call.clone();
+        let id = self.instances[instance].id.clone();
+        let Some(component) = self.instance_component(instance) else {
+            let name = self.instances[instance].component.clone();
+            self.error(
+                range,
+                format!(
+                    "Component {name} is created below this call, or its definition has an \
+                     error: a call follows the CREATE TEMP COMPONENT (or CREATE TEMP TOOL) of \
+                     its definition"
+                ),
+            );
+            return Vec::new();
+        };
+        let Some(args) = self.component_args(&component, &call) else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        let mut plans = Vec::new();
+        for (param, arg) in component.params.iter().zip(&args) {
+            if param.mode == Mode::In {
+                if arg.is_none() && param.default.is_none() {
+                    self.error(
+                        range,
+                        format!(
+                            "{} {} takes `{}`, a parameter without a DEFAULT",
+                            component.title(),
+                            component.name,
+                            param.name
+                        ),
+                    );
+                }
+                continue;
+            }
+            let Some((value, marker)) = arg else {
+                if param.mode == Mode::InOut {
+                    self.error(
+                        range,
+                        format!(
+                            "{} {} reads and writes its target `{}`, so the call gives a \
+                             variable of it, as `&{}`",
+                            component.title(),
+                            component.name,
+                            param.name,
+                            param.name
+                        ),
+                    );
+                    continue;
+                }
+                // The instance's own variable of an `OUT` target that the call leaves out.
+                let own = own_name(&id, &param.name);
+                if self.declared(&own) {
+                    self.own_name_taken(&id, &param.name, &own, range);
+                    continue;
+                }
+                let value = datafusion::logical_expr::cast(
+                    datafusion::logical_expr::Expr::Literal(
+                        datafusion::scalar::ScalarValue::Null,
+                        None,
+                    ),
+                    param.ty.clone(),
+                );
+                let Some(plan) = self.value_plan(value, range) else {
+                    continue;
+                };
+                let placeholder = format!("${}", super::script::variable_placeholder(&own));
+                self.variables.push(super::script::Variable {
+                    name: own.clone(),
+                    id: placeholder.clone(),
+                    ty: param.ty.clone(),
+                    definition: component.definition,
+                    default: false,
+                    description: None,
+                });
+                plans.push(super::StatementPlan::Variable {
+                    name: own.clone(),
+                    id: placeholder,
+                    plan,
+                    every: None,
+                    immediate: false,
+                    events: false,
+                    enabled: None,
+                    default: true,
+                });
+                names.push((param.name.clone(), own));
+                continue;
+            };
+            self.target_marker(
+                marker.as_ref(),
+                value,
+                &format!("{} {}", component.noun(), component.name),
+            );
+            let Some((target, at)) = super::selection::single_name(value) else {
+                self.error(
+                    value.syntax().text_range(),
+                    format!(
+                        "the target `{}` of {} {} is a variable, as `&name`",
+                        param.name,
+                        component.noun(),
+                        component.name
+                    ),
+                );
+                continue;
+            };
+            let Some(variable) = self.use_variable(&target, at) else {
+                self.error(at, format!("Unrecognized name: {target}"));
+                continue;
+            };
+            if variable.ty != param.ty {
+                self.error(
+                    at,
+                    format!(
+                        "The target `{}` of {} {} is {}, and `{}` is {}",
+                        param.name,
+                        component.noun(),
+                        component.name,
+                        crate::types::googlesql_name(&param.ty),
+                        variable.name,
+                        crate::types::googlesql_name(&variable.ty)
+                    ),
+                );
+                continue;
+            }
+            if param.mode == Mode::Out {
+                // Only match script-level DECLARE defaults (`inst.is_none()`), not private
+                // variables declared inside an earlier instance's body.
+                let default = (self.defaults.iter())
+                    .find(|(name, _, inst)| name == &variable.name && inst.is_none())
+                    .map(|(_, at, _)| *at);
+                if let Some(default) = default {
+                    self.report(
+                        default,
+                        format!(
+                            "`{}` is the OUT target `{}` of the {} `{id}`, which writes \
+                             its value, so its DECLARE takes no DEFAULT",
+                            variable.name,
+                            param.name,
+                            component.noun()
+                        ),
+                    )
+                    .help("remove the DEFAULT, or make the target INOUT, which starts from it");
+                    continue;
+                }
+            }
+            self.component_targets.push(Target {
+                variable: variable.name.clone(),
+                instance: id.clone(),
+                call: range,
+            });
+            names.push((param.name.clone(), variable.name.clone()));
+        }
+        let Some(params) = self.instance_params(&component, &args) else {
+            return plans;
+        };
+        // A call with an error binds nothing, so its body reports no errors of names it lacks.
+        if self.diagnostics.len() != errors {
+            return plans;
+        }
+        self.bindings[instance] = Some(Bindings {
+            names,
+            tables: Vec::new(),
+            params,
+        });
+        plans
+    }
+
+    /// The values of the `NOT AGGREGATE` parameters of `component` in a call whose arguments
+    /// are `args`: each a constant, which reads no column, cast to the parameter's type, or the
+    /// parameter's `DEFAULT`. `None` after an error.
+    fn instance_params(
+        &mut self,
+        component: &Component,
+        args: &[Option<Argument>],
+    ) -> Option<Vec<(String, datafusion::logical_expr::Expr)>> {
+        let empty = datafusion::common::DFSchema::empty();
+        let mut params = Vec::new();
+        let mut ok = true;
+        for (param, arg) in component.params.iter().zip(args) {
+            if param.mode != Mode::In || param.row {
+                continue;
+            }
+            let value = match arg {
+                Some((value, _)) => {
+                    let at = value.syntax().text_range();
+                    let scope = super::expr::Scope::constant(&empty, "a NOT AGGREGATE argument");
+                    let Some(planned) = self.expr(value, scope) else {
+                        ok = false;
+                        continue;
+                    };
+                    if !super::script::one_value(&planned) {
+                        self.error(
+                            at,
+                            format!(
+                                "`{}` of {} {} is NOT AGGREGATE, so the call gives it a \
+                                 literal, an array of literals, a variable, or a query parameter",
+                                param.name,
+                                component.noun(),
+                                component.name
+                            ),
+                        );
+                        ok = false;
+                        continue;
+                    }
+                    datafusion::logical_expr::cast(planned, param.ty.clone())
+                }
+                None => match param.default.clone() {
+                    Some(default) => default,
+                    None => {
+                        ok = false;
+                        continue;
+                    }
+                },
+            };
+            params.push((param.name.clone(), value));
+        }
+        ok.then_some(params)
+    }
+
+    /// The variables of the body of `instance` whose `SET`s with a schedule ask for their rows of
+    /// the events, by the names that they bind: a target's variable, or the instance's own.
+    pub(super) fn instance_row_variables(&self, instance: usize) -> Vec<String> {
+        let Some(component) = self.instance_component(instance) else {
+            return Vec::new();
+        };
+        let id = &self.instances[instance].id;
+        let statements = body_statements(&component.body);
+        (super::events::row_variables(&statements).into_iter())
+            .map(|local| {
+                (self.instance_variable(instance, &local)).unwrap_or_else(|| own_name(id, &local))
+            })
+            .collect()
+    }
+
+    /// The name that `name` binds in the instance that the pass plans: a target's variable, or
+    /// a variable that the body declares, or `name` outside an instance.
+    pub(super) fn instance_bound(&self, name: &str) -> String {
+        (self.instance)
+            .and_then(|instance| self.instance_variable(instance, name))
+            .unwrap_or_else(|| name.to_string())
+    }
+
+    /// The checks of the targets of a call of `instance` after its first: the calls of one id
+    /// show one instance, so each target names the variable that the first call bound, and a
+    /// target that the first call left out is left out.
+    fn later_call_targets(
+        &mut self,
+        instance: usize,
+        component: &Component,
+        args: &[Option<Argument>],
+        range: TextRange,
+    ) -> Option<()> {
+        let id = self.instances[instance].id.clone();
+        let own = |param: &str| own_name(&id, param);
+        let mut ok = true;
+        for (param, arg) in component.params.iter().zip(args) {
+            if param.mode == Mode::In {
+                continue;
+            }
+            let bound = self.instance_variable(instance, &param.name)?;
+            let (given, at) = match arg {
+                Some((value, marker)) => {
+                    self.target_marker(
+                        marker.as_ref(),
+                        value,
+                        &format!("{} {}", component.noun(), component.name),
+                    );
+                    match super::selection::single_name(value) {
+                        Some((name, _)) => (name, value.syntax().text_range()),
+                        None => (String::new(), value.syntax().text_range()),
+                    }
+                }
+                None => (own(&param.name), range),
+            };
+            if given.eq_ignore_ascii_case(&bound) {
+                continue;
+            }
+            let first = match bound == own(&param.name) {
+                true => "leaves it out".to_string(),
+                false => format!("gives `&{bound}`"),
+            };
+            self.error(
+                at,
+                format!(
+                    "the calls of the id `{id}` show one instance, and its first call {first} \
+                     at the target `{}`: give this call the target of the first, or an `id` of \
+                     its own",
+                    param.name
+                ),
+            );
+            ok = false;
+        }
+        ok.then_some(())
+    }
+
+    /// `id` qualified by the instance that the pass plans, as the marks of its view are, or `id`
+    /// outside an instance.
+    pub(super) fn instance_qualified(&self, id: &str) -> String {
+        match self.instance {
+            Some(instance) => format!("{}.{id}", self.instances[instance].id),
+            None => id.to_string(),
+        }
+    }
+
+    /// The script variable that `name` names in the body or the view of `instance`: a target's
+    /// variable, or the instance's own variable of a name that its body declares. `None` for
+    /// another name, since a body reads its own names and its parameters alone.
+    pub(super) fn instance_variable(&self, instance: usize, name: &str) -> Option<String> {
+        let bindings = self.bindings[instance].as_ref()?;
+        (bindings.names.iter())
+            .find(|(local, _)| local.eq_ignore_ascii_case(name))
+            .map(|(_, bound)| bound.clone())
+    }
+
+    /// The name of the variable that a `DECLARE` of the name `name` defines: the instance's own,
+    /// in a body, which the instance's names then bind.
+    pub(super) fn declared_name(&mut self, name: String) -> String {
+        let Some(instance) = self.instance else {
+            return name;
+        };
+        let own = own_name(&self.instances[instance].id, &name);
+        if let Some(bindings) = self.bindings[instance].as_mut() {
+            bindings.names.push((name, own.clone()));
+        }
+        own
+    }
+
+    /// The definitions of the script that the bodies and the views of the instances of the
+    /// script's components read, each at the range of the read and of each call of its
+    /// instance, since a view is part of the statement of its call.
+    pub(super) fn instance_reads(&self) -> Vec<(TextRange, TextRange)> {
+        let mut reads = Vec::new();
+        for (instance, name) in &self.instance_names {
+            let Some(definition) = name.definition.range() else {
+                continue;
+            };
+            reads.push((name.range, definition));
+            let calls = (self.instance_calls.iter()).filter(|(of, _, _)| of == instance);
+            reads.extend(calls.map(|(_, _, call)| (*call, definition)));
+        }
+        reads
+    }
+
+    /// The error of the own name `own` of the instance `id` for its body's name `local`, which a
+    /// name of the script takes.
+    pub(super) fn own_name_taken(&mut self, id: &str, local: &str, own: &str, at: TextRange) {
+        self.report(
+            at,
+            format!(
+                "the instance `{id}` keeps its `{local}` as `{own}`, which a name of the script takes"
+            ),
+        )
+        .help(format!(
+            "give the script's `{own}` another name, or the instance another id"
+        ));
+    }
+
+    /// The name of the temporary table that a `CREATE` of the name `name` defines: the
+    /// instance's own, in a body, which the instance's tables then bind, and which no other
+    /// instance and not the script reads.
+    pub(super) fn created_table(&mut self, name: String) -> String {
+        let Some(instance) = self.instance else {
+            return name;
+        };
+        let own = own_name(&self.instances[instance].id, &name);
+        if let Some(bindings) = self.bindings[instance].as_mut() {
+            bindings.tables.push((name, own.clone()));
+        }
+        if !self.private_tables.contains(&own) {
+            self.private_tables.push(own.clone());
+        }
+        own
+    }
+
+    /// The name of the temporary table that the name `name` reads: the instance's own table of
+    /// the name, in a body, or `None` for a private table of another instance.
+    pub(super) fn read_table(&self, name: &str) -> Option<String> {
+        if let Some(own) = self
+            .instance
+            .and_then(|instance| self.bindings[instance].as_ref())
+            .and_then(|bindings| {
+                (bindings.tables.iter())
+                    .find(|(local, _)| local.eq_ignore_ascii_case(name))
+                    .map(|(_, bound)| bound.clone())
+            })
+        {
+            return Some(own);
+        }
+        let private = (self.private_tables.iter()).any(|own| own.eq_ignore_ascii_case(name));
+        (!private).then(|| name.to_string())
+    }
+
+    /// The value of the call `call` of the component or tool `component`: the view of its
+    /// instance, as a scalar subquery of one chart, with its `NOT AGGREGATE` parameters bound to
+    /// the arguments of the call, and its names to those of the instance.
+    pub(super) fn component_call(
+        &mut self,
+        component: &str,
+        call: &ast::CallExpr,
+        scope: super::expr::Scope,
+    ) -> Option<datafusion::logical_expr::Expr> {
+        use datafusion::logical_expr::Expr;
+        let range = call.syntax().text_range();
+        let id = call_id(call);
+        let instance = (self.instances.iter()).position(|instance| match &id {
+            Some(id) => instance.id.eq_ignore_ascii_case(id),
+            None => instance.range() == range,
+        });
+        let Some(instance) = instance else {
+            // A body that calls a component created below it, which its definition could not
+            // tell from a function.
+            let message = match self.instance {
+                Some(_) => {
+                    "avenger-sql runs no call of a component in a component's body yet".to_string()
+                }
+                None => format!("avenger-sql runs no call of the component {component} here yet"),
+            };
+            self.error(range, message);
+            return None;
+        };
+        let known = self.instances[instance].id.clone();
+        if let Some(id) = id.as_ref().filter(|id| **id != known) {
+            self.report(
+                range,
+                format!(
+                    "the ids `{known}` and `{id}` differ only in case, and the names of an \
+                     instance ignore case"
+                ),
+            )
+            .help("give the calls the same id, for one instance, or ids that differ in more than case");
+            return None;
+        }
+        // The head reported the errors of the instance, whose calls then take no check, nor do
+        // the markers of their arguments.
+        if self.bindings[instance].is_none() {
+            let args = call
+                .arg_list()
+                .into_iter()
+                .flat_map(|list| list.syntax().children());
+            (self.target_markers).extend(args.filter_map(|arg| super::selection::marker(&arg)));
+            return None;
+        }
+        let definition = self.instance_component(instance)?;
+        // The calls of one id call one component.
+        if !definition.name.eq_ignore_ascii_case(component) {
+            self.report(
+                range,
+                format!(
+                    "the id `{known}` names an instance of {} {}, and this call calls {component}",
+                    definition.noun(),
+                    definition.name
+                ),
+            )
+            .help("give this call an `id` of its own");
+            return None;
+        }
+        if grouped_by(call).is_some() {
+            self.report(
+                range,
+                format!(
+                    "{} {} has one instance with one state, so a call in an `AGGREGATE` \
+                     with `GROUP BY` would show that one instance in the chart of each group",
+                    definition.title(),
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "call the {} in an `AGGREGATE` without `GROUP BY`, where its view reads \
+                 all of the rows",
+                definition.noun()
+            ));
+            return None;
+        }
+        let view = definition.view()?;
+        let in_tools = in_host_array(call, crate::library::avenger::TOOLS, self.library);
+        let in_controls = in_host_array(call, crate::library::avenger::CONTROLS, self.library);
+        if definition.is_tool && !in_tools {
+            self.report(
+                range,
+                format!(
+                    "Tool {} draws over a plot, so a call goes in `tools => [...]` of a mark or a `layer`",
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "write the call in `tools => [...]`, as `mark_image(..., tools => [{}(...)])`",
+                definition.name
+            ));
+            return None;
+        }
+        if !definition.is_tool && in_layer_positional(call) {
+            self.report(
+                range,
+                format!(
+                    "Component {} draws in a cell of its own or in `controls => [...]` of a mark \
+                     or a `layer`, not as a positional argument of `layer`",
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "pass it in `controls => [{name}(...)]` to draw it beside the plot, or define it \
+                 with `CREATE TOOL` and pass it in `tools => [{name}(...)]` to draw it over the plot",
+                name = definition.name
+            ));
+            return None;
+        }
+        if !definition.is_tool && in_tools {
+            self.report(
+                range,
+                format!(
+                    "Component {} is a component, not a tool, so it does not go in `tools => [...]`",
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "pass it in `controls => [{name}(...)]` to draw it beside the plot, or define it \
+                 with `CREATE TOOL` to draw it over the plot",
+                name = definition.name
+            ));
+            return None;
+        }
+        let guide = !definition.is_tool && in_controls;
+        if guide {
+            if let Some((channel, option)) = guide_axis(&view) {
+                self.report(
+                    option,
+                    format!(
+                        "In {}: a control in `controls => [...]` draws in the guide area of its \
+                         plot without axes, so the position `{channel}` of its view takes no `axis`",
+                        definition.name
+                    ),
+                )
+                .help(format!(
+                    "remove the `axis`, or call {} outside `controls => [...]`, where its view \
+                     draws in a cell of its own with its axes",
+                    definition.name
+                ));
+                return None;
+            }
+        }
+        let placement = match definition.is_tool {
+            true => None,
+            // The side of a control, which draws in the guide area of the plot of its host.
+            false => Some(
+                (super::selection::named(call.arg_list().as_ref(), "orient").as_ref())
+                    .and_then(super::expr::literal_string)
+                    .unwrap_or_else(|| definition.orient.clone()),
+            ),
+        };
+        // An instance draws in one place of its chart, so a statement calls it once.
+        let statement = self.statement;
+        let twice = (self.instance_calls.iter())
+            .any(|(known, at, call)| *known == instance && *at == statement && *call != range);
+        if twice {
+            let id = &self.instances[instance].id;
+            self.error(
+                range,
+                format!(
+                    "the calls of the id `{id}` show one instance, which draws in one place of \
+                     its chart, and this chart calls it twice: give this call an `id` of its own"
+                ),
+            );
+            return None;
+        }
+        if !(self.instance_calls.iter()).any(|(_, _, call)| *call == range) {
+            self.instance_calls.push((instance, statement, range));
+        }
+        let args = self.component_args(&definition, call)?;
+        self.check_self_filter(&definition, &args, call);
+        if range != self.instances[instance].range() {
+            self.later_call_targets(instance, &definition, &args, range)?;
+        }
+        let first = self.bindings[instance].as_ref()?.params.clone();
+        let bound = match range == self.instances[instance].range() {
+            true => first,
+            false => {
+                let params = self.instance_params(&definition, &args)?;
+                let id = &self.instances[instance].id;
+                // A literal and the same value in another form, as the DEFAULT's cast, are one.
+                let same = |a: &Expr, b: &Expr| match (
+                    super::script::literal_value(a),
+                    super::script::literal_value(b),
+                ) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => a == b,
+                };
+                let differ =
+                    (params.iter().zip(&first)).find(|((_, this), (_, first))| !same(this, first));
+                if let Some(((name, _), _)) = differ {
+                    self.error(
+                        range,
+                        format!(
+                            "the calls of the id `{id}` show one instance, and its first call \
+                             gives `{name}` another value: give this call the value of the \
+                             first, or an `id` of its own"
+                        ),
+                    );
+                    return None;
+                }
+                params
+            }
+        };
+        let (prefix, at) = (format!("In {}: ", definition.name), range);
+        self.planned_bodies.push(definition.definition);
+        if definition.params.iter().any(|param| param.row) {
+            let id = self.instances[instance].id.clone();
+            let value = self.row_view(&definition, &args, instance, bound, scope, range)?;
+            return Some(crate::library::subquery::component(
+                value,
+                &id,
+                placement.as_deref(),
+            ));
+        }
+        let saved_instance = self.instance.replace(instance);
+        let saved_params = std::mem::replace(&mut self.params, bound);
+        let saved_outers = std::mem::take(&mut self.outers);
+        let saved_with = std::mem::take(&mut self.with_names);
+        let rows = self.inlined(&prefix, at, |pass| {
+            pass.subqueries += 1;
+            let rows = pass.query(&view);
+            pass.subqueries -= 1;
+            rows
+        });
+        self.with_names = saved_with;
+        self.outers = saved_outers;
+        self.params = saved_params;
+        self.instance = saved_instance;
+        if rows.plan.is_some() && !gives_chart(&rows) {
+            self.error(
+                range,
+                format!(
+                    "The view of {} {} gives one column of a chart, its last query's",
+                    definition.noun(),
+                    definition.name
+                ),
+            );
+            return None;
+        }
+        let subquery = self.subquery_of(rows, range, false)?;
+        let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
+        let id = &self.instances[instance].id;
+        Some(crate::library::subquery::component(
+            chart,
+            id,
+            placement.as_deref(),
+        ))
+    }
+
+    /// The view of `instance` of `definition`, a component or tool with row parameters, at the
+    /// call `range` in `scope`, the items of a pipe `AGGREGATE`: a subquery over the rows of the
+    /// group of the call, with a column for each row parameter, the argument of the call, as the
+    /// body of a SQL aggregate function reads its `GROUP ROWS`. `bound` holds the values of the
+    /// `NOT AGGREGATE` parameters.
+    fn row_view(
+        &mut self,
+        definition: &Component,
+        args: &[Option<Argument>],
+        instance: usize,
+        bound: Vec<(String, datafusion::logical_expr::Expr)>,
+        scope: super::expr::Scope,
+        range: TextRange,
+    ) -> Option<datafusion::logical_expr::Expr> {
+        let view = definition.view()?;
+        if scope.clause != super::expr::AGGREGATE_ITEMS || !scope.aggregates {
+            self.report(
+                range,
+                format!(
+                    "{} {} reads the rows of its call, so a call goes in the items of a pipe AGGREGATE, not in {}",
+                    definition.title(),
+                    definition.name,
+                    scope.clause
+                ),
+            )
+            .help(format!(
+                "write the call in `|> AGGREGATE`, as `FROM t |> AGGREGATE {}(...) AS chart`",
+                definition.name
+            ));
+            return None;
+        }
+        // The arguments of the row parameters, over the rows of the caller, before the pass
+        // leaves the caller's scope.
+        let arg_scope = scope.arguments();
+        let mut columns = Vec::new();
+        for (param, arg) in definition.params.iter().zip(args) {
+            if !param.row {
+                continue;
+            }
+            // The head reported a row parameter that the call leaves out.
+            let (value, _) = arg.as_ref()?;
+            let planned = self.expr(value, arg_scope)?;
+            use crate::library::Ty;
+            let want = Ty::of_arrow(&param.ty)?;
+            let found = self
+                .type_of(&planned, arg_scope)
+                .and_then(|ty| Ty::of_arrow(&ty))?;
+            if crate::library::form::coercion(
+                &found,
+                matches!(planned, datafusion::logical_expr::Expr::Literal(..)),
+                &want,
+            )
+            .is_none()
+            {
+                self.error(
+                    value.syntax().text_range(),
+                    format!(
+                        "The row parameter `{}` of {} {} is {want}, and the call gives {found}",
+                        param.name,
+                        definition.noun(),
+                        definition.name
+                    ),
+                );
+                return None;
+            }
+            let planned = self.coerce_to(planned, &want, arg_scope)?;
+            columns.push((param.name.clone(), planned));
+        }
+        let rows = self.begin_body_rows(view.syntax(), columns, scope, None)?;
+        let (prefix, at) = (format!("In {}: ", definition.name), range);
+        let saved_instance = self.instance.replace(instance);
+        let saved_params = std::mem::replace(&mut self.params, bound);
+        let saved_outers = std::mem::take(&mut self.outers);
+        let saved_with = std::mem::take(&mut self.with_names);
+        let value = self.with_body_rows(Some(rows), |pass| {
+            pass.inlined(&prefix, at, |pass| {
+                // The view is a subquery of the call, over the rows of its group, and reads no
+                // column of the caller.
+                pass.outers.push(super::expr::Outer {
+                    columns: Vec::new(),
+                    vars: Vec::new(),
+                    schema: None,
+                    match_recognize: None,
+                    clause: scope.clause,
+                    group_rows: None,
+                });
+                pass.subqueries += 1;
+                let rows = pass.query(&view);
+                pass.subqueries -= 1;
+                let read = pass.outers.pop().and_then(|outer| outer.group_rows);
+                if rows.plan.is_some() && !gives_chart(&rows) {
+                    pass.error(
+                        view.syntax().text_range(),
+                        format!(
+                            "The view of {} {} gives one column of a chart, its last query's",
+                            definition.noun(),
+                            definition.name
+                        ),
+                    );
+                    return None;
+                }
+                // The view's `GROUP ROWS` is its first source, by the check of the definition.
+                pass.group_rows_value(rows, read?, range)
+            })
+        });
+        self.with_names = saved_with;
+        self.outers = saved_outers;
+        self.params = saved_params;
+        self.instance = saved_instance;
+        value
+    }
+}

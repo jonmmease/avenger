@@ -658,7 +658,12 @@ impl Pass<'_> {
 
     /// The subquery of the rows `rows`: whether they have rows when `exists`, and otherwise the
     /// value of their one column.
-    fn subquery_of(&mut self, rows: Rows, range: TextRange, exists: bool) -> Option<Subquery> {
+    pub(super) fn subquery_of(
+        &mut self,
+        rows: Rows,
+        range: TextRange,
+        exists: bool,
+    ) -> Option<Subquery> {
         let plan = rows.plan.clone()?;
         let built = match (exists, rows.columns.as_slice()) {
             // EXISTS reads whether the query has rows, through a projection of a constant, as
@@ -925,6 +930,18 @@ impl Pass<'_> {
                     .help(format!(
                         "inside a subquery over GROUP ROWS, `{first}` is a column of the rows of the call, which {op} before this place drops"
                     ));
+                return None;
+            }
+            if let Some(component) = self.row_param_component(&first) {
+                self.report(
+                    refs[0].syntax().text_range(),
+                    format!(
+                        "`{first}` is a row parameter of component {component}, a column of the rows of the call, which only the view reads, through GROUP ROWS"
+                    ),
+                )
+                .help(format!(
+                    "read `{first}` in the view's `FROM GROUP ROWS`, or make it `NOT AGGREGATE`, a value of the call that every statement of the body reads"
+                ));
                 return None;
             }
             let path = names.clone();
@@ -1831,19 +1848,32 @@ impl Pass<'_> {
                 (&constructed, Some(fills))
             }
             None => {
-                if let Some(message) =
-                    (argument.as_ref()).and_then(|argument| self.misplaced(argument, call, &name))
-                {
-                    self.error(range, message);
-                    return None;
+                // Component and tool calls inside `tools => [...]` or `controls => [...]` are
+                // checked by the host argument handler rather than `misplaced` (which only knows
+                // built-in constructor functions).
+                let in_host_array =
+                    super::component::in_host_array(call, library::avenger::TOOLS, library)
+                        || super::component::in_host_array(
+                            call,
+                            library::avenger::CONTROLS,
+                            library,
+                        );
+                if !(in_host_array && self.is_component_call(call)) {
+                    if let Some(message) = (argument.as_ref())
+                        .and_then(|argument| self.misplaced(argument, call, &name))
+                    {
+                        self.error(range, message);
+                        return None;
+                    }
                 }
                 match library.get(&name) {
                     Some(function) => (function, None),
                     None if (self.components.iter())
-                        .any(|component| component.eq_ignore_ascii_case(&name)) =>
+                        .any(|component| component.name.eq_ignore_ascii_case(&name))
+                        || (self.instances.iter())
+                            .any(|instance| instance.component.eq_ignore_ascii_case(&name)) =>
                     {
-                        self.error(name_range, super::COMPONENTS_NOT_RUN);
-                        return None;
+                        return self.component_call(&name, call, scope);
                     }
                     None => {
                         let places = library.constructor_places(&name);
@@ -2067,11 +2097,14 @@ impl Pass<'_> {
         // target reads, with its range.
         let mut widget_column = None;
         let mut widget_target = None;
-        // Controls attached to a mark or a `layer` through `controls => [...]`.
+        // Overlays attached to a mark or a `layer` through `tools => [...]` (SQL `CREATE TOOL`
+        // calls) and `controls => [...]` (widgets and SQL `CREATE COMPONENT` calls).
         let is_layer = function.family == library::Family::Composition && function.name == "layer";
         let is_plot_host = function.family == library::Family::Mark || is_layer;
         let mut attached: Vec<(Expr, TextRange)> = Vec::new();
         let mut controls_printed: Option<super::print::PrintedControls> = None;
+        let mut tools_printed: Option<super::print::PrintedTools> = None;
+        let mut seen_tools = false;
         let mut seen_controls = false;
         let mut layer_positional = 0usize;
         let single_call_name = |expr: &ast::Expr| -> Option<String> {
@@ -2221,34 +2254,139 @@ impl Pass<'_> {
                 ok = false;
                 continue;
             }
-            // Reject widgets mistakenly passed in `tools => [...]`.
+            // `tools => [...]` on a mark or a `layer` accepts both built-in plot tools
+            // (`navigate`, `tooltip`, `select`) and SQL `CREATE TOOL` calls.
             if is_plot_host && param_is(library::avenger::TOOLS) {
-                if let ast::Expr::ArrayExpr(array) = &value {
-                    let mut widget_in_tools = false;
-                    for elem in array.exprs() {
-                        if let Some(wname) = widget_call_name(&elem) {
-                            self.report(
-                                elem.syntax().text_range(),
-                                format!(
-                                    "`{wname}(...)` is a control, not a tool, so it does not go \
-                                     in `tools => [...]`"
-                                ),
-                            )
-                            .help(format!(
-                                "pass it in `controls => [{wname}(...)]` to draw it beside the \
-                                 plot"
-                            ));
-                            widget_in_tools = true;
-                            ok = false;
-                        }
-                    }
-                    if widget_in_tools {
+                if seen_tools {
+                    self.error(arg_range, "Duplicate named argument: tools");
+                    ok = false;
+                    continue;
+                }
+                seen_tools = true;
+                match &value {
+                    ast::Expr::Literal(lit) if lit.kind() == Some(LiteralKind::Null) => {
+                        args.push((named, Arg::Value(Expr::Literal(ScalarValue::Null, None))));
+                        ranges.push(arg_range);
+                        strings.push(None);
                         continue;
                     }
+                    ast::Expr::ArrayExpr(array) => {
+                        let mut builtin_tools = Vec::new();
+                        let mut builtin_ranges = Vec::new();
+                        let mut sql_ranges = Vec::new();
+                        for elem in array.exprs() {
+                            let elem_range = elem.syntax().text_range();
+                            let is_component = match &elem {
+                                ast::Expr::CallExpr(elem_call) => self.is_component_call(elem_call),
+                                _ => false,
+                            };
+                            if is_component {
+                                sql_ranges.push(elem_range);
+                                match self.expr(&elem, scope) {
+                                    Some(expr) => attached.push((expr, elem_range)),
+                                    None => ok = false,
+                                }
+                                continue;
+                            }
+                            if let Some(wname) = widget_call_name(&elem) {
+                                self.report(
+                                    elem_range,
+                                    format!(
+                                        "`{wname}(...)` is a control, not a tool, so it does not \
+                                         go in `tools => [...]`"
+                                    ),
+                                )
+                                .help(format!(
+                                    "pass it in `controls => [{wname}(...)]` to draw it beside \
+                                     the plot"
+                                ));
+                                ok = false;
+                                continue;
+                            }
+                            if let Some(mname) = chart_call_name(&elem) {
+                                self.report(
+                                    elem_range,
+                                    format!(
+                                        "`{mname}(...)` is a mark or composition, not a tool, so \
+                                         it does not go in `tools => [...]`"
+                                    ),
+                                )
+                                .help("layer marks together with `layer(...)` instead");
+                                ok = false;
+                                continue;
+                            }
+                            match self.expr(&elem, arg_scope) {
+                                Some(expr) if is_chart_expr(&expr, arg_scope.schema) => {
+                                    self.report(
+                                        elem_range,
+                                        "`tools` takes built-in tools (such as `navigate`, \
+                                         `tooltip`, or `select`) and `CREATE TOOL` calls, not \
+                                         charts",
+                                    )
+                                    .help("layer marks with `layer(...)` or pass controls in `controls => [...]`");
+                                    ok = false;
+                                }
+                                Some(expr) => {
+                                    builtin_tools.push(expr);
+                                    builtin_ranges.push(elem_range);
+                                }
+                                None => ok = false,
+                            }
+                        }
+                        if !sql_ranges.is_empty() {
+                            tools_printed = Some(super::print::PrintedTools {
+                                arg: argument.syntax().text_range(),
+                                array: array.syntax().text_range(),
+                                builtin: builtin_ranges,
+                                sql: sql_ranges,
+                            });
+                        }
+                        if !builtin_tools.is_empty() {
+                            let array_range = array.syntax().text_range();
+                            match self.common(
+                                builtin_tools,
+                                array_range,
+                                "The elements of an array",
+                                arg_scope,
+                            ) {
+                                Some((elements, ty)) => {
+                                    let list_ty = Ty::Array(Box::new(ty)).arrow();
+                                    args.push((
+                                        named,
+                                        Arg::Value(cast(make_array(elements), list_ty)),
+                                    ));
+                                    ranges.push(arg_range);
+                                    strings.push(None);
+                                }
+                                None => ok = false,
+                            }
+                        } else if tools_printed.is_none() {
+                            args.push((named, Arg::Value(library::empty_array())));
+                            ranges.push(arg_range);
+                            strings.push(None);
+                        }
+                        continue;
+                    }
+                    ast::Expr::CallExpr(elem_call) if self.is_component_call(elem_call) => {
+                        let tool_name = elem_call
+                            .path()
+                            .and_then(|p| p.names())
+                            .map(|names| names.join("."))
+                            .unwrap_or_default();
+                        self.error(
+                            value.syntax().text_range(),
+                            format!(
+                                "`tools` takes an array of its elements, as `tools => [{tool_name}(...)]`"
+                            ),
+                        );
+                        ok = false;
+                        continue;
+                    }
+                    _ => {}
                 }
             }
-            // `controls => [...]` on a mark or a `layer` accepts built-in widgets (and chart
-            // expressions that produce widgets), drawn beside the host plot.
+            // `controls => [...]` on a mark or a `layer` accepts widgets (`slider`, `radio`, ...)
+            // and SQL `CREATE COMPONENT` calls, drawn in the host plot's guide area.
             if is_plot_host && param_is(library::avenger::CONTROLS) {
                 if seen_controls {
                     self.error(arg_range, "Duplicate named argument: controls");
@@ -2262,7 +2400,11 @@ impl Pass<'_> {
                         let mut elem_ranges = Vec::new();
                         for elem in array.exprs() {
                             let elem_range = elem.syntax().text_range();
-                            if widget_call_name(&elem).is_some() {
+                            let is_component = match &elem {
+                                ast::Expr::CallExpr(elem_call) => self.is_component_call(elem_call),
+                                _ => false,
+                            };
+                            if is_component || widget_call_name(&elem).is_some() {
                                 match self.expr(&elem, scope) {
                                     Some(expr) => {
                                         attached.push((expr, elem_range));
@@ -2307,9 +2449,12 @@ impl Pass<'_> {
                                     self.report(
                                         elem_range,
                                         "`controls` takes an array of widgets (such as `slider` \
-                                         or `radio`)",
+                                         or `radio`) and components (`CREATE COMPONENT`)",
                                     )
-                                    .help("pass built-in widgets in `controls => [...]`");
+                                    .help(
+                                        "pass built-in widgets or `CREATE COMPONENT` calls in \
+                                         `controls => [...]`",
+                                    );
                                     ok = false;
                                 }
                                 None => ok = false,
@@ -2521,20 +2666,20 @@ impl Pass<'_> {
                 self.event_facet(list.as_ref(), key.as_ref(), arg_scope, range);
             }
         }
-        // A `layer` appends its attached controls as extra chart arguments once it has at least
-        // one layered plot chart of its own.
-        if is_layer && !attached.is_empty() {
+        // A `layer` appends its attached SQL tools and controls as extra chart arguments once it
+        // has at least one layered plot chart of its own.
+        if is_layer && (seen_tools || seen_controls || !attached.is_empty()) {
             if layer_positional == 0 {
                 self.report(
                     range,
-                    "a `layer` with only `controls` has no plot that holds them",
+                    "a `layer` with only `tools` or `controls` has no plot that holds them",
                 )
                 .help(
                     "add a mark to the `layer`, or place controls in cells of their own with \
                      `hconcat` or `vconcat`",
                 );
                 ok = false;
-            } else {
+            } else if !attached.is_empty() {
                 let start = args
                     .iter()
                     .position(|(name, _)| name.is_some())
@@ -2776,6 +2921,7 @@ impl Pass<'_> {
                         if self.liftings.len() > lifted_before {
                             if let Some(lifting) = self.liftings.last_mut() {
                                 lifting.printed.controls = controls_printed;
+                                lifting.printed.tools = tools_printed;
                             }
                         }
                     }
