@@ -1735,8 +1735,9 @@ pub(crate) struct Pass<'a> {
     bindings: Vec<Option<component::Bindings>>,
     /// The instance whose body or view the pass plans, whose names its variables read.
     instance: Option<usize>,
-    /// The targets of the instances, each with the name of its variable, the instance's id,
-    /// and the range of its first call, which `check_variables` checks after the pass.
+    /// The targets of the instances and of their parts, each with the script's variable that it
+    /// binds, the name that its call writes, and its instance, which `check_variables` checks
+    /// after the pass.
     component_targets: Vec<component::Target>,
     /// The calls of the instances, each with its instance and the index of its statement.
     instance_calls: Vec<(usize, usize, TextRange)>,

@@ -2226,3 +2226,49 @@ fn a_read_of_the_new_events_in_a_view_of_a_module_is_an_error_at_the_call() {
         analysis.diagnostics
     );
 }
+
+#[test]
+fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
+    let twin = |view: &str, body: &str| {
+        format!(
+            "DECLARE t INT64;\n{KNOB}\nCREATE TEMP COMPONENT twin(OUT total INT64) BEGIN {body}FROM one_row |> SELECT {view} AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart"
+        )
+    };
+    let cases = [
+        // Two parts write the parent's target.
+        (
+            twin("hconcat(knob(&total, 5, id => 'a'), knob(&total, 7, id => 'b'))", ""),
+            "In twin: the instances `a` and `b` write `total`, and one writer sets a variable: give this call a variable of its own, or the `id` of the other call, as `id => 'a'`, so the two calls show one instance",
+        ),
+        // The parent sets its target in its body and passes it to a part.
+        (
+            twin("knob(&total, 5, id => 'a')", "SET total = 1; "),
+            "In twin: the instance `a` writes `total`, which the body of component twin sets too, and one writer sets a variable: give the instance a variable of its own",
+        ),
+        // A widget of the parent's view sets the target that a part writes.
+        (
+            "DECLARE t INT64 DEFAULT 0;\nCREATE TEMP COMPONENT nudge(INOUT v INT64) BEGIN SET v = 5; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart; END;\nCREATE TEMP COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> AGGREGATE hconcat(nudge(&total, id => 'a'), slider(&total, domain => [0, 10], id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
+            "In twin: the widget `s` sets `total`, and the instance `a` writes it, and one writer sets a variable: give the instance a variable of its own",
+        ),
+    ];
+    for (text, message) in cases {
+        let analysis = pass::analysis(&text);
+        let found: Vec<(String, String)> = (analysis.diagnostics.iter())
+            .map(|diagnostic| {
+                let range = std::ops::Range::<usize>::from(diagnostic.range);
+                (diagnostic.message.clone(), text[range].to_string())
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [(message.to_string(), "twin(&t, id => 'p')".to_string())],
+            "{text}"
+        );
+    }
+    // One part that writes the target, with the parent passing it through, is one writer.
+    let text = twin(
+        "hconcat(knob(&total, 5, id => 'a'), knob(k => 7, id => 'b'))",
+        "",
+    );
+    assert!(pass::analysis(&text).diagnostics.is_empty(), "{text}");
+}

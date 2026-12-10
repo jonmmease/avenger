@@ -525,6 +525,7 @@ FROM one_row
 
 - Only the view calls components. A call in another statement of a body is an error.
 - A part's head, which checks its call and binds its targets and its `NOT AGGREGATE` arguments, and its body run after the body of its instance and before its view, as an instance of the script runs before the statement that calls it. Its targets name the variables of its instance, as `&lo` names the target `lo` of `span`, and its arguments read the parameters of its instance. A part's own variables are those of its instance's id, its own id, and their names, as `r.hi.v`.
+- A variable keeps one writer through the parts: two parts that write one target of their instance, and a part that writes a variable that a `SET` or a widget of a component above it also writes, are errors at the call of the instance.
 - A part's id is its own `id`, or `{component}_{n}` counted among the calls of the view. In the chart, its marks have its id after its instance's, as `r.lo.thumb` for an instance `r` of `span`.
 - Each body reads the `mark_id` of its own marks by their ids and of each part as the part's id, so a click on `r.lo.thumb` is on `thumb` in the body of `knob`, on `lo` in the body of `span`, and on `r` in the script. A part's id that the id of a mark of the view also takes is an error.
 - `exclude => 'r'` in the script skips the clauses of every mark and widget of `r` and of its parts, and the body of `span` skips those of one part by the part's id, as `exclude => 'lo'`.

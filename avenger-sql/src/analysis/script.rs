@@ -1139,8 +1139,11 @@ impl Pass<'_> {
 
     /// The errors of the targets of the instances of components, by the rule of one writer:
     /// a variable that an instance writes is written by no other instance, no widget, and no
-    /// `SET` of the script. Each error stands at the first call of the later writer, or at the
-    /// script's `SET`.
+    /// `SET` of the script. A part writes a target that its parent passes it for the parent,
+    /// which writes it through the part alone: two parts of one target are two writers, as are
+    /// a part and a `SET` or a widget of a component above it. Each error stands at the first
+    /// call of the later writer, or at the script's `SET`, and the error of a part at the call of
+    /// its instance of the script, with the prefix of its parents.
     fn check_component_targets(
         &mut self,
         targets: &[super::component::Target],
@@ -1149,18 +1152,59 @@ impl Pass<'_> {
     ) {
         let mut writers: Vec<&super::component::Target> = Vec::new();
         for target in targets {
-            let (name, id, at) = (&target.variable, &target.instance, target.call);
-            if (writers.iter()).any(|known| &known.variable == name && &known.instance == id) {
+            let name = &target.variable;
+            let written = &target.written;
+            let instance = &self.instances[target.instance];
+            let (id, local, parent) =
+                (instance.id.clone(), instance.local.clone(), instance.parent);
+            let (prefix, at) = match parent {
+                Some(parent) => (
+                    self.instance_errors(parent).0,
+                    self.instance_errors(target.instance).1,
+                ),
+                None => (String::new(), instance.range()),
+            };
+            // Whether the instance `index` is a component above this one.
+            let above = |index: usize| {
+                id.strip_prefix(self.instances[index].id.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+            };
+            if (writers.iter())
+                .any(|known| &known.variable == name && known.instance == target.instance)
+            {
                 continue;
             }
-            if let Some(other) = writers.iter().find(|known| &known.variable == name) {
-                let other = &other.instance;
+            let other =
+                (writers.iter()).find(|known| &known.variable == name && !above(known.instance));
+            if let Some(other) = other {
+                let other = &self.instances[other.instance];
+                let message = match other.parent == parent {
+                    true => format!(
+                        "the instances `{}` and `{local}` write `{written}`, and one writer sets \
+                         a variable: give this call a variable of its own, or the `id` of the \
+                         other call, as `id => '{}'`, so the two calls show one instance",
+                        other.local, other.local
+                    ),
+                    false => format!(
+                        "the instances `{}` and `{id}` write `{name}`, and one writer sets a \
+                         variable: give this call a variable of its own",
+                        other.id
+                    ),
+                };
+                self.error(at, format!("{prefix}{message}"));
+                continue;
+            }
+            // A SET in the body of a component above the part writes the target too.
+            let set = (sets.iter())
+                .find_map(|(known, _, by)| by.filter(|by| known == name && above(*by)));
+            if let Some(by) = set {
+                let component = self.instances[by].component.clone();
                 self.error(
                     at,
                     format!(
-                        "the instances `{other}` and `{id}` write `{name}`, and one writer sets \
-                         a variable: give this call a variable of its own, or the `id` of the \
-                         other call, as `id => '{other}'`, so the two calls show one instance"
+                        "{prefix}the instance `{local}` writes `{written}`, which the body of \
+                         component {component} sets too, and one writer sets a variable: give \
+                         the instance a variable of its own"
                     ),
                 );
                 continue;
@@ -1177,20 +1221,30 @@ impl Pass<'_> {
                 &variable.name == name && !own
             });
             if let Some((_, widget)) = widget {
-                self.error(
-                    at,
-                    format!(
+                let message = match parent {
+                    // The view of the parent names the widget by its own id.
+                    Some(parent) => format!(
+                        "the widget `{}` sets `{written}`, and the instance `{local}` writes it, \
+                         and one writer sets a variable: give the instance a variable of its own",
+                        (widget.id.strip_prefix(self.instances[parent].id.as_str()))
+                            .and_then(|rest| rest.strip_prefix('.'))
+                            .unwrap_or(&widget.id)
+                    ),
+                    None => format!(
                         "the widget `{}` sets `{name}`, and the instance `{id}` writes it, and \
                          one writer sets a variable: give the instance a variable of its own",
                         widget.id
                     ),
-                );
+                };
+                self.error(at, format!("{prefix}{message}"));
                 continue;
             }
             writers.push(target);
-            // A SET in the body of a component writes the target for the instance.
-            let set =
-                (sets.iter()).find(|(known, _, instance)| known == name && instance.is_none());
+            // A SET of the script writes the target of an instance of the script, which the
+            // instance reports, and a part, whose target its instance passes, reports nothing.
+            let set = (sets.iter()).find(|(known, _, instance)| {
+                known == name && instance.is_none() && parent.is_none()
+            });
             if let Some((_, set, _)) = set {
                 self.error(
                     *set,

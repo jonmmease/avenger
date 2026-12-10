@@ -52,12 +52,13 @@ pub(crate) struct ComponentParam {
 /// A target of an instance, which the checks of one writer read after the pass.
 #[derive(Clone, Debug)]
 pub(super) struct Target {
-    /// The name of the caller's variable.
+    /// The name of the script's variable that the target binds.
     pub variable: String,
-    /// The id of the instance.
-    pub instance: String,
-    /// The range of the instance's first call.
-    pub call: TextRange,
+    /// The name that the call writes, in the scope of the caller: the script's, or the view of
+    /// the parent of a part.
+    pub written: String,
+    /// The index of the instance, an instance of the script or a part of one.
+    pub instance: usize,
 }
 
 /// Where the view of a component draws, which its `placement` option chooses.
@@ -1662,13 +1663,10 @@ impl super::Pass<'_> {
                     continue;
                 }
             }
-            // A part of an instance writes a target of its parent for the instance of the script
-            // that it is part of, which is the target's one writer.
-            let root = self.root_instance(instance);
             self.component_targets.push(Target {
                 variable: variable.name.clone(),
-                instance: self.instances[root].id.clone(),
-                call: self.instances[root].range(),
+                written: target.clone(),
+                instance,
             });
             names.push((param.name.clone(), variable.name.clone()));
         }
