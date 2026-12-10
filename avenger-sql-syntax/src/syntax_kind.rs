@@ -273,6 +273,7 @@ node_kinds! { syntax_kinds! {
         TEMPORARY_KW = "TEMPORARY",
         TIME_KW = "TIME",
         TIMESTAMP_KW = "TIMESTAMP",
+        TOOL_KW = "TOOL",
         TYPE_KW = "TYPE",
         UNKNOWN_KW = "UNKNOWN",
         UNPIVOT_KW = "UNPIVOT",

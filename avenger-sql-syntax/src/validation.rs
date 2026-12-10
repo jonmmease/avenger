@@ -81,9 +81,17 @@ pub(crate) fn validate(root: &SyntaxNode, role: Role, cells: &[TextSize]) -> Vec
 const COMPONENT_FORMS: &str =
     "`CREATE TEMP COMPONENT` keeps a component in a chart script or a cell, and a module shares components with `CREATE PUBLIC COMPONENT`";
 
+/// The forms of a tool by the file that defines it.
+const TOOL_FORMS: &str =
+    "`CREATE TEMP TOOL` keeps a tool in a chart script or a cell, and a module shares tools with `CREATE PUBLIC TOOL`";
+
 /// The help of a statement that a component's body does not hold, also in the parser.
 pub(crate) const COMPONENT_BODY_HOLDS: &str =
     "a component's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view";
+
+/// The help of a statement that a tool's body does not hold.
+const TOOL_BODY_HOLDS: &str =
+    "a tool's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view";
 
 struct Validator {
     in_module: bool,
@@ -522,12 +530,23 @@ impl Validator {
         );
     }
 
-    /// The scope of a component by the form of the file, and the statements of its body in
-    /// their order: `DECLARE` statements, then `SET`, `CREATE TEMP TABLE` and `CREATE TEMP
+    /// The scope of a component or a tool by the form of the file, and the statements of its body
+    /// in their order: `DECLARE` statements, then `SET`, `CREATE TEMP TABLE` and `CREATE TEMP
     /// FUNCTION` statements, then one query, its view.
     fn create_component(&mut self, statement: ast::CreateComponentStmt) {
-        self.create(&statement, &[COMPONENT_KW]);
-        let keyword = statement.component_kw().map(|token| token.text_range());
+        let tool = statement.is_tool();
+        let (kw, noun, plural, forms, holds) = match tool {
+            true => (TOOL_KW, "tool", "tools", TOOL_FORMS, TOOL_BODY_HOLDS),
+            false => (
+                COMPONENT_KW,
+                "component",
+                "components",
+                COMPONENT_FORMS,
+                COMPONENT_BODY_HOLDS,
+            ),
+        };
+        self.create(&statement, &[kw]);
+        let keyword = statement.kind_kw().map(|token| token.text_range());
         match (
             self.in_data,
             self.in_module,
@@ -538,17 +557,17 @@ impl Validator {
                 self.error(
                     DiagnosticCode::InvalidStatement,
                     range,
-                    "a data script draws no chart, so it defines no component",
+                    &format!("a data script draws no chart, so it defines no {noun}"),
                 )
-                .help(COMPONENT_FORMS);
+                .help(forms);
             }
             (false, false, None, Some(range)) => {
                 self.error(
                     DiagnosticCode::InvalidStatement,
                     range,
-                    "a chart script shares no component, so its components are TEMP",
+                    &format!("a chart script shares no {noun}, so its {plural} are TEMP"),
                 )
-                .help(COMPONENT_FORMS);
+                .help(forms);
             }
             _ => {}
         }
@@ -565,7 +584,7 @@ impl Validator {
                     self.error(
                         DiagnosticCode::DeclareOrder,
                         range,
-                        "a DECLARE comes before the other statements of a component's body",
+                        &format!("a DECLARE comes before the other statements of a {noun}'s body"),
                     );
                 }
                 ast::Stmt::DeclareStmt(_) => {}
@@ -573,9 +592,11 @@ impl Validator {
                     self.error(
                         DiagnosticCode::InvalidStatement,
                         range,
-                        "a component's body has one query, its last statement, which is its view",
+                        &format!(
+                            "a {noun}'s body has one query, its last statement, which is its view"
+                        ),
                     )
-                    .help(COMPONENT_BODY_HOLDS);
+                    .help(holds);
                 }
                 ast::Stmt::Query(_) | ast::Stmt::SetStmt(_) => {}
                 ast::Stmt::CreateTableStmt(table) if table.scope_kind() == Some(Scope::Temp) => {}
@@ -585,9 +606,9 @@ impl Validator {
                     self.error(
                         DiagnosticCode::InvalidStatement,
                         range,
-                        "a component's body holds no such statement",
+                        &format!("a {noun}'s body holds no such statement"),
                     )
-                    .help(COMPONENT_BODY_HOLDS);
+                    .help(holds);
                 }
             }
             after_others |= !matches!(stmt, ast::Stmt::DeclareStmt(_));
@@ -600,9 +621,9 @@ impl Validator {
             self.error(
                 DiagnosticCode::InvalidStatement,
                 range,
-                "a component's body ends with a query, its view",
+                &format!("a {noun}'s body ends with a query, its view"),
             )
-            .help(COMPONENT_BODY_HOLDS);
+            .help(holds);
         }
     }
 

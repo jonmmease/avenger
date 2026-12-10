@@ -472,7 +472,7 @@ impl Parser<'_> {
             Some(Object::Function(FunctionKind::Scalar))
         } else if self.eat_keyword("TABLE") {
             Some(Object::Table)
-        } else if self.eat_keyword("COMPONENT") {
+        } else if self.eat_keyword("COMPONENT") || self.eat_keyword("TOOL") {
             Some(Object::Component)
         } else if (in_module && self.at_keyword("CONSTANT")) || self.keyword_at(0, "CONSTANT") {
             // A constant belongs to a module, so a script doesn't expect one.

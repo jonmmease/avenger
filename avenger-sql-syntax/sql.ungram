@@ -129,15 +129,15 @@ CreateFunctionStmt =
   ('aggregate' | 'table')? 'function' ('if' 'not' 'exists')? Path ParamList CallerWindow?
   ReturnsClause? (Options FunctionBody | FunctionBody Options?)
 
-// A component has the header and the body of a GoogleSQL procedure, with `COMPONENT` in place
-// of `PROCEDURE`. Its scope follows the rules of a function's, its parameters take modes, and its
-// body holds `DECLARE` statements, then `SET`, `CREATE TEMP TABLE` and `CREATE TEMP FUNCTION`
-// statements, then one query: checks of the validation pass.
-/// `CREATE [TEMP | PUBLIC | PRIVATE] COMPONENT name (parameters) [OPTIONS (...)] BEGIN
+// A component or a tool has the header and the body of a GoogleSQL procedure, with `COMPONENT`
+// or `TOOL` in place of `PROCEDURE`. Its scope follows the rules of a function's, its parameters
+// take modes, and its body holds `DECLARE` statements, then `SET`, `CREATE TEMP TABLE` and
+// `CREATE TEMP FUNCTION` statements, then one query: checks of the validation pass.
+/// `CREATE [TEMP | PUBLIC | PRIVATE] {COMPONENT | TOOL} name (parameters) [OPTIONS (...)] BEGIN
 /// statements END`
 CreateComponentStmt =
   'create' ('or' 'replace')? scope:('temp' | 'temporary' | 'public' | 'private')?
-  'component' ('if' 'not' 'exists')? Path ParamList Options? ComponentBody
+  ('component' | 'tool') ('if' 'not' 'exists')? Path ParamList Options? ComponentBody
 
 /// `BEGIN statement; ... END`
 ComponentBody =
