@@ -354,10 +354,10 @@ async fn a_recursive_query_of_datafusion_plans_at_each_run() {
     assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
 }
 
-/// avenger's recursion reads its work table, which is not a table in memory, so its node
-/// computes in the session of the graph and plans at each run, and each run gives its rows.
+/// avenger's recursion binds its work table to new rows at each execution, so its node plans
+/// its physical plan once, and each run gives its rows.
 #[tokio::test]
-async fn a_recursion_of_avenger_plans_at_each_run() {
+async fn a_recursion_of_avenger_plans_its_physical_plan_once() {
     let graph = Reusing::of(session(), store(), "SELECT 1").await;
     let base = plan(&graph.ctx, "SELECT CAST(0 AS BIGINT) AS n").await;
     let data = avenger_datafusion_recursive::data_schema(&base);
@@ -384,7 +384,8 @@ async fn a_recursion_of_avenger_plans_at_each_run() {
     };
     let top = |top: i64| ("top", ScalarValue::from(top));
     let planned = each(&graph, &[&[top(3)], &[top(5)], &[top(7)]]).await;
-    assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
+    assert!(planned[0] > 0, "{planned:?}");
+    assert_eq!(planned[1..], [0, 0]);
 }
 
 /// A function that returns its argument after the calls of two executions meet, while it is on,

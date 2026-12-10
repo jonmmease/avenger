@@ -524,7 +524,8 @@ pub(crate) async fn fresh(
 
 /// The tables in memory that `plan`, the plan of a node, scans, in its subqueries too, or
 /// `None` when it scans a table that is neither in memory, nor the result of a cut, nor the
-/// leaf of an `IF` or of `GROUP ROWS`, whose rows are those of the node's input.
+/// leaf of an `IF` or of `GROUP ROWS`, whose rows are those of the node's input, nor the work
+/// table of a recursion, whose rows are those of the recursion's iterations.
 fn tables_in_memory(plan: &LogicalPlan) -> Result<Option<Vec<Arc<dyn TableProvider>>>> {
     let mut tables = Some(Vec::new());
     plan.apply_with_subqueries(|plan| {
@@ -534,6 +535,7 @@ fn tables_in_memory(plan: &LogicalPlan) -> Result<Option<Vec<Arc<dyn TableProvid
         let leaf = source_as_provider(&scan.source).is_ok_and(|provider| {
             leaf_name(provider.as_ref()).is_some()
                 || group_rows::leaf_name(provider.as_ref()).is_some()
+                || avenger_datafusion_recursive::work_table_name(provider.as_ref()).is_some()
         });
         if scan.source.as_ref().downcast_ref::<CutSource>().is_some() || leaf {
             return Ok(TreeNodeRecursion::Continue);
