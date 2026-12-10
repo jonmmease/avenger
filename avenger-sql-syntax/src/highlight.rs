@@ -162,13 +162,12 @@ fn written(name: &SyntaxNode) -> bool {
     else {
         return false;
     };
-    let value = match argument.kind() {
-        ARG => ast::Arg::cast(argument.clone()).and_then(|arg| arg.expr()),
-        NAMED_ARG => ast::NamedArg::cast(argument.clone()).and_then(|arg| arg.value()),
-        _ => None,
-    };
-    let marked = (argument.children_with_tokens()).any(|child| child.kind() == AMP);
-    marked && value.is_some_and(|value| value.syntax().text_range() == name.text_range())
+    let value = argument
+        .children_with_tokens()
+        .skip_while(|child| child.kind() != AMP)
+        .skip(1)
+        .find_map(|child| child.into_node());
+    value.is_some_and(|value| value.text_range() == name.text_range())
 }
 
 /// The class of a token that isn't part of a name.
