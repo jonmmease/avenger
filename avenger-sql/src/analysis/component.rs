@@ -1879,36 +1879,49 @@ impl super::Pass<'_> {
         }
     }
 
-    /// The ids that `exclude` names by `id` in the instance that the pass plans: the id of a
-    /// mark or a widget of the body qualified by the instance, as `one.bars` for `bars`, and
-    /// outside an instance, `id`, or the ids of the marks and the widgets that the body of the
-    /// instance `id` names, qualified by it, so `exclude => 'one'` skips the clauses of every
-    /// tool and widget of the instance.
+    /// The ids that `exclude` names by `id` in the instance that the pass plans, or in the
+    /// script: `id` qualified by the instance, as `one.bars` for `bars`, or, when that names an
+    /// instance, the ids of the marks and the widgets that the body of the instance and the
+    /// bodies of its private parts name, each qualified by its own instance, so `exclude =>
+    /// 'one'` skips the clauses of every tool and widget of the instance and of its parts.
     pub(super) fn excluded_ids(&self, id: &str) -> Vec<String> {
-        if self.instance.is_some() {
-            return vec![self.instance_qualified(id)];
+        let qualified = self.instance_qualified(id);
+        let Some(instance) = (self.instances.iter()).position(|instance| instance.id == qualified)
+        else {
+            return vec![qualified];
+        };
+        let mut ids = Vec::new();
+        let mut pending = vec![instance];
+        while let Some(at) = pending.pop() {
+            let instance = &self.instances[at];
+            // The body as the text reads before the pass, also above the instance's head.
+            let literals = (instance.body.iter())
+                .flat_map(|body| body.syntax().descendants())
+                .filter_map(ast::NamedArg::cast)
+                .filter(|arg| {
+                    (arg.name_ref().and_then(|name| name.text()))
+                        .is_some_and(|name| name.eq_ignore_ascii_case("id"))
+                })
+                .filter_map(|arg| match arg.expr()? {
+                    ast::Expr::Literal(literal) => literal.string_value(),
+                    _ => None,
+                });
+            for local in literals {
+                let id = format!("{}.{local}", instance.id);
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            pending.extend(
+                (self.instances.iter().enumerate())
+                    .filter(|(_, part)| part.parent == Some(at))
+                    .map(|(index, _)| index),
+            );
         }
-        let Some(instance) = self.instances.iter().position(|instance| instance.id == id) else {
-            return vec![id.to_string()];
-        };
-        // The body as the text reads before the pass, also above the instance's head.
-        let Some(body) = self.instances[instance].body.as_ref() else {
-            return vec![id.to_string()];
-        };
-        let mut ids: Vec<String> = (body.syntax().descendants())
-            .filter_map(ast::NamedArg::cast)
-            .filter(|arg| {
-                (arg.name_ref().and_then(|name| name.text()))
-                    .is_some_and(|name| name.eq_ignore_ascii_case("id"))
-            })
-            .filter_map(|arg| match arg.expr()? {
-                ast::Expr::Literal(literal) => literal.string_value(),
-                _ => None,
-            })
-            .map(|local| format!("{id}.{local}"))
-            .collect();
-        ids.dedup();
-        ids
+        match ids.is_empty() {
+            true => vec![qualified],
+            false => ids,
+        }
     }
 
     /// Whether the clauses of `owner`, the id of a writer of a selection, are the clauses that

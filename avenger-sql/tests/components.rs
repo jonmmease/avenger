@@ -2080,3 +2080,45 @@ fn a_call_whose_id_names_an_instance_of_another_component_reports_the_clash() {
         );
     }
 }
+
+/// A component whose view holds two private parts that brush `sel` over the rows that `filter`
+/// keeps, one part with its own id and one with a generated id, and a script statement that
+/// reads the rows that `script_filter` keeps.
+fn brushed_pair(filter: &str, script_filter: &str) -> String {
+    format!(
+        "DECLARE f SELECTION;\n{BRUSH_HISTOGRAM}\n\
+         CREATE TEMP COMPONENT pair(INOUT sel SELECTION) BEGIN\n\
+             FROM penguins |> WHERE {filter} |> AGGREGATE vconcat(brush_histogram(&sel, body_mass_g, id => 'a'), brush_histogram(&sel, body_mass_g)) AS chart;\n\
+         END;\n\
+         FROM one_row |> SELECT pair(&f, id => 'p') AS controls;\n\
+         FROM penguins |> WHERE {script_filter} |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart"
+    )
+}
+
+/// The plan of the query of the statement `index` of `text`, which names the marks whose clauses
+/// its reads of a selection skip.
+fn query_plan(text: &str, index: usize) -> String {
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{text}: {:?}",
+        analysis.diagnostics
+    );
+    match &analysis.statements[index].plan {
+        StatementPlan::Query(plan) => plan.display_indent().to_string(),
+        _ => panic!("statement {index} is a query"),
+    }
+}
+
+#[test]
+fn exclude_of_an_instance_skips_the_clauses_of_the_marks_of_its_private_parts() {
+    // In the script, the id of the instance names every mark of its parts.
+    let plan = query_plan(&brushed_pair("TRUE", "selected(f, exclude => 'p')"), 1);
+    for id in ["p.a.bars", "p.brush_histogram_1.bars"] {
+        assert!(plan.contains(id), "{id}: {plan}");
+    }
+    // In the body, the local id of a part names the marks of the part.
+    let plan = query_plan(&brushed_pair("selected(sel, exclude => 'a')", "TRUE"), 0);
+    assert!(plan.contains("p.a.bars"), "{plan}");
+    assert!(!plan.contains("p.brush_histogram_1.bars"), "{plan}");
+}
