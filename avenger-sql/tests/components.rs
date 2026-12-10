@@ -2292,3 +2292,65 @@ FROM one_row |> SELECT outer_c(id => 'o') AS chart";
         analysis.diagnostics
     );
 }
+
+#[tokio::test]
+async fn standard_tools_crosshair_and_controls_playback_analyze_and_build() {
+    // Zero-arg crosshair and target-bound crosshair via module import.
+    let zero_arg = "IMPORT MODULE avenger.tools.*;
+FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
+|> AGGREGATE mark_symbol(x => a, y => b, tools => [crosshair()]) AS chart";
+    let analysis = pass::analysis(zero_arg);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let built = chart(zero_arg).await;
+    assert_eq!(built.resolve().tree.plots.len(), 1);
+
+    let bound = "DECLARE cx FLOAT64;
+DECLARE cy FLOAT64;
+IMPORT MODULE avenger.tools;
+FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
+|> AGGREGATE mark_symbol(
+    x => a,
+    y => b,
+    tools => [tools.crosshair(&cx, &cy, axes => 'x', readout => FALSE, id => 'inspect')],
+) AS chart";
+    let analysis = pass::analysis(bound);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    chart(bound).await;
+
+    // Playback scrubber as a plot control and as a standalone cell.
+    let control = "DECLARE yr FLOAT64 DEFAULT 1960;
+IMPORT MODULE avenger.controls;
+FROM UNNEST([STRUCT(1950.0 AS year, 1.0 AS v), STRUCT(2000.0, 2.0)])
+|> AGGREGATE mark_symbol(
+    x => year,
+    y => v,
+    controls => [controls.playback(&yr, year, step => 5, every => 200, title => 'Year', id => 'play')],
+) AS chart";
+    let analysis = pass::analysis(control);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    chart(control).await;
+
+    let standalone = "DECLARE t FLOAT64 DEFAULT 0;
+IMPORT MODULE avenger.controls.*;
+FROM UNNEST([0.0, 10.0]) AS step_val
+|> AGGREGATE playback(&t, step_val, domain => [0.0, 10.0], step => 1, loop => FALSE, id => 'p') AS chart";
+    let analysis = pass::analysis(standalone);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    chart(standalone).await;
+}

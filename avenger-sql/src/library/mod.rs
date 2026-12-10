@@ -110,6 +110,10 @@ pub enum Family {
     /// A widget of avenger-chart, an aggregate that builds the chart of a widget over the rows of
     /// its group, such as `slider`.
     Widget,
+    /// A component of the standard library, which draws in a cell or in `controls => [...]`.
+    Component,
+    /// A tool of the standard library, which draws over a plot through `tools => [...]`.
+    Tool,
 }
 
 impl Family {
@@ -118,7 +122,12 @@ impl Family {
     pub fn is_chart(self) -> bool {
         matches!(
             self,
-            Family::Mark | Family::Widget | Family::Composition | Family::Constructor
+            Family::Mark
+                | Family::Widget
+                | Family::Composition
+                | Family::Constructor
+                | Family::Component
+                | Family::Tool
         )
     }
 }
@@ -775,6 +784,7 @@ impl Function {
             Family::Transform => FunctionRole::Transform,
             Family::Composition => FunctionRole::Composition,
             Family::Widget => FunctionRole::Widget,
+            Family::Component | Family::Tool => FunctionRole::Component,
             Family::GoogleSql => self.kind.role(),
         }
     }

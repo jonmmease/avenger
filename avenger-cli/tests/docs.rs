@@ -179,6 +179,31 @@ fn a_standard_module_and_its_functions_have_pages() {
         stdout.contains("avenger.distribution.mark_boxplot"),
         "{stdout}"
     );
+    // Standard tool and component modules have pages and family listings.
+    for (module, name, family, heading) in [
+        ("avenger.tools", "crosshair", "tool", "Its public tools:"),
+        (
+            "avenger.controls",
+            "playback",
+            "component",
+            "Its public components:",
+        ),
+    ] {
+        let (status, stdout, _) = avenger(&here, &["docs", module]);
+        assert_eq!(status, 0, "{module}");
+        assert!(stdout.starts_with(&format!("## `{module}`\n")), "{stdout}");
+        assert!(stdout.contains(heading), "{stdout}");
+        assert!(stdout.contains(&format!("- `{name}`: ")), "{stdout}");
+        let (status, stdout, _) = avenger(&here, &["docs", name]);
+        assert_eq!(status, 0, "{name}");
+        assert!(
+            stdout.starts_with(&format!("## `{module}.{name}`\n")),
+            "{stdout}"
+        );
+        let (status, stdout, _) = avenger(&here, &["docs", "--family", family]);
+        assert_eq!(status, 0, "{family}");
+        assert!(stdout.contains(&format!("{module}.{name}")), "{stdout}");
+    }
 }
 
 #[test]

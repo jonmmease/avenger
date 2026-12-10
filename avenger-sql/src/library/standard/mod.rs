@@ -66,6 +66,16 @@ pub const MODULES: &[StandardModule] = &[
         family: Some(Family::Mark),
         text: include_str!("avenger/distribution.sqlm"),
     },
+    StandardModule {
+        path: &["avenger", "tools"],
+        family: Some(Family::Tool),
+        text: include_str!("avenger/tools.sqlm"),
+    },
+    StandardModule {
+        path: &["avenger", "controls"],
+        family: Some(Family::Component),
+        text: include_str!("avenger/controls.sqlm"),
+    },
 ];
 
 /// Whether the path `names` of an import is in the standard library: whether its first name is
@@ -116,21 +126,28 @@ pub(super) fn functions() -> Vec<Function> {
         let Some(root) = avenger_sql_syntax::parse_module(text).module() else {
             continue;
         };
-        let create = root.stmts().find_map(|stmt| match stmt {
+        let entry = root.stmts().find_map(|stmt| match stmt {
             ast::Stmt::CreateFunctionStmt(create) => {
                 let names = create.name_path()?.names()?;
                 (names.len() == 1 && names[0].eq_ignore_ascii_case(&export.item.name))
-                    .then_some(create)
+                    .then(|| reference(&create, *family, &export.name))
+                    .flatten()
+            }
+            ast::Stmt::CreateComponentStmt(create) => {
+                let names = create.name_path()?.names()?;
+                (names.len() == 1 && names[0].eq_ignore_ascii_case(&export.item.name))
+                    .then(|| component_reference(&create, &export.name))
+                    .flatten()
             }
             _ => None,
         });
-        functions.extend(create.and_then(|create| reference(&create, *family, &export.name)));
+        functions.extend(entry);
     }
     functions
 }
 
 /// The reference of a standard module other than the prelude, for `avenger docs` and the search
-/// of the library: its path, its description, the names of its public functions, and the
+/// of the library: its path, its description, the names of its public items, and the
 /// reference entries of those that the prelude does not bind, each under its path, as
 /// `avenger.distribution.mark_boxplot`. A call reaches those only through an import of the
 /// module, so the library keeps them apart from its names.
@@ -139,9 +156,9 @@ pub struct ModuleReference {
     /// The path of the module, as `avenger.distribution`.
     pub path: String,
     pub description: String,
-    /// The names of its public functions, in the order of the module's text.
+    /// The names of its public items, in the order of the module's text.
     pub names: Vec<String>,
-    /// The entries of its public functions that the prelude does not bind.
+    /// The entries of its public items that the prelude does not bind.
     pub functions: Vec<Function>,
 }
 
@@ -161,21 +178,42 @@ pub(super) fn module_references() -> Vec<ModuleReference> {
         let path = names.join(".");
         let mut reference_names = Vec::new();
         let mut functions = Vec::new();
-        // The module's own public functions, in the order of its text.
-        let creates = root.stmts().filter_map(|stmt| match stmt {
-            ast::Stmt::CreateFunctionStmt(create) if create.scope_kind() == Some(Scope::Public) => {
-                let mut declared = create.name_path()?.names()?;
-                let name = declared.pop().filter(|_| declared.is_empty())?;
-                Some((name, create))
-            }
-            _ => None,
-        });
-        for (name, create) in creates {
+        // The module's own public functions, components, and tools, in the order of its text.
+        for stmt in root.stmts() {
+            let (name, entry) = match stmt {
+                ast::Stmt::CreateFunctionStmt(create)
+                    if create.scope_kind() == Some(Scope::Public) =>
+                {
+                    let Some(mut declared) = create.name_path().and_then(|p| p.names()) else {
+                        continue;
+                    };
+                    let Some(name) = declared.pop().filter(|_| declared.is_empty()) else {
+                        continue;
+                    };
+                    let entry = module
+                        .family
+                        .and_then(|family| reference(&create, family, &format!("{path}.{name}")));
+                    (name, entry)
+                }
+                ast::Stmt::CreateComponentStmt(create)
+                    if create.scope_kind() == Some(Scope::Public) =>
+                {
+                    let Some(mut declared) = create.name_path().and_then(|p| p.names()) else {
+                        continue;
+                    };
+                    let Some(name) = declared.pop().filter(|_| declared.is_empty()) else {
+                        continue;
+                    };
+                    let entry = component_reference(&create, &format!("{path}.{name}"));
+                    (name, entry)
+                }
+                _ => continue,
+            };
             let bound_by_prelude = bound.iter().any(|bound| {
                 same_path(&bound.item.module, &names) && bound.item.name.eq_ignore_ascii_case(&name)
             });
-            if let (false, Some(family)) = (bound_by_prelude, module.family) {
-                functions.extend(reference(&create, family, &format!("{path}.{name}")));
+            if !bound_by_prelude {
+                functions.extend(entry);
             }
             reference_names.push(name);
         }
@@ -271,6 +309,104 @@ fn reference(create: &ast::CreateFunctionStmt, family: Family, name: &str) -> Op
     function = function.with_signature(signature, move |_| -> Result<Planned, CallError> {
         Err(CallError::call(format!(
             "{unplanned} is a function of the standard library, which the analysis plans from its body"
+        )))
+    });
+    for (query, result) in options.examples {
+        function = function.example(&query, &result);
+    }
+    Some(function)
+}
+
+/// The reference entry of the public component or tool that `create` declares, under `name`.
+fn component_reference(create: &ast::CreateComponentStmt, name: &str) -> Option<Function> {
+    let name = name.to_string();
+    let options = crate::data::function_options(create.options().as_ref(), &mut Vec::new());
+    let text = options.description.unwrap_or_default();
+    let (summary, description) = match text.find(". ") {
+        Some(end) => (&text[..=end], text[end + 2..].trim()),
+        None => (text.trim_end(), ""),
+    };
+    let reads_rows = create
+        .param_list()
+        .iter()
+        .flat_map(|list| list.parameters())
+        .any(|param| param.reads_rows());
+    let family = match create.is_tool() {
+        true => Family::Tool,
+        false => Family::Component,
+    };
+    let function = match reads_rows {
+        true => {
+            let mut function = Function::aggregate(&name, summary).without_where();
+            function.clauses.having = false;
+            function.clauses.over = Over::Forbidden;
+            function
+        }
+        false => Function::scalar(&name, summary),
+    };
+    let mut function = function.family(family).description(description);
+    let mut args = Vec::new();
+    let mut writes = Vec::new();
+    for parameter in create
+        .param_list()
+        .iter()
+        .flat_map(|list| list.parameters())
+    {
+        let param = parameter.name().and_then(|name| name.text())?;
+        let parameter_options = parameter.options();
+        let mut doc = (parameter_options.as_ref())
+            .and_then(crate::data::options_description)
+            .unwrap_or_default();
+        let default = parameter
+            .expr()
+            .map(|expr| expr.syntax().text().to_string());
+        if let Some(default) = &default {
+            doc = format!("{doc} When omitted, `{default}`.")
+                .trim()
+                .to_string();
+        }
+        function = function.param(&param, &doc);
+        let values = (parameter_options.as_ref())
+            .map(crate::data::options_values)
+            .unwrap_or_default();
+        let param_type = parameter.param_type()?;
+        let is_any = matches!(param_type, ast::ParamType::AnyType(_));
+        let ty = match param_type {
+            ast::ParamType::Type(ty) => type_text(ty.syntax()),
+            _ => "ANY".to_string(),
+        };
+        let accept = match values.is_empty() {
+            true => ty,
+            false => format!("ONEOF({})", values.join(", ")),
+        };
+        let mode = parameter.mode().map(|token| token.kind());
+        let is_target = matches!(
+            mode,
+            Some(avenger_sql_syntax::SyntaxKind::OUT_KW | avenger_sql_syntax::SyntaxKind::INOUT_KW)
+        );
+        let optional =
+            default.is_some() || (mode == Some(avenger_sql_syntax::SyntaxKind::OUT_KW) && !is_any);
+        writes.push(is_target);
+        let arg = format!("{param}: {accept}");
+        let comma = if args.is_empty() { "" } else { ", " };
+        args.push(match optional {
+            true => format!("[{comma}{arg}]"),
+            false => format!("{comma}{arg}"),
+        });
+    }
+    let declaration = format!("({}) -> CHART", args.concat());
+    let mut signature = Signature::parse(&declaration).ok()?;
+    for (arg, is_target) in signature.args.iter_mut().zip(writes) {
+        arg.writes = is_target;
+    }
+    let noun = match create.is_tool() {
+        true => "tool",
+        false => "component",
+    };
+    let unplanned = name.clone();
+    function = function.with_signature(signature, move |_| -> Result<Planned, CallError> {
+        Err(CallError::call(format!(
+            "{unplanned} is a {noun} of the standard library, which the analysis plans from its body"
         )))
     });
     for (query, result) in options.examples {

@@ -61,6 +61,8 @@ pub enum FamilyName {
     Googlesql,
     Mark,
     Widget,
+    Component,
+    Tool,
     Constructor,
     Transform,
     Composition,
@@ -72,6 +74,8 @@ impl FamilyName {
             FamilyName::Googlesql => Family::GoogleSql,
             FamilyName::Mark => Family::Mark,
             FamilyName::Widget => Family::Widget,
+            FamilyName::Component => Family::Component,
+            FamilyName::Tool => Family::Tool,
             FamilyName::Constructor => Family::Constructor,
             FamilyName::Transform => Family::Transform,
             FamilyName::Composition => Family::Composition,
@@ -226,7 +230,12 @@ fn module_page(library: &Library, module: &ModuleReference) -> Page {
         module.path, module.description, module.path
     );
     if !module.names.is_empty() {
-        markdown.push_str("\nIts public functions:\n\n");
+        let heading = match module.functions.first().map(|f| f.family) {
+            Some(Family::Tool) => "Its public tools",
+            Some(Family::Component) => "Its public components",
+            _ => "Its public functions",
+        };
+        markdown.push_str(&format!("\n{heading}:\n\n"));
     }
     for name in &module.names {
         let path = format!("{}.{name}", module.path);
@@ -557,6 +566,8 @@ fn entry_kind(entry: &Entry<'_>) -> &'static str {
     match function.family {
         Family::Mark => "mark",
         Family::Widget => "widget",
+        Family::Component => "component",
+        Family::Tool => "tool",
         Family::Composition => "composition",
         Family::Transform => "transform",
         Family::Constructor => "constructor",

@@ -5421,3 +5421,392 @@ FROM one_row
     );
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn standard_crosshair_tracks_hover_and_toggles_pin_on_click_and_escape() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "DECLARE cx FLOAT64;
+DECLARE cy FLOAT64;
+IMPORT MODULE avenger.tools;
+FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(50.0, 80.0)])
+|> EXTEND FORMAT('at %s %s', IFNULL(FORMAT('%.1f', cx), 'none'), IFNULL(FORMAT('%.1f', cy), 'none')) AS readout
+|> AGGREGATE vconcat(
+    mark_symbol(
+        x => a,
+        y => b,
+        tools => [tools.crosshair(&cx, &cy, id => 'inspect')],
+    ),
+    mark_text(
+        x => value(0.5),
+        y => value(0.5),
+        text => ANY_VALUE(readout),
+    ),
+) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let readout = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("at ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let mut seq = 0i64;
+    let pointer = |seq: &mut i64, ty: &str, x: Option<f64>, y: Option<f64>| {
+        *seq += 1;
+        Event {
+            ts: *seq * 16_667,
+            ty: ty.to_string(),
+            button: (ty == types::CLICK).then(|| "left".to_string()),
+            px: x.map(|_| 100.0),
+            py: y.map(|_| 100.0),
+            plot_marks: match (x, y) {
+                (Some(_), Some(_)) => vec![Some("inspect.probe".to_string())],
+                _ => Vec::new(),
+            },
+            inverted_texts: match (x, y) {
+                (Some(x), Some(y)) => vec![Some(format!("{x:?}")), Some(format!("{y:?}"))],
+                _ => Vec::new(),
+            },
+            ..Event::default()
+        }
+    };
+    let escape = |seq: &mut i64| {
+        *seq += 1;
+        Event {
+            ts: *seq * 16_667,
+            ty: types::KEY_PRESS.to_string(),
+            key: Some("Escape".to_string()),
+            focused: Some("inspect".to_string()),
+            ..Event::default()
+        }
+    };
+
+    // Initially inactive.
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at none none")
+    );
+    // Hover moves the crosshair live.
+    graph
+        .push(frame(&[pointer(
+            &mut seq,
+            types::CURSOR_MOVED,
+            Some(22.5),
+            Some(45.0),
+        )]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 22.5 45.0")
+    );
+    // Leaving the plot clears an unpinned crosshair.
+    graph
+        .push(frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at none none")
+    );
+    // Left click pins at the clicked coordinate; moving or leaving keeps the pin.
+    graph
+        .push(frame(&[pointer(
+            &mut seq,
+            types::CLICK,
+            Some(30.0),
+            Some(60.0),
+        )]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 30.0 60.0")
+    );
+    graph
+        .push(frame(&[pointer(
+            &mut seq,
+            types::CURSOR_MOVED,
+            Some(40.0),
+            Some(70.0),
+        )]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 30.0 60.0")
+    );
+    graph
+        .push(frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 30.0 60.0")
+    );
+    // Second left click unpins and resumes live hover.
+    graph
+        .push(frame(&[
+            pointer(&mut seq, types::CURSOR_MOVED, Some(15.0), Some(25.0)),
+            pointer(&mut seq, types::CLICK, Some(15.0), Some(25.0)),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 15.0 25.0")
+    );
+    graph
+        .push(frame(&[pointer(
+            &mut seq,
+            types::CURSOR_MOVED,
+            Some(18.0),
+            Some(28.0),
+        )]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 18.0 28.0")
+    );
+    // Pin again, then Escape unpins.
+    graph
+        .push(frame(&[pointer(
+            &mut seq,
+            types::CLICK,
+            Some(35.0),
+            Some(55.0),
+        )]))
+        .await
+        .unwrap();
+    graph
+        .push(frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 35.0 55.0")
+    );
+    graph.push(frame(&[escape(&mut seq)])).await.unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at none none")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn standard_playback_scrubs_steps_and_ticks_with_loop_and_auto_pause() {
+    use avenger_chart::events::{frame, types, Event};
+    let make_script = |options: &str| {
+        format!(
+            "DECLARE yr FLOAT64 DEFAULT 10;
+IMPORT MODULE avenger.controls;
+FROM UNNEST([10.0, 30.0]) AS col_yr
+|> EXTEND FORMAT('yr %.1f', yr) AS shown
+|> AGGREGATE vconcat(
+    controls.playback(&yr, col_yr, {options}, id => 'play'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(shown)),
+) AS chart"
+        )
+    };
+    let read_yr = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("yr ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let make_events = |domain: [f64; 2]| {
+        let seq = 0i64;
+        let domains = move || {
+            let d = domain.map(|end| Some(format!("{end:?}"))).to_vec();
+            (vec![Some("play.track".to_string())], vec![Some(d), None])
+        };
+        let click = move |seq: &mut i64, mark: &str| {
+            *seq += 1;
+            let (domain_marks, domain_texts) = domains();
+            Event {
+                ts: *seq * 16_667,
+                ty: types::CLICK.to_string(),
+                button: Some("left".to_string()),
+                px: Some(50.0),
+                py: Some(20.0),
+                mark_id: Some(format!("play.{mark}")),
+                instance: Some(0),
+                plot_marks: vec![Some("play.track".to_string())],
+                inverted_texts: vec![Some("10.0".to_string()), Some("0.5".to_string())],
+                domain_marks,
+                domain_texts,
+                ..Event::default()
+            }
+        };
+        (seq, click)
+    };
+
+    // 1) Looping playback with column-fitted domain (no explicit `domain` argument).
+    let (_root, project) = one_partition().await;
+    let text = make_script("step => 5, every => 200, loop => TRUE");
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let (mut seq, click) = make_events([10.0, 30.0]);
+    let domains = || {
+        let d = [10.0_f64, 30.0]
+            .map(|end| Some(format!("{end:?}")))
+            .to_vec();
+        (vec![Some("play.track".to_string())], vec![Some(d), None])
+    };
+    let key = |seq: &mut i64, name: &str| {
+        *seq += 1;
+        let (domain_marks, domain_texts) = domains();
+        Event {
+            ts: *seq * 16_667,
+            ty: types::KEY_PRESS.to_string(),
+            key: Some(name.to_string()),
+            focused: Some("play".to_string()),
+            domain_marks,
+            domain_texts,
+            ..Event::default()
+        }
+    };
+    let track_event = |seq: &mut i64, ty: &str, x: f64, mark: Option<&str>| {
+        *seq += 1;
+        let (domain_marks, domain_texts) = domains();
+        Event {
+            ts: *seq * 16_667,
+            ty: ty.to_string(),
+            button: (ty != types::CURSOR_MOVED).then(|| "left".to_string()),
+            px: Some(80.0),
+            py: Some(20.0),
+            mark_id: mark.map(|m| format!("play.{m}")),
+            instance: mark.map(|_| 0),
+            plot_marks: vec![Some("play.track".to_string())],
+            inverted_texts: vec![Some(format!("{x:?}")), Some("0.5".to_string())],
+            domain_marks,
+            domain_texts,
+            ..Event::default()
+        }
+    };
+
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 10.0")
+    );
+    // Timer is disabled while paused.
+    assert!(!tick(&graph, 500).await);
+    // Step buttons move by `step`.
+    graph.push(frame(&[click(&mut seq, "next")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 15.0")
+    );
+    graph.push(frame(&[click(&mut seq, "prev")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 10.0")
+    );
+    // Play arms the timer on the next host frame; subsequent ticks advance and wrap past 30 back to 10.
+    graph.push(frame(&[click(&mut seq, "play")])).await.unwrap();
+    assert!(!tick(&graph, 1000).await);
+    let expected = ["yr 15.0", "yr 20.0", "yr 25.0", "yr 30.0", "yr 10.0"];
+    for (i, want) in expected.iter().enumerate() {
+        assert!(tick(&graph, 1000 + (i as u64 + 1) * 200).await);
+        assert_eq!(read_yr(first_chart(&graph).await).as_deref(), Some(*want));
+    }
+    // Space pauses playback.
+    graph.push(frame(&[key(&mut seq, " ")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 10.0")
+    );
+    assert!(!tick(&graph, 5000).await);
+    // Drag on track snaps to nearest step; Escape cancels drag.
+    graph
+        .push(frame(&[
+            track_event(&mut seq, types::MOUSE_DOWN, 22.0, Some("track")),
+            track_event(&mut seq, types::MOUSE_UP, 22.0, None),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 20.0")
+    );
+    graph
+        .push(frame(&[
+            track_event(&mut seq, types::MOUSE_DOWN, 29.0, Some("track")),
+            key(&mut seq, "Escape"),
+            track_event(&mut seq, types::MOUSE_UP, 29.0, None),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 20.0")
+    );
+    // Home / End / Arrow keys.
+    graph.push(frame(&[key(&mut seq, "End")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 30.0")
+    );
+    graph.push(frame(&[key(&mut seq, "Home")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 10.0")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+
+    // 2) Non-looping playback pauses at the end and restarts from `low` on the next Play click.
+    let text_once = make_script("step => 10, domain => [10.0, 30.0], every => 200, loop => FALSE");
+    let queries_once = [project.run_chart(CHART, &text_once).await.unwrap()];
+    let graph_once = ChartQuery::chart_graph_of(&queries_once).unwrap();
+    let (mut seq2, click2) = make_events([10.0, 30.0]);
+    graph_once
+        .push(frame(&[click2(&mut seq2, "play")]))
+        .await
+        .unwrap();
+    assert!(!tick(&graph_once, 100).await);
+    assert!(tick(&graph_once, 300).await);
+    assert_eq!(
+        read_yr(first_chart(&graph_once).await).as_deref(),
+        Some("yr 20.0")
+    );
+    assert!(tick(&graph_once, 500).await);
+    assert_eq!(
+        read_yr(first_chart(&graph_once).await).as_deref(),
+        Some("yr 30.0")
+    );
+    // Auto-paused at 30: timer no longer fires.
+    assert!(!tick(&graph_once, 900).await);
+    // Clicking Play while parked at 30 restarts at 10 and resumes playing.
+    graph_once
+        .push(frame(&[click2(&mut seq2, "play")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph_once).await).as_deref(),
+        Some("yr 10.0")
+    );
+    assert!(!tick(&graph_once, 1000).await);
+    assert!(tick(&graph_once, 1200).await);
+    assert_eq!(
+        read_yr(first_chart(&graph_once).await).as_deref(),
+        Some("yr 20.0")
+    );
+    assert_eq!(graph_once.fallbacks(), Vec::<String>::new());
+}

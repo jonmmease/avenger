@@ -64,13 +64,44 @@ impl References {
     }
 
     /// The references, with the tables that the texts of `modules`, the modules of the script's
-    /// imports as [`imported_modules`] finds them, name: a function, component, or tool of a
-    /// module reads them in the script's session, as a component reads `avenger.events`. The
-    /// range of such a reference is in the text of its module.
+    /// imports as [`imported_modules`] finds them, and any standard library modules that the
+    /// script or its modules import, name: a function, component, or tool of a module reads them
+    /// in the script's session, as a component reads `avenger.events`. The range of such a
+    /// reference is in the text of its module.
     pub fn with_module_tables(mut self, modules: &[(Vec<String>, String)]) -> References {
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        let mut pending: Vec<Vec<String>> = (self.modules.iter())
+            .filter(|reference| crate::library::standard::is_standard(&reference.names))
+            .map(|reference| reference.names.clone())
+            .collect();
         for (_, text) in modules {
             let parse = avenger_sql_syntax::parse_module(text);
-            self.tables.extend(references(&parse.syntax()).tables);
+            let refs = references(&parse.syntax());
+            self.tables.extend(refs.tables);
+            pending.extend(
+                refs.modules
+                    .into_iter()
+                    .filter(|reference| crate::library::standard::is_standard(&reference.names))
+                    .map(|reference| reference.names),
+            );
+        }
+        while let Some(names) = pending.pop() {
+            if seen.iter().any(|path| same_path(path, &names)) {
+                continue;
+            }
+            let Some(text) = crate::library::standard::text(&names) else {
+                continue;
+            };
+            seen.push(names);
+            let parse = avenger_sql_syntax::parse_module(&text);
+            let refs = references(&parse.syntax());
+            self.tables.extend(refs.tables);
+            pending.extend(
+                refs.modules
+                    .into_iter()
+                    .filter(|reference| crate::library::standard::is_standard(&reference.names))
+                    .map(|reference| reference.names),
+            );
         }
         self
     }

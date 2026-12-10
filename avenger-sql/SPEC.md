@@ -168,6 +168,28 @@ FROM penguins
    ) AS chart
 ```
 
+`avenger.tools` and `avenger.controls` hold standard plot tools and interactive controls, which a script reaches with an import:
+
+- `avenger.tools.crosshair(&x, &y, axes => 'xy', pin => TRUE, readout => TRUE, format => '%.2f', ...)` is a plot tool for `tools => [...]` that draws hover hairlines and edge readouts across a plot without fitting its scales. Left-clicking the plot toggles pinning the crosshair in place (solid hairlines); pressing Escape unpins it. Its `OUT` targets `x` and `y` are optional, so both `crosshair()` and `crosshair(&cx, &cy)` work. `avenger docs avenger.tools` lists the module's tools.
+- `avenger.controls.playback(&v, col, step => NULL, domain => NULL, every => 250, loop => TRUE, title => NULL, readout => TRUE, width => 320)` is a component for `controls => [...]` (or standalone) that draws play/pause, previous/next step buttons, and a draggable timeline scrubber that animates a numeric variable on a schedule. Space toggles playback, Left/Right/Up/Down step by `step`, PageUp/PageDown jump by ten steps, Home/End jump to the bounds, and Escape cancels a drag. When `loop` is `FALSE`, playback pauses at the end and Play restarts from the start. `avenger docs avenger.controls` lists the module's components.
+
+```sql
+DECLARE max_mass FLOAT64 DEFAULT 5000.0;
+DECLARE cx FLOAT64;
+DECLARE cy FLOAT64;
+IMPORT MODULE avenger.tools.crosshair;
+IMPORT MODULE avenger.controls.playback;
+
+FROM penguins
+|> WHERE body_mass_g <= max_mass
+|> AGGREGATE mark_symbol(
+    x => bill_length_mm,
+    y => flipper_length_mm,
+    tools => [crosshair(&cx, &cy)],
+    controls => [playback(&max_mass, body_mass_g, step => 250, title => 'Max body mass (g)')],
+   ) AS chart
+```
+
 ## Trailing commas
 
 Every comma-separated list takes a comma after its last item, whether GoogleSQL takes one or not: call arguments, `IN (...)`, arrays, struct fields and values, column lists, `GROUP BY`, `PARTITION BY`, `ORDER BY`, `OPTIONS`, parameters, and the lists of every pipe operator.

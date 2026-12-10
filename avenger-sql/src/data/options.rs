@@ -77,6 +77,9 @@ pub enum OptionPlace {
     /// The options of a parameter of a function: the `OPTIONS (...)` of a parameter of a
     /// `CREATE FUNCTION`.
     Parameter,
+    /// The options of a component or tool: the `OPTIONS (...)` of a `CREATE COMPONENT` or
+    /// `CREATE TOOL`.
+    Component,
 }
 
 /// The places of `description`: every definition that a reader describes.
@@ -89,6 +92,7 @@ const DESCRIBED: &[OptionPlace] = &[
     OptionPlace::Selection,
     OptionPlace::Constant,
     OptionPlace::Parameter,
+    OptionPlace::Component,
 ];
 
 /// An option of files or of a table, in a data script.
@@ -278,7 +282,7 @@ pub const FILE_OPTIONS: &[FileOption] = &[
         name: "examples",
         ty: OptionType::Examples,
         required: false,
-        places: &[OptionPlace::Function],
+        places: &[OptionPlace::Function, OptionPlace::Component],
         formats: &[],
         meaning: "Examples of calls of the function, each a pair of a query and its result, as `[('FROM UNNEST([1, 2]) AS x |> SELECT twice(x) AS y', 'y\\n2\\n4')]`. The result is a line of the column names, then a line for each row, with values separated by ` | `. The example of a scalar function can be an expression and its value.",
         values: &[],
@@ -542,6 +546,7 @@ pub fn option_places(list: &SyntaxNode) -> Option<&'static [OptionPlace]> {
         }
         (OPTIONS, MODULE_STMT) => &[OptionPlace::Module],
         (OPTIONS, PARAMETER) => &[OptionPlace::Parameter],
+        (OPTIONS, CREATE_COMPONENT_STMT) => &[OptionPlace::Component],
         (OPTIONS, CREATE_CONSTANT_STMT) => &[OptionPlace::Constant],
         (OPTIONS, DECLARE_STMT) => {
             match ast::DeclareStmt::cast(parent).is_some_and(|d| declares_selection(&d)) {

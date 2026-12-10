@@ -1,0 +1,148 @@
+MODULE avenger.tools OPTIONS (description = 'Interactive tools that draw over a plot through `tools => [...]`, such as crosshairs.');
+
+CREATE PUBLIC TOOL crosshair(
+  OUT x FLOAT64
+    OPTIONS (description = 'The active x coordinate in data units: the pinned coordinate while pinned, otherwise the hovered coordinate, or `NULL` when inactive.'),
+  OUT y FLOAT64
+    OPTIONS (description = 'The active y coordinate in data units: the pinned coordinate while pinned, otherwise the hovered coordinate, or `NULL` when inactive.'),
+  axes STRING DEFAULT 'xy' NOT AGGREGATE
+    OPTIONS (
+      description = "Which hairlines to draw: `'xy'` for both, `'x'` for a vertical hairline only, or `'y'` for a horizontal hairline only.",
+      values = ['xy', 'x', 'y']),
+  pin BOOL DEFAULT TRUE NOT AGGREGATE
+    OPTIONS (description = 'Whether a left click toggles pinning the crosshair in place. While pinned, Escape unpins it.'),
+  readout BOOL DEFAULT TRUE NOT AGGREGATE
+    OPTIONS (description = 'Whether to draw coordinate readout labels at the plot edges.'),
+  format STRING DEFAULT '%.2f' NOT AGGREGATE
+    OPTIONS (description = 'The `FORMAT` pattern of the coordinate readouts.'),
+  stroke STRING DEFAULT '#6b7280' NOT AGGREGATE
+    OPTIONS (description = 'The stroke color of the hover hairlines.'),
+  pinned_stroke STRING DEFAULT '#296bd9' NOT AGGREGATE
+    OPTIONS (description = 'The stroke color of the pinned hairlines.'),
+  stroke_width FLOAT64 DEFAULT 1.0 NOT AGGREGATE
+    OPTIONS (description = 'The width of the hairlines in pixels.'),
+  stroke_dasharray STRING DEFAULT '4 4' NOT AGGREGATE
+    OPTIONS (description = 'The dash pattern of the hover hairlines, as space-separated lengths in pixels. Pinned hairlines draw solid.')
+)
+OPTIONS (
+  focusable = TRUE,
+  focus_ring = FALSE,
+  description = 'Draws hover and click-to-pin hairlines across a plot and writes the active data coordinates to `x` and `y`.'
+)
+BEGIN
+  DECLARE pinned BOOL DEFAULT FALSE;
+
+  SET (x, y, pinned) = (
+    FROM one_row
+    |> LEFT JOIN (
+      -- Left clicks on the plot since the latest Escape toggle pinning on and off.
+      FROM avenger.events
+      |> WHERE pin AND (
+        (type = 'click' AND button = 'left'
+          AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL)
+        OR (type = 'key_press' AND key = 'Escape')
+      )
+      |> EXTEND MAX(IF(type = 'key_press', seq, 0)) OVER () AS cleared_at
+      |> WHERE type = 'click' AND seq > cleared_at
+      |> EXTEND
+        ROW_NUMBER() OVER (ORDER BY seq DESC) AS rn,
+        COUNT(*) OVER () AS clicks
+      |> WHERE rn = 1 AND MOD(clicks, 2) = 1
+      |> SELECT inverted.probe.x AS px, inverted.probe.y AS py, TRUE AS is_pinned
+    ) AS p ON TRUE
+    |> LEFT JOIN (
+      -- The latest pointer move over the plot, cleared when the pointer leaves.
+      FROM avenger.events
+      |> WHERE type IN ('cursor_moved', 'cursor_left')
+      |> ORDER BY seq DESC
+      |> LIMIT 1
+      |> WHERE type = 'cursor_moved'
+        AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL
+      |> SELECT inverted.probe.x AS hx, inverted.probe.y AS hy
+    ) AS h ON TRUE
+    |> SELECT AS STRUCT
+      IF(IFNULL(is_pinned, FALSE), px, hx),
+      IF(IFNULL(is_pinned, FALSE), py, hy),
+      IFNULL(is_pinned, FALSE)
+  );
+
+  FROM (
+    -- A hidden zero-row anchor layer that binds `inverted.probe` to the host plot's scales.
+    FROM one_row
+    |> WHERE FALSE
+    |> AGGREGATE mark_symbol(
+      x => 0.0,
+      y => 0.0,
+      opacity => 0,
+      interactive => FALSE,
+      id => 'probe',
+    ) AS probe
+  ) CROSS JOIN (
+    FROM one_row
+    |> WHERE x IS NOT NULL AND axes IN ('xy', 'x')
+    |> AGGREGATE mark_rule(
+      x => x,
+      stroke => value(IF(pinned, pinned_stroke, stroke)),
+      stroke_width => value(stroke_width),
+      stroke_dasharray => value(IF(pinned, '', stroke_dasharray)),
+      interactive => FALSE,
+      id => 'vline',
+    ) AS vline
+  ) CROSS JOIN (
+    FROM one_row
+    |> WHERE y IS NOT NULL AND axes IN ('xy', 'y')
+    |> AGGREGATE mark_rule(
+      y => y,
+      stroke => value(IF(pinned, pinned_stroke, stroke)),
+      stroke_width => value(stroke_width),
+      stroke_dasharray => value(IF(pinned, '', stroke_dasharray)),
+      interactive => FALSE,
+      id => 'hline',
+    ) AS hline
+  ) CROSS JOIN (
+    FROM one_row
+    |> WHERE x IS NOT NULL AND y IS NOT NULL AND axes = 'xy'
+    |> AGGREGATE mark_symbol(
+      x => x,
+      y => y,
+      size => 36,
+      fill => value(IF(pinned, pinned_stroke, 'white')),
+      fill_opacity => 1,
+      stroke => value(IF(pinned, pinned_stroke, stroke)),
+      stroke_width => value(GREATEST(1.5, stroke_width)),
+      interactive => FALSE,
+      id => 'dot',
+    ) AS dot
+  ) CROSS JOIN (
+    FROM one_row
+    |> WHERE readout AND x IS NOT NULL AND axes IN ('xy', 'x')
+    |> SELECT x, FORMAT(format, x) AS label
+    |> AGGREGATE mark_text(
+      x => x,
+      y => value(0.02),
+      text => label,
+      fill => value(IF(pinned, pinned_stroke, stroke)),
+      align => 'center',
+      baseline => 'bottom',
+      size => 11,
+      interactive => FALSE,
+      id => 'x_label',
+    ) AS x_label
+  ) CROSS JOIN (
+    FROM one_row
+    |> WHERE readout AND y IS NOT NULL AND axes IN ('xy', 'y')
+    |> SELECT y, FORMAT(format, y) AS label
+    |> AGGREGATE mark_text(
+      x => value(0.02),
+      y => y,
+      text => label,
+      fill => value(IF(pinned, pinned_stroke, stroke)),
+      align => 'left',
+      baseline => 'middle',
+      size => 11,
+      interactive => FALSE,
+      id => 'y_label',
+    ) AS y_label
+  )
+  |> SELECT layer(probe, vline, hline, dot, x_label, y_label);
+END;
