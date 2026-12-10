@@ -1210,8 +1210,26 @@ impl Document {
         else {
             return false;
         };
+        let is_plot_host = function.family == Family::Mark
+            || (function.family == Family::Composition && function.name == "layer");
+        if is_plot_host && param.eq_ignore_ascii_case("controls") {
+            self.push_widgets(items);
+            return true;
+        }
         self.push_constructors(function, &param, true, items);
         true
+    }
+
+    /// The built-in widgets (`slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`).
+    fn push_widgets(&self, items: &mut Items) {
+        for function in self.library.functions() {
+            if function.family != Family::Widget {
+                continue;
+            }
+            let mut item = self.function_item(function);
+            item.sort = sort(rank::ARGUMENT, &function.name);
+            items.push(item);
+        }
     }
 
     /// The constructors that `param` of `function` takes under the names that the parameter gives

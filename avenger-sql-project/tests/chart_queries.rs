@@ -844,7 +844,7 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "a widget of a layer",
         "FROM events |> WHERE brush |> AGGREGATE layer(mark_bar(x => k, y => SUM(v)), \
-         range_slider(&brush, v, domain => [0, 10], id => 'values')) AS chart",
+         controls => [range_slider(&brush, v, domain => [0, 10], id => 'values')]) AS chart",
         false,
     ),
     (
@@ -893,7 +893,7 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
         "DECLARE bins INT64 DEFAULT 4;\n\
          FROM events |> WHERE brush \
          |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-         slider(&bins, domain => [2, 10], step => 2)) AS chart",
+         controls => [slider(&bins, domain => [2, 10], step => 2)]) AS chart",
         true,
     ),
 ];
@@ -1656,7 +1656,7 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
     let text = "DECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 4;\n\
                 FROM events |> WHERE brush \
                 |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-                slider(&bins, domain => [2, 10], step => 2)) AS chart";
+                controls => [slider(&bins, domain => [2, 10], step => 2)]) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     for bake in 0..2 {

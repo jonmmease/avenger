@@ -74,6 +74,16 @@ pub(crate) struct PrintedCall {
     /// The call's `WHERE` modifier and its condition, which a pipe `WHERE` before the stages
     /// prints.
     pub condition: Option<(TextRange, TextRange)>,
+    /// The call's inline `controls => [...]` argument, when non-empty: the range of the named
+    /// argument to omit inside the lifted branch and the ranges of its control elements to wrap
+    /// with `layer(...)` outside the branch.
+    pub controls: Option<PrintedControls>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PrintedControls {
+    pub arg: TextRange,
+    pub elements: Vec<TextRange>,
 }
 
 /// A channel value, inside its channel function and `datum` or `value`, the name of its column,
@@ -335,9 +345,16 @@ pub(crate) fn aggregates(
     let mut found: Vec<TextRange> = Vec::new();
     for node in expr.syntax().descendants() {
         let range = node.text_range();
-        if calls.iter().any(|call| call.range.contains_range(range))
-            || found.iter().any(|outer| outer.contains_range(range))
-        {
+        let in_lifted = calls.iter().any(|call| {
+            call.range.contains_range(range)
+                && !call.controls.as_ref().is_some_and(|controls| {
+                    controls
+                        .elements
+                        .iter()
+                        .any(|elem| elem.contains_range(range))
+                })
+        });
+        if in_lifted || found.iter().any(|outer| outer.contains_range(range)) {
             continue;
         }
         let Some(call) = ast::CallExpr::cast(node) else {
@@ -405,6 +422,8 @@ struct Writer<'t> {
     /// The ranges whose replacements hold a channel's column and the title after it, which a
     /// call's layout writes as two arguments: the column, and the title.
     titled: Vec<(TextRange, String, String)>,
+    /// Argument ranges omitted when printing a lifted call inside its branch (e.g., `controls`).
+    dropped: Vec<TextRange>,
 }
 
 impl Writer<'_> {
@@ -562,6 +581,9 @@ impl PrintedCall {
         if let Some((clause, condition)) = self.condition {
             stages.push(format!("|> WHERE {}", one_line(&writer.at(condition))));
             writer.replace(clause, String::new());
+        }
+        if let Some(controls) = &self.controls {
+            writer.dropped.push(controls.arg);
         }
         let mut extended: Vec<String> = Vec::new();
         let by_size = |kind: PartKind| {
@@ -780,6 +802,9 @@ impl Writer<'_> {
             }
             let mut items = Vec::new();
             for argument in list.arguments() {
+                if self.dropped.contains(&argument.syntax().text_range()) {
+                    continue;
+                }
                 let item = match &argument {
                     ast::Argument::Arg(arg) => arg.expr().map(|expr| (String::new(), expr)),
                     ast::Argument::NamedArg(named) => (named.name_ref().zip(named.expr()))
@@ -920,11 +945,13 @@ impl LiftedOperator {
         // One item that is one lifted call plans as its stages alone.
         if let [item] = self.items.as_slice() {
             if let [call] = item.calls.as_slice() {
-                if call.range == item.range && item.aggregates.is_empty() {
+                if call.range == item.range && item.aggregates.is_empty() && call.controls.is_none()
+                {
                     let mut writer = Writer {
                         text,
                         replaced: Vec::new(),
                         titled: Vec::new(),
+                        dropped: Vec::new(),
                     };
                     let (stages, mark) = call.stages(&mut writer, &groups, &names, &indent, root);
                     let mut out: Vec<String> = stages;
@@ -943,6 +970,7 @@ impl LiftedOperator {
             text,
             replaced: Vec::new(),
             titled: Vec::new(),
+            dropped: Vec::new(),
         };
         let mut base: Vec<String> = Vec::new();
         let mut branches: Vec<String> = Vec::new();
@@ -960,6 +988,7 @@ impl LiftedOperator {
                     text,
                     replaced: Vec::new(),
                     titled: Vec::new(),
+                    dropped: Vec::new(),
                 };
                 let (stages, mark) = call.stages(&mut branch, &groups, &names, &inner, root);
                 let mut lines = vec![input.clone()];
@@ -990,7 +1019,18 @@ impl LiftedOperator {
                     }
                 };
                 branches.push(join);
-                writer.replace(call.range, format!("{alias}.__mark"));
+                let replacement = match &call.controls {
+                    Some(controls) => {
+                        let items: Vec<String> = controls
+                            .elements
+                            .iter()
+                            .map(|elem| writer.at(*elem))
+                            .collect();
+                        format!("layer({alias}.__mark, controls => [{}])", items.join(", "))
+                    }
+                    None => format!("{alias}.__mark"),
+                };
+                writer.replace(call.range, replacement);
             }
         }
         if base.is_empty() && names.is_empty() {

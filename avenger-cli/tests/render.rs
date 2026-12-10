@@ -146,9 +146,10 @@ fn a_chart_of_widgets_renders_at_its_natural_size() {
     write("plain", plot);
     write(
         "attached",
-        "DECLARE f SELECTION;\n\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE layer(\n    \
-         mark_symbol(x => Horsepower, y => Miles_per_Gallon),\n    \
-         slider(&f, Cylinders, domain => [3, 8], comparison => 'at_least'),\n   ) AS chart\n",
+        "DECLARE f SELECTION;\n\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE mark_symbol(\n    \
+         x => Horsepower,\n    \
+         y => Miles_per_Gallon,\n    \
+         controls => [slider(&f, Cylinders, domain => [3, 8], comparison => 'at_least')],\n   ) AS chart\n",
     );
     let size = |name: &str| -> [f32; 2] {
         let chart = format!("charts/{name}.av.sql");

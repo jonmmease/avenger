@@ -757,6 +757,7 @@ impl Pass<'_> {
                 let expr = condition.expr()?;
                 Some((condition.syntax().text_range(), expr.syntax().text_range()))
             }),
+            controls: None,
         };
         self.liftings.push(Lifting {
             mark: mark.clone(),

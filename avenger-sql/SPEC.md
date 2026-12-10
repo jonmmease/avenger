@@ -277,16 +277,19 @@ FROM penguins
 - A widget of a variable takes a column, to whose values it fits its domain, as `slider(&min_hp, horsepower)`, or a `domain`, as `slider(&bins, domain => [5, 50], step => 5)`, and not both. `checkbox(&show_trend)` takes its target alone. Such a widget writes no clause, so it takes no `comparison`, `selection_field`, or `value`, and a slider without a `step` moves continuously. Without a `title`, its title is the name of the variable.
 - The variable of a widget starts from its `DEFAULT`, which can be a query, and an image draws the widget at that value. A first value outside the domain is no error: a slider extends its extent to hold it, and a radio group draws no chosen item. Only the variable of a `radio` can lack a `DEFAULT`: it starts as `NULL`, with no chosen item.
 - One widget sets a variable. `SET` can't assign the variable, before the widget or after it, and two widgets of different ids on one variable are an error, so the calls that show the widget in two cells of a document take one `id`. A `SET` of another variable can read the variable, and is computed again when the widget moves, as is each query that reads either. A `DEFAULT` that reads it keeps the value from the widget's first value. A window of `avenger view` runs the graph of its chart again with the widget's value, and so does a Quarto page, for the charts of every cell of its document.
-- A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. `layer` moves a widget into the guide area of the plot of its marks, with the plot's legends, on the side of its `orient`, whatever the order of its arguments. A `layer` of widgets alone is an error, since no plot holds them. A facet or a concat of the charts of such a layer, as `|> AGGREGATE layer(mark_symbol(...), range_slider(&f, body_mass_g)) AS chart GROUP BY island |> AGGREGATE facet_wrap(chart, island)`, draws one widget for its plots, whose domain fits the rows of every group and whose clause tests the rows of them all. A widget in a cell of its own stands once: a concat of the charts of groups that each hold such a cell is an error, so write the widget once, beside the concat.
+- A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. `controls => [...]` on a mark or a `layer` moves each widget into the guide area of the plot, with the plot's legends, on the side of its `orient`. A `layer` with only `controls` and no mark is an error, since no plot holds them. A facet or a concat of the charts of such a plot, as `|> AGGREGATE mark_symbol(..., controls => [range_slider(&f, body_mass_g)]) AS chart GROUP BY island |> AGGREGATE facet_wrap(chart, island)`, draws one widget for its plots, whose domain fits the rows of every group and whose clause tests the rows of them all. A widget in a cell of its own stands once: a concat of the charts of groups that each hold such a cell is an error, so write the widget once, beside the concat.
 
 ```sql
 DECLARE f SELECTION;
 
 FROM penguins
 |> WHERE f
-|> AGGREGATE layer(
-    mark_symbol(x => bill_length_mm, y => bill_depth_mm),
-    slider(&f, body_mass_g, domain => [2000, 7000], comparison => 'at_least'),
+|> AGGREGATE mark_symbol(
+    x => bill_length_mm,
+    y => bill_depth_mm,
+    controls => [
+        slider(&f, body_mass_g, domain => [2000, 7000], comparison => 'at_least'),
+    ],
    ) AS chart
 ```
 

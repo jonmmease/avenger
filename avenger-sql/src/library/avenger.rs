@@ -82,6 +82,24 @@ const ORDER_NOTE: &str = "The `ORDER BY` of the call orders the charts, as in \
 const COORD_DOC: &str =
     "The options of the plot's coordinate system, such as `polar(inner_radius => 0.5)`.";
 
+/// The names and doc of the `tools` and `controls` parameters on marks and `layer`.
+pub(crate) const TOOLS: &str = "tools";
+pub(crate) const CONTROLS: &str = "controls";
+const CONTROLS_DOC: &str =
+    "An array of widgets that draw as controls beside the plot, on the side of each control's \
+     `orient`, as `controls => [slider(&v, col, orient => 'top')]`.";
+
+/// Wraps `base` and `overlays` in a scalar `layer` call with all plot options left unset so
+/// `base`'s own plot options apply.
+pub(crate) fn layer_call(base: Expr, overlays: Vec<Expr>) -> Expr {
+    let spec = avenger_chart::functions::composition("layer").expect("layer composition");
+    let udf = ScalarUDF::new_from_impl(CombineFunction::new(spec));
+    let mut args: Vec<Expr> = (0..spec.params.len()).map(|_| null()).collect();
+    args.push(base);
+    args.extend(overlays);
+    udf.call(args)
+}
+
 pub(super) fn functions() -> Vec<Function> {
     let mut functions = Vec::new();
     for mark in marks() {
@@ -108,15 +126,23 @@ pub(super) fn functions() -> Vec<Function> {
         }
         function = function.chart_param(COORD, COORD_DOC, coord_takes(mark.coord));
         args.push(any(COORD, false));
+        function = function.param(CONTROLS, CONTROLS_DOC);
+        args.push(FormArg {
+            named_only: true,
+            ..arg(CONTROLS, Accept::Value(Ty::Any), false)
+        });
+        let mark_params = args.len() - 1;
         let signature = Signature {
             args,
             result: Ty::Chart,
             vars: Vec::new(),
         };
         functions.push(function.with_signature(signature, move |call| {
+            let mut values = call.values();
+            values.truncate(mark_params);
             Ok(Planned::Aggregate {
                 func: udaf.clone(),
-                args: positional(call.values()),
+                args: positional(values),
                 filter: None,
                 result: None,
             })
@@ -1046,14 +1072,24 @@ fn scalar_composition(spec: &'static Composition) -> Function {
             ..arg(param.name, ty_of(param.accepts), false)
         });
     }
+    if spec.name == "layer" {
+        function = function.param(CONTROLS, CONTROLS_DOC);
+        args.push(FormArg {
+            named_only: true,
+            ..arg(CONTROLS, Accept::Value(Ty::Any), false)
+        });
+    }
+    let option_count = spec.params.len();
     let signature = Signature {
         args,
         result: Ty::Chart,
         vars: Vec::new(),
     };
     function.with_signature(signature, move |call| {
-        // The options, one for each parameter, then the charts, as the function reads them.
-        let options = (call.values().into_iter().skip(1)).map(|value| value.unwrap_or_else(null));
+        // The options, one for each parameter of `spec`, then the charts, as the function reads
+        // them (`controls` is lowered into additional charts before planning).
+        let options = (call.values().into_iter().skip(1).take(option_count))
+            .map(|value| value.unwrap_or_else(null));
         Ok(udf.call(options.chain(call.rest()).collect()))
     })
 }

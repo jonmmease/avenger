@@ -506,27 +506,36 @@ FROM penguins |> AGGREGATE radio(&f, island) AS chart";
     );
 }
 
-/// A layer of a mark whose channels aggregate, between two widgets.
+/// A mark whose channels aggregate, with two widgets attached as controls.
 const LIFTED: &str = "DECLARE f SELECTION;
 FROM penguins
 |> AGGREGATE layer(
-    range_slider(&f, body_mass_g),
     mark_bar(x => species, y => COUNT(*)),
-    checkboxes(&f, island),
+    controls => [
+        range_slider(&f, body_mass_g),
+        checkboxes(&f, island),
+    ],
    ) AS chart";
 
 #[tokio::test]
 async fn layer_moves_a_widget_into_its_plot() {
     let mark = "mark_symbol(x => bill_length_mm, y => bill_depth_mm)";
     let slider = "range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass')";
-    for (first, second) in [(mark, slider), (slider, mark)] {
-        let chart = chart(&format!(
+    for query in [
+        format!(
             "DECLARE f SELECTION;
 FROM penguins
 |> WHERE f
-|> AGGREGATE layer({first}, {second}) AS chart"
-        ))
-        .await;
+|> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, controls => [{slider}]) AS chart"
+        ),
+        format!(
+            "DECLARE f SELECTION;
+FROM penguins
+|> WHERE f
+|> AGGREGATE layer({mark}, controls => [{slider}]) AS chart"
+        ),
+    ] {
+        let chart = chart(&query).await;
         let widgets = plot_widgets(&chart);
         assert_eq!(widgets.len(), 1);
         assert_eq!(widgets[0].id, "mass");
@@ -534,7 +543,7 @@ FROM penguins
         assert_eq!(explicit_values(&chart, &widgets[0]), ["2000.0", "7000.0"]);
         assert_eq!(chart.selections().len(), 1);
     }
-    // A mark whose channels aggregate plans as a branch, beside the widgets of its layer, which
+    // A mark whose channels aggregate plans as a branch, beside the widgets of its controls, which
     // summarize the rows of the operator's input.
     let chart = chart(LIFTED).await;
     let widgets = plot_widgets(&chart);
@@ -545,6 +554,24 @@ FROM penguins
         summary_values(&chart, &widgets[1]),
         ["Biscoe", "Dream", "Torgersen"]
     );
+    // Also works when `controls => [...]` is written directly on a lifted mark, including lift().
+    let lifted_on_mark_sql = "DECLARE f SELECTION;
+FROM penguins
+|> AGGREGATE mark_bar(
+    x => species,
+    y => COUNT(*),
+    controls => [
+        range_slider(&f, body_mass_g),
+        checkboxes(&f, island),
+    ],
+   ) AS chart";
+    let lifted_on_mark = self::chart(lifted_on_mark_sql).await;
+    assert_eq!(plot_widgets(&lifted_on_mark), widgets);
+    let lifted_on_mark_printed = avenger_sql::lift(&pass::session(), lifted_on_mark_sql)
+        .await
+        .unwrap();
+    let reprinted = self::chart(&lifted_on_mark_printed.text).await;
+    assert_eq!(plot_widgets(&reprinted), widgets);
     // The script that the branch plans holds the widgets as items of its `AGGREGATE`, and builds
     // the same widgets.
     let lifted = avenger_sql::lift(&pass::session(), LIFTED).await.unwrap();
@@ -576,10 +603,43 @@ async fn a_layer_of_widgets_alone_has_no_plot() {
 FROM penguins
 |> AGGREGATE layer(range_slider(&f, body_mass_g), checkboxes(&f, species)) AS chart";
     let errors = pass::errors(text);
+    assert_eq!(
+        errors,
+        [
+            (
+                "`range_slider(...)` is a control, not a layer of a plot, so it does not go as a positional argument of `layer`".to_string(),
+                "range_slider(&f, body_mass_g)".to_string(),
+            ),
+            (
+                "`checkboxes(...)` is a control, not a layer of a plot, so it does not go as a positional argument of `layer`".to_string(),
+                "checkboxes(&f, species)".to_string(),
+            ),
+        ]
+    );
+    let text = "DECLARE f SELECTION;
+FROM penguins
+|> AGGREGATE layer(controls => [range_slider(&f, body_mass_g), checkboxes(&f, species)]) AS chart";
+    let errors = pass::errors(text);
     assert!(
         errors.iter().any(|(message, at)| message
-            .contains("its charts are only widgets, so no plot holds them")
-            && at == "layer(range_slider(&f, body_mass_g), checkboxes(&f, species))"),
+            .contains("a `layer` with only `controls` has no plot that holds them")
+            && at == "layer(controls => [range_slider(&f, body_mass_g), checkboxes(&f, species)])"),
+        "{errors:?}"
+    );
+    // Duplicate `controls => [...]` is rejected.
+    let dup = "DECLARE f SELECTION;
+FROM penguins
+|> AGGREGATE mark_symbol(
+    x => bill_length_mm,
+    y => bill_depth_mm,
+    controls => [range_slider(&f, body_mass_g, id => 'a')],
+    controls => [checkboxes(&f, species, id => 'b')],
+   ) AS chart";
+    let errors = pass::errors(dup);
+    assert!(
+        errors
+            .iter()
+            .any(|(message, _)| message.contains("Duplicate named argument: controls")),
         "{errors:?}"
     );
     // The aggregate of charts that are only widgets fails where it composes them.
@@ -598,10 +658,13 @@ FROM penguins
     let error = run_error(
         "DECLARE f SELECTION;
 FROM penguins
-|> AGGREGATE layer(
-    mark_symbol(x => bill_length_mm, y => bill_depth_mm),
-    range_slider(&f, body_mass_g, id => 'mass'),
-    range_slider(&f, body_mass_g, id => 'mass'),
+|> AGGREGATE mark_symbol(
+    x => bill_length_mm,
+    y => bill_depth_mm,
+    controls => [
+        range_slider(&f, body_mass_g, id => 'mass'),
+        range_slider(&f, body_mass_g, id => 'mass'),
+    ],
    ) AS chart",
     )
     .await;
@@ -615,7 +678,7 @@ FROM penguins
 FROM penguins
 |> AGGREGATE layer(
     hconcat(mark_symbol(x => bill_length_mm, y => bill_depth_mm)),
-    range_slider(&f, body_mass_g),
+    controls => [range_slider(&f, body_mass_g)],
    ) AS chart",
     )
     .await;
@@ -675,9 +738,10 @@ async fn a_widget_draws_in_one_place_of_its_chart() {
 FROM penguins
 |> AGGREGATE hconcat(
     range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass'),
-    layer(
-        mark_symbol(x => bill_length_mm, y => bill_depth_mm),
-        range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass'),
+    mark_symbol(
+        x => bill_length_mm,
+        y => bill_depth_mm,
+        controls => [range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass')],
     ),
    ) AS chart",
     )
@@ -706,13 +770,15 @@ FROM penguins
             "DECLARE f SELECTION;
 FROM penguins
 |> AGGREGATE hconcat(
-    layer(
-        mark_symbol(x => bill_length_mm, y => bill_depth_mm),
-        range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass'),
+    mark_symbol(
+        x => bill_length_mm,
+        y => bill_depth_mm,
+        controls => [range_slider(&f, body_mass_g, domain => [2000, 7000], id => 'mass')],
     ),
-    layer(
-        mark_symbol(x => bill_length_mm, y => flipper_length_mm),
-        range_slider(&f, body_mass_g, domain => {second}, id => 'mass'),
+    mark_symbol(
+        x => bill_length_mm,
+        y => flipper_length_mm,
+        controls => [range_slider(&f, body_mass_g, domain => {second}, id => 'mass')],
     ),
    ) AS chart"
         )
@@ -1164,7 +1230,7 @@ async fn a_widget_of_a_variable_composes_as_a_widget_of_a_selection_does() {
     let chart = self::chart(&format!(
         "DECLARE show_trend BOOL DEFAULT FALSE;
 {CARS}
-|> AGGREGATE layer(mark_symbol(x => horsepower, y => horsepower), checkbox(&show_trend)) AS chart"
+|> AGGREGATE mark_symbol(x => horsepower, y => horsepower, controls => [checkbox(&show_trend)]) AS chart"
     ))
     .await;
     let [widget] = plot_widgets(&chart) else {
@@ -1583,7 +1649,7 @@ async fn a_facet_of_a_layered_widget_draws_one_widget() {
         let chart = chart(&format!(
             "{declare}
 FROM penguins
-|> AGGREGATE layer({mark}, {widget}) AS chart GROUP BY island
+|> AGGREGATE layer({mark}, controls => [{widget}]) AS chart GROUP BY island
 |> AGGREGATE facet_wrap(chart, island) AS chart"
         ))
         .await;
@@ -1612,10 +1678,10 @@ async fn the_widgets_of_two_ids_in_two_plots_are_two_widgets() {
 DECLARE fb SELECTION;
 FROM penguins
 |> AGGREGATE hconcat(
-    layer(mark_symbol(x => bill_length_mm, y => bill_depth_mm),
-          range_slider(&fa, bill_length_mm, id => 'left')),
-    layer(mark_symbol(x => flipper_length_mm, y => bill_depth_mm),
-          range_slider(&fb, flipper_length_mm, id => 'right')),
+    mark_symbol(x => bill_length_mm, y => bill_depth_mm,
+          controls => [range_slider(&fa, bill_length_mm, id => 'left')]),
+    mark_symbol(x => flipper_length_mm, y => bill_depth_mm,
+          controls => [range_slider(&fb, flipper_length_mm, id => 'right')]),
    ) AS chart",
     )
     .await;
@@ -1677,7 +1743,7 @@ fn an_id_names_one_part() {
 FROM penguins
 |> AGGREGATE layer(
     mark_bar(x => species, y => COUNT(*)),
-    checkboxes(&f, island, id => 'kinds'),
+    controls => [checkboxes(&f, island, id => 'kinds')],
     id => 'kinds'
    ) AS chart"
                 .to_string(),

@@ -742,9 +742,10 @@ FROM penguins
     let attached = "DECLARE f SELECTION;
 FROM penguins
 |> WHERE f
-|> AGGREGATE layer(
-    mark_symbol(x => bill_length_mm, y => bill_depth_mm),
-    range_slider(&f, body_mass_g, domain => [2000, 7000]),
+|> AGGREGATE mark_symbol(
+    x => bill_length_mm,
+    y => bill_depth_mm,
+    controls => [range_slider(&f, body_mass_g, domain => [2000, 7000])],
    ) AS chart";
     assert!(warnings(attached).is_empty(), "{:?}", warnings(attached));
     assert!(pass::errors(attached).is_empty());
