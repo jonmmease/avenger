@@ -2606,6 +2606,44 @@ FROM host
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
+/// A component of a module, whose body reads `avenger.events` and whose script names no read
+/// of the events, counts the clicks on its button in a live graph: the catalog of the script
+/// holds the tables that the modules of its imports read.
+#[tokio::test]
+async fn an_instance_of_a_component_of_a_module_counts_the_clicks_on_its_button() {
+    let module = "MODULE counters;
+CREATE PUBLIC COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT n_clicks AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING)),
+    ) AS chart;
+END;
+";
+    let text = "DECLARE clicks INT64;
+IMPORT MODULE counters.*;
+FROM one_row
+|> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_text(text => CAST(IFNULL(clicks, 0) AS STRING))) AS chart";
+    let (root, mut project) = one_partition().await;
+    write(root.path(), "modules/counters.av.sqlm", module);
+    project.reload_all().await.unwrap();
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert!(graph.reads_events());
+    let before = first_chart(&graph).await;
+    for frame in clicks_on("counter.button", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_ne!(first_chart(&graph).await, before);
+}
+
 /// Two instances of a component each count the clicks on their own button: a click on the
 /// button of the first raises the count of the first alone, and a read of the events in the
 /// script sees the id of the instance as the `mark_id` of a click on its button.

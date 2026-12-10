@@ -1,6 +1,6 @@
 //! The analysis of a module's text on its own: the pass of an `IMPORT MODULE` of it, with the
-//! model and the errors at their places in its text, and the type of each of its functions and
-//! constants.
+//! model and the errors at their places in its text, and the type of each of its functions,
+//! components, and constants.
 
 use avenger_sql_syntax::{ast, ast::AstNode, SyntaxNode};
 use datafusion::arrow::datatypes::DataType;
@@ -23,15 +23,15 @@ pub(super) const STANDARD_KEY: &str = "standard";
 /// The analysis of a module, which [`crate::analyze_module`] gives.
 #[derive(Clone, Debug, Default)]
 pub struct ModuleAnalysis {
-    /// The functions and the constants of the module, functions first, each in the order of the
-    /// text.
+    /// The functions, the components, and the constants of the module, in that order, each in the
+    /// order of the text.
     pub members: Vec<Member>,
-    /// The semantic model of the module's functions and constants.
+    /// The semantic model of the module's functions, components, and constants.
     pub model: Model,
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// A function or a constant of a module.
+/// A function, a component, or a constant of a module.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Member {
     /// The name as its `CREATE` writes it.
@@ -43,14 +43,16 @@ pub struct Member {
     pub description: Option<String>,
     /// The type of a constant's value, or of a function's result, as the pass plans its body
     /// once with a `NULL` of each parameter's type. `None` for a function whose body the pass
-    /// plans at each call, of a parameter of any type or a table, or a table function, and for
-    /// a value or a body with errors.
+    /// plans at each call, of a parameter of any type or a table, or a table function, for a
+    /// component or tool, whose value is a chart of each instance, and for a value or a body with
+    /// errors.
     pub ty: Option<DataType>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberKind {
     Function,
+    Component,
     Constant,
 }
 
@@ -126,7 +128,16 @@ fn analyze(
         description: constant.description.clone(),
         ty: pass.type_of(&constant.expr, scope),
     });
-    let members = functions.chain(constants).collect();
+    let components = (pass.components.iter())
+        .filter(|component| component.module.as_deref() == Some(key))
+        .map(|component| Member {
+            name: component.name.clone(),
+            kind: MemberKind::Component,
+            public: component.public,
+            description: component.description.clone(),
+            ty: None,
+        });
+    let members = functions.chain(components).chain(constants).collect();
     ModuleAnalysis {
         members,
         model: pass.model,

@@ -445,14 +445,19 @@ impl Pass<'_> {
     }
 
     /// The id that the pass generates for the call `fname` at `range`: the function's name and
-    /// the call's number among the calls that take a generated id, once for its range, as a
-    /// lifted call plans its arguments again.
+    /// the call's number among the calls that take a generated id, once for its `(module, range)`,
+    /// as a lifted call plans its arguments again without colliding across files.
     pub(super) fn next_id(&mut self, fname: &str, range: TextRange) -> String {
-        if let Some((_, id)) = self.generated_ids.iter().find(|(at, _)| *at == range) {
+        let module = self.module_context.last().cloned();
+        if let Some((_, _, id)) = self
+            .generated_ids
+            .iter()
+            .find(|(file, at, _)| *file == module && *at == range)
+        {
             return id.clone();
         }
         let id = format!("{fname}_{}", self.generated_ids.len() + 1);
-        self.generated_ids.push((range, id.clone()));
+        self.generated_ids.push((module, range, id.clone()));
         id
     }
 }

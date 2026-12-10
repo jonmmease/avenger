@@ -1807,6 +1807,14 @@ impl Pass<'_> {
                 return self.call_temp(function, call, scope, path.syntax().text_range());
             }
         }
+        // A call of a component or tool of an imported module, by its path.
+        let instance_path = |instance: &super::component::Instance| {
+            instance.path.len() == names.len()
+                && (instance.path.iter().zip(&names)).all(|(a, b)| a.eq_ignore_ascii_case(b))
+        };
+        if names.len() > 1 && self.instances.iter().any(instance_path) {
+            return self.component_call(&names.join("."), call, scope);
+        }
         let (safe, name, name_range) = match names.as_slice() {
             [name] => (false, name.clone(), refs[0].syntax().text_range()),
             [safe, name] if safe.eq_ignore_ascii_case("SAFE") => {
@@ -1868,10 +1876,11 @@ impl Pass<'_> {
                 }
                 match library.get(&name) {
                     Some(function) => (function, None),
-                    None if (self.components.iter())
-                        .any(|component| component.name.eq_ignore_ascii_case(&name))
-                        || (self.instances.iter())
-                            .any(|instance| instance.component.eq_ignore_ascii_case(&name)) =>
+                    // A component or tool of the script by its name, or a call of an instance by
+                    // its path, which an import binds for a component or tool of a module.
+                    None if (self.components.iter()).any(|component| {
+                        component.module.is_none() && component.name.eq_ignore_ascii_case(&name)
+                    }) || self.instances.iter().any(instance_path) =>
                     {
                         return self.component_call(&name, call, scope);
                     }

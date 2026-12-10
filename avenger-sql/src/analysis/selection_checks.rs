@@ -52,6 +52,8 @@ pub(super) struct OwnerId {
     /// The range of the `id` that the call writes, or of the call for an id that the pass
     /// generated.
     pub at: TextRange,
+    /// The instance whose body or view holds the call, when inside a component or tool.
+    pub instance: Option<usize>,
 }
 
 /// What an id names.
@@ -388,9 +390,8 @@ impl Pass<'_> {
             // A widget of a variable, once for its range in each instance, as a lifted call plans
             // its arguments again. The id of a widget of an instance is qualified by it, as the
             // chart of the instance's view qualifies it.
-            let instance = (self.instance).map(|instance| self.instances[instance].id.clone());
             let known = (self.variable_widgets.iter())
-                .any(|widget| widget.call == range && widget.instance == instance);
+                .any(|widget| widget.call == range && widget.instance == self.instance);
             let id = id.map(|id| self.instance_qualified(&id));
             if let (false, Some(variable), Some(id), Some(kind)) =
                 (known, self.declared_variable(&name), id, kind)
@@ -401,7 +402,7 @@ impl Pass<'_> {
                     kind,
                     call: range,
                     target: at,
-                    instance,
+                    instance: self.instance,
                 });
             }
             return generated;
@@ -435,8 +436,9 @@ impl Pass<'_> {
     }
 
     /// Records the id of the call at `range`, whose arguments are `list`, as the id of `owner`:
-    /// the `id` that the call writes, or `generated`, once for its range, as a lifted call plans
-    /// its arguments again.
+    /// the `id` that the call writes, or `generated`, once for its `(range, instance)`, as a
+    /// lifted call plans its arguments again. Inside an instance, the id is qualified by the
+    /// instance's id so distinct instances and script calls never collide falsely.
     pub(super) fn owner_id(
         &mut self,
         list: Option<&ast::ArgList>,
@@ -444,19 +446,52 @@ impl Pass<'_> {
         owner: Owner,
         range: TextRange,
     ) {
-        if self.owner_ids.iter().any(|known| known.call == range) {
+        if self
+            .owner_ids
+            .iter()
+            .any(|known| known.call == range && known.instance == self.instance)
+        {
             return;
         }
         let written =
             named(list, "id").and_then(|expr| Some((string(&expr)?, expr.syntax().text_range())));
         let id = written.or_else(|| Some((generated?.to_string(), range)));
         if let Some((id, at)) = id {
+            let id = self.instance_qualified(&id);
             self.owner_ids.push(OwnerId {
                 id,
                 owner,
                 call: range,
                 at,
+                instance: self.instance,
             });
+        }
+    }
+
+    /// Maps a post-pass diagnostic range and message for `instance` to the script file's call
+    /// site so ranges inside a component (especially one from a module file) never point into
+    /// another file's byte offsets.
+    pub(super) fn check_span(
+        &self,
+        instance: Option<usize>,
+        at: TextRange,
+        message: String,
+    ) -> (TextRange, String) {
+        match instance {
+            Some(instance) => {
+                let (prefix, call) = self.instance_errors(instance);
+                (call, format!("{prefix}{message}"))
+            }
+            None => (at, message),
+        }
+    }
+
+    /// The script-space range of `at` in `instance`: the instance's call range for an instance,
+    /// or `at` for a script statement.
+    fn check_span_range(&self, instance: Option<usize>, at: TextRange) -> TextRange {
+        match instance {
+            Some(instance) => self.instances[instance].range(),
+            None => at,
         }
     }
 
@@ -467,7 +502,10 @@ impl Pass<'_> {
     /// call. The calls of one id that are widgets are one widget.
     pub(super) fn check_ids(&mut self) {
         let mut ids = std::mem::take(&mut self.owner_ids);
-        ids.sort_by_key(|id| (id.call.start(), id.call.end()));
+        ids.sort_by_key(|id| {
+            let script = self.check_span_range(id.instance, id.call);
+            (script.start(), script.end(), id.call.start(), id.call.end())
+        });
         for (index, later) in ids.iter().enumerate() {
             let earlier = ids[..index].iter().find(|earlier| {
                 earlier.id == later.id
@@ -475,7 +513,8 @@ impl Pass<'_> {
             });
             if let Some(earlier) = earlier {
                 let (other, this) = (earlier.owner.name(), later.owner.name());
-                self.error(
+                let (at, message) = self.check_span(
+                    later.instance,
                     later.at,
                     format!(
                         "the id `{}` names a {other} and this {this}, and an id names one \
@@ -483,6 +522,7 @@ impl Pass<'_> {
                         later.id
                     ),
                 );
+                self.error(at, message);
             }
         }
     }
@@ -538,7 +578,8 @@ impl Pass<'_> {
                              `selection_field` of the tool's channel"
                         ),
                     };
-                    self.error(read.range, message);
+                    let (at, message) = self.check_span(read.instance, read.range, message);
+                    self.error(at, message);
                 }
             }
             // A selection that no tool of the script writes has no ids to check.
@@ -550,7 +591,8 @@ impl Pass<'_> {
                         .is_some_and(|owner| self.excludes(id, owner))
                 });
                 if !writes_it {
-                    self.error(
+                    let (at, message) = self.check_span(
+                        read.instance,
                         *at,
                         format!(
                             "`{id}` is not the `id` of a mark whose select tool writes `{}`, or \
@@ -558,18 +600,29 @@ impl Pass<'_> {
                             read.selection
                         ),
                     );
+                    self.error(at, message);
                 }
             }
             if read.restyle {
                 continue;
             }
             // A read filters the rows of a mark when it comes before the mark in the mark's own
-            // pipe query, and not in a query that the mark's query joins or reads otherwise.
-            let pipeline = query_of(root, read.range);
+            // pipe query, and not in a query that the mark's query joins or reads otherwise. For a
+            // read inside a component instance, search that component's body tree rather than the
+            // script root so module TextRanges never touch the script's syntax tree.
+            let tree = match read.instance {
+                Some(instance) => self.instances[instance].body.as_ref().map(|b| b.syntax()),
+                None => Some(root),
+            };
+            let Some(tree) = tree else {
+                continue;
+            };
+            let pipeline = query_of(tree, read.range);
             let filters = |write: &&&Write| {
-                write.statement == read.statement
+                write.instance == read.instance
+                    && write.statement == read.statement
                     && read.range.start() < write.mark.start()
-                    && query_of(root, write.mark) == pipeline
+                    && query_of(tree, write.mark) == pipeline
             };
             for write in writers.iter().filter(filters) {
                 let skipped = (read.excluded.iter()).any(|(id, _)| {
@@ -604,7 +657,8 @@ impl Pass<'_> {
                          widget a `domain`, which does not follow its rows"
                     ),
                 };
-                self.warnings.push(Diagnostic::new(read.range, message));
+                let (at, message) = self.check_span(read.instance, read.range, message);
+                self.warnings.push(Diagnostic::new(at, message));
             }
         }
     }
@@ -612,6 +666,9 @@ impl Pass<'_> {
 
 /// The range of the innermost query of `root` that holds `range`.
 fn query_of(root: &SyntaxNode, range: TextRange) -> Option<TextRange> {
+    if !root.text_range().contains_range(range) {
+        return None;
+    }
     let element = root.covering_element(range);
     let node = element.as_node().cloned().or_else(|| element.parent())?;
     (node.ancestors().find_map(ast::Query::cast)).map(|query| query.syntax().text_range())

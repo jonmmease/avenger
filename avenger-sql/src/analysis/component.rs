@@ -87,6 +87,25 @@ pub(crate) struct Component {
     pub body: ast::ComponentBody,
     /// The range of the name that its `CREATE` writes.
     pub definition: TextRange,
+    /// The key of the import of its module, or `None` for a component or tool of the script.
+    pub module: Option<String>,
+    /// Whether the importers of its module call it, by `CREATE PUBLIC COMPONENT` or
+    /// `CREATE PUBLIC TOOL`.
+    pub public: bool,
+    /// The `description` of its `OPTIONS`.
+    pub description: Option<String>,
+}
+
+impl super::script::ScopeItem for Component {
+    fn module_key(&self) -> Option<&str> {
+        self.module.as_deref()
+    }
+    fn item_name(&self) -> &str {
+        &self.name
+    }
+    fn is_public(&self) -> bool {
+        self.public
+    }
 }
 
 impl Component {
@@ -146,10 +165,106 @@ pub(crate) fn body_statements(body: &ast::ComponentBody) -> Vec<ast::Stmt> {
 #[derive(Clone, Debug)]
 pub(crate) struct Instance {
     pub id: String,
-    /// The name of the component or tool, as the first call writes it.
+    /// The name of the component or tool, as its `CREATE` writes it.
     pub component: String,
+    /// The path of the first call, as `brush` or `charts.brush`.
+    pub path: Vec<String>,
     /// The first call of the instance, whose arguments bind its parameters.
     pub call: ast::CallExpr,
+    /// The body of the component or tool that the path names, as the text of its `CREATE` reads
+    /// before the pass.
+    pub body: Option<ast::ComponentBody>,
+    /// The component or tool that the head finds for the path, in the scope of the script.
+    pub definition: Option<Component>,
+}
+
+/// A component or tool that a call of the script names by `path`: one of the script, by its own
+/// name, or one that an import of the script binds, which the texts of the catalog's modules give
+/// before the pass plans the imports.
+#[derive(Clone, Debug)]
+pub(super) struct Callable {
+    pub path: Vec<String>,
+    pub create: ast::CreateComponentStmt,
+}
+
+/// The `CREATE ... COMPONENT` or `CREATE ... TOOL` named `name` of the text of a module.
+fn module_component(text: &str, name: &str) -> Option<ast::CreateComponentStmt> {
+    let module = avenger_sql_syntax::parse_module(text).module()?;
+    module.stmts().find_map(|stmt| match stmt {
+        ast::Stmt::CreateComponentStmt(create)
+            if create_name(&create).is_some_and(|known| known.eq_ignore_ascii_case(name)) =>
+        {
+            Some(create)
+        }
+        _ => None,
+    })
+}
+
+/// The name that the `CREATE` of a component or tool writes.
+fn create_name(create: &ast::CreateComponentStmt) -> Option<String> {
+    create.path()?.names()?.pop()
+}
+
+/// The components and tools that the calls of `stmts` name, in `in_scope` precedence order:
+/// 1. the script's own definitions,
+/// 2. single-item imports (`IMPORT MODULE m.item [AS alias]`),
+/// 3. module-alias imports (`IMPORT MODULE m [AS alias]` -> `alias.item`),
+/// 4. wildcard imports (`IMPORT MODULE m.*`).
+pub(super) fn callables(
+    stmts: &[ast::Stmt],
+    modules: &dyn Fn(&[String]) -> Option<String>,
+) -> Vec<Callable> {
+    let mut found: Vec<Callable> = (stmts.iter())
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateComponentStmt(create) => Some(Callable {
+                path: vec![create_name(create)?],
+                create: create.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    let component = |export: &crate::catalog::Export| {
+        module_component(&modules(&export.item.module)?, &export.item.name)
+    };
+    let mut items = Vec::new();
+    let mut qualified = Vec::new();
+    let mut wildcards = Vec::new();
+    for stmt in stmts {
+        let ast::Stmt::ImportStmt(import) = stmt else {
+            continue;
+        };
+        let Some(names) = import.path().and_then(|path| path.names()) else {
+            continue;
+        };
+        if import.star().is_none() && modules(&names).is_some() {
+            let alias = super::script::import_alias(import, &names);
+            for export in crate::catalog::module_exports(&names, modules) {
+                if let Some(create) = component(&export) {
+                    qualified.push(Callable {
+                        path: vec![alias.clone(), export.name],
+                        create,
+                    });
+                }
+            }
+            continue;
+        }
+        let target = match import.star().is_some() {
+            true => &mut wildcards,
+            false => &mut items,
+        };
+        for export in crate::catalog::import_exports(import, modules) {
+            if let Some(create) = component(&export) {
+                target.push(Callable {
+                    path: vec![export.name],
+                    create,
+                });
+            }
+        }
+    }
+    found.extend(items);
+    found.extend(qualified);
+    found.extend(wildcards);
+    found
 }
 
 impl Instance {
@@ -301,11 +416,12 @@ fn call_id(call: &ast::CallExpr) -> Option<String> {
         .and_then(super::expr::literal_string)
 }
 
-/// The instances of the calls of the components of `stmts`, in the order of their first calls,
+/// The instances of the calls of `callables` in `stmts`, in the order of their first calls,
 /// and the entries of the statement loop, which put each instance's head and body above the
 /// first statement that calls it.
 pub(super) fn instances(
     stmts: &[ast::Stmt],
+    callables: &[Callable],
     library: &crate::library::Library,
 ) -> (Vec<Instance>, Vec<Entry>) {
     let functions: Vec<String> = (stmts.iter())
@@ -314,36 +430,49 @@ pub(super) fn instances(
             _ => None,
         })
         .collect();
-    // Skip component names shadowed by a script or library function (their definition is an error).
-    let names: Vec<String> = (stmts.iter())
-        .filter_map(|stmt| match stmt {
-            ast::Stmt::CreateComponentStmt(create) => create.name_path()?.names()?.pop(),
-            _ => None,
-        })
-        .filter(|name| {
-            library.get(name).is_none()
-                && !(functions.iter()).any(|function| function.eq_ignore_ascii_case(name))
+    // Skip bare component names shadowed by a script or library function.
+    let active: Vec<&Callable> = (callables.iter())
+        .filter(|callable| match callable.path.as_slice() {
+            [name] => {
+                library.get(name).is_none()
+                    && !(functions.iter()).any(|function| function.eq_ignore_ascii_case(name))
+            }
+            _ => true,
         })
         .collect();
+    let has_active = !active.is_empty();
     let calls = |stmt: &ast::Stmt| {
         let calls = (stmt.syntax().descendants()).filter_map(ast::CallExpr::cast);
         let script = !matches!(stmt, ast::Stmt::CreateComponentStmt(_));
         calls
-            .filter(move |_| script)
-            .filter_map(|call| Some((called(&call, &names)?, call)))
+            .filter(move |_| script && has_active)
+            .filter_map(|call| {
+                let path = call.path()?.names()?;
+                let callable = active.iter().copied().find(|callable| {
+                    callable.path.len() == path.len()
+                        && (callable.path.iter().zip(&path)).all(|(a, b)| a.eq_ignore_ascii_case(b))
+                })?;
+                Some((callable, path, call))
+            })
             .collect::<Vec<_>>()
     };
     // The explicit ids that calls write, which no generated id takes.
     let explicit: Vec<String> = (stmts.iter().flat_map(calls))
-        .filter_map(|(_, call)| call_id(&call))
+        .filter_map(|(_, _, call)| call_id(&call))
         .collect();
     let mut instances: Vec<Instance> = Vec::new();
     let mut entries = Vec::new();
     let mut generated: Vec<(String, usize)> = Vec::new();
     for stmt in stmts {
-        for (component, call) in calls(stmt) {
+        for (callable, path, call) in calls(stmt) {
+            let Some(component) = create_name(&callable.create) else {
+                continue;
+            };
             let id = call_id(&call).unwrap_or_else(|| {
-                let count = match generated.iter_mut().find(|(name, _)| name == component) {
+                let count = match generated
+                    .iter_mut()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(&component))
+                {
                     Some((_, count)) => count,
                     None => {
                         generated.push((component.clone(), 0));
@@ -364,25 +493,16 @@ pub(super) fn instances(
                 continue;
             }
             let index = instances.len();
+            let body = callable.create.component_body();
             instances.push(Instance {
                 id,
-                component: component.clone(),
-                call: call.clone(),
+                component,
+                path,
+                call,
+                body: body.clone(),
+                definition: None,
             });
             entries.push(Entry::Head(index));
-            let create = stmts.iter().find_map(|stmt| match stmt {
-                ast::Stmt::CreateComponentStmt(create)
-                    if create
-                        .name_path()
-                        .and_then(|path| path.names())
-                        .and_then(|mut names| names.pop())
-                        .is_some_and(|name| name.eq_ignore_ascii_case(component)) =>
-                {
-                    Some(create.clone())
-                }
-                _ => None,
-            });
-            let body = create.and_then(|create| create.component_body());
             let (statements, _) = body.as_ref().map(split_view).unwrap_or_default();
             entries.extend(statements.into_iter().map(|stmt| Entry::Body(index, stmt)));
         }
@@ -442,21 +562,7 @@ pub(super) fn written_ids(
             .iter()
             .position(|e| matches!(e, Entry::Script(_))))
         .map(|offset| index + offset);
-        let create = stmts.iter().find_map(|stmt| match stmt {
-            ast::Stmt::CreateComponentStmt(create)
-                if (create.name_path().and_then(|path| path.names()))
-                    .and_then(|mut names| names.pop())
-                    .is_some_and(|name| {
-                        name.eq_ignore_ascii_case(&instances[*instance].component)
-                    }) =>
-            {
-                Some(create.clone())
-            }
-            _ => None,
-        });
-        let view = (create.as_ref())
-            .and_then(|create| create.component_body())
-            .and_then(|body| split_view(&body).1);
+        let view = (instances[*instance].body.as_ref()).and_then(|body| split_view(body).1);
         let (Some(caller), Some(view)) = (caller, view) else {
             continue;
         };
@@ -490,13 +596,17 @@ impl super::Pass<'_> {
             false => ("Component", "component"),
         };
         let definition = name_path.syntax().text_range();
-        if (self.components.iter()).any(|known| known.name.eq_ignore_ascii_case(&name)) {
+        let module = self.module_context.last().cloned();
+        let public = create.scope_kind() == Some(ast::Scope::Public);
+        if (self.components.iter())
+            .any(|known| known.module == module && known.name.eq_ignore_ascii_case(&name))
+        {
             self.error(definition, format!("{title} {name} is already defined"));
             return;
         }
         // A call calls a function of its name first, the scope's and then the library's.
         let function = (self.functions.iter())
-            .any(|known| known.module.is_none() && known.name.eq_ignore_ascii_case(&name))
+            .any(|known| known.module == module && known.name.eq_ignore_ascii_case(&name))
             || self.library.get(&name).is_some();
         if function {
             self.report(
@@ -505,6 +615,22 @@ impl super::Pass<'_> {
             )
             .help(format!("give the {noun} a name of its own"));
             return;
+        }
+        // Check conflict with a single-item import of the same name in this scope.
+        let imported = (self.imports.iter()).find(|import| {
+            import.scope == module
+                && matches!(
+                    &import.binds,
+                    super::script::Binds::Item { name: bound, .. }
+                        if bound.eq_ignore_ascii_case(&name)
+                )
+        });
+        if let Some(range) = imported.map(|import| import.range) {
+            self.import_conflict(
+                range,
+                &name.to_ascii_lowercase(),
+                super::script::Item::Function,
+            );
         }
         let mut orient: Option<(String, TextRange)> = None;
         if let Some(options) = create.options() {
@@ -789,30 +915,88 @@ impl super::Pass<'_> {
             params,
             body,
             definition,
+            module,
+            public,
+            description: crate::data::description(
+                create.options().as_ref(),
+                "a component",
+                &mut Vec::new(),
+            ),
         });
+    }
+
+    /// The result of `plan`, which plans a statement of the body or the view of `instance`: for
+    /// a component or tool of a module, in the scope of its module, as a function of the module
+    /// plans, where the body reads the module's items and the names that the module's imports
+    /// bind, with the instance's own tables and none of the script's.
+    pub(super) fn in_component_scope<R>(
+        &mut self,
+        instance: usize,
+        plan: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let Some(module) = (self.instances[instance].definition.as_ref())
+            .and_then(|component| component.module.clone())
+        else {
+            return plan(self);
+        };
+        let own = format!("{}.", self.instances[instance].id).to_ascii_lowercase();
+        let is_own = |name: &str| name.to_ascii_lowercase().starts_with(&own);
+        let (mine, script): (Vec<_>, Vec<_>) = std::mem::take(&mut self.temp_tables)
+            .into_iter()
+            .partition(|table| is_own(&table.name));
+        let saved = (
+            std::mem::take(&mut self.with_names),
+            script,
+            std::mem::take(&mut self.data_tables),
+            std::mem::take(&mut self.later_tables),
+        );
+        self.temp_tables = mine;
+        self.module_context.push(module);
+        let result = plan(self);
+        self.module_context.pop();
+        // The tables that the statement creates are the instance's own.
+        let mine = std::mem::take(&mut self.temp_tables);
+        (
+            self.with_names,
+            self.temp_tables,
+            self.data_tables,
+            self.later_tables,
+        ) = saved;
+        self.temp_tables.extend(mine);
+        result
+    }
+
+    /// The model's definition of `component`, which the name of a call reads.
+    pub(super) fn component_definition(&self, component: &Component) -> super::Definition {
+        super::Definition::Component {
+            name: component.name.clone(),
+            is_tool: component.is_tool,
+            definition: component.module.is_none().then_some(component.definition),
+            description: component.description.clone(),
+            item: self.module_item(component.module.as_deref(), &component.name),
+        }
     }
 
     /// The component or tool definition that `call` resolves to in scope (if not shadowed by a
     /// function in scope or a library function).
     pub(super) fn resolved_component(&self, call: &ast::CallExpr) -> Option<&Component> {
         let names = call.path()?.names()?;
-        let [name] = names.as_slice() else {
-            return None;
-        };
         if !matches!(
             self.in_scope(&self.functions, &names),
             super::script::Found::Missing
         ) {
             return None;
         }
-        if self.library.get(name).is_some() {
-            return None;
+        if let [name] = names.as_slice() {
+            if self.library.get(name).is_some() {
+                return None;
+            }
         }
-        (self.components.iter()).find(|component| component.name.eq_ignore_ascii_case(name))
+        self.in_scope(&self.components, &names).one()
     }
 
-    /// Whether `call` calls a component or tool (including a forward call to one defined below,
-    /// whose error is reported when its instance head runs).
+    /// Whether `call` calls a component or tool (including a forward call to one defined or
+    /// imported below, whose error is reported when its instance head runs).
     pub(super) fn is_component_call(&self, call: &ast::CallExpr) -> bool {
         if self.resolved_component(call).is_some() {
             return true;
@@ -820,17 +1004,21 @@ impl super::Pass<'_> {
         let Some(names) = call.path().and_then(|path| path.names()) else {
             return false;
         };
-        let [name] = names.as_slice() else {
-            return false;
-        };
         if !matches!(
             self.in_scope(&self.functions, &names),
             super::script::Found::Missing
-        ) || self.library.get(name).is_some()
-        {
+        ) {
             return false;
         }
-        (self.instances.iter()).any(|instance| instance.component.eq_ignore_ascii_case(name))
+        if let [name] = names.as_slice() {
+            if self.library.get(name).is_some() {
+                return false;
+            }
+        }
+        (self.instances.iter()).any(|instance| {
+            instance.path.len() == names.len()
+                && (instance.path.iter().zip(&names)).all(|(a, b)| a.eq_ignore_ascii_case(b))
+        })
     }
 
     /// Warns at a pipe `WHERE` above `call`, in its own pipe pipeline, whose condition reads a
@@ -926,15 +1114,68 @@ impl super::Pass<'_> {
             .then(|| component.name.clone())
     }
 
-    /// The component or tool named `name`, when the script defines it above this point.
-    pub(super) fn instance_component_by_name(&self, name: &str) -> Option<&Component> {
-        (self.components.iter()).find(|component| component.name.eq_ignore_ascii_case(name))
+    /// The component or tool of `instance`, which its head finds: one that the script defines
+    /// above its first call, or one of an imported module.
+    pub(super) fn instance_component(&self, instance: usize) -> Option<Component> {
+        self.instances[instance].definition.clone()
     }
 
-    /// The component or tool of `instance`, when the script defines it above its first call.
-    fn instance_component(&self, instance: usize) -> Option<Component> {
-        self.instance_component_by_name(&self.instances[instance].component)
-            .cloned()
+    /// Finds the component or tool that the path of the first call of `instance` names, in the
+    /// scope of the script, and keeps it for the instance, or `None` with an error.
+    fn find_component(&mut self, instance: usize) -> Option<Component> {
+        use super::script::Found;
+        let range = self.instances[instance].range();
+        let path = self.instances[instance].path.clone();
+        let found = match self.in_scope(&self.components, &path) {
+            Found::One(component) => Ok(component.clone()),
+            Found::Missing => Err(None),
+            Found::Ambiguous(modules) => Err(Some(modules)),
+        };
+        match found {
+            Ok(component) => {
+                self.instances[instance].definition = Some(component.clone());
+                Some(component)
+            }
+            Err(None) => {
+                let name = path.join(".");
+                match path.len() {
+                    1 => self.error(
+                        range,
+                        format!(
+                            "Component {name} is created below this call, or its definition has \
+                             an error: a call follows the CREATE TEMP COMPONENT (or CREATE TEMP \
+                             TOOL) of its definition"
+                        ),
+                    ),
+                    _ => self.error(
+                        range,
+                        format!(
+                            "Component {name} is imported below this call, or its definition has \
+                             an error: a call follows the IMPORT MODULE of its component"
+                        ),
+                    ),
+                }
+                None
+            }
+            Err(Some(modules)) => {
+                let name = path.join(".");
+                let listed = (modules.iter())
+                    .map(|module| format!("`{module}`"))
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                self.report(
+                    range,
+                    format!(
+                        "Component name {name} is ambiguous: the imports of all of the items of {listed} bind it"
+                    ),
+                )
+                .help(format!(
+                    "import the one to call by its name, as `IMPORT MODULE {}.{name}`",
+                    modules[0]
+                ));
+                None
+            }
+        }
     }
 
     /// The arguments of `call` by the parameters of `component`, in order, each with its
@@ -1066,16 +1307,7 @@ impl super::Pass<'_> {
         let range = self.instances[instance].range();
         let call = self.instances[instance].call.clone();
         let id = self.instances[instance].id.clone();
-        let Some(component) = self.instance_component(instance) else {
-            let name = self.instances[instance].component.clone();
-            self.error(
-                range,
-                format!(
-                    "Component {name} is created below this call, or its definition has an \
-                     error: a call follows the CREATE TEMP COMPONENT (or CREATE TEMP TOOL) of \
-                     its definition"
-                ),
-            );
+        let Some(component) = self.find_component(instance) else {
             return Vec::new();
         };
         let Some(args) = self.component_args(&component, &call) else {
@@ -1596,8 +1828,15 @@ impl super::Pass<'_> {
             return None;
         }
         let definition = self.instance_component(instance)?;
-        // The calls of one id call one component.
-        if !definition.name.eq_ignore_ascii_case(component) {
+        if let Some(path) = call.path() {
+            let used = self.component_definition(&definition);
+            self.use_name(path.syntax().text_range(), used);
+        }
+        // The calls of one id call one component or tool.
+        let same_target = self.resolved_component(call).is_some_and(|called| {
+            called.module == definition.module && called.name.eq_ignore_ascii_case(&definition.name)
+        });
+        if !same_target {
             self.report(
                 range,
                 format!(
@@ -1756,7 +1995,9 @@ impl super::Pass<'_> {
             }
         };
         let (prefix, at) = (format!("In {}: ", definition.name), range);
-        self.planned_bodies.push(definition.definition);
+        if definition.module.is_none() {
+            self.planned_bodies.push(definition.definition);
+        }
         if definition.params.iter().any(|param| param.row) {
             let id = self.instances[instance].id.clone();
             let value = self.row_view(&definition, &args, instance, bound, scope, range)?;
@@ -1770,11 +2011,13 @@ impl super::Pass<'_> {
         let saved_params = std::mem::replace(&mut self.params, bound);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
-        let rows = self.inlined(&prefix, at, |pass| {
-            pass.subqueries += 1;
-            let rows = pass.query(&view);
-            pass.subqueries -= 1;
-            rows
+        let rows = self.in_component_scope(instance, |pass| {
+            pass.inlined(&prefix, at, |pass| {
+                pass.subqueries += 1;
+                let rows = pass.query(&view);
+                pass.subqueries -= 1;
+                rows
+            })
         });
         self.with_names = saved_with;
         self.outers = saved_outers;
@@ -1890,35 +2133,38 @@ impl super::Pass<'_> {
         let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
-        let value = self.with_body_rows(Some(rows), |pass| {
-            pass.inlined(&prefix, at, |pass| {
-                // The view is a subquery of the call, over the rows of its group, and reads no
-                // column of the caller.
-                pass.outers.push(super::expr::Outer {
-                    columns: Vec::new(),
-                    vars: Vec::new(),
-                    schema: None,
-                    match_recognize: None,
-                    clause: scope.clause,
-                    group_rows: None,
-                });
-                pass.subqueries += 1;
-                let rows = pass.query(&view);
-                pass.subqueries -= 1;
-                let read = pass.outers.pop().and_then(|outer| outer.group_rows);
-                if rows.plan.is_some() && !gives_chart(&rows) {
-                    pass.error(
-                        view.syntax().text_range(),
-                        format!(
-                            "The view of {} {} gives one column of a chart, its last query's",
-                            definition.noun(),
-                            definition.name
-                        ),
-                    );
-                    return None;
-                }
-                // The view's `GROUP ROWS` is its first source, by the check of the definition.
-                pass.group_rows_value(rows, read?, range)
+        // The arguments plan in the caller's scope, above, and the view in its component's.
+        let value = self.in_component_scope(instance, |pass| {
+            pass.with_body_rows(Some(rows), |pass| {
+                pass.inlined(&prefix, at, |pass| {
+                    // The view is a subquery of the call, over the rows of its group, and reads no
+                    // column of the caller.
+                    pass.outers.push(super::expr::Outer {
+                        columns: Vec::new(),
+                        vars: Vec::new(),
+                        schema: None,
+                        match_recognize: None,
+                        clause: scope.clause,
+                        group_rows: None,
+                    });
+                    pass.subqueries += 1;
+                    let rows = pass.query(&view);
+                    pass.subqueries -= 1;
+                    let read = pass.outers.pop().and_then(|outer| outer.group_rows);
+                    if rows.plan.is_some() && !gives_chart(&rows) {
+                        pass.error(
+                            view.syntax().text_range(),
+                            format!(
+                                "The view of {} {} gives one column of a chart, its last query's",
+                                definition.noun(),
+                                definition.name
+                            ),
+                        );
+                        return None;
+                    }
+                    // The view's `GROUP ROWS` is its first source, by the check of the definition.
+                    pass.group_rows_value(rows, read?, range)
+                })
             })
         });
         self.with_names = saved_with;

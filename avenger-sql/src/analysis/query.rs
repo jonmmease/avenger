@@ -867,10 +867,13 @@ impl Pass<'_> {
     fn instance_set_rows(&self, qualifier: &datafusion::common::TableReference) -> Option<Expr> {
         use avenger_chart::events;
         let writes_rows = |instance: &super::component::Instance| {
-            (self.instance_component_by_name(&instance.component)).is_some_and(|c| {
-                !super::events::row_variables(&super::component::body_statements(&c.body))
-                    .is_empty()
-            })
+            (instance.definition.as_ref())
+                .map(|c| &c.body)
+                .or(instance.body.as_ref())
+                .is_some_and(|body| {
+                    !super::events::row_variables(&super::component::body_statements(body))
+                        .is_empty()
+                })
         };
         let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
         let set = log(events::TYPE).eq(lit(events::types::SET));

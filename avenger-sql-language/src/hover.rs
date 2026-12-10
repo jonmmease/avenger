@@ -200,6 +200,26 @@ impl Document {
                     markdown
                 }
             },
+            Definition::Component {
+                name: component_name,
+                is_tool,
+                definition,
+                description,
+                ..
+            } => {
+                let mut markdown = format!("```googlesql\n{component_name}\n```");
+                describe(&mut markdown, description.as_deref());
+                let kind = if *is_tool { "tool" } else { "component" };
+                let where_from = if definition.is_some() {
+                    "the script"
+                } else {
+                    "a module"
+                };
+                markdown.push_str(&format!(
+                    "\n\nA {kind} of {where_from}, whose call shows an instance of it."
+                ));
+                markdown
+            }
         };
         Some(Hover {
             range: name.range,

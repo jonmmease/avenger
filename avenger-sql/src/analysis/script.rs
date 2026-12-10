@@ -76,9 +76,9 @@ pub(super) struct VariableWidget {
     /// The range of the call, and of its target.
     pub call: TextRange,
     pub target: TextRange,
-    /// The id of the instance of a component whose view holds the widget, which writes the
+    /// The instance of a component or tool whose view holds the widget, which writes the
     /// instance's target as the instance does.
-    pub instance: Option<String>,
+    pub instance: Option<usize>,
 }
 
 /// A variable that a widget of a script sets: its name, as its `DECLARE` writes it, and its type.
@@ -446,7 +446,7 @@ pub(crate) enum Found<'i, T> {
 
 impl<'i, T> Found<'i, T> {
     /// The one item, if there is one.
-    fn one(self) -> Option<&'i T> {
+    pub(super) fn one(self) -> Option<&'i T> {
         match self {
             Found::One(item) => Some(item),
             Found::Ambiguous(_) | Found::Missing => None,
@@ -1031,7 +1031,8 @@ impl Pass<'_> {
             let copy = (widgets[..index].iter())
                 .find(|earlier| earlier.id == widget.id && &earlier.variable != name);
             if let Some(copy) = copy {
-                self.error(
+                let (at, message) = self.check_span(
+                    widget.instance,
                     widget.target,
                     format!(
                         "the calls of the id `{}` are copies of one widget, which sets `{}`, \
@@ -1040,12 +1041,14 @@ impl Pass<'_> {
                         widget.id, copy.variable
                     ),
                 );
+                self.error(at, message);
                 continue;
             }
             let first = targeted.iter().find(|(variable, _)| &variable.name == name);
             if let Some((_, first)) = first {
                 if first.id != widget.id {
-                    self.error(
+                    let (at, message) = self.check_span(
+                        widget.instance,
                         widget.target,
                         format!(
                             "the widgets `{}` and `{}` set `{name}`, and one widget sets a \
@@ -1054,6 +1057,7 @@ impl Pass<'_> {
                             first.id, widget.id
                         ),
                     );
+                    self.error(at, message);
                 }
                 continue;
             }
@@ -1070,7 +1074,8 @@ impl Pass<'_> {
                     .iter()
                     .find(|function| function.kind == widget.kind)
                     .map_or("the widget", |function| function.name);
-                self.error(
+                let (at, message) = self.check_span(
+                    widget.instance,
                     widget.target,
                     format!(
                         "`{name}` has no `DEFAULT`, so it starts as `NULL`, which is no value \
@@ -1078,6 +1083,7 @@ impl Pass<'_> {
                          `DEFAULT`"
                     ),
                 );
+                self.error(at, message);
             }
             targeted.push((declared, widget));
         }
@@ -1119,8 +1125,7 @@ impl Pass<'_> {
                 ),
                 // A widget of another instance or of the script writes the target, which the
                 // check of the instance's targets reports.
-                Some(instance)
-                    if widget.instance.as_ref() != Some(&self.instances[instance].id) => {}
+                Some(instance) if widget.instance != Some(instance) => {}
                 // The widget of the instance's own view writes its target.
                 Some(instance) => {
                     let (prefix, call) = self.instance_errors(instance);
@@ -1168,7 +1173,8 @@ impl Pass<'_> {
             }
             // A widget of the instance's own view writes its target for the instance.
             let widget = (widgets.iter()).find(|(variable, widget)| {
-                &variable.name == name && widget.instance.as_ref() != Some(id)
+                let widget_instance = widget.instance.map(|i| self.instances[i].id.as_str());
+                &variable.name == name && widget_instance != Some(id.as_str())
             });
             if let Some((_, widget)) = widget {
                 self.error(
@@ -1908,18 +1914,13 @@ impl Pass<'_> {
         if let Some(range) = imported.map(|import| import.range) {
             self.import_conflict(range, &name.to_ascii_lowercase(), Item::Function);
         }
-        let existing = (self.functions.iter()).position(|f| {
-            f.module.as_deref() == module.map(|m| m.path.as_str())
-                && f.name.eq_ignore_ascii_case(&name)
-        });
-        if let Some(component) = module
-            .is_none()
-            .then(|| {
-                self.components
-                    .iter()
-                    .find(|c| c.name.eq_ignore_ascii_case(&name))
-            })
-            .flatten()
+        let module_key = module.map(|m| m.path.as_str());
+        let existing = (self.functions.iter())
+            .position(|f| f.module.as_deref() == module_key && f.name.eq_ignore_ascii_case(&name));
+        if let Some(component) = self
+            .components
+            .iter()
+            .find(|c| c.module.as_deref() == module_key && c.name.eq_ignore_ascii_case(&name))
         {
             self.report(
                 range,
@@ -2342,9 +2343,14 @@ impl Pass<'_> {
             Item::Function => ("call", "functions"),
             Item::Constant => ("read", "constants"),
         };
+        // A call names a function, component, or tool.
         let exists = |module: Option<&String>, name: &str| match what {
-            Item::Function => (self.functions.iter())
-                .any(|f| f.module.as_ref() == module && f.name.eq_ignore_ascii_case(name)),
+            Item::Function => {
+                (self.functions.iter())
+                    .any(|f| f.module.as_ref() == module && f.name.eq_ignore_ascii_case(name))
+                    || (self.components.iter())
+                        .any(|c| c.module.as_ref() == module && c.name.eq_ignore_ascii_case(name))
+            }
             Item::Constant => (self.constants.iter())
                 .any(|c| Some(&c.module) == module && c.name.eq_ignore_ascii_case(name)),
         };
@@ -3556,6 +3562,11 @@ impl Pass<'_> {
         if let Some(constant) = self.given(&self.constants, &key, &item) {
             let definition = self.constant_definition(&constant, std::slice::from_ref(&item));
             self.use_name(at, definition);
+            return;
+        }
+        if let Some(component) = self.given(&self.components, &key, &item) {
+            let definition = self.component_definition(&component);
+            self.use_name(at, definition);
         }
     }
 
@@ -3590,7 +3601,7 @@ impl Pass<'_> {
                 let help = match private_item(&text, last) {
                     true => format!("`{last}` is private to the module `{prefix}`"),
                     false => format!(
-                        "the module `{prefix}` gives its importers no function or constant `{last}`"
+                        "the module `{prefix}` gives its importers no function, component, or constant `{last}`"
                     ),
                 };
                 Target::Missing(Some(help))
@@ -3601,7 +3612,7 @@ impl Pass<'_> {
 
     /// Reports that the item that an import binds at `range` as `name` and an item of the
     /// import's scope have one name.
-    fn import_conflict(&mut self, range: TextRange, name: &str, what: Item) {
+    pub(super) fn import_conflict(&mut self, range: TextRange, name: &str, what: Item) {
         let what = match what {
             Item::Function => "a function",
             Item::Constant => "a named constant",
@@ -3739,7 +3750,7 @@ impl Pass<'_> {
 
     /// The text of the module at the path `names` of an import: of the standard library for a
     /// path that starts with `avenger`, and otherwise of the catalog.
-    fn module_text(&self, names: &[String]) -> Option<String> {
+    pub(super) fn module_text(&self, names: &[String]) -> Option<String> {
         match standard::is_standard(names) {
             true => standard::text(names),
             false => self.catalog.module(names),
@@ -3816,10 +3827,10 @@ impl Pass<'_> {
                     }
                     constants.push((name, index));
                 }
-                ast::Stmt::CreateFunctionStmt(_) => {}
+                ast::Stmt::CreateFunctionStmt(_) | ast::Stmt::CreateComponentStmt(_) => {}
                 other => self.error(
                     other.syntax().text_range(),
-                    "A module holds functions, constants and imports",
+                    "A module holds functions, components, constants and imports",
                 ),
             }
         }
@@ -3906,6 +3917,12 @@ impl Pass<'_> {
                 Decl::Constant(constant) => constant.syntax().text_range(),
             };
             self.resolve_member(item, key, &name, at);
+        }
+        // The components and tools, whose bodies plan at each instance of their calls.
+        for (stmt, _) in stmts.iter().zip(&skipped).filter(|(_, skipped)| !**skipped) {
+            if let ast::Stmt::CreateComponentStmt(create) = stmt {
+                self.component(create);
+            }
         }
         let resolved = std::mem::take(&mut self.resolved);
         self.model.names.extend(resolved.names);
@@ -4210,6 +4227,7 @@ fn private_item(text: &str, name: &str) -> bool {
     module.stmts().any(|stmt| match stmt {
         ast::Stmt::CreateFunctionStmt(create) => private(create.name_path(), create.scope_kind()),
         ast::Stmt::CreateConstantStmt(create) => private(create.name_path(), create.scope_kind()),
+        ast::Stmt::CreateComponentStmt(create) => private(create.path(), create.scope_kind()),
         _ => false,
     })
 }
@@ -4225,7 +4243,7 @@ fn same_module(a: Option<&[String]>, b: Option<&[String]>) -> bool {
 
 /// The alias of the import `import` of the module at `names`: the alias that it writes, or the
 /// last name of the path.
-fn import_alias(import: &ast::ImportStmt, names: &[String]) -> String {
+pub(super) fn import_alias(import: &ast::ImportStmt, names: &[String]) -> String {
     (alias_name(import.alias()).map(|(name, _)| name))
         .unwrap_or_else(|| names.last().cloned().unwrap_or_default())
 }

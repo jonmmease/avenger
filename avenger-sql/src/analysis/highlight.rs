@@ -82,5 +82,9 @@ fn role(definition: &Definition) -> NameRole {
         | Definition::Constant { .. } => NameRole::Variable,
         Definition::Module { .. } => NameRole::Module,
         Definition::Function { role, .. } => NameRole::Function(*role),
+        // A call of a component or tool gives a value of one chart, as a scalar function does.
+        Definition::Component { .. } => {
+            NameRole::Function(avenger_sql_syntax::FunctionRole::Scalar)
+        }
     }
 }

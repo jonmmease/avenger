@@ -1803,7 +1803,7 @@ fn an_import_by_name_has_a_help_of_why() {
         (
             &[],
             "IMPORT MODULE mid.nope; FROM UNNEST([1]) |> SELECT 1 AS v",
-            "the module `mid` gives its importers no function or constant `nope`",
+            "the module `mid` gives its importers no function, component, or constant `nope`",
         ),
         (
             &[],

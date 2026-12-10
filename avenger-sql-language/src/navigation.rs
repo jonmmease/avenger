@@ -58,7 +58,9 @@ impl Key {
             Definition::Variable { definition, .. } | Definition::Selection { definition, .. } => {
                 Key::Variable((*definition)?)
             }
-            Definition::Function { definition, .. } => Key::Function((*definition)?),
+            Definition::Function { definition, .. } | Definition::Component { definition, .. } => {
+                Key::Function((*definition)?)
+            }
             Definition::Field { .. }
             | Definition::Table { .. }
             | Definition::Module { .. }

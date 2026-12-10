@@ -1564,7 +1564,8 @@ impl<'a> Round<'a> {
         round.data = DataScript::new(stmts);
         // The statements of the loop: the script's, and the heads and the bodies of the
         // instances of its components above the statements that call them.
-        let (instances, entries) = component::instances(stmts, library);
+        let callables = component::callables(stmts, &|names| pass.module_text(names));
+        let (instances, entries) = component::instances(stmts, &callables, library);
         // A table with a schedule is at the entry of its statement.
         let script_entries: Vec<usize> = (entries.iter().enumerate())
             .filter(|(_, entry)| matches!(entry, component::Entry::Script(_)))
@@ -1623,8 +1624,9 @@ impl<'a> Round<'a> {
                         .unwrap_or_default();
                     let saved = std::mem::replace(&mut pass.params, params);
                     let data = &mut round.data;
-                    let planned =
-                        pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data));
+                    let planned = pass.in_component_scope(*instance, |pass| {
+                        pass.inlined(&prefix, at, |pass| pass.script_statement(stmt, data))
+                    });
                     pass.params = saved;
                     (stmt.syntax().text_range(), planned)
                 }
@@ -1735,8 +1737,8 @@ pub(crate) struct Pass<'a> {
     /// The script's selections, by their `DECLARE`s.
     selections: Vec<Selection>,
     /// The ids that the pass generated for the mark calls with select tools and the widget calls
-    /// without an `id`, by the ranges of the calls, in the order of the text.
-    generated_ids: Vec<(TextRange, String)>,
+    /// without an `id`, keyed by `(module, range)` so calls in different files never collide.
+    generated_ids: Vec<(Option<String>, TextRange, String)>,
     /// The select tools of the script's marks and its widgets, and the reads of its selections,
     /// which `check_selections` checks after the pass.
     selection_writes: Vec<selection_checks::Write>,

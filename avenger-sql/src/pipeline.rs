@@ -16,7 +16,7 @@ use datafusion::{
 
 use crate::{
     analysis::{analyze, Analysis, Diagnostic, DiagnosticCode, Lifted, Options},
-    catalog::{references, Catalog, SessionCatalog},
+    catalog::{imported_modules, references, Catalog, SessionCatalog},
     library::Library,
 };
 
@@ -77,10 +77,7 @@ pub async fn sql_with_modules(
     modules: &dyn Fn(&[String]) -> Option<String>,
 ) -> Result<DataFrame> {
     let root = script_tree(text)?;
-    let references = references(&root);
-    let catalog = SessionCatalog::load(ctx, &references)
-        .await?
-        .with_modules(&references, modules);
+    let catalog = script_catalog(ctx, &root, modules).await?;
     session_analysis(text, &root, &catalog)?
         .dataframe(ctx)
         .await
@@ -126,12 +123,22 @@ pub async fn lift_with_modules(
     modules: &dyn Fn(&[String]) -> Option<String>,
 ) -> Result<Lifted> {
     let root = script_tree(text)?;
-    let references = references(&root);
-    let catalog = SessionCatalog::load(ctx, &references)
-        .await?
-        .with_modules(&references, modules);
+    let catalog = script_catalog(ctx, &root, modules).await?;
     let analysis = session_analysis(text, &root, &catalog)?;
     Ok(analysis.lift(text).expect("a script without errors lifts"))
+}
+
+/// The catalog of the script whose tree is `root`: the tables of `ctx` that it and the modules
+/// of its imports name, and those modules, which `modules` gives.
+async fn script_catalog(
+    ctx: &SessionContext,
+    root: &SyntaxNode,
+    modules: &dyn Fn(&[String]) -> Option<String>,
+) -> Result<SessionCatalog> {
+    let references = references(root);
+    let imported = imported_modules(&references, modules);
+    let references = references.with_module_tables(&imported);
+    Ok((SessionCatalog::load(ctx, &references).await?).with_modules(imported))
 }
 
 fn script_error(text: &str, diagnostics: Vec<Diagnostic>) -> DataFusionError {
