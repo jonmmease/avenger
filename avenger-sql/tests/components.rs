@@ -261,8 +261,8 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "CREATE TEMP TABLE t OPTIONS (every = INTERVAL 1 SECOND) AS (FROM UNNEST([1]) AS x)",
         ),
         (
-            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'plot', orient = 'top') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "a component with `placement = 'plot'` draws over the plot, so it takes no `orient`",
+            "CREATE TEMP TOOL c() OPTIONS (orient = 'top') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "a tool draws over the plot, so it takes no `orient`",
             "orient = 'top'",
         ),
         (
@@ -276,33 +276,63 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "orient STRING NOT AGGREGATE",
         ),
         (
-            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'corner') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "the `placement` of a component is 'plot' or 'guide'",
-            "placement = 'corner'",
+            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'plot') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "a component takes no `placement` option",
+            "placement = 'plot'",
         ),
         (
-            "CREATE TEMP COMPONENT c() OPTIONS (placement = 'plot') BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT c() AS chart".to_string(),
-            "Component c draws over a plot, so a call goes in a `layer` with the marks of the plot",
+            "CREATE TEMP TOOL c() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT c() AS chart".to_string(),
+            "Tool c draws over a plot, so a call goes in `tools => [...]` of a mark or a `layer`",
             "c()",
         ),
         (
-            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> AGGREGATE layer(mark_text(text => 'x'), click_counter(&clicks, orient => 'middle')) AS chart"),
+            format!("DECLARE clicks INT64;\n{CLICK_COUNTER}\nFROM one_row |> AGGREGATE mark_text(text => 'x', controls => [click_counter(&clicks, orient => 'middle')]) AS chart"),
             "the `orient` of a component is 'bottom', 'top', 'left', or 'right'",
             "'middle'",
         ),
         (
-            format!("{THUMB}\nFROM penguins |> AGGREGATE layer(thumb(1, id => 'a'), thumb(2, id => 'b')) AS chart"),
-            "a `layer` of guide components alone has no plot that holds the guides",
-            "layer(thumb(1, id => 'a'), thumb(2, id => 'b'))",
+            format!("{THUMB}\nFROM penguins |> AGGREGATE layer(controls => [thumb(1, id => 'a'), thumb(2, id => 'b')]) AS chart"),
+            "a `layer` with only `tools` or `controls` has no plot that holds them",
+            "layer(controls => [thumb(1, id => 'a'), thumb(2, id => 'b')])",
         ),
         (
-            "CREATE TEMP COMPONENT ruler(spot FLOAT64 NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_symbol(x => x(spot, axis => TRUE), y => 0) AS chart; END;\nFROM penguins |> AGGREGATE layer(mark_symbol(x => body_mass_g, y => flipper_length_mm), ruler(1)) AS chart".to_string(),
-            "In ruler: a guide draws in the guide area of its plot as a control, without axes, so the position `x` of its view takes no `axis`",
+            format!("{THUMB}\nFROM penguins |> AGGREGATE layer(mark_symbol(x => body_mass_g, y => flipper_length_mm), thumb(1, id => 'a')) AS chart"),
+            "Component thumb draws in a cell of its own or in `controls => [...]` of a mark or a `layer`, not as a positional argument of `layer`",
+            "thumb(1, id => 'a')",
+        ),
+        (
+            format!("{THUMB}\nFROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => [thumb(1, id => 'a')]) AS chart"),
+            "Component thumb is a component, not a tool, so it does not go in `tools => [...]`",
+            "thumb(1, id => 'a')",
+        ),
+        (
+            format!("DECLARE n INT64;\n{MARKER}\nFROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, controls => [marker(&n, 1, id => 'm')]) AS chart"),
+            "Tool marker draws over a plot, so a call goes in `tools => [...]` of a mark or a `layer`",
+            "marker(&n, 1, id => 'm')",
+        ),
+        (
+            format!("DECLARE n INT64;\n{MARKER}\nFROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => marker(&n, 1, id => 'm')) AS chart"),
+            "`tools` takes an array of its elements, as `tools => [marker(...)]`",
+            "marker(&n, 1, id => 'm')",
+        ),
+        (
+            "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, controls => [navigate()]) AS chart".to_string(),
+            "`navigate(...)` is a tool, not a control, so it does not go in `controls => [...]`",
+            "navigate()",
+        ),
+        (
+            "DECLARE v FLOAT64;\nFROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => [slider(&v, body_mass_g)]) AS chart".to_string(),
+            "`slider(...)` is a control, not a tool, so it does not go in `tools => [...]`",
+            "slider(&v, body_mass_g)",
+        ),
+        (
+            "CREATE TEMP COMPONENT ruler(spot FLOAT64 NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_symbol(x => x(spot, axis => TRUE), y => 0) AS chart; END;\nFROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, controls => [ruler(1)]) AS chart".to_string(),
+            "In ruler: a control in `controls => [...]` draws in the guide area of its plot without axes, so the position `x` of its view takes no `axis`",
             "axis => TRUE",
         ),
         (
-            format!("DECLARE n INT64;\n{MARKER}\nFROM one_row |> AGGREGATE layer(mark_text(text => 'x'), marker(&n, 1, orient => 'top')) AS chart"),
-            "Component marker draws over the plot, so its call takes no `orient`",
+            format!("DECLARE n INT64;\n{MARKER}\nFROM one_row |> AGGREGATE mark_text(text => 'x', tools => [marker(&n, 1, orient => 'top')]) AS chart"),
+            "Tool marker draws over the plot, so its call takes no `orient`",
             "orient => 'top'",
         ),
         (
@@ -739,9 +769,8 @@ END;";
     }
 }
 
-/// A rule at a value of the call, over the plot of its layer, whose clicks count into its target.
-const MARKER: &str = "CREATE TEMP COMPONENT marker(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
-OPTIONS (placement = 'plot')
+/// A rule at a value of the call, over the plot of its host, whose clicks count into its target.
+const MARKER: &str = "CREATE TEMP TOOL marker(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
 BEGIN
     SET n_clicks = (
         FROM avenger.events
@@ -807,37 +836,43 @@ fn styled_evaluator(chart: &Chart, css: &str) -> avenger_chart_eval::ChartEvalua
 #[tokio::test]
 async fn a_plot_component_draws_on_the_scales_of_its_host_and_fits_none_of_them() {
     let host = "mark_symbol(x => body_mass_g, y => flipper_length_mm, id => 'dots')";
-    let alone = chart(&format!(
-        "FROM penguins |> AGGREGATE layer({host}) AS chart"
-    ))
-    .await;
-    let text = format!(
-        "DECLARE n INT64;\n{MARKER}\n\
-         FROM penguins |> AGGREGATE layer({host}, marker(&n, 100000, id => 'far')) AS chart"
-    );
-    let joined = chart(&text).await;
-    // The marks of the instance join the plot of the host, with identities of their own, and fit
-    // no scale.
-    let resolved = joined.resolve();
-    let layers: Vec<(String, usize, bool)> = (resolved.tree.layers.iter())
-        .map(|layer| {
-            (
-                layer.identity.name(),
-                layer.plot,
-                layer.layer.fits_no_scale(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        layers,
-        [
-            ("dots".to_string(), 0, false),
-            ("far.rule".to_string(), 0, true),
-            ("far.label".to_string(), 0, true),
-        ]
-    );
-    assert_eq!(domains(&joined), domains(&alone));
-    // A host whose scale has an explicit domain takes the component, whose scale has none.
+    let alone = chart(&format!("FROM penguins |> AGGREGATE {host} AS chart")).await;
+    // Works both directly on a mark (mixed with built-in tools) and on `layer`.
+    for query in [
+        format!(
+            "DECLARE n INT64;\n{MARKER}\n\
+             FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, id => 'dots', tools => [navigate(), marker(&n, 100000, id => 'far')]) AS chart"
+        ),
+        format!(
+            "DECLARE n INT64;\n{MARKER}\n\
+             FROM penguins |> AGGREGATE layer({host}, tools => [marker(&n, 100000, id => 'far')]) AS chart"
+        ),
+    ] {
+        let joined = chart(&query).await;
+        // The marks of the instance join the plot of the host, with identities of their own, and
+        // fit no scale.
+        let resolved = joined.resolve();
+        let layers: Vec<(String, usize, bool)> = (resolved.tree.layers.iter())
+            .map(|layer| {
+                (
+                    layer.identity.name(),
+                    layer.plot,
+                    layer.layer.fits_no_scale(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            layers,
+            [
+                ("dots".to_string(), 0, false),
+                ("far.rule".to_string(), 0, true),
+                ("far.label".to_string(), 0, true),
+            ],
+            "{query}"
+        );
+        assert_eq!(domains(&joined), domains(&alone), "{query}");
+    }
+    // A host whose scale has an explicit domain takes the tool, whose scale has none.
     let explicit = "mark_rect(x => x(0, scale => scale(domain => [0, 800])), x2 => 800, y => y(0, scale => scale(domain => [0, 600])), y2 => 600, id => 'frame')";
     let alone = chart(&format!(
         "FROM one_row |> AGGREGATE layer({explicit}) AS chart"
@@ -845,13 +880,13 @@ async fn a_plot_component_draws_on_the_scales_of_its_host_and_fits_none_of_them(
     .await;
     let text = format!(
         "DECLARE n INT64;\n{MARKER}\n\
-         FROM one_row |> AGGREGATE layer({explicit}, marker(&n, 5000, id => 'far')) AS chart"
+         FROM one_row |> AGGREGATE layer({explicit}, tools => [marker(&n, 5000, id => 'far')]) AS chart"
     );
     let joined = chart(&text).await;
     assert_eq!(domains(&joined), domains(&alone));
 }
 
-/// A thumb at a value of the call, which draws in the guide area of the plot of its layer.
+/// A thumb at a value of the call, which draws in the guide area of the plot of its host.
 const THUMB: &str = "CREATE TEMP COMPONENT thumb(spot FLOAT64 NOT AGGREGATE)
 OPTIONS (orient = 'top')
 BEGIN
@@ -866,32 +901,38 @@ async fn a_guide_component_in_a_layer_is_a_guide_of_the_plot_on_the_side_of_its_
         ("thumb(4000, id => 'up')", "Top"),
         ("thumb(4000, orient => 'left', id => 'up')", "Left"),
     ] {
-        let joined = chart(&format!(
-            "{THUMB}\nFROM penguins |> AGGREGATE layer({host}, {call}) AS chart"
-        ))
-        .await;
-        let resolved = joined.resolve();
-        let plots: Vec<(String, Option<usize>, Option<String>)> = (resolved.tree.plots.iter())
-            .map(|plot| {
-                let orient =
-                    (plot.plot.guide.as_ref()).map(|guide| format!("{:?}", guide.orient()));
-                (plot.path.clone(), plot.host, orient)
-            })
-            .collect();
-        assert_eq!(plots.len(), 2, "{call}: {plots:?}");
-        assert_eq!(plots[0].1, None, "{call}");
-        assert_eq!(plots[1].1, Some(0), "{call}");
-        assert_eq!(plots[1].2.as_deref(), Some(side), "{call}");
-        // The guide's marks are its own, with identities of the instance, and the host keeps the
-        // marks of the layer.
-        let layers: Vec<(String, usize)> = (resolved.tree.layers.iter())
-            .map(|layer| (layer.identity.name(), layer.plot))
-            .collect();
-        assert_eq!(
-            layers,
-            [("dots".to_string(), 0), ("up.knob".to_string(), 1)],
-            "{call}"
-        );
+        for text in [
+            format!(
+                "{THUMB}\nFROM penguins |> AGGREGATE layer({host}, controls => [{call}]) AS chart"
+            ),
+            format!(
+                "{THUMB}\nFROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, id => 'dots', controls => [{call}]) AS chart"
+            ),
+        ] {
+            let joined = chart(&text).await;
+            let resolved = joined.resolve();
+            let plots: Vec<(String, Option<usize>, Option<String>)> = (resolved.tree.plots.iter())
+                .map(|plot| {
+                    let orient =
+                        (plot.plot.guide.as_ref()).map(|guide| format!("{:?}", guide.orient()));
+                    (plot.path.clone(), plot.host, orient)
+                })
+                .collect();
+            assert_eq!(plots.len(), 2, "{call}: {plots:?}");
+            assert_eq!(plots[0].1, None, "{call}");
+            assert_eq!(plots[1].1, Some(0), "{call}");
+            assert_eq!(plots[1].2.as_deref(), Some(side), "{call}");
+            // The guide's marks are its own, with identities of the instance, and the host keeps
+            // the marks of the plot.
+            let layers: Vec<(String, usize)> = (resolved.tree.layers.iter())
+                .map(|layer| (layer.identity.name(), layer.plot))
+                .collect();
+            assert_eq!(
+                layers,
+                [("dots".to_string(), 0), ("up.knob".to_string(), 1)],
+                "{call}"
+            );
+        }
     }
 }
 
@@ -913,10 +954,9 @@ async fn the_guides_of_one_side_stand_apart_by_the_offsets_of_their_instances() 
     use avenger_style::HostInputs;
     let text = format!(
         "{SHORT_LINE}\n\
-         FROM penguins |> AGGREGATE layer(\n\
-             mark_symbol(x => bill_length_mm, y => bill_depth_mm, id => 'dots'),\n\
-             short_line(id => 'a'),\n\
-             short_line(id => 'b'),\n\
+         FROM penguins |> AGGREGATE mark_symbol(\n\
+             x => bill_length_mm, y => bill_depth_mm, id => 'dots',\n\
+             controls => [short_line(id => 'a'), short_line(id => 'b')],\n\
          ) AS chart"
     );
     let joined = chart(&text).await;
@@ -944,10 +984,12 @@ async fn a_guide_with_a_length_stands_in_the_row_of_the_widgets_of_its_side() {
     let rect = |rect: [f32; 4]| (rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]);
     let text = format!(
         "DECLARE least FLOAT64 DEFAULT 4000;\n{SHORT_LINE}\n\
-         FROM penguins |> AGGREGATE layer(\n\
-             mark_symbol(x => bill_length_mm, y => bill_depth_mm, id => 'dots'),\n\
-             slider(&least, domain => [3000, 6000], orient => 'top', id => 'least'),\n\
-             short_line(id => 'short'),\n\
+         FROM penguins |> AGGREGATE mark_symbol(\n\
+             x => bill_length_mm, y => bill_depth_mm, id => 'dots',\n\
+             controls => [\n\
+                 slider(&least, domain => [3000, 6000], orient => 'top', id => 'least'),\n\
+                 short_line(id => 'short'),\n\
+             ],\n\
          ) AS chart"
     );
     let mut stacked = evaluator(&chart(&text).await);
@@ -992,9 +1034,9 @@ async fn a_guide_with_a_length_stands_in_the_row_of_the_widgets_of_its_side() {
 
     // A guide without a length spans its plot's width.
     let spanning = format!(
-        "{METER}\nFROM penguins |> AGGREGATE layer(\n\
-             mark_symbol(x => bill_length_mm, y => bill_depth_mm, id => 'dots'),\n\
-             meter(id => 'meter'),\n\
+        "{METER}\nFROM penguins |> AGGREGATE mark_symbol(\n\
+             x => bill_length_mm, y => bill_depth_mm, id => 'dots',\n\
+             controls => [meter(id => 'meter')],\n\
          ) AS chart"
     );
     let mut alone = evaluator(&chart(&spanning).await);
@@ -1706,7 +1748,7 @@ fn a_filter_by_the_target_of_a_call_above_the_call_warns_when_its_view_fits_the_
     let plot = "mark_symbol(x => bill_length_mm, y => bill_depth_mm)";
     assert_eq!(
         warnings(&format!(
-            "FROM penguins |> WHERE body_mass_g >= least |> AGGREGATE layer({plot}, {call}) AS chart"
+            "FROM penguins |> WHERE body_mass_g >= least |> AGGREGATE layer({plot}, controls => [{call}]) AS chart"
         )),
         [(
             "this filter keeps the rows of the call of rail by `least`, which the call writes, so \
@@ -1719,16 +1761,16 @@ fn a_filter_by_the_target_of_a_call_above_the_call_warns_when_its_view_fits_the_
     // name, and a filter in a query that the call's query reads, warn of nothing.
     for query in [
         format!(
-            "FROM penguins |> WHERE body_mass_g >= least |> AGGREGATE layer({plot}, rail(&least, body_mass_g, domain => [2000, 7000], id => 'mass')) AS chart"
+            "FROM penguins |> WHERE body_mass_g >= least |> AGGREGATE layer({plot}, controls => [rail(&least, body_mass_g, domain => [2000, 7000], id => 'mass')]) AS chart"
         ),
         format!(
-            "FROM penguins |> EXTEND body_mass_g >= least AS kept |> AGGREGATE layer({plot}, {call}) AS chart"
+            "FROM penguins |> EXTEND body_mass_g >= least AS kept |> AGGREGATE layer({plot}, controls => [{call}]) AS chart"
         ),
         format!(
-            "FROM penguins |> WHERE body_mass_g >= LEAST(3000, 4000) |> AGGREGATE layer({plot}, {call}) AS chart"
+            "FROM penguins |> WHERE body_mass_g >= LEAST(3000, 4000) |> AGGREGATE layer({plot}, controls => [{call}]) AS chart"
         ),
         format!(
-            "FROM (FROM penguins |> WHERE body_mass_g >= least) |> AGGREGATE layer({plot}, {call}) AS chart"
+            "FROM (FROM penguins |> WHERE body_mass_g >= least) |> AGGREGATE layer({plot}, controls => [{call}]) AS chart"
         ),
     ] {
         assert_eq!(warnings(&query), [], "{query}");
@@ -1768,7 +1810,7 @@ async fn a_guide_fits_scales_of_its_own_positions_and_shares_the_other_scales_of
     ] {
         let joined = domains(
             &chart(&format!(
-                "{component}\nFROM penguins |> AGGREGATE layer({plot}, {call}) AS chart"
+                "{component}\nFROM penguins |> AGGREGATE layer({plot}, controls => [{call}]) AS chart"
             ))
             .await,
         );
@@ -1801,7 +1843,7 @@ async fn a_guide_of_direct_positions_changes_no_scale_of_its_plot() {
     ))
     .await;
     let joined = chart(&format!(
-        "{METER}\nFROM penguins |> AGGREGATE layer({plot}, meter(id => 'meter')) AS chart"
+        "{METER}\nFROM penguins |> AGGREGATE layer({plot}, controls => [meter(id => 'meter')]) AS chart"
     ))
     .await;
     assert_eq!(domains(&joined), domains(&alone));
@@ -2027,15 +2069,15 @@ FROM penguins |> WHERE body_mass_g IS NOT NULL |> AGGREGATE strip(body_mass_g, i
 #[test]
 fn a_guide_part_of_a_guide_is_an_error() {
     let text = "CREATE TEMP COMPONENT tick() BEGIN FROM one_row |> AGGREGATE mark_rule(x => value(0.5), id => 'r') AS chart; END;
-CREATE TEMP COMPONENT ruler() BEGIN FROM one_row |> AGGREGATE layer(mark_rule(x => value(0.2), id => 'base'), tick(id => 't')) AS chart; END;
-FROM penguins |> AGGREGATE layer(mark_symbol(x => bill_length_mm, y => bill_depth_mm), ruler(id => 'g')) AS chart";
+CREATE TEMP COMPONENT ruler() BEGIN FROM one_row |> AGGREGATE mark_rule(x => value(0.2), id => 'base', controls => [tick(id => 't')]) AS chart; END;
+FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, controls => [ruler(id => 'g')]) AS chart";
     let analysis = pass::analysis(text);
     let messages: Vec<&str> = (analysis.diagnostics.iter())
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
     assert_eq!(
         messages,
-        ["In ruler: Component tick draws as a guide of a plot of a view that draws as a guide itself, and a guide holds no guides"]
+        ["In ruler: Component tick draws as a control of a plot of a view that draws as a control itself, and a control holds no controls"]
     );
 }
 
@@ -2335,5 +2377,77 @@ async fn a_facet_of_the_charts_of_rows_that_show_one_instance_is_an_error() {
             "show the one instance `one` of a component, whose state is the same in each"
         )),
         "{errors:?}"
+    );
+}
+
+#[test]
+fn a_call_of_a_tool_in_an_aggregate_with_group_by_is_an_error() {
+    let text = format!(
+        "DECLARE n INT64;\n{MARKER}\n\
+         FROM penguins\n\
+         |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => [marker(&n, 4000, id => 'far')]) AS chart GROUP BY species"
+    );
+    let errors = pass::errors(&text);
+    assert_eq!(
+        errors,
+        [(
+            "Tool marker has one instance with one state, so a call in an `AGGREGATE` with `GROUP BY` would show that one instance in the chart of each group".to_string(),
+            "marker(&n, 4000, id => 'far')".to_string(),
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_script_calls_the_public_tool_of_a_module_in_tools_array() {
+    let module = "MODULE overlays;
+CREATE PRIVATE TOOL inner_line(spot FLOAT64 NOT AGGREGATE)
+BEGIN
+    FROM one_row |> AGGREGATE mark_rule(x => spot, id => 'rule') AS chart;
+END;
+CREATE PUBLIC TOOL guide_line(spot FLOAT64 NOT AGGREGATE)
+BEGIN
+    FROM one_row |> AGGREGATE mark_rule(x => spot, id => 'rule') AS chart;
+END;
+";
+    let catalog = pass::catalog().with_module(&["overlays"], module);
+    for text in [
+        "IMPORT MODULE overlays;\n\
+         FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, id => 'dots', tools => [navigate(), overlays.guide_line(4000, id => 'mark')]) AS chart",
+        "IMPORT MODULE overlays.*;\n\
+         FROM penguins |> AGGREGATE layer(mark_symbol(x => body_mass_g, y => flipper_length_mm, id => 'dots'), tools => [guide_line(4000, id => 'mark')]) AS chart",
+    ] {
+        let batches = pass::run_in(&pass::session(), &catalog, text)
+            .await
+            .unwrap_or_else(|errors| panic!("{text}: {errors:?}"));
+        let charts = charts_of(&batches);
+        let resolved = charts[0].resolve();
+        let layers: Vec<(String, usize, bool)> = (resolved.tree.layers.iter())
+            .map(|layer| {
+                (
+                    layer.identity.name(),
+                    layer.plot,
+                    layer.layer.fits_no_scale(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            layers,
+            [
+                ("dots".to_string(), 0, false),
+                ("mark.rule".to_string(), 0, true),
+            ],
+            "{text}"
+        );
+    }
+    // Private tool is not callable from importing script.
+    let text = "IMPORT MODULE overlays;\n\
+                FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => [overlays.inner_line(4000)]) AS chart";
+    let analysis = pass::analysis_in(&catalog, text);
+    assert!(
+        (analysis.diagnostics.iter()).any(|diagnostic| {
+            diagnostic.help.as_deref() == Some("`inner_line` is private to the module `overlays`")
+        }),
+        "{:?}",
+        analysis.diagnostics
     );
 }

@@ -61,24 +61,16 @@ pub(super) struct Target {
     pub instance: usize,
 }
 
-/// Where the view of a component draws, which its `placement` option chooses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Placement {
-    /// The default: in a cell of its own, and in the guide area of the plot of a `layer`, on the
-    /// side of its `orient`, where it draws as a control.
-    Guide,
-    /// Over the plot of the `layer` that holds the call, on the scales of its host, which its
-    /// marks fit none of.
-    Plot,
-}
-
-/// A component of the script, by its `CREATE TEMP COMPONENT`.
+/// A component or a tool of the script, by its `CREATE TEMP COMPONENT` or `CREATE TEMP TOOL`.
 #[derive(Clone, Debug)]
 pub(crate) struct Component {
     /// The name as its `CREATE` writes it.
     pub name: String,
-    pub placement: Placement,
-    /// The side of the plot where a call of a guide component in a `layer` draws, without an
+    /// Whether this definition is a tool (`CREATE ... TOOL`), which draws over a host plot in
+    /// `tools => [...]` on its host's scales without fitting them, rather than a component
+    /// (`CREATE ... COMPONENT`), which draws in a cell of its own or in `controls => [...]`.
+    pub is_tool: bool,
+    /// The side of the plot where a call of a component in `controls => [...]` draws, without an
     /// `orient` of its own: the `orient` of its `OPTIONS`, or `'bottom'`.
     pub orient: String,
     /// Whether an instance takes the keyboard focus, as `OPTIONS (focusable = TRUE)` writes,
@@ -93,10 +85,29 @@ pub(crate) struct Component {
     pub definition: TextRange,
     /// The key of the import of its module, or `None` for a component of the script.
     pub module: Option<String>,
-    /// Whether the importers of its module call it, by `CREATE PUBLIC COMPONENT`.
+    /// Whether the importers of its module call it, by `CREATE PUBLIC COMPONENT` or
+    /// `CREATE PUBLIC TOOL`.
     pub public: bool,
     /// The `description` of its `OPTIONS`.
     pub description: Option<String>,
+}
+
+impl Component {
+    /// `"Tool"` or `"Component"` for diagnostic messages.
+    pub(super) fn title(&self) -> &'static str {
+        match self.is_tool {
+            true => "Tool",
+            false => "Component",
+        }
+    }
+
+    /// `"tool"` or `"component"` for diagnostic messages.
+    pub(super) fn noun(&self) -> &'static str {
+        match self.is_tool {
+            true => "tool",
+            false => "component",
+        }
+    }
 }
 
 impl super::script::ScopeItem for Component {
@@ -316,12 +327,54 @@ impl Entry {
     }
 }
 
-/// Whether `call` is an argument of a call of `layer`.
-fn in_layer(call: &ast::CallExpr) -> bool {
-    let argument = call.syntax().parent();
-    let list = argument.as_ref().and_then(|argument| argument.parent());
-    let outer = list
-        .as_ref()
+/// Whether `call` is an element of the array argument `param` (such as `"tools"` or `"controls"`)
+/// of a call to a mark function or `layer`.
+pub(super) fn in_host_array(
+    call: &ast::CallExpr,
+    param: &str,
+    library: &crate::library::Library,
+) -> bool {
+    let Some(array) = call.syntax().parent().and_then(ast::ArrayExpr::cast) else {
+        return false;
+    };
+    let Some(named) = array.syntax().parent().and_then(ast::NamedArg::cast) else {
+        return false;
+    };
+    if !named
+        .name_ref()
+        .and_then(|name| name.text())
+        .is_some_and(|name| name.eq_ignore_ascii_case(param))
+    {
+        return false;
+    }
+    let Some(outer) = named
+        .syntax()
+        .parent()
+        .and_then(|list| list.parent())
+        .and_then(ast::CallExpr::cast)
+    else {
+        return false;
+    };
+    let Some(names) = outer.path().and_then(|path| path.names()) else {
+        return false;
+    };
+    let [fname] = names.as_slice() else {
+        return false;
+    };
+    library.get(fname).is_some_and(|function| {
+        function.family == crate::library::Family::Mark
+            || (function.family == crate::library::Family::Composition && function.name == "layer")
+    })
+}
+
+/// Whether `call` is a positional argument of a call of `layer`.
+fn in_layer_positional(call: &ast::CallExpr) -> bool {
+    let Some(arg) = call.syntax().parent().and_then(ast::Arg::cast) else {
+        return false;
+    };
+    let outer = arg
+        .syntax()
+        .parent()
         .and_then(|list| list.parent())
         .and_then(ast::CallExpr::cast);
     outer.is_some_and(|outer| called(&outer, &["layer".to_string()]).is_some())
@@ -684,13 +737,18 @@ impl super::Pass<'_> {
             return;
         };
         let name = names.join(".");
+        let is_tool = create.is_tool();
+        let (title, noun) = match is_tool {
+            true => ("Tool", "tool"),
+            false => ("Component", "component"),
+        };
         let definition = name_path.syntax().text_range();
         let module = self.module_context.last().cloned();
         let public = create.scope_kind() == Some(ast::Scope::Public);
         if (self.components.iter())
             .any(|known| known.module == module && known.name.eq_ignore_ascii_case(&name))
         {
-            self.error(definition, format!("Component {name} is already defined"));
+            self.error(definition, format!("{title} {name} is already defined"));
             return;
         }
         // A call calls a function of its name first, the scope's and then the library's.
@@ -700,12 +758,11 @@ impl super::Pass<'_> {
         if function {
             self.report(
                 definition,
-                format!("Component {name} has the name of a function, which its calls would call"),
+                format!("{title} {name} has the name of a function, which its calls would call"),
             )
-            .help("give the component a name of its own");
+            .help(format!("give the {noun} a name of its own"));
             return;
         }
-        let mut placement = Placement::Guide;
         let mut orient: Option<(String, TextRange)> = None;
         let mut focusable = false;
         let mut focus_ring: Option<(bool, TextRange)> = None;
@@ -717,18 +774,20 @@ impl super::Pass<'_> {
                 };
                 if option.eq_ignore_ascii_case("placement") {
                     let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
-                    match value.as_deref() {
-                        Some("plot") => placement = Placement::Plot,
-                        Some("guide") => placement = Placement::Guide,
-                        _ => {
-                            self.error(
-                                entry.syntax().text_range(),
-                                "the `placement` of a component is 'plot' or 'guide'",
-                            );
-                            return;
+                    let help = match value.as_deref() {
+                        Some("plot") => {
+                            "define a plot overlay with `CREATE TEMP TOOL` (or `CREATE PUBLIC TOOL` in a module) and call it in `tools => [...]`"
                         }
-                    }
-                    continue;
+                        _ => {
+                            "use `CREATE COMPONENT` for controls and standalone views, and `CREATE TOOL` for plot overlays in `tools => [...]`"
+                        }
+                    };
+                    self.report(
+                        entry.syntax().text_range(),
+                        format!("a {noun} takes no `placement` option"),
+                    )
+                    .help(help);
+                    return;
                 }
                 if option.eq_ignore_ascii_case("focusable")
                     || option.eq_ignore_ascii_case("focus_ring")
@@ -741,7 +800,7 @@ impl super::Pass<'_> {
                             let option = option.to_ascii_lowercase();
                             self.error(
                                 entry.syntax().text_range(),
-                                format!("the `{option}` of a component is TRUE or FALSE"),
+                                format!("the `{option}` of a {noun} is TRUE or FALSE"),
                             );
                             return;
                         }
@@ -766,28 +825,27 @@ impl super::Pass<'_> {
                 if !option.eq_ignore_ascii_case("description") {
                     self.report(
                         entry.syntax().text_range(),
-                        format!(
-                            "avenger-sql runs a component in a cell of its own, and takes no \
-                             `{option}` option of a component yet"
-                        ),
+                        format!("avenger-sql takes no `{option}` option of a {noun} yet"),
                     );
                     return;
                 }
             }
         }
-        if let Some((_, at)) = orient.as_ref().filter(|_| placement == Placement::Plot) {
+        if let Some((_, at)) = orient.as_ref().filter(|_| is_tool) {
             self.report(
                 *at,
-                "a component with `placement = 'plot'` draws over the plot, so it takes no `orient`",
+                "a tool draws over the plot, so it takes no `orient`",
             )
-            .help("remove the `orient`, or draw the view in the guide area with `placement = 'guide'`");
+            .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
             return;
         }
         if let Some((_, at)) = focus_ring.filter(|_| !focusable) {
             self.report(
                 at,
-                "a component without `focusable = TRUE` never has the focus, so it takes no \
-                 `focus_ring`",
+                format!(
+                    "a {noun} without `focusable = TRUE` never has the focus, so it takes no \
+                     `focus_ring`"
+                ),
             )
             .help("add `focusable = TRUE`, or remove the `focus_ring`");
             return;
@@ -1054,7 +1112,7 @@ impl super::Pass<'_> {
         }
         self.components.push(Component {
             name,
-            placement,
+            is_tool,
             orient,
             focusable,
             focus_ring,
@@ -1065,7 +1123,7 @@ impl super::Pass<'_> {
             public,
             description: crate::data::description(
                 create.options().as_ref(),
-                "a component",
+                if is_tool { "a tool" } else { "a component" },
                 &mut Vec::new(),
             ),
         });
@@ -1112,9 +1170,29 @@ impl super::Pass<'_> {
     pub(super) fn component_definition(&self, component: &Component) -> super::Definition {
         super::Definition::Component {
             name: component.name.clone(),
+            is_tool: component.is_tool,
             definition: component.module.is_none().then_some(component.definition),
             description: component.description.clone(),
             item: self.module_item(component.module.as_deref(), &component.name),
+        }
+    }
+
+    /// The component or tool definition that `call` resolves to in scope (if not shadowed by a
+    /// function in scope or a library function).
+    pub(super) fn resolved_component(&self, call: &ast::CallExpr) -> Option<&Component> {
+        let names = call.path()?.names()?;
+        if !matches!(
+            self.in_scope(&self.functions, &names),
+            super::script::Found::Missing
+        ) {
+            return None;
+        }
+        if names.len() == 1 && self.library.get(&names[0]).is_some() {
+            return None;
+        }
+        match self.in_scope(&self.components, &names) {
+            super::script::Found::One(component) => Some(component),
+            _ => None,
         }
     }
 
@@ -1192,54 +1270,6 @@ impl super::Pass<'_> {
             ));
             self.warnings.push(warning);
         }
-    }
-
-    /// Whether the `layer` that holds `call`, a call of a guide component, holds an argument
-    /// that is not a call of a guide component, whose plot holds the guides; with an error at
-    /// the `layer` for the first guide of a `layer` of guides alone.
-    fn guide_layer_has_plot(&mut self, call: &ast::CallExpr) -> bool {
-        let Some(list) = (call.syntax().parent())
-            .and_then(|argument| argument.parent())
-            .and_then(ast::ArgList::cast)
-        else {
-            return true;
-        };
-        let calls: Vec<Option<ast::CallExpr>> = (list.arguments())
-            .filter_map(|argument| match argument {
-                ast::Argument::Arg(arg) => Some(
-                    arg.expr()
-                        .and_then(|expr| ast::CallExpr::cast(expr.syntax().clone())),
-                ),
-                _ => None,
-            })
-            .collect();
-        let is_guide = |sibling: &ast::CallExpr| {
-            (self.call_instance(sibling))
-                .and_then(|instance| self.instances[instance].definition.as_ref())
-                .is_some_and(|definition| definition.placement == Placement::Guide)
-        };
-        if !calls
-            .iter()
-            .all(|sibling| sibling.as_ref().is_some_and(is_guide))
-        {
-            return true;
-        }
-        let first = calls.first().cloned().flatten();
-        if first.is_some_and(|first| first.syntax() == call.syntax()) {
-            let layer = list
-                .syntax()
-                .parent()
-                .unwrap_or_else(|| list.syntax().clone());
-            self.report(
-                layer.text_range(),
-                "a `layer` of guide components alone has no plot that holds the guides",
-            )
-            .help(
-                "add the marks of the plot to the `layer`, or call the components outside it, \
-                 where each view draws in a cell of its own",
-            );
-        }
-        false
     }
 
     /// The instance of `call`: a call of the script calls an instance of the script, and a call
@@ -1445,11 +1475,11 @@ impl super::Pass<'_> {
                     };
                     if name.eq_ignore_ascii_case("orient") {
                         let side = super::expr::literal_string(&expr);
-                        if component.placement == Placement::Plot {
+                        if component.is_tool {
                             self.report(
                                 arg.syntax().text_range(),
                                 format!(
-                                    "Component {} draws over the plot, so its call takes no `orient`",
+                                    "Tool {} draws over the plot, so its call takes no `orient`",
                                     component.name
                                 ),
                             )
@@ -2132,52 +2162,84 @@ impl super::Pass<'_> {
             self.report(
                 range,
                 format!(
-                    "Component {} has one instance with one state, so a call in an `AGGREGATE` \
+                    "{} {} has one instance with one state, so a call in an `AGGREGATE` \
                      with `GROUP BY` would show that one instance in the chart of each group",
-                    definition.name
-                ),
-            )
-            .help(
-                "call the component in an `AGGREGATE` without `GROUP BY`, where its view reads \
-                 all of the rows",
-            );
-            return None;
-        }
-        let view = definition.view()?;
-        if definition.placement == Placement::Plot && !in_layer(call) {
-            self.report(
-                range,
-                format!(
-                    "Component {} draws over a plot, so a call goes in a `layer` with the marks of the plot",
+                    definition.title(),
                     definition.name
                 ),
             )
             .help(format!(
-                "write the call beside the marks, as `layer(mark_image(...), {}(...))`",
+                "call the {} in an `AGGREGATE` without `GROUP BY`, where its view reads \
+                 all of the rows",
+                definition.noun()
+            ));
+            return None;
+        }
+        let view = definition.view()?;
+        let in_tools = in_host_array(call, crate::library::avenger::TOOLS, self.library);
+        let in_controls = in_host_array(call, crate::library::avenger::CONTROLS, self.library);
+        if definition.is_tool && !in_tools {
+            self.report(
+                range,
+                format!(
+                    "Tool {} draws over a plot, so a call goes in `tools => [...]` of a mark or a `layer`",
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "write the call in `tools => [...]`, as `mark_image(..., tools => [{}(...)])`",
                 definition.name
             ));
             return None;
         }
-        let guide = definition.placement == Placement::Guide && in_layer(call);
-        if guide && self.in_guide {
+        if !definition.is_tool && in_layer_positional(call) {
             self.report(
                 range,
                 format!(
-                    "Component {} draws as a guide of a plot of a view that draws as a guide \
-                     itself, and a guide holds no guides",
+                    "Component {} draws in a cell of its own or in `controls => [...]` of a mark \
+                     or a `layer`, not as a positional argument of `layer`",
                     definition.name
                 ),
             )
             .help(format!(
-                "call {} outside the `layer`, where its view draws in a cell of its own",
+                "pass it in `controls => [{name}(...)]` to draw it beside the plot, or define it \
+                 with `CREATE TOOL` and pass it in `tools => [{name}(...)]` to draw it over the plot",
+                name = definition.name
+            ));
+            return None;
+        }
+        if !definition.is_tool && in_tools {
+            self.report(
+                range,
+                format!(
+                    "Component {} is a component, not a tool, so it does not go in `tools => [...]`",
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "pass it in `controls => [{name}(...)]` to draw it beside the plot, or define it \
+                 with `CREATE TOOL` to draw it over the plot",
+                name = definition.name
+            ));
+            return None;
+        }
+        let guide = !definition.is_tool && in_controls;
+        if guide && self.in_guide {
+            self.report(
+                range,
+                format!(
+                    "Component {} draws as a control of a plot of a view that draws as a control \
+                     itself, and a control holds no controls",
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "call {} outside `controls => [...]`, where its view draws in a cell of its own",
                 definition.name
             ));
             return None;
         }
         if guide {
-            if !self.guide_layer_has_plot(call) {
-                return None;
-            }
             if let Some((channel, option)) = guide_axis(&view) {
                 // The range of a module's component is in the module's text.
                 let at = match definition.module {
@@ -2187,23 +2249,23 @@ impl super::Pass<'_> {
                 self.report(
                     at,
                     format!(
-                        "In {}: a guide draws in the guide area of its plot as a control, without \
-                         axes, so the position `{channel}` of its view takes no `axis`",
+                        "In {}: a control in `controls => [...]` draws in the guide area of its \
+                         plot without axes, so the position `{channel}` of its view takes no `axis`",
                         definition.name
                     ),
                 )
                 .help(format!(
-                    "remove the `axis`, or call {} outside the `layer`, where its view draws in a \
-                     cell of its own with its axes",
+                    "remove the `axis`, or call {} outside `controls => [...]`, where its view \
+                     draws in a cell of its own with its axes",
                     definition.name
                 ));
                 return None;
             }
         }
-        let placement = match definition.placement {
-            Placement::Plot => None,
-            // The side of a guide, which draws in the guide area of the plot of its `layer`.
-            Placement::Guide => Some(
+        let placement = match definition.is_tool {
+            true => None,
+            // The side of a control, which draws in the guide area of the plot of its host.
+            false => Some(
                 (super::selection::named(call.arg_list().as_ref(), "orient").as_ref())
                     .and_then(super::expr::literal_string)
                     .unwrap_or_else(|| definition.orient.clone()),

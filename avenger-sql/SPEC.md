@@ -27,7 +27,7 @@ FROM penguins
 - A parameter takes `OPTIONS (description = '...', values = [...])` last, after its `DEFAULT` and `NOT AGGREGATE`, beyond GoogleSQL. `description` describes it in the editor's hover and signature help. `values` lists the values that it takes, as `offset STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'normalize', 'center'])`, which the editor completes at the argument of a script's function or of a prelude function: a literal outside them is an error at the argument, as `` `offset` takes one of 'zero', 'normalize', 'center' ``, and the query checks any other argument, such as a variable or a column, when it runs, where `NULL` fails. The values are of the parameter's type, without `NULL` or a repeat, and a default is one of them.
 - An argument of a call of a SQL function gives a title to each mark channel of the function's body that shows it, beyond GoogleSQL: the title that the argument takes as a mark's channel, so a column gives its name and another value its text. An argument can be a channel function, as `y => y(body_mass_g, title => 'Body mass (g)', scale => scale(zero => FALSE))`: its parameter takes the function's value, and its `title`, `scale`, `axis`, and `legend` reach the channels that show the value. A channel shows the value of a parameter, of a column of the body whose value shows it, of a parenthesized value, and of the first argument of a call that keeps its scale (`MIN`, `MAX`, `ANY_VALUE`, `AVG`, `PERCENTILE_CONT`, `PERCENTILE_DISC`, `FIRST_VALUE`, `LAST_VALUE`, `LAG`, and `LEAD`, with or without a `WHERE` modifier). A call of another SQL function passes the value on with its title and options. An option that the body's mark sets on the channel wins, and a channel whose value is a call that a mark titles by its first argument, as `bin(v)`, takes the title alone. In an argument, `datum(...)`, `value(...)`, `band_position`, `band_level`, and `selection_field` are errors, and so are an option that a channel that shows the value does not take, as `axis` on `color`, and options that no channel takes. A `NULL` argument, and a parameter that a call leaves out with a `NULL` default, leave unset each mark channel that shows the value, as a `NULL` in a mark's own channel does, so the stylesheet styles it, and a `NULL` argument takes no options. A function of the script hides a channel function of its name in an argument.
 - `CREATE TEMP FUNCTION f(params) OVER w AS (...)` defines a window function, beyond GoogleSQL, and "Window functions" below describes it.
-- `CREATE TEMP COMPONENT` defines a component, beyond GoogleSQL, a view with the state that it keeps, which "Components" below describes.
+- `CREATE TEMP COMPONENT` and `CREATE TEMP TOOL` define a component (a standalone view or a control in `controls => [...]`) or a tool (a plot overlay in `tools => [...]`), beyond GoogleSQL, with state that they keep, which "Components" below describes.
 - `IMPORT MODULE path [AS alias]` imports the public functions, components, and constants of a module that the catalog holds, which the scope reads as `alias.name`, and the alias is the last name of the path when the import has none. `IMPORT MODULE path.name [AS alias]` imports one public function, component, or constant of the module, which the scope reads by its name or its alias alone. `IMPORT MODULE path.*`, beyond GoogleSQL, imports all of the public functions, components, and constants of the module by their names alone, and takes no alias. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions, components, and constants, and its imports. `PRIVATE` keeps an item in its module, as `TEMP` keeps a script's definition in its file, so a module takes no `TEMP`.
 - A module's `IMPORT PUBLIC MODULE path.name` or `IMPORT PUBLIC MODULE path.*`, beyond GoogleSQL, also gives the names that it binds to the module's importers, as the module's public items. A public import of a whole module is an error.
 - A script and a module's function read the functions and constants of their own scope by their names alone, the private ones of a module included, and those of the scope's imports by the names that the imports bind. A name of the scope's own hides an import of all items, and an import of one item hides one of all items. A name that two imports of all items bind is an error where the scope reads it, unless both reach the same item, and an import of one item with the name of a function or a constant of the scope is an error. They read nothing else of another module: not the imports of an imported module, apart from its public imports, not its private items, and not the functions, variables, tables, or columns of the script that calls a module's function. A module's statements hold in any order, so a function calls a function or reads a constant that comes later in its module, and an `IMPORT` can follow the functions that read it. A function or a constant that reaches itself again through its calls and reads is an error. The aliases of the imports of one scope differ, a module's constants have names that differ from each other and from those aliases, and a module defines each function once. A `MODULE` statement and a module's `CREATE FUNCTION` take `OPTIONS (allowed_references = 'builtin')`, which is this scope, and no other value.
@@ -272,22 +272,23 @@ FROM penguins
 - The clause of a widget tests its column by its name. A column that is another expression takes `selection_field => 'name'`, the name of the column that the rows of the selection's reads hold.
 - The other options are named constants: `title`, `width`, `orient`, and `classes` of every widget, `step` and `readout` of the sliders, `labels` of the items, and `clear_label` of a `radio`, the label of an item that clears it. A title, a readout, and the labels take the forms that they take in a mark, as `readout => '%.0f g'` and `title => title('Mass', font_size => 12)`.
 - `id` is the id of a widget, in its chart and in a stylesheet, where `#mass` selects the widget of `id => 'mass'`. A widget without an `id` takes one that names its function and its number among the calls of the script that take a generated id, the marks with select tools and the widgets, such as `slider_1`. An id names one part of the charts of a script: a widget whose `id` is the `id` of a mark, of a `layer`, or of another composition is an error at the later of the two calls, in any statement or cell of the script.
-- A widget draws in one place of its chart. One `id` in two cells of one chart, or in a cell and in a `layer`, is an error of the chart. The calls of one `id` in the charts of several statements or cells are one widget: a window shows one of them, and a page keeps them in step, so a document can show a widget in a sidebar and again beside a chart.
+- A widget draws in one place of its chart. One `id` in two cells of one chart, or in a cell and in `controls => [...]`, is an error of the chart. The calls of one `id` in the charts of several statements or cells are one widget: a window shows one of them, and a page keeps them in step, so a document can show a widget in a sidebar and again beside a chart.
 - A widget is a writer of its selection, by the rules of a select tool: its column is a field of the selection, so a read over rows that lack the column is an error, and `exclude` takes its id. A query that filters the rows of a widget by the widget's own selection, without `exclude` of the widget, is a warning when the widget fits its domain to those rows, since the domain shrinks to the rows that the widget kept. A widget with an explicit `domain` gets none.
 - A widget of a variable sets the value of its kind, and the type of the variable is the type of that value: the value at the thumb of a `slider`, in the type of its domain, a number, a date, or a timestamp, `STRUCT<low T, high T>` of the values at the two thumbs of a `range_slider`, the chosen item of a `radio`, or `NULL` with the item of its `clear_label` chosen, `ARRAY<T>` of the checked items of `checkboxes`, in the order of the domain, and `BOOL` of a `checkbox`. A constant of a `domain` takes the type of the variable as a literal does, so `domain => [0, 1]` fits a `FLOAT64` variable.
 - A widget of a variable takes a column, to whose values it fits its domain, as `slider(&min_hp, horsepower)`, or a `domain`, as `slider(&bins, domain => [5, 50], step => 5)`, and not both. `checkbox(&show_trend)` takes its target alone. Such a widget writes no clause, so it takes no `comparison`, `selection_field`, or `value`, and a slider without a `step` moves continuously. Without a `title`, its title is the name of the variable.
 - The variable of a widget starts from its `DEFAULT`, which can be a query, and an image draws the widget at that value. A first value outside the domain is no error: a slider extends its extent to hold it, and a radio group draws no chosen item. Only the variable of a `radio` can lack a `DEFAULT`: it starts as `NULL`, with no chosen item.
 - One widget sets a variable. `SET` can't assign the variable, before the widget or after it, and two widgets of different ids on one variable are an error, so the calls that show the widget in two cells of a document take one `id`. A `SET` of another variable can read the variable, and is computed again when the widget moves, as is each query that reads either. A `DEFAULT` that reads it keeps the value from the widget's first value. A window of `avenger view` runs the graph of its chart again with the widget's value, and so does a Quarto page, for the charts of every cell of its document.
-- A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. `layer` moves a widget into the guide area of the plot of its marks, with the plot's legends, on the side of its `orient`, whatever the order of its arguments. A `layer` of widgets alone is an error, since no plot holds them. A facet or a concat of the charts of such a layer, as `|> AGGREGATE layer(mark_symbol(...), range_slider(&f, body_mass_g)) AS chart GROUP BY island |> AGGREGATE facet_wrap(chart, island)`, draws one widget for its plots, whose domain fits the rows of every group and whose clause tests the rows of them all. A widget in a cell of its own stands once: a concat of the charts of groups that each hold such a cell is an error, so write the widget once, beside the concat.
+- A widget alone, or a widget of `hconcat` or `vconcat`, draws in a cell of its own, so a `vconcat` of widgets is a panel. Passing widgets in `controls => [...]` on a mark or a `layer` places them in the guide area of that plot, with the plot's legends, on the side of each widget's `orient`. Widgets are not positional arguments of `layer(...)`, and a `layer` with only `controls` and no marks is an error, since no plot holds them. A facet or a concat of the charts of a mark or `layer` with `controls => [...]`, as `|> AGGREGATE mark_symbol(..., controls => [range_slider(&f, body_mass_g)]) AS chart GROUP BY island |> AGGREGATE facet_wrap(chart, island)`, draws one widget for its plots, whose domain fits the rows of every group and whose clause tests the rows of them all. A widget in a cell of its own stands once: a concat of the charts of groups that each hold such a cell is an error, so write the widget once, beside the concat.
 
 ```sql
 DECLARE f SELECTION;
 
 FROM penguins
 |> WHERE f
-|> AGGREGATE layer(
-    mark_symbol(x => bill_length_mm, y => bill_depth_mm),
-    slider(&f, body_mass_g, domain => [2000, 7000], comparison => 'at_least'),
+|> AGGREGATE mark_symbol(
+    x => bill_length_mm,
+    y => bill_depth_mm,
+    controls => [slider(&f, body_mass_g, domain => [2000, 7000], comparison => 'at_least')],
    ) AS chart
 ```
 
@@ -400,14 +401,13 @@ FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, color => species) AS chart
 ```
 
-`OPTIONS (placement = 'plot')` draws the view in the plot of its host. The call goes in a `layer` with the marks of a plot, and the marks of the view stand on the plot's scales and fit none of them: they add nothing to a domain, a default title, a default zero, or the edges of bins. So a component adds a decoration or an editor to a chart, and the chart keeps its scales:
+`CREATE TEMP TOOL` defines a tool, whose view draws over the plot of its host. A tool is called only in `tools => [...]` on a mark or a `layer` (alongside built-in plot tools such as `navigate()`, `tooltip()`, and `select(...)`), and the marks of its view stand on the host plot's scales and fit none of them: they add nothing to a domain, a default title, a default zero, or the edges of bins. So a tool adds a decoration or an editor to a chart, and the chart keeps its scales:
 
 ```sql
 DECLARE clicks INT64;
 DECLARE mean_mass FLOAT64 DEFAULT (FROM penguins |> AGGREGATE AVG(body_mass_g));
 
-CREATE TEMP COMPONENT mean_rule(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
-OPTIONS (placement = 'plot')
+CREATE TEMP TOOL mean_rule(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
 BEGIN
     SET n_clicks = (
         FROM avenger.events
@@ -427,15 +427,16 @@ BEGIN
 END;
 
 FROM penguins
-|> AGGREGATE layer(
-    mark_bar(x => bin(body_mass_g), y => COUNT(*)),
-    mean_rule(&clicks, mean_mass, id => 'mean'),
+|> AGGREGATE mark_bar(
+    x => bin(body_mass_g),
+    y => COUNT(*),
+    tools => [mean_rule(&clicks, mean_mass, id => 'mean')],
    ) AS chart
 ```
 
 - A channel of the view that the host does not encode, such as a `color`, takes a scale and a legend of its own. `inverted.<id>` in the body gives the pointer through the host's scales, also in a drag that starts off every mark.
 
-A component without a placement, or with `placement = 'guide'`, draws in a cell of its own. Its call in a `layer` draws the view in the guide area of the plot instead, as a widget in a `layer` draws, on the side of the call's `orient`, or of `OPTIONS (orient = ...)`, or at the bottom. The guide spans the plot's length, and its thickness is the `height` of its view, or the `width` on the left and the right:
+A component (`CREATE TEMP COMPONENT`) draws in a cell of its own (standalone or in `hconcat`/`vconcat`). Passing its call in `controls => [...]` on a mark or a `layer` draws the view in the guide area of the plot instead, as a widget in `controls => [...]` draws, on the side of the call's `orient`, or of `OPTIONS (orient = ...)`, or at the bottom. A component is not a positional argument of `layer(...)`. The guide spans the plot's length, and its thickness is the `height` of its view, or the `width` on the left and the right:
 
 ```sql
 DECLARE least FLOAT64 DEFAULT 4000;
@@ -466,24 +467,22 @@ BEGIN
 END;
 
 FROM penguins
-|> AGGREGATE layer(
-    mark_symbol(
-        x => bill_length_mm,
-        y => bill_depth_mm,
-        fill => value(IF(body_mass_g >= least, 'steelblue', 'lightgray')),
-    ),
-    mass_slider(&least, body_mass_g, id => 'mass'),
+|> AGGREGATE mark_symbol(
+    x => bill_length_mm,
+    y => bill_depth_mm,
+    fill => value(IF(body_mass_g >= least, 'steelblue', 'lightgray')),
+    controls => [mass_slider(&least, body_mass_g, id => 'mass')],
    ) AS chart
 ```
 
 - A view that sets its length along its side, a `width` on the top or the bottom or a `height` on the left or the right, stands at that length in the row of the plot's widgets on its side instead, after the widgets, and moves to a row farther out when the row is full, as a widget does. On a row that a thicker widget sets, the guide keeps its own thickness at the edge nearest the plot.
 - A guide stands past the `offset` of its instance from its plot, which `component { offset: 12; }` sets in the base stylesheet, as `widget { offset: 12; }` sets for widgets. The guides and the widgets of one row stand apart by the largest offset among them, so `component#mass { offset: 20; }` moves one instance farther from its plot and from its neighbors.
-- A guide draws as a control: no axis, no grid lines, and no border. An `axis` on a position channel of its view is an error when the call is in a `layer`.
-- The positions of a guide have scales of its own, fitted to its marks, also when its call reads the column of the plot's `x`. Its other channels, as a `fill`, take the scales of its plot and fit none of them.
-- A drag that starts on a guide stays with the guide: `inverted.<id>` gives the pointer through the guide's scales, and a pointer past its edge gives the value at the edge.
-- A `layer` of guide components alone is an error, since no plot holds them.
+- A control in `controls => [...]` draws without axes, grid lines, or a border. An `axis` on a position channel of its view is an error when the call is in `controls => [...]`.
+- The positions of a control have scales of its own, fitted to its marks, also when its call reads the column of the plot's `x`. Its other channels, as a `fill`, take the scales of its plot and fit none of them.
+- A drag that starts on a control stays with the control: `inverted.<id>` gives the pointer through the control's scales, and a pointer past its edge gives the value at the edge.
+- A `layer` with only `tools` or `controls` and no marks is an error, since no plot holds them.
 - A pipe `WHERE` above the call, in its query, that reads a target of the call warns when the view reads the call's rows and the call gives no `domain`, since the filter changes the rows that the view fits as the target moves.
-- `orient` is an option of the call, so a parameter takes another name, as it does for `id`. `orient` on a plot component is an error.
+- `orient` is an option of a component's call, so a parameter takes another name, as it does for `id`. `orient` on a `CREATE TOOL` definition or call is an error.
 
 `OPTIONS (focusable = TRUE)` makes an instance take the keyboard focus. The Tab key moves the focus through the focusable instances of a chart in the order of its composition, a press in the plot of an instance gives it the focus, and a press beside every instance or on a widget, or the Tab key past the last instance, takes it away:
 
@@ -492,7 +491,7 @@ FROM penguins
 - An instance is one stop of the Tab key, also when its view holds several plots.
 - While an instance has the focus from the Tab key, or from a key pressed after a press gave it the focus, the chart draws a focus ring around each plot of its view, which `component:focus-visible` styles with the outline properties. `OPTIONS (focus_ring = FALSE)` draws none, for a view that draws its own ring. `focus_ring` without `focusable = TRUE` is an error.
 
-A module holds `CREATE PUBLIC COMPONENT` and `CREATE PRIVATE COMPONENT`. A script calls a public component through an import, as `controls.toggle(...)` after `IMPORT MODULE controls`, or `toggle(...)` after `IMPORT MODULE controls.*`. The body of a module's component reads the items of its module, its private functions among them, and the names that the module's imports bind, and none of the script's.
+A module holds `CREATE PUBLIC COMPONENT`, `CREATE PRIVATE COMPONENT`, `CREATE PUBLIC TOOL`, and `CREATE PRIVATE TOOL`. A script calls a public component or tool through an import, as `controls.toggle(...)` after `IMPORT MODULE controls`, or `toggle(...)` after `IMPORT MODULE controls.*`. The body of a module's component or tool reads the items of its module, its private functions among them, and the names that the module's imports bind, and none of the script's.
 
 The view of a component calls other components, whose instances are private parts of the instance that runs the view. Each instance has its own parts, with their own state, and the script, its events, the Tab key, and the focus ring see only the outer instance:
 

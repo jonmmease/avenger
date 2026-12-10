@@ -614,3 +614,24 @@ FROM one_row |> SELECT tally(&clicks, 'red') AS chart",
         assert!(markdown.contains(part), "{part}: {markdown}");
     }
 }
+
+#[test]
+fn hover_on_a_call_of_a_tool_describes_it_as_a_tool() {
+    let document = document(
+        "CREATE TEMP TOOL crosshair(spot FLOAT64 NOT AGGREGATE)
+OPTIONS (description = 'Draws a guide line')
+BEGIN
+FROM one_row |> AGGREGATE mark_rule(x => spot) AS chart;
+END;
+FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => [crosshair(4000)]) AS chart",
+    );
+    let (range, markdown) = hover(&document, "crosshair", 1).unwrap();
+    assert_eq!(range, "crosshair");
+    for part in [
+        "CREATE TEMP TOOL crosshair(spot FLOAT64 NOT AGGREGATE)",
+        "Draws a guide line",
+        "A tool of the script",
+    ] {
+        assert!(markdown.contains(part), "{part}: {markdown}");
+    }
+}

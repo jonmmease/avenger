@@ -467,7 +467,7 @@ impl Document {
             // The values and the constructors of the argument's parameter come first, and the
             // items of the place after them.
             if let Some(before) = &before {
-                self.argument_values(before, calls, &mut items);
+                self.argument_values(&root, start, place, before, calls, &mut items);
             }
             if let Some(scope) = scope.filter(|_| place.is_none_or(Place::takes_columns)) {
                 let expected = place.and_then(|place| place.expected.as_ref());
@@ -938,10 +938,11 @@ impl Document {
             }
         }
         // A component of the script where an expression stands, and one that reads the rows of
-        // its call where an aggregate stands, since its call takes no window.
+        // its call where an aggregate stands, since its call takes no window. Tools go in
+        // `tools => [...]` on a mark or a `layer`, where `array_elements` offers them.
         let rows = place.is_some_and(|place| place.aggregates);
         for create in temporary_components(&self.text, root, start) {
-            if rows || !reads_rows(&create) {
+            if !create.is_tool() && (rows || !reads_rows(&create)) {
                 items.extend_component(&create);
             }
         }
@@ -1143,8 +1144,16 @@ impl Document {
     /// the place takes `calls`, the constructors of a parameter that takes them, after the values.
     /// At the start of an element of an array that an argument holds, the constructors of its
     /// elements.
-    fn argument_values(&self, before: &SyntaxToken, calls: bool, items: &mut Items) {
-        if calls && self.array_elements(before, items) {
+    fn argument_values(
+        &self,
+        root: &SyntaxNode,
+        start: Offset,
+        place: Option<&Place>,
+        before: &SyntaxToken,
+        calls: bool,
+        items: &mut Items,
+    ) {
+        if calls && self.array_elements(root, start, place, before, items) {
             return;
         }
         // After the `=` of a chart's option of a column, the values and the constructors of the
@@ -1193,8 +1202,17 @@ impl Document {
 
     /// At the start of an element of an array that is the value of a named argument, the
     /// constructors of the array's elements that the argument's parameter takes, as `navigate`
-    /// and `tooltip` in `tools => [‸`. Returns whether `before` starts such an element.
-    fn array_elements(&self, before: &SyntaxToken, items: &mut Items) -> bool {
+    /// and `tooltip` in `tools => [‸`, together with SQL `CREATE TOOL`s in `tools => [‸` and
+    /// widgets and SQL `CREATE COMPONENT`s in `controls => [‸`. Returns whether `before` starts
+    /// such an element.
+    fn array_elements(
+        &self,
+        root: &SyntaxNode,
+        start: Offset,
+        place: Option<&Place>,
+        before: &SyntaxToken,
+        items: &mut Items,
+    ) -> bool {
         if !matches!(before.kind(), SyntaxKind::L_BRACK | SyntaxKind::COMMA) {
             return false;
         }
@@ -1218,6 +1236,33 @@ impl Document {
         else {
             return false;
         };
+        let is_plot_host = function.family == Family::Mark
+            || (function.family == Family::Composition && function.name == "layer");
+        let rows = place.is_some_and(|place| place.aggregates);
+        if is_plot_host && param.eq_ignore_ascii_case("tools") {
+            self.push_constructors(function, &param, true, items);
+            for create in temporary_components(&self.text, root, start) {
+                if create.is_tool() && (rows || !reads_rows(&create)) {
+                    items.extend_component_ranked(&create, rank::ARGUMENT);
+                }
+            }
+            return true;
+        }
+        if is_plot_host && param.eq_ignore_ascii_case("controls") {
+            for widget in self.library.functions() {
+                if widget.family == Family::Widget {
+                    let mut item = self.function_item(widget);
+                    item.sort = sort(rank::ARGUMENT, &widget.name);
+                    items.push(item);
+                }
+            }
+            for create in temporary_components(&self.text, root, start) {
+                if !create.is_tool() && (rows || !reads_rows(&create)) {
+                    items.extend_component_ranked(&create, rank::ARGUMENT);
+                }
+            }
+            return true;
+        }
         self.push_constructors(function, &param, true, items);
         true
     }
@@ -1446,12 +1491,16 @@ pub(crate) fn component_detail(name: &str, create: &ast::CreateComponentStmt) ->
 impl Items {
     /// Adds the item of the component of `create`.
     fn extend_component(&mut self, create: &ast::CreateComponentStmt) {
+        self.extend_component_ranked(create, rank::FUNCTION);
+    }
+
+    fn extend_component_ranked(&mut self, create: &ast::CreateComponentStmt, group: u8) {
         let Some(name) = create.name_path().map(|path| path.syntax().to_string()) else {
             return;
         };
         self.push(CompletionItem {
             filter: None,
-            sort: sort(rank::FUNCTION, &name),
+            sort: sort(group, &name),
             insert: name.clone(),
             detail: Some(component_detail(&name, create)),
             label: name,

@@ -487,6 +487,7 @@ impl Project {
         };
         let kind = match &member.statement {
             Statement::Function(_) => "A function",
+            Statement::Component(create) if create.is_tool() => "A tool",
             Statement::Component(_) => "A component",
             Statement::Constant(_) => "A constant",
         };
@@ -654,6 +655,7 @@ impl Project {
     /// parameter is added only where an aggregate stands, as a script's own component is. A name
     /// that `completions` holds already keeps its item.
     fn extend_bound(&self, document: &Document, completions: &mut Completions) {
+        let in_tools = in_host_tools(document, completions.range.start());
         let offers = |kind: &CompletionKind| {
             let role = match kind {
                 CompletionKind::Constant | CompletionKind::Function(FunctionRole::Component) => {
@@ -670,14 +672,31 @@ impl Project {
         let mut bound: Vec<CompletionItem> = (imports(&document.root()).iter())
             .flat_map(|import| self.import_exports(import))
             .filter(|export| rows || !self.export_reads_rows(export))
+            .filter(|export| match self.export_is_tool(export) {
+                Some(is_tool) => is_tool == in_tools,
+                None => true,
+            })
             .filter_map(|export| self.export_item(&export))
             .collect();
-        bound.retain(|item| offers(&item.kind));
+        bound.retain(|item| {
+            (in_tools && item.kind == CompletionKind::Function(FunctionRole::Component))
+                || offers(&item.kind)
+        });
         let labels: Vec<String> = (completions.items.iter())
             .map(|item| item.label.to_lowercase())
             .collect();
         bound.retain(|item| !labels.contains(&item.label.to_lowercase()));
         merge(completions, bound);
+    }
+
+    /// Whether `export` names a component (`Some(false)`) or a tool (`Some(true)`), or `None`
+    /// for a function or constant.
+    fn export_is_tool(&self, export: &Export) -> Option<bool> {
+        let member = self.exported_member(&export.item)?;
+        match &member.statement {
+            Statement::Component(create) => Some(create.is_tool()),
+            _ => None,
+        }
     }
 
     /// Whether `export` names a component that takes a row parameter.
@@ -869,6 +888,7 @@ impl Project {
         if let Some(other) = collision {
             let kind = match other.statement {
                 Statement::Function(_) => "function",
+                Statement::Component(create) if create.is_tool() => "tool",
                 Statement::Component(_) => "component",
                 Statement::Constant(_) => "constant",
             };
@@ -889,4 +909,50 @@ impl Project {
         })
         .collect())
     }
+}
+
+/// Whether `offset` in `document` stands at an element of `tools => [...]` on a mark or `layer`.
+fn in_host_tools(document: &Document, offset: Offset) -> bool {
+    let Some(before) = token_before(&document.root(), offset) else {
+        return false;
+    };
+    if !matches!(before.kind(), SyntaxKind::L_BRACK | SyntaxKind::COMMA) {
+        return false;
+    }
+    let Some(array) = before
+        .parent()
+        .filter(|node| node.kind() == SyntaxKind::ARRAY_EXPR)
+    else {
+        return false;
+    };
+    let Some(named) = array.parent().and_then(ast::NamedArg::cast) else {
+        return false;
+    };
+    if !named
+        .name_ref()
+        .and_then(|name| name.text())
+        .is_some_and(|name| name.eq_ignore_ascii_case("tools"))
+    {
+        return false;
+    }
+    let Some(call) = named
+        .syntax()
+        .parent()
+        .and_then(ast::ArgList::cast)
+        .and_then(|list| list.syntax().parent())
+        .and_then(ast::CallExpr::cast)
+    else {
+        return false;
+    };
+    let Some(names) = call.path().and_then(|path| path.names()) else {
+        return false;
+    };
+    let [fname] = names.as_slice() else {
+        return false;
+    };
+    document.library.get(fname).is_some_and(|function| {
+        function.family == avenger_sql::library::Family::Mark
+            || (function.family == avenger_sql::library::Family::Composition
+                && function.name == "layer")
+    })
 }

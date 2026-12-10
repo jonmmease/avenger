@@ -500,7 +500,7 @@ FROM vega_datasets.cars
 |> WHERE f
 |> AGGREGATE layer(
     mark_symbol(x => Horsepower, y => Miles_per_Gallon),
-    range_slider(&f, Horsepower, domain => [0, 250], id => 'power'),
+    controls => [range_slider(&f, Horsepower, domain => [0, 250], id => 'power')],
    ) AS chart
 ";
     std::fs::write(root.join("charts/filtered.av.sql"), text).unwrap();
@@ -583,8 +583,8 @@ async fn a_read_that_excludes_a_widget_skips_the_clause_of_its_gesture() {
         ),
         (
             "layer",
-            "layer(mark_symbol(x => Horsepower, y => Miles_per_Gallon), range_slider(&f, \
-             Horsepower, id => 'power'))",
+            "mark_symbol(x => Horsepower, y => Miles_per_Gallon, controls => [range_slider(&f, \
+             Horsepower, id => 'power')])",
         ),
     ];
     let (_directory, root) = project();

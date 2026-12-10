@@ -307,15 +307,18 @@ pub enum Definition {
         /// The module that defines it, for a function of an imported module.
         item: Option<ModuleItem>,
     },
-    /// A component of the script or of a module, whose call shows an instance of it.
+    /// A component or a tool of the script or of a module, whose call shows an instance of it.
     Component {
         name: String,
-        /// The range of the name that the `CREATE TEMP COMPONENT` of a component of the script
-        /// writes. A component of a module has none in the script's text.
+        /// Whether this definition is a tool (`CREATE ... TOOL`) rather than a component
+        /// (`CREATE ... COMPONENT`).
+        is_tool: bool,
+        /// The range of the name that the `CREATE TEMP COMPONENT` or `CREATE TEMP TOOL` of the
+        /// script writes. One of a module has none in the script's text.
         definition: Option<TextRange>,
         /// The `description` of the `OPTIONS` of its `CREATE`.
         description: Option<String>,
-        /// The module that defines it, for a component of an imported module.
+        /// The module that defines it, for a component or tool of an imported module.
         item: Option<ModuleItem>,
     },
 }

@@ -202,6 +202,7 @@ impl Document {
             },
             Definition::Component {
                 name: component_name,
+                is_tool,
                 definition,
                 description,
                 ..
@@ -215,9 +216,14 @@ impl Document {
                     .unwrap_or_else(|| component_name.clone());
                 let mut markdown = format!("```googlesql\n{header}\n```");
                 describe(&mut markdown, description.as_deref());
-                markdown.push_str(match definition {
-                    Some(_) => "\n\nA component of the script, whose call shows an instance of it.",
-                    None => "\n\nA component of a module, whose call shows an instance of it.",
+                let kind = if *is_tool { "tool" } else { "component" };
+                markdown.push_str(&match definition {
+                    Some(_) => {
+                        format!("\n\nA {kind} of the script, whose call shows an instance of it.")
+                    }
+                    None => {
+                        format!("\n\nA {kind} of a module, whose call shows an instance of it.")
+                    }
                 });
                 markdown
             }

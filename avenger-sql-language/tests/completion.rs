@@ -1136,3 +1136,40 @@ fn a_component_completes_where_its_call_can_stand() {
     let (found, _) = components("FROM one_row |> SELECT t$0 AS chart");
     assert_eq!(found, ["tally"]);
 }
+
+#[test]
+fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components() {
+    let create = "CREATE TEMP COMPONENT tally(color STRING NOT AGGREGATE) BEGIN\n\
+                  FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
+                  END;\n\
+                  CREATE TEMP TOOL crosshair(spot FLOAT64 NOT AGGREGATE) BEGIN\n\
+                  FROM one_row |> AGGREGATE mark_rule(x => spot) AS chart;\n\
+                  END;\n";
+    let components = |query: &str| {
+        let (completions, _) = complete(&format!("{create}{query}"));
+        let kind = CompletionKind::Function(FunctionRole::Component);
+        let mut found: Vec<String> = labels(&completions, kind)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        found.sort();
+        (found, completions)
+    };
+    // Outside `tools => [...]`, components complete and tools do not.
+    let (found, _) = components("FROM penguins |> AGGREGATE $0 AS chart");
+    assert_eq!(found, ["tally"]);
+    // Inside `tools => [...]`, SQL tools complete alongside built-in tool constructors, and
+    // components do not.
+    let (found, completions) = components(
+        "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => [$0]) AS chart",
+    );
+    assert!(found.contains(&"crosshair".to_string()), "{found:?}");
+    assert!(item(&completions, "navigate").is_some());
+    // Inside `controls => [...]`, widgets and components complete, and tools do not.
+    let (found, completions) = components(
+        "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, controls => [$0]) AS chart",
+    );
+    assert_eq!(found, ["tally"]);
+    assert!(item(&completions, "slider").is_some());
+    assert!(item(&completions, "radio").is_some());
+}

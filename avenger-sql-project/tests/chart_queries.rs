@@ -844,7 +844,7 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "a widget of a layer",
         "FROM events |> WHERE brush |> AGGREGATE layer(mark_bar(x => k, y => SUM(v)), \
-         range_slider(&brush, v, domain => [0, 10], id => 'values')) AS chart",
+         controls => [range_slider(&brush, v, domain => [0, 10], id => 'values')]) AS chart",
         false,
     ),
     (
@@ -893,7 +893,7 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
         "DECLARE bins INT64 DEFAULT 4;\n\
          FROM events |> WHERE brush \
          |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-         slider(&bins, domain => [2, 10], step => 2)) AS chart",
+         controls => [slider(&bins, domain => [2, 10], step => 2)]) AS chart",
         true,
     ),
 ];
@@ -1656,7 +1656,7 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
     let text = "DECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 4;\n\
                 FROM events |> WHERE brush \
                 |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-                slider(&bins, domain => [2, 10], step => 2)) AS chart";
+                controls => [slider(&bins, domain => [2, 10], step => 2)]) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     for bake in 0..2 {
@@ -2773,15 +2773,14 @@ FROM events
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
-/// Rectangles drawn, moved, and deleted over the plot of an image, as a plot component whose
+/// Rectangles drawn, moved, and deleted over the plot of an image, as a tool whose
 /// tables of drags and edits belong to its instance.
-const BOX_ANNOTATOR: &str = "CREATE TEMP COMPONENT box_annotator(
+const BOX_ANNOTATOR: &str = "CREATE TEMP TOOL box_annotator(
   INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
   stroke STRING DEFAULT 'white' NOT AGGREGATE,
   accent STRING DEFAULT 'orange' NOT AGGREGATE
 )
 OPTIONS (
-  placement = 'plot',
   focusable = TRUE,
   description = 'Rectangles drawn, moved, and deleted on the plot of a layer'
 )
@@ -2904,11 +2903,11 @@ async fn a_plot_component_draws_moves_and_deletes_rectangles_over_an_image() {
         "DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
 {BOX_ANNOTATOR}
 FROM UNNEST(['https://example.com/photo.png']) AS file
-|> AGGREGATE layer(
-     mark_image(image => file,
-                x => x(0, scale => scale(domain => [0, 800]), axis => FALSE), x2 => 800,
-                y => y(0, scale => scale(domain => [0, 600]), axis => FALSE), y2 => 600),
-     box_annotator(&regions, id => 'notes'),
+|> AGGREGATE mark_image(
+     image => file,
+     x => x(0, scale => scale(domain => [0, 800]), axis => FALSE), x2 => 800,
+     y => y(0, scale => scale(domain => [0, 600]), axis => FALSE), y2 => 600,
+     tools => [box_annotator(&regions, id => 'notes')],
      width => 640, height => 480) AS chart"
     );
     let (_root, project) = one_partition().await;
@@ -5009,9 +5008,11 @@ BEGIN
        ) AS chart;
 END;
 FROM events
-|> AGGREGATE layer(
-    mark_bar(x => k, y => SUM(v), fill => value(IF(SUM(v) >= least * 3, 'steelblue', 'gray'))),
-    level_slider(&least, CAST(v AS FLOAT64), id => 'level'),
+|> AGGREGATE mark_bar(
+    x => k,
+    y => SUM(v),
+    fill => value(IF(SUM(v) >= least * 3, 'steelblue', 'gray')),
+    controls => [level_slider(&least, CAST(v AS FLOAT64), id => 'level')],
    ) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
@@ -5263,9 +5264,10 @@ async fn slider_graph(args: &str) -> avenger_query_graph::chart_graph::ChartGrap
         "DECLARE least FLOAT64 DEFAULT 2;
 {VALUE_SLIDER}
 FROM events
-|> AGGREGATE layer(
-    mark_bar(x => k, y => SUM(v)),
-    value_slider(&least, CAST(v AS FLOAT64), {args}, id => 'mass'),
+|> AGGREGATE mark_bar(
+    x => k,
+    y => SUM(v),
+    controls => [value_slider(&least, CAST(v AS FLOAT64), {args}, id => 'mass')],
    ) AS chart"
     );
     let (_root, project) = one_partition().await;
@@ -5591,9 +5593,10 @@ BEGIN
      ) AS chart;
 END;
 FROM events
-|> AGGREGATE layer(
-    mark_bar(x => k, y => SUM(v)),
-    play_scrubber(&chosen_year, CAST(v AS INT64), period => 400, id => 'years'),
+|> AGGREGATE mark_bar(
+    x => k,
+    y => SUM(v),
+    controls => [play_scrubber(&chosen_year, CAST(v AS INT64), period => 400, id => 'years')],
    ) AS chart";
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
