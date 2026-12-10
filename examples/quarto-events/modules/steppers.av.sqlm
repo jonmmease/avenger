@@ -1,0 +1,83 @@
+MODULE steppers;
+
+-- A value that a click on the minus or the plus button steps from `start`, and that the arrow keys
+-- step while the instance that holds it has the focus and `active` lets them, held between `low`
+-- and `high`. The public components of the module call it, and the script calls none.
+CREATE PRIVATE COMPONENT knob(
+    OUT v FLOAT64,
+    start FLOAT64 NOT AGGREGATE,
+    step FLOAT64 NOT AGGREGATE,
+    low FLOAT64 NOT AGGREGATE,
+    high FLOAT64 NOT AGGREGATE,
+    label STRING NOT AGGREGATE,
+    active BOOL DEFAULT TRUE NOT AGGREGATE
+)
+OPTIONS (focusable = TRUE)
+BEGIN
+    SET v = (
+        FROM avenger.events
+        |> WHERE (type = 'click' AND mark_id IN ('down', 'up'))
+            OR (active AND type = 'key_press' AND key IN ('ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp'))
+        |> AGGREGATE SUM(IF(mark_id = 'up' OR key IN ('ArrowRight', 'ArrowUp'), 1, -1)) AS steps
+        |> SELECT GREATEST(low, LEAST(high, start + IFNULL(steps, 0) * step))
+    );
+    FROM one_row
+    |> SELECT FORMAT('%s %.0f', label, v) AS shown
+    |> AGGREGATE layer(
+        mark_rect(
+            x => value(0), x2 => value(0.15), y => value(0), y2 => value(1),
+            fill => '#f7f7fa', stroke => '#999ea8', id => 'down'),
+        mark_text(x => value(0.075), y => value(0.5), text => '−', size => 16, interactive => FALSE),
+        mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(shown), size => 13, interactive => FALSE),
+        mark_rect(
+            x => value(0.85), x2 => value(1), y => value(0), y2 => value(1),
+            fill => '#f7f7fa', stroke => '#999ea8', id => 'up'),
+        mark_text(x => value(0.925), y => value(0.5), text => '+', size => 16, interactive => FALSE),
+        width => 240,
+        height => 32,
+    ) AS chart;
+END;
+
+-- One value, as one knob.
+CREATE PUBLIC COMPONENT stepper(
+    OUT v FLOAT64,
+    start FLOAT64 NOT AGGREGATE,
+    step FLOAT64 NOT AGGREGATE,
+    low FLOAT64 NOT AGGREGATE,
+    high FLOAT64 NOT AGGREGATE,
+    label STRING NOT AGGREGATE
+)
+OPTIONS (focusable = TRUE)
+BEGIN
+    FROM one_row |> SELECT knob(&v, start, step, low, high, label) AS chart;
+END;
+
+-- A range, as two knobs: the arrow keys step the knob that the reader clicked last, the lower one
+-- at first.
+CREATE PUBLIC COMPONENT range_stepper(
+    OUT lo FLOAT64,
+    OUT hi FLOAT64,
+    step FLOAT64 NOT AGGREGATE,
+    low FLOAT64 NOT AGGREGATE,
+    high FLOAT64 NOT AGGREGATE,
+    lo_label STRING NOT AGGREGATE,
+    hi_label STRING NOT AGGREGATE
+)
+OPTIONS (focusable = TRUE)
+BEGIN
+    DECLARE lo_keys BOOL DEFAULT TRUE;
+    DECLARE hi_keys BOOL DEFAULT FALSE;
+    SET lo_keys = IFNULL((
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id IN ('lo', 'hi')
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT mark_id = 'lo'
+    ), TRUE);
+    SET hi_keys = NOT lo_keys;
+    FROM one_row
+    |> SELECT vconcat(
+        knob(&lo, low, step, low, high, lo_label, lo_keys, id => 'lo'),
+        knob(&hi, high, step, low, high, hi_label, hi_keys, id => 'hi'),
+    ) AS chart;
+END;

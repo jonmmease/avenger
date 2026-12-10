@@ -383,6 +383,37 @@ FROM penguins
    ) AS chart
 ```
 
+## Components that share a part
+
+The module `steppers` holds a private component, `knob`, a value that a minus and a plus button
+step, and two public components built from it: `stepper`, one knob, and `range_stepper`, two
+knobs for the ends of a range. The script calls the public components, and each instance holds
+knobs of its own, with their own state. A click on a knob of the range reads as a click on `lo`
+or `hi` in the body of `range_stepper`, which keeps the knob that the reader clicked last, and the
+arrow keys step that knob while the range has the focus. The Tab key stops once at each
+instance, and its focus ring goes around the plots of both knobs.
+
+```{avenger-sql}
+DECLARE lightest FLOAT64;
+DECLARE heaviest FLOAT64;
+DECLARE dot FLOAT64;
+
+IMPORT MODULE steppers;
+
+FROM penguins
+|> WHERE body_mass_g IS NOT NULL
+|> AGGREGATE vconcat(
+    steppers.range_stepper(&lightest, &heaviest, 100, 2700, 6300, 'From', 'To', id => 'weights'),
+    steppers.stepper(&dot, 60, 20, 20, 200, 'Size', id => 'size'),
+    mark_symbol(
+        x => x(bill_length_mm, scale => scale(zero => FALSE)),
+        y => y(bill_depth_mm, scale => scale(zero => FALSE)),
+        size => value(dot),
+        fill => value(IF(body_mass_g BETWEEN lightest AND heaviest, 'steelblue', 'lightgray')),
+    ),
+   ) AS chart
+```
+
 ## The annotation of an image
 
 Drag on the image to draw a rectangle. Click a rectangle to select it, drag its body to move

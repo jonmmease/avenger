@@ -494,6 +494,44 @@ FROM penguins
 
 A module holds `CREATE PUBLIC COMPONENT` and `CREATE PRIVATE COMPONENT`. A script calls a public component through an import, as `controls.toggle(...)` after `IMPORT MODULE controls`, or `toggle(...)` after `IMPORT MODULE controls.*`. The body of a module's component reads the items of its module, its private functions among them, and the names that the module's imports bind, and none of the script's.
 
+The view of a component calls other components, whose instances are private parts of the instance that runs the view. Each instance has its own parts, with their own state, and the script, its events, the Tab key, and the focus ring see only the outer instance:
+
+```sql
+DECLARE low FLOAT64;
+DECLARE high FLOAT64;
+
+CREATE TEMP COMPONENT knob(OUT v FLOAT64, active BOOL NOT AGGREGATE)
+OPTIONS (focusable = TRUE)
+BEGIN
+    SET v = IFNULL((
+        FROM avenger.events
+        |> WHERE (type = 'click' AND mark_id = 'thumb') OR (active AND type = 'key_press')
+        |> AGGREGATE COUNT(*)
+    ), 0);
+    FROM one_row
+    |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5), size => 300, id => 'thumb') AS chart;
+END;
+
+CREATE TEMP COMPONENT span(OUT lo FLOAT64, OUT hi FLOAT64)
+OPTIONS (focusable = TRUE)
+BEGIN
+    FROM one_row
+    |> SELECT hconcat(knob(&lo, TRUE, id => 'lo'), knob(&hi, FALSE, id => 'hi')) AS chart;
+END;
+
+FROM one_row
+|> SELECT span(&low, &high, id => 'r') AS chart
+```
+
+- Only the view calls components. A call in another statement of a body is an error.
+- A part's head, which checks its call and binds its targets and its `NOT AGGREGATE` arguments, and its body run after the body of its instance and before its view, as an instance of the script runs before the statement that calls it. Its targets name the variables of its instance, as `&lo` names the target `lo` of `span`, and its arguments read the parameters of its instance. A part's own variables are those of its instance's id, its own id, and their names, as `r.hi.v`.
+- A part's id is its own `id`, or `{component}_{n}` counted among the calls of the view. In the chart, its marks have its id after its instance's, as `r.lo.thumb` for an instance `r` of `span`.
+- Each body reads the `mark_id` of its own marks by their ids and of each part as the part's id, so a click on `r.lo.thumb` is on `thumb` in the body of `knob`, on `lo` in the body of `span`, and on `r` in the script. A part's id that the id of a mark of the view also takes is an error.
+- A focusable part reads the keys while the instance of the script that holds it has the focus, and the view gates which part acts through an argument, as `active` above. A focusable part of an instance without `focusable = TRUE` is an error, and a part's `focus_ring` has no effect.
+- A part's `component` stands under its instance's, so `component#r component#lo mark#thumb` selects the `thumb` of one part and `component#r mark#thumb` selects the `thumb` of each. The outline and the `offset` of the outer instance apply to the plots of its parts.
+- A component that calls itself, directly or through other components, is an error at the call that closes the cycle. A guide part in a `layer` of a view that draws as a guide itself is an error, since a guide holds no guides.
+- The view of a module's component calls the components of its module, its private ones too, and those that the module's imports bind, so the public components of a module can share private parts.
+
 ## Targets of a call
 
 `&` marks the target of a call, the variable or the selection that the call writes: the target of a widget, the selection of `select`, and a target of a component. A read of a variable or a selection takes no `&`, as `WHERE picked`.
