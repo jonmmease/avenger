@@ -365,10 +365,26 @@ fn prepare(
     let cuts = cut_requests(&plan, node.inputs.len())?;
     let mut limits = BTreeSet::new();
     plan.apply_with_subqueries(|plan| {
-        if let LogicalPlan::Limit(limit) = plan {
-            for expr in limit.skip.iter().chain(&limit.fetch) {
-                placeholders(expr, &mut limits);
+        match plan {
+            LogicalPlan::Limit(limit) => {
+                for expr in limit.skip.iter().chain(&limit.fetch) {
+                    placeholders(expr, &mut limits);
+                }
             }
+            LogicalPlan::Extension(extension) => {
+                if let Some(recursive) = extension
+                    .node
+                    .as_any()
+                    .downcast_ref::<avenger_datafusion_recursive::RecursiveNode>(
+                ) {
+                    if let Some(depth) = &recursive.depth {
+                        for expr in std::iter::once(&depth.lower).chain(&depth.upper) {
+                            placeholders(expr, &mut limits);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
         Ok(TreeNodeRecursion::Continue)
     })?;
