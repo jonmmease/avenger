@@ -1111,19 +1111,21 @@ impl Pass<'_> {
                 let assigned = sets.iter().any(|(_, at)| *at == used.range)
                     || widgets.iter().any(|widget| widget.target == used.range)
                     || previous.iter().any(|(_, at)| *at == used.range);
-                if variable == name && above && !declares && !assigned {
+                if variable == name && !declares && !assigned {
                     if let Some(default) = default_of(used.range) {
                         let what = format!("`{name}`, which a SET with a schedule changes");
                         changing.push((used.range, default, what));
                         continue;
                     }
-                    errors.push((
-                        used.range,
-                        format!(
-                            "`{name}` is read above its SET with a schedule, where it has \
-                             the value of its `DECLARE` only: move the read below the SET"
-                        ),
-                    ));
+                    if above {
+                        errors.push((
+                            used.range,
+                            format!(
+                                "`{name}` is read above its SET with a schedule, where it has \
+                                 the value of its `DECLARE` only: move the read below the SET"
+                            ),
+                        ));
+                    }
                 }
             }
         }

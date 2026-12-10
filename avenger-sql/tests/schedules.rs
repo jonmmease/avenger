@@ -1049,3 +1049,32 @@ fn a_default_that_reads_a_table_with_a_schedule_is_an_error_at_the_read() {
     let message = "the `DEFAULT` of `count` reads `steps`, whose rows change at each tick of its schedule, and a `DEFAULT` is computed once, when the script opens";
     assert!(errors == [(message, "steps")], "{errors:?}");
 }
+
+/// A `DEFAULT` that stands below a scheduled `SET` (in the same script or in a later cell)
+/// still cannot read the scheduled variable.
+#[test]
+fn a_default_below_a_scheduled_set_is_an_error_at_the_read() {
+    let text = "DECLARE tick INT64 DEFAULT 0;\n\
+                SET tick = tick + 1 OPTIONS (every = 16);\n\
+                DECLARE snapshot INT64 DEFAULT tick;\n\
+                FROM one_row |> SELECT snapshot";
+    let second = text.find("DECLARE snapshot").unwrap() as u32;
+    let parse = avenger_sql_syntax::parse_cells(text, &[0.into(), second.into()]);
+    assert!(parse.ok(), "{:?}", parse.diagnostics());
+    let analysis = avenger_sql::analysis::analyze(
+        &parse.syntax(),
+        &pass::catalog(),
+        &avenger_sql::library::Library::new(),
+        &avenger_sql::analysis::Options::default(),
+    );
+    let errors: Vec<(&str, &str)> = (analysis.diagnostics.iter())
+        .map(|found| {
+            (
+                found.message.as_str(),
+                &text[std::ops::Range::from(found.range)],
+            )
+        })
+        .collect();
+    let message = "the `DEFAULT` of `snapshot` reads `tick`, which a SET with a schedule changes, and a `DEFAULT` is computed once, when the script opens";
+    assert_eq!(errors, [(message, "tick")]);
+}
