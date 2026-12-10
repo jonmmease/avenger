@@ -1564,9 +1564,15 @@ impl<'a> Round<'a> {
         round.data = DataScript::new(stmts);
         // The statements of the loop: the script's, and the heads and the bodies of the
         // instances of its components above the statements that call them.
-        let callables = component::callables(stmts, &|names| pass.module_text(names));
+        let modules = |names: &[String]| pass.module_text(names);
+        let callables = component::callables(stmts, &modules);
         let callables = component::reached(callables, stmts, library);
-        let (instances, entries) = component::instances(stmts, &callables);
+        // A body calls the components of its scope: the script's, or those of its module.
+        let scope = |callable: &component::Callable| match &callable.module {
+            None => callables.clone(),
+            Some(module) => component::module_callables(module, &modules, library),
+        };
+        let (instances, entries) = component::instances(stmts, &callables, &scope);
         // A table with a schedule is at the entry of its statement.
         let script_entries: Vec<usize> = (entries.iter().enumerate())
             .filter(|(_, entry)| matches!(entry, component::Entry::Script(_)))
@@ -1595,9 +1601,28 @@ impl<'a> Round<'a> {
             round.data.later(pass, script_index);
             let (range, planned) = match entry {
                 component::Entry::Head(instance) => {
-                    // The head reads the caller's names, those of the script.
+                    // The head reads the caller's names: those of the script, or of the instance
+                    // whose view calls it, whose body it is part of.
+                    let parent = pass.instances[*instance].parent;
+                    pass.instance = parent;
+                    let planned = match parent {
+                        None => pass.instance_head(*instance),
+                        // The head of a call of a body that binds nothing plans nothing.
+                        Some(parent) if pass.bindings[parent].is_none() => Vec::new(),
+                        Some(parent) => {
+                            let (prefix, at) = pass.instance_errors(parent);
+                            let params = (pass.bindings[parent].as_ref())
+                                .map(|bindings| bindings.params.clone())
+                                .unwrap_or_default();
+                            let saved = std::mem::replace(&mut pass.params, params);
+                            let planned = pass.in_component_scope(parent, |pass| {
+                                pass.inlined(&prefix, at, |pass| pass.instance_head(*instance))
+                            });
+                            pass.params = saved;
+                            planned
+                        }
+                    };
                     pass.instance = None;
-                    let planned = pass.instance_head(*instance);
                     let rows = pass.instance_row_variables(*instance);
                     pass.row_variables.extend(rows);
                     if pass.diagnostics.len() == errors {
@@ -1715,6 +1740,9 @@ pub(crate) struct Pass<'a> {
     component_targets: Vec<component::Target>,
     /// The calls of the instances, each with its instance and the index of its statement.
     instance_calls: Vec<(usize, usize, TextRange)>,
+    /// Whether the pass plans the view of an instance that draws as a guide of a plot, whose
+    /// guide plot holds no guides of its own.
+    in_guide: bool,
     /// The names of the temporary tables of the bodies of instances, which only the names of
     /// their instances read.
     private_tables: Vec<String>,
@@ -1916,6 +1944,7 @@ impl<'a> Pass<'a> {
             instance: None,
             component_targets: Vec::new(),
             instance_calls: Vec::new(),
+            in_guide: false,
             private_tables: Vec::new(),
             defining: false,
             qualifiers: Qualifiers::default(),

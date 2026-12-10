@@ -1272,11 +1272,6 @@ fn the_errors_of_the_ids_and_the_names_of_instances_and_of_their_bodies() {
             "n",
         ),
         (
-            "CREATE TEMP COMPONENT outer_c() BEGIN FROM one_row |> SELECT inner_c(id => 'i') AS chart; END;\nCREATE TEMP COMPONENT inner_c() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT outer_c(id => 'o') AS chart".to_string(),
-            "In outer_c: avenger-sql runs no call of a component in a component's body yet",
-            "outer_c(id => 'o')",
-        ),
-        (
             "DECLARE total INT64;\nDECLARE `one.clicks` INT64 DEFAULT 7;\nCREATE TEMP COMPONENT counter(OUT n INT64) BEGIN DECLARE clicks INT64 DEFAULT 0; SET n = clicks; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT counter(&total, id => 'one') AS chart, `one.clicks` AS shown".to_string(),
             "In counter: the instance `one` keeps its `clicks` as `one.clicks`, which a name of the script takes",
             "counter(&total, id => 'one')",
@@ -1499,10 +1494,7 @@ fn the_instances_of_a_component_of_a_module_in_a_script_and_in_a_body() {
         ),
         (
             "IMPORT MODULE controls;\nCREATE TEMP COMPONENT outer_c() BEGIN FROM one_row |> SELECT controls.toggle(label => 'top', id => 'i') AS chart; END",
-            vec![(
-                "avenger-sql runs no call of a component in a component's body yet",
-                "controls.toggle(label => 'top', id => 'i')",
-            )],
+            vec![],
         ),
         // A body calls the script's function of the name of a component of a module.
         (
@@ -1794,4 +1786,120 @@ async fn a_grouped_call_of_a_guide_draws_a_guide_in_each_panel() {
     // Each panel holds a guide of its own, which its marks fit.
     assert_eq!(hosts.len(), 3, "{guides:?}");
     assert_eq!(guides, hosts);
+}
+
+/// A knob that writes `k` into its target and shows it.
+const KNOB: &str = "CREATE TEMP COMPONENT knob(OUT v INT64, k INT64 NOT AGGREGATE)
+BEGIN
+    SET v = k;
+    FROM one_row
+    |> SELECT v
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart;
+END;";
+
+/// A panel whose view holds two knobs of `KNOB`, the first writing the panel's target and the
+/// second a variable of its own.
+const PANEL: &str = "CREATE TEMP COMPONENT panel(OUT total INT64)
+BEGIN
+    FROM one_row
+    |> SELECT hconcat(knob(&total, 5, id => 'a'), knob(k => 7, id => 'b')) AS chart;
+END;";
+
+#[tokio::test]
+async fn the_calls_of_the_view_of_a_component_are_private_parts_of_its_instance() {
+    let text = format!(
+        "DECLARE t INT64;\n{KNOB}\n{PANEL}\nFROM one_row |> SELECT panel(&t, id => 'p') AS chart"
+    );
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    // The bodies of the parts run after the body of the panel, above the statement of its call,
+    // and the first part writes the script's variable through the panel's target.
+    let plans: Vec<String> = (analysis.statements.iter())
+        .map(|statement| match &statement.plan {
+            StatementPlan::Variable { name, default, .. } => format!("{name} {default}"),
+            StatementPlan::Query(_) => "query".to_string(),
+            _ => "other".to_string(),
+        })
+        .collect();
+    assert_eq!(
+        plans,
+        ["t true", "t false", "p.b.v true", "p.b.v false", "query"]
+    );
+    let chart = chart(&text).await;
+    let resolved = chart.resolve();
+    let layers: Vec<(String, String)> = (resolved.tree.layers.iter())
+        .filter(|layer| !layer.identity.name().starts_with("root"))
+        .map(|layer| (layer.identity.name(), layer.layer.component().to_string()))
+        .collect();
+    assert_eq!(
+        layers,
+        [
+            ("p.a.thumb".to_string(), "p.a".to_string()),
+            ("p.b.thumb".to_string(), "p.b".to_string())
+        ]
+    );
+    let tables = tables(&chart);
+    assert!(
+        tables.iter().any(|table| table.contains("| 5 ")),
+        "{tables:#?}"
+    );
+    assert!(
+        tables.iter().any(|table| table.contains("| 7 ")),
+        "{tables:#?}"
+    );
+}
+
+#[test]
+fn the_errors_of_the_calls_of_components_in_the_view_of_a_component() {
+    let knob = "CREATE TEMP COMPONENT knob(k INT64 NOT AGGREGATE) BEGIN FROM one_row |> AGGREGATE mark_text(text => CAST(k AS STRING), id => 'thumb') AS chart; END;";
+    let cases: Vec<(String, &str, &str)> = vec![
+        (
+            "CREATE TEMP COMPONENT loop_c() BEGIN FROM one_row |> SELECT loop_c(id => 'i') AS chart; END".to_string(),
+            "Component loop_c calls itself, as loop_c calls loop_c",
+            "loop_c(id => 'i')",
+        ),
+        (
+            "CREATE TEMP COMPONENT a_c() BEGIN FROM one_row |> SELECT b_c() AS chart; END;\nCREATE TEMP COMPONENT b_c() BEGIN FROM one_row |> SELECT a_c() AS chart; END".to_string(),
+            "Component b_c calls itself, as b_c calls a_c calls b_c",
+            "a_c()",
+        ),
+        (
+            format!("{knob}\nCREATE TEMP COMPONENT c() BEGIN CREATE TEMP TABLE t AS (FROM one_row |> SELECT knob(1) AS chart); FROM t |> SELECT chart; END"),
+            "the view of component c, the last query of its body, calls components, and its other statements call none",
+            "knob(1)",
+        ),
+        (
+            format!("{knob}\nCREATE TEMP COMPONENT c() BEGIN FROM one_row |> AGGREGATE layer(mark_text(text => 'x', id => 'a'), knob(1, id => 'a')) AS chart; END;\nFROM one_row |> SELECT c(id => 'one') AS chart"),
+            "In c: the id `a` names a mark of the view of component c and this instance of component knob, which its events would not tell apart",
+            "c(id => 'one')",
+        ),
+        (
+            "CREATE TEMP COMPONENT keys() OPTIONS (focusable = TRUE) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'k') AS chart; END;\nCREATE TEMP COMPONENT c() BEGIN FROM one_row |> SELECT keys() AS chart; END;\nFROM one_row |> SELECT c(id => 'one') AS chart".to_string(),
+            "In c: Component keys takes the keyboard focus, and reads the keys while component c has it, which takes no focus",
+            "c(id => 'one')",
+        ),
+        (
+            format!("{knob}\nCREATE TEMP COMPONENT c() BEGIN FROM one_row |> SELECT knob(1, size => 2) AS chart; END;\nFROM one_row |> SELECT c(id => 'x') AS chart"),
+            "In c: Component knob has no parameter `size`",
+            "c(id => 'x')",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let analysis = pass::analysis(&text);
+        let found: Vec<(String, String)> = (analysis.diagnostics.iter())
+            .map(|diagnostic| {
+                let range = std::ops::Range::<usize>::from(diagnostic.range);
+                (diagnostic.message.clone(), text[range].to_string())
+            })
+            .collect();
+        assert_eq!(found, [(message.to_string(), at.to_string())], "{text}");
+    }
+    // An error of a part of two instances stands once at the call of each.
+    let text = format!("{knob}\nCREATE TEMP COMPONENT c() BEGIN FROM one_row |> SELECT knob(1, size => 2) AS chart; END;\nFROM one_row |> SELECT vconcat(c(id => 'x'), c(id => 'y')) AS chart");
+    let analysis = pass::analysis(&text);
+    assert_eq!(analysis.diagnostics.len(), 2, "{:?}", analysis.diagnostics);
 }
