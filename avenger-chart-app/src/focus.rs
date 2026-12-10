@@ -17,7 +17,7 @@ pub(crate) enum KeyboardFocus {
 }
 
 /// The ids of the focusable instances of `plots`, in the order of the chart's composition, each
-/// once: an instance of a grouped call or of several cells is one stop.
+/// once: an instance whose view holds several plots is one stop.
 pub(crate) fn stops(plots: &[EvaluatedPlot]) -> Vec<String> {
     let mut stops: Vec<String> = Vec::new();
     let layers = plots.iter().flat_map(|plot| &plot.layers);

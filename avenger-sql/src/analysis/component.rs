@@ -558,6 +558,20 @@ impl Collected {
     }
 }
 
+/// The `GROUP BY` of a pipe `AGGREGATE` that holds `call` in its items, or in a subquery of
+/// them, with more than the one group of `()`.
+fn grouped_by(call: &ast::CallExpr) -> Option<ast::GroupBy> {
+    let range = call.syntax().text_range();
+    (call.syntax().ancestors())
+        .filter_map(ast::PipeAggregate::cast)
+        .find_map(|op| {
+            let groups = op.group_by()?;
+            let one = (groups.grouping_items())
+                .all(|item| matches!(item, ast::GroupingItem::GroupingEmpty(_)));
+            (!one && !groups.syntax().text_range().contains_range(range)).then_some(groups)
+        })
+}
+
 /// The instances of the calls of `callables` in `stmts`, in the order of their first calls, and
 /// the entries of the statement loop, which put each instance's head and body above the first
 /// statement that calls it. The calls in the view of an instance are its private instances,
@@ -2113,6 +2127,21 @@ impl super::Pass<'_> {
         if let Some(path) = call.path() {
             let used = self.component_definition(&definition);
             self.use_name(path.syntax().text_range(), used);
+        }
+        if grouped_by(call).is_some() {
+            self.report(
+                range,
+                format!(
+                    "Component {} has one instance with one state, so a call in an `AGGREGATE` \
+                     with `GROUP BY` would show that one instance in the chart of each group",
+                    definition.name
+                ),
+            )
+            .help(
+                "call the component in an `AGGREGATE` without `GROUP BY`, where its view reads \
+                 all of the rows",
+            );
+            return None;
         }
         let view = definition.view()?;
         if definition.placement == Placement::Plot && !in_layer(call) {

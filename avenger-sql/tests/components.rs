@@ -651,31 +651,61 @@ FROM penguins |> AGGREGATE picker(&a, species, id => 'one') AS chart";
     assert_eq!(ids, ["one.dots"]);
 }
 
-#[tokio::test]
-async fn a_facet_of_the_views_of_the_groups_of_a_call_repeats_the_marks_of_its_instance_in_each_panel(
-) {
-    let text = format!(
+#[test]
+fn a_call_of_a_component_in_an_aggregate_with_group_by_is_an_error() {
+    let message = |name: &str| {
+        format!(
+            "Component {name} has one instance with one state, so a call in an `AGGREGATE` with \
+             `GROUP BY` would show that one instance in the chart of each group"
+        )
+    };
+    let strip = format!(
         "DECLARE a INT64;\n{STRIP}\n\
          FROM penguins\n\
          |> AGGREGATE strip(&a, body_mass_g, id => 'mass') AS chart GROUP BY species\n\
          |> AGGREGATE facet_wrap(chart, species) AS chart"
     );
-    let chart = chart(&text).await;
-    let resolved = chart.resolve();
-    let ids: Vec<String> = (resolved.tree.layers.iter())
-        .map(|layer| layer.identity.name())
-        .collect();
-    assert_eq!(
-        ids,
-        [
-            "mass.dots[species=Adelie]",
-            "mass.count[species=Adelie]",
-            "mass.dots[species=Chinstrap]",
-            "mass.count[species=Chinstrap]",
-            "mass.dots[species=Gentoo]",
-            "mass.count[species=Gentoo]",
-        ]
+    let guide = format!(
+        "{HISTOGRAM}\n\
+         FROM penguins\n\
+         |> AGGREGATE layer(\n\
+              mark_symbol(x => bill_length_mm, y => bill_depth_mm),\n\
+              histogram(body_mass_g, id => 'mass')\n\
+            ) AS chart GROUP BY island"
     );
+    // A part in a grouped view of its parent.
+    let part = format!(
+        "{HISTOGRAM}\n\
+         CREATE TEMP COMPONENT islands(v FLOAT64, island STRING)\n\
+         BEGIN\n\
+             FROM GROUP ROWS |> AGGREGATE histogram(v, id => 'h') AS chart GROUP BY island;\n\
+         END;\n\
+         FROM penguins |> AGGREGATE islands(body_mass_g, island) AS chart"
+    );
+    let cases = [
+        (
+            part,
+            format!("In islands: {}", message("histogram")),
+            "islands(body_mass_g, island)",
+        ),
+        (
+            strip,
+            message("strip"),
+            "strip(&a, body_mass_g, id => 'mass')",
+        ),
+        (
+            guide,
+            message("histogram"),
+            "histogram(body_mass_g, id => 'mass')",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(&text);
+        let errors: Vec<(&str, &str)> = (errors.iter())
+            .map(|(m, a)| (m.as_str(), a.as_str()))
+            .collect();
+        assert_eq!(errors, [(message.as_str(), at)], "{text}");
+    }
 }
 
 #[tokio::test]
@@ -1778,29 +1808,6 @@ async fn a_guide_of_direct_positions_changes_no_scale_of_its_plot() {
     let resolved = joined.resolve();
     let hosts: Vec<Option<usize>> = (resolved.tree.plots.iter()).map(|plot| plot.host).collect();
     assert_eq!(hosts, [None, Some(0)]);
-}
-
-#[tokio::test]
-async fn a_grouped_call_of_a_guide_draws_a_guide_in_each_panel() {
-    let text = format!(
-        "{HISTOGRAM}\n\
-         FROM penguins\n\
-         |> AGGREGATE layer(\n\
-              mark_symbol(x => bill_length_mm, y => bill_depth_mm, fill => sex),\n\
-              histogram(body_mass_g, id => 'mass')\n\
-            ) AS chart GROUP BY island\n\
-         |> AGGREGATE facet_wrap(chart, island, resolve => resolve(fill => 'independent')) AS chart"
-    );
-    let chart = chart(&text).await;
-    let resolved = chart.resolve();
-    let plots = &resolved.tree.plots;
-    let guides: Vec<usize> = (plots.iter()).filter_map(|plot| plot.host).collect();
-    let hosts: Vec<usize> = (0..plots.len())
-        .filter(|index| plots[*index].host.is_none())
-        .collect();
-    // Each panel holds a guide of its own, which its marks fit.
-    assert_eq!(hosts.len(), 3, "{guides:?}");
-    assert_eq!(guides, hosts);
 }
 
 /// A knob that writes `k` into its target and shows it.
