@@ -240,17 +240,20 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
     };
     let mut frames: Vec<Frame> = Vec::new();
     // The component bodies open at the line, each between its `BEGIN` and its `END`, whose
-    // statements go [`INDENT`] deeper than the component. A `BEGIN` opens one only at the top of
-    // a `CREATE` that has named `COMPONENT`, since `begin` is also a name.
+    // statements go [`INDENT`] deeper than the component. A `BEGIN` opens one only after the
+    // parameter list of a `CREATE ... COMPONENT` or `CREATE ... TOOL`, so a component or tool
+    // named `begin` does not open a block early.
     let mut blocks = 0usize;
     let mut statement_start = true;
     let mut create = false;
     let mut component = false;
+    let mut component_params = false;
     for token in &before {
         let start = usize::from(token.range.start());
         if std::mem::take(&mut statement_start) {
             create = is_word(text, token, "CREATE");
             component = false;
+            component_params = false;
         }
         if let Some(frame) = frames.last_mut() {
             if frame.empty {
@@ -270,7 +273,12 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
             {
                 component = true;
             }
-            K::WORD if frames.is_empty() && component && is_word(text, token, "BEGIN") => {
+            K::WORD
+                if frames.is_empty()
+                    && component
+                    && component_params
+                    && is_word(text, token, "BEGIN") =>
+            {
                 blocks += 1;
                 statement_start = true;
             }
@@ -284,6 +292,9 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
                     frames.pop();
                 }
                 frames.pop();
+                if token.kind == K::R_PAREN && frames.is_empty() && component {
+                    component_params = true;
+                }
             }
             K::WORD if is_word(text, token, "CASE") => frames.push(open(start, true)),
             K::WORD

@@ -12,7 +12,7 @@
 //! that names its place.
 
 use super::Parser;
-use crate::validation::COMPONENT_BODY_HOLDS;
+use crate::validation::body_holds;
 use crate::{
     ast::FunctionKind, diagnostic::DiagnosticCode, Expected, NameRole, Role, SyntaxKind,
     SyntaxKind::*,
@@ -51,7 +51,7 @@ enum Object {
     Table,
     Function(FunctionKind),
     Constant,
-    Component,
+    Component(bool),
     ExternalTable,
     View,
     Schema,
@@ -61,9 +61,9 @@ enum Object {
 const SCRIPT_HOLDS: &str =
     "a script holds pipe queries, IMPORT MODULE, DECLARE, SET, CREATE TEMP TABLE, CREATE TEMP FUNCTION, CREATE TEMP EXTERNAL TABLE and LOAD DATA ... TEMP TABLE";
 
-/// The help of a procedural statement of GoogleSQL in the body of a component: the form that
-/// takes its place in a body that runs again as events arrive.
-fn component_statement_help(word: &str) -> &'static str {
+/// The help of a procedural statement of GoogleSQL in the body of a component or a tool: the form
+/// that takes its place in a body that runs again as events arrive.
+fn component_statement_help(word: &str, tool: bool) -> &'static str {
     match word {
         "IF" | "CASE" => {
             "a SET or a CREATE TEMP TABLE of the body runs while the condition of its `OPTIONS (enabled = ...)` holds"
@@ -71,7 +71,7 @@ fn component_statement_help(word: &str) -> &'static str {
         "LOOP" | "REPEAT" | "WHILE" | "FOR" | "BREAK" | "LEAVE" | "CONTINUE" | "ITERATE" => {
             "a body runs again as events arrive, and a SET with `OPTIONS (every = ...)` steps its state at each period"
         }
-        _ => COMPONENT_BODY_HOLDS,
+        _ => body_holds(tool),
     }
 }
 
@@ -235,11 +235,14 @@ impl Parser<'_> {
             let range = self.range();
             let word = word.to_ascii_uppercase();
             let (message, help) = match self.in_component {
-                true => (
-                    format!("a component's body has no {word} statement"),
-                    component_statement_help(&word),
-                ),
-                false => (
+                Some(tool) => {
+                    let noun = if tool { "tool" } else { "component" };
+                    (
+                        format!("a {noun}'s body has no {word} statement"),
+                        component_statement_help(&word, tool),
+                    )
+                }
+                None => (
                     format!("avenger-sql's scripts have no {word} statement"),
                     self.holds(),
                 ),
@@ -472,8 +475,10 @@ impl Parser<'_> {
             Some(Object::Function(FunctionKind::Scalar))
         } else if self.eat_keyword("TABLE") {
             Some(Object::Table)
-        } else if self.eat_keyword("COMPONENT") || self.eat_keyword("TOOL") {
-            Some(Object::Component)
+        } else if self.eat_keyword("COMPONENT") {
+            Some(Object::Component(false))
+        } else if self.eat_keyword("TOOL") {
+            Some(Object::Component(true))
         } else if (in_module && self.at_keyword("CONSTANT")) || self.keyword_at(0, "CONSTANT") {
             // A constant belongs to a module, so a script doesn't expect one.
             self.bump_keyword();
@@ -571,14 +576,14 @@ impl Parser<'_> {
             Object::Table | Object::ExternalTable | Object::View => NameRole::Table,
             Object::Function(kind) => NameRole::Function(kind.into()),
             // A call of a component is an aggregate expression, as a widget's is.
-            Object::Component => NameRole::Function(FunctionKind::Aggregate.into()),
+            Object::Component(_) => NameRole::Function(FunctionKind::Aggregate.into()),
             Object::Constant => NameRole::Variable,
             Object::Schema => NameRole::Schema,
         };
         self.record_name(role);
         let named = match object {
             Object::Table | Object::ExternalTable | Object::View => self.table_path(),
-            Object::Function(_) | Object::Component | Object::Constant | Object::Schema => {
+            Object::Function(_) | Object::Component(_) | Object::Constant | Object::Schema => {
                 self.path(role).is_some()
             }
         };
@@ -588,7 +593,7 @@ impl Parser<'_> {
             Object::ExternalTable => Some(CREATE_EXTERNAL_TABLE_STMT),
             Object::View => Some(CREATE_VIEW_STMT),
             Object::Schema => Some(CREATE_SCHEMA_STMT),
-            Object::Table | Object::Function(_) | Object::Component | Object::Constant => None,
+            Object::Table | Object::Function(_) | Object::Component(_) | Object::Constant => None,
         };
         if let (false, Some(kind)) = (named, data_kind) {
             self.skip_until(|p| p.current() == SEMICOLON);
@@ -603,8 +608,8 @@ impl Parser<'_> {
                 self.create_function(kind);
                 CREATE_FUNCTION_STMT
             }
-            Object::Component => {
-                self.create_component();
+            Object::Component(tool) => {
+                self.create_component(tool);
                 CREATE_COMPONENT_STMT
             }
             Object::Constant => {
@@ -1100,11 +1105,11 @@ impl Parser<'_> {
         entry.complete(self, OPTION_ENTRY);
     }
 
-    /// The rest of `CREATE [AGGREGATE | TABLE] FUNCTION`, after its name.
-    /// The parameters, the options, and the body of a component: `BEGIN`, its statements, each
-    /// with its `;`, and `END`. The body holds the statements of a script, as the validation pass
-    /// checks, in a module too.
-    fn create_component(&mut self) {
+    /// The parameters, the options, and the body of a component or a tool: `BEGIN`, its
+    /// statements, each with its `;`, and `END`. The body holds the statements of a script, as the
+    /// validation pass checks, in a module too.
+    fn create_component(&mut self, tool: bool) {
+        let noun = if tool { "tool" } else { "component" };
         let list = self.start();
         self.paren_list(|p| p.parameter(false), true);
         list.complete(self, PARAM_LIST);
@@ -1116,7 +1121,7 @@ impl Parser<'_> {
             return;
         }
         let role = std::mem::replace(&mut self.role, Role::Script);
-        let in_component = std::mem::replace(&mut self.in_component, true);
+        let in_component = self.in_component.replace(tool);
         loop {
             self.record(Expected::Statement);
             if self.at_keyword("END") {
@@ -1132,9 +1137,9 @@ impl Parser<'_> {
                 self.error(
                     DiagnosticCode::Unsupported,
                     range,
-                    "a component's body has no EXCEPTION handler",
+                    format!("a {noun}'s body has no EXCEPTION handler"),
                 )
-                .help(COMPONENT_BODY_HOLDS);
+                .help(body_holds(tool));
                 self.skip_until(|p| p.keyword_at(0, "END"));
                 continue;
             }
@@ -1159,6 +1164,7 @@ impl Parser<'_> {
         body.complete(self, COMPONENT_BODY);
     }
 
+    /// The rest of `CREATE [AGGREGATE | TABLE] FUNCTION`, after its name.
     fn create_function(&mut self, kind: FunctionKind) {
         let list = self.start();
         let table = kind == FunctionKind::Table;
@@ -1301,11 +1307,15 @@ impl Parser<'_> {
             .iter()
             .any(|word| self.keyword_at(0, word))
             && matches!(self.nth(1), WORD | QUOTED_IDENT)
-            && !matches!(self.nth(2), COMMA | R_PAREN | LT | SEMICOLON | EOF)
+            && !matches!(
+                self.nth(2),
+                COMMA | R_PAREN | L_PAREN | LT | SEMICOLON | EOF
+            )
             && !["DEFAULT", "NOT", "OPTIONS", "AS"]
                 .iter()
                 .any(|word| self.keyword_at(2, word))
-            && !(self.keyword_at(1, "ANY") && self.keyword_at(2, "TYPE"));
+            && !(self.keyword_at(1, "ANY")
+                && (self.keyword_at(2, "TYPE") || self.keyword_at(2, "TABLE")));
         if mode {
             self.bump_keyword();
         }

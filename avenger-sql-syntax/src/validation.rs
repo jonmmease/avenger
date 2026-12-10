@@ -85,13 +85,13 @@ const COMPONENT_FORMS: &str =
 const TOOL_FORMS: &str =
     "`CREATE TEMP TOOL` keeps a tool in a chart script or a cell, and a module shares tools with `CREATE PUBLIC TOOL`";
 
-/// The help of a statement that a component's body does not hold, also in the parser.
-pub(crate) const COMPONENT_BODY_HOLDS: &str =
-    "a component's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view";
-
-/// The help of a statement that a tool's body does not hold.
-const TOOL_BODY_HOLDS: &str =
-    "a tool's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view";
+/// The help of a statement that a component's or a tool's body does not hold, also in the parser.
+pub(crate) fn body_holds(tool: bool) -> &'static str {
+    match tool {
+        true => "a tool's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view",
+        false => "a component's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view",
+    }
+}
 
 struct Validator {
     in_module: bool,
@@ -535,15 +535,10 @@ impl Validator {
     /// FUNCTION` statements, then one query, its view.
     fn create_component(&mut self, statement: ast::CreateComponentStmt) {
         let tool = statement.is_tool();
-        let (kw, noun, plural, forms, holds) = match tool {
-            true => (TOOL_KW, "tool", "tools", TOOL_FORMS, TOOL_BODY_HOLDS),
-            false => (
-                COMPONENT_KW,
-                "component",
-                "components",
-                COMPONENT_FORMS,
-                COMPONENT_BODY_HOLDS,
-            ),
+        let holds = body_holds(tool);
+        let (kw, noun, plural, forms) = match tool {
+            true => (TOOL_KW, "tool", "tools", TOOL_FORMS),
+            false => (COMPONENT_KW, "component", "components", COMPONENT_FORMS),
         };
         self.create(&statement, &[kw]);
         let keyword = statement.kind_kw().map(|token| token.text_range());
@@ -599,9 +594,10 @@ impl Validator {
                     .help(holds);
                 }
                 ast::Stmt::Query(_) | ast::Stmt::SetStmt(_) => {}
-                ast::Stmt::CreateTableStmt(table) if table.scope_kind() == Some(Scope::Temp) => {}
-                ast::Stmt::CreateFunctionStmt(function)
-                    if function.scope_kind() == Some(Scope::Temp) => {}
+                // Non-TEMP CREATE TABLE and PUBLIC/PRIVATE CREATE FUNCTION already receive their
+                // specific scope diagnostic from `permanent_table` / `create`.
+                ast::Stmt::CreateTableStmt(_) => {}
+                ast::Stmt::CreateFunctionStmt(function) if function.scope_kind().is_some() => {}
                 _ => {
                     self.error(
                         DiagnosticCode::InvalidStatement,
@@ -689,9 +685,13 @@ impl Validator {
                 ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_)
             )
         });
-        let Some(function) = ast::CreateFunctionStmt::cast(owner) else {
+        let Some(function) = ast::CreateFunctionStmt::cast(owner.clone()) else {
+            let noun = match ast::CreateComponentStmt::cast(owner) {
+                Some(component) if component.is_tool() => "Tool",
+                _ => "Component",
+            };
             self.component_parameter(&parameter);
-            self.parameter_defaults(&parameter);
+            self.parameter_defaults(&parameter, noun);
             if let Some(ty) = table {
                 self.table_parameter(&ty);
             }
@@ -717,7 +717,7 @@ impl Validator {
                 );
             }
         }
-        self.parameter_defaults(&parameter);
+        self.parameter_defaults(&parameter, "Function");
         if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
             if !matches!(kind, FunctionKind::Aggregate | FunctionKind::Window) {
                 self.error(
@@ -730,7 +730,7 @@ impl Validator {
     }
 
     /// As in GoogleSQL, the parameters with defaults are the last.
-    fn parameter_defaults(&mut self, parameter: &ast::Parameter) {
+    fn parameter_defaults(&mut self, parameter: &ast::Parameter, noun: &str) {
         let defaulted = std::iter::successors(parameter.syntax().prev_sibling(), |node| {
             node.prev_sibling()
         })
@@ -740,7 +740,9 @@ impl Validator {
             self.error(
                 DiagnosticCode::InvalidStatement,
                 parameter.range(),
-                "Function parameter with a default value cannot be followed by non-default parameters",
+                &format!(
+                    "{noun} parameter with a default value cannot be followed by non-default parameters"
+                ),
             );
         }
     }

@@ -193,6 +193,8 @@ fn the_words_of_components_are_names_outside_their_places() {
         "DECLARE component, tool, begin, out INT64 DEFAULT 0; SET out = begin + component + tool",
         "CREATE TEMP FUNCTION f(out INT64, inout ARRAY<INT64>, component STRING, tool STRING, begin INT64) AS (1)",
         "CREATE TEMP FUNCTION f(out ANY TYPE) AS (1)",
+        "CREATE TEMP FUNCTION f(out STRING(10)) AS (1)",
+        "CREATE TEMP TABLE FUNCTION f(out ANY TABLE) AS (FROM out)",
     ] {
         let parse = parse(text);
         assert!(parse.ok(), "{text}: {:#?}", parse.diagnostics());
@@ -285,4 +287,91 @@ fn create_tool_syntax_validation_and_format() {
     // Indentation recognizes CREATE TEMP TOOL ... BEGIN.
     let text = "CREATE TEMP TOOL a()\nBEGIN\n\nEND";
     assert_eq!(indent::depth(text, text.find("\n\n").unwrap() + 1), Some(4));
+
+    // A component or tool named `begin` opens only one indent block at its `BEGIN`.
+    for kind in ["COMPONENT", "TOOL"] {
+        let named_begin = format!("CREATE TEMP {kind} begin(x INT64)\nBEGIN\n\nEND");
+        assert_eq!(
+            indent::depth(&named_begin, named_begin.find("\n\n").unwrap() + 1),
+            Some(4),
+            "{named_begin}"
+        );
+    }
+
+    // Tool bodies report tool-specific messages for procedural statements and EXCEPTION.
+    let bad_if = parse("CREATE TEMP TOOL a() BEGIN IF TRUE THEN SET x = 1; END IF; FROM t; END");
+    assert!(
+        bad_if
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("a tool's body has no IF statement")),
+        "{:#?}",
+        bad_if.diagnostics()
+    );
+    let bad_exc =
+        parse("CREATE TEMP TOOL a() BEGIN FROM t; EXCEPTION WHEN ERROR THEN SELECT 1; END");
+    assert!(
+        bad_exc
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("a tool's body has no EXCEPTION")),
+        "{:#?}",
+        bad_exc.diagnostics()
+    );
+
+    // Non-TEMP CREATE TABLE or PUBLIC/PRIVATE CREATE FUNCTION inside a component body emits one
+    // diagnostic rather than both a file-level scope error and a body-level error.
+    let bad_table =
+        parse("CREATE TEMP COMPONENT c() BEGIN CREATE TABLE t AS (FROM u); FROM t; END");
+    assert_eq!(
+        bad_table.diagnostics().len(),
+        1,
+        "{:#?}",
+        bad_table.diagnostics()
+    );
+    let bad_fn = parse_module(
+        "MODULE m; CREATE PUBLIC COMPONENT c() BEGIN CREATE PUBLIC FUNCTION f() AS (1); FROM t; END",
+    );
+    assert_eq!(bad_fn.diagnostics().len(), 1, "{:#?}", bad_fn.diagnostics());
+}
+
+#[test]
+fn parameter_reads_rows_matches_in_row_parameters() {
+    use avenger_sql_syntax::ast::{AstNode, Parameter};
+    use avenger_sql_syntax::SyntaxKind;
+
+    let parsed = parse(
+        "CREATE TEMP COMPONENT c(\
+            a INT64, \
+            IN b INT64, \
+            IN c INT64 NOT AGGREGATE, \
+            d INT64 NOT AGGREGATE, \
+            IN s SELECTION, \
+            OUT o INT64, \
+            INOUT io INT64\
+        ) BEGIN FROM t; END",
+    );
+    assert!(parsed.ok(), "{:#?}", parsed.diagnostics());
+    let flags: Vec<(String, bool)> = nodes(&parsed.syntax(), SyntaxKind::PARAMETER)
+        .into_iter()
+        .filter_map(Parameter::cast)
+        .map(|p| {
+            (
+                p.name().unwrap().syntax().text().to_string(),
+                p.reads_rows(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        vec![
+            ("a".into(), true),
+            ("b".into(), true),
+            ("c".into(), false),
+            ("d".into(), false),
+            ("s".into(), false),
+            ("o".into(), false),
+            ("io".into(), false),
+        ]
+    );
 }
