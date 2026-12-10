@@ -4177,6 +4177,7 @@ impl Pass<'_> {
             self.diagnostics.len(),
             self.reads.len(),
         );
+        let (event_reads, new_event_reads) = (self.event_reads.len(), self.new_event_reads.len());
         let result = plan(self);
         // The names of an instance's body stay out of the model, and its checks read them. The
         // name of a call of a component in the view of a component of the script stays, once,
@@ -4203,6 +4204,14 @@ impl Pass<'_> {
         }
         for read in &mut self.reads[reads..] {
             read.range = range;
+        }
+        // The reads of the events stand at the call too, and their warnings take the prefix.
+        for (_, at, known) in &mut self.event_reads[event_reads..] {
+            *at = range;
+            *known = format!("{prefix}{known}");
+        }
+        for at in &mut self.new_event_reads[new_event_reads..] {
+            *at = range;
         }
         result
     }

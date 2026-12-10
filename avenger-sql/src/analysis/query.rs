@@ -837,7 +837,7 @@ impl Pass<'_> {
         };
         match new {
             true => self.statement_new_events.push(path_range),
-            false => self.event_reads.push((qualifier, path_range)),
+            false => (self.event_reads).push((qualifier, path_range, String::new())),
         }
         let vars = vec![RangeVar {
             name,

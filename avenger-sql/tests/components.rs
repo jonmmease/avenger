@@ -2122,3 +2122,45 @@ fn exclude_of_an_instance_skips_the_clauses_of_the_marks_of_its_private_parts() 
     assert!(plan.contains("p.a.bars"), "{plan}");
     assert!(!plan.contains("p.brush_histogram_1.bars"), "{plan}");
 }
+
+/// The body of a component `counter(OUT n INT64)` that counts the events through a window over
+/// every event, a query that does not run incrementally, and shows the count.
+const WINDOWED_BODY: &str = "
+    SET n = (
+        FROM avenger.events
+        |> EXTEND COUNT(*) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS seen
+        |> AGGREGATE MAX(seen)
+    );
+    FROM one_row
+    |> SELECT n
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING), id => 'label') AS chart;
+";
+
+#[test]
+fn a_warning_of_a_read_of_the_events_in_a_body_of_a_module_stands_at_the_call() {
+    let module = format!(
+        "MODULE windowed;\nCREATE PUBLIC COMPONENT counter(OUT n INT64) BEGIN{WINDOWED_BODY}END;"
+    );
+    let catalog = pass::catalog().with_module(&["windowed"], &module);
+    let text = "DECLARE n INT64;\nIMPORT MODULE windowed;\nFROM one_row |> SELECT windowed.counter(&n, id => 'c') AS chart";
+    let analysis = pass::analysis_in(&catalog, text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let warnings: Vec<(String, String)> = (analysis.warnings.iter())
+        .map(|warning| {
+            let range = std::ops::Range::<usize>::from(warning.range);
+            (warning.message.clone(), text[range].to_string())
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].0.starts_with(
+            "In counter: A query of this read of avenger.events does not run incrementally"
+        ),
+        "{warnings:?}"
+    );
+    assert_eq!(warnings[0].1, "windowed.counter(&n, id => 'c')");
+}

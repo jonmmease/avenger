@@ -1506,7 +1506,7 @@ pub fn analyze(
         warnings: pass.warnings,
         shared,
         event_reads: {
-            let reads = pass.event_reads.iter().map(|(_, range)| *range);
+            let reads = pass.event_reads.iter().map(|(_, range, _)| *range);
             let mut reads: Vec<TextRange> = reads.chain(pass.new_event_reads).collect();
             reads.sort_by_key(|range| range.start());
             reads
@@ -1793,9 +1793,10 @@ pub(crate) struct Pass<'a> {
     statement: usize,
     warnings: Vec<Diagnostic>,
     /// The table of the log of the events, once a statement reads [`EVENTS`], and the name of the
-    /// scan and the range of each read.
+    /// scan, the range, and the prefix of the warnings of each read: the call and the prefix of
+    /// an instance for a read in a body, as its errors have.
     events: Option<Arc<dyn datafusion::catalog::TableProvider>>,
-    event_reads: Vec<(datafusion::common::TableReference, TextRange)>,
+    event_reads: Vec<(datafusion::common::TableReference, TextRange, String)>,
     /// The marks and the facets with an `id` of the statements so far, whose fields a read of
     /// the events holds.
     marks: Vec<EventMark>,

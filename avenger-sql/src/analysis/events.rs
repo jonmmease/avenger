@@ -1038,12 +1038,12 @@ impl Pass<'_> {
                 }
                 Ok(TreeNodeRecursion::Continue)
             });
-            for (name, range) in &self.event_reads {
+            for (name, range, prefix) in &self.event_reads {
                 if scans.contains(name) && warned.insert(*range) {
                     self.warnings.push(Diagnostic::new(
                         *range,
                         format!(
-                            "A query of this read of avenger.events does not run incrementally, so it reads every event again at each frame of events: {}",
+                            "{prefix}A query of this read of avenger.events does not run incrementally, so it reads every event again at each frame of events: {}",
                             rejection.message
                         ),
                     ));
