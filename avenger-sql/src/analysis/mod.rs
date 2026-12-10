@@ -173,8 +173,8 @@ pub struct Analysis {
     /// The ranges of the reads of [`EVENTS`] and of [`NEW_EVENTS`], in the order of the text. A
     /// script without one needs no log of events.
     pub event_reads: Vec<TextRange>,
-    /// The marks of the script that have an `id`, in the order of the text: a read of
-    /// [`EVENTS`] holds the fields of those that its statement names in `keys` and `inverted`.
+    /// The marks of the script that have an `id`, in the order of the text: a read of [`EVENTS`]
+    /// holds the fields of those that its statement names in `keys`, `inverted`, and `domain`.
     pub event_marks: Vec<EventMark>,
     /// The facets of the script that have an `id`, in the order of the text: a read of
     /// [`EVENTS`] holds the fields of those that its statement names in `facet`.

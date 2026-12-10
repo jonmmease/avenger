@@ -15,6 +15,7 @@ use avenger_scenegraph::marks::rect::SceneRectMark;
 use avenger_scenegraph::scene_graph::SceneGraph;
 use avenger_typst_label::LabelEngine;
 
+use crate::focus::{shows_focus, HostFocus, WidgetFocus};
 use crate::widget::{Look, Placed, WidgetContext, WidgetEvent};
 use crate::widgets::{Erased, Widgets};
 
@@ -31,7 +32,10 @@ pub struct WidgetsState {
     pressed: Option<usize>,
     /// Whether a press that began outside all enabled widgets is active, such as a chart pan.
     pressed_elsewhere: bool,
-    focus: Option<Focus>,
+    /// The focus of a tool without a [`FocusHost`](crate::FocusHost), which keeps it here.
+    focus: Option<WidgetFocus>,
+    /// The widget that the latest focus notification went to, without a blur after it.
+    delivered: Option<usize>,
     /// The app's label engine, cached on the first update for use in event handlers.
     engine: Option<LabelEngine>,
     /// Whether a delivered event changed a widget's view.
@@ -49,13 +53,6 @@ struct Drawn {
     look: Look,
     view: Erased,
     marks: Vec<SceneMark>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct Focus {
-    widget: usize,
-    /// Whether the focus came from the keyboard.
-    visible: bool,
 }
 
 /// Where an event goes.
@@ -86,8 +83,8 @@ impl WidgetsState {
         }
     }
 
-    fn look(&self, widget: usize, enabled: bool) -> Look {
-        let focus = self.focus.filter(|focus| focus.widget == widget);
+    fn look(&self, widget: usize, enabled: bool, focus: Option<WidgetFocus>) -> Look {
+        let focus = focus.filter(|focus| focus.widget == widget);
         Look {
             enabled,
             hovered: enabled && self.hovered == Some(widget),
@@ -98,12 +95,12 @@ impl WidgetsState {
     }
 
     /// Where and how the tool drew `widget`.
-    fn placed(&self, widget: usize, enabled: bool) -> Placed {
+    fn placed(&self, widget: usize, enabled: bool, focus: Option<WidgetFocus>) -> Placed {
         let rect =
             (self.entries[widget].drawn.as_ref()).map_or(Rect::default(), |drawn| drawn.rect);
         Placed {
             rect,
-            look: self.look(widget, enabled),
+            look: self.look(widget, enabled, focus),
         }
     }
 
@@ -154,14 +151,16 @@ impl WidgetsState {
         }
     }
 
-    /// Find the next or previous Tab stop. Without focus, start at the first or last stop.
+    /// Find the next or previous Tab stop after `focus`. Without focus, start at the first or
+    /// last stop.
     fn next_stop<State>(
         &self,
         widgets: &Widgets<State>,
         app: &State,
         forward: bool,
+        focus: Option<WidgetFocus>,
     ) -> Option<usize> {
-        let current = self.focus.map(|focus| focus.widget);
+        let current = focus.map(|focus| focus.widget);
         let mut stops = (0..self.entries.len()).filter(|&index| {
             let widget = &widgets.widgets[index];
             self.entries[index].drawn.is_some() && widget.focusable() && widget.enabled(app)
@@ -175,30 +174,43 @@ impl WidgetsState {
         }
     }
 
+    /// Where `event` goes, while `focus` holds the app's focus.
     fn route<State>(
         &self,
         widgets: &Widgets<State>,
         event: &SceneGraphEvent,
         app: &State,
+        focus: HostFocus,
     ) -> Route {
         use SceneGraphEvent::*;
+        let widget_focus = focus.widget();
         match event {
             KeyPress(press) if press.key == Key::Named(NamedKey::Tab) => {
-                match self.next_stop(widgets, app, !press.modifiers.shift) {
+                let forward = !press.modifiers.shift;
+                let elsewhere = match focus {
+                    HostFocus::Widget(_) => false,
+                    HostFocus::Nothing | HostFocus::Elsewhere => {
+                        (widgets.host.as_ref()).is_some_and(|host| host.tab_elsewhere(app, forward))
+                    }
+                };
+                if elsewhere {
+                    return Route::Pass;
+                }
+                match self.next_stop(widgets, app, forward, widget_focus) {
                     Some(stop) => Route::Tab(stop),
-                    None if self.focus.is_some() => Route::Observe,
+                    None if widget_focus.is_some() => Route::Observe,
                     None => Route::Pass,
                 }
             }
             KeyPress(_) | KeyRelease(_) | Paste(_) | Composed(_) | Composing(_) => {
-                match self.focus {
+                match widget_focus {
                     Some(focus) => Route::Widget(focus.widget),
                     None => Route::Pass,
                 }
             }
             // A press that a scene above took ends the focus, as a press outside every widget
             // does.
-            MouseDownAbove(_) if self.focus.is_some() => Route::Observe,
+            MouseDownAbove(_) if widget_focus.is_some() => Route::Observe,
             MouseCancel(_) => match self.pressed {
                 Some(widget) => Route::Widget(widget),
                 None if self.pressed_elsewhere => Route::Observe,
@@ -243,24 +255,72 @@ fn tracked(event: &SceneGraphEvent) -> bool {
     )
 }
 
+/// What holds the focus of `widgets`: what the app's host says, or the tool's own focus.
+fn host_focus<State>(widgets: &Widgets<State>, app: &State, own: &WidgetsState) -> HostFocus {
+    match &widgets.host {
+        Some(host) => host.focus(app),
+        None => own.focus.map_or(HostFocus::Nothing, HostFocus::Widget),
+    }
+}
+
+/// The focus of a widget of `widgets`.
+fn focus_of<State>(
+    widgets: &Widgets<State>,
+    app: &State,
+    own: &WidgetsState,
+) -> Option<WidgetFocus> {
+    host_focus(widgets, app, own).widget()
+}
+
 /// Routes the tool's events to its widgets.
 struct Router<State> {
     widgets: Widgets<State>,
 }
 
 impl<State: Send + Sync + 'static> Router<State> {
+    fn host_focus(&self, app: &State, own: &WidgetsState) -> HostFocus {
+        host_focus(&self.widgets, app, own)
+    }
+
+    fn focus_of(&self, app: &State, own: &WidgetsState) -> Option<WidgetFocus> {
+        focus_of(&self.widgets, app, own)
+    }
+
+    /// The focus of a widget that a press gave, which `event`, a key that shows the focus, shows.
+    fn hidden_focus(
+        &self,
+        event: &SceneGraphEvent,
+        app: &State,
+        own: &WidgetsState,
+    ) -> Option<WidgetFocus> {
+        let SceneGraphEvent::KeyPress(press) = event else {
+            return None;
+        };
+        let focus = self.focus_of(app, own).filter(|focus| !focus.visible)?;
+        shows_focus(&press.key).then_some(focus)
+    }
+
+    /// Moves the focus to `focus`, in the app's host or in the tool's own state.
+    fn set_focus(&self, app: &mut State, own: &mut WidgetsState, focus: Option<WidgetFocus>) {
+        match &self.widgets.host {
+            Some(host) => host.set(app, focus),
+            None => own.focus = focus,
+        }
+    }
+
     /// Whether `widget` is still shown and enabled.
     fn alive(&self, widget: usize, app: &State) -> bool {
         self.widgets.shown(widget, app) && self.widgets.widgets[widget].enabled(app)
     }
 
-    /// Whether the pressed or focused widget became hidden or disabled and needs notification.
+    /// Whether the pressed or focused widget became hidden or disabled, or the app moved the
+    /// focus away from the widget that has it, which needs notification.
     fn stale(&self, app: &State, own: &WidgetsState) -> bool {
         let pressed = own.pressed.is_some_and(|widget| !self.alive(widget, app));
+        let focus = self.focus_of(app, own);
         pressed
-            || own
-                .focus
-                .is_some_and(|focus| !self.alive(focus.widget, app))
+            || focus.is_some_and(|focus| !self.alive(focus.widget, app))
+            || own.delivered != focus.map(|focus| focus.widget)
     }
 
     /// Deliver `event` to `widget`, and note whether it changed the widget's view.
@@ -273,11 +333,16 @@ impl<State: Send + Sync + 'static> Router<State> {
         own: &mut WidgetsState,
     ) -> Rebuild {
         let erased = &self.widgets.widgets[widget];
-        let placed = own.placed(widget, erased.enabled(app));
+        let placed = own.placed(widget, erased.enabled(app), self.focus_of(app, own));
         let cx = WidgetContext {
             engine,
             style: &self.widgets.style,
         };
+        match event {
+            WidgetEvent::Focus => own.delivered = Some(widget),
+            WidgetEvent::Blur => own.delivered = None,
+            _ => {}
+        }
         let state = &mut own.entries[widget].own;
         let before = erased.view(app, state);
         let rebuild = erased.event(event, &placed, &cx, app, state);
@@ -295,7 +360,8 @@ impl<State: Send + Sync + 'static> Router<State> {
         app: &mut State,
         own: &mut WidgetsState,
     ) -> Rebuild {
-        let previous = own.focus.replace(Focus { widget, visible });
+        let previous = self.focus_of(app, own);
+        self.set_focus(app, own, Some(WidgetFocus { widget, visible }));
         let mut rebuild = Rebuild::none();
         match previous {
             Some(previous) if previous.widget == widget => {}
@@ -310,10 +376,10 @@ impl<State: Send + Sync + 'static> Router<State> {
 
     /// Clear focus and notify the previously focused widget.
     fn blur(&self, engine: &LabelEngine, app: &mut State, own: &mut WidgetsState) -> Rebuild {
-        match own.focus {
+        match self.focus_of(app, own) {
             Some(focus) => {
                 let rebuild = self.deliver(focus.widget, WidgetEvent::Blur, engine, app, own);
-                own.focus = None;
+                self.set_focus(app, own, None);
                 rebuild
             }
             None => Rebuild::none(),
@@ -333,7 +399,8 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
         if own.engine.is_none() {
             return Disposition::Ignore;
         }
-        let disposition = match own.route(&self.widgets, event, app) {
+        let focus = self.host_focus(app, own);
+        let disposition = match own.route(&self.widgets, event, app, focus) {
             Route::Pass => Disposition::Ignore,
             Route::Observe => Disposition::Handle,
             Route::Block | Route::Tab(_) => Disposition::Consume,
@@ -342,7 +409,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
             }
             Route::Widget(widget) => {
                 let erased = &self.widgets.widgets[widget];
-                let placed = own.placed(widget, erased.enabled(app));
+                let placed = own.placed(widget, erased.enabled(app), self.focus_of(app, own));
                 match erased.disposition(event, &placed, app, &own.entries[widget].own) {
                     Disposition::Ignore if tracked(event) => Disposition::Handle,
                     disposition => disposition,
@@ -350,9 +417,13 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
             }
         };
         // The handler tells a widget that lost its rectangle or became disabled that it lost
-        // its press or focus, even when the event is for no widget.
+        // its press or focus, even when the event is for no widget, and shows the focus that a
+        // press gave at a key that the widget ignores.
         match disposition {
             Disposition::Ignore if self.stale(app, own) => Disposition::Handle,
+            Disposition::Ignore if self.hidden_focus(event, app, own).is_some() => {
+                Disposition::Handle
+            }
             disposition => disposition,
         }
     }
@@ -368,7 +439,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
             return Rebuild::none();
         };
         let engine = &engine;
-        let before = (own.hovered, own.pressed, own.focus);
+        let before = (own.hovered, own.pressed, self.focus_of(app, own));
         own.changed = false;
         match event {
             SceneGraphEvent::CursorLeft => own.pointer = None,
@@ -382,15 +453,26 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
             rebuild.merge(self.deliver(widget, WidgetEvent::Cancel, engine, app, own));
             own.pressed = None;
         }
-        if own
-            .focus
-            .is_some_and(|focus| !self.alive(focus.widget, app))
-        {
+        if (self.focus_of(app, own)).is_some_and(|focus| !self.alive(focus.widget, app)) {
             rebuild.merge(self.blur(engine, app, own));
+        }
+        // The widget that the app took the focus from hears its blur.
+        let focus = self.focus_of(app, own).map(|focus| focus.widget);
+        if let Some(widget) = own.delivered.filter(|widget| Some(*widget) != focus) {
+            rebuild.merge(self.deliver(widget, WidgetEvent::Blur, engine, app, own));
+        }
+        // A key shows the focus that a press gave, so the widget draws its ring.
+        if let Some(focus) = self.hidden_focus(event, app, own) {
+            let visible = WidgetFocus {
+                visible: true,
+                ..focus
+            };
+            self.set_focus(app, own, Some(visible));
         }
 
         use SceneGraphEvent::*;
-        match own.route(&self.widgets, event, app) {
+        let focus = self.host_focus(app, own);
+        match own.route(&self.widgets, event, app, focus) {
             Route::Pass => {}
             Route::Tab(widget) => rebuild.merge(self.focus(widget, true, engine, app, own)),
             Route::Observe | Route::Block => match event {
@@ -406,12 +488,13 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
                 MouseCancel(_) => own.pressed_elsewhere = false,
                 MouseDownAbove(_) => rebuild.merge(self.blur(engine, app, own)),
                 KeyPress(_) => rebuild.merge(self.blur(engine, app, own)),
-                // The focused widget keeps its focus, but loses a key held across the change.
+                // The focused widget loses a key held across the change, and its focus.
                 WindowFocused(false) => {
-                    if let Some(focus) = own.focus {
+                    if let Some(focus) = self.focus_of(app, own) {
                         let cancel = WidgetEvent::Cancel;
                         rebuild.merge(self.deliver(focus.widget, cancel, engine, app, own));
                     }
+                    rebuild.merge(self.blur(engine, app, own));
                 }
                 _ => own.hovered = None,
             },
@@ -421,7 +504,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
             }
             Route::Widget(widget) => {
                 let erased = &self.widgets.widgets[widget];
-                let placed = own.placed(widget, erased.enabled(app));
+                let placed = own.placed(widget, erased.enabled(app), self.focus_of(app, own));
                 let wanted = erased.disposition(event, &placed, app, &own.entries[widget].own)
                     != Disposition::Ignore;
                 let input = WidgetEvent::Input(event);
@@ -463,7 +546,7 @@ impl<State: Send + Sync + 'static> ToolHandler<State, WidgetsState> for Router<S
             }
         }
 
-        if own.changed || (own.hovered, own.pressed, own.focus) != before {
+        if own.changed || (own.hovered, own.pressed, self.focus_of(app, own)) != before {
             rebuild.merge(Rebuild::tree(&self.widgets.scene));
         }
         rebuild
@@ -530,7 +613,7 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
                 changed |= own.entries[index].drawn.take().is_some();
                 continue;
             };
-            let look = own.look(index, widget.enabled(app));
+            let look = own.look(index, widget.enabled(app), focus_of(self, app, own));
             let entry = &mut own.entries[index];
             let view = widget.view(app, &entry.own);
             let same = (entry.drawn.as_ref()).is_some_and(|drawn| {
@@ -578,15 +661,15 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
     }
 
     /// The focused widget's copy text in its latest drawing.
-    fn copy_text<'a>(&'a self, _app: &'a State, own: &'a WidgetsState) -> Option<&'a str> {
-        let widget = own.focus?.widget;
+    fn copy_text<'a>(&'a self, app: &'a State, own: &'a WidgetsState) -> Option<&'a str> {
+        let widget = focus_of(self, app, own)?.widget;
         let drawn = own.entries[widget].drawn.as_ref()?;
         self.widgets[widget].copy_text(&drawn.view)
     }
 
     /// The focused widget's caret area in its latest drawing, if it takes typed text.
-    fn text_entry(&self, _app: &State, own: &WidgetsState) -> Option<[f32; 4]> {
-        let widget = own.focus?.widget;
+    fn text_entry(&self, app: &State, own: &WidgetsState) -> Option<[f32; 4]> {
+        let widget = focus_of(self, app, own)?.widget;
         let drawn = own.entries[widget].drawn.as_ref()?;
         let cx = WidgetContext {
             engine: own.engine.as_ref()?,
@@ -599,9 +682,9 @@ impl<State: Send + Sync + 'static> Tool<State> for Widgets<State> {
         self.widgets[widget].text_entry(&drawn.view, &placed, &cx)
     }
 
-    fn cursor(&self, _app: &State, own: &WidgetsState) -> Option<CursorIcon> {
+    fn cursor(&self, app: &State, own: &WidgetsState) -> Option<CursorIcon> {
         let widget = own.pressed.or(own.hovered)?;
-        let look = own.look(widget, true);
+        let look = own.look(widget, true, focus_of(self, app, own));
         self.widgets[widget].cursor(look, &own.entries[widget].own)
     }
 }

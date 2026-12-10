@@ -10,6 +10,7 @@ use avenger_style::Cascade;
 use avenger_typst_label::LabelEngine;
 
 use crate::{
+    rings,
     scene::{app_error, ChartBuild},
     selections,
     state::{ChartAppState, ChartChange, OnChange, OnFocus, Reports, SelectionFocus},
@@ -162,6 +163,7 @@ impl ChartApp {
             .tool(tools::tooltips())
             .tool(selections::Focus)
             .tool(widgets::widgets())
+            .tool(rings::Rings)
             .build()
             .await?;
         if let Some(images) = self.images {

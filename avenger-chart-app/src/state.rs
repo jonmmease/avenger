@@ -26,6 +26,7 @@ use avenger_typst_label::LabelEngine;
 
 use crate::{
     events::Capture,
+    focus::KeyboardFocus,
     updates::{ChartUpdates, PreparedUpdate},
     widgets::WidgetControls,
 };
@@ -422,6 +423,13 @@ pub struct ChartAppState {
     pub(crate) preferences: Preferences,
     /// The rows of the events that the app captures for its host.
     pub(crate) capture: Capture,
+    /// What holds the keyboard focus of the chart.
+    pub(crate) keyboard: Option<KeyboardFocus>,
+    /// Whether the focus of an instance shows its ring: the Tab key gave it the focus, or a key
+    /// was pressed while it had the focus.
+    pub(crate) visible: bool,
+    /// The focusable instances of the last evaluation, in the order of the Tab key.
+    pub(crate) stops: Vec<String>,
 }
 
 impl ChartAppState {
@@ -458,6 +466,9 @@ impl ChartAppState {
             controls: WidgetControls::default(),
             preferences: Preferences::default(),
             capture: Capture::default(),
+            keyboard: None,
+            visible: false,
+            stops: Vec::new(),
         })
     }
 
@@ -517,6 +528,12 @@ impl ChartAppState {
     /// [`ChartApp::free_height`]: crate::ChartApp::free_height
     pub fn content_size(&self) -> Option<[f32; 2]> {
         self.content_size
+    }
+
+    /// The keys that the chart keeps from its page after its last inputs, as
+    /// [`KeptKeys`](crate::KeptKeys) describes.
+    pub fn kept_keys(&self) -> crate::KeptKeys {
+        crate::focus::kept_keys(self)
     }
 
     /// The smallest width at which the chart lays out inside the app, while the app is narrower

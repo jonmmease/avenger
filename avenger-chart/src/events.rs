@@ -46,6 +46,9 @@ pub const MARK_TYPE: &str = "mark_type";
 pub const MARK_ROLE: &str = "mark_role";
 /// The index of the instance under the pointer among the instances that its mark draws.
 pub const INSTANCE: &str = "instance";
+/// The id of the instance of a component, or of the widget, that has the keyboard focus, or NULL
+/// when nothing in the chart has it.
+pub const FOCUSED: &str = "focused";
 /// The name of the variable that a row of [`types::SET`] sets, as its `DECLARE` writes it.
 pub const VARIABLE: &str = "variable";
 
@@ -61,6 +64,13 @@ pub const FACET_TEXTS: &str = "facet_texts";
 /// The position of the pointer through the scales of each layer of [`PLOT_MARKS`]: two values
 /// for each layer, in the order of the dimensions of its coordinate system.
 pub const INVERTED_TEXTS: &str = "inverted_texts";
+/// The `id` of the mark of each layer whose domains [`DOMAIN_TEXTS`] holds: the layers of the
+/// plot under the pointer, or for a key row, the layers of the plot of the focused instance.
+pub const DOMAIN_MARKS: &str = "domain_marks";
+/// The domains of the scales of the positions of each layer of [`DOMAIN_MARKS`]: two lists of
+/// values for each layer, in the order of the dimensions of its coordinate system, with a NULL
+/// for a dimension without a scale.
+pub const DOMAIN_TEXTS: &str = "domain_texts";
 /// The value that a row of [`types::SET`] gives its variable, or NULL for the value NULL.
 pub const VALUE_TEXT: &str = "value_text";
 
@@ -73,14 +83,17 @@ pub const FACET: &str = "facet";
 /// The struct column of a read of the table, which holds the position of the pointer in a field
 /// of each mark of the plot, from [`INVERTED_TEXTS`].
 pub const INVERTED: &str = "inverted";
+/// The struct column of a read of the table, which holds the domains of the scales of the
+/// positions of each mark in a field of the mark, from [`DOMAIN_TEXTS`].
+pub const DOMAIN: &str = "domain";
 /// The struct column of a read of the table, which holds the value that a row gives its
 /// variable in a field of the variable's name, from [`VALUE_TEXT`].
 pub const VALUE: &str = "value";
 
 /// The columns of the table of events that are the same in every script, after `seq`.
-pub const SCRIPT_COLUMNS: [&str; 16] = [
+pub const SCRIPT_COLUMNS: [&str; 17] = [
     TS, TYPE, BUTTON, KEY, SHIFT, ALT, CTRL, META, CONSUMED, PX, PY, MARK_ID, MARK_TYPE, MARK_ROLE,
-    INSTANCE, VARIABLE,
+    INSTANCE, FOCUSED, VARIABLE,
 ];
 
 /// The values of [`TYPE`].
@@ -97,6 +110,10 @@ pub mod types {
     pub const KEY_RELEASE: &str = "key_release";
     pub const CLICK: &str = "click";
     pub const DOUBLE_CLICK: &str = "double_click";
+    /// An instance of a component takes the keyboard focus.
+    pub const FOCUS: &str = "focus";
+    /// An instance of a component loses the keyboard focus.
+    pub const BLUR: &str = "blur";
     /// A new value of a variable, which no input of a window is.
     pub const SET: &str = "set";
 }
@@ -133,12 +150,15 @@ pub fn schema() -> SchemaRef {
         text(MARK_TYPE),
         text(MARK_ROLE),
         Field::new(INSTANCE, DataType::Int64, true),
+        text(FOCUSED),
         text(VARIABLE),
         list(PLOT_MARKS),
         list(PLOT_FACETS),
         list(KEY_TEXTS),
         list(FACET_TEXTS),
         list(INVERTED_TEXTS),
+        list(DOMAIN_MARKS),
+        Field::new(DOMAIN_TEXTS, DataType::new_list(texts(), true), true),
         text(VALUE_TEXT),
     ]))
 }
@@ -163,14 +183,17 @@ pub struct Event {
     pub mark_type: Option<String>,
     pub mark_role: Option<String>,
     pub instance: Option<i64>,
+    pub focused: Option<String>,
     pub variable: Option<String>,
-    /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`], and
-    /// [`INVERTED_TEXTS`].
+    /// The values of [`PLOT_MARKS`], [`PLOT_FACETS`], [`KEY_TEXTS`], [`FACET_TEXTS`],
+    /// [`INVERTED_TEXTS`], [`DOMAIN_MARKS`], and [`DOMAIN_TEXTS`].
     pub plot_marks: Vec<Option<String>>,
     pub plot_facets: Vec<Option<String>>,
     pub key_texts: Vec<Option<String>>,
     pub facet_texts: Vec<Option<String>>,
     pub inverted_texts: Vec<Option<String>>,
+    pub domain_marks: Vec<Option<String>>,
+    pub domain_texts: Vec<Option<Vec<Option<String>>>>,
     pub value_text: Option<String>,
 }
 
@@ -213,12 +236,29 @@ pub fn frame(events: &[Event]) -> RecordBatch {
         Arc::new(Int64Array::from_iter(
             events.iter().map(|event| event.instance),
         )),
+        text(&|event| event.focused.as_deref()),
         text(&|event| event.variable.as_deref()),
         list(&|event| &event.plot_marks),
         list(&|event| &event.plot_facets),
         list(&|event| &event.key_texts),
         list(&|event| &event.facet_texts),
         list(&|event| &event.inverted_texts),
+        list(&|event| &event.domain_marks),
+        {
+            let mut builder = ListBuilder::new(ListBuilder::new(StringBuilder::new()));
+            for event in events {
+                for domain in &event.domain_texts {
+                    match domain {
+                        Some(values) => builder
+                            .values()
+                            .append_value(values.iter().map(Option::as_deref)),
+                        None => builder.values().append_null(),
+                    }
+                }
+                builder.append(true);
+            }
+            Arc::new(builder.finish())
+        },
         text(&|event| event.value_text.as_deref()),
     ];
     RecordBatch::try_new(schema(), columns).expect("the columns of a frame have its schema")

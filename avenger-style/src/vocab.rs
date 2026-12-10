@@ -106,9 +106,10 @@ impl Element {
     }
 
     /// Whether a node of the element can have keyboard focus, so `:focus-visible` is valid on it:
-    /// a widget, which Tab focuses and which draws a ring around its control while it has focus.
+    /// a widget, which draws a ring around its control while it has focus, and a component, whose
+    /// focusable instance has a ring around each plot of its view while it has focus.
     pub fn can_focus(self) -> bool {
-        self == Element::Widget
+        matches!(self, Element::Widget | Element::Component)
     }
 
     /// The names of the attributes that nodes of the element have.

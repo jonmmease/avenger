@@ -180,6 +180,21 @@ impl Chart {
         self
     }
 
+    /// The chart with each of its layers focusable, as `focusable` of the format describes:
+    /// the view of an instance of a component that takes the keyboard focus.
+    pub fn focusable(mut self) -> Self {
+        self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.focusable = true));
+        self
+    }
+
+    /// The chart with each of its layers drawing its own focus ring, as `own_focus_ring` of the
+    /// format describes: the view of a focusable instance that draws its own ring, around which
+    /// the app draws none.
+    pub fn own_focus_ring(mut self) -> Self {
+        self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.own_focus_ring = true));
+        self
+    }
+
     /// The chart as a guide on the side `orient`, as `Plot.guide` of the format describes: the
     /// view of a component that draws in the guide area of the plot that its call overlays. A
     /// chart whose root is not a plot stays as it is.

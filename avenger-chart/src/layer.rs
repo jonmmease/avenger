@@ -236,6 +236,26 @@ impl<'a> LayerRef<'a> {
         }
     }
 
+    /// Whether the instance of the layer's component takes the keyboard focus, as `focusable`
+    /// of the format describes.
+    pub fn focusable(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.focusable,
+            Self::Polar(layer) => layer.focusable,
+            Self::Geo(layer) => layer.focusable,
+        }
+    }
+
+    /// Whether the view of the instance of the layer's component draws its own focus ring, as
+    /// `own_focus_ring` of the format describes.
+    pub fn own_focus_ring(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.own_focus_ring,
+            Self::Polar(layer) => layer.own_focus_ring,
+            Self::Geo(layer) => layer.own_focus_ring,
+        }
+    }
+
     /// The columns that identify one instance of the layer's mark.
     pub fn keys(self) -> &'a [String] {
         match self {

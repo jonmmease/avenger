@@ -77,6 +77,7 @@ fn a_read_has_the_columns_that_every_script_reads() {
             "mark_type Utf8",
             "mark_role Utf8",
             "instance Int64",
+            "focused Utf8",
             "variable Utf8",
         ]
     );
@@ -372,6 +373,58 @@ async fn a_field_is_set_in_the_rows_of_its_mark() {
 | 3   | 41.5 | Biscoe | Gentoo | 12.0  | false   |
 | 4   |      |        |        |       | true    |
 +-----+------+--------+--------+-------+---------+"
+    );
+}
+
+#[tokio::test]
+async fn a_read_holds_the_domains_of_the_positions_of_the_marks_that_it_names() {
+    // A domain is an array of the type of the position.
+    let found = columns(&format!(
+        "{MARKS}FROM avenger.events |> SELECT domain.dots, domain.bars"
+    ));
+    assert_eq!(
+        found,
+        [
+            "dots {x: List(Float64), y: List(Utf8)}",
+            "bars {x: List(Utf8), y: List(Float64)}",
+        ]
+    );
+    let text = |value: &str| Some(value.to_string());
+    let events = [
+        Event {
+            ty: "key_press".to_string(),
+            domain_marks: vec![text("dots"), None],
+            domain_texts: vec![
+                Some(vec![text("32.1"), text("59.6")]),
+                Some(vec![text("Biscoe"), text("Dream"), text("Torgersen")]),
+                None,
+                None,
+            ],
+            ..Event::default()
+        },
+        Event {
+            ty: "key_press".to_string(),
+            ..Event::default()
+        },
+    ];
+    let rows = table_in(
+        &logged(&events).await,
+        &format!(
+            "{MARKS}FROM avenger.events
+|> SELECT seq, domain.dots.x, ARRAY_LENGTH(domain.dots.y) AS islands, domain.bars IS NULL AS no_bars
+|> ORDER BY seq"
+        ),
+    )
+    .await;
+    assert_eq!(
+        rows,
+        "\
++-----+--------------+---------+---------+
+| seq | x            | islands | no_bars |
++-----+--------------+---------+---------+
+| 1   | [32.1, 59.6] | 3       | true    |
+| 2   |              |         | true    |
++-----+--------------+---------+---------+"
     );
 }
 
@@ -962,8 +1015,9 @@ fn a_path_that_names_no_facet_has_the_reason_at_the_name() {
     ));
     assert_eq!(at, "dots");
     assert!(
-        message
-            .ends_with(". `dots` is the `id` of a mark, whose fields are in `keys` and `inverted`"),
+        message.ends_with(
+            ". `dots` is the `id` of a mark, whose fields are in `keys`, `inverted`, and `domain`"
+        ),
         "{message}"
     );
     // Two facets of one id whose keys differ.

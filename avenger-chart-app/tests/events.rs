@@ -871,3 +871,48 @@ fn plots_x_end(app: &AvengerApp<ChartAppState>, height: f32) -> f64 {
     });
     position.expect("a number at the right edge")
 }
+
+/// The numbers of the domain of the dimension `dimension` of the layer at `layer` in `row`.
+fn domain_of(row: &Event, layer: usize, dimension: usize) -> Vec<f64> {
+    let texts = row.domain_texts[layer * 2 + dimension].as_ref().unwrap();
+    (texts.iter())
+        .map(|text| text.as_ref().unwrap().parse().unwrap())
+        .collect()
+}
+
+/// A row holds the domains of the scales of the positions of each layer of its plot, which a
+/// zoom of the navigation changes: the row of the wheel holds the domains before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_holds_the_domains_of_the_scales_of_each_layer_that_a_zoom_changes() {
+    let chart = Chart::builder(Plot::cartesian([points(cars())]).tools(navigate()))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let fitted = domains(&app, 0);
+    let at = center(&app, 0);
+    send(&mut app, [moved(at), wheel(2.0)]).await;
+    let zoomed = domains(&app, 0);
+    assert_ne!(zoomed, fitted);
+    // The layer's own scales follow the zoom, as the plot's do.
+    let layer = &app.state().plots()[0].layers[0];
+    let x = layer
+        .coords
+        .scale(0)
+        .unwrap()
+        .numeric_interval_domain()
+        .unwrap();
+    assert_eq!(x, zoomed[0]);
+    send(&mut app, [moved([at[0] + 1.0, at[1]])]).await;
+    let rows = events(&mut app);
+    assert_eq!(
+        types_of(&rows),
+        [types::CURSOR_MOVED, types::MOUSE_WHEEL, types::CURSOR_MOVED]
+    );
+    for row in &rows {
+        assert_eq!(row.domain_marks, texts(&[Some("points")]));
+        assert_eq!(row.domain_texts.len(), 2);
+    }
+    assert_eq!(domain_of(&rows[1], 0, 0), [fitted[0].0, fitted[0].1]);
+    assert_eq!(domain_of(&rows[2], 0, 0), [zoomed[0].0, zoomed[0].1]);
+    assert_eq!(domain_of(&rows[2], 0, 1), [zoomed[1].0, zoomed[1].1]);
+}

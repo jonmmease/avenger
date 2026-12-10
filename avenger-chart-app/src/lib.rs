@@ -25,6 +25,8 @@
 
 mod app;
 mod events;
+mod focus;
+mod rings;
 mod scene;
 mod selections;
 mod state;
@@ -37,6 +39,7 @@ pub use avenger_chart_eval::{
     Carry, EvaluatedWidget, Fit, Fitted, Layout, ProjectionIdentity, ProjectionView, ScaleIdentity,
     Views, WidgetSpec, WidgetTarget, WidgetValue,
 };
+pub use focus::KeptKeys;
 pub use state::{ChartAppState, ChartChange, FocusDimension, Reports, SelectionFocus};
 pub use updates::{ChartUpdate, ChartUpdates};
 
@@ -51,5 +54,8 @@ pub const TOOLTIP_SCENE: &str = "tooltips";
 
 /// The scene of the widgets, above the tooltips.
 pub const WIDGET_SCENE: &str = "widgets";
+
+/// The scene of the focus rings of the instances of components, above the widgets.
+pub const RING_SCENE: &str = "focus_rings";
 
 pub use widgets::SLOTS;

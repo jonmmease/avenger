@@ -1005,10 +1005,7 @@ impl<State: Send + Sync + 'static> Widget<State> for Control<State> {
 /// and from the outline of the `widget`, the focus ring that it draws while it has keyboard focus.
 /// The rest starts from the light or the dark widget style, by the reader's color scheme.
 pub(crate) fn widget_style(styles: &ComputedStyles, nodes: &WidgetNodes) -> WidgetStyle {
-    let own = match styles.preferences().color_scheme {
-        avenger_style::ColorScheme::Light => WidgetStyle::default(),
-        avenger_style::ColorScheme::Dark => WidgetStyle::dark(),
-    };
+    let own = own_widget_style(styles);
     let text = |node: Option<NodeId>| {
         let style = &styles[node.unwrap_or(nodes.widget)];
         TextStyle {
@@ -1043,19 +1040,43 @@ pub(crate) fn widget_style(styles: &ComputedStyles, nodes: &WidgetNodes) -> Widg
             widget.background,
         );
     }
-    // `outline-style: auto` and `outline-color: auto` keep the widget's own ring.
-    let style = &styles[nodes.widget];
-    widget.focus_width = match style.keyword(Property::OutlineStyle) {
-        Some("none") => 0.0,
-        _ => style
-            .number(Property::OutlineWidth)
-            .unwrap_or(widget.focus_width),
-    };
-    widget.focus_offset = (style.number(Property::OutlineOffset)).unwrap_or(widget.focus_offset);
-    if let Some(color) = style.color(Property::OutlineColor) {
-        widget.focus_color = color;
-    }
+    let ring = focus_ring(&styles[nodes.widget], &widget);
+    widget.focus_width = ring.width;
+    widget.focus_offset = ring.offset;
+    widget.focus_color = ring.color;
     widget
+}
+
+/// A focus ring: its width, its offset outside what it surrounds, and its color.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FocusRing {
+    pub width: f32,
+    pub offset: f32,
+    pub color: [f32; 4],
+}
+
+/// The focus ring of the outline of `style`, from the ring of `own`, a widget style: `auto`
+/// keeps its style and its color, and `outline-style: none` gives a ring of no width.
+pub(crate) fn focus_ring(style: &ComputedStyle, own: &WidgetStyle) -> FocusRing {
+    FocusRing {
+        width: match style.keyword(Property::OutlineStyle) {
+            Some("none") => 0.0,
+            _ => (style.number(Property::OutlineWidth)).unwrap_or(own.focus_width),
+        },
+        offset: (style.number(Property::OutlineOffset)).unwrap_or(own.focus_offset),
+        color: style
+            .color(Property::OutlineColor)
+            .unwrap_or(own.focus_color),
+    }
+}
+
+/// The widget style of the reader's color scheme, whose focus ring the ring of a focusable
+/// instance of a component takes.
+pub(crate) fn own_widget_style(styles: &ComputedStyles) -> WidgetStyle {
+    match styles.preferences().color_scheme {
+        avenger_style::ColorScheme::Light => WidgetStyle::default(),
+        avenger_style::ColorScheme::Dark => WidgetStyle::dark(),
+    }
 }
 
 /// `color` darkened by `amount`, as the hovered and the pressed paints of a widget's part shade its

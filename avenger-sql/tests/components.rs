@@ -692,10 +692,9 @@ BEGIN
     ) AS chart;
 END;";
 
-/// The domains of the scales of `chart`, evaluated at 400 by 300, sorted.
-fn domains(chart: &Chart) -> Vec<String> {
+fn evaluator(chart: &Chart) -> avenger_chart_eval::ChartEvaluator {
     use avenger_chart_eval::{ChartEvaluator, Registry};
-    use avenger_style::{Cascade, Env, HostInputs, ParseOptions, Sheet, SourceId, StyleTable};
+    use avenger_style::{Cascade, Env, ParseOptions, Sheet, SourceId, StyleTable};
     let mut no_files = |url: &str, _: Option<&str>| Err(format!("no file `{url}`"));
     let options = ParseOptions {
         allow_import: true,
@@ -720,10 +719,14 @@ fn domains(chart: &Chart) -> Vec<String> {
     .with_datetime_formatting(std::sync::Arc::new(
         avenger_format_datetime_googlesql::GoogleSqlDateTimeFormatProvider::new(),
     ));
-    let mut evaluator =
-        ChartEvaluator::new(chart.clone(), cascade, engine, Registry::new()).unwrap();
+    ChartEvaluator::new(chart.clone(), cascade, engine, Registry::new()).unwrap()
+}
+
+/// The domains of the scales of `chart`, evaluated at 400 by 300, sorted.
+fn domains(chart: &Chart) -> Vec<String> {
+    let mut evaluator = evaluator(chart);
     evaluator
-        .evaluate(&HostInputs::sized(400.0, 300.0))
+        .evaluate(&avenger_style::HostInputs::sized(400.0, 300.0))
         .unwrap();
     let mut domains: Vec<String> = (evaluator.scales().iter())
         .map(|scale| format!("{:?}", scale.scale.domain()))
@@ -1581,5 +1584,141 @@ FROM one_row |> SELECT widgets.counter() AS chart";
         a4.diagnostics.is_empty(),
         "script function should not collide with imported module component: {:?}",
         a4.diagnostics
+    );
+}
+
+fn key_counter(options: &str) -> String {
+    format!(
+        "CREATE TEMP COMPONENT key_counter(OUT presses INT64) {options}
+BEGIN
+  SET presses = (FROM avenger.events |> WHERE type = 'key_press' |> AGGREGATE COUNT(*));
+  FROM one_row |> AGGREGATE mark_text(text => 'keys', id => 'label') AS chart;
+END;"
+    )
+}
+
+#[test]
+fn a_body_reads_the_keys_only_of_a_component_that_takes_the_keyboard_focus() {
+    let text = format!(
+        "DECLARE n INT64;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
+        key_counter("OPTIONS (focusable = TRUE)")
+    );
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let cases = [
+        (
+            key_counter(""),
+            "Component key_counter does not take the keyboard focus, so its body reads no row of the keys or of the focus, and `type` is never 'key_press'",
+            "type = 'key_press'",
+        ),
+        (
+            key_counter("OPTIONS (focusable = 'yes')"),
+            "the `focusable` of a component is TRUE or FALSE",
+            "focusable = 'yes'",
+        ),
+        (
+            key_counter("OPTIONS (focusable = TRUE, focus_ring = 'no')"),
+            "the `focus_ring` of a component is TRUE or FALSE",
+            "focus_ring = 'no'",
+        ),
+        (
+            key_counter("OPTIONS (focus_ring = FALSE)"),
+            "a component without `focusable = TRUE` never has the focus, so it takes no `focus_ring`",
+            "focus_ring = FALSE",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let errors = pass::errors(&text);
+        let errors: Vec<(&str, &str)> = (errors.iter())
+            .map(|(m, a)| (m.as_str(), a.as_str()))
+            .collect();
+        assert_eq!(errors, [(message, at)], "{text}");
+    }
+    // A non-focusable component whose body queries a non-event table with `type = 'focus'`
+    // does not trigger the keyboard-event error.
+    let non_event = "\
+CREATE TEMP COMPONENT filter_by_type()
+BEGIN
+  CREATE TEMP TABLE items AS (FROM UNNEST(['focus', 'other']) AS type);
+  FROM items |> WHERE type = 'focus' |> AGGREGATE mark_text(text => type) AS chart;
+END;
+FROM one_row |> SELECT filter_by_type() AS chart";
+    let analysis = pass::analysis(non_event);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+}
+
+#[tokio::test]
+async fn the_layers_of_a_focusable_instance_have_the_ring_of_the_chart_unless_its_view_draws_its_own(
+) {
+    let rings = |options: &'static str| async move {
+        let text = format!(
+            "DECLARE n INT64;\n{}\nFROM one_row |> SELECT key_counter(&n) AS chart",
+            key_counter(options)
+        );
+        let mut evaluator = evaluator(&chart(&text).await);
+        let evaluated = evaluator
+            .evaluate(&avenger_style::HostInputs::sized(400.0, 300.0))
+            .unwrap();
+        (evaluated.plots.iter())
+            .flat_map(|plot| &plot.layers)
+            .map(|layer| layer.focus_ring.map(|ring| (ring.width, ring.offset)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rings("OPTIONS (focusable = TRUE)").await,
+        [Some((2.0, 2.0))]
+    );
+    assert_eq!(
+        rings("OPTIONS (focusable = TRUE, focus_ring = FALSE)").await,
+        [None]
+    );
+}
+
+#[tokio::test]
+async fn focus_and_blur_rows_expose_instance_mark_id_inside_component_body() {
+    use avenger_chart::events::{types, Event};
+    let text = "\
+DECLARE seen STRING;
+CREATE TEMP COMPONENT watcher(OUT last_focus_mark STRING)
+OPTIONS (focusable = TRUE)
+BEGIN
+  SET last_focus_mark = (
+    FROM avenger.events
+    |> WHERE type IN ('focus', 'blur')
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT mark_id
+  );
+  FROM one_row |> AGGREGATE mark_text(text => IFNULL(last_focus_mark, 'none'), id => 'label') AS chart;
+END;
+FROM one_row |> SELECT watcher(&seen, id => 'my_watch') AS chart";
+    let events = [Event {
+        ty: types::FOCUS.to_string(),
+        mark_id: Some("my_watch".to_string()),
+        focused: Some("my_watch".to_string()),
+        ..Event::default()
+    }];
+    let log = avenger_streaming::EventLog::new(avenger_chart::events::schema()).unwrap();
+    log.append(avenger_chart::events::frame(&events))
+        .await
+        .unwrap();
+    let catalog = pass::catalog().with_table(&["avenger", "events"], log.table());
+    let batches = pass::run_in(&pass::session(), &catalog, text)
+        .await
+        .unwrap();
+    let charts = charts_of(&batches);
+    assert_eq!(charts.len(), 1);
+    assert!(
+        tables(&charts[0]).iter().any(|t| t.contains("my_watch")),
+        "{:#?}",
+        tables(&charts[0])
     );
 }

@@ -83,6 +83,12 @@ pub(crate) struct Component {
     /// The side of the plot where a call of a component in `controls => [...]` draws, without an
     /// `orient` of its own: the `orient` of its `OPTIONS`, or `'bottom'`.
     pub orient: String,
+    /// Whether an instance takes the keyboard focus, as `OPTIONS (focusable = TRUE)` writes,
+    /// so its body reads the rows of the keys while it has the focus.
+    pub focusable: bool,
+    /// Whether the app draws a focus ring around the plots of the view of a focused instance,
+    /// unless `OPTIONS (focus_ring = FALSE)` writes that the view draws its own.
+    pub focus_ring: bool,
     pub params: Vec<ComponentParam>,
     pub body: ast::ComponentBody,
     /// The range of the name that its `CREATE` writes.
@@ -633,6 +639,8 @@ impl super::Pass<'_> {
             );
         }
         let mut orient: Option<(String, TextRange)> = None;
+        let mut focusable = false;
+        let mut focus_ring: Option<(bool, TextRange)> = None;
         if let Some(options) = create.options() {
             let entries = (options.syntax().children()).filter_map(ast::OptionEntry::cast);
             for entry in entries {
@@ -655,6 +663,28 @@ impl super::Pass<'_> {
                     )
                     .help(help);
                     return;
+                }
+                if option.eq_ignore_ascii_case("focusable")
+                    || option.eq_ignore_ascii_case("focus_ring")
+                {
+                    let value = entry.expr().map(|expr| expr.syntax().text().to_string());
+                    let value = match value.as_deref().map(str::trim) {
+                        Some(value) if value.eq_ignore_ascii_case("TRUE") => true,
+                        Some(value) if value.eq_ignore_ascii_case("FALSE") => false,
+                        _ => {
+                            let option = option.to_ascii_lowercase();
+                            self.error(
+                                entry.syntax().text_range(),
+                                format!("the `{option}` of a {noun} is TRUE or FALSE"),
+                            );
+                            return;
+                        }
+                    };
+                    match option.eq_ignore_ascii_case("focusable") {
+                        true => focusable = value,
+                        false => focus_ring = Some((value, entry.syntax().text_range())),
+                    }
+                    continue;
                 }
                 if option.eq_ignore_ascii_case("orient") {
                     let value = (entry.expr().as_ref()).and_then(super::expr::literal_string);
@@ -681,10 +711,37 @@ impl super::Pass<'_> {
                 .help("remove the `orient`, or define a component with `CREATE COMPONENT` to draw in `controls => [...]`");
             return;
         }
+        if let Some((_, at)) = focus_ring.filter(|_| !focusable) {
+            self.report(
+                at,
+                format!(
+                    "a {noun} without `focusable = TRUE` never has the focus, so it takes no \
+                     `focus_ring`"
+                ),
+            )
+            .help("add `focusable = TRUE`, or remove the `focus_ring`");
+            return;
+        }
+        let focus_ring = focus_ring.is_none_or(|(ring, _)| ring);
         let orient = orient.map_or_else(|| "bottom".to_string(), |(side, _)| side);
         let Some(body) = create.component_body() else {
             return;
         };
+        if !focusable {
+            if let Some((value, at)) = key_type_test(&body) {
+                self.report(
+                    at,
+                    format!(
+                        "{title} {name} does not take the keyboard focus, so its body reads no \
+                         row of the keys or of the focus, and `type` is never '{value}'"
+                    ),
+                )
+                .help(format!(
+                    "add `focusable = TRUE` to the OPTIONS of the {noun}"
+                ));
+                return;
+            }
+        }
         let mut params = Vec::new();
         let mut valid = true;
         for parameter in (create.param_list().iter()).flat_map(|list| list.parameters()) {
@@ -912,6 +969,8 @@ impl super::Pass<'_> {
             name,
             is_tool,
             orient,
+            focusable,
+            focus_ring,
             params,
             body,
             definition,
@@ -2005,6 +2064,7 @@ impl super::Pass<'_> {
                 value,
                 &id,
                 placement.as_deref(),
+                focus(&definition),
             ));
         }
         let saved_instance = self.instance.replace(instance);
@@ -2041,6 +2101,7 @@ impl super::Pass<'_> {
             chart,
             id,
             placement.as_deref(),
+            focus(&definition),
         ))
     }
 
@@ -2175,4 +2236,101 @@ impl super::Pass<'_> {
         self.check_records(&made);
         value
     }
+}
+
+/// The focus of the instances of `definition`, which the view of each instance carries.
+fn focus(definition: &Component) -> crate::library::subquery::Focus {
+    use crate::library::subquery::Focus;
+    match (definition.focusable, definition.focus_ring) {
+        (false, _) => Focus::None,
+        (true, true) => Focus::Ring,
+        (true, false) => Focus::OwnRing,
+    }
+}
+
+/// The `type` values of rows of the keyboard and of the focus in `avenger.events`.
+pub(super) const KEYBOARD_TYPES: [&str; 4] = {
+    use avenger_chart::events::types;
+    [
+        types::KEY_PRESS,
+        types::KEY_RELEASE,
+        types::FOCUS,
+        types::BLUR,
+    ]
+};
+
+/// Whether `node` mentions `avenger.events` or `avenger.new_events`.
+fn mentions_events(node: &avenger_sql_syntax::SyntaxNode) -> bool {
+    (node.descendants().filter_map(ast::Path::cast))
+        .filter_map(|path| path.names())
+        .any(|names| {
+            matches!(
+                names.as_slice(),
+                [schema, table]
+                    if schema.eq_ignore_ascii_case("avenger")
+                        && (table.eq_ignore_ascii_case("events")
+                            || table.eq_ignore_ascii_case("new_events"))
+            )
+        })
+}
+
+/// Whether `node` mentions any single-segment table name in `tables`.
+fn mentions_any(node: &avenger_sql_syntax::SyntaxNode, tables: &[String]) -> bool {
+    if tables.is_empty() {
+        return false;
+    }
+    (node.descendants().filter_map(ast::Path::cast))
+        .filter_map(|path| path.names())
+        .any(|names| {
+            matches!(
+                names.as_slice(),
+                [name] if tables.iter().any(|known| known.eq_ignore_ascii_case(name))
+            )
+        })
+}
+
+/// The value and the range of the first comparison of `type` with the type of a row of the
+/// keys or of the focus in a statement of `body` that reads `avenger.events` (directly or
+/// through a local temporary table), as `type = 'key_press'` or `type IN ('focus', 'blur')`.
+fn key_type_test(body: &ast::ComponentBody) -> Option<(String, TextRange)> {
+    let reads_type = |node: &avenger_sql_syntax::SyntaxNode| {
+        (node.descendants().filter_map(ast::PathExpr::cast))
+            .filter_map(|path| path.path()?.names())
+            .any(|names| {
+                names
+                    .last()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("type"))
+            })
+    };
+    let mut event_tables: Vec<String> = Vec::new();
+    for stmt in body.stmts() {
+        let syntax = stmt.syntax();
+        let reads = mentions_events(syntax) || mentions_any(syntax, &event_tables);
+        if !reads {
+            continue;
+        }
+        if let ast::Stmt::CreateTableStmt(create) = &stmt {
+            if let Some(name) = create
+                .path()
+                .and_then(|p| p.names())
+                .and_then(|n| n.last().cloned())
+            {
+                event_tables.push(name);
+            }
+        }
+        let found = (syntax.descendants().filter_map(ast::Expr::cast)).find_map(|expr| {
+            let value = super::expr::literal_string(&expr)?;
+            let kind = KEYBOARD_TYPES
+                .iter()
+                .find(|kind| value.eq_ignore_ascii_case(kind))?;
+            let test = expr.syntax().ancestors().find(|node| {
+                ast::BinExpr::can_cast(node.kind()) || ast::InExpr::can_cast(node.kind())
+            })?;
+            reads_type(&test).then(|| (kind.to_string(), test.text_range()))
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }

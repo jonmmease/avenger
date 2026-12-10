@@ -2780,7 +2780,10 @@ const BOX_ANNOTATOR: &str = "CREATE TEMP TOOL box_annotator(
   stroke STRING DEFAULT 'white' NOT AGGREGATE,
   accent STRING DEFAULT 'orange' NOT AGGREGATE
 )
-OPTIONS (description = 'Rectangles drawn, moved, and deleted on the plot of a layer')
+OPTIONS (
+  focusable = TRUE,
+  description = 'Rectangles drawn, moved, and deleted on the plot of a layer'
+)
 BEGIN
   DECLARE selected STRING;
 
@@ -3005,7 +3008,12 @@ FROM UNNEST(['https://example.com/photo.png']) AS file
         boxes(first_chart(&graph).await),
         [format!("{id} 150.0 120.0 350.0 270.0")]
     );
-    // A click on the rectangle and the Delete key delete it.
+    // A click on the rectangle and the Delete key, with the focus on the annotator, delete it.
+    // The key with the focus on another instance reaches no body of the annotator.
+    let mut elsewhere = event(types::KEY_PRESS, None, None, Some("Delete"));
+    elsewhere.focused = Some("other".to_string());
+    let mut delete = event(types::KEY_PRESS, None, None, Some("Delete"));
+    delete.focused = Some("notes".to_string());
     let keys: Vec<String> = [id.as_str(), "150", "120", "350", "270"]
         .map(String::from)
         .to_vec();
@@ -3015,11 +3023,16 @@ FROM UNNEST(['https://example.com/photo.png']) AS file
             event(types::MOUSE_UP, Some((200.0, 200.0)), Some(&keys), None),
             event(types::CLICK, Some((200.0, 200.0)), Some(&keys), None),
         ]),
-        frame(&[event(types::KEY_PRESS, None, None, Some("Delete"))]),
+        frame(&[elsewhere]),
     ];
     for frame in frames {
         graph.push(frame).await.unwrap();
     }
+    assert_eq!(
+        boxes(first_chart(&graph).await),
+        [format!("{id} 150.0 120.0 350.0 270.0")]
+    );
+    graph.push(frame(&[delete])).await.unwrap();
     assert_eq!(boxes(first_chart(&graph).await), Vec::<String>::new());
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }

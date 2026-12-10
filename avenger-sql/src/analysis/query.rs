@@ -809,7 +809,13 @@ impl Pass<'_> {
                 }
             })
             .collect();
-        let rows_of = self.instance_set_rows(&qualifier);
+        let rows_of = [
+            self.instance_set_rows(&qualifier),
+            self.instance_key_rows(&qualifier),
+        ]
+        .into_iter()
+        .flatten()
+        .reduce(Expr::and);
         // The fields of the marks that the statement names, as casts of the text of the log.
         for (column, value) in self.struct_columns(&qualifier) {
             columns.push(col(column.name()));
@@ -910,9 +916,33 @@ impl Pass<'_> {
         }
     }
 
+    /// The filter of the rows of the keys and of the focus of a read of the events in a body: a
+    /// focusable instance reads the rows of the keys while it has the focus, and its own `focus`
+    /// and `blur` rows, and another instance reads none of them. The script reads every row.
+    fn instance_key_rows(&self, qualifier: &datafusion::common::TableReference) -> Option<Expr> {
+        use avenger_chart::events::{self, types};
+        let instance = &self.instances[self.instance?];
+        let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
+        let of = |names: &[&str], negated: bool| {
+            let names = names.iter().map(|name| lit(*name)).collect();
+            log(events::TYPE).in_list(names, negated)
+        };
+        let others = of(&super::component::KEYBOARD_TYPES, true);
+        let focusable = (instance.definition.as_ref()).is_some_and(|component| component.focusable);
+        if !focusable {
+            return Some(others);
+        }
+        let id = lit(instance.id.clone());
+        let keys = of(&[types::KEY_PRESS, types::KEY_RELEASE], false)
+            .and(log(events::FOCUSED).eq(id.clone()));
+        let focus = of(&[types::FOCUS, types::BLUR], false).and(log(events::MARK_ID).eq(id));
+        Some(others.or(keys).or(focus))
+    }
+
     /// The `mark_id` of a read of the events, whose log holds the ids of the marks of an
-    /// instance qualified by the instance: in a body, the instance's own ids of its marks, and
-    /// `NULL` for another mark, and in the script, the id of the instance for a mark of its view.
+    /// instance qualified by the instance: in a body, the instance's own ids of its marks (and
+    /// the instance's own id for `focus` and `blur` rows), and `NULL` for another mark, and in
+    /// the script, the id of the instance for a mark of its view.
     fn instance_mark_id(&self, logged: Expr) -> Expr {
         use datafusion::functions::{expr_fn::substr, string::expr_fn::starts_with};
         let of = |id: &str| starts_with(logged.clone(), lit(format!("{id}.")));
@@ -921,6 +951,7 @@ impl Pass<'_> {
                 let id = &self.instances[instance].id;
                 let start = lit(id.chars().count() as i64 + 2);
                 datafusion::logical_expr::when(of(id), substr(logged.clone(), start))
+                    .when(logged.clone().eq(lit(id.clone())), logged.clone())
                     .end()
                     .unwrap_or(logged)
             }

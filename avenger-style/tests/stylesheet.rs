@@ -110,9 +110,11 @@ fn interaction_pseudo_classes_other_than_focus_visible_are_errors() {
 }
 
 #[test]
-fn focus_visible_sets_the_outline_of_widgets_only() {
+fn focus_visible_sets_the_outline_of_widgets_and_components_only() {
     for css in [
         "widget:focus-visible { outline: 3 solid red; outline-offset: 1; }",
+        "component:focus-visible { outline: 1 solid blue; }",
+        "component#annotator:focus-visible { outline-style: none; }",
         ":focus-visible { outline-color: red; }",
         "widget[type=slider]:focus-visible { outline-style: none; }",
         ":is(widget):focus-visible { outline-width: 1; }",
@@ -127,7 +129,7 @@ fn focus_visible_sets_the_outline_of_widgets_only() {
     for (css, message) in [
         (
             "axis:focus-visible { outline-color: red; }",
-            "`axis` cannot have focus; :focus-visible is valid on widget",
+            "`axis` cannot have focus; :focus-visible is valid on widget and component",
         ),
         (
             "title { &:focus-visible { outline-color: red; } }",

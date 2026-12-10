@@ -12,7 +12,9 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Field, Float64Type};
 use avenger_app::app::AvengerApp;
 use avenger_chart::prelude::*;
-use avenger_chart_app::{ChartAppState, ChartChange, ChartUpdate, WidgetSpec, WidgetValue};
+use avenger_chart_app::{
+    ChartAppState, ChartChange, ChartUpdate, WidgetSpec, WidgetValue, CHART_SCENE, WIDGET_SCENE,
+};
 use avenger_eventstream::window::ElementState;
 use avenger_scenegraph::{marks::mark::SceneMark, scene_graph::SceneGraph};
 
@@ -60,14 +62,10 @@ fn slider() -> WidgetBuilder {
     .id("weight")
 }
 
-/// The scene of the widgets, the highest of the app's scenes, or with `chart`, the scene of the
-/// chart, the lowest.
+/// The scene of the widgets, or with `chart`, the scene of the chart.
 fn scene(app: &AvengerApp<ChartAppState>, chart: bool) -> Arc<SceneGraph> {
-    let scenes = app.scenes();
-    match chart {
-        true => scenes[0].clone(),
-        false => scenes[scenes.len() - 1].clone(),
-    }
+    let name = if chart { CHART_SCENE } else { WIDGET_SCENE };
+    app.scene(name).unwrap().clone()
 }
 
 /// Each mark of `marks` with the origin of the groups that hold it.
