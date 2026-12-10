@@ -589,6 +589,10 @@ fn axes(inputs: &GuideInputs) -> Result<(Vec<AxisGuide>, Vec<Vec<usize>>)> {
     let mut axes: Vec<AxisGuide> = Vec::new();
     let mut plots: Vec<Vec<usize>> = vec![Vec::new(); inputs.resolved.tree.plots.len()];
     for (plot_index, plot_axes) in plots.iter_mut().enumerate() {
+        // A guide draws as a control, without axes or grid lines.
+        if inputs.resolved.tree.plots[plot_index].host.is_some() {
+            continue;
+        }
         // The axes of the plot so far, by channel and side.
         let mut seen: Vec<(Channel, GuideSide)> = Vec::new();
         for (index, group) in inputs.resolved.scales.iter().enumerate() {

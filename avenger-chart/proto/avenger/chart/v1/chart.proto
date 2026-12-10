@@ -14,6 +14,7 @@ import "avenger/chart/v1/partition.proto";
 import "avenger/chart/v1/plot.proto";
 import "avenger/chart/v1/resolve.proto";
 import "avenger/chart/v1/selection.proto";
+import "avenger/chart/v1/side.proto";
 import "avenger/chart/v1/style.proto";
 import "avenger/chart/v1/tool.proto";
 import "avenger/chart/v1/value.proto";
@@ -325,6 +326,24 @@ message Plot {
   // The widgets that the plot declares, at most one for each id, which draw in its guide area,
   // as `Widget` describes.
   repeated Widget widgets = 14;
+  // When set, the plot is a guide: where it overlays another plot, it draws in that plot's guide
+  // area, as `guides` describes, and its layers do not join that plot's layers. Where no plot
+  // overlays it, the field does nothing, and the plot draws as any plot does.
+  Guide guide = 16;
+  // The guides of the plot: plots, each with its `guide` set, that draw in the plot's guide area,
+  // in their order, on the sides of their `guide`. A guide spans the plot's length along its side,
+  // and its `height`, on the top or the bottom, or its `width`, on the left or the right, gives
+  // its thickness. A guide draws as a control: its scales of its positions are its own, fitted to
+  // its own marks, and it draws no axes, no grid lines, and no border. Its other channels share
+  // the plot's scales, and its marks fit none of them. A guide has no guides of its own.
+  repeated Plot guides = 17 [(avenger.chart.v1.element) = "guide_plot"];
+}
+
+// The placement of a plot that is a guide, as `Plot.guide` describes.
+message Guide {
+  // The side of the host plot that the guide stands on. When unset, the guide stands at the
+  // bottom.
+  Side orient = 1;
 }
 
 // Children placed in a row or a column.

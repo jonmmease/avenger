@@ -11,6 +11,7 @@ use avenger_chart::{
     resolve::{PlotRef, Resolved, ScaleGroup, WidgetSite},
     Chart, FitKind,
 };
+use avenger_guides::GuideSide;
 use avenger_style::{Element, NodeId, StyleTree};
 
 use crate::{
@@ -264,6 +265,70 @@ pub(crate) fn build(
     (tree.tree, nodes, tree.warnings)
 }
 
+/// Adds the `plot` of `guide`, a guide at `path`, under `chart_node`, with the attribute `guide`
+/// that names its side, and records its nodes.
+fn guide_plot_nodes(
+    tree: &mut Styled,
+    chart_node: NodeId,
+    guide: &proto::Plot,
+    path: &str,
+    resolved: &Resolved,
+    kinds: &[FitKind],
+    nodes: &mut HashMap<String, NodeNodes>,
+) {
+    let plot_node = tree.add(chart_node, Element::Plot);
+    let side = match crate::layout::guide_side(guide) {
+        GuideSide::Top => "top",
+        GuideSide::Left => "left",
+        GuideSide::Right => "right",
+        GuideSide::Bottom => "bottom",
+    };
+    tree.set_attribute(plot_node, "guide", side);
+    plot_attributes(tree, plot_node, guide, path, resolved, kinds);
+    nodes.insert(
+        path.to_string(),
+        NodeNodes {
+            plot: plot_node,
+            title: None,
+            subtitle: None,
+            sphere: None,
+            graticule: None,
+        },
+    );
+}
+
+/// Sets the attributes and the inline styles of `plot_node`, the node of `plot` at `path`: its
+/// type, its id, its classes, its role, and the position channels whose scales are discrete.
+fn plot_attributes(
+    tree: &mut Styled,
+    plot_node: NodeId,
+    plot: &proto::Plot,
+    path: &str,
+    resolved: &Resolved,
+    kinds: &[FitKind],
+) {
+    let coord = CoordKind::of(plot).expect("a valid plot has a coordinate system");
+    tree.set_attribute(plot_node, "type", coord.field());
+    identify(tree, plot_node, &plot.id, &plot.classes);
+    role(tree, plot_node, &plot.role);
+    let plot_index = (resolved.tree.plots.iter())
+        .position(|plot_ref| plot_ref.path == path)
+        .expect("the tree has every plot");
+    let discrete: Vec<&str> = (resolved.scales.iter().zip(kinds))
+        .filter(|(group, kind)| {
+            group.is_position()
+                && **kind == FitKind::Categories
+                && (group.members.iter())
+                    .any(|member| resolved.tree.layers[member.layer].plot == plot_index)
+        })
+        .map(|(group, _)| group.channel.field_name())
+        .collect();
+    if !discrete.is_empty() {
+        tree.set_attribute(plot_node, "discrete", discrete.join(" "));
+    }
+    inline::plot(tree, plot_node, plot);
+}
+
 /// The nodes of `node` at `path`, whose `chart` is `chart_node`, and of the nodes below it: a
 /// `plot` with the node's type, its title, and the `chart` of each child under the `plot`.
 #[allow(clippy::too_many_arguments)]
@@ -310,26 +375,7 @@ fn composition(
     let (mut sphere, mut graticule) = (None, None);
     match kind {
         Node::Plot(plot) => {
-            let coord = CoordKind::of(plot).expect("a valid plot has a coordinate system");
-            tree.set_attribute(plot_node, "type", coord.field());
-            identify(tree, plot_node, &plot.id, &plot.classes);
-            role(tree, plot_node, &plot.role);
-            let plot_index = (resolved.tree.plots.iter())
-                .position(|plot_ref| plot_ref.path == path)
-                .expect("the tree has every plot");
-            let discrete: Vec<&str> = (resolved.scales.iter().zip(kinds))
-                .filter(|(group, kind)| {
-                    group.is_position()
-                        && **kind == FitKind::Categories
-                        && (group.members.iter())
-                            .any(|member| resolved.tree.layers[member.layer].plot == plot_index)
-                })
-                .map(|(group, _)| group.channel.field_name())
-                .collect();
-            if !discrete.is_empty() {
-                tree.set_attribute(plot_node, "discrete", discrete.join(" "));
-            }
-            inline::plot(tree, plot_node, plot);
+            plot_attributes(tree, plot_node, plot, &path, resolved, kinds);
             if let Some(Coord::Geo(geo)) = &plot.coord {
                 (sphere, graticule) = geo_plot(tree, plot_node, geo);
             }
@@ -400,6 +446,21 @@ fn composition(
             graticule,
         },
     );
+    // Each guide of a plot has a `plot` of its own, in a `chart` under the `plot` of its host.
+    if let Node::Plot(plot) = kind {
+        for (index, guide) in plot.guides.iter().enumerate() {
+            let guide_chart = tree.add(plot_node, Element::Chart);
+            guide_plot_nodes(
+                tree,
+                guide_chart,
+                guide,
+                &format!("{path}.guides[{index}]"),
+                resolved,
+                kinds,
+                nodes,
+            );
+        }
+    }
     for (index, child) in children.iter().enumerate() {
         let child_chart = match child.node {
             Some(Node::Empty(_) | Node::Widget(_)) => continue,

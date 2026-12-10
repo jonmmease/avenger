@@ -176,11 +176,24 @@ impl Chart {
     /// The chart with each of its layers fitting no scale, as `fits_no_scale` of the format
     /// describes: the view of a component that draws over the plot of its host.
     pub fn fitting_no_scale(mut self) -> Self {
-        self.each_node(&mut |node| {
-            if let Some(proto::node::Node::Plot(plot)) = &mut node.node {
-                each_layer!(plot, |layer| layer.fits_no_scale = true);
-            }
-        });
+        self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.fits_no_scale = true));
+        self
+    }
+
+    /// The chart as a guide on the side `orient`, as `Plot.guide` of the format describes: the
+    /// view of a component that draws in the guide area of the plot that its call overlays. A
+    /// chart whose root is not a plot stays as it is.
+    pub fn as_guide(mut self, orient: proto::Side) -> Self {
+        if let Some(proto::node::Node::Plot(plot)) = self
+            .message
+            .root
+            .as_mut()
+            .and_then(|root| root.node.as_mut())
+        {
+            plot.guide = Some(proto::Guide {
+                orient: orient as i32,
+            });
+        }
         self
     }
 
@@ -196,17 +209,18 @@ impl Chart {
                 *id = format!("{component}.{id}");
             }
         };
+        self.each_plot(&mut |plot| {
+            qualify(&mut plot.id);
+            (plot.widgets.iter_mut()).for_each(|each| qualify(&mut each.id));
+            each_layer!(plot, |layer| {
+                layer.component = component.to_string();
+                if let Some(mark) = layer.mark.as_mut() {
+                    qualify_guides(mark, &qualify);
+                }
+            });
+        });
         self.each_node(&mut |node| match &mut node.node {
-            Some(Node::Plot(plot)) => {
-                qualify(&mut plot.id);
-                (plot.widgets.iter_mut()).for_each(|each| qualify(&mut each.id));
-                each_layer!(plot, |layer| {
-                    layer.component = component.to_string();
-                    if let Some(mark) = layer.mark.as_mut() {
-                        qualify_guides(mark, &qualify);
-                    }
-                });
-            }
+            Some(Node::Plot(_)) => {}
             Some(Node::Widget(leaf)) => leaf
                 .widget
                 .iter_mut()
@@ -222,6 +236,19 @@ impl Chart {
             Some(Node::Empty(_)) | None => {}
         });
         self
+    }
+
+    /// Calls `visit` on each plot of the chart, each plot before its guides.
+    fn each_plot(&mut self, visit: &mut dyn FnMut(&mut proto::Plot)) {
+        fn walk(plot: &mut proto::Plot, visit: &mut dyn FnMut(&mut proto::Plot)) {
+            visit(plot);
+            (plot.guides.iter_mut()).for_each(|guide| walk(guide, visit));
+        }
+        self.each_node(&mut |node| {
+            if let Some(proto::node::Node::Plot(plot)) = &mut node.node {
+                walk(plot, visit);
+            }
+        });
     }
 
     /// Calls `visit` on each node of the chart, each node before its children.
@@ -262,27 +289,28 @@ fn qualify_guides(mark: &mut dyn crate::layer::MarkMessage, qualify: &dyn Fn(&mu
 
 /// Whether `node` or a node below it declares a tool or a widget.
 fn node_is_interactive(node: &proto::Node) -> bool {
-    use proto::{node::Node, plot::Coord};
+    use proto::node::Node;
     match &node.node {
-        Some(Node::Plot(plot)) => {
-            !plot.tools.is_empty()
-                || !plot.widgets.is_empty()
-                || match &plot.coord {
-                    Some(Coord::Cartesian(cartesian)) => {
-                        (cartesian.layers.iter()).any(|layer| !layer.tools.is_empty())
-                    }
-                    Some(Coord::Polar(polar)) => {
-                        (polar.layers.iter()).any(|layer| !layer.tools.is_empty())
-                    }
-                    Some(Coord::Geo(geo)) => {
-                        (geo.layers.iter()).any(|layer| !layer.tools.is_empty())
-                    }
-                    None => false,
-                }
-        }
+        Some(Node::Plot(plot)) => plot_is_interactive(plot),
         Some(Node::Concat(concat)) => concat.children.iter().any(node_is_interactive),
         Some(Node::Wrap(wrap)) => wrap.children.iter().any(node_is_interactive),
         Some(Node::Widget(_)) => true,
         Some(Node::Empty(_)) | None => false,
     }
+}
+
+/// Whether `plot`, a layer of it, or a guide of it declares a tool or a widget.
+fn plot_is_interactive(plot: &proto::Plot) -> bool {
+    use proto::plot::Coord;
+    !plot.tools.is_empty()
+        || !plot.widgets.is_empty()
+        || plot.guides.iter().any(plot_is_interactive)
+        || match &plot.coord {
+            Some(Coord::Cartesian(cartesian)) => {
+                (cartesian.layers.iter()).any(|layer| !layer.tools.is_empty())
+            }
+            Some(Coord::Polar(polar)) => (polar.layers.iter()).any(|layer| !layer.tools.is_empty()),
+            Some(Coord::Geo(geo)) => (geo.layers.iter()).any(|layer| !layer.tools.is_empty()),
+            None => false,
+        }
 }

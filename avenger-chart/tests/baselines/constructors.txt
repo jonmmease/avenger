@@ -77,6 +77,8 @@ resolve(x, y, theta, radius, color, fill, stroke, opacity, fill_opacity, stroke_
   angle: one of shared, independent
   pattern: one of shared, independent
   projection: one of shared, independent
+guide(orient)
+  orient: one of bottom, top, left, right
 tool(value, navigate, tooltip, select)
   value (positional): one of navigate, tooltip
   navigate: navigate(...)
@@ -381,7 +383,7 @@ selection_domain.fallback(value, explicit, summary)
   value (positional): Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit
   explicit: any constant
   summary: any constant
-layer(chart, id, title, attribution, tools, resolve, width, height, classes, role)
+layer(chart, id, title, attribution, tools, resolve, width, height, classes, role, guide, guides)
   id: string
   title: Boolean -> display; Typst markup -> text; title(...)
   attribution: attribution(...)
@@ -391,6 +393,8 @@ layer(chart, id, title, attribution, tools, resolve, width, height, classes, rol
   height: number
   classes: array of string
   role: string
+  guide: guide(...)
+  guides: array of guide_plot(...)
 hconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, classes, role)
   id: string
   resolve: resolve(...)
