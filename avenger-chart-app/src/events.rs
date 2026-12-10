@@ -112,14 +112,21 @@ pub(crate) fn capture(state: &mut ChartAppState, inputs: &Inputs<'_>) {
         let focused = (before.as_ref()).and_then(|focus| focus::id_of(state, focus));
         if state.capture.on {
             if let Some((mut row, plot)) = row(state, input, scene, tree, inputs.time) {
-                // A key row holds the domains of the plot of the instance that has the focus.
+                // A key row holds the domains of every plot of the instance that has the focus,
+                // whose private parts can stand in plots of their own.
                 let key = [types::KEY_PRESS, types::KEY_RELEASE].contains(&row.ty.as_str());
                 if let (true, Some(KeyboardFocus::Instance(id))) = (key, &before) {
                     let layers = |plot: &&EvaluatedPlot| {
                         (plot.layers.iter()).any(|layer| layer.component == *id)
                     };
-                    if let Some(plot) = state.plots.iter().find(layers) {
-                        (row.domain_marks, row.domain_texts) = domains(plot);
+                    let mut plots = state.plots.iter().filter(layers).peekable();
+                    if plots.peek().is_some() {
+                        (row.domain_marks, row.domain_texts) = (Vec::new(), Vec::new());
+                        for plot in plots {
+                            let (marks, texts) = domains(plot);
+                            row.domain_marks.extend(marks);
+                            row.domain_texts.extend(texts);
+                        }
                     }
                 }
                 if matches!(input.event, SceneGraphEvent::MouseDown(_)) {

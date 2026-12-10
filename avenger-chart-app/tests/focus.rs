@@ -491,3 +491,27 @@ async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots
         [ring(&app, 0, 4.0, 1.0), ring(&app, 1, 4.0, 1.0)]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_row_holds_the_domains_of_every_plot_of_an_instance_with_private_parts() {
+    let cars = cars();
+    let parts = column([
+        instance(cars.clone(), "lo", false),
+        instance(cars, "hi", false),
+    ])
+    .with_component("range")
+    .focusable();
+    let mut app = capturing(parts).await;
+    send(&mut app, [tab(), press(Key::Character('a'))]).await;
+    let rows = app.state_mut().take_events();
+    let key = rows.last().unwrap();
+    assert_eq!(key.key.as_deref(), Some("a"));
+    assert_eq!(
+        key.domain_marks,
+        [
+            Some("range.lo.points".to_string()),
+            Some("range.hi.points".to_string())
+        ]
+    );
+    assert_eq!(key.domain_texts.len(), 4);
+}
