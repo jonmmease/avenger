@@ -2316,3 +2316,24 @@ fn a_default_of_a_variable_that_a_parent_passes_to_an_out_target_of_a_part_is_an
         ["In twin: The target `v` of component knob is INT64, and `total` is STRING"]
     );
 }
+
+#[tokio::test]
+async fn a_facet_of_the_charts_of_rows_that_show_one_instance_is_an_error() {
+    // A call over the rows of a query without groups, as `EXTEND`, shows one instance in the
+    // chart of each row, which a facet would lay out in each panel.
+    let text = format!(
+        "DECLARE t INT64;\n{KNOB}\n\
+         FROM penguins\n\
+         |> AGGREGATE COUNT(*) AS n GROUP BY species\n\
+         |> EXTEND knob(&t, 1, id => 'one') AS chart\n\
+         |> AGGREGATE facet_wrap(chart, species) AS chart"
+    );
+    assert!(pass::errors(&text).is_empty());
+    let errors = pass::run(&text).await.expect_err("a facet of one instance");
+    assert!(
+        errors.iter().any(|error| error.contains(
+            "show the one instance `one` of a component, whose state is the same in each"
+        )),
+        "{errors:?}"
+    );
+}

@@ -266,6 +266,23 @@ impl Composition {
                 )));
             }
         }
+        // An instance of a component has one state, which its chart shows in one place.
+        let mut owners: HashMap<String, usize> = HashMap::new();
+        for (index, child) in children.iter().enumerate() {
+            for instance in child.chart.iter().flat_map(Chart::instances) {
+                if let Some(first) = owners.insert(instance.clone(), index) {
+                    return Err(ArgError::composition(format!(
+                        "{}() lays out one chart for each value of its key, and the charts of the \
+                         key values {} and {} show the one instance `{instance}` of a component, \
+                         whose state is the same in each: draw the instance beside the facet with \
+                         hconcat() or vconcat()",
+                        self.name,
+                        describe(&all, first),
+                        describe(&all, index)
+                    )));
+                }
+            }
+        }
         let mut indices: Vec<usize> = (0..children.len()).collect();
         if order == ChildOrder::ByKey {
             indices.sort_by(|a, b| rows[*a].cmp(&rows[*b]));
