@@ -64,8 +64,9 @@ pub(crate) struct StyleNodes {
     pub(crate) attributions: Vec<Option<NodeId>>,
     /// The `mark` of each layer, in the order of `Tree::layers`.
     pub(crate) marks: Vec<NodeId>,
-    /// The `component` of the instance whose view holds each layer, or `None` for a layer of no
-    /// instance, in the order of `Tree::layers`.
+    /// The `component` of the instance of the chart whose view holds each layer, or `None` for a
+    /// layer of no instance, in the order of `Tree::layers`. A layer of a private part of the
+    /// instance stands under the nodes of the parts that lead to it, within this one.
     pub(crate) components: Vec<Option<NodeId>>,
     /// The variants of the `mark` of each layer, in the order of `Tree::layers`: an `other` where
     /// its encodings read a column of lumps, which styles the rows of the Other group, and a
@@ -147,22 +148,28 @@ pub(crate) fn build(
     let mut instances = Vec::with_capacity(resolved.tree.layers.len());
     let mut variants = Vec::with_capacity(resolved.tree.layers.len());
     // The node of the instance of a component in each plot, between the plot and the marks of
-    // the instance's view.
-    let mut components: HashMap<(NodeId, &str), NodeId> = HashMap::new();
+    // the instance's view, by the path of the instance: one node for each part, as `range` and
+    // then `lo` under it for the path `range.lo`.
+    let mut component_nodes: HashMap<(NodeId, &str), NodeId> = HashMap::new();
     for (index, layer) in resolved.tree.layers.iter().enumerate() {
         let plot_node = nodes[&resolved.tree.plots[layer.plot].path].plot;
-        let instance = match layer.layer.component() {
-            "" => None,
-            component => Some(
-                *(components.entry((plot_node, component))).or_insert_with(|| {
-                    let node = tree.add(plot_node, Element::Component);
-                    identify(&mut tree, node, component, &[]);
-                    node
-                }),
-            ),
-        };
+        let path = layer.layer.component();
+        let mut instance = None;
+        let mut parent = plot_node;
+        let ends = (path.match_indices('.').map(|(at, _)| at))
+            .chain((!path.is_empty()).then_some(path.len()));
+        let mut start = 0;
+        for end in ends {
+            let id = &path[start..end];
+            parent = *(component_nodes.entry((plot_node, &path[..end]))).or_insert_with(|| {
+                let node = tree.add(parent, Element::Component);
+                identify(&mut tree, node, id, &[]);
+                node
+            });
+            instance.get_or_insert(parent);
+            start = end + 1;
+        }
         instances.push(instance);
-        let parent = instance.unwrap_or(plot_node);
         let node = tree.add(parent, Element::Mark);
         tree.set_attribute_forms(node, "type", layer.mark.name(), prefixed_name(layer.mark));
         identify(&mut tree, node, layer.layer.id(), layer.layer.classes());

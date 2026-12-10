@@ -112,7 +112,9 @@ pub struct EvaluatedLayer {
     /// The path of its roles from the root, such as `["boxplot", "outliers"]`, as the resolved
     /// tree gives it.
     pub roles: Vec<String>,
-    /// The id of the instance of a component whose view holds the layer, or empty.
+    /// The id of the instance of a component of the chart whose view holds the layer, or empty:
+    /// for a layer of a private part of an instance, the instance that holds it, which takes the
+    /// focus for its parts.
     pub component: String,
     /// Whether that instance takes the keyboard focus.
     pub focusable: bool,
@@ -800,7 +802,9 @@ impl ChartEvaluator {
                     marks: names,
                     mark_function: layer.mark.function_name(),
                     roles: layer.roles.clone(),
-                    component: layer.layer.component().to_string(),
+                    component: (layer.layer.component().split('.').next())
+                        .unwrap_or_default()
+                        .to_string(),
                     focusable: layer.layer.focusable(),
                     focus_ring: (self.nodes.components[index])
                         .filter(|_| layer.layer.focusable() && !layer.layer.own_focus_ring())

@@ -439,3 +439,55 @@ async fn the_chart_keeps_the_tab_key_from_its_page_while_a_widget_is_next() {
     send(&mut app, [WindowEvent::WindowFocused(true), tab()]).await;
     assert_eq!(kept(&app), (true, false, true));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots_of_its_parts() {
+    let cars = cars();
+    let parts = column([
+        instance(cars.clone(), "lo", true).own_focus_ring(),
+        instance(cars.clone(), "hi", false),
+    ])
+    .with_component("range")
+    .focusable();
+    let chart = column([parts, instance(cars, "after", true)]);
+    let (mut app, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    // The Tab key gives the focus to the instance of the parts, with a ring around each plot of
+    // its view, and then to the next instance.
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [
+            row(types::KEY_PRESS, None, None),
+            row(types::FOCUS, Some("range"), Some("range"))
+        ]
+    );
+    assert_eq!(
+        rings(&app),
+        [ring(&app, 0, 2.0, 2.0), ring(&app, 1, 2.0, 2.0)]
+    );
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [
+            row(types::KEY_PRESS, None, Some("range")),
+            row(types::BLUR, Some("range"), Some("after")),
+            row(types::FOCUS, Some("after"), Some("after"))
+        ]
+    );
+    // The outline of the outer instance styles the ring of its parts.
+    send(
+        &mut app,
+        [
+            press(Key::Named(NamedKey::Tab)),
+            press(Key::Named(NamedKey::Tab)),
+        ],
+    )
+    .await;
+    let css = "component#range:focus-visible { outline: 4 solid red; outline-offset: 1; }";
+    updates.send(ChartUpdate::styles(cascade_with(css)));
+    app.refresh().await;
+    assert_eq!(
+        rings(&app),
+        [ring(&app, 0, 4.0, 1.0), ring(&app, 1, 4.0, 1.0)]
+    );
+}
