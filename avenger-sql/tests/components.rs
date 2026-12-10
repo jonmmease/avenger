@@ -2110,8 +2110,22 @@ fn query_plan(text: &str, index: usize) -> String {
     }
 }
 
-#[test]
-fn exclude_of_an_instance_skips_the_clauses_of_the_marks_of_its_private_parts() {
+#[tokio::test]
+async fn exclude_of_an_instance_skips_the_clauses_of_the_marks_of_its_private_parts() {
+    // The marks of the parts own their clauses by these ids.
+    let text = format!(
+        "DECLARE f SELECTION;\n{BRUSH_HISTOGRAM}\n\
+         CREATE TEMP COMPONENT pair(INOUT sel SELECTION) BEGIN\n\
+             FROM penguins |> AGGREGATE vconcat(brush_histogram(&sel, body_mass_g, id => 'a'), brush_histogram(&sel, body_mass_g)) AS chart;\n\
+         END;\n\
+         FROM one_row |> SELECT pair(&f, id => 'p') AS chart"
+    );
+    let chart = chart(&text).await;
+    let resolved = chart.resolve();
+    let ids: Vec<String> = (resolved.tree.layers.iter())
+        .filter_map(|layer| layer.identity.given_id().map(String::from))
+        .collect();
+    assert_eq!(ids, ["p.a.bars", "p.brush_histogram_1.bars"]);
     // In the script, the id of the instance names every mark of its parts.
     let plan = query_plan(&brushed_pair("TRUE", "selected(f, exclude => 'p')"), 1);
     for id in ["p.a.bars", "p.brush_histogram_1.bars"] {
@@ -2163,4 +2177,52 @@ fn a_warning_of_a_read_of_the_events_in_a_body_of_a_module_stands_at_the_call() 
         "{warnings:?}"
     );
     assert_eq!(warnings[0].1, "windowed.counter(&n, id => 'c')");
+    // A component of the script and a function warn at their calls too, as their errors stand.
+    let cases = [
+        (
+            format!("DECLARE n INT64;\nCREATE TEMP COMPONENT counter(OUT n INT64) BEGIN{WINDOWED_BODY}END;\nFROM one_row |> SELECT counter(&n, id => 'c') AS chart"),
+            "In counter: ",
+            "counter(&n, id => 'c')",
+        ),
+        (
+            "CREATE TEMP FUNCTION seen() AS ((FROM avenger.events |> EXTEND COUNT(*) OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS seen |> AGGREGATE MAX(seen)));\nFROM one_row |> SELECT seen() AS n".to_string(),
+            "In seen: ",
+            "seen()",
+        ),
+    ];
+    for (text, prefix, at) in cases {
+        let analysis = pass::analysis(&text);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{text}: {:?}",
+            analysis.diagnostics
+        );
+        let warnings: Vec<(String, String)> = (analysis.warnings.iter())
+            .map(|warning| {
+                let range = std::ops::Range::<usize>::from(warning.range);
+                (warning.message.clone(), text[range].to_string())
+            })
+            .collect();
+        assert_eq!(warnings.len(), 1, "{text}: {warnings:?}");
+        assert!(warnings[0].0.starts_with(prefix), "{warnings:?}");
+        assert_eq!(warnings[0].1, at, "{text}");
+    }
+}
+
+#[test]
+fn a_read_of_the_new_events_in_a_view_of_a_module_is_an_error_at_the_call() {
+    // Only a statement with a schedule reads avenger.new_events.
+    let module = "MODULE fresh;\nCREATE PUBLIC COMPONENT fresh() BEGIN FROM avenger.new_events |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(COUNT(*) AS STRING), id => 't') AS chart; END;";
+    let catalog = pass::catalog().with_module(&["fresh"], module);
+    let text = "IMPORT MODULE fresh;\nFROM one_row |> SELECT fresh.fresh(id => 'f') AS chart";
+    let analysis = pass::analysis_in(&catalog, text);
+    let errors: Vec<String> = (analysis.diagnostics.iter())
+        .map(|diagnostic| text[std::ops::Range::<usize>::from(diagnostic.range)].to_string())
+        .collect();
+    assert_eq!(
+        errors,
+        ["fresh.fresh(id => 'f')"],
+        "{:?}",
+        analysis.diagnostics
+    );
 }

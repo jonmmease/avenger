@@ -4177,7 +4177,11 @@ impl Pass<'_> {
             self.diagnostics.len(),
             self.reads.len(),
         );
-        let (event_reads, new_event_reads) = (self.event_reads.len(), self.new_event_reads.len());
+        let (event_reads, new_event_reads, new_events) = (
+            self.event_reads.len(),
+            self.new_event_reads.len(),
+            self.statement_new_events.len(),
+        );
         let result = plan(self);
         // The names of an instance's body stay out of the model, and its checks read them. The
         // name of a call of a component in the view of a component of the script stays, once,
@@ -4211,6 +4215,13 @@ impl Pass<'_> {
             *known = format!("{prefix}{known}");
         }
         for at in &mut self.new_event_reads[new_event_reads..] {
+            *at = range;
+        }
+        // A statement of a body takes the reads of its own statement before the end.
+        for at in (self.statement_new_events.get_mut(new_events..))
+            .into_iter()
+            .flatten()
+        {
             *at = range;
         }
         result
