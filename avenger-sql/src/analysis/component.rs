@@ -1570,9 +1570,11 @@ impl super::Pass<'_> {
                     name: own.clone(),
                     id: placeholder.clone(),
                     ty,
-                    // The definition of a module's component is in the module's text.
+                    // The definition of a module's component is in the module's text, and so
+                    // is the call of a part of an instance of one, so the variable stands at the
+                    // call of the instance of the script.
                     definition: match component.module {
-                        Some(_) => range,
+                        Some(_) => self.instance_errors(instance).1,
                         None => component.definition,
                     },
                     default: false,

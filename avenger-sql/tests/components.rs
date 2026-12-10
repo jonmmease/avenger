@@ -1995,3 +1995,39 @@ async fn the_public_components_of_a_module_share_its_private_component() {
         analysis.diagnostics
     );
 }
+
+#[tokio::test]
+async fn a_view_over_the_rows_of_its_call_calls_parts_with_columns_and_values_of_the_rows() {
+    // The view of `strip` reads the rows of its call, and gives its part `ends` a column of them
+    // and its part `knob` a value of the call.
+    let text = format!(
+        "{KNOB}
+{PANEL}
+CREATE TEMP COMPONENT ends(v FLOAT64) BEGIN
+    FROM GROUP ROWS |> AGGREGATE mark_text(text => FORMAT('%.0f to %.0f', MIN(v), MAX(v)), id => 'label') AS chart;
+END;
+CREATE TEMP COMPONENT strip(v FLOAT64) BEGIN
+    FROM GROUP ROWS |> AGGREGATE vconcat(ends(v, id => 'e'), knob(k => 4, id => 'k')) AS chart;
+END;
+FROM penguins |> WHERE body_mass_g IS NOT NULL |> AGGREGATE strip(body_mass_g, id => 's') AS chart"
+    );
+    let chart = chart(&text).await;
+    let tables = tables(&chart).join("\n");
+    assert!(tables.contains("2700 to 6300"), "{tables}");
+    assert!(tables.contains("| 4 "), "{tables}");
+}
+
+#[test]
+fn a_guide_part_of_a_guide_is_an_error() {
+    let text = "CREATE TEMP COMPONENT tick() BEGIN FROM one_row |> AGGREGATE mark_rule(x => value(0.5), id => 'r') AS chart; END;
+CREATE TEMP COMPONENT ruler() BEGIN FROM one_row |> AGGREGATE layer(mark_rule(x => value(0.2), id => 'base'), tick(id => 't')) AS chart; END;
+FROM penguins |> AGGREGATE layer(mark_symbol(x => bill_length_mm, y => bill_depth_mm), ruler(id => 'g')) AS chart";
+    let analysis = pass::analysis(text);
+    let messages: Vec<&str> = (analysis.diagnostics.iter())
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["In ruler: Component tick draws as a guide of a plot of a view that draws as a guide itself, and a guide holds no guides"]
+    );
+}

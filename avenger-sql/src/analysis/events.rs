@@ -675,6 +675,7 @@ impl Pass<'_> {
             return None;
         }
         (self.instances.iter())
+            .filter(|instance| instance.parent.is_none())
             .find(|instance| {
                 let qualified = format!("{}.{id}", instance.id);
                 (self.written_ids.iter()).any(|(written, _, kind)| {
