@@ -322,6 +322,19 @@ impl CreateStmt for CreateExternalTableStmt {}
 impl CreateStmt for CreateViewStmt {}
 impl CreateStmt for CreateSchemaStmt {}
 
+impl CreateComponentStmt {
+    /// Whether this statement defines a tool (`CREATE ... TOOL`) rather than a component
+    /// (`CREATE ... COMPONENT`).
+    pub fn is_tool(&self) -> bool {
+        self.tool_kw().is_some()
+    }
+
+    /// The `COMPONENT` or `TOOL` keyword token of the statement.
+    pub fn kind_kw(&self) -> Option<SyntaxToken> {
+        self.component_kw().or_else(|| self.tool_kw())
+    }
+}
+
 /// The kind of a function that a [`CreateFunctionStmt`] creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FunctionKind {

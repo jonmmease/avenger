@@ -263,7 +263,11 @@ pub fn depth(text: &str, line_start: usize) -> Option<usize> {
                 frames.clear();
                 statement_start = true;
             }
-            K::WORD if frames.is_empty() && create && is_word(text, token, "COMPONENT") => {
+            K::WORD
+                if frames.is_empty()
+                    && create
+                    && (is_word(text, token, "COMPONENT") || is_word(text, token, "TOOL")) =>
+            {
                 component = true;
             }
             K::WORD if frames.is_empty() && component && is_word(text, token, "BEGIN") => {

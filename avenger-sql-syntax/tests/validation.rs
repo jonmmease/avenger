@@ -189,9 +189,9 @@ fn the_words_of_components_are_names_outside_their_places() {
     use avenger_sql_syntax::ast::{AstNode, Parameter};
     use avenger_sql_syntax::SyntaxKind;
     for text in [
-        "FROM t |> SELECT out, inout, component, begin, `end` AS e",
-        "DECLARE component, begin, out INT64 DEFAULT 0; SET out = begin + component",
-        "CREATE TEMP FUNCTION f(out INT64, inout ARRAY<INT64>, component STRING, begin INT64) AS (1)",
+        "FROM t |> SELECT out, inout, component, tool, begin, `end` AS e",
+        "DECLARE component, tool, begin, out INT64 DEFAULT 0; SET out = begin + component + tool",
+        "CREATE TEMP FUNCTION f(out INT64, inout ARRAY<INT64>, component STRING, tool STRING, begin INT64) AS (1)",
         "CREATE TEMP FUNCTION f(out ANY TYPE) AS (1)",
     ] {
         let parse = parse(text);
@@ -224,4 +224,65 @@ fn the_words_of_components_are_names_outside_their_places() {
         [("OUT", "out"), ("INOUT", "inout"), ("IN", "begin")]
             .map(|(m, n)| (m.to_string(), n.to_string()))
     );
+}
+
+#[test]
+fn create_tool_syntax_validation_and_format() {
+    use avenger_sql_syntax::ast::{AstNode, CreateComponentStmt};
+    use avenger_sql_syntax::{format, indent, parse_data, parse_module, Role, SyntaxKind};
+
+    let script = "CREATE TEMP TOOL annotator(OUT boxes INT64, label STRING NOT AGGREGATE)\n\
+                  BEGIN\n\
+                      DECLARE k INT64 DEFAULT 0;\n\
+                      SET boxes = k;\n\
+                      FROM t |> SELECT label;\n\
+                  END";
+    let parsed = parse(script);
+    assert!(parsed.ok(), "{:#?}", parsed.diagnostics());
+    let stmt = nodes(&parsed.syntax(), SyntaxKind::CREATE_COMPONENT_STMT)
+        .into_iter()
+        .find_map(CreateComponentStmt::cast)
+        .expect("a tool statement");
+    assert!(stmt.is_tool());
+    assert_eq!(
+        stmt.kind_kw().map(|t| t.text().to_string()),
+        Some("TOOL".to_string())
+    );
+
+    let module = "MODULE tools; CREATE PUBLIC TOOL pen(OUT n INT64) BEGIN FROM t; END; \
+                  CREATE PRIVATE TOOL helper() BEGIN FROM t; END";
+    let parsed_mod = parse_module(module);
+    assert!(parsed_mod.ok(), "{:#?}", parsed_mod.diagnostics());
+
+    // Script tool without TEMP is an error naming tools.
+    let bad_script = parse("CREATE TOOL a() BEGIN FROM t; END");
+    assert!(bad_script
+        .diagnostics()
+        .iter()
+        .any(|d| d.message.contains("a chart script shares no tool")));
+
+    // Data script tool is an error naming tools.
+    let bad_data = parse_data("CREATE TEMP TOOL a() BEGIN FROM t; END");
+    assert!(bad_data.diagnostics().iter().any(|d| d
+        .message
+        .contains("a data script draws no chart, so it defines no tool")));
+
+    // Body without a view query is an error naming tools.
+    let bad_body = parse("CREATE TEMP TOOL a() BEGIN SET x = 1; END");
+    assert!(bad_body
+        .diagnostics()
+        .iter()
+        .any(|d| d.message.contains("a tool's body ends with a query")));
+
+    // Formatter uppercases TOOL and indents the body.
+    let formatted = format::format(
+        "create temp tool a(out n int64) begin set n = 1; from t; end;",
+        Role::Script,
+    );
+    assert!(formatted.starts_with("CREATE TEMP TOOL a("), "{formatted}");
+    assert!(formatted.contains("BEGIN\n    SET n = 1;"), "{formatted}");
+
+    // Indentation recognizes CREATE TEMP TOOL ... BEGIN.
+    let text = "CREATE TEMP TOOL a()\nBEGIN\n\nEND";
+    assert_eq!(indent::depth(text, text.find("\n\n").unwrap() + 1), Some(4));
 }
