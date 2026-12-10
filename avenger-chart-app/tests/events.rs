@@ -726,3 +726,29 @@ async fn a_click_on_a_mark_at_a_direct_position_writes_its_mark() {
         assert_eq!(marks, [Some("edge"); 4], "at {x}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_on_a_mark_of_a_component_writes_its_qualified_id() {
+    let cars = cars();
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone())]))
+        .build()
+        .unwrap()
+        .with_component("one");
+    let mut app = capturing(chart).await;
+    let at = car(&app, 0, &cars, 0);
+    send(
+        &mut app,
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(rows.len(), 4);
+    for row in &rows {
+        assert_eq!(row.mark_id.as_deref(), Some("one.points"));
+        assert_eq!(row.plot_marks, texts(&[Some("one.points")]));
+    }
+}
