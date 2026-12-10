@@ -1929,3 +1929,54 @@ fn two_instances_keep_the_variables_of_their_private_parts_apart() {
     names.sort();
     assert_eq!(names, ["p.b.v", "q.b.v", "t", "u"]);
 }
+
+/// A module whose public slider and range slider share its private knob, which writes `k` into
+/// its target.
+const SLIDERS: &str = "MODULE sliders;
+CREATE PRIVATE COMPONENT knob(OUT v INT64, k INT64 NOT AGGREGATE)
+BEGIN
+    SET v = k;
+    FROM one_row
+    |> SELECT v
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CONCAT('knob ', CAST(v AS STRING)), id => 'thumb') AS chart;
+END;
+CREATE PUBLIC COMPONENT one_knob(OUT v INT64)
+BEGIN
+    FROM one_row |> SELECT knob(&v, 3) AS chart;
+END;
+CREATE PUBLIC COMPONENT two_knobs(OUT lo INT64, OUT hi INT64)
+BEGIN
+    FROM one_row |> SELECT hconcat(knob(&lo, 1, id => 'lo'), knob(&hi, 9, id => 'hi')) AS chart;
+END;
+";
+
+#[tokio::test]
+async fn the_public_components_of_a_module_share_its_private_component() {
+    let catalog = pass::catalog().with_module(&["sliders"], SLIDERS);
+    let text = "DECLARE a INT64;\nDECLARE lo INT64;\nDECLARE hi INT64;\nIMPORT MODULE sliders;\n\
+                FROM one_row |> SELECT vconcat(sliders.one_knob(&a, id => 'one'), sliders.two_knobs(&lo, &hi, id => 'two')) AS chart";
+    let batches = pass::run_in(&pass::session(), &catalog, text)
+        .await
+        .unwrap_or_else(|errors| panic!("{text}: {errors:?}"));
+    let charts = charts_of(&batches);
+    let tables = tables(&charts[0]).join("\n");
+    for shown in ["knob 3", "knob 1", "knob 9"] {
+        assert!(tables.contains(shown), "{shown}: {tables}");
+    }
+    let resolved = charts[0].resolve();
+    let ids: Vec<String> = (resolved.tree.layers.iter())
+        .map(|layer| layer.identity.name())
+        .filter(|name| !name.starts_with("root"))
+        .collect();
+    assert_eq!(ids, ["one.knob_1.thumb", "two.lo.thumb", "two.hi.thumb"]);
+    // The script calls no private component of the module.
+    let text = "IMPORT MODULE sliders;\nFROM one_row |> SELECT sliders.knob(k => 1) AS chart";
+    let analysis = pass::analysis_in(&catalog, text);
+    assert!(
+        (analysis.diagnostics.iter()).any(|diagnostic| {
+            diagnostic.help.as_deref() == Some("`knob` is private to the module `sliders`")
+        }),
+        "{:?}",
+        analysis.diagnostics
+    );
+}
