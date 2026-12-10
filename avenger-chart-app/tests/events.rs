@@ -583,7 +583,7 @@ async fn a_row_tells_whether_a_tool_consumed_its_input() {
         ]
     );
 }
-<<<<<<< HEAD
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_quick_clicks_write_two_clicks_and_a_double_click() {
     let cars = cars();
