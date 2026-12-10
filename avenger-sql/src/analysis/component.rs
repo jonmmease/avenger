@@ -2066,10 +2066,13 @@ impl super::Pass<'_> {
                 format!(
                     "the id `{known}` names an instance of component {}, and this call calls \
                      component {component}",
-                    definition.name
+                    self.instances[instance].path.join(".")
                 ),
             )
-            .help("give this call an `id` of its own");
+            .help(
+                "give this call an `id` of its own, since the calls of a script, and of all the \
+                 cells of a file, share their instances",
+            );
             return None;
         }
         if let Some(path) = call.path() {

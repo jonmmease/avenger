@@ -2031,3 +2031,52 @@ FROM penguins |> AGGREGATE layer(mark_symbol(x => bill_length_mm, y => bill_dept
         ["In ruler: Component tick draws as a guide of a plot of a view that draws as a guide itself, and a guide holds no guides"]
     );
 }
+
+#[test]
+fn a_call_whose_id_names_an_instance_of_another_component_reports_the_clash() {
+    let catalog = pass::catalog().with_module(&["sliders"], SLIDERS);
+    let red = label_component("red");
+    let cases = [
+        (
+            format!("DECLARE a INT64;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart"),
+            "the id `x` names an instance of component red, and this call calls component sliders.one_knob",
+            "sliders.one_knob(&a, id => 'x')",
+        ),
+        (
+            format!("DECLARE a INT64;\nIMPORT MODULE sliders;\n{red}\nFROM one_row |> SELECT sliders.one_knob(&a, id => 'x') AS chart;\nFROM one_row |> SELECT red('a', id => 'x') AS chart"),
+            "the id `x` names an instance of component sliders.one_knob, and this call calls component red",
+            "red('a', id => 'x')",
+        ),
+        (
+            format!("DECLARE a INT64;\nIMPORT MODULE sliders.*;\n{red}\nFROM one_row |> SELECT red('a', id => 'x') AS chart;\nFROM one_row |> SELECT one_knob(&a, id => 'x') AS chart"),
+            "the id `x` names an instance of component red, and this call calls component one_knob",
+            "one_knob(&a, id => 'x')",
+        ),
+    ];
+    for (text, message, at) in cases {
+        let analysis = pass::analysis_in(&catalog, &text);
+        let found: Vec<(String, String, Option<String>)> = (analysis.diagnostics.iter())
+            .map(|diagnostic| {
+                let range = std::ops::Range::<usize>::from(diagnostic.range);
+                (
+                    diagnostic.message.clone(),
+                    text[range].to_string(),
+                    diagnostic.help.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{text}: {found:?}");
+        assert_eq!(
+            (found[0].0.as_str(), found[0].1.as_str()),
+            (message, at),
+            "{text}"
+        );
+        assert!(
+            found[0]
+                .2
+                .as_deref()
+                .is_some_and(|help| help.contains("cells of a file")),
+            "{found:?}"
+        );
+    }
+}

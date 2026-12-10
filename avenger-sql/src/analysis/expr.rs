@@ -1807,12 +1807,20 @@ impl Pass<'_> {
                 return self.call_temp(function, call, scope, path.syntax().text_range());
             }
         }
-        // A call of a component of an imported module, by its path.
+        // A call of a component in scope: of the script, or of a module by its path or by a
+        // name that an import binds. The call goes to its instance whatever the instances are,
+        // so an id that names an instance of another component reports the clash. A call of an
+        // instance by its path also goes there when the component is not in scope, as above its
+        // definition, which the call reports.
         let instance_path = |instance: &super::component::Instance| {
             instance.path.len() == names.len()
                 && (instance.path.iter().zip(&names)).all(|(a, b)| a.eq_ignore_ascii_case(b))
         };
-        if names.len() > 1 && self.instances.iter().any(instance_path) {
+        let component = matches!(
+            self.in_scope(&self.components, &names),
+            super::script::Found::One(_)
+        ) || self.instances.iter().any(instance_path);
+        if names.len() > 1 && component {
             return self.component_call(&names.join("."), call, scope);
         }
         let (safe, name, name_range) = match names.as_slice() {
@@ -1864,14 +1872,7 @@ impl Pass<'_> {
                 }
                 match library.get(&name) {
                     Some(function) => (function, None),
-                    // A component of the script by its name, or a call of an instance by its
-                    // path, which an import binds for a component of a module.
-                    None if (self.components.iter()).any(|component| {
-                        component.module.is_none() && component.name.eq_ignore_ascii_case(&name)
-                    }) || self.instances.iter().any(instance_path) =>
-                    {
-                        return self.component_call(&name, call, scope);
-                    }
+                    None if component => return self.component_call(&name, call, scope),
                     None => {
                         let places = library.constructor_places(&name);
                         let channel = avenger_chart::functions::channel_function(&name);
