@@ -5,7 +5,9 @@
 //! view, run as statements of the script above the first statement that calls it, with private
 //! names: a variable that the body declares is the instance's own, and a target names the
 //! caller's variable. The view takes the place of each call of the instance, as a scalar
-//! subquery of one chart.
+//! subquery of one chart. The calls of components in a view are the private parts of the
+//! instance that runs it, with ids under its own, as `range.lo`: their heads and bodies run after
+//! its body, in its scope, and only its body sees them.
 
 use avenger_sql_syntax::ast::{self, AstNode, CreateStmt};
 use avenger_sql_syntax::TextRange;

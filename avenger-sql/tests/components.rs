@@ -416,6 +416,21 @@ FROM one_row |> SELECT bins_slider(&bins) AS chart";
         .map(|variable| variable.name.as_str())
         .collect();
     assert_eq!(names, ["bins"]);
+    // A widget of the view of a part of an instance writes the target of the instance.
+    let text = "DECLARE bins INT64 DEFAULT 20;
+CREATE TEMP COMPONENT bins_slider(INOUT n INT64) BEGIN
+    FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
+END;
+CREATE TEMP COMPONENT panel(INOUT n INT64) BEGIN
+    FROM one_row |> SELECT bins_slider(&n, id => 'a') AS chart;
+END;
+FROM one_row |> SELECT panel(&bins) AS chart";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
 }
 
 /// A component whose body reads the key of the latest click on the marks of its view.

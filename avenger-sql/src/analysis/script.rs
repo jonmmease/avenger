@@ -1165,9 +1165,16 @@ impl Pass<'_> {
                 );
                 continue;
             }
-            // A widget of the instance's own view writes its target for the instance.
+            // A widget of the instance's own view, or of the view of one of its parts, writes
+            // its target for the instance.
             let widget = (widgets.iter()).find(|(variable, widget)| {
-                &variable.name == name && widget.instance.as_ref() != Some(id)
+                let own = (widget.instance.as_deref()).is_some_and(|of| {
+                    of == id
+                        || of
+                            .strip_prefix(id.as_str())
+                            .is_some_and(|rest| rest.starts_with('.'))
+                });
+                &variable.name == name && !own
             });
             if let Some((_, widget)) = widget {
                 self.error(
