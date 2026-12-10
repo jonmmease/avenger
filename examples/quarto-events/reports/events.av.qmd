@@ -353,10 +353,10 @@ BEGIN
                   stroke => '#999ea8', stroke_width => 1, id => 'thumb'),
               mark_text(
                   text => IFNULL(title, ''), x => value(0), y => value(1), align => 'left', baseline => 'top',
-                  fill => '#212429', size => 13, interactive => FALSE, id => 'title'),
+                  size => 13, interactive => FALSE, id => 'title'),
               mark_text(
                   text => readout_text, x => value(1), y => value(1), align => 'right', baseline => 'top',
-                  fill => '#212429', size => 13, interactive => FALSE, id => 'readout'),
+                  size => 13, interactive => FALSE, id => 'readout'),
               width => width,
               height => IF(title IS NULL AND NOT readout, 24, 44),
           ) AS chart;
