@@ -1506,7 +1506,7 @@ pub fn analyze(
         warnings: pass.warnings,
         shared,
         event_reads: {
-            let reads = pass.event_reads.iter().map(|(_, range)| *range);
+            let reads = pass.event_reads.iter().map(|(_, range, _)| *range);
             let mut reads: Vec<TextRange> = reads.chain(pass.new_event_reads).collect();
             reads.sort_by_key(|range| range.start());
             reads
@@ -1564,8 +1564,15 @@ impl<'a> Round<'a> {
         round.data = DataScript::new(stmts);
         // The statements of the loop: the script's, and the heads and the bodies of the
         // instances of its components above the statements that call them.
-        let callables = component::callables(stmts, &|names| pass.module_text(names));
-        let (instances, entries) = component::instances(stmts, &callables, library);
+        let modules = |names: &[String]| pass.module_text(names);
+        let callables = component::callables(stmts, &modules);
+        let callables = component::reached(callables, stmts, library);
+        // A body calls the components of its scope: the script's, or those of its module.
+        let scope = |callable: &component::Callable| match &callable.module {
+            None => callables.clone(),
+            Some(module) => component::module_callables(module, &modules, library),
+        };
+        let (instances, entries) = component::instances(stmts, &callables, &scope);
         // A table with a schedule is at the entry of its statement.
         let script_entries: Vec<usize> = (entries.iter().enumerate())
             .filter(|(_, entry)| matches!(entry, component::Entry::Script(_)))
@@ -1594,9 +1601,28 @@ impl<'a> Round<'a> {
             round.data.later(pass, script_index);
             let (range, planned) = match entry {
                 component::Entry::Head(instance) => {
-                    // The head reads the caller's names, those of the script.
+                    // The head reads the caller's names: those of the script, or of the instance
+                    // whose view calls it, whose body it is part of.
+                    let parent = pass.instances[*instance].parent;
+                    pass.instance = parent;
+                    let planned = match parent {
+                        None => pass.instance_head(*instance),
+                        // The head of a call of a body that binds nothing plans nothing.
+                        Some(parent) if pass.bindings[parent].is_none() => Vec::new(),
+                        Some(parent) => {
+                            let (prefix, at) = pass.instance_errors(parent);
+                            let params = (pass.bindings[parent].as_ref())
+                                .map(|bindings| bindings.params.clone())
+                                .unwrap_or_default();
+                            let saved = std::mem::replace(&mut pass.params, params);
+                            let planned = pass.in_component_scope(parent, |pass| {
+                                pass.inlined(&prefix, at, |pass| pass.instance_head(*instance))
+                            });
+                            pass.params = saved;
+                            planned
+                        }
+                    };
                     pass.instance = None;
-                    let planned = pass.instance_head(*instance);
                     let rows = pass.instance_row_variables(*instance);
                     pass.row_variables.extend(rows);
                     if pass.diagnostics.len() == errors {
@@ -1709,11 +1735,15 @@ pub(crate) struct Pass<'a> {
     bindings: Vec<Option<component::Bindings>>,
     /// The instance whose body or view the pass plans, whose names its variables read.
     instance: Option<usize>,
-    /// The targets of the instances, each with the name of its variable, the instance's id,
-    /// and the range of its first call, which `check_variables` checks after the pass.
+    /// The targets of the instances and of their parts, each with the script's variable that it
+    /// binds, the name that its call writes, and its instance, which `check_variables` checks
+    /// after the pass.
     component_targets: Vec<component::Target>,
     /// The calls of the instances, each with its instance and the index of its statement.
     instance_calls: Vec<(usize, usize, TextRange)>,
+    /// Whether the pass plans the view of an instance that draws as a guide of a plot, whose
+    /// guide plot holds no guides of its own.
+    in_guide: bool,
     /// The names of the temporary tables of the bodies of instances, which only the names of
     /// their instances read.
     private_tables: Vec<String>,
@@ -1764,9 +1794,10 @@ pub(crate) struct Pass<'a> {
     statement: usize,
     warnings: Vec<Diagnostic>,
     /// The table of the log of the events, once a statement reads [`EVENTS`], and the name of the
-    /// scan and the range of each read.
+    /// scan, the range, and the prefix of the warnings of each read: the call and the prefix of
+    /// an instance for a read in a body, as its errors have.
     events: Option<Arc<dyn datafusion::catalog::TableProvider>>,
-    event_reads: Vec<(datafusion::common::TableReference, TextRange)>,
+    event_reads: Vec<(datafusion::common::TableReference, TextRange, String)>,
     /// The marks and the facets with an `id` of the statements so far, whose fields a read of
     /// the events holds.
     marks: Vec<EventMark>,
@@ -1915,6 +1946,7 @@ impl<'a> Pass<'a> {
             instance: None,
             component_targets: Vec::new(),
             instance_calls: Vec::new(),
+            in_guide: false,
             private_tables: Vec::new(),
             defining: false,
             qualifiers: Qualifiers::default(),

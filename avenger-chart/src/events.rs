@@ -65,7 +65,7 @@ pub const FACET_TEXTS: &str = "facet_texts";
 /// for each layer, in the order of the dimensions of its coordinate system.
 pub const INVERTED_TEXTS: &str = "inverted_texts";
 /// The `id` of the mark of each layer whose domains [`DOMAIN_TEXTS`] holds: the layers of the
-/// plot under the pointer, or for a key row, the layers of the plot of the focused instance.
+/// plot under the pointer, or for a key row, the layers of every plot of the focused instance.
 pub const DOMAIN_MARKS: &str = "domain_marks";
 /// The domains of the scales of the positions of each layer of [`DOMAIN_MARKS`]: two lists of
 /// values for each layer, in the order of the dimensions of its coordinate system, with a NULL

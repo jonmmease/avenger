@@ -212,11 +212,13 @@ impl Chart {
         self
     }
 
-    /// The chart with `component` as the component of each of its layers, and with the id of
-    /// each of its widgets, plots, concats, wraps, facets, axes, and legends qualified by
-    /// `component`: the view
-    /// of the instance of a component whose id is `component`, whose parts then have identities
-    /// of their own.
+    /// The chart with `component` as the component of each of its layers, before the component
+    /// that a layer has already, as `range.lo` for a layer of `lo`, and with the id of each of
+    /// its widgets, plots, concats, wraps, facets, axes, and legends qualified by `component`:
+    /// the view of the instance of a component whose id is `component`, whose parts then have
+    /// identities of their own, and whose views of other instances are its private parts. Its
+    /// layers take no focus, as the instance decides with [`Chart::focusable`] and
+    /// [`Chart::own_focus_ring`] after, so the instance that holds the others decides for all.
     pub fn with_component(mut self, component: &str) -> Self {
         use proto::node::Node;
         let qualify = |id: &mut String| {
@@ -228,7 +230,12 @@ impl Chart {
             qualify(&mut plot.id);
             (plot.widgets.iter_mut()).for_each(|each| qualify(&mut each.id));
             each_layer!(plot, |layer| {
-                layer.component = component.to_string();
+                layer.component = match layer.component.is_empty() {
+                    true => component.to_string(),
+                    false => format!("{component}.{}", layer.component),
+                };
+                layer.focusable = false;
+                layer.own_focus_ring = false;
                 if let Some(mark) = layer.mark.as_mut() {
                     qualify_guides(mark, &qualify);
                 }

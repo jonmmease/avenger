@@ -28,7 +28,7 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `subtitle` | The subtitle of a chart's title, below the `title` | |
 | `plot` | The coordinate system of a chart, or the layout of a composition | `type`, `projection`, `discrete`, `role` |
 | `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store`, `role`, `roles` |
-| `component` | The instance of a component in a plot, whose id is the instance's id, and whose `mark` children are the marks of the instance's view. So `component#counter mark#button` selects the mark `button` of the instance `counter`, and `#button` selects the mark `button` of each instance. | |
+| `component` | The instance of a component in a plot, whose id is the instance's id, whose `mark` children are the marks of the instance's view, and whose `component` children are the instances of the calls of components in its view, its private parts, by their own ids. So `component#counter mark#button` selects the mark `button` of the instance `counter`, `#button` selects the mark `button` of each instance, and `component#range component#lo mark#thumb` selects the `thumb` of the part `lo` of the instance `range`. The outline and the `offset` of the instance of the chart, the outermost `component`, apply to the plots of its parts. | |
 | `axis` | An axis | `channel`, `scale`, `kind` |
 | `legend` | A legend or a colorbar | `type`, `channel`, `scale`, `kind` |
 | `facet` | The title and the labels of a facet | `type` |

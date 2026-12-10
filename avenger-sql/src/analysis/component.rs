@@ -63,12 +63,13 @@ pub(crate) struct ComponentParam {
 /// A target of an instance, which the checks of one writer read after the pass.
 #[derive(Clone, Debug)]
 pub(super) struct Target {
-    /// The name of the caller's variable.
+    /// The name of the script's variable that the target binds.
     pub variable: String,
-    /// The id of the instance.
-    pub instance: String,
-    /// The range of the instance's first call.
-    pub call: TextRange,
+    /// The name that the call writes, in the scope of the caller: the script's, or the view of
+    /// the parent of a part.
+    pub written: String,
+    /// The index of the instance, an instance of the script or a part of one.
+    pub instance: usize,
 }
 
 /// A component or a tool of the script, by its `CREATE TEMP COMPONENT` or `CREATE TEMP TOOL`.
@@ -167,20 +168,28 @@ pub(crate) fn body_statements(body: &ast::ComponentBody) -> Vec<ast::Stmt> {
         .collect()
 }
 
-/// An instance of a component or tool: one id of its calls.
+/// An instance of a component or tool: one id of its calls, in the script or in the view of
+/// another instance, whose private part it is.
 #[derive(Clone, Debug)]
 pub(crate) struct Instance {
+    /// The id of the instance in the chart: its local id, after the id of its parent and a dot
+    /// for an instance of a call in the view of another, as `range.lo`.
     pub id: String,
+    /// The id that its call gives, or that the calls of its parent's view generate.
+    pub local: String,
+    /// The instance whose view calls it, or `None` for an instance of the script.
+    pub parent: Option<usize>,
     /// The name of the component or tool, as its `CREATE` writes it.
     pub component: String,
     /// The path of the first call, as `brush` or `charts.brush`.
     pub path: Vec<String>,
-    /// The first call of the instance, whose arguments bind its parameters.
+    /// The first call of the instance, whose arguments bind its parameters: in the script, or in
+    /// the view of its parent.
     pub call: ast::CallExpr,
     /// The body of the component or tool that the path names, as the text of its `CREATE` reads
     /// before the pass.
     pub body: Option<ast::ComponentBody>,
-    /// The component or tool that the head finds for the path, in the scope of the script.
+    /// The component or tool that the head finds for the path, in the scope of the caller.
     pub definition: Option<Component>,
 }
 
@@ -191,6 +200,8 @@ pub(crate) struct Instance {
 pub(super) struct Callable {
     pub path: Vec<String>,
     pub create: ast::CreateComponentStmt,
+    /// The path of the module whose text has the `CREATE`, or `None` for the script's.
+    pub module: Option<Vec<String>>,
 }
 
 /// The `CREATE ... COMPONENT` or `CREATE ... TOOL` named `name` of the text of a module.
@@ -225,6 +236,7 @@ pub(super) fn callables(
             ast::Stmt::CreateComponentStmt(create) => Some(Callable {
                 path: vec![create_name(create)?],
                 create: create.clone(),
+                module: None,
             }),
             _ => None,
         })
@@ -249,6 +261,7 @@ pub(super) fn callables(
                     qualified.push(Callable {
                         path: vec![alias.clone(), export.name],
                         create,
+                        module: Some(export.item.module.clone()),
                     });
                 }
             }
@@ -263,6 +276,7 @@ pub(super) fn callables(
                 target.push(Callable {
                     path: vec![export.name],
                     create,
+                    module: Some(export.item.module.clone()),
                 });
             }
         }
@@ -422,22 +436,20 @@ fn call_id(call: &ast::CallExpr) -> Option<String> {
         .and_then(super::expr::literal_string)
 }
 
-/// The instances of the calls of `callables` in `stmts`, in the order of their first calls,
-/// and the entries of the statement loop, which put each instance's head and body above the
-/// first statement that calls it.
-pub(super) fn instances(
+/// The callables of `stmts` that no function of `stmts` or `library` shadows.
+pub(super) fn reached(
+    callables: Vec<Callable>,
     stmts: &[ast::Stmt],
-    callables: &[Callable],
     library: &crate::library::Library,
-) -> (Vec<Instance>, Vec<Entry>) {
+) -> Vec<Callable> {
     let functions: Vec<String> = (stmts.iter())
         .filter_map(|stmt| match stmt {
             ast::Stmt::CreateFunctionStmt(create) => create.name_path()?.names()?.pop(),
             _ => None,
         })
         .collect();
-    // Skip bare component names shadowed by a script or library function.
-    let active: Vec<&Callable> = (callables.iter())
+    callables
+        .into_iter()
         .filter(|callable| match callable.path.as_slice() {
             [name] => {
                 library.get(name).is_none()
@@ -445,76 +457,200 @@ pub(super) fn instances(
             }
             _ => true,
         })
-        .collect();
-    let has_active = !active.is_empty();
-    let calls = |stmt: &ast::Stmt| {
-        let calls = (stmt.syntax().descendants()).filter_map(ast::CallExpr::cast);
-        let script = !matches!(stmt, ast::Stmt::CreateComponentStmt(_));
-        calls
-            .filter(move |_| script && has_active)
-            .filter_map(|call| {
-                let path = call.path()?.names()?;
-                let callable = active.iter().copied().find(|callable| {
-                    callable.path.len() == path.len()
-                        && (callable.path.iter().zip(&path)).all(|(a, b)| a.eq_ignore_ascii_case(b))
-                })?;
-                Some((callable, path, call))
-            })
-            .collect::<Vec<_>>()
+        .collect()
+}
+
+/// The components and tools that the calls in the body of a component of a module name: the
+/// module's own, its private ones too, and those that its imports bind, from the texts that
+/// `modules` gives.
+pub(super) fn module_callables(
+    module: &[String],
+    modules: &dyn Fn(&[String]) -> Option<String>,
+    library: &crate::library::Library,
+) -> Vec<Callable> {
+    let Some(text) = modules(module) else {
+        return Vec::new();
     };
-    // The explicit ids that calls write, which no generated id takes.
-    let explicit: Vec<String> = (stmts.iter().flat_map(calls))
-        .filter_map(|(_, _, call)| call_id(&call))
-        .collect();
-    let mut instances: Vec<Instance> = Vec::new();
-    let mut entries = Vec::new();
-    let mut generated: Vec<(String, usize)> = Vec::new();
-    for stmt in stmts {
-        for (callable, path, call) in calls(stmt) {
+    let Some(parsed) = avenger_sql_syntax::parse_module(&text).module() else {
+        return Vec::new();
+    };
+    let stmts: Vec<ast::Stmt> = parsed.stmts().collect();
+    let mut found = callables(&stmts, modules);
+    for callable in &mut found {
+        callable.module.get_or_insert_with(|| module.to_vec());
+    }
+    reached(found, &stmts, library)
+}
+
+/// The callable in `callables` that `call` invokes, if any.
+fn called_component<'c>(call: &ast::CallExpr, callables: &'c [Callable]) -> Option<&'c Callable> {
+    let path = call.path()?.names()?;
+    callables.iter().find(|callable| {
+        callable.path.len() == path.len()
+            && (callable.path.iter().zip(&path)).all(|(a, b)| a.eq_ignore_ascii_case(b))
+    })
+}
+
+/// The calls of `callables` in `node`, each with the callable that it calls, in the order of the
+/// text.
+fn calls_in<'c>(
+    node: &avenger_sql_syntax::SyntaxNode,
+    callables: &'c [Callable],
+) -> Vec<(&'c Callable, ast::CallExpr)> {
+    if callables.is_empty() {
+        return Vec::new();
+    }
+    (node.descendants().filter_map(ast::CallExpr::cast))
+        .filter_map(|call| Some((called_component(&call, callables)?, call)))
+        .collect()
+}
+
+/// The id of `call` of `component`: its own `id`, or `{component}_{n}` for the n-th call of the
+/// component without one, which none of `explicit`, the ids that the calls of its scope write,
+/// takes.
+fn local_id(
+    call: &ast::CallExpr,
+    component: &str,
+    explicit: &[String],
+    generated: &mut Vec<(String, usize)>,
+) -> String {
+    call_id(call).unwrap_or_else(|| {
+        let count = match generated
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(component))
+        {
+            Some((_, count)) => count,
+            None => {
+                generated.push((component.to_string(), 0));
+                &mut generated.last_mut().expect("pushed").1
+            }
+        };
+        loop {
+            *count += 1;
+            let id = format!("{component}_{count}");
+            if !(explicit.iter()).any(|known| known.eq_ignore_ascii_case(&id)) {
+                break id;
+            }
+        }
+    })
+}
+
+/// The instances and the entries of the statement loop that [`instances`] collects.
+#[derive(Default)]
+struct Collected {
+    instances: Vec<Instance>,
+    entries: Vec<Entry>,
+    /// The components whose views the collection is in, by their modules and their names, so
+    /// that a cycle, which the definition reports, ends the collection.
+    chain: Vec<(Option<Vec<String>>, String)>,
+}
+
+impl Collected {
+    /// Collects the instances of `calls` under `parent`, using `explicit` and `generated` for
+    /// local id assignment.
+    fn add_calls(
+        &mut self,
+        parent: Option<usize>,
+        calls: Vec<(&Callable, ast::CallExpr)>,
+        explicit: &[String],
+        generated: &mut Vec<(String, usize)>,
+        scope: &dyn Fn(&Callable) -> Vec<Callable>,
+    ) {
+        for (callable, call) in calls {
             let Some(component) = create_name(&callable.create) else {
                 continue;
             };
-            let id = call_id(&call).unwrap_or_else(|| {
-                let count = match generated
-                    .iter_mut()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(&component))
-                {
-                    Some((_, count)) => count,
-                    None => {
-                        generated.push((component.clone(), 0));
-                        &mut generated.last_mut().expect("pushed").1
-                    }
-                };
-                loop {
-                    *count += 1;
-                    let id = format!("{component}_{count}");
-                    if !(explicit.iter()).any(|known| known.eq_ignore_ascii_case(&id)) {
-                        break id;
-                    }
-                }
-            });
+            let local = local_id(&call, &component, explicit, generated);
             // The names of an instance ignore case, as the script's names do, so a call whose id
             // differs from an instance's only in case, which the call reports, shows no other.
-            if (instances.iter()).any(|instance| instance.id.eq_ignore_ascii_case(&id)) {
-                continue;
-            }
-            let index = instances.len();
-            let body = callable.create.component_body();
-            instances.push(Instance {
-                id,
-                component,
-                path,
-                call,
-                body: body.clone(),
-                definition: None,
+            let known = (self.instances.iter()).any(|instance| {
+                instance.parent == parent && instance.local.eq_ignore_ascii_case(&local)
             });
-            entries.push(Entry::Head(index));
-            let (statements, _) = body.as_ref().map(split_view).unwrap_or_default();
-            entries.extend(statements.into_iter().map(|stmt| Entry::Body(index, stmt)));
+            if !known {
+                self.instance(parent, local, component, callable, call, scope);
+            }
         }
-        entries.push(Entry::Script(stmt.clone()));
     }
-    (instances, entries)
+
+    /// The instances of `calls` in the view of `parent`, each with the instances of its own view.
+    fn calls(
+        &mut self,
+        parent: Option<usize>,
+        calls: Vec<(&Callable, ast::CallExpr)>,
+        scope: &dyn Fn(&Callable) -> Vec<Callable>,
+    ) {
+        let explicit: Vec<String> = calls.iter().filter_map(|(_, call)| call_id(call)).collect();
+        let mut generated: Vec<(String, usize)> = Vec::new();
+        self.add_calls(parent, calls, &explicit, &mut generated, scope);
+    }
+
+    /// The instance `local` of `component` at `call`, with its head, its body, and the
+    /// instances of its view.
+    fn instance(
+        &mut self,
+        parent: Option<usize>,
+        local: String,
+        component: String,
+        callable: &Callable,
+        call: ast::CallExpr,
+        scope: &dyn Fn(&Callable) -> Vec<Callable>,
+    ) {
+        let id = match parent {
+            Some(parent) => format!("{}.{local}", self.instances[parent].id),
+            None => local.clone(),
+        };
+        let index = self.instances.len();
+        let body = callable.create.component_body();
+        self.instances.push(Instance {
+            id,
+            local,
+            parent,
+            component: component.clone(),
+            path: (call.path().and_then(|path| path.names())).unwrap_or_default(),
+            call,
+            body: body.clone(),
+            definition: None,
+        });
+        self.entries.push(Entry::Head(index));
+        let (statements, view) = body.as_ref().map(split_view).unwrap_or_default();
+        (self.entries).extend(statements.into_iter().map(|stmt| Entry::Body(index, stmt)));
+        // The instances of the calls of the view run after the body, above the view.
+        let key = (callable.module.clone(), component.to_ascii_lowercase());
+        let (Some(view), false) = (view, self.chain.contains(&key)) else {
+            return;
+        };
+        let inner = scope(callable);
+        self.chain.push(key);
+        self.calls(Some(index), calls_in(view.syntax(), &inner), scope);
+        self.chain.pop();
+    }
+}
+
+/// The instances of the calls of `callables` in `stmts`, in the order of their first calls, and
+/// the entries of the statement loop, which put each instance's head and body above the first
+/// statement that calls it. The calls in the view of an instance are its private instances,
+/// whose heads and bodies follow its body, and which `scope` gives the components of: those of
+/// the script for a component of the script, and those of its module for a module's.
+pub(super) fn instances(
+    stmts: &[ast::Stmt],
+    callables: &[Callable],
+    scope: &dyn Fn(&Callable) -> Vec<Callable>,
+) -> (Vec<Instance>, Vec<Entry>) {
+    let mut collected = Collected::default();
+    let calls = |stmt: &ast::Stmt| match stmt {
+        ast::Stmt::CreateComponentStmt(_) => Vec::new(),
+        _ => calls_in(stmt.syntax(), callables),
+    };
+    // The ids of the script's calls, of all of its statements, which no generated id takes.
+    let explicit: Vec<String> = (stmts.iter().flat_map(calls))
+        .filter_map(|(_, call)| call_id(&call))
+        .collect();
+    let mut generated: Vec<(String, usize)> = Vec::new();
+    for stmt in stmts {
+        collected.add_calls(None, calls(stmt), &explicit, &mut generated, scope);
+        collected.entries.push(Entry::Script(stmt.clone()));
+    }
+    (collected.instances, collected.entries)
 }
 
 /// An argument of a component's call, with its marker `&`.
@@ -853,27 +989,43 @@ impl super::Pass<'_> {
             return;
         }
         // A call names a component or tool of the scope, or this one, unless a function of the
-        // scope has the name, which a call calls first.
-        let nested = (body.syntax().descendants())
-            .filter_map(ast::CallExpr::cast)
-            .find(|call| {
-                let Some(path) = call.path().and_then(|path| path.names()) else {
-                    return false;
-                };
-                if !matches!(self.in_scope(&self.functions, &path), Found::Missing) {
-                    return false;
-                }
-                matches!(path.as_slice(), [one] if one.eq_ignore_ascii_case(&name)
-                    || (self.components.iter()).any(|c| c.name.eq_ignore_ascii_case(one)))
-            });
-        if let Some(call) = nested {
-            self.error(
+        // scope has the name, which a call calls first. The view calls components, whose instances
+        // are its private parts, and the statements before it call none.
+        let is_component = |pass: &Self, call: &ast::CallExpr| {
+            let Some(path) = call.path().and_then(|path| path.names()) else {
+                return false;
+            };
+            if !matches!(pass.in_scope(&pass.functions, &path), Found::Missing) {
+                return false;
+            }
+            matches!(path.as_slice(), [one] if one.eq_ignore_ascii_case(&name))
+                || !matches!(pass.in_scope(&pass.components, &path), Found::Missing)
+        };
+        let (statements, view) = split_view(&body);
+        let early = (statements.iter())
+            .flat_map(|stmt| stmt.syntax().descendants().filter_map(ast::CallExpr::cast))
+            .find(|call| is_component(self, call));
+        if let Some(call) = early {
+            self.report(
                 call.syntax().text_range(),
-                format!("avenger-sql runs no call of a component in a {noun}'s body yet"),
+                format!(
+                    "the view of {noun} {name}, the last query of its body, calls components, \
+                     and its other statements call none"
+                ),
+            )
+            .help("call the component in the view, where its instance draws as a part of this one");
+            return;
+        }
+        if let Some((call, chain)) = view
+            .as_ref()
+            .and_then(|view| self.component_cycle(&name, view.syntax()))
+        {
+            self.error(
+                call,
+                format!("{title} {name} calls itself, as {}", chain.join(" calls ")),
             );
             return;
         }
-        let (statements, view) = split_view(&body);
         // The body reads a parameter by its name, so a variable or a table of the body takes
         // another.
         let local_names = (statements.iter()).flat_map(|stmt| match stmt {
@@ -1157,11 +1309,109 @@ impl super::Pass<'_> {
         }
     }
 
-    /// The prefix of the errors of the body of `instance`, and the range where they go: its
-    /// first call.
+    /// The instance of `call`: a call of the script calls an instance of the script, and a call
+    /// of a view calls an instance of the instance whose view it is.
+    fn call_instance(&self, call: &ast::CallExpr) -> Option<usize> {
+        let range = call.syntax().text_range();
+        let id = call_id(call);
+        (self.instances.iter()).position(|instance| {
+            instance.parent == self.instance
+                && match &id {
+                    Some(id) => instance.local.eq_ignore_ascii_case(id),
+                    None => instance.range() == range,
+                }
+        })
+    }
+
+    /// The call in `view`, the view of the component `name` that the pass defines, that leads
+    /// back to `name`, with the chain of the components that it calls, as `["a", "b", "a"]`.
+    /// A cycle stays in one scope, the script's or one module's, since a module reads no
+    /// component of its importers, and it reaches `name` through the components of the scope
+    /// defined above it, so the definition of its last component reports it.
+    fn component_cycle(
+        &self,
+        name: &str,
+        view: &avenger_sql_syntax::SyntaxNode,
+    ) -> Option<(TextRange, Vec<String>)> {
+        use super::script::Found;
+        let module = self.module_context.last().cloned();
+        let is_function = |called: &str| {
+            self.library.get(called).is_some()
+                || (self.functions.iter())
+                    .any(|f| f.module == module && f.name.eq_ignore_ascii_case(called))
+                || !matches!(
+                    self.in_scope(&self.functions, &[called.to_string()]),
+                    Found::Missing
+                )
+        };
+        let calls = |node: &avenger_sql_syntax::SyntaxNode| -> Vec<(String, TextRange)> {
+            (node.descendants().filter_map(ast::CallExpr::cast))
+                .filter_map(|call| {
+                    let path = call.path()?.names()?;
+                    let [one] = path.as_slice() else {
+                        return None;
+                    };
+                    (!is_function(one)).then(|| (one.clone(), call.syntax().text_range()))
+                })
+                .collect()
+        };
+        let component = |called: &str| {
+            (self.components.iter())
+                .find(|known| known.module == module && known.name.eq_ignore_ascii_case(called))
+        };
+        // A search of the components that the view reaches, each with the chain to it.
+        let mut seen: Vec<String> = Vec::new();
+        for (first, at) in calls(view) {
+            let mut stack = vec![(first, vec![name.to_string()])];
+            while let Some((called, mut chain)) = stack.pop() {
+                if called.eq_ignore_ascii_case(name) {
+                    chain.push(name.to_string());
+                    return Some((at, chain));
+                }
+                let Some(known) = component(&called) else {
+                    continue;
+                };
+                if seen
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(&known.name))
+                {
+                    continue;
+                }
+                seen.push(known.name.clone());
+                chain.push(known.name.clone());
+                if let Some(view) = known.view() {
+                    for (next, _) in calls(view.syntax()) {
+                        stack.push((next, chain.clone()));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The prefix of the errors of the body of `instance`, and the range where they go: the
+    /// first call of the instance of the script that it is part of, after the components of the
+    /// views that lead to it, as `In range: In knob: `.
     pub(super) fn instance_errors(&self, instance: usize) -> (String, TextRange) {
-        let instance = &self.instances[instance];
-        (format!("In {}: ", instance.component), instance.range())
+        let mut prefix = String::new();
+        let mut at = instance;
+        loop {
+            prefix = format!("In {}: {prefix}", self.instances[at].component);
+            match self.instances[at].parent {
+                Some(parent) => at = parent,
+                None => return (prefix, self.instances[at].range()),
+            }
+        }
+    }
+
+    /// The instance of the script that `instance` is part of: itself, or the instance of the
+    /// script whose view leads to it.
+    pub(super) fn root_instance(&self, instance: usize) -> usize {
+        let mut at = instance;
+        while let Some(parent) = self.instances[at].parent {
+            at = parent;
+        }
+        at
     }
 
     /// The component whose row parameter is `name`, when the pass plans the body of an instance
@@ -1369,6 +1619,9 @@ impl super::Pass<'_> {
         let Some(component) = self.find_component(instance) else {
             return Vec::new();
         };
+        if let Some(parent) = self.instances[instance].parent {
+            self.child_errors(instance, parent, &component);
+        }
         let Some(args) = self.component_args(&component, &call) else {
             return Vec::new();
         };
@@ -1442,7 +1695,13 @@ impl super::Pass<'_> {
                     name: own.clone(),
                     id: placeholder.clone(),
                     ty,
-                    definition: component.definition,
+                    // The definition of a module's component is in the module's text, and so
+                    // is the call of a part of an instance of one, so the variable stands at the
+                    // call of the instance of the script.
+                    definition: match component.module {
+                        Some(_) => self.instance_errors(instance).1,
+                        None => component.definition,
+                    },
                     default: false,
                     description: None,
                 });
@@ -1502,45 +1761,91 @@ impl super::Pass<'_> {
             // A target of ANY TYPE takes the type of the caller's variable, which the `SET`s of
             // the body coerce to, as a `SET` of the script does.
             if let Some(ty) = param.ty.as_ref().filter(|ty| **ty != variable.ty) {
+                // A part's call names the variable by the name of its parent's scope.
+                let named = match self.instances[instance].parent {
+                    Some(_) => target.clone(),
+                    None => variable.name.clone(),
+                };
                 self.error(
                     at,
                     format!(
-                        "The target `{}` of {} {} is {}, and `{}` is {}",
+                        "The target `{}` of {} {} is {}, and `{named}` is {}",
                         param.name,
                         component.noun(),
                         component.name,
                         crate::types::googlesql_name(ty),
-                        variable.name,
                         crate::types::googlesql_name(&variable.ty)
                     ),
                 );
                 continue;
             }
             if param.mode == Mode::Out {
-                // Only match script-level DECLARE defaults (`inst.is_none()`), not private
-                // variables declared inside an earlier instance's body.
-                let default = (self.defaults.iter())
-                    .find(|(name, _, inst)| name == &variable.name && inst.is_none())
-                    .map(|(_, at, _)| *at);
-                if let Some(default) = default {
-                    self.report(
-                        default,
-                        format!(
-                            "`{}` is the OUT target `{}` of the {} `{id}`, which writes \
-                             its value, so its DECLARE takes no DEFAULT",
-                            variable.name,
-                            param.name,
-                            component.noun()
+                let default = (self.defaults.iter()).find_map(|(name, at, owner)| {
+                    let qualified = match owner {
+                        Some(owner) => format!("{}.{name}", self.instances[*owner].id),
+                        None => name.clone(),
+                    };
+                    qualified.eq_ignore_ascii_case(&variable.name).then_some((
+                        name.clone(),
+                        *at,
+                        *owner,
+                    ))
+                });
+                if let Some((declared_name, default, owner)) = default {
+                    let parent = self.instances[instance].parent;
+                    let is_parent_local = parent.is_some() && owner == parent;
+                    // The view of a parent names the part by its local id and the target by the
+                    // name of the parent's scope, avoiding leaking mangled private variable names.
+                    let (message, help) = match parent {
+                        None => (
+                            format!(
+                                "`{}` is the OUT target `{}` of the {} `{id}`, which writes \
+                                 its value, so its DECLARE takes no DEFAULT",
+                                variable.name,
+                                param.name,
+                                component.noun()
+                            ),
+                            "remove the DEFAULT, or make the target INOUT, which starts from it"
+                                .to_string(),
                         ),
-                    )
-                    .help("remove the DEFAULT, or make the target INOUT, which starts from it");
+                        Some(_) if is_parent_local => (
+                            format!(
+                                "`{target}` is the OUT target `{}` of the instance `{}`, which \
+                                 writes its value, so its DECLARE takes no DEFAULT",
+                                param.name, self.instances[instance].local
+                            ),
+                            format!(
+                                "remove the DEFAULT of `{target}`, or make `{}` of {} {} \
+                                 INOUT, which starts from it",
+                                param.name,
+                                component.noun(),
+                                component.name
+                            ),
+                        ),
+                        Some(_) => (
+                            format!(
+                                "`{target}` is the OUT target `{}` of the instance `{}`, which \
+                                 writes its value, and the DECLARE of `{declared_name}`, which \
+                                 `{target}` binds, has a DEFAULT",
+                                param.name, self.instances[instance].local
+                            ),
+                            format!(
+                                "remove the DEFAULT of `{declared_name}`, or make `{}` of {} {} \
+                                 INOUT, which starts from it",
+                                param.name,
+                                component.noun(),
+                                component.name
+                            ),
+                        ),
+                    };
+                    self.report(default, message).help(help);
                     continue;
                 }
             }
             self.component_targets.push(Target {
                 variable: variable.name.clone(),
-                instance: id.clone(),
-                call: range,
+                written: target.clone(),
+                instance,
             });
             names.push((param.name.clone(), variable.name.clone()));
         }
@@ -1557,6 +1862,54 @@ impl super::Pass<'_> {
             params,
         });
         plans
+    }
+
+    /// The errors of `instance`, an instance of `component` in the view of the instance
+    /// `parent`: a focusable part of an instance that takes no focus, which would never read a
+    /// key, and an id that a mark of the view writes too, which the body of `parent` could not
+    /// tell apart in the `mark_id` of its events.
+    fn child_errors(&mut self, instance: usize, parent: usize, component: &Component) {
+        let range = self.instances[instance].range();
+        let Some(outer) = self.instances[parent].definition.clone() else {
+            return;
+        };
+        if component.focusable && !outer.focusable {
+            self.report(
+                range,
+                format!(
+                    "{} {} takes the keyboard focus, and reads the keys while {} {} has it, \
+                     which takes no focus",
+                    component.title(),
+                    component.name,
+                    outer.noun(),
+                    outer.name
+                ),
+            )
+            .help(format!(
+                "add `focusable = TRUE` to the OPTIONS of {} {}",
+                outer.noun(),
+                outer.name
+            ));
+        }
+        let local = self.instances[instance].local.clone();
+        let Some(view) = outer.view() else {
+            return;
+        };
+        let marks = super::events::written_ids(&[ast::Stmt::Query(view)], self.library);
+        if (marks.iter()).any(|(id, _, _)| id.eq_ignore_ascii_case(&local)) {
+            self.report(
+                range,
+                format!(
+                    "the id `{local}` names a mark of the view of {} {} and this instance of \
+                     {} {}, which its events would not tell apart",
+                    outer.noun(),
+                    outer.name,
+                    component.noun(),
+                    component.name
+                ),
+            )
+            .help("give the instance an `id` of its own");
+        }
     }
 
     /// The values of the `NOT AGGREGATE` parameters of `component` in a call whose arguments
@@ -1698,15 +2051,15 @@ impl super::Pass<'_> {
         let Some(instance) = self.instance else {
             return false;
         };
-        let id = &self.instances[instance].id;
         let target = self.instance_component(instance).is_some_and(|component| {
             (component.params.iter()).any(|param| {
                 param.mode != Mode::In && !param.selection && param.name.eq_ignore_ascii_case(local)
             })
         });
         target
-            && (self.component_targets.iter())
-                .any(|target| target.instance == *id && target.variable.eq_ignore_ascii_case(bound))
+            && (self.component_targets.iter()).any(|target| {
+                target.instance == instance && target.variable.eq_ignore_ascii_case(bound)
+            })
     }
 
     /// `id` qualified by the instance that the pass plans, as the marks of its view are, or `id`
@@ -1718,19 +2071,20 @@ impl super::Pass<'_> {
         }
     }
 
-    /// The owner id(s) that `exclude` names by `id` in the instance that the pass plans: inside an
-    /// instance, `id` qualified by the instance (e.g. `one.bars` for `bars`); outside an instance,
-    /// the canonical id of the matching instance (if `id` names one, case-insensitively), or `id`
-    /// itself. Runtime selection evaluation matches both exact owner ids and `{instance_id}.{rest}`
-    /// prefixes, so generated mark/widget ids inside an instance are excluded automatically.
+    /// The owner id(s) that `exclude` names by `id` in the instance that the pass plans or in
+    /// the script: `id` qualified by the instance (e.g. `one.bars` for `bars`, or `range.lo` for
+    /// a private part `lo`), resolved to the canonical id of any matching instance
+    /// (case-insensitively). Runtime selection evaluation matches both exact owner ids and
+    /// `{instance_id}.{rest}` prefixes, so marks, widgets, and private parts of the instance are
+    /// excluded automatically.
     pub(super) fn excluded_ids(&self, id: &str) -> Vec<String> {
-        if self.instance.is_some() {
-            return vec![self.instance_qualified(id)];
-        }
-        if let Some(instance) = (self.instances.iter()).find(|i| i.id.eq_ignore_ascii_case(id)) {
+        let qualified = self.instance_qualified(id);
+        if let Some(instance) =
+            (self.instances.iter()).find(|i| i.id.eq_ignore_ascii_case(&qualified))
+        {
             return vec![instance.id.clone()];
         }
-        vec![id.to_string()]
+        vec![qualified]
     }
 
     /// Whether the clauses of `owner`, the id of a writer of a selection, are the clauses that
@@ -1848,23 +2202,16 @@ impl super::Pass<'_> {
         use datafusion::logical_expr::Expr;
         let range = call.syntax().text_range();
         let id = call_id(call);
-        let instance = (self.instances.iter()).position(|instance| match &id {
-            Some(id) => instance.id.eq_ignore_ascii_case(id),
-            None => instance.range() == range,
-        });
-        let Some(instance) = instance else {
-            // A body that calls a component created below it, which its definition could not
-            // tell from a function.
-            let message = match self.instance {
-                Some(_) => {
-                    "avenger-sql runs no call of a component in a component's body yet".to_string()
-                }
-                None => format!("avenger-sql runs no call of the component {component} here yet"),
-            };
-            self.error(range, message);
+        let Some(instance) = self.call_instance(call) else {
+            // A call of a component that the statements before the view of a body make, which
+            // the definition reports, or that a body calls before its definition.
+            self.error(
+                range,
+                format!("avenger-sql runs no call of the component {component} here yet"),
+            );
             return None;
         };
-        let known = self.instances[instance].id.clone();
+        let known = self.instances[instance].local.clone();
         if let Some(id) = id.as_ref().filter(|id| **id != known) {
             self.report(
                 range,
@@ -1892,19 +2239,25 @@ impl super::Pass<'_> {
             self.use_name(path.syntax().text_range(), used);
         }
         // The calls of one id call one component or tool.
-        let same_target = self.resolved_component(call).is_some_and(|called| {
+        let called = self.resolved_component(call);
+        let same_target = called.as_ref().is_some_and(|called| {
             called.module == definition.module && called.name.eq_ignore_ascii_case(&definition.name)
         });
         if !same_target {
+            let called_noun = called.as_ref().map_or("component", |c| c.noun());
             self.report(
                 range,
                 format!(
-                    "the id `{known}` names an instance of {} {}, and this call calls {component}",
+                    "the id `{known}` names an instance of {} {}, and this call calls \
+                     {called_noun} {component}",
                     definition.noun(),
-                    definition.name
+                    self.instances[instance].path.join(".")
                 ),
             )
-            .help("give this call an `id` of its own");
+            .help(
+                "give this call an `id` of its own, since the calls of a script, and of all the \
+                 cells of a file, share their instances",
+            );
             return None;
         }
         if grouped_by(call).is_some() {
@@ -1973,6 +2326,21 @@ impl super::Pass<'_> {
             return None;
         }
         let guide = !definition.is_tool && in_controls;
+        if guide && self.in_guide {
+            self.report(
+                range,
+                format!(
+                    "Component {} draws in `controls => [...]` of a view that draws as a control \
+                     itself, and a control holds no controls",
+                    definition.name
+                ),
+            )
+            .help(format!(
+                "call {} outside `controls => [...]`, where its view draws in a cell of its own",
+                definition.name
+            ));
+            return None;
+        }
         if guide {
             if let Some((channel, option)) = guide_axis(&view) {
                 self.report(
@@ -2057,12 +2425,16 @@ impl super::Pass<'_> {
         if definition.module.is_none() {
             self.planned_bodies.push(definition.definition);
         }
+        // The view of a part of an instance takes its local id, and the view of the instance
+        // that holds it qualifies it by its own.
+        let local = self.instances[instance].local.clone();
+        let saved_guide = std::mem::replace(&mut self.in_guide, guide);
         if definition.params.iter().any(|param| param.row) {
-            let id = self.instances[instance].id.clone();
-            let value = self.row_view(&definition, &args, instance, bound, scope, range)?;
+            let value = self.row_view(&definition, &args, instance, bound, scope, range);
+            self.in_guide = saved_guide;
             return Some(crate::library::subquery::component(
-                value,
-                &id,
+                value?,
+                &local,
                 placement.as_deref(),
                 focus(&definition),
             ));
@@ -2083,6 +2455,7 @@ impl super::Pass<'_> {
         self.outers = saved_outers;
         self.params = saved_params;
         self.instance = saved_instance;
+        self.in_guide = saved_guide;
         if rows.plan.is_some() && !gives_chart(&rows) {
             self.error(
                 range,
@@ -2096,10 +2469,9 @@ impl super::Pass<'_> {
         }
         let subquery = self.subquery_of(rows, range, false)?;
         let chart = crate::library::subquery::chart(Expr::ScalarSubquery(subquery));
-        let id = &self.instances[instance].id;
         Some(crate::library::subquery::component(
             chart,
-            id,
+            &local,
             placement.as_deref(),
             focus(&definition),
         ))

@@ -837,7 +837,9 @@ impl Pass<'_> {
         };
         match new {
             true => self.statement_new_events.push(path_range),
-            false => self.event_reads.push((qualifier, path_range)),
+            false => self
+                .event_reads
+                .push((qualifier, path_range, String::new())),
         }
         let vars = vec![RangeVar {
             name,
@@ -918,10 +920,13 @@ impl Pass<'_> {
 
     /// The filter of the rows of the keys and of the focus of a read of the events in a body: a
     /// focusable instance reads the rows of the keys while it has the focus, and its own `focus`
-    /// and `blur` rows, and another instance reads none of them. The script reads every row.
+    /// and `blur` rows, and another instance reads none of them. A focusable part of an instance
+    /// reads them while the instance of the script that holds it has the focus, which its parent
+    /// gates by the arguments of its call. The script reads every row.
     fn instance_key_rows(&self, qualifier: &datafusion::common::TableReference) -> Option<Expr> {
         use avenger_chart::events::{self, types};
         let instance = &self.instances[self.instance?];
+        let root = &self.instances[self.root_instance(self.instance?)];
         let log = |name: &str| Expr::Column(Column::new(Some(qualifier.clone()), name));
         let of = |names: &[&str], negated: bool| {
             let names = names.iter().map(|name| lit(*name)).collect();
@@ -932,7 +937,7 @@ impl Pass<'_> {
         if !focusable {
             return Some(others);
         }
-        let id = lit(instance.id.clone());
+        let id = lit(root.id.clone());
         let keys = of(&[types::KEY_PRESS, types::KEY_RELEASE], false)
             .and(log(events::FOCUSED).eq(id.clone()));
         let focus = of(&[types::FOCUS, types::BLUR], false).and(log(events::MARK_ID).eq(id));
@@ -940,23 +945,37 @@ impl Pass<'_> {
     }
 
     /// The `mark_id` of a read of the events, whose log holds the ids of the marks of an
-    /// instance qualified by the instance: in a body, the instance's own ids of its marks (and
-    /// the instance's own id for `focus` and `blur` rows), and `NULL` for another mark, and in
-    /// the script, the id of the instance for a mark of its view.
+    /// instance qualified by the instance: in a body, the instance's own ids of its marks, the
+    /// local id of a private part of the instance for a mark of the part's view, the root
+    /// instance's id for `focus` and `blur` rows, and `NULL` for another mark, and in the script,
+    /// the id of the instance for a mark of its view.
     fn instance_mark_id(&self, logged: Expr) -> Expr {
         use datafusion::functions::{expr_fn::substr, string::expr_fn::starts_with};
         let of = |id: &str| starts_with(logged.clone(), lit(format!("{id}.")));
         match self.instance {
             Some(instance) => {
                 let id = &self.instances[instance].id;
+                let root_id = &self.instances[self.root_instance(instance)].id;
                 let start = lit(id.chars().count() as i64 + 2);
-                datafusion::logical_expr::when(of(id), substr(logged.clone(), start))
-                    .when(logged.clone().eq(lit(id.clone())), logged.clone())
-                    .end()
-                    .unwrap_or(logged)
+                // The parts first, whose ids start with the instance's.
+                let mut arms: Vec<(Expr, Expr)> = (self.instances.iter())
+                    .filter(|part| part.parent == Some(instance))
+                    .map(|part| (of(&part.id), lit(part.local.clone())))
+                    .collect();
+                arms.push((of(id), substr(logged.clone(), start)));
+                arms.push((logged.clone().eq(lit(root_id.clone())), logged.clone()));
+                let mut arms = arms.into_iter();
+                let (when, then) = arms.next().expect("the instance's own arm");
+                let mut case = datafusion::logical_expr::when(when, then);
+                for (when, then) in arms {
+                    case.when(when, then);
+                }
+                case.end().unwrap_or(logged)
             }
             None => {
-                let mut ids = self.instances.iter().map(|instance| &instance.id);
+                let mut ids = (self.instances.iter())
+                    .filter(|instance| instance.parent.is_none())
+                    .map(|instance| &instance.id);
                 let Some(first) = ids.next() else {
                     return logged;
                 };

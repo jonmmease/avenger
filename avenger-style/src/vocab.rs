@@ -92,7 +92,7 @@ impl Element {
                 Widget,
                 Chart,
             ],
-            Component => &[Mark],
+            Component => &[Component, Mark],
             Mark | Label => &[Other, Null],
             Axis => &[Title, Label, Tick, Rule, Grid, Level],
             Level => &[Label],

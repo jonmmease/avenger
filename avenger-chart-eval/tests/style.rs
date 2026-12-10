@@ -1655,6 +1655,42 @@ fn the_caps_and_joins_of_shapes_take_their_mark_styles() {
 }
 
 #[test]
+fn stylesheets_select_the_marks_of_a_private_part_of_an_instance_under_its_instance() {
+    let button = |component: &str| {
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
+            .id("button")
+            .component(component)
+    };
+    // The instance `range` with the parts `lo` and `hi`, each with its mark `button`.
+    let chart = Chart::builder(Concat::new(Direction::Row).children([
+        NodeBuilder::from(Plot::cartesian([button("range.lo")])),
+        Plot::cartesian([button("range.hi")]).into(),
+    ]))
+    .build()
+    .unwrap();
+    let css = "component#range component#lo mark#button { opacity: 0.25; } component#range mark#button { stroke-width: 7px; } component#range > mark { fill-opacity: 0.1; }";
+    let mut evaluator = evaluator(chart, cascade(css));
+    let tree = evaluator.style_tree();
+    let components: Vec<String> = (nodes_of(tree, Element::Component).into_iter())
+        .map(|node| tree.node(node).id.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(components, ["range", "lo", "range", "hi"]);
+    let marks: Vec<NodeId> = (nodes_of(tree, Element::Mark).into_iter())
+        .filter(|node| tree.node(*node).attribute_str("store").is_none())
+        .collect();
+    let styles = evaluator.styles(&HostInputs::sized(400.0, 300.0));
+    let numbers = |property: Property| -> Vec<Option<f32>> {
+        (marks.iter())
+            .map(|node| styles[*node].number(property))
+            .collect()
+    };
+    assert_eq!(numbers(Property::Opacity), [Some(0.25), Some(1.0)]);
+    assert_eq!(numbers(Property::StrokeWidth), [Some(7.0); 2]);
+    // The marks stand under their parts, not under the instance itself.
+    assert_ne!(numbers(Property::FillOpacity), [Some(0.1); 2]);
+}
+
+#[test]
 fn spanning_guides_respect_offset_and_clamp_negative_offsets() {
     let host = Plot::cartesian([CartesianLayer::symbol(
         penguins(),
