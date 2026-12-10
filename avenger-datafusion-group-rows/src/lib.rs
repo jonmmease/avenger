@@ -353,7 +353,7 @@ fn unshare(plan: LogicalPlan, leaves: &[&str]) -> Result<LogicalPlan> {
 }
 
 /// Whether `plan` scans one of `leaves`, in its subqueries too.
-fn reads_leaf(plan: &LogicalPlan, leaves: &[&str]) -> Result<bool> {
+pub(crate) fn reads_leaf(plan: &LogicalPlan, leaves: &[&str]) -> Result<bool> {
     let mut found = false;
     plan.apply_with_subqueries(|node| {
         let LogicalPlan::TableScan(scan) = node else {

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use avenger_datafusion_group_rows::{
-    GroupRowsExtensionPlanner, GroupSubquery, MORE_THAN_ONE_ELEMENT, SubqueryKind, group_rows,
-    leaf, leaf_schema,
+    GroupRowsExtensionPlanner, GroupSubquery, LeafSubqueryJoins, MORE_THAN_ONE_ELEMENT,
+    SubqueryKind, group_rows, leaf, leaf_schema,
 };
 use avenger_datafusion_shared::{GuardedPushDownFilter, SharedExtensionPlanner, shared};
 use datafusion::arrow::util::pretty::pretty_format_batches;
@@ -45,13 +45,22 @@ fn context(partitions: usize) -> SessionContext {
         .with_config(config)
         .with_query_planner(Arc::new(Planner))
         .build();
-    // The guard in the place of DataFusion's pushdown of filters, as avenger-sql's sessions have it.
-    let rules = (state.optimizers().iter())
+    // The guard in the place of DataFusion's pushdown of filters, and LeafSubqueryJoins after
+    // scalar_subquery_to_join, as avenger-sql's sessions have them.
+    let mut rules: Vec<_> = (state.optimizers().iter())
         .map(|rule| match rule.name() {
             "push_down_filter" => Arc::new(GuardedPushDownFilter::default()) as _,
             _ => Arc::clone(rule),
         })
         .collect();
+    if let Some(at) = rules
+        .iter()
+        .position(|r| r.name() == "scalar_subquery_to_join")
+    {
+        rules.insert(at + 1, Arc::new(LeafSubqueryJoins));
+    } else {
+        rules.push(Arc::new(LeafSubqueryJoins));
+    }
     let state = SessionStateBuilder::new_from_existing(state)
         .with_optimizer_rules(rules)
         .build();
@@ -543,6 +552,134 @@ async fn a_scalar_subquery_keeps_the_metadata_of_its_column() -> Result<()> {
             .metadata()
             .get("ARROW:extension:name"),
         expected
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn leaf_reading_uncorrelated_scalar_subqueries_run_per_group() -> Result<()> {
+    let ctx = context(1);
+    let input = plan(&ctx, ROWS).await?;
+    let g = node(
+        &ctx,
+        input,
+        vec![col("k")],
+        &[
+            // Uncorrelated aggregate over the leaf runs per group (not once over an empty leaf).
+            (
+                "agg_subq",
+                SubqueryKind::Scalar,
+                "SELECT SUM(d) FROM (SELECT v - (SELECT MIN(v) FROM g) AS d FROM g)",
+            ),
+            // LIMIT 1 subquery over the leaf runs per group.
+            (
+                "limit_one",
+                SubqueryKind::Scalar,
+                "SELECT SUM(d) FROM (SELECT v - (SELECT v FROM g ORDER BY v DESC LIMIT 1) AS d FROM g)",
+            ),
+            // Filtered aggregate (HAVING) over the leaf runs per group.
+            (
+                "filtered_agg",
+                SubqueryKind::Scalar,
+                "SELECT SUM(d) FROM (SELECT v + COALESCE((SELECT MAX(v) FROM g HAVING COUNT(*) > 1), 0) AS d FROM g)",
+            ),
+            // Nested leaf-reading scalar subquery inside EXISTS runs per group.
+            (
+                "nested_exists",
+                SubqueryKind::Scalar,
+                "SELECT COUNT(*) FROM g WHERE EXISTS (SELECT 1 FROM g AS g2 WHERE g2.v = (SELECT MAX(v) FROM g) AND g2.v > 2)",
+            ),
+        ],
+    )
+    .await?;
+    // Group NULL: v in [4, 5] -> min=4 -> (0+1)=1; max=5 -> (-1+0)=-1; count=2 -> (4+5)+(5+5)=19; max=5>2 -> exists true -> count=2
+    // Group 'a':  v in [1, 2] -> min=1 -> (0+1)=1; max=2 -> (-1+0)=-1; count=2 -> (1+2)+(2+2)=7;  max=2 not >2 -> count=0
+    // Group 'b':  v in [3]    -> min=3 -> 0;       max=3 -> 0;        count=1 -> 3+0=3;         max=3>2 -> exists true -> count=1
+    assert_rows(
+        &rows(&ctx, g).await?,
+        &[
+            "+---+----------+-----------+--------------+---------------+",
+            "| k | agg_subq | limit_one | filtered_agg | nested_exists |",
+            "+---+----------+-----------+--------------+---------------+",
+            "|   | 1        | -1        | 19           | 2             |",
+            "| a | 1        | -1        | 7            | 0             |",
+            "| b | 0        | 0         | 3            | 1             |",
+            "+---+----------+-----------+--------------+---------------+",
+        ],
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn leaf_subquery_join_shares_alias_generator_with_correlated_subquery() -> Result<()> {
+    let ctx = context(1);
+    let input = plan(&ctx, ROWS).await?;
+    // Combine a correlated scalar subquery (rewritten by DataFusion's ScalarSubqueryToJoin first,
+    // allocating __scalar_sq_1) with an uncorrelated leaf-reading scalar subquery on the same plan
+    // (rewritten by LeafSubqueryJoins, which must allocate a distinct alias).
+    let g = node(
+        &ctx,
+        input,
+        vec![col("k")],
+        &[(
+            "both",
+            SubqueryKind::Scalar,
+            "SELECT SUM(d) FROM (\
+                SELECT (SELECT COUNT(*) FROM g AS inner_g WHERE inner_g.v = outer_g.v) \
+                     + (SELECT MAX(v) FROM g) AS d \
+                FROM g AS outer_g\
+             )",
+        )],
+    )
+    .await?;
+    // Group NULL: [4,5] -> counts (1,1) + max 5 each -> (1+5)+(1+5) = 12
+    // Group 'a':  [1,2] -> counts (1,1) + max 2 each -> (1+2)+(1+2) = 6
+    // Group 'b':  [3]   -> count 1 + max 3 -> 4
+    assert_rows(
+        &rows(&ctx, g).await?,
+        &[
+            "+---+------+",
+            "| k | both |",
+            "+---+------+",
+            "|   | 12   |",
+            "| a | 6    |",
+            "| b | 4    |",
+            "+---+------+",
+        ],
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn leaf_subquery_join_preserves_sibling_non_leaf_scalar_subquery() -> Result<()> {
+    let ctx = context(1);
+    ctx.sql("CREATE TABLE multi AS SELECT * FROM (VALUES (10), (20)) AS m(w)")
+        .await?
+        .collect()
+        .await?;
+    let input = plan(&ctx, ROWS).await?;
+    // A sibling non-leaf scalar subquery returning 2 rows must NOT be converted to a left join
+    // (which would silently duplicate rows instead of failing) nor prevent rewriting the leaf one.
+    let g = node(
+        &ctx,
+        input,
+        vec![col("k")],
+        &[(
+            "bad",
+            SubqueryKind::Scalar,
+            "SELECT SUM(d) FROM (SELECT v + (SELECT MIN(v) FROM g) + (SELECT w FROM multi) AS d FROM g)",
+        )],
+    )
+    .await?;
+    let err = ctx
+        .execute_logical_plan(g)
+        .await?
+        .collect()
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("more than one"),
+        "expected scalar subquery cardinality error, got: {err}"
     );
     Ok(())
 }
