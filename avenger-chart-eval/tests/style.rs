@@ -1737,3 +1737,76 @@ fn spanning_guides_respect_offset_and_clamp_negative_offsets() {
         eval.plots[1].rect[3]
     }
 }
+
+#[test]
+fn guide_plot_max_width_and_align_cap_and_position_via_css() {
+    let host = Plot::cartesian([CartesianLayer::symbol(
+        penguins(),
+        SymbolMark::builder().x("flipper").y("mass"),
+    )]);
+    let guide_layer =
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
+            .component("play");
+    let guide = Chart::builder(Plot::cartesian([guide_layer]).role("playback").height(24.0))
+        .build()
+        .unwrap()
+        .as_guide(avenger_chart::proto::Side::Bottom);
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(host),
+        NodeBuilder::from(guide),
+    ]))
+    .build()
+    .unwrap();
+
+    let eval_at = |css: &str, width: f32| {
+        let mut evaluator =
+            ChartEvaluator::new(chart.clone(), cascade(css), engine(), Registry::new()).unwrap();
+        evaluator
+            .evaluate(&HostInputs::sized(width, 400.0))
+            .unwrap()
+    };
+
+    // Wide canvas: base.css `plot[role=playback] { max-width: 480; }` caps and centers.
+    let wide_default = eval_at("", 800.0);
+    let [hx, _, hw, _] = wide_default.plots[0].rect;
+    let [gx, _, gw, _] = wide_default.plots[1].rect;
+    assert!(hw > 500.0, "host plot should be wider than 480: {hw}");
+    assert!((gw - 480.0).abs() < 1.0, "default playback max-width: {gw}");
+    assert!(
+        ((gx + gw / 2.0) - (hx + hw / 2.0)).abs() < 1.0,
+        "capped guide centers under host: host=[{hx}, +{hw}], guide=[{gx}, +{gw}]"
+    );
+
+    // Narrow canvas: guide shrinks to match the host plot's width.
+    let narrow = eval_at("", 280.0);
+    let [nhx, _, nhw, _] = narrow.plots[0].rect;
+    let [ngx, _, ngw, _] = narrow.plots[1].rect;
+    assert!(nhw < 480.0);
+    assert!(
+        (ngw - nhw).abs() < 1.0 && (ngx - nhx).abs() < 1.0,
+        "narrow guide spans host: host=[{nhx}, +{nhw}], guide=[{ngx}, +{ngw}]"
+    );
+
+    // CSS `max-width` + `align: left` / `right`, and `max-width: none`.
+    let left = eval_at(
+        "plot[role=playback] { max-width: 300; align: left; }",
+        800.0,
+    );
+    assert!((left.plots[1].rect[2] - 300.0).abs() < 1.0);
+    assert!((left.plots[1].rect[0] - left.plots[0].rect[0]).abs() < 1.0);
+
+    let right = eval_at(
+        "plot[role=playback] { max-width: 300; align: right; }",
+        800.0,
+    );
+    assert!((right.plots[1].rect[2] - 300.0).abs() < 1.0);
+    assert!(
+        ((right.plots[1].rect[0] + right.plots[1].rect[2])
+            - (right.plots[0].rect[0] + right.plots[0].rect[2]))
+            .abs()
+            < 1.0
+    );
+
+    let full = eval_at("plot[role=playback] { max-width: none; }", 800.0);
+    assert!((full.plots[1].rect[2] - full.plots[0].rect[2]).abs() < 1.0);
+}

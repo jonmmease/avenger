@@ -369,6 +369,18 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
             "height",
         )?;
     }
+    if plot.max_width.is_none() {
+        plot.max_width = pick(
+            plots.iter().map(|(path, child)| (path, child.max_width)),
+            "max_width",
+        )?;
+    }
+    if plot.max_height.is_none() {
+        plot.max_height = pick(
+            plots.iter().map(|(path, child)| (path, child.max_height)),
+            "max_height",
+        )?;
+    }
     // The plot's own sharing of a channel wins, and the overlaid plots' sharings of a channel
     // that the plot leaves unset must agree.
     let mut resolve = plot.resolve.take().unwrap_or_default();

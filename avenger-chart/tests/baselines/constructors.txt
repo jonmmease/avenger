@@ -381,7 +381,7 @@ selection_domain.fallback(value, explicit, summary)
   value (positional): Boolean -> explicit; integer -> explicit; float -> explicit; string -> explicit; array -> explicit; struct -> explicit; other -> explicit
   explicit: any constant
   summary: any constant
-layer(chart, id, title, attribution, tools, resolve, width, height, classes, role)
+layer(chart, id, title, attribution, tools, resolve, width, height, classes, role, max_width, max_height)
   id: string
   title: Boolean -> display; Typst markup -> text; title(...)
   attribution: attribution(...)
@@ -391,6 +391,8 @@ layer(chart, id, title, attribution, tools, resolve, width, height, classes, rol
   height: number
   classes: array of string
   role: string
+  max_width: number
+  max_height: number
 hconcat(chart, id, resolve, gap, tracks, parts, horizontal_distribute, vertical_distribute, title, classes, role)
   id: string
   resolve: resolve(...)

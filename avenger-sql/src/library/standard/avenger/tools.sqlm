@@ -15,9 +15,9 @@ CREATE PUBLIC TOOL crosshair(
     OPTIONS (description = 'Whether to draw coordinate readout labels at the plot edges.'),
   format STRING DEFAULT '%.2f' NOT AGGREGATE
     OPTIONS (description = 'The `FORMAT` pattern of the coordinate readouts.'),
-  stroke STRING DEFAULT '#6b7280' NOT AGGREGATE
+  stroke STRING DEFAULT '#7b8494' NOT AGGREGATE
     OPTIONS (description = 'The stroke color of the hover hairlines.'),
-  pinned_stroke STRING DEFAULT '#296bd9' NOT AGGREGATE
+  pinned_stroke STRING DEFAULT '#3b82f6' NOT AGGREGATE
     OPTIONS (description = 'The stroke color of the pinned hairlines.'),
   stroke_width FLOAT64 DEFAULT 1.0 NOT AGGREGATE
     OPTIONS (description = 'The width of the hairlines in pixels.'),
@@ -30,40 +30,84 @@ OPTIONS (
   description = 'Draws hover and click-to-pin hairlines across a plot and writes the active data coordinates to `x` and `y`.'
 )
 BEGIN
+  DECLARE px FLOAT64;
+  DECLARE py FLOAT64;
   DECLARE pinned BOOL DEFAULT FALSE;
+  DECLARE px_lo FLOAT64;
+  DECLARE px_hi FLOAT64;
+  DECLARE py_lo FLOAT64;
+  DECLARE py_hi FLOAT64;
+  DECLARE x_lo FLOAT64;
+  DECLARE x_hi FLOAT64;
+  DECLARE y_lo FLOAT64;
+  DECLARE y_hi FLOAT64;
 
-  SET (x, y, pinned) = (
+  -- Left clicks on the plot since the latest Escape toggle pinning on and off.
+  SET (px, py, pinned, px_lo, px_hi, py_lo, py_hi) = (
     FROM one_row
     |> LEFT JOIN (
-      -- Left clicks on the plot since the latest Escape toggle pinning on and off.
       FROM avenger.events
       |> WHERE pin AND (
         (type = 'click' AND button = 'left'
           AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL)
         OR (type = 'key_press' AND key = 'Escape')
       )
-      |> EXTEND MAX(IF(type = 'key_press', seq, 0)) OVER () AS cleared_at
-      |> WHERE type = 'click' AND seq > cleared_at
-      |> EXTEND
-        ROW_NUMBER() OVER (ORDER BY seq DESC) AS rn,
-        COUNT(*) OVER () AS clicks
-      |> WHERE rn = 1 AND MOD(clicks, 2) = 1
-      |> SELECT inverted.probe.x AS px, inverted.probe.y AS py, TRUE AS is_pinned
+      |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES
+          MIN(seq) AS began,
+          LAST(tap.inverted.probe.x) AS px,
+          LAST(tap.inverted.probe.y) AS py,
+          MOD(COUNT(tap.seq), 2) = 1 AS is_pinned,
+          LAST(tap.domain.probe.x[SAFE_OFFSET(0)]) AS px_lo,
+          LAST(tap.domain.probe.x[SAFE_OFFSET(1)]) AS px_hi,
+          LAST(tap.domain.probe.y[SAFE_OFFSET(0)]) AS py_lo,
+          LAST(tap.domain.probe.y[SAFE_OFFSET(1)]) AS py_hi
+        PATTERN (tap+ | esc)
+        DEFINE
+          tap AS type = 'click',
+          esc AS type = 'key_press'
+      )
+      |> ORDER BY began DESC
+      |> LIMIT 1
+      |> WHERE is_pinned
+      |> SELECT px, py, is_pinned, px_lo, px_hi, py_lo, py_hi
     ) AS p ON TRUE
+    |> SELECT AS STRUCT
+      px,
+      py,
+      IFNULL(is_pinned, FALSE),
+      px_lo,
+      px_hi,
+      py_lo,
+      py_hi
+  );
+
+  -- The latest pointer move over the plot, cleared when the pointer leaves.
+  SET (x, y, x_lo, x_hi, y_lo, y_hi) = (
+    FROM one_row
     |> LEFT JOIN (
-      -- The latest pointer move over the plot, cleared when the pointer leaves.
       FROM avenger.events
       |> WHERE type IN ('cursor_moved', 'cursor_left')
       |> ORDER BY seq DESC
       |> LIMIT 1
       |> WHERE type = 'cursor_moved'
         AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL
-      |> SELECT inverted.probe.x AS hx, inverted.probe.y AS hy
+      |> SELECT
+        inverted.probe.x AS hx,
+        inverted.probe.y AS hy,
+        domain.probe.x[SAFE_OFFSET(0)] AS hx_lo,
+        domain.probe.x[SAFE_OFFSET(1)] AS hx_hi,
+        domain.probe.y[SAFE_OFFSET(0)] AS hy_lo,
+        domain.probe.y[SAFE_OFFSET(1)] AS hy_hi
     ) AS h ON TRUE
     |> SELECT AS STRUCT
-      IF(IFNULL(is_pinned, FALSE), px, hx),
-      IF(IFNULL(is_pinned, FALSE), py, hy),
-      IFNULL(is_pinned, FALSE)
+      IF(pinned, px, hx),
+      IF(pinned, py, hy),
+      IF(pinned, COALESCE(px_lo, hx_lo), hx_lo),
+      IF(pinned, COALESCE(px_hi, hx_hi), hx_hi),
+      IF(pinned, COALESCE(py_lo, hy_lo), hy_lo),
+      IF(pinned, COALESCE(py_hi, hy_hi), hy_hi)
   );
 
   FROM (
@@ -101,28 +145,45 @@ BEGIN
     ) AS hline
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE x IS NOT NULL AND y IS NOT NULL AND axes = 'xy'
+    |> WHERE x IS NOT NULL AND y IS NOT NULL AND axes = 'xy' AND NOT pinned
     |> AGGREGATE mark_symbol(
       x => x,
       y => y,
       size => 36,
-      fill => value(IF(pinned, pinned_stroke, 'white')),
       fill_opacity => 1,
-      stroke => value(IF(pinned, pinned_stroke, stroke)),
+      stroke => value(stroke),
       stroke_width => value(GREATEST(1.5, stroke_width)),
       interactive => FALSE,
       id => 'dot',
+      role => 'crosshair_dot',
     ) AS dot
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE readout AND x IS NOT NULL AND axes IN ('xy', 'x')
-    |> SELECT x, FORMAT(format, x) AS label
-    |> AGGREGATE mark_text(
+    |> WHERE x IS NOT NULL AND y IS NOT NULL AND axes = 'xy' AND pinned
+    |> AGGREGATE mark_symbol(
       x => x,
+      y => y,
+      size => 36,
+      fill => value(pinned_stroke),
+      fill_opacity => 1,
+      stroke => value(pinned_stroke),
+      stroke_width => value(GREATEST(1.5, stroke_width)),
+      interactive => FALSE,
+      id => 'dot_pinned',
+    ) AS dot_pinned
+  ) CROSS JOIN (
+    FROM one_row
+    |> WHERE readout AND x IS NOT NULL AND axes IN ('xy', 'x')
+      AND NOT (CASE WHEN x_hi != x_lo THEN (x - x_lo) / (x_hi - x_lo) > 0.85 ELSE FALSE END)
+    |> SELECT
+      x + IF(IFNULL(x_hi != x_lo, FALSE), (x_hi - x_lo) * 0.012, 0.0) AS lx,
+      FORMAT(format, x) AS label
+    |> AGGREGATE mark_text(
+      x => lx,
       y => value(0.02),
       text => label,
       fill => value(IF(pinned, pinned_stroke, stroke)),
-      align => 'center',
+      align => 'left',
       baseline => 'bottom',
       size => 11,
       interactive => FALSE,
@@ -130,19 +191,58 @@ BEGIN
     ) AS x_label
   ) CROSS JOIN (
     FROM one_row
-    |> WHERE readout AND y IS NOT NULL AND axes IN ('xy', 'y')
-    |> SELECT y, FORMAT(format, y) AS label
+    |> WHERE readout AND x IS NOT NULL AND axes IN ('xy', 'x')
+      AND (CASE WHEN x_hi != x_lo THEN (x - x_lo) / (x_hi - x_lo) > 0.85 ELSE FALSE END)
+    |> SELECT
+      x - (x_hi - x_lo) * 0.012 AS lx,
+      FORMAT(format, x) AS label
     |> AGGREGATE mark_text(
-      x => value(0.02),
-      y => y,
+      x => lx,
+      y => value(0.02),
+      text => label,
+      fill => value(IF(pinned, pinned_stroke, stroke)),
+      align => 'right',
+      baseline => 'bottom',
+      size => 11,
+      interactive => FALSE,
+      id => 'x_label_flip',
+    ) AS x_label_flip
+  ) CROSS JOIN (
+    FROM one_row
+    |> WHERE readout AND y IS NOT NULL AND axes IN ('xy', 'y')
+      AND NOT (CASE WHEN y_hi != y_lo THEN (y - y_lo) / (y_hi - y_lo) > 0.90 ELSE FALSE END)
+    |> SELECT
+      y + IF(IFNULL(y_hi != y_lo, FALSE), (y_hi - y_lo) * 0.015, 0.0) AS ly,
+      FORMAT(format, y) AS label
+    |> AGGREGATE mark_text(
+      x => value(0.015),
+      y => ly,
       text => label,
       fill => value(IF(pinned, pinned_stroke, stroke)),
       align => 'left',
-      baseline => 'middle',
+      baseline => 'bottom',
       size => 11,
       interactive => FALSE,
       id => 'y_label',
     ) AS y_label
+  ) CROSS JOIN (
+    FROM one_row
+    |> WHERE readout AND y IS NOT NULL AND axes IN ('xy', 'y')
+      AND (CASE WHEN y_hi != y_lo THEN (y - y_lo) / (y_hi - y_lo) > 0.90 ELSE FALSE END)
+    |> SELECT
+      y - (y_hi - y_lo) * 0.015 AS ly,
+      FORMAT(format, y) AS label
+    |> AGGREGATE mark_text(
+      x => value(0.015),
+      y => ly,
+      text => label,
+      fill => value(IF(pinned, pinned_stroke, stroke)),
+      align => 'left',
+      baseline => 'top',
+      size => 11,
+      interactive => FALSE,
+      id => 'y_label_flip',
+    ) AS y_label_flip
   )
-  |> SELECT layer(probe, vline, hline, dot, x_label, y_label);
+  |> SELECT layer(probe, vline, hline, dot, dot_pinned, x_label, x_label_flip, y_label, y_label_flip);
 END;

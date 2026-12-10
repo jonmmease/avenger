@@ -308,6 +308,13 @@ message Plot {
   optional float width = 7;
   // The height of the plot's area, in pixels, as for `width`.
   optional float height = 8;
+  // The largest width of the plot's area, in pixels, when `width` is unset. For a guide plot on
+  // the top or bottom without a fixed `width`, caps its length along the host plot (centered by
+  // default, or placed by CSS `align`).
+  optional float max_width = 18;
+  // The largest height of the plot's area, in pixels, when `height` is unset. For a guide plot
+  // on the left or right without a fixed `height`, caps its length along the host plot.
+  optional float max_height = 19;
   // The coordinate system, with its options and the layers that draw into it.
   oneof coord {
     option (avenger.chart.v1.required_oneof) = true;

@@ -125,6 +125,24 @@ mark[type=shape] { stroke: env(background, white); stroke-width: 0.5; }
 /* The median of a box plot, white across its box. */
 mark[roles~=boxplot][role=median] { stroke: white; }
 
+/* The hover center dot of a crosshair matches the chart background so it stays hollow in both
+   light and dark schemes. */
+mark[role=crosshair_dot] { fill: env(background, white); }
+
+/* The playback control spans its host plot up to 480 pixels, centered, and adapts to light and
+   dark color schemes. */
+plot[role=playback] { max-width: 480; }
+mark[roles~=playback][role=track] { stroke: #999ea8; }
+mark[roles~=playback][role=fill] { stroke: #296bd9; }
+mark[roles~=playback][role=ring] { stroke: #296bd9; }
+mark[roles~=playback][role=thumb] { fill: #f7f7fa; stroke: #999ea8; }
+mark[roles~=playback][role=button] { fill: #f7f7fa; stroke: #999ea8; }
+mark[roles~=playback][role=play_active] { fill: #296bd9; stroke: #296bd9; }
+mark[roles~=playback][role=state] { fill: #2c313a; stroke: none; }
+mark[roles~=playback][role=icon] { fill: #2c313a; stroke: none; }
+mark[roles~=playback][role=icon_rule] { stroke: #2c313a; }
+mark[roles~=playback][role=pause_icon] { stroke: white; }
+
 /* The Other group of a lump: gray, whatever the scale's colors. */
 mark > other { color: #bab0ac; }
 mark[type=rect][store] {
@@ -186,6 +204,15 @@ scale[type=nested_band] { padding-inner: 0.5 0.1; padding-outer: 0.2 0; }
    mix the foreground with the background follow env(background) in either scheme. */
 @media (prefers-color-scheme: dark) {
   plot[type=geo] > sphere { fill: #1f2b38; }
+  mark[roles~=playback][role=track] { stroke: #4b5263; }
+  mark[roles~=playback][role=fill] { stroke: #4c8dff; }
+  mark[roles~=playback][role=ring] { stroke: #4c8dff; }
+  mark[roles~=playback][role=thumb] { fill: #2b303a; stroke: #7b8499; }
+  mark[roles~=playback][role=button] { fill: #262a33; stroke: #4b5263; }
+  mark[roles~=playback][role=play_active] { fill: #3b7be6; stroke: #4c8dff; }
+  mark[roles~=playback][role=state] { fill: white; }
+  mark[roles~=playback][role=icon] { fill: #e2e6ee; }
+  mark[roles~=playback][role=icon_rule] { stroke: #e2e6ee; }
 }
 
 /* Forced colors: system colors for backgrounds, texts, guides, the store layer, and focus. */

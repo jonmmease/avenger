@@ -129,6 +129,8 @@ impl Checker<'_> {
         resolve(plot.resolve.as_ref(), path, true)?;
         size(plot.width, &format!("{path}.width"))?;
         size(plot.height, &format!("{path}.height"))?;
+        size(plot.max_width, &format!("{path}.max_width"))?;
+        size(plot.max_height, &format!("{path}.max_height"))?;
         if let Some(attribution) = &plot.attribution {
             let path = format!("{path}.attribution");
             if matches!(

@@ -185,6 +185,16 @@ impl From<TagKey> for Tag {
 /// left or the right.
 const GUIDE_THICKNESS: f32 = 40.0;
 
+/// Where a plot capped by `max-width` or `max-height` stands along its axis: centered by default
+/// (`auto` or `center`), or at the start (`left`) or end (`right`).
+fn plot_align(style: &ComputedStyle) -> Position {
+    match style.keyword(Property::Align) {
+        Some("left") => Position::Start,
+        Some("right") => Position::End,
+        _ => Position::Center,
+    }
+}
+
 /// The side of the host that the guide `guide` stands on, the bottom when its `orient` is unset.
 pub(crate) fn guide_side(guide: &proto::Plot) -> GuideSide {
     let side =
@@ -575,6 +585,25 @@ impl Lowering<'_> {
     /// spans its plot's length.
     fn guide_length(&self, guide: usize) -> Option<f32> {
         self.guide_extent(guide, false)
+    }
+
+    /// The largest length that the view of the guide plot `guide` sets along its side, its
+    /// `max-width` on the top or the bottom and its `max-height` on the left or the right, or
+    /// `None` when unset (`none`).
+    fn guide_max_length(&self, guide: usize) -> Option<f32> {
+        let guide_ref = &self.resolved.tree.plots[guide];
+        let property = match guide_side(guide_ref.plot).is_vertical() {
+            true => Property::MaxHeight,
+            false => Property::MaxWidth,
+        };
+        self.plot_style(&guide_ref.path).number(property)
+    }
+
+    /// Where a guide plot capped by `max-width` or `max-height` stands along its side: centered by
+    /// default (`auto` or `center`), or at the start (`left`) or end (`right`).
+    fn guide_align(&self, guide: usize) -> Position {
+        let guide_ref = &self.resolved.tree.plots[guide];
+        plot_align(self.plot_style(&guide_ref.path))
     }
 
     /// The size that the view of the guide plot `guide` sets across its side when `across`
@@ -1237,9 +1266,15 @@ impl Lowering<'_> {
         let mut leaf = Leaf::new().id(id);
         if let Some(width) = style.number(Property::Width) {
             leaf = leaf.min_width(width).max_width(width);
+        } else if let Some(max_width) = style.number(Property::MaxWidth) {
+            leaf = leaf
+                .max_width(max_width)
+                .place(Direction::Horizontal, Placement::stretch(plot_align(style)));
         }
         if let Some(height) = style.number(Property::Height) {
             leaf = leaf.min_height(height).max_height(height);
+        } else if let Some(max_height) = style.number(Property::MaxHeight) {
+            leaf = leaf.max_height(max_height);
         }
         // A polar plot keeps the shape of the box around its part of the circle. Another plot
         // keeps its computed `aspect-ratio`: a ratio, none for `none`, and for `auto` its natural
@@ -1294,10 +1329,15 @@ impl Lowering<'_> {
             let id = ids.slab(SlabId::Plot(guide));
             ids.nodes.insert(guide_ref.path.clone(), id);
             ids.stacked.insert(guide, (thickness, offset));
-            let slab = Slab::new()
+            let mut slab = Slab::new()
                 .id(id)
                 .min_size(across(side, thickness + offset))
                 .space();
+            if let Some(max_length) = self.guide_max_length(guide) {
+                slab = slab
+                    .max_length(max_length)
+                    .place(Placement::stretch(self.guide_align(guide)));
+            }
             leaf = leaf.slab(layout_side(side), slab);
         }
         // The legends of the scales that the plot owns stand in one stack on each side, and those

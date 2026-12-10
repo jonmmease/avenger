@@ -732,9 +732,10 @@ fn each_standard_module_analyzes_without_errors() {
             "{path}: {:?}",
             analysis.diagnostics
         );
-        // A standard module holds functions only.
+        // Standard modules hold functions or components (including tools), and no constants.
         assert!(
-            (analysis.members.iter()).all(|member| member.kind == MemberKind::Function),
+            (analysis.members.iter())
+                .all(|member| matches!(member.kind, MemberKind::Function | MemberKind::Component)),
             "{path}"
         );
     }
