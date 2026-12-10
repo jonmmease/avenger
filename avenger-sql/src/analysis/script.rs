@@ -4171,10 +4171,21 @@ impl Pass<'_> {
             self.reads.len(),
         );
         let result = plan(self);
-        // The names of an instance's body stay out of the model, and its checks read them.
+        // The names of an instance's body stay out of the model, and its checks read them. The
+        // name of a call of a component in the view of a component of the script stays, once,
+        // since it names one definition in the script's text for every instance.
         let dropped = self.model.names.split_off(names);
         if let Some(instance) = self.instance {
-            (self.instance_names).extend(dropped.into_iter().map(|name| (instance, name)));
+            let script = (self.instances[instance].definition.as_ref())
+                .is_some_and(|component| component.module.is_none());
+            for name in dropped {
+                let call = script && matches!(name.definition, Definition::Component { .. });
+                if call && !(self.model.names.iter()).any(|known| known.range == name.range) {
+                    self.model.names.push(name);
+                } else if !call {
+                    self.instance_names.push((instance, name));
+                }
+            }
         }
         self.model.operators.truncate(operators);
         self.model.calls.truncate(calls);
