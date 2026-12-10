@@ -364,22 +364,22 @@ END;
 
 FROM penguins
 |> WHERE body_mass_g IS NOT NULL
-|> AGGREGATE layer(
-    mark_symbol(
-        x => x(bill_length_mm, scale => scale(zero => FALSE)),
-        y => y(bill_depth_mm, scale => scale(zero => FALSE)),
-        fill => value(IF(body_mass_g >= least, 'steelblue', 'lightgray')),
-    ),
-    value_slider(
-        &least,
-        body_mass_g,
-        step => 100,
-        domain => [2700.0, 6300.0],
-        title => 'Weight at least',
-        readout => TRUE,
-        orient => 'top',
-        id => 'mass',
-    ),
+|> AGGREGATE mark_symbol(
+    x => x(bill_length_mm, scale => scale(zero => FALSE)),
+    y => y(bill_depth_mm, scale => scale(zero => FALSE)),
+    fill => value(IF(body_mass_g >= least, 'steelblue', 'lightgray')),
+    controls => [
+        value_slider(
+            &least,
+            body_mass_g,
+            step => 100,
+            domain => [2700.0, 6300.0],
+            title => 'Weight at least',
+            readout => TRUE,
+            orient => 'top',
+            id => 'mass',
+        ),
+    ],
    ) AS chart
 ```
 
@@ -419,10 +419,10 @@ FROM penguins
 
 Drag on the image to draw a rectangle. Click a rectangle to select it, drag its body to move
 it, drag a handle to resize it, and press the Delete or Backspace key to remove it. The
-rectangles are a component, `box_annotator`, whose `INOUT` target holds them as an array of
+rectangles are a tool, `box_annotator`, whose `INOUT` target holds them as an array of
 structs, so the rest of the script reads them, as the count under the image does.
 
-The component draws on the plot of its host, with `placement = 'plot'`, so its marks stand on
+The tool attaches to its plot through `tools => [...]`, so its marks stand on
 the image's scales and fit none of them. Its body reads the events of its instance: `mark_id` is
 the id of one of its own marks, or `NULL` on the image, and `inverted.rects` is the pointer in
 the scales of its rectangles. One pattern finds each drag and tells what its press was on. The
@@ -436,15 +436,14 @@ by Daniel G., Ed g2s, and CyberShadow, from Wikimedia Commons, under CC BY-SA 3.
 ```{avenger-sql}
 DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
 
--- Rectangles drawn, moved, resized, and deleted on the plot of a layer.
-CREATE TEMP COMPONENT box_annotator(
+-- Rectangles drawn, moved, resized, and deleted on the plot of a mark or layer.
+CREATE TEMP TOOL box_annotator(
     INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
     stroke STRING DEFAULT 'white' NOT AGGREGATE,
     accent STRING DEFAULT 'orange' NOT AGGREGATE,
 ) OPTIONS (
-    placement = 'plot',
     focusable = TRUE,
-    description = 'Rectangles drawn, moved, resized, and deleted on the plot of a layer',
+    description = 'Rectangles drawn, moved, resized, and deleted on a plot',
 )
 BEGIN
     DECLARE selected STRING;
@@ -590,15 +589,13 @@ FROM UNNEST(
     ],
 ) AS file
 |> AGGREGATE vconcat(
-    layer(
-        mark_image(
-            image => file,
-            x => x(0, scale => scale(domain => [0, 800]), axis => FALSE),
-            x2 => 800,
-            y => y(0, scale => scale(domain => [0, 600]), axis => FALSE),
-            y2 => 600,
-        ),
-        box_annotator(&regions, id => 'notes'),
+    mark_image(
+        image => file,
+        x => x(0, scale => scale(domain => [0, 800]), axis => FALSE),
+        x2 => 800,
+        y => y(0, scale => scale(domain => [0, 600]), axis => FALSE),
+        y2 => 600,
+        tools => [box_annotator(&regions, id => 'notes')],
         width => 640,
         height => 480,
     ),
