@@ -99,6 +99,15 @@ impl Pass<'_> {
     /// The selections of a `DECLARE ... SELECTION`, which plans nothing: each name's selection,
     /// with the resolution of its `OPTIONS`.
     pub(super) fn declare_selection(&mut self, declare: &ast::DeclareStmt) -> Vec<StatementPlan> {
+        if self.instance.is_some() {
+            self.report(
+                declare.syntax().text_range(),
+                "a component's body declares no SELECTION: its tools and widgets write a \
+                 selection of the caller, through a target",
+            )
+            .help("give the component an `INOUT name SELECTION` target, and the call `&name`");
+            return Vec::new();
+        }
         if let Some(expr) = declare.expr() {
             self.error(
                 expr.syntax().text_range(),
@@ -139,6 +148,15 @@ impl Pass<'_> {
 
     /// The selection `name`, as the name at `range` of the model, when the script declares one.
     pub(super) fn use_selection(&mut self, name: &str, range: TextRange) -> Option<Selection> {
+        // In a component's body or view, a name reads the instance's names alone.
+        let bound;
+        let name = match self.instance {
+            Some(instance) => {
+                bound = self.instance_variable(instance, name)?;
+                bound.as_str()
+            }
+            None => name,
+        };
         let selection = (self.selections.iter())
             .find(|selection| selection.name.eq_ignore_ascii_case(name))
             .cloned()?;
@@ -169,7 +187,13 @@ impl Pass<'_> {
             self.error(range, not_a_value(&selection.name, scope.clause));
             return None;
         }
-        let without: Vec<String> = excluded.iter().map(|(id, _)| id.clone()).collect();
+        let without: Vec<String> = (excluded.iter())
+            .flat_map(|(id, _)| self.excluded_ids(id))
+            .collect();
+        // The checks after the pass name the writers by their ids, qualified in an instance.
+        let excluded = (excluded.into_iter())
+            .map(|(id, at)| (self.instance_qualified(&id), at))
+            .collect();
         let columns = (scope.columns.iter()).map(|col| col.name.clone()).collect();
         self.read(Read {
             selection: selection.name.clone(),
@@ -178,6 +202,7 @@ impl Pass<'_> {
             restyle: false,
             excluded,
             statement: self.statement,
+            instance: self.instance,
         });
         Some(selected(selection, empty, &without))
     }

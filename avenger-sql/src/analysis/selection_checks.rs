@@ -36,6 +36,9 @@ pub(super) struct Write {
     pub statement: usize,
     /// The range of the call of the mark or of the widget.
     pub mark: TextRange,
+    /// The instance whose body or view holds the mark or widget, so two instances of a component
+    /// with an anonymous mark never deduplicate against each other.
+    pub instance: Option<usize>,
     pub writer: Writer,
 }
 
@@ -94,13 +97,22 @@ pub(super) struct Read {
     /// The ids of `exclude`, each with its range.
     pub excluded: Vec<(String, TextRange)>,
     pub statement: usize,
+    /// The instance whose body or view reads the selection, as the instances of a component plan
+    /// one body.
+    pub instance: Option<usize>,
 }
 
 impl Pass<'_> {
     /// Records `read`, once for its range, as a lifted call plans its arguments again.
     pub(super) fn read(&mut self, read: Read) {
-        let known = (self.selection_reads.iter())
-            .any(|other| other.range == read.range && other.selection == read.selection);
+        if self.defining {
+            return;
+        }
+        let known = (self.selection_reads.iter()).any(|other| {
+            other.range == read.range
+                && other.selection == read.selection
+                && other.instance == read.instance
+        });
         if !known {
             self.selection_reads.push(read);
         }
@@ -112,13 +124,17 @@ impl Pass<'_> {
         match restyled {
             true => {
                 for read in &mut self.selection_reads {
-                    if range.contains_range(read.range) {
+                    if range.contains_range(read.range) && read.instance == self.instance {
                         read.restyle = true;
                         read.columns = None;
                     }
                 }
             }
-            false => (self.selection_reads).retain(|read| !range.contains_range(read.range)),
+            false => {
+                let instance = self.instance;
+                (self.selection_reads)
+                    .retain(|read| !range.contains_range(read.range) || read.instance != instance)
+            }
         }
     }
 
@@ -192,6 +208,7 @@ impl Pass<'_> {
         &mut self,
         list: Option<&ast::ArgList>,
         written: &[Written],
+        generated: Option<&str>,
         range: TextRange,
     ) {
         // A call that lifts draws each channel from a column that the lift names, as it draws
@@ -209,24 +226,33 @@ impl Pass<'_> {
         // of that column covers them.
         let columns: Vec<(String, String)> = (written.iter())
             .map(|channel| {
-                let column =
-                    selection_field(list, &channel.channel).unwrap_or_else(|| column(channel));
+                let column = (selection_field(list, &channel.channel))
+                    .or_else(|| channel.selection_field.clone())
+                    .unwrap_or_else(|| column(channel));
                 (channel.channel.clone(), column)
             })
             .collect();
         for read in &mut self.selection_reads {
-            if read.restyle && read.columns.is_none() && range.contains_range(read.range) {
+            if read.restyle
+                && read.columns.is_none()
+                && range.contains_range(read.range)
+                && read.instance == self.instance
+            {
                 read.columns = Some(columns.iter().map(|(_, column)| column.clone()).collect());
             }
         }
-        if self
-            .selection_writes
-            .iter()
-            .any(|write| write.mark == range)
-        {
+        // The id of the mark (explicit or generated), qualified in an instance. Deduplicate by
+        // `(mark, instance)` so two instances of a component with an anonymous mark each record
+        // their own write.
+        let id = (named(list, "id")
+            .and_then(|expr| string(&expr))
+            .or_else(|| generated.map(str::to_string)))
+        .map(|id| self.instance_qualified(&id));
+        let known = (self.selection_writes.iter())
+            .any(|write| write.mark == range && write.instance == self.instance);
+        if self.defining || known {
             return;
         }
-        let id = named(list, "id").and_then(|expr| string(&expr));
         for select in select_calls(list) {
             let first = (select.arg_list()).and_then(|list| list.arguments().next());
             let Some((selection, _)) = first.and_then(|arg| match arg {
@@ -297,12 +323,27 @@ impl Pass<'_> {
                 }
                 Some(_) => None,
             };
+            // Inside a component body, only selections bound through the instance's targets are in
+            // scope; do not fall back to outer script selections.
+            let bound = match self.instance {
+                Some(instance) => {
+                    let Some(bound) = self.instance_variable(instance, &selection) else {
+                        continue;
+                    };
+                    bound
+                }
+                None => selection.to_string(),
+            };
+            let selection = (self.selections.iter())
+                .find(|declared| declared.name.eq_ignore_ascii_case(&bound))
+                .map_or(bound, |declared| declared.name.clone());
             self.selection_writes.push(Write {
-                selection: selection.to_string(),
+                selection,
                 fields,
                 id: id.clone(),
                 statement: self.statement,
                 mark: range,
+                instance: self.instance,
                 writer: Writer::Tool,
             });
         }
@@ -319,6 +360,7 @@ impl Pass<'_> {
         fname: &str,
         target: Option<(String, TextRange)>,
         column: Option<&Expr>,
+        propagated_field: Option<&str>,
         range: TextRange,
     ) -> Option<String> {
         let own = named(list, "id").and_then(|expr| string(&expr));
@@ -331,9 +373,17 @@ impl Pass<'_> {
         let Some((name, at)) = target else {
             return generated;
         };
-        let selection = (self.selections.iter())
-            .find(|selection| selection.name.eq_ignore_ascii_case(&name))
-            .map(|selection| selection.name.clone());
+        // Inside a component body, resolve targets through the instance's own bindings alone so an
+        // invalid reference to an outer script selection cannot record a bogus write.
+        let bound = match self.instance {
+            Some(instance) => self.instance_variable(instance, &name),
+            None => Some(name.clone()),
+        };
+        let selection = bound.as_deref().and_then(|bound| {
+            (self.selections.iter())
+                .find(|selection| selection.name.eq_ignore_ascii_case(bound))
+                .map(|selection| selection.name.clone())
+        });
         let Some(selection) = selection else {
             // A widget of a variable, once for its range in each instance, as a lifted call plans
             // its arguments again. The id of a widget of an instance is qualified by it, as the
@@ -356,10 +406,13 @@ impl Pass<'_> {
             }
             return generated;
         };
-        let known = (self.selection_writes.iter()).any(|write| write.mark == range);
-        if !known {
+        let id = id.map(|id| self.instance_qualified(&id));
+        let known = (self.selection_writes.iter())
+            .any(|write| write.mark == range && write.instance == self.instance);
+        if !known && !self.defining {
             let field = named(list, "selection_field")
                 .and_then(|field| string(&field))
+                .or_else(|| propagated_field.map(str::to_string))
                 .or_else(|| match column {
                     Some(Expr::Column(column)) => Some(column.name.clone()),
                     _ => None,
@@ -372,6 +425,7 @@ impl Pass<'_> {
                 id,
                 statement: self.statement,
                 mark: range,
+                instance: self.instance,
                 writer: Writer::Widget {
                     fitted: fits && named(list, "domain").is_none(),
                 },
@@ -489,7 +543,12 @@ impl Pass<'_> {
             }
             // A selection that no tool of the script writes has no ids to check.
             for (id, at) in read.excluded.iter().filter(|_| !writers.is_empty()) {
-                let writes_it = (writers.iter()).any(|write| write.id.as_deref() == Some(id));
+                let writes_it = (writers.iter()).any(|write| {
+                    write
+                        .id
+                        .as_deref()
+                        .is_some_and(|owner| self.excludes(id, owner))
+                });
                 if !writes_it {
                     self.error(
                         *at,
@@ -513,8 +572,12 @@ impl Pass<'_> {
                     && query_of(root, write.mark) == pipeline
             };
             for write in writers.iter().filter(filters) {
-                let skipped =
-                    (read.excluded.iter()).any(|(id, _)| write.id.as_deref() == Some(id.as_str()));
+                let skipped = (read.excluded.iter()).any(|(id, _)| {
+                    write
+                        .id
+                        .as_deref()
+                        .is_some_and(|owner| self.excludes(id, owner))
+                });
                 if skipped {
                     continue;
                 }

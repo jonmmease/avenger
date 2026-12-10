@@ -2093,9 +2093,11 @@ impl Pass<'_> {
         let mut patterns = Vec::new();
         let mut text_type = None;
         let mut column = None;
-        // The planned column of a widget, whose name its clause tests, and the name that its
-        // target reads, with its range.
+        // The planned column of a widget, whose name its clause tests, the `selection_field`
+        // propagated from a component/function parameter record, and the name that its target
+        // reads, with its range.
         let mut widget_column = None;
+        let mut widget_selection_field = None;
         let mut widget_target = None;
         // Overlays attached to a mark or a `layer` through `tools => [...]` (SQL `CREATE TOOL`
         // calls) and `controls => [...]` (widgets and SQL `CREATE COMPONENT` calls).
@@ -2567,10 +2569,12 @@ impl Pass<'_> {
             // A mark's channel takes the title and the options of the record of its value, then
             // restyles by selections through a CASE or an IF of them.
             let mut worded = None;
+            let mut field = None;
             let planned = match (planned, mark) {
                 (Some(expr), true) => {
                     let (expr, title) = self.with_record(&value, &channel, expr, fname, arg_scope);
                     worded = title;
+                    field = super::records::planned_selection_field(&expr);
                     self.restyle(expr, value.syntax().text_range())
                 }
                 (planned, _) => planned,
@@ -2589,6 +2593,7 @@ impl Pass<'_> {
                             full: lifting::channel_text(&value, &channel),
                             title: worded
                                 .and_then(|title| lifting::printed_title(&value, &channel, title)),
+                            selection_field: field.clone(),
                             channel,
                         });
                     }
@@ -2599,6 +2604,7 @@ impl Pass<'_> {
                     if widget && param_is(crate::functions::widget::COLUMN) {
                         text_type = self.type_of(&expr, arg_scope);
                         widget_column = Some(expr.clone());
+                        widget_selection_field = self.widget_selection_field(&value, arg_scope);
                     }
                     args.push((named, Arg::Value(expr)));
                     ranges.push(arg_range);
@@ -2610,9 +2616,9 @@ impl Pass<'_> {
         // A mark whose select tool writes clauses owns them by its id, which the call generates
         // when it writes none.
         if function.family == library::Family::Mark {
-            self.mark_keys(list.as_ref(), &written, arg_scope.schema);
-            self.mark_selections(list.as_ref(), &written, range);
             let generated = self.generated_id(list.as_ref(), fname, range);
+            self.mark_keys(list.as_ref(), &written, arg_scope.schema);
+            self.mark_selections(list.as_ref(), &written, generated.as_deref(), range);
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Mark, range);
             let id = generated.as_deref();
             self.event_mark(fname, list.as_ref(), id, &written, arg_scope, range);
@@ -2628,14 +2634,28 @@ impl Pass<'_> {
         // A widget writes clauses that it owns by its id, or sets a variable as the widget of
         // its id, which the call generates when it writes none.
         if function.family == library::Family::Widget {
+            let has_selection_field =
+                super::selection::named(list.as_ref(), "selection_field").is_some();
+            let propagated_field = widget_selection_field.filter(|_| !has_selection_field);
             let generated = self.widget_writes(
                 list.as_ref(),
                 fname,
                 widget_target,
                 widget_column.as_ref(),
+                propagated_field.as_deref(),
                 range,
             );
             self.owner_id(list.as_ref(), generated.as_deref(), Owner::Widget, range);
+            if let Some(field) = propagated_field {
+                if function.param_named("selection_field").is_some() {
+                    args.push((
+                        Some("selection_field".to_string()),
+                        Arg::Value(Expr::Literal(ScalarValue::from(field), None)),
+                    ));
+                    ranges.push(range);
+                    strings.push(None);
+                }
+            }
             if let Some(id) = generated {
                 args.push((
                     Some("id".to_string()),

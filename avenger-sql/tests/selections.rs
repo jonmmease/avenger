@@ -188,6 +188,78 @@ FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
 }
 
 #[tokio::test]
+async fn exclude_skips_the_clauses_of_the_tools_of_an_instance_by_its_id() {
+    // The owner of the clause of a mark of an instance is its id qualified by the instance, as
+    // the renderer writes it (both explicit `mass.bars` and generated `mass.mark_bar_1`).
+    let mass = |owner: &str, low: f64, high: f64| {
+        let ends = Arc::new(datafusion::arrow::array::Float64Array::from(vec![
+            low, high,
+        ]));
+        SelectionState::new(
+            Resolution::Global,
+            vec![Clause::new(owner).condition(Condition::Range {
+                column: "body_mass_g".into(),
+                channel: None,
+                ends,
+                exclude_end: false,
+                cells: None,
+            })],
+        )
+    };
+    let script = |filter: &str| {
+        format!(
+            "DECLARE f SELECTION;
+CREATE TEMP COMPONENT brush_histogram(INOUT sel SELECTION, v FLOAT64)
+BEGIN
+  FROM GROUP ROWS
+  |> AGGREGATE mark_bar(x => bin(v), y => COUNT(*),
+       tools => [select(&sel, type => interval(channels => ['x']))], id => 'bars') AS chart;
+END;
+CREATE TEMP TABLE controls AS (
+  FROM penguins |> AGGREGATE brush_histogram(&f, body_mass_g, id => 'mass') AS chart
+);
+FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
+        )
+    };
+    assert_eq!(
+        value(&script("f"), &[("f", mass("mass.bars", 3000.0, 4000.0))]).await,
+        "161"
+    );
+    for exclude in ["'mass'", "'mass.bars'"] {
+        let skipped = script(&format!("selected(f, exclude => {exclude})"));
+        assert_eq!(
+            value(&skipped, &[("f", mass("mass.bars", 3000.0, 4000.0))]).await,
+            "344",
+            "{exclude}"
+        );
+    }
+    // Anonymous mark with generated id inside component instance is also excluded by instance id.
+    let anon = |filter: &str| {
+        format!(
+            "DECLARE f SELECTION;
+CREATE TEMP COMPONENT brush_histogram(INOUT sel SELECTION, v FLOAT64)
+BEGIN
+  FROM GROUP ROWS
+  |> AGGREGATE mark_bar(x => bin(v), y => COUNT(*),
+       tools => [select(&sel, type => interval(channels => ['x']))]) AS chart;
+END;
+CREATE TEMP TABLE controls AS (
+  FROM penguins |> AGGREGATE brush_histogram(&f, body_mass_g, id => 'mass') AS chart
+);
+FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
+        )
+    };
+    assert_eq!(
+        value(
+            &anon("selected(f, exclude => 'mass')"),
+            &[("f", mass("mass.mark_bar_1", 3000.0, 4000.0))]
+        )
+        .await,
+        "344"
+    );
+}
+
+#[tokio::test]
 async fn a_select_tool_writes_a_selection_that_every_chart_declares() {
     use avenger_chart::proto::{layer_tool::Kind, SelectionResolution};
     let script = |item: &str| {
@@ -609,6 +681,79 @@ FROM penguins
         ))
     );
     assert_eq!(x.selection_field, "");
+}
+
+/// The charts of the column `chart` of `batches`.
+fn chart_column(
+    batches: Vec<datafusion::arrow::record_batch::RecordBatch>,
+) -> Vec<avenger_chart::Chart> {
+    (batches.iter())
+        .flat_map(|batch| {
+            let column = batch.column_by_name("chart").expect("a chart column");
+            avenger_chart::charts_from_arrow(column, avenger_chart::Decode::Auto).unwrap()
+        })
+        .map(Option::unwrap)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_select_tool_over_a_parameter_of_a_function_tests_the_column_of_the_call() {
+    let text = "DECLARE f SELECTION;
+CREATE TEMP AGGREGATE FUNCTION hist(v FLOAT64) AS ((
+  FROM GROUP ROWS
+  |> AGGREGATE mark_bar(x => bin(v), y => COUNT(*),
+       fill => IF(f, value('steelblue'), value('lightgray')),
+       tools => [select(&f, type => interval(channels => ['x']))], id => 'bars')
+));
+FROM penguins |> AGGREGATE hist(body_mass_g) AS controls;
+FROM penguins |> WHERE f |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart";
+    // The brush tests `body_mass_g`, so the read over the rows of `penguins` holds, and so does
+    // the restyle of the bars, whose bins divide the column.
+    assert!(pass::errors(text).is_empty(), "{:?}", pass::errors(text));
+    let analysis = pass::analysis(text);
+    assert_eq!(
+        analysis.selections[0].fields,
+        Some(vec!["body_mass_g".to_string()])
+    );
+    let drawn = text.replace("AS controls", "AS chart").replace(
+        "\nFROM penguins |> WHERE f |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart",
+        "",
+    );
+    let charts = chart_column(pass::run(&drawn).await.unwrap());
+    let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
+        panic!("a plot");
+    };
+    let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+        panic!("a Cartesian plot");
+    };
+    let Some(avenger_chart::proto::cartesian_layer::Mark::Bar(bar)) = &cartesian.layers[0].mark
+    else {
+        panic!("a bar");
+    };
+    // The bars draw the bins of the body's column `v`, and their clauses test the call's column.
+    let x = bar.x.as_ref().unwrap();
+    assert_eq!(
+        x.kind,
+        Some(avenger_chart::proto::encoding::Kind::ScaledField(
+            "v".into()
+        ))
+    );
+    assert_eq!(x.selection_field, "body_mass_g");
+    // A function called over the same column in the script tests it without a selection field.
+    let same = (drawn.replace("hist(v FLOAT64)", "hist(body_mass_g FLOAT64)"))
+        .replace("bin(v)", "bin(body_mass_g)");
+    let charts = chart_column(pass::run(&same).await.unwrap());
+    let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
+        panic!("a plot");
+    };
+    let Some(avenger_chart::proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+        panic!("a Cartesian plot");
+    };
+    let Some(avenger_chart::proto::cartesian_layer::Mark::Bar(bar)) = &cartesian.layers[0].mark
+    else {
+        panic!("a bar");
+    };
+    assert_eq!(bar.x.as_ref().unwrap().selection_field, "");
 }
 
 #[test]

@@ -52,6 +52,11 @@ pub(crate) struct Record {
     /// titles by the column's name.
     title: Option<Expr>,
     options: Vec<RecordOption>,
+    /// The field of the argument's value in a selection: the column's name, or the text of
+    /// another value, which a mark's channel or a widget over the parameter in the body names as
+    /// its `selection_field`, so a select tool or widget in the body tests the caller's column.
+    /// `None` for a constant, and for a record of a column's options.
+    field: Option<String>,
     /// The range of the argument.
     range: TextRange,
     /// Whether a mark's channel took the options.
@@ -121,14 +126,25 @@ impl Pass<'_> {
         }
         let Some((channel, options)) = wrapped.function else {
             if let Some(record) = self.record_of(node, scope) {
-                return Some((planned, record));
+                if self.records[record].field.is_some() {
+                    return Some((planned, record));
+                }
+                // A column record (from `OPTIONS (...)`) carries `field: None`; preserve its
+                // title and column options while attaching the caller's selection field.
+                let carried = self.records[record].clone();
+                let options: Vec<RecordOption> = carried.column_options().cloned().collect();
+                let title = carried
+                    .title
+                    .or_else(|| Some(self.default_title(node, "", &planned)));
+                let next = self.new_record(function, title, options, range, carried.null);
+                self.records[next].field = field_of(&planned);
+                return Some((planned, next));
             }
             let title = self.default_title(node, "", &planned);
             let null = null_value(&planned);
-            return Some((
-                planned.clone(),
-                self.new_record(function, Some(title), Vec::new(), range, null),
-            ));
+            let record = self.new_record(function, Some(title), Vec::new(), range, null);
+            self.records[record].field = field_of(&planned);
+            return Some((planned, record));
         };
         let value = wrapped.value.clone();
         let ranges = option_ranges(node, channel);
@@ -192,7 +208,12 @@ impl Pass<'_> {
             .cloned()
             .collect();
         carried.extend(under);
+        let field = carried_record
+            .as_ref()
+            .and_then(|carried| carried.field.clone())
+            .or_else(|| field_of(&value));
         let record = self.new_record(function, Some(title), carried, range, null);
+        self.records[record].field = field;
         Some((value, record))
     }
 
@@ -311,6 +332,7 @@ impl Pass<'_> {
             function: function.to_string(),
             title,
             options,
+            field: None,
             range,
             taken: false,
             null,
@@ -333,6 +355,7 @@ impl Pass<'_> {
         }
         let same = |a: &Record, b: &Record| {
             a.title == b.title
+                && a.field == b.field
                 && a.null == b.null
                 && a.options.len() == b.options.len()
                 && (a.options.iter().zip(&b.options))
@@ -588,6 +611,7 @@ impl Pass<'_> {
         // A value without a record that a worded call titles, as `AVG(weight)`, takes the
         // worded title alone.
         let mut node = lifting::channel_node(value, channel);
+        let fielded = self.fielded(&node);
         let mut title_only = false;
         let found = loop {
             if let Some(record) = self.record_of(&node, scope) {
@@ -635,6 +659,15 @@ impl Pass<'_> {
         if let Some(title) = record.title {
             options[title_at].get_or_insert(title);
         }
+        // A select tool in the body tests the caller's column, which the rows of the body name
+        // by the parameter.
+        let field_at =
+            (function.options.iter()).position(|option| option.name == "selection_field");
+        if let (Some(name), Some(at), Some(field)) = (fielded, field_at, &record.field) {
+            if !name.eq_ignore_ascii_case(field) {
+                options[at].get_or_insert(Expr::Literal(ScalarValue::from(field.clone()), None));
+            }
+        }
         if !title_only {
             for option in &record.options {
                 match (function.options.iter()).position(|own| own.name == option.name) {
@@ -665,6 +698,39 @@ impl Pass<'_> {
             self.records[root].taken |= !title_only;
         }
         (channel_call(function, inner, options), None)
+    }
+
+    /// The `selection_field` carried by the parameter record of a widget's column argument `value`
+    /// inside a component or SQL function body, when it names a different column than the local
+    /// parameter.
+    pub(super) fn widget_selection_field(
+        &mut self,
+        value: &ast::Expr,
+        scope: Scope,
+    ) -> Option<String> {
+        let name = self.fielded(value)?;
+        let record = self.record_of(value, scope)?;
+        let field = self.records[record].field.as_ref()?;
+        (!name.eq_ignore_ascii_case(field)).then(|| field.clone())
+    }
+
+    /// The name that a selection through a channel whose value is `node` tests in place of the
+    /// field of the value's record, when it tests that field: the value is a bare name, or a
+    /// transform of the library that its first argument titles, as `bin(v)`, over one, and the
+    /// rows of the mark name the column by it.
+    fn fielded(&self, node: &ast::Expr) -> Option<String> {
+        match node {
+            ast::Expr::PathExpr(path) => path.path()?.names()?.pop(),
+            ast::Expr::ParenExpr(paren) => self.fielded(&paren.expr()?),
+            ast::Expr::CallExpr(call) => {
+                let names = call.path()?.names()?;
+                if self.temp_function(&names).is_some() {
+                    return None;
+                }
+                self.fielded(&self.titling_argument(call)?)
+            }
+            _ => None,
+        }
     }
 
     /// Reports the errors of `records`, the records that the arguments of a call made, after the
@@ -701,6 +767,29 @@ impl Pass<'_> {
             )
             .help("the options of an argument reach a mark's channel whose value is the parameter, a column of it, or a call that keeps its scale, as MIN(y)");
         }
+    }
+}
+
+/// The field of `value` in a selection, as an argument of a call of a SQL function gives it: the
+/// column's name, or the text of another value, and `None` for a constant.
+fn field_of(value: &Expr) -> Option<String> {
+    let reads = value
+        .exists(|expr| Ok(matches!(expr, Expr::Column(_))))
+        .unwrap_or(false);
+    reads.then(|| crate::functions::declaration::column_name(value))
+}
+
+/// The `selection_field` of the planned channel `planned` of a mark, when its channel function
+/// sets one to a string.
+pub(super) fn planned_selection_field(planned: &Expr) -> Option<String> {
+    let function = kind::channel_function(planned)?;
+    let Expr::ScalarFunction(call) = planned else {
+        return None;
+    };
+    let at = (function.options.iter()).position(|option| option.name == "selection_field")?;
+    match call.args.get(at + 1)? {
+        Expr::Literal(ScalarValue::Utf8(Some(field)), _) => Some(field.clone()),
+        _ => None,
     }
 }
 

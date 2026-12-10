@@ -50,6 +50,9 @@ pub(crate) struct ComponentParam {
     /// Whether the parameter is a column of the rows of the call, an `IN` parameter without
     /// `NOT AGGREGATE`, which only the view reads, through `GROUP ROWS`.
     pub row: bool,
+    /// Whether the parameter is a selection target, `INOUT name SELECTION`, which names a
+    /// selection of the caller that the body's tools and widgets write and its view reads.
+    pub selection: bool,
     pub ty: DataType,
     /// The value of a call that leaves out an `IN` parameter, which its `DEFAULT` gives.
     pub default: Option<datafusion::logical_expr::Expr>,
@@ -582,21 +585,20 @@ impl super::Pass<'_> {
                 Some(avenger_sql_syntax::SyntaxKind::INOUT_KW) => Mode::InOut,
                 _ => Mode::In,
             };
+            let selection = parameter.param_type().is_some_and(|ty| ty.is_selection());
             let ty = match parameter.param_type() {
-                Some(ast::ParamType::Type(ty))
-                    if ty
-                        .syntax()
-                        .text()
-                        .to_string()
-                        .eq_ignore_ascii_case("SELECTION") =>
-                {
-                    self.error(
+                // The validation reports an `OUT` selection, and a selection without a mode is a
+                // target too, which the caller's selection holds.
+                Some(ast::ParamType::Type(_)) if selection && mode == Mode::In => {
+                    self.report(
                         at,
-                        format!("avenger-sql takes no selection target of a {noun} yet"),
-                    );
+                        "a selection target is INOUT, since the caller's selection holds its clauses",
+                    )
+                    .help(format!("write `INOUT {param_name} SELECTION`"));
                     valid = false;
                     continue;
                 }
+                Some(ast::ParamType::Type(_)) if selection => DataType::Boolean,
                 Some(ast::ParamType::Type(ty)) => match crate::types::arrow_type(&ty) {
                     Ok(ty) => ty,
                     Err(error) => {
@@ -621,7 +623,7 @@ impl super::Pass<'_> {
             };
             // An `IN` parameter without `NOT AGGREGATE` is a column of the rows of the call,
             // which the view reads through `GROUP ROWS`.
-            let row = mode == Mode::In && parameter.aggregate_kw().is_none();
+            let row = mode == Mode::In && parameter.aggregate_kw().is_none() && !selection;
             if let Some(default) = parameter.expr().filter(|_| row) {
                 self.report(
                     default.syntax().text_range(),
@@ -661,6 +663,7 @@ impl super::Pass<'_> {
                 name: param_name,
                 mode,
                 row,
+                selection,
                 ty,
                 default,
             });
@@ -860,7 +863,7 @@ impl super::Pass<'_> {
             return;
         }
         let targets: Vec<String> = params()
-            .filter(|(param, _)| param.mode != Mode::In)
+            .filter(|(param, _)| param.mode != Mode::In && !param.selection)
             .filter_map(|(_, arg)| arg.as_ref())
             .filter_map(|(expr, _)| super::selection::single_name(expr).map(|(name, _)| name))
             .collect();
@@ -1167,6 +1170,25 @@ impl super::Pass<'_> {
                 );
                 continue;
             };
+            // A selection has several writers by design, so its target takes no check of one
+            // writer.
+            if param.selection {
+                let Some(selection) = self.use_selection(&target, at) else {
+                    self.error(
+                        at,
+                        format!(
+                            "the target `{}` of {} {} is a selection, as `&name` after \
+                             `DECLARE name SELECTION`",
+                            param.name,
+                            component.noun(),
+                            component.name
+                        ),
+                    );
+                    continue;
+                };
+                names.push((param.name.clone(), selection.name));
+                continue;
+            }
             let Some(variable) = self.use_variable(&target, at) else {
                 self.error(at, format!("Unrecognized name: {target}"));
                 continue;
@@ -1364,6 +1386,36 @@ impl super::Pass<'_> {
             Some(instance) => format!("{}.{id}", self.instances[instance].id),
             None => id.to_string(),
         }
+    }
+
+    /// The owner id(s) that `exclude` names by `id` in the instance that the pass plans: inside an
+    /// instance, `id` qualified by the instance (e.g. `one.bars` for `bars`); outside an instance,
+    /// the canonical id of the matching instance (if `id` names one, case-insensitively), or `id`
+    /// itself. Runtime selection evaluation matches both exact owner ids and `{instance_id}.{rest}`
+    /// prefixes, so generated mark/widget ids inside an instance are excluded automatically.
+    pub(super) fn excluded_ids(&self, id: &str) -> Vec<String> {
+        if self.instance.is_some() {
+            return vec![self.instance_qualified(id)];
+        }
+        if let Some(instance) = (self.instances.iter()).find(|i| i.id.eq_ignore_ascii_case(id)) {
+            return vec![instance.id.clone()];
+        }
+        vec![id.to_string()]
+    }
+
+    /// Whether the clauses of `owner`, the id of a writer of a selection, are the clauses that
+    /// `exclude` skips by `id`: the writer's own id, or, when `id` names an instance, any writer
+    /// qualified under that instance's id (`"{instance_id}.{rest}"`).
+    pub(super) fn excludes(&self, id: &str, owner: &str) -> bool {
+        if owner.eq_ignore_ascii_case(id) {
+            return true;
+        }
+        let instance = (self.instances.iter()).any(|instance| instance.id.eq_ignore_ascii_case(id));
+        instance
+            && owner.len() > id.len()
+            && owner.is_char_boundary(id.len())
+            && owner[..id.len()].eq_ignore_ascii_case(id)
+            && owner.as_bytes()[id.len()] == b'.'
     }
 
     /// The script variable that `name` names in the body or the view of `instance`: a target's
@@ -1745,6 +1797,10 @@ impl super::Pass<'_> {
         // leaves the caller's scope.
         let arg_scope = scope.arguments();
         let mut columns = Vec::new();
+        // The record of each row argument, which carries its title, its options, and its field
+        // to the marks of the view, as the arguments of a SQL function's call do.
+        let mut records = Vec::new();
+        let mut made = Vec::new();
         for (param, arg) in definition.params.iter().zip(args) {
             if !param.row {
                 continue;
@@ -1752,6 +1808,11 @@ impl super::Pass<'_> {
             // The head reported a row parameter that the call leaves out.
             let (value, _) = arg.as_ref()?;
             let planned = self.expr(value, arg_scope)?;
+            let first = self.records.len();
+            let (planned, record) =
+                self.argument_record(&definition.name, value, planned, arg_scope)?;
+            made.extend((record >= first).then_some(record));
+            records.push((param.name.clone(), record));
             use crate::library::Ty;
             let want = Ty::of_arrow(&param.ty)?;
             let found = self
@@ -1782,6 +1843,7 @@ impl super::Pass<'_> {
         let (prefix, at) = (format!("In {}: ", definition.name), range);
         let saved_instance = self.instance.replace(instance);
         let saved_params = std::mem::replace(&mut self.params, bound);
+        let saved_records = std::mem::replace(&mut self.param_records, records);
         let saved_outers = std::mem::take(&mut self.outers);
         let saved_with = std::mem::take(&mut self.with_names);
         let value = self.with_body_rows(Some(rows), |pass| {
@@ -1817,8 +1879,10 @@ impl super::Pass<'_> {
         });
         self.with_names = saved_with;
         self.outers = saved_outers;
+        self.param_records = saved_records;
         self.params = saved_params;
         self.instance = saved_instance;
+        self.check_records(&made);
         value
     }
 }

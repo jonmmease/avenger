@@ -201,9 +201,24 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "ANY TYPE",
         ),
         (
-            "CREATE TEMP COMPONENT picked(INOUT brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
-            "avenger-sql takes no selection target of a component yet",
-            "INOUT brush SELECTION",
+            "CREATE TEMP COMPONENT picked(brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END".to_string(),
+            "a selection target is INOUT, since the caller's selection holds its clauses",
+            "brush SELECTION",
+        ),
+        (
+            "DECLARE n INT64;\nCREATE TEMP COMPONENT picked(INOUT brush SELECTION) BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT picked(&n) AS chart".to_string(),
+            "the target `brush` of component picked is a selection, as `&name` after `DECLARE name SELECTION`",
+            "n",
+        ),
+        (
+            "CREATE TEMP COMPONENT picked() BEGIN DECLARE own SELECTION; FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\nFROM one_row |> SELECT picked() AS chart".to_string(),
+            "In picked: a component's body declares no SELECTION: its tools and widgets write a selection of the caller, through a target",
+            "picked()",
+        ),
+        (
+            "CREATE TEMP FUNCTION f(brush SELECTION) AS (1)".to_string(),
+            "`SELECTION` is not a type of avenger-sql",
+            "SELECTION",
         ),
         (
             "CREATE TEMP COMPONENT words() BEGIN FROM one_row |> SELECT 'x' AS label; END;\nFROM one_row |> SELECT words() AS chart".to_string(),
@@ -912,5 +927,224 @@ fn lift_preserves_sql_tools_on_lifted_marks() {
         "lifted script errors: {:?}\n{}",
         reanalyzed.diagnostics,
         lifted.text
+    );
+}
+
+/// A histogram whose brush writes the selection of its caller through the column of its call.
+const BRUSH_HISTOGRAM: &str = "CREATE TEMP COMPONENT brush_histogram(
+    INOUT sel SELECTION,
+    v FLOAT64,
+    maxbins INT64 DEFAULT 20 NOT AGGREGATE,
+)
+BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_bar(
+        x => bin(v, maxbins => maxbins), y => COUNT(*),
+        tools => [select(&sel, type => interval(channels => ['x']))],
+        id => 'bars') AS chart;
+END;";
+
+/// Two histograms on the selection `f`, and a scatter plot of the rows that `f` selects, read
+/// as `filter`.
+fn brushed_histograms(filter: &str) -> String {
+    format!(
+        "DECLARE f SELECTION;\n{BRUSH_HISTOGRAM}\n\
+         FROM penguins\n\
+         |> AGGREGATE vconcat(\n\
+              brush_histogram(&f, body_mass_g, id => 'mass'),\n\
+              brush_histogram(&f, flipper_length_mm, id => 'flipper')\n\
+            ) AS controls;\n\
+         FROM penguins |> WHERE {filter} |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart"
+    )
+}
+
+#[tokio::test]
+async fn the_instances_of_a_component_write_the_selection_of_their_target_through_the_columns_of_their_calls(
+) {
+    let text = brushed_histograms("f");
+    let analysis = pass::analysis(&text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert_eq!(
+        analysis.selections[0].fields,
+        Some(vec![
+            "body_mass_g".to_string(),
+            "flipper_length_mm".to_string()
+        ])
+    );
+    // The bars of each instance draw the bins of the body's `v`, and their brush writes `f`
+    // through the column of the call.
+    let drawn = text.replace("AS controls", "AS chart").replace(
+        "\nFROM penguins |> WHERE f |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart",
+        "",
+    );
+    let controls = chart(&drawn).await;
+    let resolved = controls.resolve();
+    let layers: Vec<(String, String, String)> = (resolved.tree.layers.iter())
+        .filter(|layer| !layer.identity.name().starts_with("root"))
+        .map(|layer| {
+            let x = layer
+                .mark
+                .encoding(avenger_chart::proto::Channel::X)
+                .expect("an x");
+            let selection = (layer.layer.tools().iter())
+                .find_map(|tool| match &tool.kind {
+                    Some(avenger_chart::proto::layer_tool::Kind::Select(select)) => {
+                        Some(select.selection.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            (layer.identity.name(), selection, x.selection_field.clone())
+        })
+        .collect();
+    assert_eq!(
+        layers,
+        [
+            (
+                "mass.bars".to_string(),
+                "f".to_string(),
+                "body_mass_g".to_string()
+            ),
+            (
+                "flipper.bars".to_string(),
+                "f".to_string(),
+                "flipper_length_mm".to_string()
+            ),
+        ]
+    );
+    // `exclude` names an instance, whose tools it skips, or the mark of an instance by its
+    // qualified id.
+    for exclude in ["'mass'", "'MASS'", "'mass.bars'", "['mass', 'flipper']"] {
+        let text = brushed_histograms(&format!("selected(f, exclude => {exclude})"));
+        assert!(
+            pass::errors(&text).is_empty(),
+            "{exclude}: {:?}",
+            pass::errors(&text)
+        );
+    }
+    let text = brushed_histograms("selected(f, exclude => 'bars')");
+    assert_eq!(
+        pass::errors(&text),
+        [(
+            "`bars` is not the `id` of a mark whose select tool writes `f`, or of a widget that writes it, which `exclude` names".to_string(),
+            "'bars'".to_string()
+        )]
+    );
+}
+
+#[test]
+fn a_restyle_by_a_selection_of_two_columns_in_the_view_of_a_component_is_an_error() {
+    let restyled = BRUSH_HISTOGRAM.replace(
+        "y => COUNT(*),",
+        "y => COUNT(*), fill => IF(sel, value('steelblue'), value('lightgray')),",
+    );
+    let text = brushed_histograms("f").replace(BRUSH_HISTOGRAM, &restyled);
+    let errors = pass::errors(&text);
+    for column in ["body_mass_g", "flipper_length_mm"] {
+        assert!(
+            (errors.iter()).any(|(message, _)| message.contains(&format!(
+                "`f` tests `{column}`, which the items of this mark lack"
+            ))),
+            "{errors:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn anonymous_marks_and_column_options_and_widgets_in_components_propagate_selection_fields() {
+    // 1) Two instances of a component with an anonymous mark (no explicit `id =>`) each record
+    //    their own selection field instead of deduplicating against the first instance.
+    let anon = "DECLARE f SELECTION;
+CREATE TEMP COMPONENT anon_hist(INOUT sel SELECTION, v FLOAT64) BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_bar(
+        x => bin(v), y => COUNT(*),
+        tools => [select(&sel, type => interval(channels => ['x']))]) AS chart;
+END;
+FROM penguins
+|> AGGREGATE vconcat(
+    anon_hist(&f, body_mass_g, id => 'mass'),
+    anon_hist(&f, flipper_length_mm, id => 'flipper'),
+) AS controls;
+FROM penguins |> WHERE selected(f, exclude => 'mass') |> AGGREGATE COUNT(*) AS n";
+    let analysis = pass::analysis(anon);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert_eq!(
+        analysis.selections[0].fields,
+        Some(vec![
+            "body_mass_g".to_string(),
+            "flipper_length_mm".to_string()
+        ])
+    );
+
+    // 2) A column with OPTIONS (...) passed to a component retains its `selection_field`.
+    let with_opts = "DECLARE f SELECTION;
+CREATE TEMP TABLE p (body_mass_g FLOAT64 OPTIONS (title = 'Mass (g)')) AS (
+    FROM penguins
+    |> SELECT body_mass_g
+);
+CREATE TEMP COMPONENT hist(INOUT sel SELECTION, v FLOAT64) BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_bar(
+        x => bin(v), y => COUNT(*),
+        tools => [select(&sel, type => interval(channels => ['x']))],
+        id => 'bars') AS chart;
+END;
+FROM p |> AGGREGATE hist(&f, body_mass_g, id => 'm') AS controls;
+FROM p |> WHERE f |> AGGREGATE COUNT(*) AS n";
+    let analysis = pass::analysis(with_opts);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert_eq!(
+        analysis.selections[0].fields,
+        Some(vec!["body_mass_g".to_string()])
+    );
+
+    // 3) A widget over a row parameter inside a component propagates `selection_field`.
+    let with_widget = "DECLARE f SELECTION;
+CREATE TEMP COMPONENT range_ctl(INOUT sel SELECTION, v FLOAT64) BEGIN
+    FROM GROUP ROWS |> AGGREGATE range_slider(&sel, v) AS chart;
+END;
+FROM penguins |> AGGREGATE range_ctl(&f, body_mass_g, id => 'm') AS controls;
+FROM penguins |> WHERE f |> AGGREGATE COUNT(*) AS n";
+    let analysis = pass::analysis(with_widget);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert_eq!(
+        analysis.selections[0].fields,
+        Some(vec!["body_mass_g".to_string()])
+    );
+
+    // 4) An invalid component body referencing an outer script selection does not record a bogus
+    //    write that poisons the script's reads of that selection.
+    let invalid_outer = "DECLARE outer_sel SELECTION;
+CREATE TEMP COMPONENT bad(v FLOAT64) BEGIN
+    FROM GROUP ROWS
+    |> AGGREGATE mark_bar(
+        x => bin(v), y => COUNT(*),
+        tools => [select(&outer_sel, type => interval(channels => ['x']))],
+        id => 'bars') AS chart;
+END;
+FROM penguins |> AGGREGATE bad(body_mass_g) AS controls;
+FROM one_row |> WHERE outer_sel |> AGGREGATE COUNT(*) AS n";
+    let analysis = pass::analysis(invalid_outer);
+    assert!(
+        analysis.selections[0].fields == Some(Vec::new()),
+        "bogus write leaked into outer_sel: {:?}",
+        analysis.selections[0].fields
     );
 }
