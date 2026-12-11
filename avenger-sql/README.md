@@ -144,15 +144,16 @@ A constructor builds an option of a chart, and only an argument of a chart funct
 
 ## Widgets
 
-The widget functions of avenger-chart's `functions` feature are aggregates too: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` build the chart of a widget. A widget of a selection writes a clause of the selection over a column, as a select tool of a mark does, and a widget of a variable sets the variable.
+The widget functions of avenger-chart's `functions` feature are aggregates in `avenger.controls`: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` build the chart of a widget. A widget of a selection writes a clause of the selection over a column, as a select tool (`avenger.tools.select`) of a mark does, and a widget of a variable sets the variable.
 
 ```sql
 DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
 
 FROM penguins
 |> AGGREGATE vconcat(
-    range_slider(f, body_mass_g, id => 'mass'),
-    checkboxes(f, species, id => 'kinds'),
+    range_slider(&f, body_mass_g, id => 'mass'),
+    checkboxes(&f, species, id => 'kinds'),
    ) AS controls;
 
 FROM penguins
@@ -164,7 +165,7 @@ FROM penguins
 - Without `domain`, a widget fits its domain to the rows of its `AGGREGATE`: the aggregate summarizes the column, the least and the greatest value for a slider or a range slider and the distinct values for a radio group or a check box list, without nulls. `zero`, `nice`, `pin`, `domain_empty`, and `sort` take what they take in `scale(...)`. A list is an explicit domain, and `domain(summary => ...)` a summary of constants.
 - The widget's clause tests the name of its column, or its `selection_field`, which a column that is another expression needs. The analysis records the widget as a writer of its selection, so the checks of selections cover it: the fields of the selection, the ids of `exclude`, and the warning of a widget that fits its domain to rows that its own selection filters.
 - A widget's `id` is its id in its chart, and a call without one takes a generated id, as a mark with a select tool does. The id owns the clause of the widget, as the id of a mark or of a layer owns the clauses of its select tools, and a stylesheet selects each part by its id. So the analysis reports, over the whole script, a widget whose id a mark, a `layer`, or another composition has, at the later call. A widget draws in one place of its chart, which the chart's validation checks when a composition builds it. A chart update keeps the clause of a widget whose id the new chart still holds, so a widget keeps its value when its own query runs again.
-- A widget of a variable takes a column, to whose values it fits its domain, or a `domain`, and a `checkbox` takes its target alone, as in `slider(min_hp, horsepower)`, `slider(bins, domain => [5, 50], step => 5)`, and `checkbox(show_trend)`. The type of the variable is the type of the value of the kind: the type of the domain for a `slider` and a `radio`, `STRUCT<low T, high T>` for a `range_slider`, `ARRAY<T>` for `checkboxes`, and `BOOL` for a `checkbox`. The analysis passes the variable to the function with its placeholder, so the chart of each run declares the variable in `Chart.variables` with the value that the run binds. The aggregate summarizes the column in the Arrow type of the variable's values.
+- A widget of a variable takes a column, to whose values it fits its domain, or a `domain`, and a `checkbox` takes its target alone, as in `slider(&min_hp, horsepower)`, `slider(&bins, domain => [5, 50], step => 5)`, and `checkbox(&show_trend)`. The type of the variable is the type of the value of the kind: the type of the domain for a `slider` and a `radio`, `STRUCT<low T, high T>` for a `range_slider`, `ARRAY<T>` for `checkboxes`, and `BOOL` for a `checkbox`. The analysis passes the variable to the function with its placeholder, so the chart of each run declares the variable in `Chart.variables` with the value that the run binds. The aggregate summarizes the column in the Arrow type of the variable's values.
 - The variable of a widget starts from its `DEFAULT`. The analysis reports, over the whole script, a `SET` of the variable, a second widget of another id on it, and a missing `DEFAULT` for a widget other than a `radio`, so a widget in one statement or one Quarto cell checks every other. `Analysis::widget_variables` names the variables that the widgets of a script set, with their types.
 - A mark with a select tool or a widget that gives no `id` takes a generated id: its function's name and its number among such calls of the whole script. A host that runs one statement of a script, as one cell of a Quarto document runs, plans it from the analysis of the whole script, so a call has one id in every run.
 - A host follows a widget of a variable by a run of the graph of its charts with the widget's value, as avenger-sql-project's `ChartQuery::chart_graph_of` builds the graph: a window keeps the live graph, and a page runs the baked one. The value takes the place of the variable's `DEFAULT`, so each later `SET` and `DEFAULT` that reads the variable is computed from it. A graph takes no value of a variable that no widget of the script sets, and no value of another type than its variable, which no run casts: `analysis::variable_value` is that rule, and `analysis::widget_value` reads the value of a widget from a chart's change. `PlannedQuery::variable_reads` names the variables that the rows of a query depend on, directly or through a `SET` or a `DEFAULT`, where the target of a widget is no read, so a host runs a query again only when a widget sets one of them. The overrides of `Analysis::planned_query` give a variable a value as a debugger does, in place of its `DECLARE` and of each of its `SET`s.
@@ -188,7 +189,7 @@ FROM one_row
 | --- | --- | --- |
 | `seq` | `INT64` | The place of the event among the events, from 1 |
 | `ts` | `TIMESTAMP` | The time of the event |
-| `type` | `STRING` | `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, or `double_click`, or `set` in a row of a variable |
+| `type` | `STRING` | `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, or `blur`, or `set` in a row of a variable |
 | `button` | `STRING` | The button of a press, a release, or a click |
 | `key` | `STRING` | The key of a key event |
 | `shift`, `alt`, `ctrl`, `meta` | `BOOL` | Whether the modifier key is down |
@@ -198,9 +199,10 @@ FROM one_row
 | `mark_type` | `STRING` | The name of the mark function that drew the instance under the pointer, as `mark_symbol` |
 | `mark_role` | `STRING` | The roles from the root of the chart down to the mark under the pointer, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role |
 | `instance` | `INT64` | The index of the instance under the pointer among the instances of its mark |
+| `focused` | `STRING` | The `id` of the focusable component instance or of the widget that has the keyboard focus before the event, or after the move in a row of the type `focus` or `blur`, or `NULL` |
 | `variable` | `STRING` | The name of the variable that a row of the type `set` gives a new value, as "The rows of a variable" describes |
 
-A mark with an `id` has a field of its name in two struct columns of the table, `keys` and `inverted`, and a facet with an `id` has one in the struct column `facet`:
+A mark with an `id` has a field of its name in three struct columns of the table, `keys`, `inverted`, and `domain`, and a facet with an `id` has one in the struct column `facet`:
 
 ```sql
 FROM penguins
@@ -217,8 +219,9 @@ FROM avenger.events
 
 - `keys.dots` is a struct of the keys of the mark `dots`, with the names and the types of their columns. It is set in the rows of an event on an instance of the mark, and `NULL` in the others, so one field of `keys` at most is set in a row, and `mark_id` tells which. A mark without keys has no field in `keys`.
 - `inverted.dots` is a struct of the position of the pointer through the scales of the mark, with a field for each dimension of its coordinate system: `x` and `y`, `theta` and `radius`, or `longitude` and `latitude`. It is set in the rows of an event in a plot that draws the mark, on an instance or not. A field is a `FLOAT64` for a channel of a numeric column, also behind a bin or an aggregate, a `TIMESTAMP` for a channel of a date, and the type of the column for another. A channel that the mark call does not write is a `FLOAT64`.
+- `domain.dots` is a struct of the domains of the scales of the positions of the mark, with a field for each dimension, an `ARRAY` of the type of its field in `inverted`, as `[32.1, 59.6]` for a numeric scale and the categories of a band scale. It is set in the rows of an event in a plot that draws the mark, and in a key row while the instance of the mark has the keyboard focus. A navigation changes the domain from the row after the input that moves it. A dimension without a scale, as a position of a map, is `NULL`.
 - In a statement, a struct column has a field for each mark or facet that the statement names in it, in a path such as `keys.dots`, `e.keys.dots.species` behind a range variable or a variable of a pattern, or `keys.dots.*`. A statement that names no mark or facet in a column does not have the column. So the columns of a temporary table are those of its own statement: a statement that reads the table reads the fields that the query of the table names. An `id` that is no identifier takes backticks, as `` keys.`my-mark` ``.
-- `facet.panels` is a struct of the key of the facet `panels`, a `facet_row`, a `facet_column`, or a `facet_wrap` call with an `id`: one field, with the name and the type of the column of the key. It is set in the rows of an event in a plot of a panel of the facet, so a plot under a row facet and a column facet sets a field of each. A facet without an `id` has no field. A name in `facet` that is the `id` of a mark is an error, since the fields of a mark are in `keys` and `inverted`.
+- `facet.panels` is a struct of the key of the facet `panels`, a `facet_row`, a `facet_column`, or a `facet_wrap` call with an `id`: one field, with the name and the type of the column of the key. It is set in the rows of an event in a plot of a panel of the facet, so a plot under a row facet and a column facet sets a field of each. A facet without an `id` has no field. A name in `facet` that is the `id` of a mark is an error, since the fields of a mark are in `keys`, `inverted`, and `domain`.
 - The marks and the facets of a read are those of the other statements of the script, above the read or below it. Two marks of one `id` have one field when their keys and their coordinate systems are the same, and are an error at a path that names the `id` otherwise. So are two facets of one `id` whose keys differ in name or in type. A statement with an error gives a read no mark and no facet, and a read that names one of them has an error that says so. Two ids that differ only in case are an error at such a path too, since the name of a field ignores case.
 - The log holds the keys and the positions as text, as Arrow casts each value, since the keys and the positions of two marks differ in number and in type. The plan of a read casts the text of each field back to its type, and a text that the type does not read gives `NULL`. A key of a type that no text casts to keeps its text. `Analysis::event_marks` and `Analysis::event_facets` hold the marks and the facets of a script with an `id`, with the types of their fields, and `Analysis::event_reads` the ranges of its reads of the table.
 

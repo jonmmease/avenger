@@ -112,7 +112,7 @@ pub struct MarkCall {
     /// The options of the call's plot, which hold the tools that the call declares until `bind`
     /// places them.
     plot: Builder<proto::Plot>,
-    /// The options of the call's layer: its id, its classes, and its keys.
+    /// The options of the call's layer: its id, classes, keys, role, and interactivity.
     layer_options: Builder<proto::CartesianLayer>,
     columns: Vec<String>,
     selections: Vec<(String, proto::SelectionResolution)>,
@@ -311,7 +311,8 @@ impl MarkCall {
     }
 
     /// The template of the call, after the checks of the rules of its mark: a geo mark has
-    /// `coord`, each required channel has an argument, and a channel reads a column.
+    /// `coord`, and each required channel has an argument. A call whose channels read no column
+    /// draws one instance for each row of its table, which holds no column.
     pub fn bind(mut self) -> Result<MarkTemplate, ArgError> {
         let mark = self.mark;
         let name = mark.name;
@@ -326,11 +327,6 @@ impl MarkCall {
             return Err(ArgError::mark(format!(
                 "{name}() needs a value for `{}`",
                 declared.name
-            )));
-        }
-        if self.columns.is_empty() {
-            return Err(ArgError::mark(format!(
-                "{name}() needs a channel that reads a column"
             )));
         }
         let (mut plot, plot_parts) = self.plot.into_parts();
@@ -355,6 +351,7 @@ impl MarkCall {
             classes,
             keys,
             role,
+            interactive,
             ..
         } = layer_options;
         let parts = self.parts;
@@ -366,6 +363,7 @@ impl MarkCall {
                     classes,
                     keys,
                     role,
+                    interactive,
                     tools,
                     ..Default::default()
                 },
@@ -378,6 +376,7 @@ impl MarkCall {
                     classes,
                     keys,
                     role,
+                    interactive,
                     tools,
                     ..Default::default()
                 },
@@ -390,6 +389,7 @@ impl MarkCall {
                     classes,
                     keys,
                     role,
+                    interactive,
                     tools,
                     ..Default::default()
                 },
@@ -563,6 +563,8 @@ impl MarkTemplate {
             plot.message.tools = own.tools;
             plot.message.width = own.width;
             plot.message.height = own.height;
+            plot.message.max_width = own.max_width;
+            plot.message.max_height = own.max_height;
         }
         let selections = (self.selections.iter())
             .map(|(name, resolution)| proto::Selection::new(name.as_str(), *resolution));

@@ -148,6 +148,9 @@ pub struct PlotRef<'a> {
     pub layers: std::ops::Range<usize>,
     /// The concats and the wraps above the plot, from the root.
     pub(crate) ancestors: Vec<Ancestor<'a>>,
+    /// For a guide, the position of its host in the plots of the tree, the plot whose guide area
+    /// it draws in, as `Plot.guides` of the format describes.
+    pub host: Option<usize>,
 }
 
 /// A facet around a plot: a concat or a wrap above the plot that has a facet and an `id`.
@@ -366,6 +369,102 @@ impl<'a> Walk<'a> {
         Ok(partition)
     }
 
+    /// Visits `plot` at `path`, whose identities take the path `place`, with the partition of its
+    /// ancestors, and `host`, the position of the plot whose guide area it draws in for a guide,
+    /// and returns the partitions of its layers.
+    fn plot(
+        &mut self,
+        plot: &'a proto::Plot,
+        path: String,
+        place: String,
+        inherited: &BTreeMap<String, ArrayRef>,
+        host: Option<usize>,
+    ) -> Result<Vec<BTreeMap<String, ArrayRef>>> {
+        let own = self.add(inherited, &plot.partition, &path)?;
+        let kind = CoordKind::of(plot).expect("a valid plot has a coordinate system");
+        let index = self.tree.plots.len();
+        let start = self.tree.layers.len();
+        let coord = kind.field();
+        for (position, widget) in plot.widgets.iter().enumerate() {
+            self.tree.widgets.push(WidgetRef {
+                site: WidgetSite::Plot(index),
+                index: position,
+                path: format!("{path}.widgets[{position}]"),
+                widget,
+            });
+        }
+        let mut leaves = Vec::new();
+        for (position, layer) in LayerRef::of(plot).into_iter().enumerate() {
+            let layer_path = format!("{path}.{coord}.layers[{position}]");
+            let partition = self.add(&own, layer.partition(), &layer_path)?;
+            let scope_path = layer.scope_path();
+            let identity = Identity {
+                id: match (layer.id(), scope_path.as_str()) {
+                    ("", _) => Id::Path(format!("{place}.{coord}.layers[{position}]")),
+                    (id, "") => Id::Given(id.to_string()),
+                    (id, scopes) => Id::Given(format!("{scopes}.{id}")),
+                },
+                partition: partition.clone(),
+            };
+            leaves.push(partition.clone());
+            let ancestors = self.ancestors.iter().map(|ancestor| match ancestor.node {
+                Node::Concat(concat) => concat.role.as_str(),
+                Node::Wrap(wrap) => wrap.role.as_str(),
+                _ => "",
+            });
+            let roles = (ancestors.chain([plot.role.as_str()]))
+                .chain(layer.overlay_roles().iter().map(String::as_str))
+                .chain([layer.role()])
+                .filter(|role| !role.is_empty())
+                .map(str::to_string)
+                .collect();
+            self.tree.layers.push(Layer {
+                path: layer_path,
+                layer,
+                mark: layer.mark().expect("a valid layer has a mark"),
+                table: self
+                    .chart
+                    .table(layer.table().expect("a valid layer has a table")),
+                plot: index,
+                position,
+                identity,
+                partition,
+                roles,
+            });
+        }
+        let partition = common(&leaves).unwrap_or(own);
+        self.tree.partitions.insert(path.clone(), partition.clone());
+        let identity = Identity {
+            id: match plot.id.as_str() {
+                "" => Id::Path(place.clone()),
+                id => Id::Given(id.to_string()),
+            },
+            partition: partition.clone(),
+        };
+        self.tree.plots.push(PlotRef {
+            name: identity.name(),
+            path: path.clone(),
+            plot,
+            kind,
+            identity,
+            partition: partition.clone(),
+            layers: start..self.tree.layers.len(),
+            ancestors: self.ancestors.clone(),
+            host,
+        });
+        // A guide is a plot of its own in the guide area of its host.
+        for (position, guide) in plot.guides.iter().enumerate() {
+            self.plot(
+                guide,
+                format!("{path}.guides[{position}]"),
+                format!("{place}.guides[{position}]"),
+                &partition,
+                Some(index),
+            )?;
+        }
+        Ok(leaves)
+    }
+
     /// Visits `node` at `path`, whose identities take the path `place`, with the partition of its
     /// ancestors, and returns the partitions of the layers and the empty cells below it.
     fn node(
@@ -376,80 +475,13 @@ impl<'a> Walk<'a> {
         inherited: &BTreeMap<String, ArrayRef>,
     ) -> Result<Vec<BTreeMap<String, ArrayRef>>> {
         match node.node.as_ref().expect("a valid node has a kind") {
-            Node::Plot(plot) => {
-                let path = format!("{path}.plot");
-                let place = format!("{place}.plot");
-                let own = self.add(inherited, &plot.partition, &path)?;
-                let kind = CoordKind::of(plot).expect("a valid plot has a coordinate system");
-                let index = self.tree.plots.len();
-                let start = self.tree.layers.len();
-                let coord = kind.field();
-                for (position, widget) in plot.widgets.iter().enumerate() {
-                    self.tree.widgets.push(WidgetRef {
-                        site: WidgetSite::Plot(index),
-                        index: position,
-                        path: format!("{path}.widgets[{position}]"),
-                        widget,
-                    });
-                }
-                let mut leaves = Vec::new();
-                for (position, layer) in LayerRef::of(plot).into_iter().enumerate() {
-                    let layer_path = format!("{path}.{coord}.layers[{position}]");
-                    let partition = self.add(&own, layer.partition(), &layer_path)?;
-                    let identity = Identity {
-                        id: match layer.id() {
-                            "" => Id::Path(format!("{place}.{coord}.layers[{position}]")),
-                            id => Id::Given(id.to_string()),
-                        },
-                        partition: partition.clone(),
-                    };
-                    leaves.push(partition.clone());
-                    let ancestors = self.ancestors.iter().map(|ancestor| match ancestor.node {
-                        Node::Concat(concat) => concat.role.as_str(),
-                        Node::Wrap(wrap) => wrap.role.as_str(),
-                        _ => "",
-                    });
-                    let roles = (ancestors.chain([plot.role.as_str()]))
-                        .chain(layer.overlay_roles().iter().map(String::as_str))
-                        .chain([layer.role()])
-                        .filter(|role| !role.is_empty())
-                        .map(str::to_string)
-                        .collect();
-                    self.tree.layers.push(Layer {
-                        path: layer_path,
-                        layer,
-                        mark: layer.mark().expect("a valid layer has a mark"),
-                        table: self
-                            .chart
-                            .table(layer.table().expect("a valid layer has a table")),
-                        plot: index,
-                        position,
-                        identity,
-                        partition,
-                        roles,
-                    });
-                }
-                let partition = common(&leaves).unwrap_or(own);
-                self.tree.partitions.insert(path.clone(), partition.clone());
-                let identity = Identity {
-                    id: match plot.id.as_str() {
-                        "" => Id::Path(place),
-                        id => Id::Given(id.to_string()),
-                    },
-                    partition: partition.clone(),
-                };
-                self.tree.plots.push(PlotRef {
-                    name: identity.name(),
-                    path,
-                    plot,
-                    kind,
-                    identity,
-                    partition,
-                    layers: start..self.tree.layers.len(),
-                    ancestors: self.ancestors.clone(),
-                });
-                Ok(leaves)
-            }
+            Node::Plot(plot) => self.plot(
+                plot,
+                format!("{path}.plot"),
+                format!("{place}.plot"),
+                inherited,
+                None,
+            ),
             Node::Empty(empty) => {
                 let path = format!("{path}.empty");
                 let partition = self.add(inherited, &empty.partition, &path)?;
@@ -615,7 +647,14 @@ pub fn scale_channel(channel: Channel) -> Channel {
 /// shares it among its layers, then its outermost ancestor up to which each ancestor shares it
 /// among its children. An inner independent rule therefore wins over an outer shared rule.
 fn scope<'a>(tree: &'a Tree, layer: &'a Layer, channel: Channel) -> &'a str {
-    let plot = &tree.plots[layer.plot];
+    let mut plot = &tree.plots[layer.plot];
+    // A guide's positions are its own, and its other channels go through the scales of its host.
+    if let Some(host) = plot.host {
+        if is_position(channel) {
+            return &plot.path;
+        }
+        plot = &tree.plots[host];
+    }
     if rule(plot.plot.resolve.as_ref(), channel).unwrap_or(Sharing::Shared) != Sharing::Shared {
         return &layer.path;
     }
@@ -627,6 +666,14 @@ fn scope<'a>(tree: &'a Tree, layer: &'a Layer, channel: Channel) -> &'a str {
         scope = &ancestor.path;
     }
     scope
+}
+
+/// Whether the values of `layer` in `channel` take part in the domain of its scale: not for a
+/// layer that fits no scale, and not for a channel of a guide that goes through the scale of its
+/// host, whose marks fit none of the host's scales.
+fn fits_scale(tree: &Tree, layer: &Layer, channel: Channel) -> bool {
+    let guide = tree.plots[layer.plot].host.is_some();
+    !layer.layer.fits_no_scale() && (!guide || is_position(channel))
 }
 
 /// The innermost node that holds the nodes at `a` and `b`, by their paths.
@@ -666,6 +713,15 @@ pub struct ScaleGroup {
 }
 
 impl ScaleGroup {
+    /// The first member whose values take part in the domain of the scale, whose layer chooses
+    /// what the scale's kind and its guide follow: a layer that fits no scale never leads a group
+    /// that another layer fits.
+    pub fn lead(&self) -> &Member {
+        (self.members.iter())
+            .find(|member| member.fits)
+            .unwrap_or(&self.members[0])
+    }
+
     /// The identity of the scale's axis or legend, when it has an id: the id, with the partition
     /// values that every layer of the scale shares.
     pub fn axis_or_legend_identity(&self, tree: &Tree) -> Option<Identity> {
@@ -736,6 +792,9 @@ pub struct Member {
     /// The producer's summary when the domain of the layer's spec is a summary, which covers the
     /// values of both channels of a pair.
     pub summary: Option<proto::ValueRef>,
+    /// Whether the member's values take part in the domain of the scale: false for a layer that
+    /// fits no scale in a group that another layer fits.
+    pub fits: bool,
 }
 
 fn find(parents: &mut [usize], entry: usize) -> usize {
@@ -808,58 +867,96 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
     let same = |a: proto::ValueRef, b: proto::ValueRef| {
         chart.value(&a).as_ref() == chart.value(&b).as_ref()
     };
+    // Merges the spec, the axis, and the legend of `entry` into those of a group.
+    let merge_into = |entry: &Entry,
+                      spec: &mut proto::Scale,
+                      axis: &mut Option<proto::Axis>,
+                      legend: &mut Option<proto::Legend>| {
+        merge::merge(spec, entry.spec, &same)?;
+        merge::merge_guides(axis, legend, entry.encoding, &same)
+    };
+    // The error of `entry`, which disagrees with what the entries `merged` of its group merged
+    // for `reason`: the earliest of them whose own spec or guides disagree with it names the
+    // pair.
+    let disagreement = |entry: &Entry, merged: &[usize], reason: merge::Disagreement| {
+        let (earlier, reason) = (merged.iter())
+            .map(|&earlier| &entries[earlier])
+            .find_map(|earlier| {
+                let mut spec = earlier.spec.clone();
+                let mut axis = earlier.encoding.axis.clone();
+                let mut legend = earlier.encoding.legend.clone();
+                (merge_into(entry, &mut spec, &mut axis, &mut legend).err())
+                    .map(|reason| (earlier, reason))
+            })
+            .unwrap_or((&entries[merged[0]], reason));
+        let path = &tree.layers[entry.layer].path;
+        ChartError::invalid(
+            path.clone(),
+            format!(
+                "the `{}` encodings of `{}` and `{path}` share a scale and {reason}",
+                entry.channel.field_name(),
+                tree.layers[earlier.layer].path,
+            ),
+        )
+    };
     let mut groups: Vec<ScaleGroup> = Vec::new();
     let mut group_of: HashMap<usize, usize> = HashMap::new();
     let mut entries_of: Vec<Vec<usize>> = Vec::new();
+    // Whether a layer that fits the scale of each group is among its members.
+    let mut fitted: Vec<bool> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let layer = &tree.layers[entry.layer];
         let summary = match &entry.spec.domain {
             Some(scale::Domain::Summary(summary)) => Some(*summary),
             _ => None,
         };
+        let fits = fits_scale(tree, layer, entry.channel);
         let member = Member {
             layer: entry.layer,
             channel: entry.channel,
             summary,
+            fits,
         };
         let group = match group_of.get(&roots[index]) {
+            // A layer that fits no scale stands on the scale of the other layers of its group,
+            // whose spec, axis, and legend it takes without merging its own. The specs of a group
+            // that only such layers encode merge after the walk.
+            Some(&group) if !fits => {
+                let merged = &mut groups[group];
+                merged.owner = common_path(&merged.owner, &layer.path);
+                merged.members.push(member);
+                entries_of[group].push(index);
+                group
+            }
+            // The first layer that fits the scale gives its spec, its axis, and its legend.
+            Some(&group) if !fitted[group] => {
+                let merged = &mut groups[group];
+                merged.spec = entry.spec.clone();
+                merged.axis = entry.encoding.axis.clone();
+                merged.legend = entry.encoding.legend.clone();
+                merged.owner = common_path(&merged.owner, &layer.path);
+                merged.members.push(member);
+                entries_of[group].retain(|&earlier| {
+                    fits_scale(
+                        tree,
+                        &tree.layers[entries[earlier].layer],
+                        entries[earlier].channel,
+                    )
+                });
+                entries_of[group].push(index);
+                fitted[group] = true;
+                group
+            }
             Some(&group) => {
                 let merged = &mut groups[group];
-                let merge_into =
-                    |spec: &mut proto::Scale,
-                     axis: &mut Option<proto::Axis>,
-                     legend: &mut Option<proto::Legend>| {
-                        merge::merge(spec, entry.spec, &same)?;
-                        merge::merge_guides(axis, legend, entry.encoding, &same)
-                    };
-                if let Err(reason) =
-                    merge_into(&mut merged.spec, &mut merged.axis, &mut merged.legend)
-                {
-                    // The earliest member whose own spec or guides disagree with this one names
-                    // the pair.
-                    let earlier = (entries_of[group].iter())
-                        .map(|&earlier| &entries[earlier])
-                        .find_map(|earlier| {
-                            let mut spec = earlier.spec.clone();
-                            let mut axis = earlier.encoding.axis.clone();
-                            let mut legend = earlier.encoding.legend.clone();
-                            merge_into(&mut spec, &mut axis, &mut legend)
-                                .err()
-                                .map(|reason| (earlier, reason))
-                        });
-                    let (earlier, reason) =
-                        earlier.unwrap_or((&entries[entries_of[group][0]], reason));
-                    return Err(ChartError::invalid(
-                        layer.path.clone(),
-                        format!(
-                            "the `{}` encodings of `{}` and `{}` share a scale and {reason}",
-                            entry.channel.field_name(),
-                            tree.layers[earlier.layer].path,
-                            layer.path,
-                        ),
-                    ));
+                if let Err(reason) = merge_into(
+                    entry,
+                    &mut merged.spec,
+                    &mut merged.axis,
+                    &mut merged.legend,
+                ) {
+                    return Err(disagreement(entry, &entries_of[group], reason));
                 }
-                let merged = &mut groups[group];
                 merged.owner = common_path(&merged.owner, &layer.path);
                 merged.members.push(member);
                 entries_of[group].push(index);
@@ -876,6 +973,7 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
                     kind: is_position(entry.channel).then(|| tree.plots[layer.plot].kind),
                 });
                 entries_of.push(vec![index]);
+                fitted.push(fits);
                 group_of.insert(roots[index], groups.len() - 1);
                 groups.len() - 1
             }
@@ -887,7 +985,24 @@ pub(crate) fn groups(chart: &Chart, tree: &Tree) -> Result<Vec<ScaleGroup>> {
                     layer: entry.layer,
                     channel,
                     summary,
+                    fits,
                 });
+            }
+        }
+    }
+    // A group that only layers that fit no scale encode merges their specs, axes, and legends,
+    // and fits their values, since no other layer gives it a domain.
+    for ((group, fitted), merged) in (groups.iter_mut()).zip(fitted).zip(&entries_of) {
+        if fitted {
+            continue;
+        }
+        (group.members.iter_mut()).for_each(|member| member.fits = true);
+        for (position, &index) in merged.iter().enumerate().skip(1) {
+            let entry = &entries[index];
+            if let Err(reason) =
+                merge_into(entry, &mut group.spec, &mut group.axis, &mut group.legend)
+            {
+                return Err(disagreement(entry, &merged[..position], reason));
             }
         }
     }

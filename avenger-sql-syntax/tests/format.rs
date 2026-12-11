@@ -223,6 +223,9 @@ FROM t |> IF a THEN (|> IF b THEN (|> SELECT 1 AS n) ELSE (|> SELECT 2 AS n)) EL
 from t |> recursive union distinct (|> select mod(n + 1, 5) as n) |> recursive union distinct ();
 FROM employees |> WHERE manager_id IS NULL |> RECURSIVE UNION ALL BY NAME WITH DEPTH BETWEEN 1 AND @levels (FROM employees AS e |> JOIN boss ON e.manager_id = boss.id |> SELECT e.*) AS boss;
 FROM t |> WITH RECURSIVE reach AS (FROM edges |> UNION DISTINCT (FROM reach |> JOIN edges USING (id))) WITH DEPTH AS hops |> JOIN reach USING (id);
+from t |> aggregate layer(mark_symbol(x => a, tools => [select(selection => & brush)]), slider( & least, a)) as chart;
+create temp component counter(out clicks int64, in color string default 'red') options(description='counts clicks') begin declare step int64 default 1; set clicks = clicks + step; from t |> aggregate mark_text(text => cast(count(*) as string), color => color); end;
+CREATE TEMP COMPONENT empty() BEGIN END;
 FROM t |> WHERE (;
 FROM t   |>   LIMIT 3",
     ),

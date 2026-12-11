@@ -278,7 +278,8 @@ FROM penguins |> WHERE brush |> AGGREGATE COUNTIF(selected(brush, empty => 'none
 #[test]
 fn the_target_of_a_widget_is_a_use_of_its_selection() {
     let text = "DECLARE picks SELECTION;
-FROM penguins |> WHERE picks |> AGGREGATE checkboxes(picks, species, domain => ['Adelie']) AS chart";
+IMPORT MODULE avenger.controls.*;
+FROM penguins |> WHERE picks |> AGGREGATE checkboxes(&picks, species, domain => ['Adelie']) AS chart";
     let document = document(text);
     assert!(
         document.diagnostics().is_empty(),
@@ -297,7 +298,8 @@ FROM penguins |> WHERE picks |> AGGREGATE checkboxes(picks, species, domain => [
 #[test]
 fn the_target_of_a_widget_is_a_use_of_its_variable() {
     let text = "DECLARE bins INT64 DEFAULT 20;
-FROM penguins |> AGGREGATE slider(bins, domain => [5, 50]) AS controls;
+IMPORT MODULE avenger.controls.*;
+FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50]) AS controls;
 FROM penguins |> AGGREGATE mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*)) AS chart";
     let document = document(text);
     assert!(
@@ -362,4 +364,45 @@ fn the_names_of_a_recursion_go_to_their_definitions() {
         text.replace("t AS", "chain AS")
             .replace("FROM t", "FROM chain")
     );
+}
+
+#[test]
+fn a_call_of_a_component_of_the_script_goes_to_its_definition_and_renames_with_it() {
+    let text = "DECLARE clicks INT64;
+CREATE TEMP COMPONENT tally(OUT n INT64) BEGIN
+    SET n = (FROM avenger.events |> AGGREGATE COUNT(*));
+    FROM one_row |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;
+END;
+FROM one_row |> SELECT tally(&clicks) AS chart";
+    let document = document(text);
+    let offset = usize::from(find(&document, "tally", 0));
+    assert_eq!(target(&document, "tally", 1), Some(("tally", offset)));
+    let edits = document
+        .rename(find(&document, "tally", 1), "count_clicks")
+        .unwrap();
+    let renamed: Vec<&str> = (edits.iter())
+        .map(|edit| at(&document, edit.range))
+        .collect();
+    assert_eq!(renamed, ["tally", "tally"]);
+}
+
+#[test]
+fn a_call_of_a_component_in_the_view_of_a_component_goes_to_its_definition_and_renames_with_it() {
+    let text = "DECLARE t INT64;
+CREATE TEMP COMPONENT knob(OUT v INT64) BEGIN
+    SET v = (FROM avenger.events |> AGGREGATE COUNT(*));
+    FROM one_row |> AGGREGATE mark_text(text => CAST(v AS STRING), id => 'thumb') AS chart;
+END;
+CREATE TEMP COMPONENT panel(OUT total INT64) BEGIN
+    FROM one_row |> SELECT knob(&total, id => 'a') AS chart;
+END;
+FROM one_row |> SELECT panel(&t) AS chart";
+    let document = document(text);
+    let offset = usize::from(find(&document, "knob", 0));
+    assert_eq!(target(&document, "knob", 1), Some(("knob", offset)));
+    let edits = document.rename(find(&document, "knob", 1), "dial").unwrap();
+    let renamed: Vec<&str> = (edits.iter())
+        .map(|edit| at(&document, edit.range))
+        .collect();
+    assert_eq!(renamed, ["knob", "knob"]);
 }

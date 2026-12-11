@@ -26,14 +26,14 @@ use avenger_sql_syntax::{
 
 use crate::{
     completion::{
-        argument_list, member_sort, merge, sql_parameters, CompletionItem, CompletionKind,
-        Completions,
+        argument_list, component_detail, host_array_of, member_sort, merge, reads_rows,
+        sql_parameters, CompletionItem, CompletionKind, Completions, HostArray,
     },
-    hover::{create_header, describe, parameter_notes, typed, Hover},
+    hover::{component_header, create_header, describe, parameter_notes, typed, Hover},
     navigation::check_name,
     project::{FileRole, ProjectLink, ProjectReference},
     quote,
-    signature::{call_at, function_help, SignatureHelp},
+    signature::{call_at, function_help, Header, SignatureHelp},
     token_before, trimmed, Document, Offset, Project,
 };
 
@@ -41,6 +41,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub(crate) enum Statement {
     Function(ast::CreateFunctionStmt),
+    Component(ast::CreateComponentStmt),
     Constant(ast::CreateConstantStmt),
 }
 
@@ -140,6 +141,11 @@ fn module_members(root: &SyntaxNode) -> Vec<Member> {
                 Statement::Function(create.clone()),
                 create.scope_kind(),
             ),
+            ast::Stmt::CreateComponentStmt(create) => member(
+                create.path(),
+                Statement::Component(create.clone()),
+                create.scope_kind(),
+            ),
             ast::Stmt::CreateConstantStmt(create) => member(
                 create.name_path(),
                 Statement::Constant(create.clone()),
@@ -192,6 +198,7 @@ fn local_uses(document: &Document, member: &Member) -> Vec<TextRange> {
             SyntaxKind::TVF_SOURCE,
             SyntaxKind::PIPE_CALL,
         ],
+        Statement::Component(_) => &[SyntaxKind::CALL_EXPR],
         Statement::Constant(_) => &[SyntaxKind::PATH_EXPR],
     };
     (document.root().descendants())
@@ -250,26 +257,24 @@ impl Project {
             .find(|member| member.public && member.name.eq_ignore_ascii_case(&item.name))
     }
 
-    /// The `CREATE` of the public function `item`, of a standard module or of the project's.
-    fn member_function(&self, item: &ModuleItem) -> Option<ast::CreateFunctionStmt> {
+    /// The header of the public function, component, or tool `item`, of a standard module or of
+    /// the project's.
+    fn member_header(&self, item: &ModuleItem) -> Option<Header> {
         match self.exported_member(item)?.statement {
-            Statement::Function(create) => Some(create),
+            Statement::Function(create) => Some(Header::from(&create)),
+            Statement::Component(create) => Some(Header::from(&create)),
             Statement::Constant(_) => None,
         }
     }
 
-    /// The `CREATE` of the module's function that the call `call` names, by a qualified name or
-    /// by a bare name that an import binds.
-    fn called_member(
-        &self,
-        document: &Document,
-        call: &SyntaxNode,
-    ) -> Option<ast::CreateFunctionStmt> {
+    /// The header of the module's function, component, or tool that the call `call` names, by a
+    /// qualified name or by a bare name that an import binds.
+    fn called_member(&self, document: &Document, call: &SyntaxNode) -> Option<Header> {
         let path = call.children().find_map(ast::Path::cast)?;
         let start = path.syntax().text_range().start();
         let qualified = (self.qualified_names(document).into_iter())
             .find(|qualified| qualified.start() == start)?;
-        self.member_function(&qualified.reaches)
+        self.member_header(&qualified.reaches)
     }
 
     /// The names of `document` that reach members of modules, in the order of its text: a call
@@ -287,6 +292,9 @@ impl Project {
         let item_at =
             |range: TextRange| match model.name_at(range.start()).map(|name| &name.definition) {
                 Some(Definition::Function {
+                    item: Some(item), ..
+                })
+                | Some(Definition::Component {
                     item: Some(item), ..
                 })
                 | Some(Definition::Constant {
@@ -456,6 +464,11 @@ impl Project {
                 create.syntax().clone(),
                 create.options(),
             ),
+            Statement::Component(create) => (
+                component_header(create).unwrap_or_else(|| member.name.clone()),
+                create.syntax().clone(),
+                create.options(),
+            ),
             // A constant's path as the name writes it, with the type of its value, and not the
             // value, which can be long.
             Statement::Constant(create) => {
@@ -474,6 +487,8 @@ impl Project {
         };
         let kind = match &member.statement {
             Statement::Function(_) => "A function",
+            Statement::Component(create) if create.is_tool() => "A tool",
+            Statement::Component(_) => "A component",
             Statement::Constant(_) => "A constant",
         };
         let mut markdown = format!("```googlesql\n{header}\n```");
@@ -584,11 +599,22 @@ impl Project {
         else {
             return completions;
         };
+        let host_array = token_before(&root, completions.range.start())
+            .and_then(|token| token.parent())
+            .and_then(|node| host_array_of(&node, &document.library));
         let names = import
             .path()
             .and_then(|path| path.names())
             .unwrap_or_default();
         let members: Vec<CompletionItem> = (self.exports(&names).iter())
+            .filter(|export| match (host_array, self.export_is_tool(export)) {
+                (Some(HostArray::Tools), Some(true)) => true,
+                (Some(HostArray::Tools), _) => false,
+                (Some(HostArray::Controls), Some(false)) => true,
+                (Some(HostArray::Controls), _) => false,
+                (None, Some(true)) => false,
+                (None, _) => true,
+            })
             .filter_map(|export| self.export_item(export))
             .collect();
         let labels: Vec<String> = members
@@ -603,8 +629,24 @@ impl Project {
     }
 
     /// The item of the name `export` that a module gives its importers, from the statement of
-    /// its member in the file of the module that defines it.
+    /// its member in the file of the module that defines it, or from the built-in library for a
+    /// Rust-implemented standard-module tool or widget.
     fn export_item(&self, export: &Export) -> Option<CompletionItem> {
+        if let Some(function) = self
+            .library
+            .standard_builtin(&export.item.module, &export.item.name)
+        {
+            let kind = CompletionKind::Function(function.role());
+            return Some(CompletionItem {
+                filter: None,
+                label: export.name.clone(),
+                kind,
+                detail: Some(function.summary.clone()),
+                documentation: Some(avenger_sql::library::entry(function)),
+                insert: quote(&export.name),
+                sort: member_sort(kind, &export.name),
+            });
+        }
         let member = self.exported_member(&export.item)?;
         let (kind, detail, options) = match &member.statement {
             Statement::Function(create) => {
@@ -612,6 +654,11 @@ impl Project {
                 let header = create_header(create);
                 (CompletionKind::Function(role), header, create.options())
             }
+            Statement::Component(create) => (
+                CompletionKind::Function(FunctionRole::Component),
+                component_detail(&export.name, create),
+                create.options(),
+            ),
             Statement::Constant(constant) => (
                 CompletionKind::Constant,
                 format!("CONSTANT {}", member.name),
@@ -631,27 +678,74 @@ impl Project {
 
     /// Adds to `completions` of `document` the bare names that its imports of one member and of
     /// all of a module's members bind, where `completions` offers functions of the member's role,
-    /// and a constant where they offer scalar functions. A name that `completions` holds already
-    /// keeps its item.
+    /// and a constant or a component where they offer scalar functions. A component with a row
+    /// parameter is added only where an aggregate stands, as a script's own component is, and a
+    /// tool is added only inside `tools => [...]`. A name that `completions` holds already keeps
+    /// its item.
     fn extend_bound(&self, document: &Document, completions: &mut Completions) {
+        let host_array = token_before(&document.root(), completions.range.start())
+            .and_then(|token| token.parent())
+            .and_then(|node| host_array_of(&node, &document.library));
+        let in_tools = host_array == Some(HostArray::Tools);
+        let in_controls = host_array == Some(HostArray::Controls);
         let offers = |kind: &CompletionKind| {
             let role = match kind {
-                CompletionKind::Constant => FunctionRole::Scalar,
+                CompletionKind::Constant | CompletionKind::Function(FunctionRole::Component) => {
+                    FunctionRole::Scalar
+                }
+                CompletionKind::Function(FunctionRole::Widget) => FunctionRole::Mark,
                 CompletionKind::Function(role) => *role,
                 _ => return false,
             };
             (completions.items.iter()).any(|item| item.kind == CompletionKind::Function(role))
         };
+        let rows = token_before(&document.root(), completions.range.start())
+            .and_then(|token| document.model().place_at(token.text_range().start()))
+            .is_some_and(|place| place.aggregates);
         let mut bound: Vec<CompletionItem> = (imports(&document.root()).iter())
             .flat_map(|import| self.import_exports(import))
+            .filter(|export| rows || !self.export_reads_rows(export))
+            .filter(|export| match self.export_is_tool(export) {
+                Some(is_tool) => is_tool == in_tools,
+                None => !in_tools && !in_controls,
+            })
             .filter_map(|export| self.export_item(&export))
             .collect();
-        bound.retain(|item| offers(&item.kind));
+        bound.retain(|item| {
+            ((in_tools || in_controls) && matches!(item.kind, CompletionKind::Function(_)))
+                || offers(&item.kind)
+        });
         let labels: Vec<String> = (completions.items.iter())
             .map(|item| item.label.to_lowercase())
             .collect();
         bound.retain(|item| !labels.contains(&item.label.to_lowercase()));
         merge(completions, bound);
+    }
+
+    /// Whether `export` names a component or widget (`Some(false)`) or a tool (`Some(true)`), or
+    /// `None` for a function or constant.
+    fn export_is_tool(&self, export: &Export) -> Option<bool> {
+        if let Some(builtin) = standard::builtin_in_module(&export.item.module, &export.item.name) {
+            return Some(builtin.is_tool());
+        }
+        let member = self.exported_member(&export.item)?;
+        match &member.statement {
+            Statement::Component(create) => Some(create.is_tool()),
+            _ => None,
+        }
+    }
+
+    /// Whether `export` names a component or tool that takes a row parameter.
+    fn export_reads_rows(&self, export: &Export) -> bool {
+        if let Some(function) = self
+            .library
+            .standard_builtin(&export.item.module, &export.item.name)
+        {
+            return function.kind == avenger_sql::library::FunctionKind::Aggregate;
+        }
+        (self.exported_member(&export.item)).is_some_and(|member| {
+            matches!(&member.statement, Statement::Component(create) if reads_rows(create))
+        })
     }
 
     /// Adds to `completions` of `document`, at the start of an argument of a call of a module's
@@ -836,6 +930,8 @@ impl Project {
         if let Some(other) = collision {
             let kind = match other.statement {
                 Statement::Function(_) => "function",
+                Statement::Component(create) if create.is_tool() => "tool",
+                Statement::Component(_) => "component",
                 Statement::Constant(_) => "constant",
             };
             return Err(format!(

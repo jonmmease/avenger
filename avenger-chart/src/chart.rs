@@ -7,6 +7,22 @@ use prost::bytes::Bytes;
 
 use crate::{codec, proto, read, ChartError};
 
+/// Runs `body` with `layer` bound to each layer of `plot`, whichever its coordinate system.
+macro_rules! each_layer {
+    ($plot:expr, |$layer:ident| $body:expr) => {
+        match &mut $plot.coord {
+            Some(proto::plot::Coord::Cartesian(cartesian)) => {
+                cartesian.layers.iter_mut().for_each(|$layer| $body)
+            }
+            Some(proto::plot::Coord::Polar(polar)) => {
+                polar.layers.iter_mut().for_each(|$layer| $body)
+            }
+            Some(proto::plot::Coord::Geo(geo)) => geo.layers.iter_mut().for_each(|$layer| $body),
+            None => {}
+        }
+    };
+}
+
 /// A chart: its protobuf message, in the canonical form of the format, with the data tables that
 /// its layers refer to and the values that its fields refer to, decoded as Arrow arrays.
 ///
@@ -157,35 +173,228 @@ impl Chart {
         crate::resolve::resolve_tree(self, tree).expect("a valid chart resolves")
     }
 
+    /// The chart with each of its layers fitting no scale, as `fits_no_scale` of the format
+    /// describes: the view of a component that draws over the plot of its host.
+    pub fn fitting_no_scale(mut self) -> Self {
+        self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.fits_no_scale = true));
+        self
+    }
+
+    /// The chart with each of its layers focusable, as `focusable` of the format describes:
+    /// the view of an instance of a component that takes the keyboard focus.
+    pub fn focusable(mut self) -> Self {
+        self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.focusable = true));
+        self
+    }
+
+    /// The chart with each of its layers drawing its own focus ring, as `own_focus_ring` of the
+    /// format describes: the view of a focusable instance that draws its own ring, around which
+    /// the app draws none.
+    pub fn own_focus_ring(mut self) -> Self {
+        self.each_plot(&mut |plot| each_layer!(plot, |layer| layer.own_focus_ring = true));
+        self
+    }
+
+    /// The chart as a guide on the side `orient`, as `Plot.guide` of the format describes: the
+    /// view of a component that draws in the guide area of the plot that its call overlays. A
+    /// chart whose root is not a plot stays as it is.
+    pub fn as_guide(mut self, orient: proto::Side) -> Self {
+        if let Some(proto::node::Node::Plot(plot)) = self
+            .message
+            .root
+            .as_mut()
+            .and_then(|root| root.node.as_mut())
+        {
+            plot.guide = Some(proto::Guide {
+                orient: orient as i32,
+            });
+        }
+        self
+    }
+
+    /// The chart with `id` of kind `kind` as the outermost scope of each of its layers, before
+    /// the scopes that a layer has already, as `[range, lo]` for a layer of `lo`, and with the id
+    /// of each of its widgets, plots, concats, wraps, facets, axes, and legends qualified by `id`:
+    /// the view of the instance whose id is `id`, whose parts then have identities of their own,
+    /// and whose views of other instances are its private parts. Its layers take no focus, as the
+    /// instance decides with [`Chart::focusable`] and [`Chart::own_focus_ring`] after, so the
+    /// instance that holds the others decides for all.
+    pub fn with_scope(mut self, id: &str, kind: proto::ScopeKind) -> Self {
+        use proto::node::Node;
+        let qualify = |existing: &mut String| {
+            if !existing.is_empty() {
+                *existing = format!("{id}.{existing}");
+            }
+        };
+        let scope = proto::Scope {
+            id: id.to_string(),
+            kind: kind as i32,
+        };
+        self.each_plot(&mut |plot| {
+            qualify(&mut plot.id);
+            (plot.widgets.iter_mut()).for_each(|each| qualify(&mut each.id));
+            each_layer!(plot, |layer| {
+                layer.scopes.insert(0, scope.clone());
+                layer.focusable = false;
+                layer.own_focus_ring = false;
+                if let Some(mark) = layer.mark.as_mut() {
+                    qualify_guides(mark, &qualify);
+                }
+            });
+        });
+        self.each_node(&mut |node| match &mut node.node {
+            Some(Node::Plot(_)) => {}
+            Some(Node::Widget(leaf)) => leaf
+                .widget
+                .iter_mut()
+                .for_each(|each| qualify(&mut each.id)),
+            Some(Node::Concat(concat)) => {
+                qualify(&mut concat.id);
+                (concat.facet.iter_mut()).for_each(|facet| qualify(&mut facet.id));
+            }
+            Some(Node::Wrap(wrap)) => {
+                qualify(&mut wrap.id);
+                (wrap.facet.iter_mut()).for_each(|facet| qualify(&mut facet.id));
+            }
+            Some(Node::Empty(_)) | None => {}
+        });
+        self
+    }
+
+    /// The ids of the instances of components and tools whose views hold the layers of the chart,
+    /// each the outermost scope, as `range` for a layer of its part `range.lo`.
+    pub fn instances(&self) -> std::collections::BTreeSet<String> {
+        use std::collections::BTreeSet;
+        fn add_id(found: &mut BTreeSet<String>, id: &str) {
+            if !id.is_empty() {
+                found.insert(id.to_string());
+            }
+        }
+        fn add_scopes(found: &mut BTreeSet<String>, scopes: &[proto::Scope]) {
+            if let Some(outer) = scopes.first() {
+                add_id(found, &outer.id);
+            }
+        }
+        fn widget(each: &proto::Widget, found: &mut BTreeSet<String>) {
+            if let Some((outer, _)) = each.id.split_once('.') {
+                add_id(found, outer);
+            }
+        }
+        fn plot(each: &proto::Plot, found: &mut BTreeSet<String>) {
+            use proto::plot::Coord;
+            match &each.coord {
+                Some(Coord::Cartesian(cartesian)) => {
+                    (cartesian.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes))
+                }
+                Some(Coord::Polar(polar)) => {
+                    (polar.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes))
+                }
+                Some(Coord::Geo(geo)) => {
+                    (geo.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes))
+                }
+                None => {}
+            }
+            (each.widgets.iter()).for_each(|w| widget(w, found));
+            (each.guides.iter()).for_each(|guide| plot(guide, found));
+        }
+        fn node(each: &proto::Node, found: &mut BTreeSet<String>) {
+            use proto::node::Node;
+            match &each.node {
+                Some(Node::Plot(each)) => plot(each, found),
+                Some(Node::Concat(concat)) => {
+                    (concat.children.iter()).for_each(|child| node(child, found))
+                }
+                Some(Node::Wrap(wrap)) => {
+                    (wrap.children.iter()).for_each(|child| node(child, found))
+                }
+                Some(Node::Widget(leaf)) => {
+                    if let Some(w) = leaf.widget.as_ref() {
+                        widget(w, found);
+                    }
+                }
+                Some(Node::Empty(_)) | None => {}
+            }
+        }
+        let mut found = BTreeSet::new();
+        if let Some(root) = self.message.root.as_ref() {
+            node(root, &mut found);
+        }
+        found
+    }
+
+    /// Calls `visit` on each plot of the chart, each plot before its guides.
+    fn each_plot(&mut self, visit: &mut dyn FnMut(&mut proto::Plot)) {
+        fn walk(plot: &mut proto::Plot, visit: &mut dyn FnMut(&mut proto::Plot)) {
+            visit(plot);
+            (plot.guides.iter_mut()).for_each(|guide| walk(guide, visit));
+        }
+        self.each_node(&mut |node| {
+            if let Some(proto::node::Node::Plot(plot)) = &mut node.node {
+                walk(plot, visit);
+            }
+        });
+    }
+
+    /// Calls `visit` on each node of the chart, each node before its children.
+    fn each_node(&mut self, visit: &mut dyn FnMut(&mut proto::Node)) {
+        fn walk(node: &mut proto::Node, visit: &mut dyn FnMut(&mut proto::Node)) {
+            use proto::node::Node;
+            visit(node);
+            match &mut node.node {
+                Some(Node::Concat(concat)) => {
+                    (concat.children.iter_mut()).for_each(|child| walk(child, visit))
+                }
+                Some(Node::Wrap(wrap)) => {
+                    (wrap.children.iter_mut()).for_each(|child| walk(child, visit))
+                }
+                _ => {}
+            }
+        }
+        if let Some(root) = self.message.root.as_mut() {
+            walk(root, visit);
+        }
+    }
+
     /// The message, the tables, and the values of the chart.
     pub fn into_parts(self) -> (proto::Chart, Vec<RecordBatch>, Vec<ArrayRef>) {
         (self.message, self.tables, self.values)
     }
 }
 
+/// Calls `qualify` on the id of the axis and of the legend of each encoding of `mark`.
+fn qualify_guides(mark: &mut dyn crate::layer::MarkMessage, qualify: &dyn Fn(&mut String)) {
+    for &channel in mark.channels() {
+        if let Some(encoding) = mark.encoding_mut(channel) {
+            (encoding.axis.iter_mut()).for_each(|axis| qualify(&mut axis.id));
+            (encoding.legend.iter_mut()).for_each(|legend| qualify(&mut legend.id));
+        }
+    }
+}
+
 /// Whether `node` or a node below it declares a tool or a widget.
 fn node_is_interactive(node: &proto::Node) -> bool {
-    use proto::{node::Node, plot::Coord};
+    use proto::node::Node;
     match &node.node {
-        Some(Node::Plot(plot)) => {
-            !plot.tools.is_empty()
-                || !plot.widgets.is_empty()
-                || match &plot.coord {
-                    Some(Coord::Cartesian(cartesian)) => {
-                        (cartesian.layers.iter()).any(|layer| !layer.tools.is_empty())
-                    }
-                    Some(Coord::Polar(polar)) => {
-                        (polar.layers.iter()).any(|layer| !layer.tools.is_empty())
-                    }
-                    Some(Coord::Geo(geo)) => {
-                        (geo.layers.iter()).any(|layer| !layer.tools.is_empty())
-                    }
-                    None => false,
-                }
-        }
+        Some(Node::Plot(plot)) => plot_is_interactive(plot),
         Some(Node::Concat(concat)) => concat.children.iter().any(node_is_interactive),
         Some(Node::Wrap(wrap)) => wrap.children.iter().any(node_is_interactive),
         Some(Node::Widget(_)) => true,
         Some(Node::Empty(_)) | None => false,
     }
+}
+
+/// Whether `plot`, a layer of it, or a guide of it declares a tool or a widget.
+fn plot_is_interactive(plot: &proto::Plot) -> bool {
+    use proto::plot::Coord;
+    !plot.tools.is_empty()
+        || !plot.widgets.is_empty()
+        || plot.guides.iter().any(plot_is_interactive)
+        || match &plot.coord {
+            Some(Coord::Cartesian(cartesian)) => {
+                (cartesian.layers.iter()).any(|layer| !layer.tools.is_empty())
+            }
+            Some(Coord::Polar(polar)) => (polar.layers.iter()).any(|layer| !layer.tools.is_empty()),
+            Some(Coord::Geo(geo)) => (geo.layers.iter()).any(|layer| !layer.tools.is_empty()),
+            None => false,
+        }
 }

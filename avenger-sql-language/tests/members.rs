@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library};
 use avenger_sql_language::{CompletionKind, FileRole, Offset, Project, Severity, TextRange};
+use avenger_sql_syntax::FunctionRole;
 
 const MODULE: &str = "modules/weather.av.sqlm";
 const PLAIN: &str = "charts/plain.av.sql";
@@ -500,4 +501,370 @@ fn a_module_s_own_member_hides_a_name_of_its_public_import_of_all_members() {
         .map(|item| item.label)
         .collect();
     assert_eq!(labels, ["freezing", "cold", "warm"]);
+}
+
+const CONTROLS: &str = "modules/controls.av.sqlm";
+const COUNTERS: &str = "charts/counters.av.sql";
+
+const CONTROLS_TEXT: &str = "MODULE controls;
+
+-- A button that counts its clicks.
+CREATE PUBLIC COMPONENT counter(
+    OUT n_clicks INT64,
+    color STRING DEFAULT 'steelblue' NOT AGGREGATE,
+)
+OPTIONS (description = 'Counts the clicks of a button')
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), fill => value(color), id => 'button') AS chart;
+END;
+";
+
+const COUNTERS_TEXT: &str = "DECLARE clicks INT64;
+DECLARE more INT64;
+IMPORT MODULE controls AS c;
+IMPORT MODULE controls.*;
+FROM one_row
+|> SELECT vconcat(c.counter(&clicks, id => 'first'), counter(&more, color => 'red', id => 'second')) AS chart
+";
+
+/// The project of `project`, with the module `controls` of a component and a script that calls
+/// it by a qualified name and by a bare name.
+fn component_project() -> Project {
+    let mut project = project();
+    let controls = FileRole::Module {
+        names: vec!["controls".to_string()],
+    };
+    project.add(CONTROLS, controls, CONTROLS_TEXT);
+    project.add(COUNTERS, FileRole::Chart, COUNTERS_TEXT);
+    project
+}
+
+#[test]
+fn the_component_of_a_module_takes_definition_hover_signature_help_completion_references_and_rename(
+) {
+    let project = component_project();
+    for path in [CONTROLS, COUNTERS] {
+        let errors: Vec<String> = (project.diagnostics(path).into_iter())
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .map(|diagnostic| diagnostic.message)
+            .collect();
+        assert!(errors.is_empty(), "{path}: {errors:?}");
+    }
+    let name = range(&project, CONTROLS, "counter", 0);
+    // A qualified name and a bare name go to the component's name in its module.
+    for (needle, delta) in [("c.counter", 2), ("counter(&more", 1)] {
+        let link = (project.definition(COUNTERS, at(&project, COUNTERS, needle, 0, delta)))
+            .unwrap_or_else(|| panic!("{needle}"));
+        assert_eq!(
+            (link.path.as_str(), link.target),
+            (CONTROLS, name),
+            "{needle}"
+        );
+    }
+    let hover = project
+        .hover(COUNTERS, at(&project, COUNTERS, "c.counter", 0, 3))
+        .unwrap();
+    for part in [
+        "CREATE PUBLIC COMPONENT counter( OUT n_clicks INT64,",
+        "Counts the clicks of a button",
+        "A component of the module `controls`",
+        "A button that counts its clicks.",
+    ] {
+        assert!(hover.markdown.contains(part), "{part}: {}", hover.markdown);
+    }
+    let help = project
+        .signature_help(COUNTERS, at(&project, COUNTERS, "red'", 0, 0))
+        .unwrap();
+    let signature = &help.signatures[0];
+    assert_eq!(
+        signature.label,
+        "counter(OUT n_clicks INT64, color STRING DEFAULT 'steelblue' NOT AGGREGATE)"
+    );
+    let parameter = &signature.parameters[signature.active_parameter.unwrap()];
+    assert!(signature.label[parameter.range.clone()].starts_with("color STRING"));
+    // The references from the module: its name and each call.
+    let references: Vec<(String, TextRange)> = (project
+        .references(CONTROLS, name.start() + Offset::from(1))
+        .into_iter())
+    .map(|reference| (reference.path, reference.range))
+    .collect();
+    assert!(
+        references.contains(&(
+            COUNTERS.to_string(),
+            range(&project, COUNTERS, "counter", 0)
+        )) && references.contains(&(
+            COUNTERS.to_string(),
+            range(&project, COUNTERS, "counter", 1)
+        )),
+        "{references:?}"
+    );
+    let edits = project
+        .rename(COUNTERS, at(&project, COUNTERS, "c.counter", 0, 3), "tally")
+        .unwrap();
+    assert!(
+        edits.contains_key(CONTROLS) && edits.contains_key(COUNTERS),
+        "{edits:?}"
+    );
+}
+
+#[test]
+fn a_qualifier_completes_the_component_of_its_module_and_a_call_its_parameters() {
+    let mut project = component_project();
+    let typing = "DECLARE clicks INT64;\nIMPORT MODULE controls AS c;\nFROM one_row\n|> SELECT c.counter(&clicks, ) AS chart\n|> SELECT c.\n";
+    project.add(TYPING, FileRole::Chart, typing);
+    let offset = at(&project, TYPING, "c.\n", 0, "c.".len());
+    let items: Vec<(String, CompletionKind, Option<String>)> =
+        (project.completions(TYPING, offset).items.into_iter())
+            .map(|item| (item.label, item.kind, item.detail))
+            .collect();
+    assert_eq!(
+        items,
+        [(
+            "counter".to_string(),
+            CompletionKind::Function(FunctionRole::Component),
+            Some("counter(OUT &n_clicks INT64, color STRING)".to_string())
+        )]
+    );
+    let needle = "c.counter(&clicks, ";
+    let offset = at(&project, TYPING, needle, 0, needle.len());
+    let parameters: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .filter(|item| item.kind == CompletionKind::Parameter)
+        .map(|item| item.label)
+        .collect();
+    assert!(parameters.contains(&"color".to_string()), "{parameters:?}");
+}
+
+#[test]
+fn a_bare_name_of_an_imported_component_completes_where_its_call_can_stand() {
+    let mut project = component_project();
+    let strips = FileRole::Module {
+        names: vec!["strips".to_string()],
+    };
+    let strips_text = "MODULE strips;\n\
+                       CREATE PUBLIC COMPONENT strip(v FLOAT64) BEGIN\n\
+                       FROM GROUP ROWS |> AGGREGATE mark_tick(x => v) AS chart;\n\
+                       END;\n";
+    project.add("modules/strips.av.sqlm", strips, strips_text);
+    // The components that complete after `before` in a pipe operator of a script that imports
+    // both modules.
+    let mut components = |before: &str| {
+        let typing = format!(
+            "IMPORT MODULE controls.*;\nIMPORT MODULE strips.*;\nFROM penguins\n|> {before} AS chart\n"
+        );
+        project.add(TYPING, FileRole::Chart, &typing);
+        let offset = at(&project, TYPING, before, 0, before.len());
+        let mut labels: Vec<(String, Option<String>)> =
+            (project.completions(TYPING, offset).items.into_iter())
+                .filter(|item| item.kind == CompletionKind::Function(FunctionRole::Component))
+                .map(|item| (item.label, item.detail))
+                .collect();
+        labels.sort();
+        labels
+    };
+    let counter = (
+        "counter".to_string(),
+        Some("counter(OUT &n_clicks INT64, color STRING)".to_string()),
+    );
+    let strip = ("strip".to_string(), Some("strip(v FLOAT64)".to_string()));
+    // A component with a row parameter completes only where an aggregate stands.
+    assert_eq!(components("AGGREGATE "), [counter.clone(), strip]);
+    assert_eq!(components("SELECT "), [counter]);
+}
+
+#[test]
+fn qualifier_completion_filters_tools_and_components_in_host_arrays() {
+    let mut project = project();
+    let mixed = FileRole::Module {
+        names: vec!["mixed".to_string()],
+    };
+    let mixed_text = "MODULE mixed;\n\
+                      CREATE PUBLIC FUNCTION helper() AS (1);\n\
+                      CREATE PUBLIC COMPONENT panel() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\n\
+                      CREATE PUBLIC TOOL crosshair() BEGIN FROM one_row |> AGGREGATE mark_rule(x => value(0)) AS chart; END;\n";
+    project.add("modules/mixed.av.sqlm", mixed, mixed_text);
+
+    let mut members_at = |query: &str, needle: &str| {
+        let script = format!("IMPORT MODULE mixed AS m;\n{query}");
+        project.add(TYPING, FileRole::Chart, &script);
+        let offset = at(&project, TYPING, needle, 0, needle.len());
+        let mut labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+            .map(|item| item.label)
+            .collect();
+        labels.sort();
+        labels
+    };
+    // Inside `tools => [m.‸]`, only tools complete.
+    assert_eq!(
+        members_at(
+            "FROM one_row |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), tools => [m.]) AS chart",
+            "tools => [m."
+        ),
+        ["crosshair"]
+    );
+    // Inside `controls => [m.‸]`, only components complete.
+    assert_eq!(
+        members_at(
+            "FROM one_row |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), controls => [m.]) AS chart",
+            "controls => [m."
+        ),
+        ["panel"]
+    );
+    // Outside `tools => [...]`, tools do not complete on `m.‸`.
+    assert_eq!(
+        members_at("FROM one_row |> SELECT m. AS chart", "SELECT m."),
+        ["helper", "panel"]
+    );
+}
+
+#[test]
+fn standard_tools_and_controls_import_completion_hover_and_signature() {
+    let mut project = project();
+
+    // `IMPORT MODULE avenger.tools.‸` lists both Rust built-in tools and SQL `crosshair` plus `*`.
+    let import_tools = "IMPORT MODULE avenger.tools.\n";
+    project.add(TYPING, FileRole::Chart, import_tools);
+    let offset = at(
+        &project,
+        TYPING,
+        "avenger.tools.",
+        0,
+        "avenger.tools.".len(),
+    );
+    let mut labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["*", "crosshair", "navigate", "select", "tooltip"]);
+
+    // `IMPORT MODULE avenger.controls.‸` lists both Rust built-in widgets and SQL `playback` plus `*`.
+    let import_controls = "IMPORT MODULE avenger.controls.\n";
+    project.add(TYPING, FileRole::Chart, import_controls);
+    let offset = at(
+        &project,
+        TYPING,
+        "avenger.controls.",
+        0,
+        "avenger.controls.".len(),
+    );
+    let mut labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    labels.sort();
+    assert_eq!(
+        labels,
+        [
+            "*",
+            "checkbox",
+            "checkboxes",
+            "playback",
+            "radio",
+            "range_slider",
+            "slider"
+        ]
+    );
+
+    // Qualified `tools.‸` inside `tools => [...]` and `controls.‸` inside `controls => [...]`.
+    let qualified_tools = "IMPORT MODULE avenger.tools;\n\
+        FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [tools.]) AS chart\n";
+    project.add(TYPING, FileRole::Chart, qualified_tools);
+    let offset = at(
+        &project,
+        TYPING,
+        "tools => [tools.",
+        0,
+        "tools => [tools.".len(),
+    );
+    let mut labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["crosshair", "navigate", "select", "tooltip"]);
+
+    let qualified_controls = "IMPORT MODULE avenger.controls;\n\
+        FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, controls => [controls.]) AS chart\n";
+    project.add(TYPING, FileRole::Chart, qualified_controls);
+    let offset = at(
+        &project,
+        TYPING,
+        "controls => [controls.",
+        0,
+        "controls => [controls.".len(),
+    );
+    let mut labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    labels.sort();
+    assert_eq!(
+        labels,
+        [
+            "checkbox",
+            "checkboxes",
+            "playback",
+            "radio",
+            "range_slider",
+            "slider"
+        ]
+    );
+
+    // Hover and signature help on qualified `controls.slider(...)` and `tools.tooltip(...)`.
+    let script = "DECLARE v FLOAT64 DEFAULT 1.5;\n\
+        IMPORT MODULE avenger.tools;\n\
+        IMPORT MODULE avenger.controls;\n\
+        FROM one_row |> SELECT 1.0 AS a, 2.0 AS b |> AGGREGATE vconcat(\n\
+            mark_symbol(x => a, y => b, tools => [tools.tooltip(nearest => TRUE)]),\n\
+            controls.slider(&v, b),\n\
+        ) AS chart\n";
+    project.add(TYPING, FileRole::Chart, script);
+    assert!(
+        project.diagnostics(TYPING).is_empty(),
+        "{:?}",
+        project.diagnostics(TYPING)
+    );
+    let tip_hover = project
+        .hover(
+            TYPING,
+            at(&project, TYPING, "tools.tooltip", 0, "tools.tool".len()),
+        )
+        .expect("hover on tools.tooltip");
+    assert!(
+        tip_hover.markdown.contains("tooltip"),
+        "{}",
+        tip_hover.markdown
+    );
+    let slider_hover = project
+        .hover(
+            TYPING,
+            at(&project, TYPING, "controls.slider", 0, "controls.sli".len()),
+        )
+        .expect("hover on controls.slider");
+    assert!(
+        slider_hover.markdown.contains("slider"),
+        "{}",
+        slider_hover.markdown
+    );
+    let slider_sig = project
+        .signature_help(
+            TYPING,
+            at(
+                &project,
+                TYPING,
+                "controls.slider(&v, ",
+                0,
+                "controls.slider(&v, ".len(),
+            ),
+        )
+        .expect("signature help on controls.slider");
+    assert!(
+        slider_sig.signatures[slider_sig.active_signature]
+            .label
+            .starts_with("controls.slider("),
+        "{:?}",
+        slider_sig.signatures
+    );
 }

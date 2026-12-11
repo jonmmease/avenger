@@ -774,13 +774,24 @@ fn an_element_of_an_array_completes_the_constructors_of_its_elements() {
             .map(|item| item.label.clone())
             .collect()
     };
-    // The tools of a mark and of a composition, at the start of the array and after an element.
-    for text in [
+    // Without importing `avenger.tools`, built-in tools do not complete inside `tools => [...]`.
+    let unimported = labels_of(
         "FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*), tools => [$0]) AS chart",
-        "FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*), tools => [na$0]) AS chart",
-        "FROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*), \
+    );
+    assert!(
+        !unimported
+            .iter()
+            .any(|label| label == "navigate" || label == "tooltip"),
+        "unimported tools should not complete: {unimported:?}"
+    );
+    // The tools of a mark and of a composition, at the start of the array and after an element,
+    // once `avenger.tools` is imported.
+    for text in [
+        "IMPORT MODULE avenger.tools.*;\nFROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*), tools => [$0]) AS chart",
+        "IMPORT MODULE avenger.tools.*;\nFROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*), tools => [na$0]) AS chart",
+        "IMPORT MODULE avenger.tools.*;\nFROM penguins |> AGGREGATE mark_bar(x => species, y => COUNT(*), \
          tools => [navigate(), $0]) AS chart",
-        "FROM penguins |> AGGREGATE layer(mark_bar(x => species, y => COUNT(*)), \
+        "IMPORT MODULE avenger.tools.*;\nFROM penguins |> AGGREGATE layer(mark_bar(x => species, y => COUNT(*)), \
          title => 'T', tools => [$0]) AS chart",
     ] {
         let labels = labels_of(text);
@@ -879,7 +890,13 @@ fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
 
 #[test]
 fn an_aggregate_completes_widgets_and_a_widget_its_options() {
-    let script = |rest: &str| format!("DECLARE f SELECTION;\nFROM penguins |> AGGREGATE {rest}");
+    // Without importing `avenger.controls`, widgets do not complete in an aggregate.
+    let (unimported, _) = complete("DECLARE f SELECTION;\nFROM penguins |> AGGREGATE $0");
+    assert!(item(&unimported, "slider").is_none());
+
+    let script = |rest: &str| {
+        format!("DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE {rest}")
+    };
     let (completions, _) = complete(&script("$0"));
     let slider = item(&completions, "slider").unwrap();
     assert_eq!(slider.kind, CompletionKind::Function(FunctionRole::Widget));
@@ -892,7 +909,7 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
         assert!(item(&completions, name).is_some(), "{name}");
     }
     // A widget's options complete by name, after its target and its column.
-    let (completions, _) = complete(&script("slider(f, body_mass_g, $0) AS chart"));
+    let (completions, _) = complete(&script("slider(&f, body_mass_g, $0) AS chart"));
     let parameters = labels(&completions, CompletionKind::Parameter);
     for name in ["domain", "nice", "step", "comparison", "readout", "id"] {
         assert!(parameters.contains(&name), "{name}: {parameters:?}");
@@ -900,13 +917,15 @@ fn an_aggregate_completes_widgets_and_a_widget_its_options() {
     assert!(!parameters.contains(&"sort"), "{parameters:?}");
     assert_eq!(item(&completions, "step").unwrap().insert, "step => ");
     // The values of a set, and the constructors of an option.
-    let (completions, _) = complete(&script("slider(f, body_mass_g, comparison => $0) AS chart"));
+    let (completions, _) = complete(&script(
+        "slider(&f, body_mass_g, comparison => $0) AS chart",
+    ));
     assert!(
         item(&completions, "'at_least'").is_some(),
         "{:?}",
         completions.items
     );
-    let (completions, _) = complete(&script("slider(f, body_mass_g, pin => $0) AS chart"));
+    let (completions, _) = complete(&script("slider(&f, body_mass_g, pin => $0) AS chart"));
     let constructors = labels(
         &completions,
         CompletionKind::Function(FunctionRole::Constructor),
@@ -1104,4 +1123,80 @@ FROM penguins |> CALL pick($0)",
         labels(&completions, CompletionKind::EnumValue),
         ["'left'", "'right'"]
     );
+}
+
+#[test]
+fn a_component_completes_where_its_call_can_stand() {
+    let create = "DECLARE clicks INT64;\n\
+                  CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
+                  FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
+                  END;\n\
+                  CREATE TEMP COMPONENT strip(IN v FLOAT64) BEGIN\n\
+                  FROM GROUP ROWS |> AGGREGATE mark_tick(x => v) AS chart;\n\
+                  END;\n";
+    let components = |query: &str| {
+        let (completions, _) = complete(&format!("{create}{query}"));
+        let kind = CompletionKind::Function(FunctionRole::Component);
+        let mut found: Vec<String> = labels(&completions, kind)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        found.sort();
+        (found, completions)
+    };
+    // A component whose parameters read no rows stands in any expression, and one with an explicit
+    // `IN` row parameter only where an aggregate stands, with no `&` in its detail.
+    let (found, completions) = components("FROM penguins |> AGGREGATE t$0 AS chart");
+    assert_eq!(found, ["strip", "tally"]);
+    let detail = item(&completions, "tally").and_then(|item| item.detail.as_deref());
+    assert_eq!(detail, Some("tally(OUT &n INT64, color STRING)"));
+    let strip_detail = item(&completions, "strip").and_then(|item| item.detail.as_deref());
+    assert_eq!(strip_detail, Some("strip(IN v FLOAT64)"));
+    let (found, _) = components("FROM one_row |> SELECT t$0 AS chart");
+    assert_eq!(found, ["tally"]);
+}
+
+#[test]
+fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components() {
+    let create = "IMPORT MODULE avenger.tools.*;\n\
+                  IMPORT MODULE avenger.controls.*;\n\
+                  CREATE TEMP COMPONENT tally(color STRING NOT AGGREGATE) BEGIN\n\
+                  FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
+                  END;\n\
+                  CREATE TEMP TOOL crosshair(spot FLOAT64 NOT AGGREGATE) BEGIN\n\
+                  FROM one_row |> AGGREGATE mark_rule(x => spot) AS chart;\n\
+                  END;\n";
+    let components = |query: &str| {
+        let (completions, _) = complete(&format!("{create}{query}"));
+        let kind = CompletionKind::Function(FunctionRole::Component);
+        let mut found: Vec<String> = labels(&completions, kind)
+            .into_iter()
+            .map(String::from)
+            .collect();
+        found.sort();
+        (found, completions)
+    };
+    // Outside `tools => [...]`, components complete and tools do not.
+    let (found, _) = components("FROM penguins |> AGGREGATE $0 AS chart");
+    assert_eq!(found, ["tally"]);
+    // Inside `tools => [...]`, SQL tools complete alongside built-in tool constructors, and
+    // components do not leak.
+    let (found, completions) = components(
+        "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, tools => [$0]) AS chart",
+    );
+    assert_eq!(found, ["crosshair"]);
+    assert!(item(&completions, "navigate").is_some());
+    // Inside `controls => [...]`, widgets and components complete, and tools do not.
+    let (found, completions) = components(
+        "FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm, controls => [$0]) AS chart",
+    );
+    assert_eq!(found, ["tally"]);
+    assert!(item(&completions, "slider").is_some());
+    assert!(item(&completions, "radio").is_some());
+
+    // Statement completions include CREATE TEMP COMPONENT and CREATE TEMP TOOL.
+    let (stmt_completions, _) = complete("C$0");
+    let keywords = labels(&stmt_completions, CompletionKind::Keyword);
+    assert!(keywords.contains(&"CREATE TEMP COMPONENT"), "{keywords:?}");
+    assert!(keywords.contains(&"CREATE TEMP TOOL"), "{keywords:?}");
 }

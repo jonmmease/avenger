@@ -107,7 +107,7 @@ pub struct ProjectReference {
 /// A `Project` is `Send` and `Sync`.
 pub struct Project {
     base: Arc<dyn Catalog + Send + Sync>,
-    library: Arc<Library>,
+    pub(crate) library: Arc<Library>,
     options: Options,
     tables: HashMap<Files, FilesTable>,
     paths: Arc<[String]>,

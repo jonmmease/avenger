@@ -961,13 +961,14 @@ async fn the_tools_of_a_mark_take_the_members_of_the_choice_of_a_tool() {
     use avenger_chart::proto::tool::Kind;
     let built = tools(
         "DECLARE brush SELECTION;
+         IMPORT MODULE avenger.tools.*;
          FROM penguins
          |> AGGREGATE mark_symbol(
               x => body_mass_g,
               y => flipper_length_mm,
               tools => [
                 navigate(modes => ['pan']),
-                select(brush, type => interval(channels => ['x']), modes => ['box'], throttle => 100),
+                select(&brush, type => interval(channels => ['x']), modes => ['box'], throttle => 100),
                 tooltip(
                   nearest => TRUE,
                   max_radius => 20,
@@ -1019,11 +1020,12 @@ async fn one_name_builds_a_point_scale_and_a_point_selection() {
     use avenger_chart::proto::tool::Kind;
     let built = tools(
         "DECLARE pick SELECTION;
+         IMPORT MODULE avenger.tools.*;
          FROM penguins
          |> AGGREGATE mark_symbol(
               x => x(species, scale => scale(type => point(padding => 0.5))),
               y => flipper_length_mm,
-              tools => [select(pick, type => point(channels => ['x'], toggle => TRUE))],
+              tools => [select(&pick, type => point(channels => ['x'], toggle => TRUE))],
             ) AS chart",
     )
     .await;

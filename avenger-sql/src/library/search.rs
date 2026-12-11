@@ -132,7 +132,11 @@ impl Library {
     /// names. [`Library::new`] finds them once.
     pub(super) fn find_written(&self) -> BTreeMap<String, Vec<(String, String)>> {
         let mut written: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-        for function in self.functions().chain(self.constructors()) {
+        for function in self
+            .functions()
+            .chain(self.widgets())
+            .chain(self.constructors())
+        {
             for param in &function.params {
                 for builds in &param.takes.constructors {
                     if self.constructor(&builds.constructor).is_none() {
@@ -165,6 +169,9 @@ impl Library {
     /// names that calls write, in the order of those names.
     pub fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
         let constructors = (self.written.values().flatten()).filter_map(|(written, unique)| {
+            if super::standard::builtin_module(unique).is_some() {
+                return None;
+            }
             Some(Entry::Constructor {
                 written,
                 constructor: self.constructor(unique)?,

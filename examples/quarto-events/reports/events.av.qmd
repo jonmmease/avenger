@@ -165,168 +165,280 @@ FROM penguins
    ) AS chart
 ```
 
+## A slider as a component
+
+Drag the slider to color the penguins at or above a weight, or press Tab to give it the focus
+and move it with the arrow keys, Page Up and Page Down, Home, and End. The slider is a component,
+`value_slider`, whose `INOUT` target holds the weight, so it moves as the built-in `slider`
+does: a press sets the value at the pointer, Escape during a drag restores the value from before
+it, and each key press stays inside the domain.
+
+The body reads the events of its instance in one query. A pattern finds each drag and each key
+press, and drops a drag that Escape or a canceled press ends. The value starts at the latest drag,
+Home, or End, and the key presses after it walk through the steps from there, in a recursive query
+over the runs of presses in one direction, each run held inside the domain. Two more statements
+keep whether the pointer is over the thumb and whether the slider has the focus from the keyboard,
+which shade the thumb and draw its focus ring around the thumb, as the built-in slider does, so
+`focus_ring = FALSE` turns off the ring of the chart around the slider. With a `width`, the slider
+stands in the row of the plot's widgets above it.
+
+```{avenger-sql}
+DECLARE least FLOAT64 DEFAULT 4000;
+
+IMPORT MODULE sliders;
+
+FROM penguins
+|> WHERE body_mass_g IS NOT NULL
+|> AGGREGATE mark_symbol(
+    x => x(bill_length_mm, scale => scale(zero => FALSE)),
+    y => y(bill_depth_mm, scale => scale(zero => FALSE)),
+    fill => value(IF(body_mass_g >= least, 'steelblue', 'lightgray')),
+    controls => [
+        sliders.value_slider(
+            &least,
+            body_mass_g,
+            step => 100,
+            domain => [2700.0, 6300.0],
+            title => 'Weight at least',
+            readout => TRUE,
+            orient => 'top',
+            id => 'mass',
+        ),
+    ],
+   ) AS chart
+```
+
+## Components that share a part
+
+The module `steppers` holds a private component, `knob`, a value that a minus and a plus button
+step, and two public components built from it: `stepper`, one knob, and `range_stepper`, two
+knobs for the ends of a range. The script calls the public components, and each instance holds
+knobs of its own, with their own state. While the range has the focus, the arrow keys step the
+knob that the reader clicked last: a knob counts the keys pressed after a click on its own
+buttons, since a click on the other knob has no `mark_id` in its body, and the view of
+`range_stepper` gives the lower knob the keys before any click by an argument. The Tab key stops
+once at each instance, and its focus ring goes around the plots of both knobs.
+
+```{avenger-sql}
+DECLARE lightest FLOAT64;
+DECLARE heaviest FLOAT64;
+DECLARE dot FLOAT64;
+
+IMPORT MODULE steppers;
+
+FROM penguins
+|> WHERE body_mass_g IS NOT NULL
+|> AGGREGATE vconcat(
+    steppers.range_stepper(&lightest, &heaviest, 100, 2700, 6300, 'From', 'To', id => 'weights'),
+    steppers.stepper(&dot, 60, 20, 20, 200, 'Size', id => 'size'),
+    mark_symbol(
+        x => x(bill_length_mm, scale => scale(zero => FALSE)),
+        y => y(bill_depth_mm, scale => scale(zero => FALSE)),
+        size => value(dot),
+        fill => value(IF(body_mass_g BETWEEN lightest AND heaviest, 'steelblue', 'lightgray')),
+    ),
+   ) AS chart
+```
+
 ## The annotation of an image
 
 Drag on the image to draw a rectangle. Click a rectangle to select it, drag its body to move
-it, drag a handle to resize it, and press the Delete or Backspace key to remove it. One
-pattern finds each drag and tells what its press was on. The keys of a rectangle and of a
-handle hold the rectangle as it was at the press, so a move is that rectangle and how far the
-pointer went.
+it, drag a handle to resize it, and press the Delete or Backspace key to remove it. The
+rectangles are a tool, `box_annotator`, whose `INOUT` target holds them as an array of
+structs, so the rest of the script reads them, as the count under the image does.
+
+The tool attaches to its plot through `tools => [...]`, so its marks stand on
+the image's scales and fit none of them. Its body reads the events of its instance: `mark_id` is
+the id of one of its own marks, or `NULL` on the image, and `inverted.rects` is the pointer in
+the scales of its rectangles. One pattern finds each drag and tells what its press was on. The
+keys of a rectangle and of a handle hold the rectangle as it was at the press, so a move is that
+rectangle and how far the pointer went. The starting rectangles of the target join the edits at
+`latest = 0`, and a new rectangle takes an id from the time and the `seq` of its press.
 
 The image is [PNG transparency demonstration](https://commons.wikimedia.org/wiki/File:PNG_transparency_demonstration_1.png)
 by Daniel G., Ed g2s, and CyberShadow, from Wikimedia Commons, under CC BY-SA 3.0.
 
 ```{avenger-sql}
-DECLARE selected STRING;
+DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
 
--- One row for each drag on the image: what its press was on, and where the pointer went.
-CREATE TEMP TABLE drags AS (
-    FROM avenger.events
-    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up') AND inverted.photo IS NOT NULL
-    |> MATCH_RECOGNIZE(
-        ORDER BY seq
-        MEASURES
-            min(seq) AS started,
-            max(seq) AS latest,
-            any_value(press.mark_id) AS target,
-            any_value(press.keys.boxes) AS box,
-            any_value(press.keys.handles) AS handle,
-            any_value(press.inverted.photo.x) AS px,
-            any_value(press.inverted.photo.y) AS py,
-            last(move.inverted.photo.x) AS mx,
-            last(move.inverted.photo.y) AS my,
-        PATTERN (press move+ release?)
-        DEFINE
-            press AS type = 'mouse_down',
-            move AS type = 'cursor_moved',
-            release AS type = 'mouse_up',
-       )
-);
+-- Rectangles drawn, moved, resized, and deleted on the plot of a mark or layer.
+CREATE TEMP TOOL box_annotator(
+    INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
+    stroke STRING DEFAULT 'white' NOT AGGREGATE,
+    accent STRING DEFAULT 'orange' NOT AGGREGATE,
+) OPTIONS (
+    focusable = TRUE,
+    description = 'Rectangles drawn, moved, resized, and deleted on a plot',
+)
+BEGIN
+    DECLARE selected STRING;
 
--- The rectangle that each drag gives: a moved one, a resized one, or a new one.
-CREATE TEMP TABLE edits AS (
-    FROM drags
-    |> SELECT
-        latest,
-        CASE target
-            WHEN 'boxes' THEN box.id
-            WHEN 'handles' THEN handle.id
-            ELSE CAST(started AS STRING)
-        END AS id,
-        CASE target
-            WHEN 'boxes' THEN box.x0 + mx - px
-            WHEN 'handles' THEN if(starts_with(handle.corner, 'x0'), mx, handle.x0)
-            ELSE px
-        END AS x0,
-        CASE target
-            WHEN 'boxes' THEN box.y0 + my - py
-            WHEN 'handles' THEN if(ends_with(handle.corner, 'y0'), my, handle.y0)
-            ELSE py
-        END AS y0,
-        CASE target
-            WHEN 'boxes' THEN box.x1 + mx - px
-            WHEN 'handles' THEN if(starts_with(handle.corner, 'x1'), mx, handle.x1)
-            ELSE mx
-        END AS x1,
-        CASE target
-            WHEN 'boxes' THEN box.y1 + my - py
-            WHEN 'handles' THEN if(ends_with(handle.corner, 'y1'), my, handle.y1)
-            ELSE my
-        END AS y1,
-);
+    -- One row for each drag: what its press was on, and where the pointer went.
+    CREATE TEMP TABLE drags AS (
+        FROM avenger.events
+        |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
+        |> MATCH_RECOGNIZE(
+            ORDER BY seq
+            MEASURES
+                min(seq) AS started,
+                max(seq) AS latest,
+                any_value(press.mark_id) AS target,
+                any_value(press.ts) AS pressed_at,
+                any_value(press.keys.rects) AS box,
+                any_value(press.keys.handles) AS handle,
+                any_value(press.inverted.rects.x) AS px,
+                any_value(press.inverted.rects.y) AS py,
+                last(move.inverted.rects.x) AS mx,
+                last(move.inverted.rects.y) AS my,
+            PATTERN (press move+ release?)
+            DEFINE
+                press AS type = 'mouse_down',
+                move AS type = 'cursor_moved',
+                release AS type = 'mouse_up',
+           )
+    );
 
--- The rectangles that a Delete or Backspace key removed: the one that the click before it
--- selected. A press on the image between them selects none, so the key then removes none.
-CREATE TEMP TABLE deleted AS (
-    FROM avenger.events
-    |> WHERE type = 'click'
-        OR (type = 'mouse_down' AND mark_id = 'photo')
-        OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
-    |> MATCH_RECOGNIZE(
-        ORDER BY seq
-        MEASURES any_value(coalesce(pick.keys.boxes.id, pick.keys.handles.id)) AS id
-        PATTERN (pick remove)
-        DEFINE pick AS type = 'click' AND mark_id IN ('boxes', 'handles'), remove AS type = 'key_press'
-       )
-);
+    -- The rectangle that each drag gives: a moved one, a resized one, or a new one, after the
+    -- starting rectangles of the target.
+    CREATE TEMP TABLE edits AS (
+        FROM drags
+        |> SELECT
+            latest,
+            CASE target
+                WHEN 'rects' THEN box.id
+                WHEN 'handles' THEN handle.id
+                ELSE format('box_%d_%d', unix_millis(pressed_at), started)
+            END AS id,
+            CASE target
+                WHEN 'rects' THEN box.x0 + mx - px
+                WHEN 'handles' THEN if(starts_with(handle.corner, 'x0'), mx, handle.x0)
+                ELSE px
+            END AS x0,
+            CASE target
+                WHEN 'rects' THEN box.y0 + my - py
+                WHEN 'handles' THEN if(ends_with(handle.corner, 'y0'), my, handle.y0)
+                ELSE py
+            END AS y0,
+            CASE target
+                WHEN 'rects' THEN box.x1 + mx - px
+                WHEN 'handles' THEN if(starts_with(handle.corner, 'x1'), mx, handle.x1)
+                ELSE mx
+            END AS x1,
+            CASE target
+                WHEN 'rects' THEN box.y1 + my - py
+                WHEN 'handles' THEN if(ends_with(handle.corner, 'y1'), my, handle.y1)
+                ELSE my
+            END AS y1,
+        -- Above the SET of `boxes`, `boxes` is the caller's value: the starting rectangles.
+        |> UNION ALL (
+            FROM UNNEST(boxes) AS b
+            |> SELECT 0 AS latest, b.id, b.x0, b.y0, b.x1, b.y1
+           )
+    );
 
--- The rectangles: the latest edit of each one that no Delete or Backspace key removed.
-CREATE TEMP TABLE boxes (id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64) AS (
-    FROM edits
-    |> EXTEND row_number() OVER (PARTITION BY id ORDER BY latest DESC) AS recent
-    |> WHERE recent = 1
-        AND id NOT IN (
-            FROM deleted
-            |> SELECT id
-        )
-    |> SELECT id, least(x0, x1), least(y0, y1), greatest(x0, x1), greatest(y0, y1)
-);
+    -- The rectangles that a Delete or Backspace key removed: the one that the click before it
+    -- selected. A press on the image between them selects none, so the key then removes none.
+    CREATE TEMP TABLE deleted AS (
+        FROM avenger.events
+        |> WHERE type = 'click'
+            OR (type = 'mouse_down' AND mark_id IS NULL)
+            OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
+        |> MATCH_RECOGNIZE(
+            ORDER BY seq
+            MEASURES any_value(coalesce(pick.keys.rects.id, pick.keys.handles.id)) AS id
+            PATTERN (pick remove)
+            DEFINE pick AS type = 'click' AND mark_id IS NOT NULL, remove AS type = 'key_press'
+           )
+    );
 
--- The selected rectangle: the one of the latest click. A press on the image selects none, so a
--- click beside the rectangles and the start of a new rectangle both clear it.
-SET selected = (
-    FROM avenger.events
-    |> WHERE type = 'click' OR (type = 'mouse_down' AND mark_id = 'photo')
-    |> ORDER BY seq DESC
-    |> LIMIT 1
-    |> SELECT coalesce(keys.boxes.id, keys.handles.id)
-);
+    -- The selected rectangle: the one of the latest click. A press on the image selects none,
+    -- so a click beside the rectangles and the start of a new rectangle both clear it.
+    SET selected = (
+        FROM avenger.events
+        |> WHERE type = 'click' OR (type = 'mouse_down' AND mark_id IS NULL)
+        |> ORDER BY seq DESC
+        |> LIMIT 1
+        |> SELECT coalesce(keys.rects.id, keys.handles.id)
+    );
 
-FROM (
-    FROM UNNEST(
-        [
-            'https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png',
-        ],
-    ) AS file
-    |> AGGREGATE mark_image(
+    -- The rectangles: the latest edit of each one that no Delete or Backspace key removed.
+    SET boxes = ARRAY(
+        FROM edits
+        |> EXTEND row_number() OVER (PARTITION BY id ORDER BY latest DESC) AS recent
+        |> WHERE recent = 1
+            AND id NOT IN (
+                FROM deleted
+                |> SELECT id
+            )
+        |> SELECT AS STRUCT
+            id,
+            least(x0, x1) AS x0,
+            least(y0, y1) AS y0,
+            greatest(x0, x1) AS x1,
+            greatest(y0, y1) AS y1,
+    );
+
+    -- Below the SET, `boxes` is the new value.
+    FROM (
+        FROM UNNEST(boxes) AS b
+        |> AGGREGATE mark_rect(
+            x => b.x0,
+            x2 => b.x1,
+            y => b.y0,
+            y2 => b.y1,
+            fill_opacity => 0.1,
+            stroke => value(if(b.id = selected, accent, stroke)),
+            id => 'rects',
+            keys => ['id', 'x0', 'y0', 'x1', 'y1'],
+           ) AS rects
+    ) CROSS JOIN (
+        FROM UNNEST(boxes) AS b
+        |> WHERE b.id = selected
+        |> CROSS JOIN UNNEST(['x0y0', 'x1y0', 'x0y1', 'x1y1']) AS corner
+        |> AGGREGATE mark_symbol(
+            x => if(starts_with(corner, 'x0'), b.x0, b.x1),
+            y => if(ends_with(corner, 'y0'), b.y0, b.y1),
+            fill => accent,
+            size => 100,
+            shape => 'square',
+            id => 'handles',
+            keys => ['id', 'corner', 'x0', 'y0', 'x1', 'y1'],
+           ) AS grips
+    )
+    |> SELECT layer(rects, grips);
+END;
+
+FROM UNNEST(
+    [
+        'https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png',
+    ],
+) AS file
+|> AGGREGATE vconcat(
+    mark_image(
         image => file,
         x => x(0, scale => scale(domain => [0, 800]), axis => FALSE),
         x2 => 800,
         y => y(0, scale => scale(domain => [0, 600]), axis => FALSE),
         y2 => 600,
-        id => 'photo',
-       ) AS photo
-) CROSS JOIN (
-    FROM boxes
-    |> AGGREGATE mark_rect(
-        x => x(x0, scale => scale(domain => [0, 800])),
-        x2 => x1,
-        y => y(y0, scale => scale(domain => [0, 600])),
-        y2 => y1,
-        fill_opacity => 0.1,
-        stroke => value(if(id = selected, 'orange', 'white')),
-        id => 'boxes',
-        keys => ['id', 'x0', 'y0', 'x1', 'y1'],
-       ) AS rects
-) CROSS JOIN (
-    FROM boxes
-    |> WHERE id = selected
-    |> CROSS JOIN UNNEST(['x0y0', 'x1y0', 'x0y1', 'x1y1']) AS corner
-    |> AGGREGATE mark_symbol(
-        x => x(
-            if(starts_with(corner, 'x0'), x0, x1),
-            scale => scale(domain => [0, 800]),
-        ),
-        y => y(
-            if(ends_with(corner, 'y0'), y0, y1),
-            scale => scale(domain => [0, 600]),
-        ),
-        fill => 'orange',
-        size => 100,
-        shape => 'square',
-        id => 'handles',
-        keys => ['id', 'corner', 'x0', 'y0', 'x1', 'y1'],
-       ) AS grips
-)
-|> SELECT layer(photo, rects, grips, width => 640, height => 480) AS chart
+        tools => [box_annotator(&regions, id => 'notes')],
+        width => 640,
+        height => 480,
+    ),
+    mark_text(
+        text => format('%d rectangles', array_length(regions)),
+        width => 640,
+        height => 30,
+    ),
+   ) AS chart
 ```
 
 ## A pen on an image
 
 Click on the image to add a corner to a shape, and double-click to close it. One pattern cuts
-the clicks into shapes, one match for each. The finish is optional in it, so the outline of a
-shape in progress grows with each click, and the click after a double click starts the next
-shape. A closed shape draws back to its first corner.
+the clicks into shapes, one match for each. A double click is two clicks and then a
+`double_click`, and the closed shape leaves out its second click, which repeats the last corner.
+A shape without a finish is in progress, so its outline grows with each click, and the click
+after a double click starts the next shape. A closed shape draws back to its first corner.
 
 ```{avenger-sql}
 -- One row for each shape: its corners in the order of their clicks, and whether it is closed.
@@ -346,8 +458,8 @@ CREATE TEMP TABLE shapes (
                 ORDER BY corner.seq
             ) AS corners,
             count(finish.seq) > 0 AS closed,
-        PATTERN (corner+ finish?)
-        DEFINE corner AS type = 'click', finish AS type = 'double_click'
+        PATTERN (corner+ again finish | corner+)
+        DEFINE corner AS type = 'click', again AS type = 'click', finish AS type = 'double_click'
        )
 );
 

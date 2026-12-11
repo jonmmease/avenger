@@ -255,6 +255,7 @@ fn the_model_resolves_each_name_to_its_definition() {
                 Definition::Selection { name, .. } => format!("selection {name}"),
                 Definition::Module { names, .. } => format!("module {}", names.join(".")),
                 Definition::Constant { names, .. } => format!("constant {}", names.join(".")),
+                Definition::Component { name, .. } => format!("component {name}"),
             };
             (at(text, name.range), definition)
         })

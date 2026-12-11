@@ -313,6 +313,7 @@ pub(crate) fn option_hover(name: &str) -> Option<String> {
                         OptionPlace::Selection => &["a selection"],
                         OptionPlace::Constant => &["a constant"],
                         OptionPlace::Parameter => &["a parameter"],
+                        OptionPlace::Component => &["a component", "a tool"],
                         OptionPlace::Files => &[],
                     })
                     .copied()

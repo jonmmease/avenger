@@ -29,11 +29,10 @@ const SPECS: [Spec; 6] = [
         omit: &[],
         doc: "The plot of the layers of the charts, whose roots are plots of one coordinate \
               system. The charts draw in their order, each over the ones before it, and their \
-              layers share every channel by default. A chart whose root is a widget joins the \
-              plot too, wherever it stands among the charts: the plot draws the widget in its \
-              guide area, with its legends, and charts that are only widgets have no plot to \
-              join. The options are those of the plot, and an option that a layered plot sets \
-              applies when the call does not set it.",
+              layers share every channel by default. Controls attach to the plot through \
+              `controls => [...]`, drawing in its guide area alongside its legends. The options \
+              are those of the plot, and an option that a layered plot sets applies when the call \
+              does not set it.",
     },
     Spec {
         name: "hconcat",

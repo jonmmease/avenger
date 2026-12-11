@@ -62,6 +62,49 @@ impl References {
         }
         self
     }
+
+    /// The references, with the tables that the texts of `modules`, the modules of the script's
+    /// imports as [`imported_modules`] finds them, and any standard library modules that the
+    /// script or its modules import, name: a function, component, or tool of a module reads them
+    /// in the script's session, as a component reads `avenger.events`. The range of such a
+    /// reference is in the text of its module.
+    pub fn with_module_tables(mut self, modules: &[(Vec<String>, String)]) -> References {
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        let mut pending: Vec<Vec<String>> = (self.modules.iter())
+            .filter(|reference| crate::library::standard::is_standard(&reference.names))
+            .map(|reference| reference.names.clone())
+            .collect();
+        for (_, text) in modules {
+            let parse = avenger_sql_syntax::parse_module(text);
+            let refs = references(&parse.syntax());
+            self.tables.extend(refs.tables);
+            pending.extend(
+                refs.modules
+                    .into_iter()
+                    .filter(|reference| crate::library::standard::is_standard(&reference.names))
+                    .map(|reference| reference.names),
+            );
+        }
+        while let Some(names) = pending.pop() {
+            if seen.iter().any(|path| same_path(path, &names)) {
+                continue;
+            }
+            let Some(text) = crate::library::standard::text(&names) else {
+                continue;
+            };
+            seen.push(names);
+            let parse = avenger_sql_syntax::parse_module(&text);
+            let refs = references(&parse.syntax());
+            self.tables.extend(refs.tables);
+            pending.extend(
+                refs.modules
+                    .into_iter()
+                    .filter(|reference| crate::library::standard::is_standard(&reference.names))
+                    .map(|reference| reference.names),
+            );
+        }
+        self
+    }
 }
 
 /// The path `names` of a table without the project's catalog `catalog`: a path of three names
@@ -390,6 +433,15 @@ fn exports_of(
     // The module's own items, then the names of its imports of one item, then those of its
     // imports of all items, which a name of a higher level hides, as the analysis reads them.
     let (mut own, mut items, mut all) = (Vec::new(), Vec::new(), Vec::new());
+    for builtin in crate::library::standard::module_builtins(names) {
+        own.push(Export {
+            name: builtin.to_string(),
+            item: ModuleItem {
+                module: names.to_vec(),
+                name: builtin.to_string(),
+            },
+        });
+    }
     for stmt in module.stmts() {
         let create = |path: Option<ast::Path>, scope: Option<ast::Scope>| {
             let name = path?.names().filter(|names| names.len() == 1)?.pop()?;
@@ -407,6 +459,9 @@ fn exports_of(
             }
             ast::Stmt::CreateConstantStmt(create_stmt) => {
                 own.extend(create(create_stmt.name_path(), create_stmt.scope_kind()))
+            }
+            ast::Stmt::CreateComponentStmt(create_stmt) => {
+                own.extend(create(create_stmt.path(), create_stmt.scope_kind()))
             }
             ast::Stmt::ImportStmt(import) if import.public_kw().is_some() => {
                 let bound = bound_by(&import, modules, reading);
@@ -513,15 +568,10 @@ impl SessionCatalog {
         Ok(catalog)
     }
 
-    /// The catalog with the modules that `modules` gives for the paths that `references` imports,
-    /// and for the paths that those modules import in turn, as [`imported_modules`] finds them.
-    /// `modules` returns the text of the module at a path, or `None` when it has none.
-    pub fn with_modules(
-        mut self,
-        references: &References,
-        modules: &dyn Fn(&[String]) -> Option<String>,
-    ) -> Self {
-        self.modules.extend(imported_modules(references, modules));
+    /// The catalog with `modules`, the path and the text of each module that the script imports,
+    /// directly or through other modules, as [`imported_modules`] finds them.
+    pub fn with_modules(mut self, modules: Vec<(Vec<String>, String)>) -> Self {
+        self.modules.extend(modules);
         self
     }
 }

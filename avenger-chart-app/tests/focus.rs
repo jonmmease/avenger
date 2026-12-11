@@ -1,0 +1,634 @@
+//! The keyboard focus of the instances of components in a chart app: the Tab key moves it
+//! through the focusable instances in the order of the chart, a press on an instance gives it
+//! the focus, a press beside every instance ends it, and the rows of the events tell where it is.
+
+mod support;
+
+use arrow::array::RecordBatch;
+use avenger_app::app::AvengerApp;
+use avenger_chart::{
+    events::{types, Event},
+    prelude::*,
+};
+use avenger_chart_app::{ChartAppState, ChartUpdate, RING_SCENE, WIDGET_SCENE};
+use avenger_eventstream::window::{ElementState, Key, NamedKey, WindowEvent, WindowKeyboardInput};
+use avenger_scenegraph::marks::mark::SceneMark;
+
+use support::*;
+
+/// An app of `chart` that captures its events.
+async fn capturing(chart: Chart) -> AvengerApp<ChartAppState> {
+    let (mut app, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    app
+}
+
+fn press(key: Key) -> WindowEvent {
+    WindowEvent::KeyboardInput(WindowKeyboardInput {
+        key,
+        state: ElementState::Pressed,
+        text: None,
+    })
+}
+
+fn tab() -> WindowEvent {
+    press(Key::Named(NamedKey::Tab))
+}
+
+/// The type, the `mark_id`, and the `focused` of each focus, blur, and key press of `app` since
+/// the last call.
+async fn moves(
+    app: &mut AvengerApp<ChartAppState>,
+    inputs: impl IntoIterator<Item = WindowEvent>,
+) -> Vec<(String, Option<String>, Option<String>)> {
+    send(app, inputs).await;
+    let rows: Vec<Event> = app.state_mut().take_events();
+    (rows.into_iter())
+        .filter(|row| {
+            [types::FOCUS, types::BLUR, types::KEY_PRESS].contains(&row.ty.as_str())
+                && row.key.as_deref() != Some("Shift")
+        })
+        .map(|row| (row.ty, row.mark_id, row.focused))
+        .collect()
+}
+
+fn row(
+    ty: &str,
+    mark_id: Option<&str>,
+    focused: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    (
+        ty.to_string(),
+        mark_id.map(String::from),
+        focused.map(String::from),
+    )
+}
+
+/// The symbols of `cars` with the `id` `points`, as the view of the instance `id`, focusable or
+/// not.
+fn instance(cars: RecordBatch, id: &str, focusable: bool) -> Chart {
+    let layer =
+        CartesianLayer::symbol(cars, SymbolMark::builder().x("weight").y("mpg")).id("points");
+    let chart = Chart::builder(Plot::cartesian([layer]))
+        .build()
+        .unwrap()
+        .with_scope(id, avenger_chart::proto::ScopeKind::Component);
+    if focusable {
+        chart.focusable()
+    } else {
+        chart
+    }
+}
+
+/// A column of the charts `charts`.
+fn column(charts: impl IntoIterator<Item = Chart>) -> Chart {
+    let children: Vec<NodeBuilder> = charts.into_iter().map(NodeBuilder::from).collect();
+    Chart::builder(Concat::new(Direction::Column).children(children))
+        .build()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tab_key_moves_the_focus_through_the_instances_in_the_order_of_the_chart() {
+    let cars = cars();
+    let chart = column([
+        instance(cars.clone(), "first", true),
+        instance(cars.clone(), "plain", false),
+        instance(cars, "second", true),
+    ]);
+    let mut app = capturing(chart).await;
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [
+            row(types::KEY_PRESS, None, None),
+            row(types::FOCUS, Some("first"), Some("first")),
+        ]
+    );
+    // The key of a focus row is the key that moved it.
+    send(&mut app, [tab()]).await;
+    let rows = app.state_mut().take_events();
+    let focus = rows.iter().find(|row| row.ty == types::FOCUS).unwrap();
+    assert_eq!(focus.key.as_deref(), Some("Tab"));
+    assert_eq!(focus.mark_id.as_deref(), Some("second"));
+    let blur = rows.iter().find(|row| row.ty == types::BLUR).unwrap();
+    assert_eq!(blur.mark_id.as_deref(), Some("first"));
+    // A key row holds the instance that had the focus before it, and the Tab key past the last
+    // instance ends the focus.
+    assert_eq!(
+        moves(&mut app, [press(Key::Character('a')), tab()]).await,
+        [
+            row(types::KEY_PRESS, None, Some("second")),
+            row(types::KEY_PRESS, None, Some("second")),
+            row(types::BLUR, Some("second"), None),
+        ]
+    );
+    // Shift and the Tab key go back, from the last instance.
+    let shift = Key::Named(NamedKey::Shift);
+    let back = moves(
+        &mut app,
+        [
+            press(shift),
+            tab(),
+            WindowEvent::KeyboardInput(WindowKeyboardInput {
+                key: shift,
+                state: ElementState::Released,
+                text: None,
+            }),
+        ],
+    )
+    .await;
+    assert_eq!(
+        back,
+        [
+            row(types::KEY_PRESS, None, None),
+            row(types::FOCUS, Some("second"), Some("second")),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_panels_of_one_instance_are_one_stop() {
+    let panels = Node::partitions(&cars(), "origin", PartitionOrder::Ascending, |cell| {
+        Ok(Plot::cartesian([CartesianLayer::symbol(
+            cell,
+            SymbolMark::builder().x("weight").y("mpg"),
+        )
+        .id("points")]))
+    })
+    .unwrap();
+    let chart = Chart::builder(
+        Concat::new(Direction::Row)
+            .facet("origin")
+            .children(panels)
+            .id("origins"),
+    )
+    .build()
+    .unwrap()
+    .with_scope("panels", avenger_chart::proto::ScopeKind::Component)
+    .focusable();
+    let mut app = capturing(chart).await;
+    assert!(app.state().plots().len() > 1);
+    assert_eq!(
+        moves(&mut app, [tab(), tab()]).await,
+        [
+            row(types::KEY_PRESS, None, None),
+            row(types::FOCUS, Some("panels"), Some("panels")),
+            row(types::KEY_PRESS, None, Some("panels")),
+            row(types::BLUR, Some("panels"), None),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_gives_the_focus_to_a_focusable_instance_and_a_press_beside_it_ends_it() {
+    let cars = cars();
+    let chart = column([
+        instance(cars.clone(), "first", true),
+        instance(cars, "plain", false),
+    ]);
+    let mut app = capturing(chart).await;
+    let first = center(&app, 0);
+    let plain = center(&app, 1);
+    let click = |at: [f32; 2]| {
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ]
+    };
+    // A press in the plot of a focusable instance, on its marks or not.
+    assert_eq!(
+        moves(&mut app, click(first)).await,
+        [row(types::FOCUS, Some("first"), Some("first"))]
+    );
+    // A press on an instance that is not focusable takes the focus from the instance.
+    assert_eq!(
+        moves(&mut app, click(plain)).await,
+        [row(types::BLUR, Some("first"), None)]
+    );
+    // The window that loses the focus ends it too.
+    moves(&mut app, click(first)).await;
+    assert_eq!(
+        moves(&mut app, [WindowEvent::WindowFocused(false)]).await,
+        [row(types::BLUR, Some("first"), None)]
+    );
+}
+
+/// The position of the text `text` in the scene of the widgets.
+fn label_at(app: &AvengerApp<ChartAppState>, text: &str) -> [f32; 2] {
+    fn find(marks: &[SceneMark], origin: [f32; 2], text: &str) -> Option<[f32; 2]> {
+        marks.iter().find_map(|mark| match mark {
+            SceneMark::Group(group) => find(
+                &group.marks,
+                [origin[0] + group.origin[0], origin[1] + group.origin[1]],
+                text,
+            ),
+            SceneMark::Text(mark) if mark.text.as_vec(1, None)[0] == text => {
+                let [x, y] = [mark.x.as_vec(1, None)[0], mark.y.as_vec(1, None)[0]];
+                Some([origin[0] + x, origin[1] + y])
+            }
+            _ => None,
+        })
+    }
+    let scene = app.scene(WIDGET_SCENE).unwrap();
+    find(&scene.marks, scene.origin, text).expect("the label")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_focus_moves_between_an_instance_and_the_widgets() {
+    let origins = cars().column_by_name("origin").unwrap().clone();
+    let radio = Widget::radio(
+        RadioWidget::new(
+            SelectionTarget::new("filter", "origin"),
+            WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(origins))),
+        )
+        .clear_label("All"),
+    )
+    .id("origin");
+    let filtered = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+    let children = vec![
+        NodeBuilder::from(instance(cars(), "first", true)),
+        NodeBuilder::from(Plot::cartesian([filtered]).widgets(vec![radio])),
+    ];
+    let chart = Chart::builder(Concat::new(Direction::Column).children(children))
+        .selections([Selection::new("filter", SelectionResolution::Intersect)])
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    // Without a focus, the Tab key enters the instances first.
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [
+            row(types::KEY_PRESS, None, None),
+            row(types::FOCUS, Some("first"), Some("first")),
+        ]
+    );
+    // Forward Tab from the last instance hands off to the first widget, blurring the instance.
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [
+            row(types::KEY_PRESS, None, Some("first")),
+            row(types::BLUR, Some("first"), Some("origin")),
+        ]
+    );
+    // Backward Shift+Tab from the first widget returns focus to the last instance.
+    let shift_tab = [
+        press(Key::Named(NamedKey::Shift)),
+        tab(),
+        WindowEvent::KeyboardInput(WindowKeyboardInput {
+            key: Key::Named(NamedKey::Shift),
+            state: ElementState::Released,
+            text: None,
+        }),
+    ];
+    assert_eq!(
+        moves(&mut app, shift_tab.clone()).await,
+        [
+            row(types::KEY_PRESS, None, Some("origin")),
+            row(types::FOCUS, Some("first"), Some("first")),
+        ]
+    );
+    // A click on a widget takes the focus from the instance, and the rows tell the widget's id.
+    let japan = label_at(&app, "Japan");
+    let click = [
+        moved(japan),
+        mouse(ElementState::Pressed),
+        mouse(ElementState::Released),
+    ];
+    assert_eq!(
+        moves(&mut app, click).await,
+        [row(types::BLUR, Some("first"), Some("origin"))]
+    );
+    // Forward Tab past the last widget leaves the chart.
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [row(types::KEY_PRESS, None, Some("origin"))]
+    );
+    // Backward Shift+Tab from nothing enters the last widget first, then moves back to instances.
+    assert_eq!(
+        moves(&mut app, shift_tab.clone()).await,
+        [row(types::KEY_PRESS, None, None)]
+    );
+    assert_eq!(
+        moves(&mut app, shift_tab).await,
+        [
+            row(types::KEY_PRESS, None, Some("origin")),
+            row(types::FOCUS, Some("first"), Some("first")),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn window_blur_clears_focus_before_a_later_key_in_the_same_batch() {
+    let cars = cars();
+    let chart = instance(cars, "first", true);
+    let mut app = capturing(chart).await;
+    send(&mut app, [tab()]).await;
+    let _ = app.state_mut().take_events();
+    assert_eq!(
+        moves(
+            &mut app,
+            [
+                WindowEvent::WindowFocused(false),
+                press(Key::Character('a'))
+            ],
+        )
+        .await,
+        [
+            row(types::BLUR, Some("first"), None),
+            row(types::KEY_PRESS, None, None),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn negative_outline_offset_clamps_ring_dimensions_and_corner_radius() {
+    let cars = cars();
+    let chart = instance(cars, "first", true);
+    let (mut app, updates, _) = app(chart).await;
+    send(&mut app, [tab()]).await;
+    let css = "component#first:focus-visible { outline: 2 solid red; outline-offset: -500; }";
+    updates.send(ChartUpdate::styles(cascade_with(css)));
+    app.refresh().await;
+    let scene = app.scene(RING_SCENE).unwrap();
+    assert_eq!(scene.marks.len(), 1);
+    let SceneMark::Rect(rect) = &scene.marks[0] else {
+        panic!("expected rect mark");
+    };
+    assert!(rect.width.as_ref().unwrap().as_vec(1, None)[0] >= 0.0);
+    assert!(rect.height.as_ref().unwrap().as_vec(1, None)[0] >= 0.0);
+    assert!(rect.corner_radius.as_vec(1, None)[0] >= 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_row_holds_the_domains_of_the_plot_of_the_focused_instance() {
+    let cars = cars();
+    let chart = column([
+        instance(cars.clone(), "plain", false),
+        instance(cars, "first", true),
+    ]);
+    let mut app = capturing(chart).await;
+    // The pointer stands over the plot of the other instance.
+    let plain = center(&app, 0);
+    send(&mut app, [moved(plain), tab(), press(Key::Character('a'))]).await;
+    let rows = app.state_mut().take_events();
+    let key = rows.last().unwrap();
+    assert_eq!(key.key.as_deref(), Some("a"));
+    assert_eq!(key.plot_marks, [Some("plain.points".to_string())]);
+    assert_eq!(key.domain_marks, [Some("first.points".to_string())]);
+    assert_eq!(key.domain_texts.len(), 2);
+    // A key without a focus holds the domains of the plot under the pointer.
+    let tab = rows
+        .iter()
+        .find(|row| row.key.as_deref() == Some("Tab"))
+        .unwrap();
+    assert_eq!(tab.domain_marks, [Some("plain.points".to_string())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chart_keeps_the_tab_key_from_its_page_while_an_instance_is_next() {
+    let cars = cars();
+    let chart = column([
+        instance(cars.clone(), "first", true),
+        instance(cars, "second", true),
+    ]);
+    let mut app = capturing(chart).await;
+    let kept = |app: &AvengerApp<ChartAppState>| {
+        let keys = app.state().kept_keys();
+        (keys.tab, keys.shift_tab, keys.focused)
+    };
+    // Without a focus, either direction enters the instances.
+    assert_eq!(kept(&app), (true, true, false));
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (true, false, true));
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (false, true, true));
+    // Past the last instance, the focus ends.
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (true, true, false));
+}
+
+/// The left, top, width, height, and stroke width of each focus ring of `app`, in its highest
+/// scene.
+fn rings(app: &AvengerApp<ChartAppState>) -> Vec<[f32; 5]> {
+    let scene = app.scene(RING_SCENE).unwrap();
+    (scene.marks.iter())
+        .filter_map(|mark| match mark {
+            SceneMark::Rect(rect) => Some([
+                rect.x.as_vec(1, None)[0],
+                rect.y.as_vec(1, None)[0],
+                rect.width.as_ref().unwrap().as_vec(1, None)[0],
+                rect.height.as_ref().unwrap().as_vec(1, None)[0],
+                rect.stroke_width.as_vec(1, None)[0],
+            ]),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ring of `width` around the plot at `plot`, `offset` outside it, as [`rings`] gives it.
+fn ring(app: &AvengerApp<ChartAppState>, plot: usize, width: f32, offset: f32) -> [f32; 5] {
+    let [x, y, w, h] = app.state().plots()[plot].rect;
+    let out = offset + width / 2.0;
+    [x - out, y - out, w + 2.0 * out, h + 2.0 * out, width]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_has_a_ring_while_the_tab_key_or_a_key_after_a_press_shows_its_focus() {
+    let cars = cars();
+    let chart = column([
+        instance(cars.clone(), "first", true),
+        instance(cars.clone(), "second", true),
+        instance(cars, "own", true).own_focus_ring(),
+    ]);
+    let (mut app, updates, _) = app(chart).await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+    // The Tab key shows the focus that it gives, with the outline of the widgets' ring.
+    send(&mut app, [tab()]).await;
+    assert_eq!(rings(&app), [ring(&app, 0, 2.0, 2.0)]);
+    // A press on the instance that has the focus hides it.
+    let first = center(&app, 0);
+    let click = [
+        moved(first),
+        mouse(ElementState::Pressed),
+        mouse(ElementState::Released),
+    ];
+    send(&mut app, click.clone()).await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+    send(&mut app, [tab()]).await;
+    assert_eq!(rings(&app), [ring(&app, 1, 2.0, 2.0)]);
+    // An instance whose view draws its own ring has none of the chart.
+    send(&mut app, [tab()]).await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+    // A press gives the focus without its ring, and a modifier keeps it hidden.
+    send(&mut app, click).await;
+    send(&mut app, [press(Key::Named(NamedKey::Shift))]).await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+    // Another key shows it.
+    send(&mut app, [press(Key::Character('a'))]).await;
+    assert_eq!(rings(&app), [ring(&app, 0, 2.0, 2.0)]);
+    // The outline of the instance's `component` styles its ring.
+    let css = "component#first:focus-visible { outline: 4 solid red; outline-offset: 1; }";
+    updates.send(ChartUpdate::styles(cascade_with(css)));
+    app.refresh().await;
+    assert_eq!(rings(&app), [ring(&app, 0, 4.0, 1.0)]);
+    let css = "component:focus-visible { outline-style: none; }";
+    updates.send(ChartUpdate::styles(cascade_with(css)));
+    app.refresh().await;
+    assert_eq!(rings(&app), Vec::<[f32; 5]>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chart_keeps_the_tab_key_from_its_page_while_a_widget_is_next() {
+    let origins = cars().column_by_name("origin").unwrap().clone();
+    let radio = |id: &str, selection: &str| {
+        Widget::radio(RadioWidget::new(
+            SelectionTarget::new(selection, "origin"),
+            WidgetDomain::summary(WidgetSummaryDomain::new(Value::list(origins.clone()))),
+        ))
+        .id(id)
+    };
+    let points = CartesianLayer::symbol(cars(), SymbolMark::builder().x("weight").y("mpg"));
+    let plot = Plot::cartesian([points]).widgets(vec![radio("one", "a"), radio("two", "b")]);
+    let chart = Chart::builder(plot)
+        .selections([
+            Selection::new("a", SelectionResolution::Intersect),
+            Selection::new("b", SelectionResolution::Intersect),
+        ])
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let kept = |app: &AvengerApp<ChartAppState>| {
+        let keys = app.state().kept_keys();
+        (keys.tab, keys.shift_tab, keys.focused)
+    };
+    // Without instances, the Tab key without a focus enters the widgets.
+    assert_eq!(kept(&app), (true, true, false));
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (true, false, true));
+    send(&mut app, [tab()]).await;
+    assert_eq!(kept(&app), (false, true, true));
+    // A canvas that loses the focus takes it from the widget, so the Tab key starts again at
+    // the first widget.
+    send(&mut app, [WindowEvent::WindowFocused(false)]).await;
+    assert_eq!(kept(&app), (true, true, false));
+    send(&mut app, [WindowEvent::WindowFocused(true), tab()]).await;
+    assert_eq!(kept(&app), (true, false, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots_of_its_parts() {
+    let cars = cars();
+    let parts = column([
+        instance(cars.clone(), "lo", true).own_focus_ring(),
+        instance(cars.clone(), "hi", false),
+    ])
+    .with_scope("range", avenger_chart::proto::ScopeKind::Component)
+    .focusable();
+    let chart = column([parts, instance(cars, "after", true)]);
+    let (mut app, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    // The Tab key gives the focus to the instance of the parts, with a ring around each plot of
+    // its view, and then to the next instance.
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [
+            row(types::KEY_PRESS, None, None),
+            row(types::FOCUS, Some("range"), Some("range"))
+        ]
+    );
+    assert_eq!(
+        rings(&app),
+        [ring(&app, 0, 2.0, 2.0), ring(&app, 1, 2.0, 2.0)]
+    );
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [
+            row(types::KEY_PRESS, None, Some("range")),
+            row(types::BLUR, Some("range"), Some("after")),
+            row(types::FOCUS, Some("after"), Some("after"))
+        ]
+    );
+    // The outline of the outer instance styles the ring of its parts.
+    send(
+        &mut app,
+        [
+            press(Key::Named(NamedKey::Tab)),
+            press(Key::Named(NamedKey::Tab)),
+        ],
+    )
+    .await;
+    let css = "component#range:focus-visible { outline: 4 solid red; outline-offset: 1; }";
+    updates.send(ChartUpdate::styles(cascade_with(css)));
+    app.refresh().await;
+    assert_eq!(
+        rings(&app),
+        [ring(&app, 0, 4.0, 1.0), ring(&app, 1, 4.0, 1.0)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_row_holds_the_domains_of_every_plot_of_an_instance_with_private_parts() {
+    let cars = cars();
+    let parts = column([
+        instance(cars.clone(), "lo", false),
+        instance(cars, "hi", false),
+    ])
+    .with_scope("range", avenger_chart::proto::ScopeKind::Component)
+    .focusable();
+    let mut app = capturing(parts).await;
+    send(&mut app, [tab(), press(Key::Character('a'))]).await;
+    let rows = app.state_mut().take_events();
+    let key = rows.last().unwrap();
+    assert_eq!(key.key.as_deref(), Some("a"));
+    assert_eq!(
+        key.domain_marks,
+        [
+            Some("range.lo.points".to_string()),
+            Some("range.hi.points".to_string())
+        ]
+    );
+    assert_eq!(key.domain_texts.len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_focusable_tool_draws_a_ring_styled_by_tool_focus_visible() {
+    let cars = cars();
+    let host = CartesianLayer::symbol(cars.clone(), SymbolMark::builder().x("weight").y("mpg"));
+    let overlay = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+        cars,
+        SymbolMark::builder().x("weight").y("mpg"),
+    )
+    .id("dot")]))
+    .build()
+    .unwrap()
+    .with_scope("mean", avenger_chart::proto::ScopeKind::Tool)
+    .fitting_no_scale()
+    .focusable();
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(Plot::cartesian([host])),
+        NodeBuilder::from(overlay),
+    ]))
+    .build()
+    .unwrap();
+    let (mut app, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [
+            row(types::KEY_PRESS, None, None),
+            row(types::FOCUS, Some("mean"), Some("mean")),
+        ]
+    );
+    assert_eq!(rings(&app), [ring(&app, 0, 2.0, 2.0)]);
+    let css = "\
+        tool#mean:focus-visible { outline: 4 solid red; outline-offset: 1; }\n\
+        component#mean:focus-visible { outline: 1 solid blue; outline-offset: 9; }\n\
+    ";
+    updates.send(ChartUpdate::styles(cascade_with(css)));
+    app.refresh().await;
+    assert_eq!(rings(&app), [ring(&app, 0, 4.0, 1.0)]);
+}

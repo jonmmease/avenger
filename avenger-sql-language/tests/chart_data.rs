@@ -73,7 +73,10 @@ fn a_chart_with_its_own_tables_of_files_has_no_errors() {
         "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv'])";
     let diagnostics = chart(text).diagnostics();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert!(diagnostics[0].message.contains("without TEMP"));
+    assert!(
+        diagnostics[0].message.contains("is TEMP"),
+        "{diagnostics:?}"
+    );
 }
 
 #[test]

@@ -138,17 +138,18 @@ fn a_chart_of_widgets_renders_at_its_natural_size() {
     };
     write(
         "controls",
-        "DECLARE f SELECTION;\n\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
-         range_slider(f, Horsepower, id => 'power'),\n    \
-         checkboxes(f, Origin, id => 'origins'),\n   ) AS controls\n",
+        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\n\nFROM vega_datasets.cars\n|> AGGREGATE vconcat(\n    \
+         range_slider(&f, Horsepower, id => 'power'),\n    \
+         checkboxes(&f, Origin, id => 'origins'),\n   ) AS controls\n",
     );
     let plot = "FROM vega_datasets.cars\n|> AGGREGATE mark_symbol(x => Horsepower, y => Miles_per_Gallon) AS chart\n";
     write("plain", plot);
     write(
         "attached",
-        "DECLARE f SELECTION;\n\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE layer(\n    \
-         mark_symbol(x => Horsepower, y => Miles_per_Gallon),\n    \
-         slider(f, Cylinders, domain => [3, 8], comparison => 'at_least'),\n   ) AS chart\n",
+        "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\n\nFROM vega_datasets.cars\n|> WHERE f\n|> AGGREGATE mark_symbol(\n    \
+         x => Horsepower,\n    \
+         y => Miles_per_Gallon,\n    \
+         controls => [slider(&f, Cylinders, domain => [3, 8], comparison => 'at_least')],\n   ) AS chart\n",
     );
     let size = |name: &str| -> [f32; 2] {
         let chart = format!("charts/{name}.av.sql");
@@ -195,15 +196,16 @@ DECLARE power STRUCT<low INT64, high INT64> DEFAULT (80, 160);
 DECLARE origins ARRAY<STRING> DEFAULT ['Japan', 'USA'];
 DECLARE cyl INT64 DEFAULT 4;
 DECLARE heavy BOOL DEFAULT {heavy};
+IMPORT MODULE avenger.controls.*;
 
 FROM vega_datasets.cars
 |> AGGREGATE hconcat(
     vconcat(
-        slider(bins, domain => [5, 50], step => 5, readout => '%d'),
-        range_slider(power, Horsepower, readout => '%d'),
-        checkboxes(origins, Origin),
-        radio(cyl, Cylinders, clear_label => 'All'),
-        checkbox(heavy, title => 'Heavy cars'),
+        slider(&bins, domain => [5, 50], step => 5, readout => '%d'),
+        range_slider(&power, Horsepower, readout => '%d'),
+        checkboxes(&origins, Origin),
+        radio(&cyl, Cylinders, clear_label => 'All'),
+        checkbox(&heavy, title => 'Heavy cars'),
     ),
     mark_bar(x => bin(Horsepower, maxbins => bins), y => COUNT(*)),
    ) AS chart

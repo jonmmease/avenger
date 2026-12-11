@@ -320,6 +320,13 @@ fn the_role_of_a_mark_call_is_its_layers() {
 }
 
 #[test]
+fn a_mark_call_that_is_not_interactive_sets_its_layers_flag() {
+    assert_eq!(first_layer(&symbols_with(vec![])).interactive, None);
+    let chart = symbols_with(vec![("interactive", Arg::Bool(false))]);
+    assert_eq!(first_layer(&chart).interactive, Some(false));
+}
+
+#[test]
 fn a_mark_parameter_wins_over_an_option_of_its_name() {
     let names = |name: &str| -> Vec<&str> {
         let options = mark(name).expect("a mark").options;
@@ -333,10 +340,13 @@ fn a_mark_parameter_wins_over_an_option_of_its_name() {
             "tools",
             "width",
             "height",
+            "max_width",
+            "max_height",
             "id",
             "classes",
             "keys",
-            "role"
+            "role",
+            "interactive"
         ]
     );
     // The `width` channel of `text` wins over the width of its plot.
@@ -347,10 +357,13 @@ fn a_mark_parameter_wins_over_an_option_of_its_name() {
             "attribution",
             "tools",
             "height",
+            "max_width",
+            "max_height",
             "id",
             "classes",
             "keys",
-            "role"
+            "role",
+            "interactive"
         ]
     );
     assert_eq!(
@@ -359,10 +372,13 @@ fn a_mark_parameter_wins_over_an_option_of_its_name() {
             "title",
             "attribution",
             "tools",
+            "max_width",
+            "max_height",
             "id",
             "classes",
             "keys",
-            "role"
+            "role",
+            "interactive"
         ]
     );
 }

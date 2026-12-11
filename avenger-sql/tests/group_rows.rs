@@ -218,6 +218,25 @@ async fn a_chart_of_a_subquery_over_group_rows_is_a_chart() {
         panic!("a wrap");
     };
     assert_eq!(wrap.children.len(), 3);
+    // The chart of an aggregate function whose body is a subquery over its rows, in `layer` and in
+    // `vconcat`.
+    const BARS: &str = "CREATE TEMP AGGREGATE FUNCTION bars(k ANY TYPE) AS ((\
+        FROM GROUP ROWS |> AGGREGATE mark_bar(x => k, y => COUNT(*))));";
+    let charts = pass::charts(&format!(
+        "{BARS} {PENGUINS} |> AGGREGATE layer(bars(species), mark_rule(y => AVG(body_mass_g))) AS chart"
+    ))
+    .await;
+    assert_eq!(charts.len(), 1);
+    assert_eq!(plots(&charts[0]), 2);
+    let charts = pass::charts(&format!(
+        "{BARS} {PENGUINS} |> AGGREGATE vconcat(bars(species), bars(island)) AS chart"
+    ))
+    .await;
+    assert_eq!(charts.len(), 1);
+    let Some(proto::node::Node::Concat(concat)) = &charts[0].root().node else {
+        panic!("a concat");
+    };
+    assert_eq!(concat.children.len(), 2);
 }
 
 #[test]
@@ -362,6 +381,15 @@ async fn an_aggregate_function_reads_the_rows_of_its_call() {
              FROM sales |> AGGREGATE total(m) AS t GROUP BY sp"
                 .to_string(),
             vec!["sp t", "A 3", "B 8"],
+        ),
+        // A bin without an extent, whose extent is of the rows of each group.
+        (
+            "CREATE TEMP AGGREGATE FUNCTION spans(v INT64) AS (\
+             (FROM GROUP ROWS |> EXTEND bin(v, maxbins => 2) OVER () AS b \
+              |> AGGREGATE CAST(MIN(b.start) AS INT64))); \
+             FROM sales |> AGGREGATE spans(m) AS low, MIN(m) AS least GROUP BY sp"
+                .to_string(),
+            vec!["sp low least", "A 1 1", "B 3 3"],
         ),
     ] {
         check(&text, &want).await;

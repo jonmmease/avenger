@@ -119,6 +119,20 @@ impl Composition {
         if charts.is_empty() {
             return empty(syntaxes);
         }
+        // An instance of a component has one state, which its chart shows in one place.
+        let mut seen_instances: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for chart in &charts {
+            for instance in chart.instances() {
+                if !seen_instances.insert(instance.clone()) {
+                    return Err(ArgError::composition(format!(
+                        "{}() received more than one copy of the component instance `{instance}`, \
+                         whose state is the same in each: draw the instance once",
+                        self.name
+                    )));
+                }
+            }
+        }
         let node: NodeBuilder = match kind {
             CompositionKind::Layer => {
                 // A widget joins the plot that the charts overlay, wherever it stands among them.
@@ -264,6 +278,23 @@ impl Composition {
                     self.name,
                     describe(&all, index)
                 )));
+            }
+        }
+        // An instance of a component has one state, which its chart shows in one place.
+        let mut owners: HashMap<String, usize> = HashMap::new();
+        for (index, child) in children.iter().enumerate() {
+            for instance in child.chart.iter().flat_map(Chart::instances) {
+                if let Some(first) = owners.insert(instance.clone(), index) {
+                    return Err(ArgError::composition(format!(
+                        "{}() lays out one chart for each value of its key, and the charts of the \
+                         key values {} and {} show the one instance `{instance}` of a component, \
+                         whose state is the same in each: draw the instance beside the facet with \
+                         hconcat() or vconcat()",
+                        self.name,
+                        describe(&all, first),
+                        describe(&all, index)
+                    )));
+                }
             }
         }
         let mut indices: Vec<usize> = (0..children.len()).collect();

@@ -84,6 +84,9 @@ impl Pass<'_> {
         if let Some(function) = self.temp_function(&names) {
             return function.kind == super::script::Kind::Aggregate;
         }
+        if let Some(function) = self.imported_builtin_function(&names) {
+            return function.kind == crate::library::FunctionKind::Aggregate;
+        }
         let name = match names.as_slice() {
             [name] | [_, name] => name,
             _ => return false,

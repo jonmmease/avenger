@@ -153,13 +153,17 @@ pub(crate) fn rect(
 pub(crate) fn focus_ring(bounds: Bounds, corner_radius: f32, style: &WidgetStyle) -> SceneMark {
     let [x, y, width, height] = bounds;
     let out = style.focus_offset + style.focus_width / 2.0;
+    let ring_width = (width + 2.0 * out).max(0.0);
+    let ring_height = (height + 2.0 * out).max(0.0);
+    let rx = x + (width - ring_width) / 2.0;
+    let ry = y + (height - ring_height) / 2.0;
     let ring = rect(
         "focus_ring",
-        [x - out, y - out, width + 2.0 * out, height + 2.0 * out],
+        [rx, ry, ring_width, ring_height],
         [0.0; 4],
         style.focus_color,
         style.focus_width,
-        corner_radius + out,
+        (corner_radius + out).max(0.0),
     );
     SceneRectMark {
         interactive: Some(false),

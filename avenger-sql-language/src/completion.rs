@@ -27,7 +27,7 @@ use crate::{
     escape,
     hover::{callee, create_header},
     quote,
-    signature::temporary_function,
+    signature::temporary_header,
     statements, token_before, Document, Offset,
 };
 
@@ -97,6 +97,8 @@ pub enum CompletionKind {
     File,
     /// A directory of the project, in a URI, which ends with `/`.
     Folder,
+    /// A module or module path segment in an `IMPORT MODULE` statement.
+    Module,
 }
 
 /// The rank of each kind of item, the first part of its sort key.
@@ -116,6 +118,8 @@ const STATEMENTS: &[&str] = &[
     "SET",
     "CREATE TEMP TABLE",
     "CREATE TEMP FUNCTION",
+    "CREATE TEMP COMPONENT",
+    "CREATE TEMP TOOL",
     "CREATE TEMP EXTERNAL TABLE",
     "IMPORT MODULE",
 ];
@@ -135,6 +139,10 @@ const DATA_STATEMENTS: &[&str] = &[
 const MODULE_STATEMENTS: &[&str] = &[
     "CREATE PUBLIC FUNCTION",
     "CREATE PRIVATE FUNCTION",
+    "CREATE PUBLIC COMPONENT",
+    "CREATE PRIVATE COMPONENT",
+    "CREATE PUBLIC TOOL",
+    "CREATE PRIVATE TOOL",
     "CREATE PUBLIC CONSTANT",
     "CREATE PRIVATE CONSTANT",
     "IMPORT MODULE",
@@ -266,8 +274,20 @@ impl Document {
             .as_ref()
             .filter(|token| token.kind() == SyntaxKind::DOT)
         {
+            if self.import_module_segments(&root, dot, &mut items) {
+                return finish(range, replace, items, quote);
+            }
             self.fields(dot, scope, &mut items);
             return finish(range, replace, items, quote);
+        }
+
+        if let Some(before) = before
+            .as_ref()
+            .filter(|token| token.kind() == SyntaxKind::MODULE_KW)
+        {
+            if self.import_module_segments(&root, before, &mut items) {
+                return finish(range, replace, items, quote);
+            }
         }
 
         // After a named argument, or past the positional arguments of every form, an argument
@@ -464,10 +484,14 @@ impl Document {
         }
         if expression {
             let calls = place.is_none_or(Place::takes_calls);
+            let host_array = before
+                .as_ref()
+                .and_then(|before| before.parent())
+                .and_then(|node| host_array_of(&node, &self.library));
             // The values and the constructors of the argument's parameter come first, and the
             // items of the place after them.
             if let Some(before) = &before {
-                self.argument_values(before, calls, &mut items);
+                self.argument_values(&root, start, place, before, calls, &mut items);
             }
             if let Some(scope) = scope.filter(|_| place.is_none_or(Place::takes_columns)) {
                 let expected = place.and_then(|place| place.expected.as_ref());
@@ -478,7 +502,7 @@ impl Document {
                 let chart = before
                     .as_ref()
                     .is_some_and(|before| self.in_chart_call(before));
-                self.functions(&root, start, place, chart, &mut items);
+                self.functions(&root, start, place, chart, host_array, &mut items);
             }
         }
         finish(range, replace, items, quote)
@@ -904,6 +928,7 @@ impl Document {
         start: Offset,
         place: Option<&Place>,
         chart: bool,
+        host_array: Option<HostArray>,
         items: &mut Items,
     ) {
         for function in self.library.functions() {
@@ -937,6 +962,26 @@ impl Document {
                 items.extend_temporary(&create, role);
             }
         }
+        // A component of the script where an expression stands, and one that reads the rows of
+        // its call where an aggregate stands, since its call takes no window. Inside `tools =>
+        // [...]`, only tools (offered by `array_elements`) belong, not components.
+        if host_array != Some(HostArray::Tools) {
+            let rows = place.is_some_and(|place| place.aggregates);
+            if rows {
+                for (name, builtin, function) in self.imported_builtins() {
+                    if builtin.is_widget() {
+                        let mut renamed = function.clone();
+                        renamed.name = name;
+                        items.push(self.function_item(&renamed));
+                    }
+                }
+            }
+            for create in temporary_components(&self.text, root, start) {
+                if !create.is_tool() && (rows || !reads_rows(&create)) {
+                    items.extend_component(&create);
+                }
+            }
+        }
     }
 
     fn function_item(&self, function: &Function) -> CompletionItem {
@@ -949,6 +994,83 @@ impl Document {
             detail: Some(function.summary.clone()),
             documentation: Some(entry(function)),
         }
+    }
+
+    /// Offers standard-library module path segments when `before` is `MODULE` or a `.` inside an
+    /// `IMPORT MODULE` statement (e.g. `IMPORT MODULE ‸` -> `avenger`, `IMPORT MODULE avenger.‸`
+    /// -> `tools`, `controls`, ...). Works even on incomplete/cut syntax trees by walking tokens
+    /// backwards from `before`. Returns `true` when `before` is in an `IMPORT MODULE` path and at
+    /// least one segment matched.
+    fn import_module_segments(
+        &self,
+        root: &SyntaxNode,
+        before: &SyntaxToken,
+        items: &mut Items,
+    ) -> bool {
+        let is_import_module = |module_kw: &SyntaxToken| -> bool {
+            let Some(prev) = token_before(root, module_kw.text_range().start()) else {
+                return false;
+            };
+            match prev.kind() {
+                SyntaxKind::IMPORT_KW => true,
+                SyntaxKind::PUBLIC_KW => token_before(root, prev.text_range().start())
+                    .is_some_and(|tok| tok.kind() == SyntaxKind::IMPORT_KW),
+                _ => false,
+            }
+        };
+        let prefix: Vec<String> = if before.kind() == SyntaxKind::MODULE_KW {
+            if !is_import_module(before) {
+                return false;
+            }
+            Vec::new()
+        } else {
+            let mut rev = Vec::new();
+            let mut cur = token_before(root, before.text_range().start());
+            loop {
+                let Some(tok) = cur else {
+                    return false;
+                };
+                if !matches!(tok.kind(), SyntaxKind::WORD | SyntaxKind::QUOTED_IDENT)
+                    && !tok.kind().is_keyword()
+                {
+                    return false;
+                }
+                rev.push(tok.text().trim_matches('`').to_string());
+                let Some(prev) = token_before(root, tok.text_range().start()) else {
+                    return false;
+                };
+                match prev.kind() {
+                    SyntaxKind::DOT => {
+                        cur = token_before(root, prev.text_range().start());
+                    }
+                    SyntaxKind::MODULE_KW if is_import_module(&prev) => break,
+                    _ => return false,
+                }
+            }
+            rev.reverse();
+            rev
+        };
+        let mut seen = Vec::new();
+        for module in avenger_sql::library::standard::MODULES {
+            if module.path == avenger_sql::library::standard::PRELUDE {
+                continue;
+            }
+            if module.path.len() <= prefix.len() {
+                continue;
+            }
+            if prefix
+                .iter()
+                .zip(module.path.iter())
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            {
+                let next = module.path[prefix.len()];
+                if !seen.iter().any(|s: &&str| s.eq_ignore_ascii_case(next)) {
+                    seen.push(next);
+                    items.simple(next.to_string(), CompletionKind::Module, None, rank::COLUMN);
+                }
+            }
+        }
+        !seen.is_empty()
     }
 
     /// Whether the keyword `kind`, which the grammar takes after `before`, fits the function
@@ -1043,10 +1165,10 @@ impl Document {
         let called = self.called(&call);
         let contextual = called.as_ref().is_some_and(|called| called.fills.is_some());
         let temporary = (!contextual)
-            .then(|| temporary_function(&self.root(), &callee(&call)?, end))
+            .then(|| temporary_header(&self.root(), &callee(&call)?, end))
             .flatten();
-        if let Some(create) = temporary {
-            for item in sql_parameters(&create, &list, end) {
+        if let Some(header) = temporary {
+            for item in sql_parameters(&header, &list, end) {
                 items.push(item);
             }
             return;
@@ -1135,8 +1257,16 @@ impl Document {
     /// the place takes `calls`, the constructors of a parameter that takes them, after the values.
     /// At the start of an element of an array that an argument holds, the constructors of its
     /// elements.
-    fn argument_values(&self, before: &SyntaxToken, calls: bool, items: &mut Items) {
-        if calls && self.array_elements(before, items) {
+    fn argument_values(
+        &self,
+        root: &SyntaxNode,
+        start: Offset,
+        place: Option<&Place>,
+        before: &SyntaxToken,
+        calls: bool,
+        items: &mut Items,
+    ) {
+        if calls && self.array_elements(root, start, place, before, items) {
             return;
         }
         // After the `=` of a chart's option of a column, the values and the constructors of the
@@ -1185,8 +1315,17 @@ impl Document {
 
     /// At the start of an element of an array that is the value of a named argument, the
     /// constructors of the array's elements that the argument's parameter takes, as `navigate`
-    /// and `tooltip` in `tools => [‸`. Returns whether `before` starts such an element.
-    fn array_elements(&self, before: &SyntaxToken, items: &mut Items) -> bool {
+    /// and `tooltip` in `tools => [‸`, together with SQL `CREATE TOOL`s in `tools => [‸` and
+    /// widgets and SQL `CREATE COMPONENT`s in `controls => [‸`. Returns whether `before` starts
+    /// such an element.
+    fn array_elements(
+        &self,
+        root: &SyntaxNode,
+        start: Offset,
+        place: Option<&Place>,
+        before: &SyntaxToken,
+        items: &mut Items,
+    ) -> bool {
         if !matches!(before.kind(), SyntaxKind::L_BRACK | SyntaxKind::COMMA) {
             return false;
         }
@@ -1210,8 +1349,57 @@ impl Document {
         else {
             return false;
         };
-        self.push_constructors(function, &param, true, items);
-        true
+        let rows = place.is_some_and(|place| place.aggregates);
+        match host_array_of(&array, &self.library) {
+            Some(HostArray::Tools) => {
+                self.push_constructors(function, &param, true, items);
+                for (index, (name, builtin, builtin_fn)) in
+                    self.imported_builtins().into_iter().enumerate()
+                {
+                    if builtin.is_tool() {
+                        let mut renamed = builtin_fn.clone();
+                        renamed.name = name;
+                        items.push(CompletionItem {
+                            filter: None,
+                            sort: format!("{}!{index:03}", rank::ARGUMENT),
+                            detail: Some(format!("builds `{param}`")),
+                            ..self.function_item(&renamed)
+                        });
+                    }
+                }
+                for create in temporary_components(&self.text, root, start) {
+                    if create.is_tool() && (rows || !reads_rows(&create)) {
+                        items.extend_component_ranked(&create, rank::ARGUMENT);
+                    }
+                }
+                true
+            }
+            Some(HostArray::Controls) => {
+                for (index, (name, builtin, builtin_fn)) in
+                    self.imported_builtins().into_iter().enumerate()
+                {
+                    if builtin.is_widget() {
+                        let mut renamed = builtin_fn.clone();
+                        renamed.name = name;
+                        items.push(CompletionItem {
+                            filter: None,
+                            sort: format!("{}!{index:03}", rank::ARGUMENT),
+                            ..self.function_item(&renamed)
+                        });
+                    }
+                }
+                for create in temporary_components(&self.text, root, start) {
+                    if !create.is_tool() && (rows || !reads_rows(&create)) {
+                        items.extend_component_ranked(&create, rank::ARGUMENT);
+                    }
+                }
+                true
+            }
+            None => {
+                self.push_constructors(function, &param, true, items);
+                true
+            }
+        }
     }
 
     /// The constructors that `param` of `function` takes under the names that the parameter gives
@@ -1229,8 +1417,10 @@ impl Document {
         let Some(named) = function.param_named(param) else {
             return;
         };
-        let constructors =
-            (named.takes.constructors.iter()).filter(|builds| builds.array == elements);
+        let constructors = (named.takes.constructors.iter()).filter(|builds| {
+            builds.array == elements
+                && avenger_sql::library::standard::builtin_module(&builds.constructor).is_none()
+        });
         for (index, builds) in constructors.enumerate() {
             let Some(constructor) = self.library.constructor(&builds.constructor) else {
                 continue;
@@ -1304,8 +1494,8 @@ impl Document {
             return None;
         }
         let name = callee(&call)?;
-        let create = temporary_function(&self.root(), &name, before.text_range().start())?;
-        let mut parameters: Vec<ast::Parameter> = create.param_list()?.parameters().collect();
+        let header = temporary_header(&self.root(), &name, before.text_range().start())?;
+        let mut parameters: Vec<ast::Parameter> = header.params?.parameters().collect();
         // A pipe `CALL`'s input binds the first table parameter, which no argument then does.
         let table = (parameters.iter()).position(|parameter| {
             matches!(
@@ -1376,15 +1566,15 @@ fn named_before(list: &ast::ArgList, end: Offset) -> HashSet<String> {
         .collect()
 }
 
-/// `name => ` for each parameter of the function that `create` defines, which a call can name,
-/// and that the arguments of `list` before `end` have not named.
+/// `name => ` for each parameter of `header`, the header of a function, component, or tool,
+/// which a call can name, and that the arguments of `list` before `end` have not named.
 pub(crate) fn sql_parameters(
-    create: &ast::CreateFunctionStmt,
+    header: &crate::signature::Header,
     list: &ast::ArgList,
     end: Offset,
 ) -> Vec<CompletionItem> {
     let named = named_before(list, end);
-    (create.param_list().iter())
+    (header.params.iter())
         .flat_map(|list| list.parameters())
         .filter_map(|parameter| {
             let name = parameter.name()?.text()?;
@@ -1404,7 +1594,110 @@ pub(crate) fn sql_parameters(
         .collect()
 }
 
+/// Which plot-host array (`tools => [...]` or `controls => [...]` on a mark or `layer`) encloses
+/// an expression or cursor position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostArray {
+    Tools,
+    Controls,
+}
+
+/// Returns the plot-host array (`tools => [...]` or `controls => [...]` on a mark or `layer`)
+/// directly enclosing `node`, stopping at any nested call argument list so arguments inside a
+/// tool or control call are not misclassified as direct elements of the host array.
+pub(crate) fn host_array_of(
+    node: &SyntaxNode,
+    library: &avenger_sql::library::Library,
+) -> Option<HostArray> {
+    let mut array = None;
+    for ancestor in node.ancestors() {
+        match ancestor.kind() {
+            SyntaxKind::ARRAY_EXPR => {
+                array = Some(ancestor);
+                break;
+            }
+            SyntaxKind::ARG_LIST | SyntaxKind::CALL_EXPR => return None,
+            _ => {}
+        }
+    }
+    let named = array?.parent().and_then(ast::NamedArg::cast)?;
+    let param = named.name_ref()?.text()?;
+    let kind = if param.eq_ignore_ascii_case("tools") {
+        HostArray::Tools
+    } else if param.eq_ignore_ascii_case("controls") {
+        HostArray::Controls
+    } else {
+        return None;
+    };
+    let call = named
+        .syntax()
+        .parent()
+        .and_then(ast::ArgList::cast)
+        .and_then(|list| list.syntax().parent())
+        .and_then(ast::CallExpr::cast)?;
+    let names = call.path()?.names()?;
+    let [fname] = names.as_slice() else {
+        return None;
+    };
+    let is_plot_host = library.get(fname).is_some_and(|function| {
+        function.family == Family::Mark
+            || (function.family == Family::Composition && function.name == "layer")
+    });
+    is_plot_host.then_some(kind)
+}
+
+/// Whether the component or tool of `create` takes a row parameter, a column of the rows of its
+/// call: an `IN` parameter without `NOT AGGREGATE` that is not a selection.
+pub(crate) fn reads_rows(create: &ast::CreateComponentStmt) -> bool {
+    (create.param_list().iter())
+        .flat_map(|list| list.parameters())
+        .any(|parameter| parameter.reads_rows())
+}
+
+/// The detail of an item of a component or tool: its name and its parameters as a call gives
+/// them, each `OUT`/`INOUT` target with its mode and the `&` that its argument takes, as
+/// `counter(OUT &n_clicks INT64, color STRING)`.
+pub(crate) fn component_detail(name: &str, create: &ast::CreateComponentStmt) -> String {
+    let parameters: Vec<String> = (create.param_list().iter())
+        .flat_map(|list| list.parameters())
+        .map(|parameter| {
+            let name = (parameter.name().and_then(|name| name.text())).unwrap_or_default();
+            let ty = (parameter.param_type())
+                .map(|ty| crate::collapse(&ty.syntax().to_string()))
+                .unwrap_or_default();
+            match parameter.mode() {
+                Some(mode) if !mode.text().eq_ignore_ascii_case("IN") => {
+                    format!("{} &{name} {ty}", mode.text().to_ascii_uppercase())
+                }
+                Some(mode) => format!("{} {name} {ty}", mode.text().to_ascii_uppercase()),
+                None => format!("{name} {ty}"),
+            }
+        })
+        .collect();
+    format!("{name}({})", parameters.join(", "))
+}
+
 impl Items {
+    /// Adds the item of the component or tool of `create`.
+    fn extend_component(&mut self, create: &ast::CreateComponentStmt) {
+        self.extend_component_ranked(create, rank::FUNCTION);
+    }
+
+    fn extend_component_ranked(&mut self, create: &ast::CreateComponentStmt, group: u8) {
+        let Some(name) = create.path().map(|path| path.syntax().to_string()) else {
+            return;
+        };
+        self.push(CompletionItem {
+            filter: None,
+            sort: sort(group, &name),
+            insert: name.clone(),
+            detail: Some(component_detail(&name, create)),
+            label: name,
+            kind: CompletionKind::Function(FunctionRole::Component),
+            documentation: create.options().as_ref().and_then(options_description),
+        });
+    }
+
     fn extend_temporary(&mut self, create: &ast::CreateFunctionStmt, role: FunctionRole) {
         let Some(name) = create.name_path().map(|path| path.syntax().to_string()) else {
             return;
@@ -1562,6 +1855,21 @@ fn temporary_functions(
         .filter(|stmt| before_statement(text, stmt, start))
         .filter_map(|stmt| match stmt {
             ast::Stmt::CreateFunctionStmt(create) => Some(create),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `CREATE TEMP COMPONENT` and `CREATE TEMP TOOL` statements of the script before `start`.
+fn temporary_components(
+    text: &str,
+    root: &SyntaxNode,
+    start: Offset,
+) -> Vec<ast::CreateComponentStmt> {
+    statements(root)
+        .filter(|stmt| before_statement(text, stmt, start))
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateComponentStmt(create) => Some(create),
             _ => None,
         })
         .collect()

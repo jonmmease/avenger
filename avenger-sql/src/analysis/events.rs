@@ -36,6 +36,8 @@ pub(super) enum StructColumn {
     Keys,
     /// The position of the pointer through the scales of a mark, by the `id` of the mark.
     Inverted,
+    /// The domains of the scales of the positions of a mark, by the `id` of the mark.
+    Domain,
     /// The key of the panel under the pointer, by the `id` of its facet.
     Facet,
     /// The value that a row gives a variable, by the name of the variable.
@@ -62,12 +64,19 @@ impl Part {
 }
 
 impl StructColumn {
-    const ALL: [Self; 4] = [Self::Keys, Self::Inverted, Self::Facet, Self::Value];
+    const ALL: [Self; 5] = [
+        Self::Keys,
+        Self::Inverted,
+        Self::Domain,
+        Self::Facet,
+        Self::Value,
+    ];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Keys => events::KEYS,
             Self::Inverted => events::INVERTED,
+            Self::Domain => events::DOMAIN,
             Self::Facet => events::FACET,
             Self::Value => events::VALUE,
         }
@@ -76,7 +85,7 @@ impl StructColumn {
     /// The part whose name is a field of the column.
     fn part(self) -> Part {
         match self {
-            Self::Keys | Self::Inverted => Part::Mark,
+            Self::Keys | Self::Inverted | Self::Domain => Part::Mark,
             Self::Facet => Part::Facet,
             Self::Value => Part::Variable,
         }
@@ -106,12 +115,14 @@ pub struct EventMark {
 
 impl EventMark {
     /// The type of the field of the mark in the struct column `column` of a read of the events,
-    /// `keys` or `inverted`, without regard to case: the struct of its keys or of its position.
-    /// `None` for another name, and for the keys of a mark without keys.
+    /// `keys`, `inverted`, or `domain`, without regard to case: the struct of its keys, of its
+    /// position, or of the domains of its positions. `None` for another name, and for the keys
+    /// of a mark without keys.
     pub fn field_type(&self, column: &str) -> Option<DataType> {
         let fields = match StructColumn::of(column)? {
-            StructColumn::Keys => &self.keys,
-            StructColumn::Inverted => &self.positions,
+            StructColumn::Keys => self.keys.clone(),
+            StructColumn::Inverted => self.positions.clone(),
+            StructColumn::Domain => domain_fields(&self.positions),
             StructColumn::Facet | StructColumn::Value => return None,
         };
         let fields: Vec<Field> = (fields.iter())
@@ -334,6 +345,14 @@ pub(super) fn shapes(statements: &[ast::Stmt]) -> Vec<Shape> {
         .collect()
 }
 
+/// The fields of `domain` of a mark whose fields of `inverted` are `positions`: an array of the
+/// values of each position.
+fn domain_fields(positions: &[(String, DataType)]) -> Vec<(String, DataType)> {
+    (positions.iter())
+        .map(|(channel, ty)| (channel.clone(), DataType::new_list(ty.clone(), true)))
+        .collect()
+}
+
 /// The type of a field of `inverted` for a channel whose column has the type `column`: a
 /// floating-point number for a numeric column, also behind a bin, a timestamp for a date, and
 /// the type of the column for another. A channel that its mark does not write has `None`.
@@ -404,6 +423,7 @@ impl Pass<'_> {
         let Some(id) = id else {
             return;
         };
+        let id = self.instance_qualified(&id);
         let lifted = lifting::lifts(written).then(|| lifting::lifted_names(written));
         let keys: Vec<String> = match named(list, "keys") {
             Some(ast::Expr::ArrayExpr(array)) => (array.exprs())
@@ -446,7 +466,10 @@ impl Pass<'_> {
             keys,
             positions,
         };
-        match self.marks.iter_mut().find(|known| known.call == range) {
+        // The calls of the views of two instances of one component have one range.
+        let known =
+            (self.marks.iter_mut()).find(|known| known.call == range && known.id == mark.id);
+        match known {
             Some(known) => *known = mark,
             None => self.marks.push(mark),
         }
@@ -538,8 +561,10 @@ impl Pass<'_> {
         let statement = self.statement;
         let above = self.recorded.marks.iter();
         let below = (self.known.marks.iter()).filter(|mark| mark.statement > statement);
+        // A body names the marks of its instance's view by their own ids.
+        let wanted = self.instance_qualified(&name.id);
         let marks: Vec<EventMark> = (above.chain(below))
-            .filter(|mark| mark.id.eq_ignore_ascii_case(&name.id))
+            .filter(|mark| mark.id.eq_ignore_ascii_case(&wanted))
             .cloned()
             .collect();
         self.used_known |= marks.iter().any(|mark| mark.statement > statement);
@@ -621,9 +646,43 @@ impl Pass<'_> {
                     .collect();
                 (layer.clone().is_not_null(), fields)
             }
+            StructColumn::Domain => {
+                // The place of the mark among the layers whose domains the row holds, which are
+                // two lists for each layer.
+                let layer = datafusion::logical_expr::cast(
+                    array_position(log(events::DOMAIN_MARKS), id, lit(1_i64)),
+                    DataType::Int64,
+                );
+                let fields: Vec<Expr> = (domain_fields(&first.positions).iter().enumerate())
+                    .flat_map(|(index, (channel, ty))| {
+                        let place = layer.clone() * lit(2_i64) - lit(1_i64 - index as i64);
+                        let values = array_element(log(events::DOMAIN_TEXTS), place);
+                        [lit(channel.clone()), try_cast(values, ty.clone())]
+                    })
+                    .collect();
+                (layer.clone().is_not_null(), fields)
+            }
         };
         let field = when(set, core::named_struct(fields)).end().ok()?;
-        Some((first.id.clone(), field))
+        let local = first.id[first.id.len() - name.id.len()..].to_string();
+        Some((local, field))
+    }
+
+    /// The id and the component of the instance whose view holds the mark `id` of `part`, when
+    /// the pass plans the script, outside every instance.
+    fn instance_of_mark(&self, part: Part, id: &str) -> Option<(String, String)> {
+        if part != Part::Mark || self.instance.is_some() {
+            return None;
+        }
+        (self.instances.iter())
+            .filter(|instance| instance.parent.is_none())
+            .find(|instance| {
+                let qualified = format!("{}.{id}", instance.id);
+                (self.written_ids.iter()).any(|(written, _, kind)| {
+                    *kind == Part::Mark && written.eq_ignore_ascii_case(&qualified)
+                })
+            })
+            .map(|instance| (instance.id.clone(), instance.component.clone()))
     }
 
     /// The field of the facet that `name` names in `facet`, with the `id` of the facet, or
@@ -707,8 +766,10 @@ impl Pass<'_> {
         name: &Named,
         qualifier: &TableReference,
     ) -> Option<(String, Expr)> {
+        // A body names its variables and its targets by their own names.
+        let wanted = self.instance_bound(&name.id);
         let declared = (self.variables.iter())
-            .find(|variable| variable.name.eq_ignore_ascii_case(&name.id))
+            .find(|variable| variable.name.eq_ignore_ascii_case(&wanted))
             .map(|variable| (variable.name.clone(), variable.ty.clone()));
         let Some((variable, ty)) = declared else {
             // The variable of a statement that waits has no type in this round.
@@ -762,7 +823,12 @@ impl Pass<'_> {
         let field = when(set, try_cast(log(events::VALUE_TEXT), ty))
             .end()
             .ok()?;
-        Some((variable, field))
+        // The field of a body's variable has the body's name of it.
+        let field_name = match self.instance {
+            Some(_) => name.id.clone(),
+            None => variable,
+        };
+        Some((field_name, field))
     }
 
     /// The path of `name` names a part of which the pass holds no record. In a round that is not
@@ -772,8 +838,9 @@ impl Pass<'_> {
     fn unheld(&mut self, name: &Named) {
         let statement = self.statement;
         let part = name.column.part();
+        let wanted = self.instance_qualified(&name.id);
         let written: Vec<(String, usize)> = (self.written_ids.iter())
-            .filter(|(id, _, kind)| *kind == part && id.eq_ignore_ascii_case(&name.id))
+            .filter(|(id, _, kind)| *kind == part && id.eq_ignore_ascii_case(&wanted))
             .map(|(id, at, _)| (id.clone(), *at))
             .collect();
         // The statement waits for the record, which a next round holds.
@@ -782,16 +849,27 @@ impl Pass<'_> {
             return;
         }
         let below = written.iter().find(|(_, at)| *at >= statement);
-        let message = match (below, written.first()) {
-            (Some((id, at)), _) => self.cycle(part, id, *at),
-            (None, Some((id, _))) => {
+        let instance = self.instance_of_mark(part, &name.id);
+        let message = match (below, written.first(), instance) {
+            (Some((id, at)), _, _) => self.cycle(part, id, *at),
+            (None, Some((id, _)), _) => {
                 let noun = part.noun();
                 format!(
                     "The {noun} `{id}` is of a statement above this read that has an error, so \
                      the read has no field of the {noun}"
                 )
             }
-            (None, None) => {
+            // A mark of the view of an instance, which the script names by its own id.
+            (None, None, Some((id, component))) => {
+                format!(
+                    "The mark `{}` is of the view of the instance `{id}` of the component \
+                     {component}, and the script reads no field of a mark of an instance: read it \
+                     in the body of {component}, and give the script what it needs through a \
+                     target",
+                    name.id
+                )
+            }
+            (None, None, None) => {
                 let held: Vec<String> = match part {
                     Part::Mark => (self.recorded.marks.iter())
                         .chain((self.known.marks.iter()).filter(|mark| mark.statement > statement))
@@ -812,7 +890,7 @@ impl Pass<'_> {
                 });
                 let note = match mark {
                     true => format!(
-                        ". `{}` is the `id` of a mark, whose fields are in `keys` and `inverted`",
+                        ". `{}` is the `id` of a mark, whose fields are in `keys`, `inverted`, and `domain`",
                         name.id
                     ),
                     false => String::new(),
@@ -846,8 +924,9 @@ impl Pass<'_> {
         match self.waited_for(at) {
             Some(Untyped::Variable(name)) => format!(
                 "The statement of the {noun} `{id}` reads the variable `{name}`, and `{name}` \
-                 takes its type from this read of the events of the {noun}: give the `DECLARE` \
-                 of `{name}` a type, as `DECLARE {name} STRING DEFAULT ...`"
+                 takes its type from this read of the events of the {noun}: declare `{name}` \
+                 with a type, and read the events in a `SET`, as `DECLARE {name} STRING; SET \
+                 {name} = ...`"
             ),
             Some(Untyped::Table(name)) => format!(
                 "The statement of the {noun} `{id}` reads the table `{name}`, and the columns \
@@ -959,12 +1038,12 @@ impl Pass<'_> {
                 }
                 Ok(TreeNodeRecursion::Continue)
             });
-            for (name, range) in &self.event_reads {
-                if scans.contains(name) && warned.insert(*range) {
+            for (name, range, prefix) in &self.event_reads {
+                if scans.contains(name) && warned.insert((*range, prefix.clone())) {
                     self.warnings.push(Diagnostic::new(
                         *range,
                         format!(
-                            "A query of this read of avenger.events does not run incrementally, so it reads every event again at each frame of events: {}",
+                            "{prefix}A query of this read of avenger.events does not run incrementally, so it reads every event again at each frame of events: {}",
                             rejection.message
                         ),
                     ));

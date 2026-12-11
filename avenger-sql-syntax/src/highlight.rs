@@ -99,6 +99,9 @@ pub struct HighlightRange {
     /// Whether the range is a name that its node defines, such as an alias, a parameter, or the
     /// name of a `CREATE`, rather than one that refers to a definition.
     pub definition: bool,
+    /// Whether the range is the name of a target that its call marks with `&`, the variable or
+    /// the selection that the call writes, as in `slider(&least, ...)`.
+    pub written: bool,
 }
 
 /// The classes of the tokens of the tree `root`, in the order of the text, without overlaps.
@@ -119,6 +122,7 @@ pub fn highlight(root: &SyntaxNode) -> Vec<HighlightRange> {
                     range: name.text_range(),
                     highlight: Highlight::Name(role),
                     definition,
+                    written: written(&name),
                 });
             }
             continue;
@@ -145,10 +149,25 @@ pub fn highlight(root: &SyntaxNode) -> Vec<HighlightRange> {
                 range: token.text_range(),
                 highlight,
                 definition: false,
+                written: false,
             });
         }
     }
     ranges
+}
+
+/// Whether the name `name` is the whole value of an argument that `&` marks as a target.
+fn written(name: &SyntaxNode) -> bool {
+    let Some(argument) = (name.ancestors()).find(|node| matches!(node.kind(), ARG | NAMED_ARG))
+    else {
+        return false;
+    };
+    let value = argument
+        .children_with_tokens()
+        .skip_while(|child| child.kind() != AMP)
+        .skip(1)
+        .find_map(|child| child.into_node());
+    value.is_some_and(|value| value.text_range() == name.text_range())
 }
 
 /// The class of a token that isn't part of a name.
@@ -267,6 +286,7 @@ fn path_role(name: &SyntaxNode, path: &SyntaxNode) -> (NameRole, bool) {
                 .map_or(FunctionRole::Scalar, |stmt| stmt.function_kind().into());
             return (NameRole::Function(role), true);
         }
+        CREATE_COMPONENT_STMT => return (NameRole::Function(FunctionRole::Component), true),
         CREATE_CONSTANT_STMT => return (NameRole::Variable, true),
         PATH_EXPR if !first => NameRole::Field,
         PATH_EXPR if is_date_part(&holder) => NameRole::DatePart,

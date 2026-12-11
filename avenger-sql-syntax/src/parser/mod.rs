@@ -90,6 +90,8 @@ pub(crate) struct Parser<'a> {
     paren_depth: u32,
     depth: u32,
     role: Role,
+    /// Inside the body of a component (`Some(false)`) or a tool (`Some(true)`).
+    in_component: Option<bool>,
     /// The position of the start of a select or aggregate item, whose expression can end before
     /// `.*`, as GoogleSQL's grammar lets a whole item that is a postfix expression take one.
     dot_star_at: Option<usize>,
@@ -189,6 +191,7 @@ impl<'a> Parser<'a> {
             paren_depth: 0,
             depth: 0,
             role,
+            in_component: None,
             dot_star_at: None,
             cursor,
             expected: RefCell::new(Vec::new()),

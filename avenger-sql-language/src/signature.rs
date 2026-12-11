@@ -70,9 +70,9 @@ impl Document {
         // A constructor of a chart's option comes before a temporary function of its name.
         let called = self.called(&call);
         let contextual = called.as_ref().is_some_and(|called| called.fills.is_some());
-        if let (false, Some(create)) = (contextual, temporary_function(&root, &name, offset)) {
+        if let (false, Some(header)) = (contextual, temporary_header(&root, &name, offset)) {
             return Some(SignatureHelp {
-                signatures: vec![temporary_signature(&create, &at)],
+                signatures: vec![temporary_signature(&header, &at)],
                 active_signature: 0,
             });
         }
@@ -121,16 +121,49 @@ pub(crate) fn call_at(root: &SyntaxNode, offset: Offset) -> Option<(ast::ArgList
     Some((list, call))
 }
 
-/// The signature help of a call whose argument list `list` holds `offset`, of the function that
-/// `create` defines, which the call names `name`, as a qualified name of a module's member.
+/// The header of a SQL function, component, or tool, whose parameters a call takes: what signature
+/// help and the completion of a call's parameters read.
+#[derive(Clone, Debug)]
+pub(crate) struct Header {
+    pub(crate) path: Option<ast::Path>,
+    pub(crate) params: Option<ast::ParamList>,
+    pub(crate) returns: Option<ast::ReturnsClause>,
+    pub(crate) options: Option<ast::Options>,
+}
+
+impl From<&ast::CreateFunctionStmt> for Header {
+    fn from(create: &ast::CreateFunctionStmt) -> Self {
+        Header {
+            path: create.name_path(),
+            params: create.param_list(),
+            returns: create.returns_clause(),
+            options: create.options(),
+        }
+    }
+}
+
+impl From<&ast::CreateComponentStmt> for Header {
+    fn from(create: &ast::CreateComponentStmt) -> Self {
+        Header {
+            path: create.path(),
+            params: create.param_list(),
+            returns: None,
+            options: create.options(),
+        }
+    }
+}
+
+/// The signature help of a call whose argument list `list` holds `offset`, of the function,
+/// component, or tool of `header`, which the call names `name`, as a qualified name of a module's
+/// member.
 pub(crate) fn function_help(
-    create: &ast::CreateFunctionStmt,
+    header: &Header,
     name: &str,
     list: &ast::ArgList,
     offset: Offset,
 ) -> SignatureHelp {
-    let mut signature = temporary_signature(create, &at(list, offset));
-    let written = (create.name_path())
+    let mut signature = temporary_signature(header, &at(list, offset));
+    let written = (header.path.as_ref())
         .map(|path| path.syntax().to_string())
         .unwrap_or_default();
     // The label starts with the name that the call writes, and the parameters' ranges move.
@@ -253,15 +286,36 @@ pub(crate) fn temporary_function(
         .last()
 }
 
-/// The signature of a temporary function, as its `CREATE` writes its parameters.
-fn temporary_signature(create: &ast::CreateFunctionStmt, at: &At) -> SignatureInfo {
-    let name = (create.name_path())
+/// The header of the script's temporary function, component, or tool `name` before `offset`: of
+/// the last `CREATE FUNCTION` of the name, when the script replaces it, or of its `CREATE TEMP
+/// COMPONENT` / `CREATE TEMP TOOL`.
+pub(crate) fn temporary_header(root: &SyntaxNode, name: &str, offset: Offset) -> Option<Header> {
+    if let Some(create) = temporary_function(root, name, offset) {
+        return Some(Header::from(&create));
+    }
+    statements(root)
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::CreateComponentStmt(create) => Some(create),
+            _ => None,
+        })
+        .filter(|create| create.syntax().text_range().end() <= offset)
+        .find(|create| {
+            (create.path().and_then(|path| path.names()))
+                .is_some_and(|names| names.join(".").eq_ignore_ascii_case(name))
+        })
+        .map(|create| Header::from(&create))
+}
+
+/// The signature of a temporary function, component, or tool, as its `CREATE` writes its
+/// parameters.
+fn temporary_signature(header: &Header, at: &At) -> SignatureInfo {
+    let name = (header.path.as_ref())
         .map(|path| path.syntax().to_string())
         .unwrap_or_default();
     let mut label = format!("{name}(");
     let mut parameters = Vec::new();
     let mut names = Vec::new();
-    for (index, parameter) in (create.param_list().iter())
+    for (index, parameter) in (header.params.iter())
         .flat_map(|list| list.parameters())
         .enumerate()
     {
@@ -282,7 +336,7 @@ fn temporary_signature(create: &ast::CreateFunctionStmt, at: &At) -> SignatureIn
         );
     }
     label.push(')');
-    if let Some(returns) = create.returns_clause() {
+    if let Some(returns) = &header.returns {
         label.push(' ');
         label.push_str(&collapse(&returns.syntax().to_string()));
     }
@@ -294,7 +348,7 @@ fn temporary_signature(create: &ast::CreateFunctionStmt, at: &At) -> SignatureIn
     };
     SignatureInfo {
         label,
-        documentation: create.options().as_ref().and_then(options_description),
+        documentation: header.options.as_ref().and_then(options_description),
         parameters,
         active_parameter,
     }

@@ -419,7 +419,11 @@ fn unaffected(site: &LogicalPlan, focus: &Focus) -> Result<bool> {
     };
     let options = site_options(filter, focus)?.selected;
     let own = options.exclude_own.contains(&focus.owner) && !options.faceted;
-    Ok(own || options.without.contains(&focus.owner))
+    let skipped = options
+        .without
+        .iter()
+        .any(|excluded| avenger_selection::owner_matches(excluded, &focus.owner));
+    Ok(own || skipped)
 }
 
 /// The aggregate-state family of an aggregate function's name.
@@ -469,7 +473,11 @@ fn analyze(aggregate: &Aggregate, focus: &Focus) -> Result<Option<(LogicalPlan, 
             },
         )));
     }
-    if options.without.contains(&focus.owner) {
+    if options
+        .without
+        .iter()
+        .any(|excluded| avenger_selection::owner_matches(excluded, &focus.owner))
+    {
         return Ok(Some((site, Strategy::Unaffected)));
     }
     if options.empty_selects_none {

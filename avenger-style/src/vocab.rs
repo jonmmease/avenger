@@ -37,6 +37,8 @@ elements! {
     Subtitle = "subtitle",
     Plot = "plot",
     Mark = "mark",
+    Component = "component",
+    Tool = "tool",
     Axis = "axis",
     Legend = "legend",
     Facet = "facet",
@@ -70,7 +72,8 @@ impl Element {
 
     /// The elements of the children that a node of the element can have, its parts. A chart is a
     /// part of a plot, as the charts of a composition stand in its plot, a widget is a part of a
-    /// chart whose root is a widget, and the variants are parts of the marks and the labels whose
+    /// chart whose root is a widget, a component is the instance of a component whose view holds
+    /// the marks under it, and the variants are parts of the marks and the labels whose
     /// categories they style.
     pub fn parts(self) -> &'static [Element] {
         use Element::*;
@@ -79,6 +82,8 @@ impl Element {
             Title => &[Subtitle],
             Plot => &[
                 Mark,
+                Component,
+                Tool,
                 Axis,
                 Legend,
                 Facet,
@@ -89,6 +94,7 @@ impl Element {
                 Widget,
                 Chart,
             ],
+            Component | Tool => &[Component, Tool, Mark],
             Mark | Label => &[Other, Null],
             Axis => &[Title, Label, Tick, Rule, Grid, Level],
             Level => &[Label],
@@ -102,9 +108,10 @@ impl Element {
     }
 
     /// Whether a node of the element can have keyboard focus, so `:focus-visible` is valid on it:
-    /// a widget, which Tab focuses and which draws a ring around its control while it has focus.
+    /// a widget, which draws a ring around its control while it has focus, and a component or a
+    /// tool, whose focusable instance has a ring around each plot of its view while it has focus.
     pub fn can_focus(self) -> bool {
-        self == Element::Widget
+        matches!(self, Element::Widget | Element::Component | Element::Tool)
     }
 
     /// The names of the attributes that nodes of the element have.

@@ -8,6 +8,8 @@ graticule, and a drag pans it.
 ```{avenger-sql}
 #| label: fig-cities
 #| fig-cap: Cities
+IMPORT MODULE avenger.tools.*;
+
 FROM UNNEST(
     [
         STRUCT('Paris' AS city, 2.35 AS longitude, 48.86 AS latitude),

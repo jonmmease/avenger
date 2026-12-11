@@ -114,7 +114,7 @@ const LINES: &[Element] = &[Mark, Tick, Rule, Grid];
 const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
 const BOXES: &[Element] = &[Chart, Plot, Legend, Attribution, Widget];
 /// The nodes that can have keyboard focus, which draw a focus ring.
-const FOCUS: &[Element] = &[Widget];
+const FOCUS: &[Element] = &[Widget, Component, Tool];
 const MARK: &[Element] = &[Mark];
 const PLOT: &[Element] = &[Plot];
 const SCALE: &[Element] = &[Scale];
@@ -260,7 +260,8 @@ properties! {
     FontFamily = "font-family", true, Syntax::FontFamilies, "sans-serif", FONTED;
     FontStyle = "font-style", true, Syntax::Keywords(&["normal", "italic"]), "normal", STYLED_TEXTS;
     LineHeight = "line-height", true, Syntax::Any(&[Syntax::Keywords(&["normal"]), Syntax::Number { min: Some(0.0), max: None }, SIZE]), "normal", &[Chart, Plot, Mark, Axis, Legend, Facet, Graticule, Title, Subtitle, Label];
-    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", TEXT_BOXES;
+    MaxWidth = "max-width", false, SIZE_OR_NONE, "none", &[Plot, Mark, Title, Subtitle, Label];
+    MaxHeight = "max-height", false, SIZE_OR_NONE, "none", PLOT;
     MaxLines = "max-lines", false, Syntax::Any(&[POSITIVE_INTEGER, Syntax::Keywords(&["none"])]), "none", TEXT_BOXES;
     TextAlign = "text-align", false, Syntax::Keywords(&["start", "center", "end", "auto"]), "auto", &[Title, Label, Attribution];
     VerticalAlign = "vertical-align", false, Syntax::Keywords(&["top", "middle", "bottom", "alphabetic", "auto"]), "auto", &[Label];
@@ -274,7 +275,7 @@ properties! {
     MaxEntries = "max-entries", false, Syntax::Any(&[Syntax::Integer { min: 2 }, Syntax::Keywords(&["none"])]), "none", &[Legend];
     Length = "length", false, SIZE, "5", &[Tick];
     Margin = "margin", false, LENGTH, "0", &[Label, Title, Ramp];
-    Offset = "offset", false, LENGTH, "0", &[Axis, Legend, Facet, Title, Attribution, Widget];
+    Offset = "offset", false, LENGTH, "0", &[Axis, Legend, Facet, Title, Attribution, Widget, Component];
     Thickness = "thickness", false, SIZE, "16", &[Ramp];
     MaxLength = "max-length", false, SIZE_OR_NONE, "none", &[Ramp];
     Overlap = "overlap", false, Syntax::Keywords(&["none", "parity", "greedy"]), "none", &[Label];

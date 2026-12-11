@@ -237,20 +237,43 @@ fn a_channel_function_shows_the_options_of_its_channel() {
 #[test]
 fn a_widget_shows_its_target_its_column_and_its_options() {
     let at = |call: &str| {
-        let text = format!("DECLARE f SELECTION;\nFROM penguins |> AGGREGATE {call} AS chart");
+        let text = format!(
+            "DECLARE f SELECTION;\nIMPORT MODULE avenger.controls.*;\nFROM penguins |> AGGREGATE {call} AS chart"
+        );
         let help = help(&text).unwrap();
         let signature = &help.signatures[help.active_signature];
         assert!(
-            (signature.label).starts_with("slider(target: ANY[, column: ANY][, domain => ANY]"),
+            (signature.label).starts_with("slider(&target: ANY[, column: ANY][, domain => ANY]"),
             "{}",
             signature.label
         );
         active(signature).map(str::to_string)
     };
-    assert_eq!(at("slider($0)").as_deref(), Some("target: ANY"));
-    assert_eq!(at("slider(f, $0)").as_deref(), Some("column: ANY"));
+    assert_eq!(at("slider($0)").as_deref(), Some("&target: ANY"));
+    assert_eq!(at("slider(&f, $0)").as_deref(), Some("column: ANY"));
     assert_eq!(
-        at("slider(f, body_mass_g, comparison => $0)").as_deref(),
+        at("slider(&f, body_mass_g, comparison => $0)").as_deref(),
         Some("comparison => 'equal' | 'at_least' | 'at_most'")
     );
+}
+
+#[test]
+fn a_component_shows_the_modes_of_its_parameters_and_its_target_is_an_argument() {
+    let create = "DECLARE clicks INT64;\n\
+                  CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
+                  FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
+                  END;\n";
+    let at = |call: &str| {
+        let help = help(&format!("{create}FROM one_row |> SELECT {call} AS chart")).unwrap();
+        let signature = &help.signatures[help.active_signature];
+        assert!(
+            signature.label.starts_with("tally(OUT n"),
+            "{}",
+            signature.label
+        );
+        active(signature).map(str::to_string)
+    };
+    assert!(at("tally($0)").unwrap().starts_with("OUT n"));
+    assert!(at("tally(&cl$0)").unwrap().starts_with("OUT n"));
+    assert!(at("tally(&clicks, $0)").unwrap().starts_with("color"));
 }

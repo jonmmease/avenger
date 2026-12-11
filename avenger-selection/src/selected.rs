@@ -44,6 +44,15 @@ pub struct PreparedPredicate {
     root: Node,
 }
 
+/// Whether an owner id `owner` matches an exclusion entry `excluded`: either exact equality or
+/// `owner` is qualified under the component instance id `excluded` (`"{excluded}.{rest}"`).
+pub fn owner_matches(excluded: &str, owner: &str) -> bool {
+    owner == excluded
+        || owner
+            .strip_prefix(excluded)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
 /// A test over rows, whose leaves index the prepared conditions.
 enum Node {
     All,
@@ -171,7 +180,12 @@ impl<F: Fn(&str) -> Option<DataType>> Builder<'_, F> {
 
     /// The test of `state` for `options`.
     fn selected(&mut self, state: &SelectionState, options: &SelectedOptions) -> Result<Node> {
-        let without = |clause: &Clause| options.without.contains(&clause.owner);
+        let without = |clause: &Clause| {
+            options
+                .without
+                .iter()
+                .any(|excluded| owner_matches(excluded, &clause.owner))
+        };
         let own = |clause: &Clause| options.exclude_own.contains(&clause.owner);
         if !options.faceted || options.exclude_own.is_empty() {
             return self.clauses(state, options, &|clause| without(clause) || own(clause));

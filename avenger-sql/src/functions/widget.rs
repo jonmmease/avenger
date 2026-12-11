@@ -6,7 +6,7 @@
 //! DECLARE f SELECTION;
 //!
 //! FROM cars
-//! |> AGGREGATE vconcat(range_slider(f, year), checkboxes(f, origin)) AS controls
+//! |> AGGREGATE vconcat(range_slider(&f, year), checkboxes(&f, origin)) AS controls
 //! ```
 //!
 //! A widget writes a clause of the selection of its target over its column, or sets the variable
@@ -18,7 +18,7 @@
 //! DECLARE bins INT64 DEFAULT 20;
 //!
 //! FROM cars
-//! |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls
+//! |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls
 //! ```
 //!
 //! The registered function of a widget is a declaration, as the registered function of a mark
@@ -194,7 +194,7 @@ impl WidgetDeclaration {
         let mut documentation = DocumentationBuilder::new_with_details(
             SECTION,
             spec.doc,
-            format!("{}({TARGET}, {COLUMN}, {})", spec.name, options.join(", ")),
+            format!("{}(&{TARGET}, {COLUMN}, {})", spec.name, options.join(", ")),
         )
         .with_argument(
             TARGET,

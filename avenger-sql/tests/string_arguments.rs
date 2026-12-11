@@ -95,7 +95,8 @@ fn places(
                 builds.name.eq_ignore_ascii_case(written) && builds.constructor == constructor
             });
             if takes {
-                let name = entry.name().to_ascii_lowercase();
+                let short = entry.name().rsplit('.').next().unwrap_or(entry.name());
+                let name = short.to_ascii_lowercase();
                 places.insert((name, param.name.clone(), plain_values(enclosing)));
             }
         }
@@ -108,6 +109,7 @@ fn string_arguments(library: &Library) -> Value {
     let mut calls = Vec::new();
     for function in library
         .functions()
+        .chain(library.widgets())
         .filter(|f| f.family != Family::GoogleSql)
     {
         let arguments = arguments(function);

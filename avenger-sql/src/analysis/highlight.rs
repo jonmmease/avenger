@@ -82,5 +82,8 @@ fn role(definition: &Definition) -> NameRole {
         | Definition::Constant { .. } => NameRole::Variable,
         Definition::Module { .. } => NameRole::Module,
         Definition::Function { role, .. } => NameRole::Function(*role),
+        Definition::Component { .. } => {
+            NameRole::Function(avenger_sql_syntax::FunctionRole::Component)
+        }
     }
 }

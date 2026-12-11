@@ -58,7 +58,9 @@ impl Key {
             Definition::Variable { definition, .. } | Definition::Selection { definition, .. } => {
                 Key::Variable((*definition)?)
             }
-            Definition::Function { definition, .. } => Key::Function((*definition)?),
+            Definition::Function { definition, .. } | Definition::Component { definition, .. } => {
+                Key::Function((*definition)?)
+            }
             Definition::Field { .. }
             | Definition::Table { .. }
             | Definition::Module { .. }
@@ -151,6 +153,10 @@ impl Document {
             Definition::Module { .. } => "A module has no rename",
             Definition::Field { .. } => "A field of a struct has no rename",
             Definition::Function { .. } => "A function of the library or of a module has no rename",
+            Definition::Component { is_tool: true, .. } => "A tool of a module renames in its module",
+            Definition::Component { is_tool: false, .. } => {
+                "A component of a module renames in its module"
+            }
             _ => "The name has no definition in the script",
         }
         .to_string())
@@ -397,7 +403,9 @@ fn defining_name(root: &SyntaxNode, range: TextRange) -> bool {
             .is_some_and(|parent| {
                 matches!(
                     parent.kind(),
-                    SyntaxKind::CREATE_TABLE_STMT | SyntaxKind::CREATE_FUNCTION_STMT
+                    SyntaxKind::CREATE_TABLE_STMT
+                        | SyntaxKind::CREATE_FUNCTION_STMT
+                        | SyntaxKind::CREATE_COMPONENT_STMT
                 )
             })
 }

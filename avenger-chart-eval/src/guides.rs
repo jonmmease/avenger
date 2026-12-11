@@ -362,7 +362,8 @@ pub(crate) fn title_syntax(title: Option<&proto::Title>) -> TextSyntaxMode {
 fn default_title(resolved: &Resolved, group: &ScaleGroup, columns: bool) -> String {
     let mut titles: Vec<String> = Vec::new();
     for member in &group.members {
-        if scale_channel(member.channel) != member.channel {
+        // A layer that fits no scale leaves the guide of the scale as the other layers give it.
+        if scale_channel(member.channel) != member.channel || !member.fits {
             continue;
         }
         let Some(encoding) = resolved.tree.layers[member.layer]
@@ -588,6 +589,10 @@ fn axes(inputs: &GuideInputs) -> Result<(Vec<AxisGuide>, Vec<Vec<usize>>)> {
     let mut axes: Vec<AxisGuide> = Vec::new();
     let mut plots: Vec<Vec<usize>> = vec![Vec::new(); inputs.resolved.tree.plots.len()];
     for (plot_index, plot_axes) in plots.iter_mut().enumerate() {
+        // A guide draws as a control, without axes or grid lines.
+        if inputs.resolved.tree.plots[plot_index].host.is_some() {
+            continue;
+        }
         // The axes of the plot so far, by channel and side.
         let mut seen: Vec<(Channel, GuideSide)> = Vec::new();
         for (index, group) in inputs.resolved.scales.iter().enumerate() {
@@ -1002,6 +1007,7 @@ fn constant_string(
 /// The distinct columns that the encodings of `group` scale, in order.
 fn scaled_columns(resolved: &Resolved, group: &ScaleGroup) -> Vec<String> {
     let mut columns: Vec<String> = (group.members.iter())
+        .filter(|member| member.fits)
         .filter_map(|member| {
             let encoding = resolved.tree.layers[member.layer]
                 .mark
@@ -1196,7 +1202,7 @@ fn legend(inputs: &GuideInputs, draft: LegendDraft) -> Result<LegendSlot> {
         unreachable!("a symbol legend has the nodes of one");
     };
     let styles = inputs.styles;
-    let layer_index = group.members[0].layer;
+    let layer_index = group.lead().layer;
     let layer = &inputs.resolved.tree.layers[layer_index];
     let mark_style = &styles[inputs.nodes.marks[layer_index]];
     let len = draft.labels.len();
@@ -1838,10 +1844,12 @@ pub(crate) fn guides(inputs: &GuideInputs) -> Result<Guides> {
         })
         .collect();
     // A legend shows in each plot of its scales, and its owner's rules decide how many draw.
+    // A guide plot has no guide area of its own, so a legend for its scales shows on its host.
     for (index, legend) in legends.iter().enumerate() {
         let mut shown: Vec<usize> = Vec::new();
         for member in &inputs.resolved.scales[legend.group].members {
-            let plot = tree.layers[member.layer].plot;
+            let layer_plot = tree.layers[member.layer].plot;
+            let plot = tree.plots[layer_plot].host.unwrap_or(layer_plot);
             if !shown.contains(&plot) {
                 shown.push(plot);
             }
@@ -1852,6 +1860,9 @@ pub(crate) fn guides(inputs: &GuideInputs) -> Result<Guides> {
     }
     let mut attributions = Vec::new();
     for (index, plot) in plots.iter_mut().enumerate() {
+        if tree.plots[index].host.is_some() {
+            continue;
+        }
         if let Some(attribution) = attribution(inputs, index)? {
             attributions.push(attribution);
             plot.attribution = Some(attributions.len() - 1);

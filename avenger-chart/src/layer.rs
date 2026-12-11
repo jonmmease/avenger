@@ -207,6 +207,68 @@ impl<'a> LayerRef<'a> {
         }
     }
 
+    /// Whether pointer events find the layer's marks, as `interactive` of the format describes:
+    /// true unless the layer sets it false.
+    pub fn interactive(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.interactive,
+            Self::Polar(layer) => layer.interactive,
+            Self::Geo(layer) => layer.interactive,
+        }
+        .unwrap_or(true)
+    }
+    /// The enclosing components and tools whose views hold the layer's mark, outermost first.
+    pub fn scopes(self) -> &'a [proto::Scope] {
+        match self {
+            Self::Cartesian(layer) => &layer.scopes,
+            Self::Polar(layer) => &layer.scopes,
+            Self::Geo(layer) => &layer.scopes,
+        }
+    }
+
+    /// The dot-joined ids of the layer's enclosing scopes, or empty when the layer has no scopes.
+    pub fn scope_path(self) -> String {
+        let scopes = self.scopes();
+        let mut path = String::new();
+        for (index, scope) in scopes.iter().enumerate() {
+            if index > 0 {
+                path.push('.');
+            }
+            path.push_str(&scope.id);
+        }
+        path
+    }
+
+    /// Whether the layer's encodings fit none of their scales, as `fits_no_scale` of the format
+    /// describes.
+    pub fn fits_no_scale(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.fits_no_scale,
+            Self::Polar(layer) => layer.fits_no_scale,
+            Self::Geo(layer) => layer.fits_no_scale,
+        }
+    }
+
+    /// Whether the instance of the layer's component takes the keyboard focus, as `focusable`
+    /// of the format describes.
+    pub fn focusable(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.focusable,
+            Self::Polar(layer) => layer.focusable,
+            Self::Geo(layer) => layer.focusable,
+        }
+    }
+
+    /// Whether the view of the instance of the layer's component draws its own focus ring, as
+    /// `own_focus_ring` of the format describes.
+    pub fn own_focus_ring(self) -> bool {
+        match self {
+            Self::Cartesian(layer) => layer.own_focus_ring,
+            Self::Polar(layer) => layer.own_focus_ring,
+            Self::Geo(layer) => layer.own_focus_ring,
+        }
+    }
+
     /// The columns that identify one instance of the layer's mark.
     pub fn keys(self) -> &'a [String] {
         match self {

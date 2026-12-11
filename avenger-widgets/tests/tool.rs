@@ -480,13 +480,21 @@ fn two_widgets_cannot_share_a_name() {
 }
 
 #[test]
-fn only_keyboard_focus_is_visible() {
+fn the_focus_shows_from_the_tab_key_or_a_key_after_a_press() {
     pollster::block_on(async {
         let mut f = fixture().await;
         f.send(press_at(A)).await;
         f.send([release()]).await;
         assert!(f.look("a").focused);
         assert!(!f.look("a").focus_visible);
+        // A modifier keeps the focus of a press hidden, and another key shows it.
+        f.send(tap(SHIFT)).await;
+        assert!(!f.look("a").focus_visible);
+        f.send(tap(Key::Character('x'))).await;
+        assert!(f.look("a").focus_visible);
+        // The Tab key shows the focus that it gives.
+        f.send(press_at(A)).await;
+        f.send([release()]).await;
         f.send(tap(TAB)).await;
         assert!(f.look("b").focus_visible);
     });

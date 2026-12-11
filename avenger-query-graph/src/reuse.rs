@@ -254,6 +254,42 @@ async fn build(
     let mut cells: Vec<(String, Cell)> = Vec::new();
     let plan = (prepared.entry.plan.clone())
         .transform_up_with_subqueries(|plan| {
+            if let LogicalPlan::Extension(ref extension) = plan {
+                if let Some(recursive) = extension
+                    .node
+                    .as_any()
+                    .downcast_ref::<avenger_datafusion_recursive::RecursiveNode>(
+                ) {
+                    if let Some(depth) = &recursive.depth {
+                        let literal = |expr: &Expr| -> Result<Expr> {
+                            let expr = expr.clone().transform_up(|expr| match expr {
+                                Expr::Placeholder(Placeholder { id, .. }) => {
+                                    match values.get(&id) {
+                                        Some(value) => {
+                                            let (value, metadata) = value.clone().into_inner();
+                                            Ok(Transformed::yes(Expr::Literal(value, metadata)))
+                                        }
+                                        None => internal_err!("a run has no value for {id}"),
+                                    }
+                                }
+                                expr => Ok(Transformed::no(expr)),
+                            })?;
+                            Ok(expr.data)
+                        };
+                        let mut updated = recursive.clone();
+                        updated.depth = Some(avenger_datafusion_recursive::Depth {
+                            column: depth.column.clone(),
+                            lower: literal(&depth.lower)?,
+                            upper: depth.upper.as_ref().map(literal).transpose()?,
+                        });
+                        return Ok(Transformed::yes(LogicalPlan::Extension(
+                            datafusion::logical_expr::Extension {
+                                node: Arc::new(updated),
+                            },
+                        )));
+                    }
+                }
+            }
             if let LogicalPlan::Limit(limit) = plan {
                 let literal = |expr: Option<Box<Expr>>| {
                     expr.map(|expr| {

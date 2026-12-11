@@ -1,4 +1,6 @@
 -- The earthquakes on an equal-area projection, sized by magnitude and colored by depth.
+IMPORT MODULE avenger.tools.*;
+
 FROM geo.earthquakes
 |> EXTEND geometry[offset(0)] AS longitude, geometry[offset(1)] AS latitude
 |> AGGREGATE mark_geo_symbol(

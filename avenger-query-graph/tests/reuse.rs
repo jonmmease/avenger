@@ -354,10 +354,10 @@ async fn a_recursive_query_of_datafusion_plans_at_each_run() {
     assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
 }
 
-/// avenger's recursion reads its work table, which is not a table in memory, so its node
-/// computes in the session of the graph and plans at each run, and each run gives its rows.
+/// avenger's recursion binds its work table to new rows at each execution, so its node plans
+/// its physical plan once, and each run gives its rows.
 #[tokio::test]
-async fn a_recursion_of_avenger_plans_at_each_run() {
+async fn a_recursion_of_avenger_plans_its_physical_plan_once() {
     let graph = Reusing::of(session(), store(), "SELECT 1").await;
     let base = plan(&graph.ctx, "SELECT CAST(0 AS BIGINT) AS n").await;
     let data = avenger_datafusion_recursive::data_schema(&base);
@@ -384,7 +384,140 @@ async fn a_recursion_of_avenger_plans_at_each_run() {
     };
     let top = |top: i64| ("top", ScalarValue::from(top));
     let planned = each(&graph, &[&[top(3)], &[top(5)], &[top(7)]]).await;
-    assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
+    assert!(planned[0] > 0, "{planned:?}");
+    assert_eq!(planned[1..], [0, 0]);
+    assert!(graph.graph.fallbacks().is_empty());
+}
+
+/// A `DISTINCT` recursion, a recursion with parameterized `WITH DEPTH` bounds, and a recursion
+/// whose base reads a materialized cut all reuse their physical plans without falling back.
+#[tokio::test]
+async fn a_distinct_or_bounded_or_cut_recursion_reuses_its_physical_plan() {
+    // 1. DISTINCT recursion with work table
+    let graph = Reusing::of(session(), store(), "SELECT 1").await;
+    let base = plan(&graph.ctx, "SELECT CAST(0 AS BIGINT) AS n").await;
+    let data = avenger_datafusion_recursive::data_schema(&base);
+    let work = avenger_datafusion_recursive::work_table_provider("w", data);
+    graph.ctx.register_table("w", work).unwrap();
+    let term = plan(
+        &graph.ctx,
+        "SELECT CASE WHEN n < $top THEN n + 1 ELSE 0 END AS n FROM w",
+    )
+    .await;
+    graph.ctx.deregister_table("w").unwrap();
+    let recursion = avenger_datafusion_recursive::recursive("w", base, term, true, None).unwrap();
+    let counted = LogicalPlanBuilder::from(recursion)
+        .aggregate(
+            Vec::<Expr>::new(),
+            vec![datafusion::functions_aggregate::expr_fn::count(lit(1)).alias("c")],
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let graph = Reusing {
+        graph: graph
+            .store
+            .compile(&graph.ctx.state(), vec![counted.clone()])
+            .unwrap(),
+        plan: counted,
+        ..graph
+    };
+    let top = |top: i64| ("top", ScalarValue::from(top));
+    let planned = each(&graph, &[&[top(2)], &[top(4)], &[top(1)]]).await;
+    assert!(planned[0] > 0, "{planned:?}");
+    assert_eq!(planned[1..], [0, 0]);
+    assert!(graph.graph.fallbacks().is_empty());
+
+    // 2. Parameterized WITH DEPTH bounds keyed by ReuseKey::limits (zero fallbacks)
+    let graph = Reusing::of(session(), store(), "SELECT 1").await;
+    let base = plan(&graph.ctx, "SELECT CAST(0 AS BIGINT) AS n").await;
+    let data = avenger_datafusion_recursive::data_schema(&base);
+    let work = avenger_datafusion_recursive::work_table_provider("w", data);
+    graph.ctx.register_table("w", work).unwrap();
+    let term = plan(&graph.ctx, "SELECT n + 1 AS n FROM w WHERE n < 10").await;
+    graph.ctx.deregister_table("w").unwrap();
+    let depth = avenger_datafusion_recursive::Depth {
+        column: "d".into(),
+        lower: Expr::Placeholder(datafusion::logical_expr::expr::Placeholder::new_with_field(
+            "$lo".into(),
+            Some(Arc::new(Field::new("$lo", DataType::Int64, true))),
+        )),
+        upper: Some(Expr::Placeholder(
+            datafusion::logical_expr::expr::Placeholder::new_with_field(
+                "$hi".into(),
+                Some(Arc::new(Field::new("$hi", DataType::Int64, true))),
+            ),
+        )),
+    };
+    let recursion =
+        avenger_datafusion_recursive::recursive("w", base, term, false, Some(depth)).unwrap();
+    let counted = LogicalPlanBuilder::from(recursion)
+        .aggregate(
+            Vec::<Expr>::new(),
+            vec![datafusion::functions_aggregate::expr_fn::count(lit(1)).alias("c")],
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let graph = Reusing {
+        graph: graph
+            .store
+            .compile(&graph.ctx.state(), vec![counted.clone()])
+            .unwrap(),
+        plan: counted,
+        ..graph
+    };
+    let lo = |v: i64| ("lo", ScalarValue::from(v));
+    let hi = |v: i64| ("hi", ScalarValue::from(v));
+    let planned = each(&graph, &[&[lo(1), hi(3)], &[lo(2), hi(5)], &[lo(1), hi(3)]]).await;
+    assert!(planned[0] > 0 && planned[1] > 0, "{planned:?}");
+    assert_eq!(planned[2], 0, "{planned:?}");
+    assert!(graph.graph.fallbacks().is_empty());
+
+    // 3. Recursion reading a materialized cut input
+    let store = store();
+    let ctx = session();
+    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
+    let batch =
+        RecordBatch::try_new(schema.clone(), vec![Arc::new(Int64Array::from(vec![0i64]))]).unwrap();
+    let table: Arc<dyn TableProvider> =
+        Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap());
+    ctx.register_table("seeds", table).unwrap();
+    store.set_source_options(
+        "seeds",
+        SourceOptions {
+            materialize: true,
+            ttl: None,
+        },
+    );
+    let graph = Reusing::of(ctx, store, "SELECT 1").await;
+    let base = plan(&graph.ctx, "SELECT n FROM seeds").await;
+    let data = avenger_datafusion_recursive::data_schema(&base);
+    let work = avenger_datafusion_recursive::work_table_provider("w", data);
+    graph.ctx.register_table("w", work).unwrap();
+    let term = plan(&graph.ctx, "SELECT n + 1 AS n FROM w WHERE n < $top").await;
+    graph.ctx.deregister_table("w").unwrap();
+    let recursion = avenger_datafusion_recursive::recursive("w", base, term, false, None).unwrap();
+    let counted = LogicalPlanBuilder::from(recursion)
+        .aggregate(
+            Vec::<Expr>::new(),
+            vec![datafusion::functions_aggregate::expr_fn::count(lit(1)).alias("c")],
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let graph = Reusing {
+        graph: graph
+            .store
+            .compile(&graph.ctx.state(), vec![counted.clone()])
+            .unwrap(),
+        plan: counted,
+        ..graph
+    };
+    let planned = each(&graph, &[&[top(2)], &[top(4)], &[top(6)]]).await;
+    assert!(planned[0] > 0, "{planned:?}");
+    assert_eq!(planned[1..], [0, 0]);
+    assert!(graph.graph.fallbacks().is_empty());
 }
 
 /// A function that returns its argument after the calls of two executions meet, while it is on,

@@ -87,3 +87,117 @@ fn each_scale_of_the_chart_has_its_domain_and_its_kind_of_fit() {
     // Each scale scales the chart's one plot.
     assert!(scales.iter().all(|scale| scale.plots == [0]));
 }
+
+#[test]
+fn a_layer_that_fits_no_scale_leaves_the_domains_and_the_titles_of_its_plot() {
+    let rows = |x: Vec<f64>, y: Vec<f64>, group: Vec<&str>| {
+        RecordBatch::try_from_iter([
+            ("x", Arc::new(Float64Array::from(x)) as ArrayRef),
+            ("y", Arc::new(Float64Array::from(y))),
+            ("group", Arc::new(StringArray::from(group))),
+        ])
+        .unwrap()
+    };
+    let host = || {
+        CartesianLayer::symbol(
+            rows(vec![10.0, 20.0], vec![1.0, 2.0], vec!["a", "b"]),
+            SymbolMark::builder().x("x").y("y").color("group"),
+        )
+    };
+    let drawn = |fits_no_scale: bool| {
+        CartesianLayer::symbol(
+            rows(vec![500.0], vec![-40.0], vec!["c"]),
+            SymbolMark::builder().x("x").y("y").color("group"),
+        )
+        .fits_no_scale(fits_no_scale)
+    };
+    let engine = || {
+        avenger_typst_label::bundled_label_engine()
+            .with_number_formatting(Arc::new(D3NumberFormatProvider::new()))
+    };
+    let domains = |chart: Chart| {
+        let mut evaluator =
+            ChartEvaluator::new(chart, cascade(), engine(), Registry::new()).unwrap();
+        evaluator
+            .evaluate(&HostInputs::sized(400.0, 300.0))
+            .unwrap();
+        let scales = evaluator.scales();
+        let mut domains: Vec<String> = (scales.iter())
+            .map(|scale| format!("{:?}", scale.scale.domain()))
+            .collect();
+        domains.sort();
+        domains
+    };
+    let alone = domains(Chart::builder(Plot::cartesian([host()])).build().unwrap());
+    let joined = domains(
+        Chart::builder(Plot::cartesian([host(), drawn(true)]))
+            .build()
+            .unwrap(),
+    );
+    assert_eq!(joined, alone);
+    // Without the flag, the layer's values change every scale.
+    let fitted = domains(
+        Chart::builder(Plot::cartesian([host(), drawn(false)]))
+            .build()
+            .unwrap(),
+    );
+    assert_ne!(fitted, alone);
+    // A layer alone on its scales fits them.
+    let only = domains(
+        Chart::builder(Plot::cartesian([drawn(true)]))
+            .build()
+            .unwrap(),
+    );
+    let own = domains(
+        Chart::builder(Plot::cartesian([drawn(false)]))
+            .build()
+            .unwrap(),
+    );
+    assert_eq!(only, own);
+}
+
+#[test]
+fn a_layer_that_fits_no_scale_leaves_the_styles_of_the_scales_of_its_plot() {
+    let rows = || {
+        RecordBatch::try_from_iter([
+            ("s", Arc::new(StringArray::from(vec!["a", "b"])) as ArrayRef),
+            ("t", Arc::new(StringArray::from(vec!["u", "v"]))),
+            ("n", Arc::new(Float64Array::from(vec![1.0, 2.0]))),
+        ])
+        .unwrap()
+    };
+    let heat = || CartesianLayer::rect(rows(), RectMark::builder().x("s").y("t").color("n"));
+    let ticks =
+        || CartesianLayer::bar(rows(), BarMark::builder().x("s").y("t")).fits_no_scale(true);
+    let engine = || {
+        avenger_typst_label::bundled_label_engine()
+            .with_number_formatting(Arc::new(D3NumberFormatProvider::new()))
+    };
+    let scales = |chart: Chart| {
+        let mut evaluator =
+            ChartEvaluator::new(chart, cascade(), engine(), Registry::new()).unwrap();
+        evaluator
+            .evaluate(&HostInputs::sized(400.0, 300.0))
+            .unwrap();
+        let mut scales: Vec<String> = (evaluator.scales().iter())
+            .map(|scale| {
+                let config = &scale.scale.config;
+                let mut options: Vec<String> = (config.options.iter())
+                    .map(|(key, value)| format!("{key}: {value:?}"))
+                    .collect();
+                options.sort();
+                format!("{:?} {:?} {options:?}", config.domain, config.range)
+            })
+            .collect();
+        scales.sort();
+        scales
+    };
+    let alone = scales(Chart::builder(Plot::cartesian([heat()])).build().unwrap());
+    // The bars come first, so they would lead the scales and style their bands as those of bars.
+    let joined = scales(
+        Chart::builder(Plot::cartesian([ticks(), heat()]))
+            .build()
+            .unwrap(),
+    );
+    assert_eq!(joined, alone);
+}

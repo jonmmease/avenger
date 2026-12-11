@@ -84,6 +84,7 @@ impl Document {
                     range: inner,
                     highlight: Highlight::Typst(tag),
                     definition: false,
+                    written: false,
                 });
                 at = inner.end();
                 next += 1;

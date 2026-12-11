@@ -250,6 +250,9 @@ impl PlotBuilder {
     /// - the plot's own widgets come first, then the widgets of each overlaid plot in order, and a
     ///   plot declares the id of a widget once, so two overlaid plots that declare one widget
     ///   are an error of the chart
+    /// - an overlaid plot with a `guide` joins the plot's guides and not its layers, after the
+    ///   plot's own guides and the guides of the overlaid plots before it, and an overlay of
+    ///   guides alone, on a plot without layers of its own, is an error
     ///
     /// An overlaid node can also be a widget leaf, a finished chart or a builder whose root is one,
     /// at any place among the plots: the plot declares its widget after the widgets of the plots,
@@ -270,9 +273,12 @@ impl Finish for proto::Plot {
         let overlays = std::mem::take(&mut parts.overlays);
         let mut plots = Vec::with_capacity(overlays.len());
         let mut widgets = Vec::new();
+        let mut guides = Vec::new();
         for (index, overlay) in overlays.into_iter().enumerate() {
             let path = format!("overlay[{index}]");
             match parts.embed(&path, overlay).node {
+                // A guide draws in the guide area of the plot, and its layers stay its own.
+                Some(Node::Plot(plot)) if plot.guide.is_some() => guides.push(plot),
                 Some(Node::Plot(plot)) => plots.push((path, plot)),
                 Some(Node::Widget(leaf)) => widgets.extend(leaf.widget),
                 _ => parts.errors.push((
@@ -288,12 +294,19 @@ impl Finish for proto::Plot {
                     .to_string(),
             ));
         }
+        if plots.is_empty() && !guides.is_empty() && message.coord.is_none() {
+            parts.errors.push((
+                "overlay".to_string(),
+                "an overlay of guides alone has no plot that holds the guides".to_string(),
+            ));
+        }
         if !plots.is_empty() {
             if let Err((path, reason)) = merge(&mut message, plots) {
                 parts.errors.push((path, reason));
             }
         }
         message.widgets.extend(widgets);
+        message.guides.extend(guides);
         (message, parts)
     }
 }
@@ -356,6 +369,18 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
             "height",
         )?;
     }
+    if plot.max_width.is_none() {
+        plot.max_width = pick(
+            plots.iter().map(|(path, child)| (path, child.max_width)),
+            "max_width",
+        )?;
+    }
+    if plot.max_height.is_none() {
+        plot.max_height = pick(
+            plots.iter().map(|(path, child)| (path, child.max_height)),
+            "max_height",
+        )?;
+    }
     // The plot's own sharing of a channel wins, and the overlaid plots' sharings of a channel
     // that the plot leaves unset must agree.
     let mut resolve = plot.resolve.take().unwrap_or_default();
@@ -411,6 +436,7 @@ fn merge(plot: &mut proto::Plot, plots: Vec<(String, proto::Plot)>) -> Result<()
             }
         }
         plot.widgets.extend(child.widgets.iter().cloned());
+        plot.guides.extend(child.guides.iter().cloned());
     }
     // The options of the plot's own coordinate system win over those of the overlaid plots.
     let own_options = has_options(plot.coord.as_ref());

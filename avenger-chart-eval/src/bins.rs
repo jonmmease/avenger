@@ -57,7 +57,9 @@ pub(crate) fn edges(resolved: &Resolved, index: usize, kinds: &[FitKind]) -> Opt
         return None;
     }
     let mut bins: Vec<(f64, f64)> = Vec::new();
-    for member in (group.members.iter()).filter(|member| member.channel == group.channel) {
+    for member in
+        (group.members.iter()).filter(|member| member.channel == group.channel && member.fits)
+    {
         let layer = &resolved.tree.layers[member.layer];
         if layer.mark.mark_type() != MarkType::Bar || layer.mark.encoding(partner).is_none() {
             continue;

@@ -74,6 +74,28 @@ pub(crate) struct PrintedCall {
     /// The call's `WHERE` modifier and its condition, which a pipe `WHERE` before the stages
     /// prints.
     pub condition: Option<(TextRange, TextRange)>,
+    /// The call's inline `controls => [...]` argument, when non-empty: the range of the named
+    /// argument to omit inside the lifted branch and the ranges of its control elements to wrap
+    /// with `layer(...)` outside the branch.
+    pub controls: Option<PrintedControls>,
+    /// The call's inline `tools => [...]` argument when it contains SQL `CREATE TOOL` calls:
+    /// built-in tool elements remain inside the lifted branch while SQL tool elements wrap the
+    /// lifted mark in `layer(...)` outside the branch.
+    pub tools: Option<PrintedTools>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PrintedControls {
+    pub arg: TextRange,
+    pub elements: Vec<TextRange>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PrintedTools {
+    pub arg: TextRange,
+    pub array: TextRange,
+    pub builtin: Vec<TextRange>,
+    pub sql: Vec<TextRange>,
 }
 
 /// A channel value, inside its channel function and `datum` or `value`, the name of its column,
@@ -129,17 +151,25 @@ pub(crate) struct PrintedWindow {
 /// channel.
 pub(crate) type ScriptWindow<'a> = dyn Fn(&ast::CallExpr) -> Option<Option<String>> + 'a;
 
-/// The function of the library that `call` calls, when its name has one part, and not a
-/// constructor of a chart's option, which the parameter of its argument names.
+/// The resolver for imported standard built-ins (tools and widgets) in scope at a call site.
+pub(crate) type BuiltinResolver<'a, 'l> =
+    dyn Fn(&[String]) -> Option<&'l crate::library::Function> + 'a;
+
+/// The function of the library that `call` calls, including imported standard built-ins, and not
+/// a constructor of a chart's option, which the parameter of its argument names.
 fn function<'l>(
     call: &ast::CallExpr,
     library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
 ) -> Option<&'l crate::library::Function> {
     let names = call.path()?.names()?;
+    if let Some(function) = resolve_builtin(&names) {
+        return Some(function);
+    }
     let [_] = names.as_slice() else {
         return None;
     };
-    let called = crate::library::context::called(library, call.syntax())?;
+    let called = crate::library::context::called_with(library, call.syntax(), resolve_builtin)?;
     called.fills.is_none().then_some(called.function)
 }
 
@@ -148,10 +178,11 @@ fn function<'l>(
 /// a window function of the script, each one window that reads the order of its rows, with the
 /// function's window of a mark call, which a call without `OVER` takes. The arguments that `lump`
 /// evaluates in its own scope, `weight` and `keep`, hold no part of the call.
-pub(crate) fn parts(
+pub(crate) fn parts<'l>(
     roots: &[ast::Expr],
     aggregating: bool,
-    library: &Library,
+    library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
     script_window: &ScriptWindow,
 ) -> Vec<Part> {
     let mut parts = Vec::new();
@@ -172,18 +203,19 @@ pub(crate) fn parts(
             // channel its window of a mark call, and its body reads the order of the call's rows.
             let script = script_window(&call);
             let mark_window = script.clone().flatten().filter(|_| over.is_none());
-            let (own, kind, default_window, window_order) = match function(&call, library) {
-                _ if script.is_some() && (over.is_some() || mark_window.is_some()) => {
-                    (Vec::new(), FunctionKind::Window, None, WindowOrder::Rows)
-                }
-                Some(function) => (
-                    own_scope(&call, function),
-                    function.kind,
-                    function.default_window,
-                    function.window_order,
-                ),
-                None => continue,
-            };
+            let (own, kind, default_window, window_order) =
+                match function(&call, library, resolve_builtin) {
+                    _ if script.is_some() && (over.is_some() || mark_window.is_some()) => {
+                        (Vec::new(), FunctionKind::Window, None, WindowOrder::Rows)
+                    }
+                    Some(function) => (
+                        own_scope(&call, function),
+                        function.kind,
+                        function.default_window,
+                        function.window_order,
+                    ),
+                    None => continue,
+                };
             skipped.extend(own.iter().copied());
             let window = over.is_some()
                 || mark_window.is_some()
@@ -231,13 +263,20 @@ pub(crate) fn parts(
                 .filter_map(ast::CallExpr::cast)
                 .any(|inner| {
                     inner.over_clause().is_none()
-                        && function_kind(&inner, library) == Some(FunctionKind::Aggregate)
+                        && function_kind(&inner, library, resolve_builtin)
+                            == Some(FunctionKind::Aggregate)
                 });
             let late = aggregating
                 && (holds_aggregate
                     || matches!(named.as_deref(), Some("position" | "series"))
                     || default == Some(DefaultWindow::Position)
-                    || beside_aggregate(root.syntax(), &call, library, script_window));
+                    || beside_aggregate(
+                        root.syntax(),
+                        &call,
+                        library,
+                        resolve_builtin,
+                        script_window,
+                    ));
             parts.push(Part {
                 range: call.syntax().text_range(),
                 kind: match late {
@@ -263,20 +302,21 @@ pub(crate) fn parts(
 /// Whether the window `call` sits outside the aggregates of `root`, a channel value or an
 /// `ORDER BY` key that holds an aggregate outside its windows, so that it runs on the aggregated
 /// rows beside the aggregate.
-fn beside_aggregate(
+fn beside_aggregate<'l>(
     root: &SyntaxNode,
     call: &ast::CallExpr,
-    library: &Library,
+    library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
     script_window: &ScriptWindow,
 ) -> bool {
     let aggregate = |inner: &ast::CallExpr| {
         inner.over_clause().is_none()
-            && function_kind(inner, library) == Some(FunctionKind::Aggregate)
+            && function_kind(inner, library, resolve_builtin) == Some(FunctionKind::Aggregate)
     };
     let window = |inner: &ast::CallExpr| {
         inner.over_clause().is_some()
             || script_window(inner).flatten().is_some()
-            || function(inner, library).is_some_and(|function| {
+            || function(inner, library, resolve_builtin).is_some_and(|function| {
                 function.kind == FunctionKind::Window && function.default_window.is_some()
             })
     };
@@ -317,8 +357,12 @@ fn own_scope(call: &ast::CallExpr, function: &crate::library::Function) -> Vec<T
         .collect()
 }
 
-fn function_kind(call: &ast::CallExpr, library: &Library) -> Option<FunctionKind> {
-    function(call, library).map(|function| function.kind)
+fn function_kind<'l>(
+    call: &ast::CallExpr,
+    library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
+) -> Option<FunctionKind> {
+    function(call, library, resolve_builtin).map(|function| function.kind)
 }
 
 /// The start of the `OVER` clause `over`, after the spaces before it.
@@ -327,24 +371,36 @@ fn over_start(over: &ast::OverClause) -> TextSize {
 }
 
 /// The outermost aggregates of `expr`, an item of an `AGGREGATE`, outside its lifted `calls`.
-pub(crate) fn aggregates(
+pub(crate) fn aggregates<'l>(
     expr: &ast::Expr,
     calls: &[PrintedCall],
-    library: &Library,
+    library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
 ) -> Vec<TextRange> {
     let mut found: Vec<TextRange> = Vec::new();
     for node in expr.syntax().descendants() {
         let range = node.text_range();
-        if calls.iter().any(|call| call.range.contains_range(range))
-            || found.iter().any(|outer| outer.contains_range(range))
-        {
+        let in_lifted = calls.iter().any(|call| {
+            call.range.contains_range(range)
+                && !call.controls.as_ref().is_some_and(|controls| {
+                    controls
+                        .elements
+                        .iter()
+                        .any(|elem| elem.contains_range(range))
+                })
+                && !call
+                    .tools
+                    .as_ref()
+                    .is_some_and(|tools| tools.sql.iter().any(|elem| elem.contains_range(range)))
+        });
+        if in_lifted || found.iter().any(|outer| outer.contains_range(range)) {
             continue;
         }
         let Some(call) = ast::CallExpr::cast(node) else {
             continue;
         };
         if call.over_clause().is_none()
-            && function_kind(&call, library) == Some(FunctionKind::Aggregate)
+            && function_kind(&call, library, resolve_builtin) == Some(FunctionKind::Aggregate)
         {
             found.push(range);
         }
@@ -405,6 +461,8 @@ struct Writer<'t> {
     /// The ranges whose replacements hold a channel's column and the title after it, which a
     /// call's layout writes as two arguments: the column, and the title.
     titled: Vec<(TextRange, String, String)>,
+    /// Argument ranges omitted when printing a lifted call inside its branch (e.g., `controls`).
+    dropped: Vec<TextRange>,
 }
 
 impl Writer<'_> {
@@ -562,6 +620,17 @@ impl PrintedCall {
         if let Some((clause, condition)) = self.condition {
             stages.push(format!("|> WHERE {}", one_line(&writer.at(condition))));
             writer.replace(clause, String::new());
+        }
+        if let Some(controls) = &self.controls {
+            writer.dropped.push(controls.arg);
+        }
+        if let Some(tools) = &self.tools {
+            if tools.builtin.is_empty() {
+                writer.dropped.push(tools.arg);
+            } else {
+                let kept: Vec<String> = tools.builtin.iter().map(|elem| writer.at(*elem)).collect();
+                writer.replace(tools.array, format!("[{}]", kept.join(", ")));
+            }
         }
         let mut extended: Vec<String> = Vec::new();
         let by_size = |kind: PartKind| {
@@ -780,6 +849,9 @@ impl Writer<'_> {
             }
             let mut items = Vec::new();
             for argument in list.arguments() {
+                if self.dropped.contains(&argument.syntax().text_range()) {
+                    continue;
+                }
                 let item = match &argument {
                     ast::Argument::Arg(arg) => arg.expr().map(|expr| (String::new(), expr)),
                     ast::Argument::NamedArg(named) => (named.name_ref().zip(named.expr()))
@@ -920,11 +992,16 @@ impl LiftedOperator {
         // One item that is one lifted call plans as its stages alone.
         if let [item] = self.items.as_slice() {
             if let [call] = item.calls.as_slice() {
-                if call.range == item.range && item.aggregates.is_empty() {
+                if call.range == item.range
+                    && item.aggregates.is_empty()
+                    && call.controls.is_none()
+                    && call.tools.is_none()
+                {
                     let mut writer = Writer {
                         text,
                         replaced: Vec::new(),
                         titled: Vec::new(),
+                        dropped: Vec::new(),
                     };
                     let (stages, mark) = call.stages(&mut writer, &groups, &names, &indent, root);
                     let mut out: Vec<String> = stages;
@@ -943,6 +1020,7 @@ impl LiftedOperator {
             text,
             replaced: Vec::new(),
             titled: Vec::new(),
+            dropped: Vec::new(),
         };
         let mut base: Vec<String> = Vec::new();
         let mut branches: Vec<String> = Vec::new();
@@ -960,6 +1038,7 @@ impl LiftedOperator {
                     text,
                     replaced: Vec::new(),
                     titled: Vec::new(),
+                    dropped: Vec::new(),
                 };
                 let (stages, mark) = call.stages(&mut branch, &groups, &names, &inner, root);
                 let mut lines = vec![input.clone()];
@@ -990,7 +1069,26 @@ impl LiftedOperator {
                     }
                 };
                 branches.push(join);
-                writer.replace(call.range, format!("{alias}.__mark"));
+                let mut extra = Vec::new();
+                if let Some(tools) = &call.tools {
+                    let items: Vec<String> =
+                        tools.sql.iter().map(|elem| writer.at(*elem)).collect();
+                    extra.push(format!("tools => [{}]", items.join(", ")));
+                }
+                if let Some(controls) = &call.controls {
+                    let items: Vec<String> = controls
+                        .elements
+                        .iter()
+                        .map(|elem| writer.at(*elem))
+                        .collect();
+                    extra.push(format!("controls => [{}]", items.join(", ")));
+                }
+                let replacement = if extra.is_empty() {
+                    format!("{alias}.__mark")
+                } else {
+                    format!("layer({alias}.__mark, {})", extra.join(", "))
+                };
+                writer.replace(call.range, replacement);
             }
         }
         if base.is_empty() && names.is_empty() {

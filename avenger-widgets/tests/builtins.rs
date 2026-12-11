@@ -493,10 +493,11 @@ fn a_slider_gesture_settles_once_and_escape_or_a_cancel_restores_it() {
     });
 }
 
-/// Focus loss clears held-key state: Enter released elsewhere does not block the next press,
-/// and Space released after focus returns does not activate the button.
+/// Focus loss clears held-key state and the focus: Enter released elsewhere does not block the
+/// next press, a key after the focus returns reaches no widget until Tab focuses one again, and
+/// Space released after focus returns does not activate the button.
 #[test]
-fn a_held_key_ends_when_the_window_loses_focus() {
+fn a_held_key_and_the_focus_end_when_the_window_loses_focus() {
     pollster::block_on(async {
         let mut f = fixture(stacked()).await;
         f.tap(TAB).await;
@@ -506,6 +507,9 @@ fn a_held_key_ends_when_the_window_loses_focus() {
         );
         f.send([key(ENTER, PRESSED), unfocused.clone(), focused.clone()])
             .await;
+        f.tap(ENTER).await;
+        assert_eq!(f.state().presses, 1);
+        f.tap(TAB).await;
         f.tap(ENTER).await;
         assert_eq!(f.state().presses, 2);
 

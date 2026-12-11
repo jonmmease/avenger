@@ -111,9 +111,9 @@ fn a_chain_of_failed_definitions_reports_the_first_cause() {
 
 #[tokio::test]
 async fn an_error_of_a_check_of_the_whole_script_fails_the_statements_that_read_its_statement() {
-    let slider = "FROM penguins |> AGGREGATE slider(bins, domain => [5, 50]) AS chart";
+    let slider = "FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50]) AS chart";
     let text = format!(
-        "DECLARE bins INT64 DEFAULT 20;\n{slider};\nSET bins = 30;\n\
+        "DECLARE bins INT64 DEFAULT 20;\nIMPORT MODULE avenger.controls.*;\n{slider};\nSET bins = 30;\n\
          FROM t |> LIMIT bins;\nFROM u"
     );
     // The error stands at the `SET`, which has a plan.
@@ -179,7 +179,8 @@ async fn a_part_evaluates_only_the_variables_that_it_reads() {
 #[tokio::test]
 async fn a_part_holds_the_variable_of_a_widget_that_its_rows_do_not_read() {
     let text = "DECLARE bins INT64 DEFAULT 20;\n\
-                FROM penguins |> AGGREGATE slider(bins, domain => [5, 50]) AS chart;\nFROM u";
+                IMPORT MODULE avenger.controls.*;\n\
+                FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50]) AS chart;\nFROM u";
     let (ctx, script) = (pass::session(), script(text));
     let range = statement(text, "FROM penguins");
     let query = (script.analysis)
@@ -270,17 +271,19 @@ async fn a_part_tells_the_selections_and_the_variables_that_it_writes_and_reads(
     let text = "DECLARE brush SELECTION;\n\
                 DECLARE picks SELECTION;\n\
                 DECLARE top INT64 DEFAULT 3000;\n\
-                FROM penguins |> AGGREGATE slider(top, domain => [2000, 6000]) AS controls;\n\
+                IMPORT MODULE avenger.tools.*;\n\
+                IMPORT MODULE avenger.controls.*;\n\
+                FROM penguins |> AGGREGATE slider(&top, domain => [2000, 6000]) AS controls;\n\
                 FROM penguins |> WHERE body_mass_g > top\n\
                 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm,\n\
-                     tools => [select(brush, type => interval(channels => ['x']))]) AS points;\n\
+                     tools => [select(&brush, type => interval(channels => ['x']))]) AS points;\n\
                 FROM penguins |> WHERE brush\n\
                 |> AGGREGATE mark_bar(x => species, y => COUNT(*)) AS bars;\n\
                 FROM penguins\n\
                 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm,\n\
                      opacity => IF(brush, value(0.9), value(0.2))) AS restyled;\n\
                 FROM penguins |> WHERE selected(picks, exclude => 'mass')\n\
-                |> AGGREGATE range_slider(picks, body_mass_g, id => 'mass') AS filter;\n\
+                |> AGGREGATE range_slider(&picks, body_mass_g, id => 'mass') AS filter;\n\
                 FROM penguins |> AGGREGATE COUNT(*) AS n";
     let (ctx, script) = (pass::session(), script(text));
     assert_eq!(script.diagnostics(), Vec::new());

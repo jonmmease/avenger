@@ -11,6 +11,7 @@ use avenger_chart::{
     resolve::{PlotRef, Resolved, ScaleGroup, WidgetSite},
     Chart, FitKind,
 };
+use avenger_guides::GuideSide;
 use avenger_style::{Element, NodeId, StyleTree};
 
 use crate::{
@@ -63,6 +64,10 @@ pub(crate) struct StyleNodes {
     pub(crate) attributions: Vec<Option<NodeId>>,
     /// The `mark` of each layer, in the order of `Tree::layers`.
     pub(crate) marks: Vec<NodeId>,
+    /// The `component` of the instance of the chart whose view holds each layer, or `None` for a
+    /// layer of no instance, in the order of `Tree::layers`. A layer of a private part of the
+    /// instance stands under the nodes of the parts that lead to it, within this one.
+    pub(crate) components: Vec<Option<NodeId>>,
     /// The variants of the `mark` of each layer, in the order of `Tree::layers`: an `other` where
     /// its encodings read a column of lumps, which styles the rows of the Other group, and a
     /// `null` where an encoding of a categorical scale reads a NULL category, which styles its
@@ -140,10 +145,31 @@ pub(crate) fn build(
         .flat_map(|(group, _)| group.members.iter().map(|member| member.layer))
         .collect();
     let mut marks = Vec::with_capacity(resolved.tree.layers.len());
+    let mut instances = Vec::with_capacity(resolved.tree.layers.len());
     let mut variants = Vec::with_capacity(resolved.tree.layers.len());
+    // The node of each enclosing component or tool in each plot, between the plot and the marks
+    // of the view, outermost first: one node for each scope, as `component#range` and then
+    // `component#lo` or `tool#hint` under it.
+    let mut scope_nodes: HashMap<(NodeId, &str, Element), NodeId> = HashMap::new();
     for (index, layer) in resolved.tree.layers.iter().enumerate() {
         let plot_node = nodes[&resolved.tree.plots[layer.plot].path].plot;
-        let node = tree.add(plot_node, Element::Mark);
+        let mut instance = None;
+        let mut parent = plot_node;
+        for scope in layer.layer.scopes() {
+            let element = match proto::ScopeKind::try_from(scope.kind) {
+                Ok(proto::ScopeKind::Tool) => Element::Tool,
+                _ => Element::Component,
+            };
+            parent =
+                *(scope_nodes.entry((parent, scope.id.as_str(), element))).or_insert_with(|| {
+                    let node = tree.add(parent, element);
+                    identify(&mut tree, node, &scope.id, &[]);
+                    node
+                });
+            instance.get_or_insert(parent);
+        }
+        instances.push(instance);
+        let node = tree.add(parent, Element::Mark);
         tree.set_attribute_forms(node, "type", layer.mark.name(), prefixed_name(layer.mark));
         identify(&mut tree, node, layer.layer.id(), layer.layer.classes());
         role(&mut tree, node, layer.layer.role());
@@ -244,6 +270,7 @@ pub(crate) fn build(
         nodes,
         attributions,
         marks,
+        components: instances,
         variants,
         scales,
         guides,
@@ -251,6 +278,70 @@ pub(crate) fn build(
         widgets,
     };
     (tree.tree, nodes, tree.warnings)
+}
+
+/// Adds the `plot` of `guide`, a guide at `path`, under `chart_node`, with the attribute `guide`
+/// that names its side, and records its nodes.
+fn guide_plot_nodes(
+    tree: &mut Styled,
+    chart_node: NodeId,
+    guide: &proto::Plot,
+    path: &str,
+    resolved: &Resolved,
+    kinds: &[FitKind],
+    nodes: &mut HashMap<String, NodeNodes>,
+) {
+    let plot_node = tree.add(chart_node, Element::Plot);
+    let side = match crate::layout::guide_side(guide) {
+        GuideSide::Top => "top",
+        GuideSide::Left => "left",
+        GuideSide::Right => "right",
+        GuideSide::Bottom => "bottom",
+    };
+    tree.set_attribute(plot_node, "guide", side);
+    plot_attributes(tree, plot_node, guide, path, resolved, kinds);
+    nodes.insert(
+        path.to_string(),
+        NodeNodes {
+            plot: plot_node,
+            title: None,
+            subtitle: None,
+            sphere: None,
+            graticule: None,
+        },
+    );
+}
+
+/// Sets the attributes and the inline styles of `plot_node`, the node of `plot` at `path`: its
+/// type, its id, its classes, its role, and the position channels whose scales are discrete.
+fn plot_attributes(
+    tree: &mut Styled,
+    plot_node: NodeId,
+    plot: &proto::Plot,
+    path: &str,
+    resolved: &Resolved,
+    kinds: &[FitKind],
+) {
+    let coord = CoordKind::of(plot).expect("a valid plot has a coordinate system");
+    tree.set_attribute(plot_node, "type", coord.field());
+    identify(tree, plot_node, &plot.id, &plot.classes);
+    role(tree, plot_node, &plot.role);
+    let plot_index = (resolved.tree.plots.iter())
+        .position(|plot_ref| plot_ref.path == path)
+        .expect("the tree has every plot");
+    let discrete: Vec<&str> = (resolved.scales.iter().zip(kinds))
+        .filter(|(group, kind)| {
+            group.is_position()
+                && **kind == FitKind::Categories
+                && (group.members.iter())
+                    .any(|member| resolved.tree.layers[member.layer].plot == plot_index)
+        })
+        .map(|(group, _)| group.channel.field_name())
+        .collect();
+    if !discrete.is_empty() {
+        tree.set_attribute(plot_node, "discrete", discrete.join(" "));
+    }
+    inline::plot(tree, plot_node, plot);
 }
 
 /// The nodes of `node` at `path`, whose `chart` is `chart_node`, and of the nodes below it: a
@@ -299,26 +390,7 @@ fn composition(
     let (mut sphere, mut graticule) = (None, None);
     match kind {
         Node::Plot(plot) => {
-            let coord = CoordKind::of(plot).expect("a valid plot has a coordinate system");
-            tree.set_attribute(plot_node, "type", coord.field());
-            identify(tree, plot_node, &plot.id, &plot.classes);
-            role(tree, plot_node, &plot.role);
-            let plot_index = (resolved.tree.plots.iter())
-                .position(|plot_ref| plot_ref.path == path)
-                .expect("the tree has every plot");
-            let discrete: Vec<&str> = (resolved.scales.iter().zip(kinds))
-                .filter(|(group, kind)| {
-                    group.is_position()
-                        && **kind == FitKind::Categories
-                        && (group.members.iter())
-                            .any(|member| resolved.tree.layers[member.layer].plot == plot_index)
-                })
-                .map(|(group, _)| group.channel.field_name())
-                .collect();
-            if !discrete.is_empty() {
-                tree.set_attribute(plot_node, "discrete", discrete.join(" "));
-            }
-            inline::plot(tree, plot_node, plot);
+            plot_attributes(tree, plot_node, plot, &path, resolved, kinds);
             if let Some(Coord::Geo(geo)) = &plot.coord {
                 (sphere, graticule) = geo_plot(tree, plot_node, geo);
             }
@@ -389,6 +461,21 @@ fn composition(
             graticule,
         },
     );
+    // Each guide of a plot has a `plot` of its own, in a `chart` under the `plot` of its host.
+    if let Node::Plot(plot) = kind {
+        for (index, guide) in plot.guides.iter().enumerate() {
+            let guide_chart = tree.add(plot_node, Element::Chart);
+            guide_plot_nodes(
+                tree,
+                guide_chart,
+                guide,
+                &format!("{path}.guides[{index}]"),
+                resolved,
+                kinds,
+                nodes,
+            );
+        }
+    }
     for (index, child) in children.iter().enumerate() {
         let child_chart = match child.node {
             Some(Node::Empty(_) | Node::Widget(_)) => continue,
@@ -524,7 +611,7 @@ fn guide_nodes(
             };
             if let Some(message) = &group.axis {
                 identify(tree, axis, &message.id, &message.classes);
-                let plot = resolved.tree.layers[group.members[0].layer].plot;
+                let plot = resolved.tree.layers[group.lead().layer].plot;
                 let start = (Sector::of_plot(resolved.tree.plots[plot].plot))
                     .map_or(0.0, |sector| sector.start());
                 inline::polar_axis(tree, &nodes, message, start);
@@ -653,12 +740,12 @@ fn prefixed_name(mark: &dyn MarkMessage) -> String {
     }
 }
 
-/// The kinds and the prefixed names of the marks of the layers of a scale group, each once, in
-/// tree order, separated by spaces.
+/// The kinds and the prefixed names of the marks of the layers of a scale group whose values
+/// take part in its domain, each once, in tree order, separated by spaces.
 fn mark_names(resolved: &Resolved, group: &ScaleGroup) -> [String; 2] {
     let mut kinds: Vec<&str> = Vec::new();
     let mut prefixed: Vec<String> = Vec::new();
-    for member in &group.members {
+    for member in group.members.iter().filter(|member| member.fits) {
         let mark = resolved.tree.layers[member.layer].mark;
         if !kinds.contains(&mark.name()) {
             kinds.push(mark.name());
@@ -671,14 +758,14 @@ fn mark_names(resolved: &Resolved, group: &ScaleGroup) -> [String; 2] {
     [kinds.join(" "), prefixed.join(" ")]
 }
 
-/// The Arrow type of the values that a scale group maps: of its first member's scaled column or
+/// The Arrow type of the values that a scale group maps: of its lead member's scaled column or
 /// scaled constant, or of its explicit domain.
 pub(crate) fn values_type(
     chart: &Chart,
     resolved: &Resolved,
     group: &ScaleGroup,
 ) -> Option<DataType> {
-    let member = &group.members[0];
+    let member = group.lead();
     let layer = &resolved.tree.layers[member.layer];
     let from_encoding = match layer.mark.encoding(member.channel)?.kind.as_ref()? {
         encoding::Kind::ScaledField(name) => Some(avenger_chart::span::values_type(

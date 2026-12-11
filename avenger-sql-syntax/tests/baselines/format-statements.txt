@@ -99,6 +99,21 @@ FROM t
        )
    ) WITH DEPTH AS hops
 |> JOIN reach USING (id);
+FROM t
+|> AGGREGATE layer(
+    mark_symbol(x => a, tools => [select(selection => &brush)]),
+    slider(&least, a),
+   ) AS chart;
+CREATE TEMP COMPONENT counter(OUT clicks int64, IN color string DEFAULT 'red') OPTIONS (
+    description = 'counts clicks',
+)
+BEGIN
+    DECLARE step int64 DEFAULT 1;
+    SET clicks = clicks + step;
+    FROM t
+    |> AGGREGATE mark_text(text => CAST(count(*) AS string), color => color);
+END;
+CREATE TEMP COMPONENT empty() BEGIN END;
 FROM t |> WHERE (;
 FROM t
 |> LIMIT 3

@@ -139,7 +139,8 @@ fn avengers_functions_and_their_enum_values() {
 #[test]
 fn a_widget_and_its_target() {
     let text = "DECLARE picks SELECTION;\n\
-                FROM penguins |> AGGREGATE slider(picks, body_mass_g, comparison => 'at_least', \
+                IMPORT MODULE avenger.controls.*;\n\
+                FROM penguins |> AGGREGATE slider(&picks, body_mass_g, comparison => 'at_least', \
                 title => 'Mass') AS chart";
     let analysis = pass::analysis(text);
     assert!(
@@ -245,7 +246,8 @@ fn the_strings_of_parameters_that_take_markup_hold_typst() {
 
 #[test]
 fn the_strings_of_parameters_that_take_format_patterns_are_formats() {
-    let text = "FROM penguins\n\
+    let text = "IMPORT MODULE avenger.tools.*;\n\
+                FROM penguins\n\
                 |> EXTEND DATE '2024-01-01' AS day\n\
                 |> AGGREGATE mark_text(x => species, y => body_mass_g, text => body_mass_g, format => '%.1f', title => 'Mass') AS mass,\n\
                    mark_bar(x => x(species, axis => axis(labels => labels(format => '%d'))), y => body_mass_g, tools => [tooltip(fields => [field(column => 'day', format => '%Y-%m')])]) AS bars\n\
@@ -261,4 +263,36 @@ fn the_strings_of_parameters_that_take_format_patterns_are_formats() {
         .collect();
     formats.sort();
     assert_eq!(formats, ["'%.1f'", "'%Y-%m'", "'%b %e'", "'%d'"]);
+}
+
+#[test]
+fn a_component_and_the_target_that_its_call_writes() {
+    let text = "DECLARE clicks INT64;\n\
+                CREATE TEMP COMPONENT tally(OUT n INT64) BEGIN\n\
+                SET n = (FROM avenger.events |> AGGREGATE COUNT(*));\n\
+                FROM one_row |> AGGREGATE mark_text(text => CAST(n AS STRING)) AS chart;\n\
+                END;\n\
+                FROM one_row |> SELECT tally(&clicks) AS chart";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let ranges = refined(text, &analysis);
+    // The name of its `CREATE` and of its call.
+    assert_eq!(
+        class(&ranges, "tally", 0),
+        function(FunctionRole::Component)
+    );
+    assert_eq!(
+        class(&ranges, "tally", 1),
+        function(FunctionRole::Component)
+    );
+    // The target that the call writes takes the modifier of a write.
+    let written: Vec<&str> = (highlight(&parse(text).syntax()).into_iter())
+        .filter(|range| range.written)
+        .map(|range| &text[range.range])
+        .collect();
+    assert_eq!(written, ["clicks"]);
 }

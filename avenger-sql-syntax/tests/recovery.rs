@@ -285,3 +285,28 @@ fn fixes_repair_the_text() {
         accepts(&repaired);
     }
 }
+
+#[test]
+fn a_statement_that_a_component_body_does_not_hold_leaves_the_rest_of_the_script() {
+    for (text, errors) in [
+        (
+            "CREATE TEMP COMPONENT c() BEGIN IF a THEN SET x = 1; END IF; FROM t; END; FROM u",
+            1,
+        ),
+        (
+            "CREATE TEMP COMPONENT c() BEGIN WHILE a DO SET x = 1; END WHILE; FROM t; END; FROM u",
+            1,
+        ),
+        (
+            "CREATE TEMP COMPONENT c() BEGIN FROM t; EXCEPTION WHEN ERROR THEN SELECT 1; END; FROM u",
+            1,
+        ),
+        // A missing `;` after a statement of the body.
+        ("CREATE TEMP COMPONENT c() BEGIN SET x = 1 FROM t; END; FROM u", 2),
+    ] {
+        let root = recovered(text, errors);
+        assert_eq!(nodes(&root, CREATE_COMPONENT_STMT).len(), 1, "{text}");
+        let last = nodes(&root, QUERY).pop().expect("a query");
+        assert_eq!(last.text(), "FROM u", "{text}");
+    }
+}

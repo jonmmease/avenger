@@ -76,6 +76,9 @@ pub(super) struct VariableWidget {
     /// The range of the call, and of its target.
     pub call: TextRange,
     pub target: TextRange,
+    /// The instance of a component or tool whose view holds the widget, which writes the
+    /// instance's target as the instance does.
+    pub instance: Option<usize>,
 }
 
 /// A variable that a widget of a script sets: its name, as its `DECLARE` writes it, and its type.
@@ -128,6 +131,18 @@ struct Schedule {
 pub(super) struct ScheduledSet {
     pub names: Vec<String>,
     pub statement: TextRange,
+    /// The instance whose body holds the `SET`.
+    pub instance: Option<usize>,
+}
+
+/// What the checks of the schedules and of the `DEFAULT`s read after the pass, for the script
+/// and for the body of each instance.
+pub(super) struct Checked<'c> {
+    pub scheduled: Vec<ScheduledSet>,
+    pub defaults: Vec<(String, TextRange, Option<usize>)>,
+    pub previous: Vec<(String, TextRange, Option<usize>)>,
+    pub sets: &'c [(String, TextRange, Option<usize>)],
+    pub widgets: &'c [VariableWidget],
 }
 
 /// The prefix of the name of the placeholder of a variable's value.
@@ -431,7 +446,7 @@ pub(crate) enum Found<'i, T> {
 
 impl<'i, T> Found<'i, T> {
     /// The one item, if there is one.
-    fn one(self) -> Option<&'i T> {
+    pub(super) fn one(self) -> Option<&'i T> {
         match self {
             Found::One(item) => Some(item),
             Found::Ambiguous(_) | Found::Missing => None,
@@ -485,9 +500,21 @@ impl ScopeItem for Pending {
     }
 }
 
+impl ScopeItem for standard::StandardBuiltin {
+    fn module_key(&self) -> Option<&str> {
+        Some(self.key)
+    }
+    fn item_name(&self) -> &str {
+        self.name
+    }
+    fn is_public(&self) -> bool {
+        true
+    }
+}
+
 impl Pass<'_> {
     /// The plan of the value `expr` in one row, as its column `$value`.
-    fn value_plan(
+    pub(super) fn value_plan(
         &mut self,
         expr: Expr,
         range: TextRange,
@@ -582,6 +609,16 @@ impl Pass<'_> {
         };
         let mut plans = Vec::new();
         for (name, definition) in names {
+            let local = name.clone();
+            let name = self.declared_name(name);
+            if let Some(instance) = self
+                .instance
+                .filter(|_| self.declared(&name) && name != local)
+            {
+                let id = self.instances[instance].id.clone();
+                self.own_name_taken(&id, &local, &name, definition);
+                continue;
+            }
             if self.declared(&name) {
                 self.error(definition, format!("Variable '{name}' redeclaration"));
                 continue;
@@ -590,6 +627,10 @@ impl Pass<'_> {
             let Some(plan) = self.value_plan(value.clone(), definition) else {
                 continue;
             };
+            if let Some(expr) = declare.expr() {
+                // The name that the text of the `DEFAULT` reads, which its errors name.
+                (self.defaults).push((local.clone(), expr.syntax().text_range(), self.instance));
+            }
             self.variables.push(Variable {
                 name: name.clone(),
                 id: id.clone(),
@@ -606,6 +647,7 @@ impl Pass<'_> {
                 immediate: false,
                 events: false,
                 enabled: None,
+                default: true,
             });
         }
         plans
@@ -619,6 +661,7 @@ impl Pass<'_> {
             (None, None) => return Vec::new(),
         };
         let mut variables = Vec::new();
+        let mut locals = Vec::new();
         for target in &targets {
             let Some(name) = target.text() else {
                 return Vec::new();
@@ -626,8 +669,10 @@ impl Pass<'_> {
             let at = target.syntax().text_range();
             match self.use_variable(&name, at) {
                 Some(variable) => {
-                    self.variable_sets.push((variable.name.clone(), at));
-                    variables.push(variable)
+                    self.variable_sets
+                        .push((variable.name.clone(), at, self.instance));
+                    variables.push(variable);
+                    locals.push(name);
                 }
                 None if self.use_selection(&name, at).is_some() => {
                     self.error(
@@ -695,11 +740,25 @@ impl Pass<'_> {
             self.scheduled_sets.push(ScheduledSet {
                 names: variables.iter().map(|v| v.name.clone()).collect(),
                 statement: set.syntax().text_range(),
+                instance: self.instance,
             });
         }
         let mut plans = Vec::new();
-        for (variable, value) in variables.into_iter().zip(values) {
+        for ((variable, local), value) in variables.into_iter().zip(locals).zip(values) {
+            let errors = self.diagnostics.len();
             let Some(value) = self.value_of_type(value, &variable.ty, at, scope) else {
+                // A target of a body writes the caller's variable, whose type the body may not
+                // know, as for a target of ANY TYPE.
+                if self.writes_caller(&local, &variable.name) {
+                    let ty = types::googlesql_name(&variable.ty);
+                    if let Some(diagnostic) = self.diagnostics.get_mut(errors) {
+                        diagnostic.help = Some(format!(
+                            "the target `{local}` writes `{}` of the call, which is {ty}, so a \
+                             value of another type takes `CAST(... AS {ty})` in the body",
+                            variable.name
+                        ));
+                    }
+                }
                 return Vec::new();
             };
             if let Some(plan) = self.value_plan(value, at) {
@@ -711,6 +770,7 @@ impl Pass<'_> {
                     events,
                     immediate,
                     enabled: enabled.clone(),
+                    default: false,
                 });
             }
         }
@@ -920,7 +980,16 @@ impl Pass<'_> {
 
     /// The script variable `name`, as the name at `range` of the model, when the script declares
     /// one.
-    fn use_variable(&mut self, name: &str, range: TextRange) -> Option<Variable> {
+    pub(super) fn use_variable(&mut self, name: &str, range: TextRange) -> Option<Variable> {
+        // In a component's body or view, a name reads the instance's names alone.
+        let bound;
+        let name = match self.instance {
+            Some(instance) => {
+                bound = self.instance_variable(instance, name)?;
+                bound.as_str()
+            }
+            None => name,
+        };
         let variable = (self.variables.iter())
             .find(|v| v.name.eq_ignore_ascii_case(name))
             .cloned();
@@ -945,6 +1014,14 @@ impl Pass<'_> {
     /// The name of the script variable `name` as its `DECLARE` writes it, when the script
     /// declares one.
     pub(super) fn declared_variable(&self, name: &str) -> Option<String> {
+        let bound;
+        let name = match self.instance {
+            Some(instance) => {
+                bound = self.instance_variable(instance, name)?;
+                bound.as_str()
+            }
+            None => name,
+        };
         (self.variables.iter())
             .find(|variable| variable.name.eq_ignore_ascii_case(name))
             .map(|variable| variable.name.clone())
@@ -966,7 +1043,8 @@ impl Pass<'_> {
             let copy = (widgets[..index].iter())
                 .find(|earlier| earlier.id == widget.id && &earlier.variable != name);
             if let Some(copy) = copy {
-                self.error(
+                let (at, message) = self.check_span(
+                    widget.instance,
                     widget.target,
                     format!(
                         "the calls of the id `{}` are copies of one widget, which sets `{}`, \
@@ -975,12 +1053,14 @@ impl Pass<'_> {
                         widget.id, copy.variable
                     ),
                 );
+                self.error(at, message);
                 continue;
             }
             let first = targeted.iter().find(|(variable, _)| &variable.name == name);
             if let Some((_, first)) = first {
                 if first.id != widget.id {
-                    self.error(
+                    let (at, message) = self.check_span(
+                        widget.instance,
                         widget.target,
                         format!(
                             "the widgets `{}` and `{}` set `{name}`, and one widget sets a \
@@ -989,6 +1069,7 @@ impl Pass<'_> {
                             first.id, widget.id
                         ),
                     );
+                    self.error(at, message);
                 }
                 continue;
             }
@@ -1005,7 +1086,8 @@ impl Pass<'_> {
                     .iter()
                     .find(|function| function.kind == widget.kind)
                     .map_or("the widget", |function| function.name);
-                self.error(
+                let (at, message) = self.check_span(
+                    widget.instance,
                     widget.target,
                     format!(
                         "`{name}` has no `DEFAULT`, so it starts as `NULL`, which is no value \
@@ -1013,14 +1095,38 @@ impl Pass<'_> {
                          `DEFAULT`"
                     ),
                 );
+                self.error(at, message);
             }
             targeted.push((declared, widget));
         }
-        self.check_schedules(&sets, &widgets);
-        for (name, at) in sets {
+        // The checks of the schedules and of the `DEFAULT`s of the script, then those of the body
+        // of each instance, whose ranges are in the text of its component.
+        let checked = Checked {
+            scheduled: std::mem::take(&mut self.scheduled_sets),
+            defaults: std::mem::take(&mut self.defaults),
+            previous: std::mem::take(&mut self.previous_reads),
+            sets: &sets,
+            widgets: &widgets,
+        };
+        let names = self.model.names.clone();
+        self.check_schedules(None, &checked, &names);
+        let instance_names = std::mem::take(&mut self.instance_names);
+        for instance in 0..self.instances.len() {
+            let names: Vec<_> = (instance_names.iter())
+                .filter(|(of, _)| *of == instance)
+                .map(|(_, name)| name.clone())
+                .collect();
+            self.check_schedules(Some(instance), &checked, &names);
+        }
+        let targets = std::mem::take(&mut self.component_targets);
+        self.check_component_targets(&targets, &targeted, &sets);
+        for (name, at, instance) in sets {
             let widget = targeted.iter().find(|(variable, _)| variable.name == name);
-            if let Some((_, widget)) = widget {
-                self.error(
+            let Some((_, widget)) = widget else {
+                continue;
+            };
+            match instance {
+                None => self.error(
                     at,
                     format!(
                         "the widget `{}` sets `{name}`, so SET can't assign it: give `{name}` \
@@ -1028,10 +1134,148 @@ impl Pass<'_> {
                          variable to a value that reads `{name}`",
                         widget.id
                     ),
-                );
+                ),
+                // A widget of another instance or of the script writes the target, which the
+                // check of the instance's targets reports.
+                Some(instance) if widget.instance != Some(instance) => {}
+                // The widget of the instance's own view writes its target.
+                Some(instance) => {
+                    let (prefix, call) = self.instance_errors(instance);
+                    self.error(
+                        call,
+                        format!(
+                            "{prefix}the widget `{}` of the view sets `{name}`, so a SET of the \
+                             body can't assign it: SET another variable to a value that reads it",
+                            widget.id
+                        ),
+                    );
+                }
             }
         }
         targeted.into_iter().map(|(variable, _)| variable).collect()
+    }
+
+    /// The errors of the targets of the instances of components, by the rule of one writer:
+    /// a variable that an instance writes is written by no other instance, no widget, and no
+    /// `SET` of the script. A part writes a target that its parent passes it for the parent,
+    /// which writes it through the part alone: two parts of one target are two writers, as are
+    /// a part and a `SET` or a widget of a component above it. Each error stands at the first
+    /// call of the later writer, or at the script's `SET`, and the error of a part at the call of
+    /// its instance of the script, with the prefix of its parents.
+    fn check_component_targets(
+        &mut self,
+        targets: &[super::component::Target],
+        widgets: &[(WidgetVariable, &VariableWidget)],
+        sets: &[(String, TextRange, Option<usize>)],
+    ) {
+        let mut writers: Vec<&super::component::Target> = Vec::new();
+        for target in targets {
+            let name = &target.variable;
+            let written = &target.written;
+            let instance = &self.instances[target.instance];
+            let (id, local, parent) =
+                (instance.id.clone(), instance.local.clone(), instance.parent);
+            let (prefix, at) = match parent {
+                Some(parent) => (
+                    self.instance_errors(parent).0,
+                    self.instance_errors(target.instance).1,
+                ),
+                None => (String::new(), instance.range()),
+            };
+            // Whether `ancestor` is strictly above `descendant` in the instance tree.
+            let is_ancestor = |ancestor: usize, mut descendant: usize| {
+                while let Some(p) = self.instances[descendant].parent {
+                    if p == ancestor {
+                        return true;
+                    }
+                    descendant = p;
+                }
+                false
+            };
+            let above = |index: usize| is_ancestor(index, target.instance);
+            if (writers.iter())
+                .any(|known| &known.variable == name && known.instance == target.instance)
+            {
+                continue;
+            }
+            let other =
+                (writers.iter()).find(|known| &known.variable == name && !above(known.instance));
+            if let Some(other) = other {
+                let other = &self.instances[other.instance];
+                let message = match other.parent == parent {
+                    true => format!(
+                        "the instances `{}` and `{local}` write `{written}`, and one writer sets \
+                         a variable: give this call a variable of its own, or the `id` of the \
+                         other call, as `id => '{}'`, so the two calls show one instance",
+                        other.local, other.local
+                    ),
+                    false => format!(
+                        "the instances `{}` and `{id}` write `{name}`, and one writer sets a \
+                         variable: give this call a variable of its own",
+                        other.id
+                    ),
+                };
+                self.error(at, format!("{prefix}{message}"));
+                continue;
+            }
+            // A SET in the body of a component above the part writes the target too.
+            let set = (sets.iter())
+                .find_map(|(known, _, by)| by.filter(|by| known == name && above(*by)));
+            if let Some(by) = set {
+                let component = self.instances[by].component.clone();
+                self.error(
+                    at,
+                    format!(
+                        "{prefix}the instance `{local}` writes `{written}`, which the body of \
+                         component {component} sets too, and one writer sets a variable: give \
+                         the instance a variable of its own"
+                    ),
+                );
+                continue;
+            }
+            // A widget of the instance's own view, or of the view of one of its parts, writes
+            // its target for the instance.
+            let widget = (widgets.iter()).find(|(variable, widget)| {
+                let own = widget
+                    .instance
+                    .is_some_and(|of| of == target.instance || is_ancestor(target.instance, of));
+                &variable.name == name && !own
+            });
+            if let Some((_, widget)) = widget {
+                let message = match parent {
+                    // The view of the parent names the widget by its own id.
+                    Some(parent) => format!(
+                        "the widget `{}` sets `{written}`, and the instance `{local}` writes it, \
+                         and one writer sets a variable: give the instance a variable of its own",
+                        (widget.id.strip_prefix(self.instances[parent].id.as_str()))
+                            .and_then(|rest| rest.strip_prefix('.'))
+                            .unwrap_or(&widget.id)
+                    ),
+                    None => format!(
+                        "the widget `{}` sets `{name}`, and the instance `{id}` writes it, and \
+                         one writer sets a variable: give the instance a variable of its own",
+                        widget.id
+                    ),
+                };
+                self.error(at, format!("{prefix}{message}"));
+                continue;
+            }
+            writers.push(target);
+            // A SET of the script writes the target of an instance of the script, which the
+            // instance reports, and a part, whose target its instance passes, reports nothing.
+            let set = (sets.iter()).find(|(known, _, instance)| {
+                known == name && instance.is_none() && parent.is_none()
+            });
+            if let Some((_, set, _)) = set {
+                self.error(
+                    *set,
+                    format!(
+                        "the instance `{id}` writes `{name}`, so SET can't assign it: SET \
+                         another variable to a value that reads `{name}`"
+                    ),
+                );
+            }
+        }
     }
 
     /// The errors of the variables of the `SET`s with a schedule. Such a `SET` is the one
@@ -1039,10 +1283,19 @@ impl Pass<'_> {
     /// value between the runs of the schedule. A read of the variable stands below the
     /// statement, as it does for every `SET`, so a run that happens once reads the value that
     /// the first tick gives the variable.
-    fn check_schedules(&mut self, sets: &[(String, TextRange)], widgets: &[VariableWidget]) {
-        let scheduled = std::mem::take(&mut self.scheduled_sets);
+    fn check_schedules(
+        &mut self,
+        scope: Option<usize>,
+        checked: &Checked,
+        names: &[super::model::NameUse],
+    ) {
+        let sets: Vec<(&String, TextRange)> = (checked.sets.iter())
+            .filter(|(_, _, instance)| *instance == scope)
+            .map(|(name, at, _)| (name, *at))
+            .collect();
+        let widgets = checked.widgets;
         let mut first: Vec<(&str, TextRange)> = Vec::new();
-        for set in &scheduled {
+        for set in (checked.scheduled.iter()).filter(|set| set.instance == scope) {
             for name in &set.names {
                 if !first.iter().any(|(known, _)| known == name) {
                     first.push((name, set.statement));
@@ -1050,35 +1303,71 @@ impl Pass<'_> {
             }
         }
         let mut errors = Vec::new();
+        // The name of a variable as the text that the errors stand for reads it: the name that a
+        // body declares, without its instance's id.
+        let prefix = scope.map(|instance| format!("{}.", self.instances[instance].id));
+        let shown = |name: &str| -> String {
+            match &prefix {
+                Some(prefix)
+                    if name.len() > prefix.len()
+                        && name.is_char_boundary(prefix.len())
+                        && name[..prefix.len()].eq_ignore_ascii_case(prefix) =>
+                {
+                    name[prefix.len()..].to_string()
+                }
+                _ => name.to_string(),
+            }
+        };
+        // A `DEFAULT` is computed once, when the script opens, so it reads nothing that changes
+        // while the script is open.
+        let defaults: Vec<&(String, TextRange, Option<usize>)> = (checked.defaults.iter())
+            .filter(|(_, _, instance)| *instance == scope)
+            .collect();
+        let default_of = |at: TextRange| {
+            (defaults.iter())
+                .find(|(_, default, _)| default.contains_range(at))
+                .map(|(variable, _, _)| variable.as_str())
+        };
+        let mut changing: Vec<(TextRange, &str, String)> = Vec::new();
         // The value of a tick before is that of a variable with a schedule.
-        let previous = std::mem::take(&mut self.previous_reads);
+        let previous: Vec<(&String, TextRange)> = (checked.previous.iter())
+            .filter(|(_, _, instance)| *instance == scope)
+            .map(|(name, at, _)| (name, *at))
+            .collect();
         for (name, at) in &previous {
-            if !first.iter().any(|(known, _)| known == name) {
+            let local = shown(name);
+            if let Some(variable) = default_of(*at) {
+                let what = format!("`avenger.previous.{local}`, which changes at each tick");
+                changing.push((*at, variable, what));
+                continue;
+            }
+            if !first.iter().any(|(known, _)| known == *name) {
                 errors.push((
                     *at,
                     format!(
-                        "`{name}` has no SET with a schedule, so it has no value of a tick \
-                         before: `avenger.previous.{name}` is the value that a variable with a \
+                        "`{local}` has no SET with a schedule, so it has no value of a tick \
+                         before: `avenger.previous.{local}` is the value that a variable with a \
                          SET with `OPTIONS (every = ...)` held when the latest tick began"
                     ),
                 ));
             }
         }
         for (name, statement) in first {
-            for (set, at) in sets {
-                if set == name && !statement.contains_range(*at) {
+            let local = shown(name);
+            for (set, at) in &sets {
+                if *set == name && !statement.contains_range(*at) {
                     errors.push((
                         *at,
                         format!(
-                            "`{name}` has a SET with a schedule, which is its one SET, since \
-                             `{name}` keeps its value between the runs of the schedule: give \
-                             `{name}` its first value with the `DEFAULT` of its `DECLARE`, or \
+                            "`{local}` has a SET with a schedule, which is its one SET, since \
+                             `{local}` keeps its value between the runs of the schedule: give \
+                             `{local}` its first value with the `DEFAULT` of its `DECLARE`, or \
                              SET another variable"
                         ),
                     ));
                 }
             }
-            for used in &self.model.names {
+            for used in names {
                 let Definition::Variable {
                     name: variable,
                     definition,
@@ -1092,19 +1381,70 @@ impl Pass<'_> {
                 let assigned = sets.iter().any(|(_, at)| *at == used.range)
                     || widgets.iter().any(|widget| widget.target == used.range)
                     || previous.iter().any(|(_, at)| *at == used.range);
-                if variable == name && above && !declares && !assigned {
-                    errors.push((
-                        used.range,
-                        format!(
-                            "`{name}` is read above its SET with a schedule, where it has \
-                             the value of its `DECLARE` only: move the read below the SET"
-                        ),
-                    ));
+                if variable == name && !declares && !assigned {
+                    if let Some(default) = default_of(used.range) {
+                        let what = format!("`{local}`, which a SET with a schedule changes");
+                        changing.push((used.range, default, what));
+                        continue;
+                    }
+                    if above {
+                        errors.push((
+                            used.range,
+                            format!(
+                                "`{local}` is read above its SET with a schedule, where it has \
+                                 the value of its `DECLARE` only: move the read below the SET"
+                            ),
+                        ));
+                    }
                 }
             }
         }
+        // The events, and the rows of a table with a schedule.
+        for used in names {
+            let Some(variable) = default_of(used.range) else {
+                continue;
+            };
+            let what = match &used.definition {
+                Definition::Table { names }
+                    if names.len() == 2
+                        && (names.iter().zip(super::EVENTS))
+                            .all(|(name, part)| name.eq_ignore_ascii_case(part)) =>
+                {
+                    "`avenger.events`, which grows while the script is open".to_string()
+                }
+                Definition::Query { name, .. }
+                    if (self.scheduled.iter())
+                        .any(|table| table.name.eq_ignore_ascii_case(name)) =>
+                {
+                    format!("`{name}`, whose rows change at each tick of its schedule")
+                }
+                _ => continue,
+            };
+            changing.push((used.range, variable, what));
+        }
+        // The errors of a body stand at the first call of its instance.
+        let (prefix, call) = match scope {
+            Some(instance) => {
+                let (prefix, call) = self.instance_errors(instance);
+                (prefix, Some(call))
+            }
+            None => (String::new(), None),
+        };
         for (at, message) in errors {
-            self.error(at, message);
+            self.error(call.unwrap_or(at), format!("{prefix}{message}"));
+        }
+        for (at, variable, what) in changing {
+            self.report(
+                call.unwrap_or(at),
+                format!(
+                    "{prefix}the `DEFAULT` of `{variable}` reads {what}, and a `DEFAULT` is \
+                     computed once, when the script opens"
+                ),
+            )
+            .help(format!(
+                "declare `{variable}` with its type and no `DEFAULT`, and give it its value with \
+                 a SET below, which follows what it reads: `SET {variable} = ...`"
+            ));
         }
     }
 
@@ -1135,7 +1475,7 @@ impl Pass<'_> {
                 .help("`CREATE TEMP TABLE t AS (FROM u)` keeps the table in this file, and a project's data scripts share the tables that its scripts read");
             return StatementPlan::Definition;
         }
-        let name = names.join(".");
+        let name = self.created_table(names.join("."));
         let existing =
             (self.temp_tables.iter()).position(|table| table.name.eq_ignore_ascii_case(&name));
         // A table of files of the script has its name too.
@@ -1307,7 +1647,8 @@ impl Pass<'_> {
     /// began, when the script declares the variable: `avenger.previous.name`, read at `range`.
     pub(super) fn previous_variable(&mut self, name: &str, range: TextRange) -> Option<Expr> {
         let variable = self.use_variable(name, range)?;
-        self.previous_reads.push((variable.name.clone(), range));
+        self.previous_reads
+            .push((variable.name.clone(), range, self.instance));
         let id = format!("${}", previous_placeholder(&variable.name));
         let field = Arc::new(Field::new(id.clone(), variable.ty.clone(), true));
         Some(Expr::Placeholder(Placeholder::new_with_field(
@@ -1395,7 +1736,7 @@ impl Pass<'_> {
                 let Some(names) = path.names() else {
                     return;
                 };
-                let name = names.join(".");
+                let name = self.created_table(names.join("."));
                 if (self.temp_tables.iter()).any(|table| table.name.eq_ignore_ascii_case(&name)) {
                     return;
                 }
@@ -1464,7 +1805,7 @@ impl Pass<'_> {
 
     /// The rows of the temporary table `names`, or of a table argument of a table function.
     pub(super) fn temp_table(&mut self, names: &[String], range: TextRange) -> Option<WithName> {
-        let name = names.join(".");
+        let name = self.read_table(&names.join("."))?;
         let found = (self.temp_tables.iter().rev())
             .find(|table| table.name.eq_ignore_ascii_case(&name))
             .cloned();
@@ -1648,10 +1989,21 @@ impl Pass<'_> {
         if let Some(range) = imported.map(|import| import.range) {
             self.import_conflict(range, &name.to_ascii_lowercase(), Item::Function);
         }
-        let existing = (self.functions.iter()).position(|f| {
-            f.module.as_deref() == module.map(|m| m.path.as_str())
-                && f.name.eq_ignore_ascii_case(&name)
-        });
+        let module_key = module.map(|m| m.path.as_str());
+        let existing = (self.functions.iter())
+            .position(|f| f.module.as_deref() == module_key && f.name.eq_ignore_ascii_case(&name));
+        if let Some(component) = self
+            .components
+            .iter()
+            .find(|c| c.module.as_deref() == module_key && c.name.eq_ignore_ascii_case(&name))
+        {
+            self.report(
+                range,
+                format!("Function {name} has the name of a {}", component.noun()),
+            )
+            .help("give the function a name of its own");
+            return None;
+        }
         if existing.is_some() && create.if_not_exists() {
             return None;
         }
@@ -1751,6 +2103,7 @@ impl Pass<'_> {
             })
             .collect();
         if let Some(typed) = typed {
+            self.planned_bodies.extend(function.definition);
             match kind {
                 // A parameter of a table function is a query parameter of its body, which a
                 // `LIMIT` takes.
@@ -1785,7 +2138,10 @@ impl Pass<'_> {
                             false => cast(Expr::Literal(ScalarValue::Null, None), ty),
                         })
                         .collect();
-                    let Some(planned) = self.body(function, args, Vec::new(), scope) else {
+                    let saved = std::mem::replace(&mut self.defining, true);
+                    let planned = self.body(function, args, Vec::new(), scope);
+                    self.defining = saved;
+                    let Some(planned) = planned else {
                         return false;
                     };
                     function.result = self.type_of(&planned, scope);
@@ -1827,7 +2183,9 @@ impl Pass<'_> {
                         at_create: true,
                     };
                     let saved = self.caller_window.replace(caller);
+                    let defining = std::mem::replace(&mut self.defining, true);
                     let planned = self.body(function, args, Vec::new(), scope);
+                    self.defining = defining;
                     self.caller_window = saved;
                     let Some(planned) = planned else {
                         return false;
@@ -1859,6 +2217,75 @@ impl Pass<'_> {
                 self.ambiguous(names, Item::Function, &modules, range);
                 Err(())
             }
+        }
+    }
+
+    /// The Rust-implemented standard-module built-in (a tool in `avenger.tools` or a widget
+    /// control in `avenger.controls`) that `names` resolves to in the current scope, if any.
+    pub(super) fn imported_builtin(
+        &self,
+        names: &[String],
+    ) -> Option<&'static standard::StandardBuiltin> {
+        self.in_scope(standard::BUILTINS, names).one()
+    }
+
+    /// The Rust-implemented standard-module built-in that `names` resolves to at `range`, or
+    /// `Err` after reporting an ambiguity across wildcard imports.
+    pub(super) fn scope_builtin(
+        &mut self,
+        names: &[String],
+        range: TextRange,
+    ) -> Result<Option<&'static standard::StandardBuiltin>, ()> {
+        match self.in_scope(standard::BUILTINS, names) {
+            Found::One(builtin) => Ok(Some(builtin)),
+            Found::Missing => Ok(None),
+            Found::Ambiguous(modules) => {
+                self.ambiguous(names, Item::Function, &modules, range);
+                Err(())
+            }
+        }
+    }
+
+    /// The library [`Function`](crate::library::Function) descriptor for an imported standard
+    /// built-in named `names`, if any.
+    pub(super) fn imported_builtin_function(
+        &self,
+        names: &[String],
+    ) -> Option<&crate::library::Function> {
+        let builtin = self.imported_builtin(names)?;
+        self.library.standard_builtin(
+            &builtin
+                .module
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+            builtin.name,
+        )
+    }
+
+    /// The [`Definition`] of a Rust-implemented standard-module built-in, carrying its defining
+    /// module path so hover and navigation identify it cleanly.
+    pub(super) fn builtin_definition(&self, builtin: &standard::StandardBuiltin) -> Definition {
+        let role = if builtin.is_widget() {
+            self.library
+                .widget(builtin.name)
+                .map_or(FunctionRole::Aggregate, |f| f.role())
+        } else {
+            self.library
+                .constructor(builtin.name)
+                .map_or(FunctionRole::Scalar, |f| f.role())
+        };
+        Definition::Function {
+            name: builtin.name.to_string(),
+            role,
+            definition: None,
+            description: None,
+            mark_window: None,
+            mark_title: None,
+            item: Some(ModuleItem {
+                module: builtin.module.iter().map(|s| (*s).to_string()).collect(),
+                name: builtin.name.to_string(),
+            }),
         }
     }
 
@@ -1940,7 +2367,11 @@ impl Pass<'_> {
     /// the innermost module whose body it plans, or the script. The path is the name of an item
     /// that the scope binds, as [`Pass::bound_names`] lists them, or the alias of an import of a module
     /// and the name that the module gives its importers.
-    fn in_scope<'i, T: ScopeItem>(&self, items: &'i [T], names: &[String]) -> Found<'i, T> {
+    pub(super) fn in_scope<'i, T: ScopeItem>(
+        &self,
+        items: &'i [T],
+        names: &[String],
+    ) -> Found<'i, T> {
         let scope = self.module_context.last().map(String::as_str);
         let path = names.join(".");
         let own = (items.iter()).find(|item| {
@@ -2056,9 +2487,14 @@ impl Pass<'_> {
             Item::Function => ("call", "functions"),
             Item::Constant => ("read", "constants"),
         };
+        // A call names a function, component, or tool.
         let exists = |module: Option<&String>, name: &str| match what {
-            Item::Function => (self.functions.iter())
-                .any(|f| f.module.as_ref() == module && f.name.eq_ignore_ascii_case(name)),
+            Item::Function => {
+                (self.functions.iter())
+                    .any(|f| f.module.as_ref() == module && f.name.eq_ignore_ascii_case(name))
+                    || (self.components.iter())
+                        .any(|c| c.module.as_ref() == module && c.name.eq_ignore_ascii_case(name))
+            }
             Item::Constant => (self.constants.iter())
                 .any(|c| Some(&c.module) == module && c.name.eq_ignore_ascii_case(name)),
         };
@@ -2182,7 +2618,7 @@ impl Pass<'_> {
                     .filter(|(param, _)| !param.not_aggregate)
                     .map(|(_, binding)| binding.clone())
                     .collect();
-                self.begin_body_rows(function.body.syntax(), params, scope, FUNCTION_BODY)
+                self.begin_body_rows(function.body.syntax(), params, scope, Some(FUNCTION_BODY))
             }
             _ => None,
         };
@@ -2278,7 +2714,7 @@ impl Pass<'_> {
 
     /// The default of a parameter of the type `ty`: a literal, as GoogleSQL takes one, an array or
     /// a struct of literals, or a cast of one, in the parameter's type, or `None` with an error.
-    fn param_default(&mut self, default: &ast::Expr, ty: &ParamTy) -> Option<Expr> {
+    pub(super) fn param_default(&mut self, default: &ast::Expr, ty: &ParamTy) -> Option<Expr> {
         fn literal(expr: &Expr) -> bool {
             match expr {
                 Expr::Literal(..) => true,
@@ -2466,6 +2902,7 @@ impl Pass<'_> {
         }
         let definition = self.function_definition(&function);
         self.use_name(name_range, definition);
+        self.planned_bodies.extend(function.definition);
         if function.kind == Kind::Table {
             self.error(
                 range,
@@ -2732,7 +3169,7 @@ impl Pass<'_> {
                 self.error(
                     at,
                     format!(
-                        "The argument {} of {} takes one value for the call: a literal, a variable, or a query parameter",
+                        "The argument {} of {} takes one value for the call: a literal, an array of literals, a variable, or a query parameter",
                         param.name, function.name
                     ),
                 );
@@ -2901,6 +3338,7 @@ impl Pass<'_> {
         }
         let definition = self.function_definition(&function);
         self.use_name(path.syntax().text_range(), definition);
+        self.planned_bodies.extend(function.definition);
         // The arguments: values, which read only the script's variables, and tables.
         enum Value {
             Expr(Expr),
@@ -3231,6 +3669,9 @@ impl Pass<'_> {
                 let own = (self.functions.iter()).any(|function| {
                     function.module == scope_import.scope
                         && function.name.eq_ignore_ascii_case(name)
+                }) || (self.components.iter()).any(|component| {
+                    component.module == scope_import.scope
+                        && component.name.eq_ignore_ascii_case(name)
                 });
                 if own {
                     self.import_conflict(path_range, name, Item::Function);
@@ -3268,6 +3709,16 @@ impl Pass<'_> {
         if let Some(constant) = self.given(&self.constants, &key, &item) {
             let definition = self.constant_definition(&constant, std::slice::from_ref(&item));
             self.use_name(at, definition);
+            return;
+        }
+        if let Some(component) = self.given(&self.components, &key, &item) {
+            let definition = self.component_definition(&component);
+            self.use_name(at, definition);
+            return;
+        }
+        if let Some(builtin) = self.given(standard::BUILTINS, &key, &item) {
+            let definition = self.builtin_definition(&builtin);
+            self.use_name(at, definition);
         }
     }
 
@@ -3302,7 +3753,7 @@ impl Pass<'_> {
                 let help = match private_item(&text, last) {
                     true => format!("`{last}` is private to the module `{prefix}`"),
                     false => format!(
-                        "the module `{prefix}` gives its importers no function or constant `{last}`"
+                        "the module `{prefix}` gives its importers no function, component, or constant `{last}`"
                     ),
                 };
                 Target::Missing(Some(help))
@@ -3313,7 +3764,7 @@ impl Pass<'_> {
 
     /// Reports that the item that an import binds at `range` as `name` and an item of the
     /// import's scope have one name.
-    fn import_conflict(&mut self, range: TextRange, name: &str, what: Item) {
+    pub(super) fn import_conflict(&mut self, range: TextRange, name: &str, what: Item) {
         let what = match what {
             Item::Function => "a function",
             Item::Constant => "a named constant",
@@ -3451,7 +3902,7 @@ impl Pass<'_> {
 
     /// The text of the module at the path `names` of an import: of the standard library for a
     /// path that starts with `avenger`, and otherwise of the catalog.
-    fn module_text(&self, names: &[String]) -> Option<String> {
+    pub(super) fn module_text(&self, names: &[String]) -> Option<String> {
         match standard::is_standard(names) {
             true => standard::text(names),
             false => self.catalog.module(names),
@@ -3528,10 +3979,10 @@ impl Pass<'_> {
                     }
                     constants.push((name, index));
                 }
-                ast::Stmt::CreateFunctionStmt(_) => {}
+                ast::Stmt::CreateFunctionStmt(_) | ast::Stmt::CreateComponentStmt(_) => {}
                 other => self.error(
                     other.syntax().text_range(),
-                    "A module holds functions, constants and imports",
+                    "A module holds functions, components, constants and imports",
                 ),
             }
         }
@@ -3618,6 +4069,12 @@ impl Pass<'_> {
                 Decl::Constant(constant) => constant.syntax().text_range(),
             };
             self.resolve_member(item, key, &name, at);
+        }
+        // The components and tools, whose bodies plan at each instance of their calls.
+        for (stmt, _) in stmts.iter().zip(&skipped).filter(|(_, skipped)| !**skipped) {
+            if let ast::Stmt::CreateComponentStmt(create) = stmt {
+                self.component(create);
+            }
         }
         let resolved = std::mem::take(&mut self.resolved);
         self.model.names.extend(resolved.names);
@@ -3859,7 +4316,7 @@ impl Pass<'_> {
     /// model keeps the names, the operators, the call forms and the places of the code from the
     /// definition, and each error of the code goes to `range`, after `prefix`, as `In f: `, as
     /// does each read of a table of the catalog.
-    fn inlined<R>(
+    pub(super) fn inlined<R>(
         &mut self,
         prefix: &str,
         range: TextRange,
@@ -3873,8 +4330,28 @@ impl Pass<'_> {
             self.diagnostics.len(),
             self.reads.len(),
         );
+        let (event_reads, new_event_reads, new_events) = (
+            self.event_reads.len(),
+            self.new_event_reads.len(),
+            self.statement_new_events.len(),
+        );
         let result = plan(self);
-        self.model.names.truncate(names);
+        // The names of an instance's body stay out of the model, and its checks read them. The
+        // name of a call of a component in the view of a component of the script stays, once,
+        // since it names one definition in the script's text for every instance.
+        let dropped = self.model.names.split_off(names);
+        if let Some(instance) = self.instance {
+            let script = (self.instances[instance].definition.as_ref())
+                .is_some_and(|component| component.module.is_none());
+            for name in dropped {
+                let call = script && matches!(name.definition, Definition::Component { .. });
+                if call && !(self.model.names.iter()).any(|known| known.range == name.range) {
+                    self.model.names.push(name);
+                } else if !call {
+                    self.instance_names.push((instance, name));
+                }
+            }
+        }
         self.model.operators.truncate(operators);
         self.model.calls.truncate(calls);
         self.model.places.truncate(places);
@@ -3884,6 +4361,21 @@ impl Pass<'_> {
         }
         for read in &mut self.reads[reads..] {
             read.range = range;
+        }
+        // The reads of the events stand at the call too, and their warnings take the prefix.
+        for (_, at, known) in &mut self.event_reads[event_reads..] {
+            *at = range;
+            *known = format!("{prefix}{known}");
+        }
+        for at in &mut self.new_event_reads[new_event_reads..] {
+            *at = range;
+        }
+        // A statement of a body takes the reads of its own statement before the end.
+        for at in (self.statement_new_events.get_mut(new_events..))
+            .into_iter()
+            .flatten()
+        {
+            *at = range;
         }
         result
     }
@@ -3918,6 +4410,7 @@ fn private_item(text: &str, name: &str) -> bool {
     module.stmts().any(|stmt| match stmt {
         ast::Stmt::CreateFunctionStmt(create) => private(create.name_path(), create.scope_kind()),
         ast::Stmt::CreateConstantStmt(create) => private(create.name_path(), create.scope_kind()),
+        ast::Stmt::CreateComponentStmt(create) => private(create.path(), create.scope_kind()),
         _ => false,
     })
 }
@@ -3933,7 +4426,7 @@ fn same_module(a: Option<&[String]>, b: Option<&[String]>) -> bool {
 
 /// The alias of the import `import` of the module at `names`: the alias that it writes, or the
 /// last name of the path.
-fn import_alias(import: &ast::ImportStmt, names: &[String]) -> String {
+pub(super) fn import_alias(import: &ast::ImportStmt, names: &[String]) -> String {
     (alias_name(import.alias()).map(|(name, _)| name))
         .unwrap_or_else(|| names.last().cloned().unwrap_or_default())
 }
@@ -3953,9 +4446,13 @@ fn name_range(stmt: &ast::Stmt) -> TextRange {
 
 /// Whether `value`, an argument in its parameter's type, is one value for the call: a literal,
 /// a variable or a query parameter, or a cast or a negation of one.
-fn one_value(value: &Expr) -> bool {
+pub(super) fn one_value(value: &Expr) -> bool {
     match value {
         Expr::Literal(..) | Expr::Placeholder(_) => true,
+        // An array literal of such values, as `[0.0, 20.0]`.
+        Expr::ScalarFunction(call) if call.name() == "make_array" => {
+            call.args.iter().all(one_value)
+        }
         Expr::Cast(cast) => one_value(&cast.expr),
         Expr::TryCast(cast) => one_value(&cast.expr),
         Expr::Negative(expr) => one_value(expr),
@@ -3965,7 +4462,7 @@ fn one_value(value: &Expr) -> bool {
 
 /// The value of `expr` when it is a literal, or a cast or a negation of one, as the analysis
 /// plans a literal in the type of a parameter.
-fn literal_value(expr: &Expr) -> Option<ScalarValue> {
+pub(super) fn literal_value(expr: &Expr) -> Option<ScalarValue> {
     match expr {
         Expr::Literal(value, _) => Some(value.clone()),
         Expr::Cast(cast) => literal_value(&cast.expr)?

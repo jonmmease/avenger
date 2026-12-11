@@ -73,7 +73,8 @@ async fn one_row_is_a_table_of_one_row_that_a_table_of_its_name_replaces() {
     assert_eq!(values(&text), ["2"]);
     // A widget with a domain reads no row of it, and builds its chart.
     let control = "DECLARE bins INT64 DEFAULT 10;\n\
-                   FROM one_row |> AGGREGATE slider(bins, domain => [2, 40]) AS controls";
+                   IMPORT MODULE avenger.controls.*;\n\
+                   FROM one_row |> AGGREGATE slider(&bins, domain => [2, 40]) AS controls";
     let batches = pass::run_in(&pass::session(), &catalog(), control)
         .await
         .unwrap_or_else(|errors| panic!("{control}: {errors:?}"));
@@ -323,7 +324,7 @@ fn window_functions_check_their_bodies_and_their_calls() {
     for argument in ["x", "CAST(x AS INT64)"] {
         assert_eq!(
             call(&format!("FROM t |> SELECT pct_change(x, {argument}) OVER (ORDER BY x)")),
-            "The argument periods of pct_change takes one value for the call: a literal, a variable, or a query parameter",
+            "The argument periods of pct_change takes one value for the call: a literal, an array of literals, a variable, or a query parameter",
             "{argument}"
         );
     }
@@ -1803,7 +1804,7 @@ fn an_import_by_name_has_a_help_of_why() {
         (
             &[],
             "IMPORT MODULE mid.nope; FROM UNNEST([1]) |> SELECT 1 AS v",
-            "the module `mid` gives its importers no function or constant `nope`",
+            "the module `mid` gives its importers no function, component, or constant `nope`",
         ),
         (
             &[],
@@ -1924,4 +1925,32 @@ fn the_conflict_of_an_import_of_one_item_is_one_error_at_the_import() {
         .map(|diagnostic| &text[diagnostic.range])
         .collect();
     assert_eq!(found, ["deep.f"]);
+}
+#[tokio::test]
+async fn a_default_reads_the_values_of_the_variables_above_it_without_the_overrides() {
+    let text = "DECLARE a INT64 DEFAULT 1;
+DECLARE b INT64 DEFAULT a * 2;
+DECLARE c INT64;
+SET c = a * 3;
+FROM one_row |> SELECT a, b, c";
+    let analysis = pass::analysis(text);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let overrides = avenger_sql::analysis::Overrides::from([(
+        "a".to_string(),
+        datafusion::scalar::ScalarValue::from(5_i64),
+    )]);
+    let batches = (analysis.dataframe_with(&pass::session(), &overrides).await)
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    let rows = datafusion::arrow::util::pretty::pretty_format_batches(&batches)
+        .unwrap()
+        .to_string();
+    // A `DEFAULT` is computed once, from the values of the script, and a `SET` follows `a`.
+    assert!(rows.contains("| 5 | 2 | 15 |"), "{rows}");
 }

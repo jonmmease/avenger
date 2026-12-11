@@ -128,22 +128,40 @@ impl Reads {
 
 /// The owners that two reads of one selection read together.
 fn union(a: &Owners, b: &Owners) -> Owners {
+    use avenger_selection::owner_matches;
     match (a, b) {
         (Owners::AllBut(a), Owners::AllBut(b)) => {
-            Owners::AllBut(a.intersection(b).cloned().collect())
+            let mut both = BTreeSet::new();
+            for x in a {
+                if b.iter().any(|y| owner_matches(y, x)) {
+                    both.insert(x.clone());
+                }
+            }
+            for y in b {
+                if a.iter().any(|x| owner_matches(x, y)) {
+                    both.insert(y.clone());
+                }
+            }
+            Owners::AllBut(both)
         }
         (Owners::Only(a), Owners::Only(b)) => Owners::Only(a.union(b).cloned().collect()),
         (Owners::AllBut(skipped), Owners::Only(read))
-        | (Owners::Only(read), Owners::AllBut(skipped)) => {
-            Owners::AllBut(skipped.difference(read).cloned().collect())
-        }
+        | (Owners::Only(read), Owners::AllBut(skipped)) => Owners::AllBut(
+            skipped
+                .iter()
+                .filter(|x| !read.iter().any(|r| owner_matches(x, r)))
+                .cloned()
+                .collect(),
+        ),
     }
 }
 
 /// Whether `owners` reads the clauses of `owner`.
 pub(crate) fn reads_owner(owners: &Owners, owner: &str) -> bool {
     match owners {
-        Owners::AllBut(skipped) => !skipped.contains(owner),
+        Owners::AllBut(skipped) => !skipped
+            .iter()
+            .any(|excluded| avenger_selection::owner_matches(excluded, owner)),
         Owners::Only(read) => read.contains(owner),
     }
 }

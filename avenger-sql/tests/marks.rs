@@ -513,10 +513,6 @@ async fn invalid_calls_fail_at_planning() {
             "FROM t |> AGGREGATE mark_symbol(x => a, y => b, color => datum(c))",
             "datum() takes a constant, and `color` of mark_symbol() holds `c`",
         ),
-        (
-            "FROM t |> AGGREGATE mark_symbol(x => 1, y => 2)",
-            "needs a channel that reads a column",
-        ),
     ] {
         let message = error(query).await;
         assert!(message.contains(expected), "{query}: {message}");
@@ -584,6 +580,42 @@ async fn a_polar_text_takes_a_text_orient_or_an_angle() {
 }
 
 #[tokio::test]
+async fn a_mark_of_constants_draws_an_instance_for_each_row_of_its_group() {
+    for (query, rows) in [
+        (
+            "FROM t |> AGGREGATE mark_symbol(x => 1, y => 2) AS chart",
+            vec![8],
+        ),
+        (
+            "FROM t |> LIMIT 1 |> AGGREGATE mark_rect(x => value(0), x2 => value(1), \
+             y => value(0), y2 => value(0.5)) AS chart",
+            vec![1],
+        ),
+        (
+            "FROM t |> AGGREGATE mark_symbol(x => value(0.5), y => 2) AS chart GROUP BY c",
+            vec![4, 4],
+        ),
+        (
+            "FROM t |> AGGREGATE mark_symbol(x => 1, y => 2 ORDER BY a) AS chart",
+            vec![8],
+        ),
+        (
+            "FROM t |> WHERE a > 100 |> AGGREGATE mark_symbol(x => 1, y => 2) AS chart",
+            vec![0],
+        ),
+    ] {
+        let found: Vec<usize> = (charts(query).await.iter())
+            .map(|chart| {
+                let table = table(chart);
+                assert_eq!(table.num_columns(), 0, "{query}");
+                table.num_rows()
+            })
+            .collect();
+        assert_eq!(found, rows, "{query}");
+    }
+}
+
+#[tokio::test]
 async fn an_empty_group_gives_a_chart_of_no_rows() {
     let chart =
         chart("FROM t |> WHERE a > 100 |> AGGREGATE mark_symbol(x => a, y => b) AS chart").await;
@@ -593,7 +625,8 @@ async fn an_empty_group_gives_a_chart_of_no_rows() {
 #[tokio::test]
 async fn a_mark_call_places_its_options_on_its_plot_and_its_layer() {
     let chart = chart(
-        "FROM t |> AGGREGATE mark_symbol(x => a, y => b, title => 'Points', \
+        "IMPORT MODULE avenger.tools.*;\n\
+         FROM t |> AGGREGATE mark_symbol(x => a, y => b, title => 'Points', \
          tools => [navigate(), tooltip(nearest => TRUE, max_radius => 20)], width => 200, \
          id => 'points') AS chart",
     )
@@ -628,11 +661,10 @@ async fn a_mark_call_places_its_options_on_its_plot_and_its_layer() {
 #[tokio::test]
 async fn a_select_tool_takes_a_selection_that_the_script_declares() {
     // A string names no selection of the script, so the chart could declare none.
-    let message = run(
-        "FROM t |> AGGREGATE mark_symbol(x => a, y => b, id => 'points', \
+    let message = run("IMPORT MODULE avenger.tools.*;\n\
+         FROM t |> AGGREGATE mark_symbol(x => a, y => b, id => 'points', \
          tools => [select('brush', type => interval(channels => ['x']))]) \
-         AS chart",
-    )
+         AS chart")
     .await
     .unwrap_err()
     .to_string();

@@ -115,6 +115,8 @@ pub struct LiveChart {
     /// The buttons pressed over the chart and not yet released, which hold the pointer's events
     /// for the chart until their release.
     pressed: Vec<MouseButton>,
+    /// Whether the window had the focus at the last frame.
+    window_focused: bool,
     modifiers: egui::Modifiers,
     cursor: CursorIcon,
     /// The events of the view, which take the rows that the app captures.
@@ -209,6 +211,7 @@ impl LiveChart {
             id,
             hovered: false,
             pressed: Vec::new(),
+            window_focused: true,
             modifiers: egui::Modifiers::NONE,
             events: events.clone(),
             capturing: false,
@@ -338,15 +341,6 @@ impl LiveChart {
             response.request_focus();
         }
         let focused = response.has_focus();
-        // Escape is the chart's while it has the focus: without the filter, egui gives up the
-        // focus on Escape before the chart hears it, and the pane around the chart closes.
-        if focused {
-            let filter = egui::EventFilter {
-                escape: true,
-                ..Default::default()
-            };
-            ui.memory_mut(|memory| memory.set_focus_lock_filter(self.id, filter));
-        }
         // The chart hears keys while it has the focus, or while the pointer is over it and no
         // other widget has the focus.
         let keyboard = focused || (self.hovered && ui.memory(|memory| memory.focused().is_none()));
@@ -360,10 +354,20 @@ impl LiveChart {
         // A press or a wheel over a widget on top of the chart, such as a cell's expand button
         // or row edge, is the widget's, not the chart's.
         let on_top = response.hovered();
+        let had_focus = self.app.state().kept_keys().focused;
         let events = self.events(ui, rect, keyboard, on_top);
-        for event in events {
-            self.update(&event, runtime);
+        let mut tab_pressed = None;
+        for event in &events {
+            if let WindowEvent::KeyboardInput(input) = event {
+                if input.state == avenger_eventstream::window::ElementState::Pressed
+                    && input.key == Key::Named(NamedKey::Tab)
+                {
+                    tab_pressed = Some(self.modifiers.shift);
+                }
+            }
+            self.update(event, runtime);
         }
+        self.keep_keys(ui, &response, keyboard, had_focus, tab_pressed, runtime);
         // A chart that arrived as this frame started prepares in about the time that the frame
         // takes to come here, so without the wait it shows a frame late or not at all.
         #[cfg(not(target_arch = "wasm32"))]
@@ -401,6 +405,59 @@ impl LiveChart {
         focused
     }
 
+    /// Keeps from egui the keys that the chart reads, after the keys of this frame. Without the
+    /// filter, egui moves its focus to another widget on the Tab key and on the arrow keys, and
+    /// gives it up on Escape, before the chart hears them. The chart keeps the Tab key while the
+    /// key moves the focus inside the chart, as a page keeps it, Escape always, and the arrow
+    /// keys while something in the chart has the focus. A key that gave the focus to something in
+    /// the chart while the pointer was over the chart gives the chart the focus of egui too, and
+    /// the chart that loses the focus of egui ends its own, as a canvas that a page blurs does.
+    fn keep_keys(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        keyboard: bool,
+        had_focus: bool,
+        tab_pressed: Option<bool>,
+        runtime: &Exec,
+    ) {
+        if response.lost_focus() {
+            self.update(&WindowEvent::WindowFocused(false), runtime);
+            return;
+        }
+        let kept = self.app.state().kept_keys();
+        if response.has_focus() {
+            if let Some(shift) = tab_pressed {
+                if had_focus && !kept.focused {
+                    let direction = if shift {
+                        egui::FocusDirection::Previous
+                    } else {
+                        egui::FocusDirection::Next
+                    };
+                    ui.memory_mut(|memory| memory.move_focus(direction));
+                    return;
+                }
+            }
+        }
+        if !response.has_focus() {
+            if keyboard && kept.focused {
+                response.request_focus();
+            } else {
+                return;
+            }
+        }
+        // Keep Tab whenever either direction stays inside the chart so a Shift pressed in the same
+        // frame as Tab is never judged against the previous frame's modifiers. If a Tab press exits
+        // the chart's focus cycle, the branch above hands egui's focus to the next or previous widget.
+        let filter = egui::EventFilter {
+            tab: kept.tab || kept.shift_tab,
+            horizontal_arrows: kept.focused,
+            vertical_arrows: kept.focused,
+            escape: true,
+        };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(self.id, filter));
+    }
+
     /// Resizes the app to `rect` when its size changes, so that the frame draws the scenes that
     /// the app builds at the new size.
     fn resize(&mut self, ui: &egui::Ui, rect: egui::Rect, state: &RenderState, runtime: &Exec) {
@@ -431,10 +488,13 @@ impl LiveChart {
         let mut events = Vec::new();
         let (raw, modifiers, window_focused) =
             ui.input(|input| (input.events.clone(), input.modifiers, input.focused));
-        if !window_focused && !self.pressed.is_empty() {
+        // The window that loses the focus ends the presses and the focus of the chart, as a
+        // canvas that a page blurs does.
+        if self.window_focused && !window_focused {
             self.pressed.clear();
             events.push(WindowEvent::WindowFocused(false));
         }
+        self.window_focused = window_focused;
         if keyboard || self.hovered {
             for event in input::modifier_events(self.modifiers, modifiers) {
                 events.push(event);

@@ -61,6 +61,8 @@ pub enum FamilyName {
     Googlesql,
     Mark,
     Widget,
+    Component,
+    Tool,
     Constructor,
     Transform,
     Composition,
@@ -72,6 +74,8 @@ impl FamilyName {
             FamilyName::Googlesql => Family::GoogleSql,
             FamilyName::Mark => Family::Mark,
             FamilyName::Widget => Family::Widget,
+            FamilyName::Component => Family::Component,
+            FamilyName::Tool => Family::Tool,
             FamilyName::Constructor => Family::Constructor,
             FamilyName::Transform => Family::Transform,
             FamilyName::Composition => Family::Composition,
@@ -201,13 +205,21 @@ fn pages(library: &Library, name: &str, options: &Options) -> Result<Vec<Page>, 
         }
     }
     // The constructors that calls write by the name, or the constructor of the unique name.
-    let written = library.written_constructors(name);
+    let written: Vec<_> = library
+        .written_constructors(name)
+        .into_iter()
+        .filter(|(_, constructor)| {
+            avenger_sql::library::standard::builtin_module(&constructor.name).is_none()
+        })
+        .collect();
     if !written.is_empty() {
         for (written, constructor) in written {
             let places = library.constructor_places(written).to_vec();
             pages.push(function_page(constructor, written, Some(&places), options));
         }
-    } else if let Some(constructor) = library.constructor(name) {
+    } else if let Some(constructor) = library.constructor(name).filter(|constructor| {
+        avenger_sql::library::standard::builtin_module(&constructor.name).is_none()
+    }) {
         let places = unique_places(library, &constructor.name);
         let unique = &constructor.name;
         pages.push(function_page(constructor, unique, Some(&places), options));
@@ -226,7 +238,12 @@ fn module_page(library: &Library, module: &ModuleReference) -> Page {
         module.path, module.description, module.path
     );
     if !module.names.is_empty() {
-        markdown.push_str("\nIts public functions:\n\n");
+        let heading = match module.functions.first().map(|f| f.family) {
+            Some(Family::Tool) => "Its public tools",
+            Some(Family::Component | Family::Widget) => "Its public components",
+            _ => "Its public functions",
+        };
+        markdown.push_str(&format!("\n{heading}:\n\n"));
     }
     for name in &module.names {
         let path = format!("{}.{name}", module.path);
@@ -335,6 +352,7 @@ fn path_page(library: &Library, path: &str, options: &Options) -> Result<Page, S
     let first = names[0];
     let start = (library
         .get(first)
+        .or_else(|| library.widget(first))
         .map(|function| (function, function.name.clone())))
     .or_else(|| {
         let (name, constructor) = *library.written_constructors(first).first()?;
@@ -557,6 +575,8 @@ fn entry_kind(entry: &Entry<'_>) -> &'static str {
     match function.family {
         Family::Mark => "mark",
         Family::Widget => "widget",
+        Family::Component => "component",
+        Family::Tool => "tool",
         Family::Composition => "composition",
         Family::Transform => "transform",
         Family::Constructor => "constructor",

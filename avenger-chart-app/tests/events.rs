@@ -583,3 +583,336 @@ async fn a_row_tells_whether_a_tool_consumed_its_input() {
         ]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_quick_clicks_write_two_clicks_and_a_double_click() {
+    let cars = cars();
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone())]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let at = car(&app, 0, &cars, 0);
+    let press = [mouse(ElementState::Pressed), mouse(ElementState::Released)];
+    send(&mut app, [moved(at)]).await;
+    send(&mut app, press.clone().into_iter().chain(press)).await;
+    let rows = events(&mut app);
+    let types: Vec<&str> = (rows.iter())
+        .map(|row| row.ty.as_str())
+        .filter(|ty| *ty != types::CURSOR_MOVED)
+        .collect();
+    assert_eq!(
+        types,
+        [
+            types::MOUSE_DOWN,
+            types::MOUSE_UP,
+            types::CLICK,
+            types::MOUSE_DOWN,
+            types::MOUSE_UP,
+            types::CLICK,
+            types::DOUBLE_CLICK,
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_passes_through_a_mark_that_is_not_interactive_to_the_mark_under_it() {
+    let cars = cars();
+    let symbol = |id: &str| {
+        CartesianLayer::symbol(
+            cars.slice(0, 1),
+            SymbolMark::builder()
+                .x(Encoding::direct_value(0.5))
+                .y(Encoding::direct_value(0.5))
+                .size(Encoding::direct_value(2000.0)),
+        )
+        .id(id)
+    };
+    let label = symbol("label");
+    for (interactive, hit) in [(true, "label"), (false, "button")] {
+        let chart = Chart::builder(Plot::cartesian([
+            symbol("button"),
+            label.clone().interactive(interactive),
+        ]))
+        .build()
+        .unwrap();
+        let mut app = capturing(chart).await;
+        let at = center(&app, 0);
+        send(
+            &mut app,
+            [
+                moved(at),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let marks: Vec<Option<&str>> = rows.iter().map(|row| row.mark_id.as_deref()).collect();
+        assert_eq!(marks, [Some(hit); 4], "interactive {interactive}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_passes_through_non_interactive_text_to_the_mark_under_it() {
+    let cars = cars();
+    let button = CartesianLayer::symbol(
+        cars.slice(0, 1),
+        SymbolMark::builder()
+            .x(Encoding::direct_value(0.5))
+            .y(Encoding::direct_value(0.5))
+            .size(Encoding::direct_value(2000.0)),
+    )
+    .id("button");
+    let label = CartesianLayer::text(
+        cars.slice(0, 1),
+        TextMark::new(Encoding::direct_value("OK"))
+            .x(Encoding::direct_value(0.5))
+            .y(Encoding::direct_value(0.5)),
+    )
+    .id("label");
+    for (interactive, hit) in [(true, "label"), (false, "button")] {
+        let chart = Chart::builder(Plot::cartesian([
+            button.clone(),
+            label.clone().interactive(interactive),
+        ]))
+        .build()
+        .unwrap();
+        let mut app = capturing(chart).await;
+        let at = center(&app, 0);
+        send(
+            &mut app,
+            [
+                moved(at),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let marks: Vec<Option<&str>> = rows.iter().map(|row| row.mark_id.as_deref()).collect();
+        assert_eq!(marks, [Some(hit); 4], "interactive {interactive}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_on_a_mark_at_a_direct_position_writes_its_mark() {
+    let cars = cars();
+    let edge = CartesianLayer::symbol(
+        cars.slice(0, 1),
+        SymbolMark::builder()
+            .x(Encoding::direct_value(0.0))
+            .y(Encoding::direct_value(0.5))
+            .size(Encoding::direct_value(2000.0)),
+    )
+    .id("edge");
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone()), edge]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let [left, top, _, height] = app.state().plots()[0].rect;
+    let y = top + height / 2.0;
+    for x in [left + 6.0, left - 6.0] {
+        send(
+            &mut app,
+            [
+                moved([x, y]),
+                mouse(ElementState::Pressed),
+                mouse(ElementState::Released),
+            ],
+        )
+        .await;
+        let rows = events(&mut app);
+        let marks: Vec<Option<&str>> = rows.iter().map(|row| row.mark_id.as_deref()).collect();
+        assert_eq!(marks, [Some("edge"); 4], "at {x}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_on_a_mark_of_a_component_writes_its_qualified_id() {
+    let cars = cars();
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone())]))
+        .build()
+        .unwrap()
+        .with_scope("one", avenger_chart::proto::ScopeKind::Component);
+    let mut app = capturing(chart).await;
+    let at = car(&app, 0, &cars, 0);
+    send(
+        &mut app,
+        [
+            moved(at),
+            mouse(ElementState::Pressed),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(rows.len(), 4);
+    for row in &rows {
+        assert_eq!(row.mark_id.as_deref(), Some("one.points"));
+        assert_eq!(row.plot_marks, texts(&[Some("one.points")]));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_holds_the_position_through_the_scales_of_a_mark_without_rows() {
+    let cars = cars();
+    let empty =
+        CartesianLayer::symbol(cars.slice(0, 0), SymbolMark::builder().x("weight").y("mpg"))
+            .id("empty");
+    let chart = Chart::builder(Plot::cartesian([points(cars.clone()), empty]))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let at = center(&app, 0);
+    send(&mut app, [moved(at)]).await;
+    let rows = events(&mut app);
+    let row = &rows[0];
+    assert_eq!(row.plot_marks, texts(&[Some("points"), Some("empty")]));
+    assert_eq!(row.inverted_texts.len(), 4);
+    assert_eq!(
+        number(&row.inverted_texts, 2),
+        number(&row.inverted_texts, 0)
+    );
+    assert_eq!(
+        number(&row.inverted_texts, 3),
+        number(&row.inverted_texts, 1)
+    );
+}
+
+/// A drag that starts on a mark of a guide keeps the guide: its rows hold the guide's marks and
+/// the position through the guide's scales, at the edge of the guide where the pointer leaves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drag_from_a_mark_of_a_guide_keeps_the_guide() {
+    let knobs = RecordBatch::try_from_iter([
+        (
+            "v",
+            Arc::new(Float64Array::from(vec![2.0, 10.0])) as ArrayRef,
+        ),
+        (
+            "y",
+            Arc::new(Float64Array::from(vec![0.0, 0.0])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let guide = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+        knobs.clone(),
+        SymbolMark::builder().x("v").y("y"),
+    )
+    .id("knob")]))
+    .build()
+    .unwrap()
+    .as_guide(avenger_chart::proto::Side::Bottom);
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(Plot::cartesian([points(cars())])),
+        NodeBuilder::from(guide),
+    ]))
+    .build()
+    .unwrap();
+    let mut app = capturing(chart).await;
+    let plots = app.state().plots();
+    assert_eq!(plots.len(), 2);
+    let [host_left, host_top, host_width, host_height] = plots[0].rect;
+    let [left, top, width, height] = plots[1].rect;
+    // The guide stands under the plot, along its length.
+    assert!(
+        top >= host_top + host_height,
+        "{top} under {host_top} + {host_height}"
+    );
+    assert_eq!((left, width), (host_left, host_width));
+    let [x, y] = plots[1]
+        .coords
+        .pixels([&knobs.column(0).slice(0, 1), &knobs.column(1).slice(0, 1)])
+        .unwrap();
+    let knob = [left + x.value(0), top + y.value(0)];
+    // Past the right end of the guide, and up in the plot.
+    let past = [left + width + 30.0, host_top + 10.0];
+    send(
+        &mut app,
+        [
+            moved(knob),
+            mouse(ElementState::Pressed),
+            moved(past),
+            mouse(ElementState::Released),
+        ],
+    )
+    .await;
+    let rows = events(&mut app);
+    assert_eq!(
+        types_of(&rows[..4]),
+        [
+            types::CURSOR_MOVED,
+            types::MOUSE_DOWN,
+            types::CURSOR_MOVED,
+            types::MOUSE_UP
+        ]
+    );
+    assert_eq!(rows[1].mark_id.as_deref(), Some("knob"));
+    for row in &rows[1..4] {
+        assert_eq!(row.plot_marks, texts(&[Some("knob")]));
+    }
+    // The pointer is over the plot, and the row has the right edge of the guide, at the end of
+    // its scale of `x`, past the knob at 10.
+    assert_eq!(rows[2].px, Some(f64::from(past[0])));
+    assert_eq!(rows[2].mark_id, None);
+    let end = number(&rows[2].inverted_texts, 0);
+    assert!(end >= 10.0, "{end}");
+    let right = plots_x_end(&app, height);
+    assert!((end - right).abs() < 1e-6, "{end} and {right}");
+}
+
+/// The value of the guide's scale of `x` at its right edge, in the middle of its height.
+fn plots_x_end(app: &AvengerApp<ChartAppState>, height: f32) -> f64 {
+    let guide = &app.state().plots()[1];
+    let position = guide.layers.first().and_then(|layer| {
+        let projection = layer.coords.projection();
+        let position = projection.position([guide.rect[2], height / 2.0])?;
+        let datum = layer.coords.datum(0, position[0])?;
+        Some(datum.as_any().downcast_ref::<Float64Array>()?.value(0))
+    });
+    position.expect("a number at the right edge")
+}
+
+/// The numbers of the domain of the dimension `dimension` of the layer at `layer` in `row`.
+fn domain_of(row: &Event, layer: usize, dimension: usize) -> Vec<f64> {
+    let texts = row.domain_texts[layer * 2 + dimension].as_ref().unwrap();
+    (texts.iter())
+        .map(|text| text.as_ref().unwrap().parse().unwrap())
+        .collect()
+}
+
+/// A row holds the domains of the scales of the positions of each layer of its plot, which a
+/// zoom of the navigation changes: the row of the wheel holds the domains before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_holds_the_domains_of_the_scales_of_each_layer_that_a_zoom_changes() {
+    let chart = Chart::builder(Plot::cartesian([points(cars())]).tools(navigate()))
+        .build()
+        .unwrap();
+    let mut app = capturing(chart).await;
+    let fitted = domains(&app, 0);
+    let at = center(&app, 0);
+    send(&mut app, [moved(at), wheel(2.0)]).await;
+    let zoomed = domains(&app, 0);
+    assert_ne!(zoomed, fitted);
+    // The layer's own scales follow the zoom, as the plot's do.
+    let layer = &app.state().plots()[0].layers[0];
+    let x = layer
+        .coords
+        .scale(0)
+        .unwrap()
+        .numeric_interval_domain()
+        .unwrap();
+    assert_eq!(x, zoomed[0]);
+    send(&mut app, [moved([at[0] + 1.0, at[1]])]).await;
+    let rows = events(&mut app);
+    assert_eq!(
+        types_of(&rows),
+        [types::CURSOR_MOVED, types::MOUSE_WHEEL, types::CURSOR_MOVED]
+    );
+    for row in &rows {
+        assert_eq!(row.domain_marks, texts(&[Some("points")]));
+        assert_eq!(row.domain_texts.len(), 2);
+    }
+    assert_eq!(domain_of(&rows[1], 0, 0), [fitted[0].0, fitted[0].1]);
+    assert_eq!(domain_of(&rows[2], 0, 0), [zoomed[0].0, zoomed[0].1]);
+    assert_eq!(domain_of(&rows[2], 0, 1), [zoomed[1].0, zoomed[1].1]);
+}

@@ -77,6 +77,22 @@ pub(crate) fn validate(root: &SyntaxNode, role: Role, cells: &[TextSize]) -> Vec
     validator.diagnostics
 }
 
+/// The forms of a component by the file that defines it.
+const COMPONENT_FORMS: &str =
+    "`CREATE TEMP COMPONENT` keeps a component in a chart script or a cell, and a module shares components with `CREATE PUBLIC COMPONENT`";
+
+/// The forms of a tool by the file that defines it.
+const TOOL_FORMS: &str =
+    "`CREATE TEMP TOOL` keeps a tool in a chart script or a cell, and a module shares tools with `CREATE PUBLIC TOOL`";
+
+/// The help of a statement that a component's or a tool's body does not hold, also in the parser.
+pub(crate) fn body_holds(tool: bool) -> &'static str {
+    match tool {
+        true => "a tool's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view",
+        false => "a component's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view",
+    }
+}
+
 struct Validator {
     in_module: bool,
     in_data: bool,
@@ -122,7 +138,21 @@ impl Validator {
             .expect("a diagnostic was pushed")
     }
 
+    /// The checks of `node`. The statements of a component's body are a script's, in a module
+    /// too, so they take the rules of a chart script.
     fn node(&mut self, node: &SyntaxNode) {
+        let in_body = || (node.ancestors().skip(1)).any(|node| node.kind() == COMPONENT_BODY);
+        if (self.in_module || self.in_data) && in_body() {
+            let saved = (self.in_module, self.in_data);
+            (self.in_module, self.in_data) = (false, false);
+            self.node_kind(node);
+            (self.in_module, self.in_data) = saved;
+            return;
+        }
+        self.node_kind(node);
+    }
+
+    fn node_kind(&mut self, node: &SyntaxNode) {
         match node.kind() {
             DECLARE_STMT if self.in_data => {
                 self.in_script(node, DECLARE_KW, "a data script declares no variables")
@@ -164,6 +194,7 @@ impl Validator {
                     }
                 }
             }
+            CREATE_COMPONENT_STMT => self.create_component(cast::<ast::CreateComponentStmt>(node)),
             IMPORT_STMT if !self.in_module => {
                 if let Some(public) = cast::<ast::ImportStmt>(node).public_kw() {
                     self.error(
@@ -499,28 +530,186 @@ impl Validator {
         );
     }
 
-    fn parameter(&mut self, parameter: ast::Parameter) {
-        let Some(function) = parameter
-            .syntax()
-            .ancestors()
-            .find_map(ast::CreateFunctionStmt::cast)
-        else {
-            return;
+    /// The scope of a component or a tool by the form of the file, and the statements of its body
+    /// in their order: `DECLARE` statements, then `SET`, `CREATE TEMP TABLE` and `CREATE TEMP
+    /// FUNCTION` statements, then one query, its view.
+    fn create_component(&mut self, statement: ast::CreateComponentStmt) {
+        let tool = statement.is_tool();
+        let holds = body_holds(tool);
+        let (kw, noun, plural, forms) = match tool {
+            true => (TOOL_KW, "tool", "tools", TOOL_FORMS),
+            false => (COMPONENT_KW, "component", "components", COMPONENT_FORMS),
         };
-        let kind = function.function_kind();
-        if let Some(ty) = parameter.param_type() {
-            let table = matches!(
-                ty,
-                ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_)
-            );
-            if table && kind != FunctionKind::Table {
+        self.create(&statement, &[kw]);
+        let keyword = statement.kind_kw().map(|token| token.text_range());
+        match (
+            self.in_data,
+            self.in_module,
+            statement.scope_token(),
+            keyword,
+        ) {
+            (true, _, _, Some(range)) => {
                 self.error(
                     DiagnosticCode::InvalidStatement,
-                    ty.range(),
-                    "a table parameter belongs to a TABLE FUNCTION",
-                );
+                    range,
+                    &format!("a data script draws no chart, so it defines no {noun}"),
+                )
+                .help(forms);
             }
-            if let (true, Some(default)) = (table, parameter.default_kw()) {
+            (false, false, None, Some(range)) => {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    range,
+                    &format!("a chart script shares no {noun}, so its {plural} are TEMP"),
+                )
+                .help(forms);
+            }
+            _ => {}
+        }
+        let Some(body) = statement.component_body() else {
+            return;
+        };
+        let statements: Vec<ast::Stmt> = body.stmts().collect();
+        let mut after_others = false;
+        for (index, stmt) in statements.iter().enumerate() {
+            let last = index + 1 == statements.len();
+            let range = stmt.range();
+            match stmt {
+                ast::Stmt::DeclareStmt(_) if after_others => {
+                    self.error(
+                        DiagnosticCode::DeclareOrder,
+                        range,
+                        &format!("a DECLARE comes before the other statements of a {noun}'s body"),
+                    );
+                }
+                ast::Stmt::DeclareStmt(_) => {}
+                ast::Stmt::Query(_) if !last => {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        range,
+                        &format!(
+                            "a {noun}'s body has one query, its last statement, which is its view"
+                        ),
+                    )
+                    .help(holds);
+                }
+                ast::Stmt::Query(_) | ast::Stmt::SetStmt(_) => {}
+                // Non-TEMP CREATE TABLE and PUBLIC/PRIVATE CREATE FUNCTION already receive their
+                // specific scope diagnostic from `permanent_table` / `create`.
+                ast::Stmt::CreateTableStmt(_) => {}
+                ast::Stmt::CreateFunctionStmt(function) if function.scope_kind().is_some() => {}
+                _ => {
+                    self.error(
+                        DiagnosticCode::InvalidStatement,
+                        range,
+                        &format!("a {noun}'s body holds no such statement"),
+                    )
+                    .help(holds);
+                }
+            }
+            after_others |= !matches!(stmt, ast::Stmt::DeclareStmt(_));
+        }
+        if !matches!(statements.last(), Some(ast::Stmt::Query(_))) {
+            let range = match (body.begin_kw(), body.end_kw()) {
+                (Some(begin), Some(end)) => begin.text_range().cover(end.text_range()),
+                _ => body.syntax().text_range(),
+            };
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                range,
+                &format!("a {noun}'s body ends with a query, its view"),
+            )
+            .help(holds);
+        }
+    }
+
+    /// The mode of a parameter of a component: a target takes no `DEFAULT` and no `NOT
+    /// AGGREGATE`, and a selection target is `INOUT`.
+    fn component_parameter(&mut self, parameter: &ast::Parameter) {
+        let Some(mode) = parameter.mode() else {
+            return;
+        };
+        if mode.kind() == IN_KW {
+            return;
+        }
+        if let Some(default) = parameter.default_kw() {
+            let range = match parameter.expr() {
+                Some(value) => default.text_range().cover(value.syntax().text_range()),
+                None => default.text_range(),
+            };
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                range,
+                "a target takes no DEFAULT, since the caller's variable holds its starting state",
+            )
+            .help("give the caller's variable the DEFAULT, as in `DECLARE n INT64 DEFAULT 0`");
+        }
+        if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                range,
+                "NOT AGGREGATE belongs to a parameter that a call gives a value, not to a target",
+            );
+        }
+        let selection = (parameter.param_type()).is_some_and(|ty| ty.is_selection());
+        if selection && mode.kind() == OUT_KW {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                parameter.range(),
+                "a selection target is INOUT, since the caller's selection holds its clauses",
+            )
+            .help("write `INOUT name SELECTION`");
+        }
+    }
+
+    /// The error of a table parameter outside a `TABLE FUNCTION`.
+    fn table_parameter(&mut self, ty: &ast::ParamType) {
+        self.error(
+            DiagnosticCode::InvalidStatement,
+            ty.range(),
+            "a table parameter belongs to a TABLE FUNCTION",
+        );
+    }
+
+    fn parameter(&mut self, parameter: ast::Parameter) {
+        // The nearest definition that holds the parameter: a component, or a function, also
+        // one in the body of a component.
+        let owner = (parameter.syntax().ancestors())
+            .find(|node| matches!(node.kind(), CREATE_COMPONENT_STMT | CREATE_FUNCTION_STMT));
+        let Some(owner) = owner else {
+            return;
+        };
+        let table = (parameter.param_type()).filter(|ty| {
+            matches!(
+                ty,
+                ast::ParamType::AnyTable(_) | ast::ParamType::TableType(_)
+            )
+        });
+        let Some(function) = ast::CreateFunctionStmt::cast(owner.clone()) else {
+            let noun = match ast::CreateComponentStmt::cast(owner) {
+                Some(component) if component.is_tool() => "Tool",
+                _ => "Component",
+            };
+            self.component_parameter(&parameter);
+            self.parameter_defaults(&parameter, noun);
+            if let Some(ty) = table {
+                self.table_parameter(&ty);
+            }
+            return;
+        };
+        if let Some(mode) = parameter.mode() {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                mode.text_range(),
+                "a mode belongs to a parameter of a component, and a function's parameters are values",
+            );
+        }
+        let kind = function.function_kind();
+        if let Some(ty) = table {
+            if kind != FunctionKind::Table {
+                self.table_parameter(&ty);
+            }
+            if let Some(default) = parameter.default_kw() {
                 self.error(
                     DiagnosticCode::InvalidStatement,
                     default.text_range(),
@@ -528,7 +717,20 @@ impl Validator {
                 );
             }
         }
-        // As in GoogleSQL, the parameters with defaults are the last.
+        self.parameter_defaults(&parameter, "Function");
+        if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
+            if !matches!(kind, FunctionKind::Aggregate | FunctionKind::Window) {
+                self.error(
+                    DiagnosticCode::InvalidStatement,
+                    range,
+                    "NOT AGGREGATE belongs to a parameter of an AGGREGATE FUNCTION or of a window function",
+                );
+            }
+        }
+    }
+
+    /// As in GoogleSQL, the parameters with defaults are the last.
+    fn parameter_defaults(&mut self, parameter: &ast::Parameter, noun: &str) {
         let defaulted = std::iter::successors(parameter.syntax().prev_sibling(), |node| {
             node.prev_sibling()
         })
@@ -538,17 +740,10 @@ impl Validator {
             self.error(
                 DiagnosticCode::InvalidStatement,
                 parameter.range(),
-                "Function parameter with a default value cannot be followed by non-default parameters",
+                &format!(
+                    "{noun} parameter with a default value cannot be followed by non-default parameters"
+                ),
             );
-        }
-        if let Some(range) = tokens_range(parameter.syntax(), &[NOT_KW], AGGREGATE_KW) {
-            if !matches!(kind, FunctionKind::Aggregate | FunctionKind::Window) {
-                self.error(
-                    DiagnosticCode::InvalidStatement,
-                    range,
-                    "NOT AGGREGATE belongs to a parameter of an AGGREGATE FUNCTION or of a window function",
-                );
-            }
         }
     }
 

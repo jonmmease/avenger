@@ -4,8 +4,8 @@
 use arrow::{datatypes::DataType, record_batch::RecordBatch};
 
 use super::{
-    classes, fail, label_settings, non_negative, overlay_roles, positive, role, shown_labels, size,
-    title, within, Checker, Result, REQUIRED,
+    classes, fail, label_settings, non_negative, overlay_roles, positive, role, scopes,
+    shown_labels, size, title, within, Checker, Result, REQUIRED,
 };
 use crate::{
     layer::{CoordKind, LayerRef},
@@ -129,6 +129,8 @@ impl Checker<'_> {
         resolve(plot.resolve.as_ref(), path, true)?;
         size(plot.width, &format!("{path}.width"))?;
         size(plot.height, &format!("{path}.height"))?;
+        size(plot.max_width, &format!("{path}.max_width"))?;
+        size(plot.max_height, &format!("{path}.max_height"))?;
         if let Some(attribution) = &plot.attribution {
             let path = format!("{path}.attribution");
             if matches!(
@@ -248,6 +250,21 @@ impl Checker<'_> {
                     "a layer that declares a selection has an id, which its clauses name",
                 ));
             }
+            if layer.focusable() && layer.scopes().is_empty() {
+                return Err(fail(
+                    &path,
+                    "a focusable layer is of the view of a scoped instance, which takes the \
+                     focus, so it has at least one scope",
+                ));
+            }
+            if layer.own_focus_ring() && !layer.focusable() {
+                return Err(fail(
+                    &path,
+                    "a layer with its own focus ring is of the view of a focusable instance, \
+                     whose ring it draws, so it is focusable",
+                ));
+            }
+            scopes(layer.scopes(), &path)?;
             classes(layer.classes(), &path)?;
             role(layer.role(), &path)?;
             overlay_roles(layer.overlay_roles(), &path)?;
@@ -312,6 +329,25 @@ impl Checker<'_> {
                 "a plot whose navigation moves a scale whose domain reads a selection has an id, \
                  which the clauses of its navigation name",
             ));
+        }
+        for (index, guide) in plot.guides.iter().enumerate() {
+            let path = format!("{path}.guides[{index}]");
+            if guide.guide.is_none() {
+                return Err(fail(&path, "a guide of a plot has its `guide` set"));
+            }
+            if !guide.guides.is_empty() {
+                return Err(fail(&path, "a guide has no guides of its own"));
+            }
+            if !guide.widgets.is_empty() {
+                return Err(fail(&path, "a guide has no widgets of its own"));
+            }
+            if guide.title.is_some() {
+                return Err(fail(&path, "a guide has no title of its own"));
+            }
+            if guide.attribution.is_some() {
+                return Err(fail(&path, "a guide has no attribution of its own"));
+            }
+            self.plot(guide, &path, &scope)?;
         }
         Ok(())
     }

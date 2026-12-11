@@ -77,6 +77,7 @@ fn a_read_has_the_columns_that_every_script_reads() {
             "mark_type Utf8",
             "mark_role Utf8",
             "instance Int64",
+            "focused Utf8",
             "variable Utf8",
         ]
     );
@@ -375,6 +376,58 @@ async fn a_field_is_set_in_the_rows_of_its_mark() {
     );
 }
 
+#[tokio::test]
+async fn a_read_holds_the_domains_of_the_positions_of_the_marks_that_it_names() {
+    // A domain is an array of the type of the position.
+    let found = columns(&format!(
+        "{MARKS}FROM avenger.events |> SELECT domain.dots, domain.bars"
+    ));
+    assert_eq!(
+        found,
+        [
+            "dots {x: List(Float64), y: List(Utf8)}",
+            "bars {x: List(Utf8), y: List(Float64)}",
+        ]
+    );
+    let text = |value: &str| Some(value.to_string());
+    let events = [
+        Event {
+            ty: "key_press".to_string(),
+            domain_marks: vec![text("dots"), None],
+            domain_texts: vec![
+                Some(vec![text("32.1"), text("59.6")]),
+                Some(vec![text("Biscoe"), text("Dream"), text("Torgersen")]),
+                None,
+                None,
+            ],
+            ..Event::default()
+        },
+        Event {
+            ty: "key_press".to_string(),
+            ..Event::default()
+        },
+    ];
+    let rows = table_in(
+        &logged(&events).await,
+        &format!(
+            "{MARKS}FROM avenger.events
+|> SELECT seq, domain.dots.x, ARRAY_LENGTH(domain.dots.y) AS islands, domain.bars IS NULL AS no_bars
+|> ORDER BY seq"
+        ),
+    )
+    .await;
+    assert_eq!(
+        rows,
+        "\
++-----+--------------+---------+---------+
+| seq | x            | islands | no_bars |
++-----+--------------+---------+---------+
+| 1   | [32.1, 59.6] | 3       | true    |
+| 2   |              |         | true    |
++-----+--------------+---------+---------+"
+    );
+}
+
 #[test]
 fn the_keys_of_two_marks_of_the_same_keys_coalesce() {
     let script = "\
@@ -662,13 +715,24 @@ async fn a_chart_reads_a_typed_variable_whose_set_names_the_mark_of_the_chart() 
     // Before any event, the variable is NULL.
     let rows = table(&script).await;
     assert_eq!(values(&rows), [""], "{rows}");
-    // A variable whose `DECLARE` gives it a `DEFAULT` of its type.
+    // A `DEFAULT` is computed once, so a `DEFAULT` that reads the events is an error at the
+    // read, with a help that moves the read to a `SET`.
     let script = format!(
         "DECLARE picked STRING DEFAULT ({PICKED});
          {}",
         bars("species = picked")
     );
-    assert_eq!(pass::errors(&script), []);
+    let analysis = pass::analysis(&script);
+    let found: Vec<(&str, Option<&str>)> = (analysis.diagnostics.iter())
+        .map(|found| (found.message.as_str(), found.help.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "the `DEFAULT` of `picked` reads `avenger.events`, which grows while the script is open, and a `DEFAULT` is computed once, when the script opens",
+            Some("declare `picked` with its type and no `DEFAULT`, and give it its value with a SET below, which follows what it reads: `SET picked = ...`")
+        )]
+    );
 }
 
 #[test]
@@ -747,7 +811,7 @@ fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
     assert_eq!(errors[0].1, "bars", "{errors:?}");
     assert_eq!(
         errors[0].0,
-        "The statement of the mark `bars` reads the variable `picked`, and `picked` takes its type from this read of the events of the mark: give the `DECLARE` of `picked` a type, as `DECLARE picked STRING DEFAULT ...`"
+        "The statement of the mark `bars` reads the variable `picked`, and `picked` takes its type from this read of the events of the mark: declare `picked` with a type, and read the events in a `SET`, as `DECLARE picked STRING; SET picked = ...`"
     );
     // A way of tables without columns from the statement of the mark back to the read.
     let errors = pass::errors(&format!(
@@ -778,11 +842,12 @@ fn a_cycle_with_no_declaration_has_the_declaration_to_add() {
 fn the_generated_ids_of_a_script_of_several_rounds_are_those_of_one_round() {
     let dots = "FROM penguins
          |> AGGREGATE mark_symbol(
-              x => bill_length_mm, y => bill_depth_mm, tools => [select(f)]
+              x => bill_length_mm, y => bill_depth_mm, tools => [select(&f)]
             ) AS chart";
     let analysis = pass::analysis(&format!(
         "DECLARE f SELECTION;
          DECLARE picked STRING;
+         IMPORT MODULE avenger.tools.*;
          SET picked = ({PICKED});
          {dots};
          {};
@@ -928,7 +993,7 @@ fn a_faceted_chart_reads_a_typed_variable_whose_set_names_its_facet() {
     assert_eq!(errors[0].1, "by_island", "{errors:?}");
     assert_eq!(
         errors[0].0,
-        "The statement of the facet `by_island` reads the variable `picked`, and `picked` takes its type from this read of the events of the facet: give the `DECLARE` of `picked` a type, as `DECLARE picked STRING DEFAULT ...`"
+        "The statement of the facet `by_island` reads the variable `picked`, and `picked` takes its type from this read of the events of the facet: declare `picked` with a type, and read the events in a `SET`, as `DECLARE picked STRING; SET picked = ...`"
     );
 }
 
@@ -951,8 +1016,9 @@ fn a_path_that_names_no_facet_has_the_reason_at_the_name() {
     ));
     assert_eq!(at, "dots");
     assert!(
-        message
-            .ends_with(". `dots` is the `id` of a mark, whose fields are in `keys` and `inverted`"),
+        message.ends_with(
+            ". `dots` is the `id` of a mark, whose fields are in `keys`, `inverted`, and `domain`"
+        ),
         "{message}"
     );
     // Two facets of one id whose keys differ.
@@ -1146,7 +1212,7 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
     );
     // A variable of a schedule that asks for no rows, a variable that a script computes, and
     // the variable of a widget.
-    let slider = "FROM t |> AGGREGATE slider(level, domain => [0, 9]) AS chart;";
+    let slider = "FROM t |> AGGREGATE slider(&level, domain => [0, 9]) AS chart;";
     for (script, name) in [
         (format!("{ROWS}FROM avenger.events |> SELECT value.n"), "n"),
         (
@@ -1155,7 +1221,7 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
         ),
         (
             format!(
-                "DECLARE level INT64 DEFAULT 1;\n{slider}\n\
+                "DECLARE level INT64 DEFAULT 1;\nIMPORT MODULE avenger.controls.*;\n{slider}\n\
                  FROM avenger.events |> SELECT value.level"
             ),
             "level",
@@ -1170,4 +1236,28 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
             "{message}"
         );
     }
+}
+
+/// A `SET` whose read of the events reads its own variable, as the value before, runs with a
+/// chart that reads the variable: before any event and after one.
+#[tokio::test]
+async fn a_set_that_reads_its_own_variable_in_a_read_of_the_events_runs_with_a_chart() {
+    let script = "DECLARE v INT64 DEFAULT 5;
+         SET v = IFNULL((
+           FROM avenger.events
+           |> WHERE type = 'click'
+           |> ORDER BY seq DESC
+           |> LIMIT 1
+           |> SELECT seq + v
+         ), v);
+         FROM UNNEST([1.0, 2.0]) AS m
+         |> EXTEND v AS cur
+         |> AGGREGATE mark_symbol(x => m, y => cur, id => 'track') AS chart";
+    pass::run(script)
+        .await
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let catalog = logged(&[event("click", None, &[], &[], &[])]).await;
+    pass::run_in(&pass::session(), &catalog, script)
+        .await
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
 }

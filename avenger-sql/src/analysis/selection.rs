@@ -99,6 +99,15 @@ impl Pass<'_> {
     /// The selections of a `DECLARE ... SELECTION`, which plans nothing: each name's selection,
     /// with the resolution of its `OPTIONS`.
     pub(super) fn declare_selection(&mut self, declare: &ast::DeclareStmt) -> Vec<StatementPlan> {
+        if self.instance.is_some() {
+            self.report(
+                declare.syntax().text_range(),
+                "a component's body declares no SELECTION: its tools and widgets write a \
+                 selection of the caller, through a target",
+            )
+            .help("give the component an `INOUT name SELECTION` target, and the call `&name`");
+            return Vec::new();
+        }
         if let Some(expr) = declare.expr() {
             self.error(
                 expr.syntax().text_range(),
@@ -139,6 +148,15 @@ impl Pass<'_> {
 
     /// The selection `name`, as the name at `range` of the model, when the script declares one.
     pub(super) fn use_selection(&mut self, name: &str, range: TextRange) -> Option<Selection> {
+        // In a component's body or view, a name reads the instance's names alone.
+        let bound;
+        let name = match self.instance {
+            Some(instance) => {
+                bound = self.instance_variable(instance, name)?;
+                bound.as_str()
+            }
+            None => name,
+        };
         let selection = (self.selections.iter())
             .find(|selection| selection.name.eq_ignore_ascii_case(name))
             .cloned()?;
@@ -169,7 +187,13 @@ impl Pass<'_> {
             self.error(range, not_a_value(&selection.name, scope.clause));
             return None;
         }
-        let without: Vec<String> = excluded.iter().map(|(id, _)| id.clone()).collect();
+        let without: Vec<String> = (excluded.iter())
+            .flat_map(|(id, _)| self.excluded_ids(id))
+            .collect();
+        // The checks after the pass name the writers by their ids, qualified in an instance.
+        let excluded = (excluded.into_iter())
+            .map(|(id, at)| (self.instance_qualified(&id), at))
+            .collect();
         let columns = (scope.columns.iter()).map(|col| col.name.clone()).collect();
         self.read(Read {
             selection: selection.name.clone(),
@@ -178,6 +202,7 @@ impl Pass<'_> {
             restyle: false,
             excluded,
             statement: self.statement,
+            instance: self.instance,
         });
         Some(selected(selection, empty, &without))
     }
@@ -268,6 +293,101 @@ impl Pass<'_> {
 }
 
 impl Pass<'_> {
+    /// Checks the marker `&` of `value`, the target that a call of `fname` writes: an error with
+    /// a fix that adds it when the target is a name without one, and otherwise a marker that
+    /// `check_markers` keeps. A target that is no name has the error of its target.
+    pub(super) fn target_marker(
+        &mut self,
+        marker: Option<&avenger_sql_syntax::SyntaxToken>,
+        value: &ast::Expr,
+        fname: &str,
+    ) {
+        if let Some(marker) = marker {
+            self.target_markers.push(marker.text_range());
+            return;
+        }
+        if single_name(value).is_none() {
+            return;
+        }
+        let range = value.syntax().text_range();
+        let target = value.syntax().text().to_string();
+        self.report(
+            range,
+            format!(
+                "`{target}` is the target that {fname} writes, and a call marks what it writes \
+                 with `&`"
+            ),
+        )
+        .help(format!("write `&{target}`"))
+        .fix(
+            "Add &",
+            vec![avenger_sql_syntax::TextEdit::new(
+                TextRange::empty(range.start()),
+                "&",
+            )],
+        );
+    }
+
+    /// The errors of the markers `&` of the arguments of the script that mark no target: each
+    /// `&` that `target_marker` did not keep, in arguments whose own call reported no error on
+    /// the argument or its callee, outside the body of a function or a component that the pass did
+    /// not plan, where no call reaches it.
+    pub(super) fn check_markers(&mut self, root: &avenger_sql_syntax::SyntaxNode) {
+        use avenger_sql_syntax::SyntaxKind;
+        let markers = std::mem::take(&mut self.target_markers);
+        let planned = std::mem::take(&mut self.planned_bodies);
+        let unplanned = |node: &avenger_sql_syntax::SyntaxNode| {
+            (node.ancestors()).any(|ancestor| {
+                let name = match ast::Stmt::cast(ancestor) {
+                    Some(ast::Stmt::CreateFunctionStmt(create)) => {
+                        ast::CreateStmt::name_path(&create)
+                    }
+                    Some(ast::Stmt::CreateComponentStmt(create)) => create.path(),
+                    _ => return false,
+                };
+                name.is_some_and(|name| !planned.contains(&name.syntax().text_range()))
+            })
+        };
+        let stray: Vec<(TextRange, TextRange, Option<TextRange>, Option<TextRange>)> = (root
+            .descendants())
+        .filter(|node| !unplanned(node))
+        .filter(|node| matches!(node.kind(), SyntaxKind::ARG | SyntaxKind::NAMED_ARG))
+        .filter_map(|node| {
+            let amp = marker(&node)?;
+            let call = node
+                .ancestors()
+                .find(|node| node.kind() == SyntaxKind::CALL_EXPR);
+            let callee = call
+                .as_ref()
+                .and_then(|call| call.first_child())
+                .map(|callee| callee.text_range());
+            let call_range = call.map(|call| call.text_range());
+            Some((amp, node.text_range(), callee, call_range))
+        })
+        .filter(|(amp, ..)| !markers.contains(amp))
+        .collect();
+        // The errors of the pass, and not those of the markers below.
+        let errors = self.diagnostics.len();
+        for (amp, arg, callee, call) in stray {
+            let reported = (self.diagnostics[..errors].iter()).any(|found| {
+                found.range.intersect(arg).is_some()
+                    || callee.is_some_and(|callee| found.range.intersect(callee).is_some())
+                    || call.is_some_and(|call| found.range == call)
+            });
+            if reported {
+                continue;
+            }
+            self.report(
+                amp,
+                "`&` marks the variable or the selection that a call writes, as the target of a \
+                 widget, the selection of `select`, or a target of a component, and this argument \
+                 is no target",
+            )
+            .help("remove the `&`")
+            .fix("Remove &", vec![avenger_sql_syntax::TextEdit::new(amp, "")]);
+        }
+    }
+
     /// The name of the selection that `value`, the first argument of a select tool, writes: a
     /// selection that the script declares, by its name.
     pub(super) fn written_selection(&mut self, value: &ast::Expr) -> Option<String> {
@@ -276,7 +396,7 @@ impl Pass<'_> {
         if selection.is_none() {
             self.error(
                 value.syntax().text_range(),
-                "a select tool writes a selection that the script declares, as `select(brush)` \
+                "a select tool writes a selection that the script declares, as `select(&brush)` \
                  after `DECLARE brush SELECTION`",
             );
         }
@@ -301,8 +421,8 @@ impl Pass<'_> {
             value.syntax().text_range(),
             format!(
                 "a widget takes a selection or a variable as its target, by the name of its \
-                 declaration, as `{fname}(f, ...)` after `DECLARE f SELECTION`, or \
-                 `{fname}(v, ...)` after `DECLARE v INT64 DEFAULT 0`"
+                 declaration, as `{fname}(&f, ...)` after `DECLARE f SELECTION`, or \
+                 `{fname}(&v, ...)` after `DECLARE v INT64 DEFAULT 0`"
             ),
         );
         None
@@ -318,21 +438,26 @@ impl Pass<'_> {
         fname: &str,
         range: TextRange,
     ) -> Option<String> {
-        if named(list, "id").is_some() || select_calls(list).next().is_none() {
+        if named(list, "id").is_some() || self.select_calls(list).is_empty() {
             return None;
         }
         Some(self.next_id(fname, range))
     }
 
     /// The id that the pass generates for the call `fname` at `range`: the function's name and
-    /// the call's number among the calls that take a generated id, once for its range, as a
-    /// lifted call plans its arguments again.
+    /// the call's number among the calls that take a generated id, once for its `(module, range)`,
+    /// as a lifted call plans its arguments again without colliding across files.
     pub(super) fn next_id(&mut self, fname: &str, range: TextRange) -> String {
-        if let Some((_, id)) = self.generated_ids.iter().find(|(at, _)| *at == range) {
+        let module = self.module_context.last().cloned();
+        if let Some((_, _, id)) = self
+            .generated_ids
+            .iter()
+            .find(|(file, at, _)| *file == module && *at == range)
+        {
             return id.clone();
         }
         let id = format!("{fname}_{}", self.generated_ids.len() + 1);
-        self.generated_ids.push((range, id.clone()));
+        self.generated_ids.push((module, range, id.clone()));
         id
     }
 }
@@ -361,23 +486,26 @@ pub(super) fn named(list: Option<&ast::ArgList>, name: &str) -> Option<ast::Expr
     })
 }
 
-/// The calls of `select(...)` in the `tools` of the mark call whose arguments are `list`.
-pub(super) fn select_calls(list: Option<&ast::ArgList>) -> impl Iterator<Item = ast::CallExpr> {
-    let tools = named(list, "tools");
-    (tools
-        .into_iter()
-        .flat_map(|tools| tools.syntax().descendants()))
-    .filter_map(ast::CallExpr::cast)
-    .filter(|call| {
-        let names = call
-            .path()
-            .and_then(|path| path.names())
-            .unwrap_or_default();
-        matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("select"))
-    })
-}
-
 impl Pass<'_> {
+    /// The calls of `avenger.tools.select(...)` (by any imported form) in the `tools` of the mark
+    /// call whose arguments are `list`.
+    pub(super) fn select_calls(&self, list: Option<&ast::ArgList>) -> Vec<ast::CallExpr> {
+        let tools = named(list, "tools");
+        (tools
+            .into_iter()
+            .flat_map(|tools| tools.syntax().descendants()))
+        .filter_map(ast::CallExpr::cast)
+        .filter(|call| {
+            let names = call
+                .path()
+                .and_then(|path| path.names())
+                .unwrap_or_default();
+            self.imported_builtin(&names)
+                .is_some_and(|builtin| builtin.is_tool() && builtin.name == "select")
+        })
+        .collect()
+    }
+
     /// The channel argument `expr` of a mark, at `at`, with a searched `CASE` or an `IF` over
     /// selections as a restyle that the renderer tests, or `None` after the error of another read
     /// of a selection in the channel, which a conditional encoding can't hold.
@@ -574,4 +702,16 @@ fn selected(selection: &Selection, empty: Option<&str>, without: &[String]) -> E
         avenger_selection_datafusion::selected(),
         args,
     ))
+}
+
+/// The range of the marker `&` of `arg`, an argument of a call.
+pub(super) fn marker(arg: &avenger_sql_syntax::SyntaxNode) -> Option<TextRange> {
+    use avenger_sql_syntax::SyntaxKind;
+    if !matches!(arg.kind(), SyntaxKind::ARG | SyntaxKind::NAMED_ARG) {
+        return None;
+    }
+    (arg.children_with_tokens())
+        .filter_map(|child| child.into_token())
+        .find(|token| token.kind() == SyntaxKind::AMP)
+        .map(|token| token.text_range())
 }

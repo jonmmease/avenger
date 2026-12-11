@@ -629,6 +629,94 @@ fn an_overlay_moves_the_widgets_of_leaves_into_its_plot() {
     );
 }
 
+/// An overlay moves the plots that are guides into the guides of its plot, which resolve as plots
+/// of their own with the overlay's plot as their host.
+#[test]
+fn an_overlay_moves_guide_plots_into_the_guides_of_its_plot() {
+    let scatter = || {
+        Plot::cartesian([CartesianLayer::symbol(
+            points(),
+            SymbolMark::builder().x("a").y("b"),
+        )])
+    };
+    let guide = Chart::builder(scatter())
+        .build()
+        .unwrap()
+        .as_guide(proto::Side::Top);
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(scatter()),
+        NodeBuilder::from(guide.clone()),
+    ]))
+    .build()
+    .unwrap();
+    let plot = root_plot(&chart);
+    assert_eq!(layers(plot).len(), 1);
+    assert_eq!(plot.guides.len(), 1);
+    assert_eq!(
+        plot.guides[0].guide.as_ref().map(|guide| guide.orient()),
+        Some(proto::Side::Top)
+    );
+    let resolved = chart.resolve();
+    let plots: Vec<(&str, Option<usize>)> = (resolved.tree.plots.iter())
+        .map(|plot| (plot.path.as_str(), plot.host))
+        .collect();
+    assert_eq!(
+        plots,
+        [("root.plot", None), ("root.plot.guides[0]", Some(0))]
+    );
+    let hosts: Vec<usize> = (resolved.tree.layers.iter())
+        .map(|layer| layer.plot)
+        .collect();
+    assert_eq!(hosts, [0, 1]);
+
+    // An overlay of guides alone has no plot that holds them.
+    fails(
+        Chart::builder(Plot::overlay([guide.clone(), guide.clone()])).build(),
+        "root.plot.overlay",
+        "no plot that holds the guides",
+    );
+
+    // A plot among the guides of a plot is a guide, and holds no guides of its own.
+    let (mut message, tables, values) = chart.clone().into_parts();
+    let Some(node::Node::Plot(plot)) = message.root.as_mut().and_then(|root| root.node.as_mut())
+    else {
+        panic!("the root is a plot");
+    };
+    plot.guides[0].guide = None;
+    fails(
+        Chart::from_parts(message, tables.clone(), values.clone()),
+        "root.plot.guides[0]",
+        "a guide of a plot has its `guide` set",
+    );
+    let (mut message, tables, values) = chart.into_parts();
+    let Some(node::Node::Plot(plot)) = message.root.as_mut().and_then(|root| root.node.as_mut())
+    else {
+        panic!("the root is a plot");
+    };
+    let nested = plot.guides[0].clone();
+    plot.guides[0].guides.push(nested);
+    fails(
+        Chart::from_parts(message, tables, values),
+        "root.plot.guides[0]",
+        "a guide has no guides of its own",
+    );
+
+    // A guide holds no title or widgets of its own.
+    let titled = Chart::builder(scatter().title("Guide Title"))
+        .build()
+        .unwrap()
+        .as_guide(proto::Side::Bottom);
+    fails(
+        Chart::builder(Plot::overlay([
+            NodeBuilder::from(scatter()),
+            NodeBuilder::from(titled),
+        ]))
+        .build(),
+        "root.plot.guides[0]",
+        "a guide has no title of its own",
+    );
+}
+
 /// A widget leaf has no partition, and a plot that overlays two plots that each declare an id
 /// among their own widgets declares the id twice, which the format rejects.
 #[test]
@@ -869,4 +957,88 @@ fn overlaid_navigations_join_when_they_are_equal() {
             ..
         }] if channels.is_empty()
     ));
+}
+
+#[test]
+fn the_views_of_two_instances_of_a_component_hold_plots_of_their_own_ids() {
+    let view = || {
+        let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
+        Chart::builder(Plot::cartesian([symbols]).id("panel"))
+            .build()
+            .unwrap()
+    };
+    let twice = Chart::builder(Concat::new(Direction::Row).children([view(), view()])).build();
+    assert!(twice.is_err());
+    let chart = Chart::builder(Concat::new(Direction::Row).children([
+        view().with_scope("one", proto::ScopeKind::Component),
+        view().with_scope("two", proto::ScopeKind::Component),
+    ]))
+    .build()
+    .unwrap();
+    let ids: Vec<&str> = (chart.resolve().tree.plots.iter())
+        .map(|plot| plot.plot.id.as_str())
+        .collect();
+    assert_eq!(ids, ["one.panel", "two.panel"]);
+}
+
+#[test]
+fn the_view_of_an_instance_qualifies_the_scopes_and_decides_the_focus_of_its_parts() {
+    let part = |id: &str, kind: proto::ScopeKind| {
+        let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
+        Chart::builder(Plot::cartesian([symbols]).id("panel"))
+            .build()
+            .unwrap()
+            .with_scope(id, kind)
+            .focusable()
+            .own_focus_ring()
+    };
+    let chart = Chart::builder(Concat::new(Direction::Row).children([
+        part("lo", proto::ScopeKind::Component),
+        part("hint", proto::ScopeKind::Tool),
+    ]))
+    .build()
+    .unwrap()
+    .with_scope("range", proto::ScopeKind::Component)
+    .focusable();
+    let resolved = chart.resolve();
+    type LayerScopes<'a> = (Vec<(&'a str, proto::ScopeKind)>, bool, bool);
+    let layers: Vec<LayerScopes<'_>> = (resolved.tree.layers.iter())
+        .map(|layer| {
+            let layer = &layer.layer;
+            let scopes = (layer.scopes().iter())
+                .map(|scope| {
+                    (
+                        scope.id.as_str(),
+                        proto::ScopeKind::try_from(scope.kind).unwrap(),
+                    )
+                })
+                .collect();
+            (scopes, layer.focusable(), layer.own_focus_ring())
+        })
+        .collect();
+    assert_eq!(
+        layers,
+        [
+            (
+                vec![
+                    ("range", proto::ScopeKind::Component),
+                    ("lo", proto::ScopeKind::Component),
+                ],
+                true,
+                false,
+            ),
+            (
+                vec![
+                    ("range", proto::ScopeKind::Component),
+                    ("hint", proto::ScopeKind::Tool),
+                ],
+                true,
+                false,
+            ),
+        ]
+    );
+    let ids: Vec<&str> = (resolved.tree.plots.iter())
+        .map(|plot| plot.plot.id.as_str())
+        .collect();
+    assert_eq!(ids, ["range.lo.panel", "range.hint.panel"]);
 }

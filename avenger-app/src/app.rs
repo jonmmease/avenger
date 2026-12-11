@@ -1270,6 +1270,12 @@ impl<State: Send + Sync + 'static> AvengerApp<State> {
         &self.graphs
     }
 
+    /// Return the scene graph for `name`, or `None` if no scene has that name.
+    pub fn scene(&self, name: &str) -> Option<&Arc<SceneGraph>> {
+        let index = self.slots.iter().position(|slot| slot.name == name)?;
+        self.graphs.get(index)
+    }
+
     /// The window's size.
     pub fn size(&self) -> [f32; 2] {
         self.size

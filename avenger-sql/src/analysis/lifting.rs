@@ -196,6 +196,9 @@ pub(crate) struct Written {
     /// `AVG(weight)`, which the printout of the stages writes, since the column of a stage is
     /// titled by its name.
     pub title: Option<PrintedTitle>,
+    /// The `selection_field` of the channel, which names the column that a select tool's clause
+    /// through it tests.
+    pub selection_field: Option<String>,
 }
 
 /// The value of a channel argument, inside its channel function and `datum` or `value`.
@@ -740,12 +743,18 @@ impl Pass<'_> {
                 .iter()
                 .map(|node| node.syntax().text_range())
                 .collect(),
-            parts: print::parts(&roots, aggregating, library, &|call| {
-                (call.path().and_then(|path| path.names()))
-                    .and_then(|names| self.temp_function(&names))
-                    .filter(|function| function.kind == super::script::Kind::Window)
-                    .map(|function| function.mark_window)
-            }),
+            parts: print::parts(
+                &roots,
+                aggregating,
+                library,
+                &|names| self.imported_builtin_function(names),
+                &|call| {
+                    (call.path().and_then(|path| path.names()))
+                        .and_then(|names| self.temp_function(&names))
+                        .filter(|function| function.kind == super::script::Kind::Window)
+                        .map(|function| function.mark_window)
+                },
+            ),
             position: indices(&partitions.position),
             series: indices(&partitions.series),
             other: indices(&partitions.other),
@@ -757,6 +766,8 @@ impl Pass<'_> {
                 let expr = condition.expr()?;
                 Some((condition.syntax().text_range(), expr.syntax().text_range()))
             }),
+            controls: None,
+            tools: None,
         };
         self.liftings.push(Lifting {
             mark: mark.clone(),

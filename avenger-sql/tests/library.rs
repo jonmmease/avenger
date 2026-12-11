@@ -383,7 +383,13 @@ fn the_label_of_each_form_marks_each_argument() {
                 label.text
             );
             for (arg, range) in form.signature.args.iter().zip(&label.args) {
+                // A target that a call writes starts with its marker.
                 let text = &label.text[range.clone()];
+                let text = if arg.writes {
+                    text.strip_prefix('&').unwrap()
+                } else {
+                    text
+                };
                 assert!(
                     text.starts_with(&arg.param) && !text.ends_with(' '),
                     "{}: {text:?} for {}",
@@ -726,9 +732,10 @@ fn each_standard_module_analyzes_without_errors() {
             "{path}: {:?}",
             analysis.diagnostics
         );
-        // A standard module holds functions only.
+        // Standard modules hold functions or components (including tools), and no constants.
         assert!(
-            (analysis.members.iter()).all(|member| member.kind == MemberKind::Function),
+            (analysis.members.iter())
+                .all(|member| matches!(member.kind, MemberKind::Function | MemberKind::Component)),
             "{path}"
         );
     }

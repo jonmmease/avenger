@@ -172,8 +172,9 @@ async fn the_calls_that_read_a_variable_travel_as_their_declarations() {
     use std::collections::HashMap;
     let text = "DECLARE bins INT64 DEFAULT 10;
 DECLARE label STRING DEFAULT 'Masses';
+IMPORT MODULE avenger.controls.*;
 FROM penguins |> AGGREGATE hconcat(
-  slider(bins, domain => [5, 50], step => 5),
+  slider(&bins, domain => [5, 50], step => 5),
   mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*), title => title(label, font_size => bins)),
 ) AS chart";
     let session = pass::session();
@@ -329,6 +330,79 @@ async fn a_plan_with_group_rows_runs_in_a_baked_session() {
         expected.iter().any(|line| line.contains("[Ax, Ay]")),
         "{expected:#?}"
     );
+}
+
+/// The chart of a subquery in a composition and a mark that reads no column travel with a
+/// baked plan, and build the chart of the session that planned it.
+#[tokio::test]
+async fn a_chart_of_a_subquery_and_a_mark_of_constants_run_in_a_baked_session() {
+    let text = "FROM one_row |> SELECT layer(\
+        (FROM sales |> AGGREGATE mark_symbol(x => m, y => m)), \
+        (FROM sales |> AGGREGATE mark_rule(y => value(0.5)))) AS chart";
+    let session = pass::session();
+    let analysis = pass::analysis(text);
+    assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
+    let query = (analysis
+        .planned_query(&Default::default(), &session, &Overrides::new())
+        .await)
+        .unwrap();
+    let expected = chart(query.dataframe(&session).await.unwrap()).await;
+    let sent = bake_plan(query.plan.clone(), &Default::default(), &session.state()).unwrap();
+    let tables = tables(&sent);
+    let hosts = Hosts::of(session.state().config());
+    let bytes = PlanCodec::new(hosts, tables.clone()).encode(&sent).unwrap();
+    let runner = baked_session().unwrap();
+    let hosts = Hosts::of(runner.state().config());
+    let decoded = PlanCodec::new(hosts, tables)
+        .decode(&bytes, &runner.task_ctx())
+        .unwrap();
+    let ran = chart(DataFrame::new(runner.state(), decoded)).await;
+    assert_eq!(ran, expected);
+    let sizes: Vec<(usize, usize)> = (ran.tables().iter())
+        .map(|table| (table.num_columns(), table.num_rows()))
+        .collect();
+    assert_eq!(sizes, [(1, 4), (0, 4)]);
+}
+
+/// The views of two instances of a component travel with a baked plan, and their marks keep
+/// the identities that the instances qualify.
+#[tokio::test]
+async fn the_views_of_the_instances_of_a_component_run_in_a_baked_session() {
+    // A view of constants, and a view over the rows of the call.
+    let constant = "CREATE TEMP COMPONENT badge(label STRING NOT AGGREGATE) BEGIN \
+        FROM one_row |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => label, id => 'text') AS chart; \
+        END;\n\
+        FROM one_row |> SELECT vconcat(badge('a', id => 'one'), badge('b', id => 'two')) AS chart";
+    let rows = "CREATE TEMP COMPONENT badge(v FLOAT64, label STRING NOT AGGREGATE) BEGIN \
+        FROM GROUP ROWS |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => FORMAT('%s %d', label, COUNT(v)), id => 'text') AS chart; \
+        END;\n\
+        FROM penguins |> AGGREGATE vconcat(badge(body_mass_g, 'a', id => 'one'), badge(flipper_length_mm, 'b', id => 'two')) AS chart";
+    for text in [constant, rows] {
+        let session = pass::session();
+        let analysis = pass::analysis(text);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", pass::errors(text));
+        let query = (analysis
+            .planned_query(&Default::default(), &session, &Overrides::new())
+            .await)
+            .unwrap();
+        let expected = chart(query.dataframe(&session).await.unwrap()).await;
+        let sent = bake_plan(query.plan.clone(), &Default::default(), &session.state()).unwrap();
+        let tables = tables(&sent);
+        let hosts = Hosts::of(session.state().config());
+        let bytes = PlanCodec::new(hosts, tables.clone()).encode(&sent).unwrap();
+        let runner = baked_session().unwrap();
+        let hosts = Hosts::of(runner.state().config());
+        let decoded = PlanCodec::new(hosts, tables)
+            .decode(&bytes, &runner.task_ctx())
+            .unwrap();
+        let ran = chart(DataFrame::new(runner.state(), decoded)).await;
+        assert_eq!(ran, expected, "{text}");
+        let resolved = ran.resolve();
+        let ids: Vec<String> = (resolved.tree.layers.iter())
+            .map(|layer| layer.identity.name())
+            .collect();
+        assert_eq!(ids, ["one.text", "two.text"], "{text}");
+    }
 }
 
 #[tokio::test]

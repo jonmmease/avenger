@@ -414,6 +414,41 @@ async fn a_scalar_composition_composes_the_charts_of_a_row() {
 }
 
 #[tokio::test]
+async fn a_scalar_composition_composes_the_chart_of_a_scalar_subquery() {
+    let a =
+        format!("({PENGUINS} |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm))");
+    for scalar in ["layer", "hconcat", "vconcat"] {
+        assert_eq!(
+            chart(&format!(
+                "FROM ({}) |> SELECT {scalar}({a}, b) AS chart",
+                three()
+            ))
+            .await,
+            chart(&format!(
+                "FROM ({}) |> SELECT {scalar}(a, b) AS chart",
+                three()
+            ))
+            .await,
+            "{scalar}"
+        );
+    }
+    // A subquery that gives no row is a NULL chart, which is no child.
+    let none = format!("({PENGUINS} |> WHERE FALSE |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart GROUP BY species |> SELECT chart)");
+    assert_eq!(
+        chart(&format!(
+            "FROM ({}) |> SELECT hconcat(a, {none}, b) AS chart",
+            three()
+        ))
+        .await,
+        chart(&format!(
+            "FROM ({}) |> SELECT hconcat(a, b) AS chart",
+            three()
+        ))
+        .await,
+    );
+}
+
+#[tokio::test]
 async fn a_null_chart_is_no_child_of_a_scalar_composition() {
     assert_eq!(
         chart(&format!(
@@ -576,5 +611,27 @@ async fn a_role_that_is_empty_or_holds_a_dot_is_an_error_of_its_call() {
             )),
             "{query}: {message}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_mark_call_that_is_not_interactive_sets_its_layers_flag() {
+    for (option, interactive) in [
+        ("", None),
+        (", interactive => TRUE", Some(true)),
+        (", interactive => FALSE", Some(false)),
+    ] {
+        let query = format!(
+            "{PENGUINS} |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm{option}) \
+             AS chart"
+        );
+        let chart = chart(&query).await;
+        let Some(proto::node::Node::Plot(plot)) = &chart.root().node else {
+            panic!("a plot");
+        };
+        let Some(proto::plot::Coord::Cartesian(cartesian)) = &plot.coord else {
+            panic!("a Cartesian plot");
+        };
+        assert_eq!(cartesian.layers[0].interactive, interactive, "{query}");
     }
 }

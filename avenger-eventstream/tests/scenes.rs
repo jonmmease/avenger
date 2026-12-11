@@ -604,10 +604,10 @@ fn presses_in_a_row_count_on() {
     assert_eq!(*counts.lock().unwrap(), [1, 2, 3, 1, 1]);
 }
 
-/// The left click that ends the second press in a row is a double click, and the next press
-/// clicks again.
+/// Every release clicks, and the left click that ends the second press in a row is followed by
+/// a double click, as in a browser, so quick clicks each count.
 #[test]
-fn the_second_press_in_a_row_double_clicks() {
+fn the_second_press_in_a_row_clicks_and_double_clicks() {
     block_on(async {
         let log = Heard::default();
         let types = [SceneGraphEventType::Click, SceneGraphEventType::DoubleClick];
@@ -627,7 +627,7 @@ fn the_second_press_in_a_row_double_clicks() {
             .map(|(_, event, _)| event)
             .collect();
         let (click, double) = (SceneGraphEventType::Click, SceneGraphEventType::DoubleClick);
-        assert_eq!(chart, [click.clone(), double, click]);
+        assert_eq!(chart, [click.clone(), click.clone(), double, click]);
     });
 }
 

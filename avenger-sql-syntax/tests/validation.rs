@@ -183,3 +183,195 @@ fn a_cell_of_a_document_starts_with_its_declares() {
     let script = avenger_sql_syntax::parse(text);
     assert_eq!(script.diagnostics().len(), 2);
 }
+
+#[test]
+fn the_words_of_components_are_names_outside_their_places() {
+    use avenger_sql_syntax::ast::{AstNode, Parameter};
+    use avenger_sql_syntax::SyntaxKind;
+    for text in [
+        "FROM t |> SELECT out, inout, component, tool, begin, `end` AS e",
+        "DECLARE component, tool, begin, out INT64 DEFAULT 0; SET out = begin + component + tool",
+        "CREATE TEMP FUNCTION f(out INT64, inout ARRAY<INT64>, component STRING, tool STRING, begin INT64) AS (1)",
+        "CREATE TEMP FUNCTION f(out ANY TYPE) AS (1)",
+        "CREATE TEMP FUNCTION f(out STRING(10)) AS (1)",
+        "CREATE TEMP TABLE FUNCTION f(out ANY TABLE) AS (FROM out)",
+    ] {
+        let parse = parse(text);
+        assert!(parse.ok(), "{text}: {:#?}", parse.diagnostics());
+        for parameter in nodes(&parse.syntax(), SyntaxKind::PARAMETER) {
+            let parameter = Parameter::cast(parameter).expect("a parameter");
+            assert!(parameter.mode().is_none(), "{text}");
+        }
+    }
+    // A mode before a name that is one of the words of components.
+    let text =
+        "CREATE TEMP COMPONENT component(OUT out INT64, INOUT inout SELECTION, IN begin INT64) \
+        BEGIN DECLARE k INT64 DEFAULT 0; FROM t |> SELECT begin, out; END";
+    let parse = parse(text);
+    assert!(parse.ok(), "{text}: {:#?}", parse.diagnostics());
+    let parameters: Vec<(String, String)> = nodes(&parse.syntax(), SyntaxKind::PARAMETER)
+        .into_iter()
+        .filter_map(Parameter::cast)
+        .map(|p| {
+            let mode = p.mode().map(|m| m.text().to_string()).unwrap_or_default();
+            let name = p
+                .name()
+                .map(|n| n.syntax().text().to_string())
+                .unwrap_or_default();
+            (mode, name)
+        })
+        .collect();
+    assert_eq!(
+        parameters,
+        [("OUT", "out"), ("INOUT", "inout"), ("IN", "begin")]
+            .map(|(m, n)| (m.to_string(), n.to_string()))
+    );
+}
+
+#[test]
+fn create_tool_syntax_validation_and_format() {
+    use avenger_sql_syntax::ast::{AstNode, CreateComponentStmt};
+    use avenger_sql_syntax::{format, indent, parse_data, parse_module, Role, SyntaxKind};
+
+    let script = "CREATE TEMP TOOL annotator(OUT boxes INT64, label STRING NOT AGGREGATE)\n\
+                  BEGIN\n\
+                      DECLARE k INT64 DEFAULT 0;\n\
+                      SET boxes = k;\n\
+                      FROM t |> SELECT label;\n\
+                  END";
+    let parsed = parse(script);
+    assert!(parsed.ok(), "{:#?}", parsed.diagnostics());
+    let stmt = nodes(&parsed.syntax(), SyntaxKind::CREATE_COMPONENT_STMT)
+        .into_iter()
+        .find_map(CreateComponentStmt::cast)
+        .expect("a tool statement");
+    assert!(stmt.is_tool());
+    assert_eq!(
+        stmt.kind_kw().map(|t| t.text().to_string()),
+        Some("TOOL".to_string())
+    );
+
+    let module = "MODULE tools; CREATE PUBLIC TOOL pen(OUT n INT64) BEGIN FROM t; END; \
+                  CREATE PRIVATE TOOL helper() BEGIN FROM t; END";
+    let parsed_mod = parse_module(module);
+    assert!(parsed_mod.ok(), "{:#?}", parsed_mod.diagnostics());
+
+    // Script tool without TEMP is an error naming tools.
+    let bad_script = parse("CREATE TOOL a() BEGIN FROM t; END");
+    assert!(bad_script
+        .diagnostics()
+        .iter()
+        .any(|d| d.message.contains("a chart script shares no tool")));
+
+    // Data script tool is an error naming tools.
+    let bad_data = parse_data("CREATE TEMP TOOL a() BEGIN FROM t; END");
+    assert!(bad_data.diagnostics().iter().any(|d| d
+        .message
+        .contains("a data script draws no chart, so it defines no tool")));
+
+    // Body without a view query is an error naming tools.
+    let bad_body = parse("CREATE TEMP TOOL a() BEGIN SET x = 1; END");
+    assert!(bad_body
+        .diagnostics()
+        .iter()
+        .any(|d| d.message.contains("a tool's body ends with a query")));
+
+    // Formatter uppercases TOOL and indents the body.
+    let formatted = format::format(
+        "create temp tool a(out n int64) begin set n = 1; from t; end;",
+        Role::Script,
+    );
+    assert!(formatted.starts_with("CREATE TEMP TOOL a("), "{formatted}");
+    assert!(formatted.contains("BEGIN\n    SET n = 1;"), "{formatted}");
+
+    // Indentation recognizes CREATE TEMP TOOL ... BEGIN.
+    let text = "CREATE TEMP TOOL a()\nBEGIN\n\nEND";
+    assert_eq!(indent::depth(text, text.find("\n\n").unwrap() + 1), Some(4));
+
+    // A component or tool named `begin` opens only one indent block at its `BEGIN`.
+    for kind in ["COMPONENT", "TOOL"] {
+        let named_begin = format!("CREATE TEMP {kind} begin(x INT64)\nBEGIN\n\nEND");
+        assert_eq!(
+            indent::depth(&named_begin, named_begin.find("\n\n").unwrap() + 1),
+            Some(4),
+            "{named_begin}"
+        );
+    }
+
+    // Tool bodies report tool-specific messages for procedural statements and EXCEPTION.
+    let bad_if = parse("CREATE TEMP TOOL a() BEGIN IF TRUE THEN SET x = 1; END IF; FROM t; END");
+    assert!(
+        bad_if
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("a tool's body has no IF statement")),
+        "{:#?}",
+        bad_if.diagnostics()
+    );
+    let bad_exc =
+        parse("CREATE TEMP TOOL a() BEGIN FROM t; EXCEPTION WHEN ERROR THEN SELECT 1; END");
+    assert!(
+        bad_exc
+            .diagnostics()
+            .iter()
+            .any(|d| d.message.contains("a tool's body has no EXCEPTION")),
+        "{:#?}",
+        bad_exc.diagnostics()
+    );
+
+    // Non-TEMP CREATE TABLE or PUBLIC/PRIVATE CREATE FUNCTION inside a component body emits one
+    // diagnostic rather than both a file-level scope error and a body-level error.
+    let bad_table =
+        parse("CREATE TEMP COMPONENT c() BEGIN CREATE TABLE t AS (FROM u); FROM t; END");
+    assert_eq!(
+        bad_table.diagnostics().len(),
+        1,
+        "{:#?}",
+        bad_table.diagnostics()
+    );
+    let bad_fn = parse_module(
+        "MODULE m; CREATE PUBLIC COMPONENT c() BEGIN CREATE PUBLIC FUNCTION f() AS (1); FROM t; END",
+    );
+    assert_eq!(bad_fn.diagnostics().len(), 1, "{:#?}", bad_fn.diagnostics());
+}
+
+#[test]
+fn parameter_reads_rows_matches_in_row_parameters() {
+    use avenger_sql_syntax::ast::{AstNode, Parameter};
+    use avenger_sql_syntax::SyntaxKind;
+
+    let parsed = parse(
+        "CREATE TEMP COMPONENT c(\
+            a INT64, \
+            IN b INT64, \
+            IN c INT64 NOT AGGREGATE, \
+            d INT64 NOT AGGREGATE, \
+            IN s SELECTION, \
+            OUT o INT64, \
+            INOUT io INT64\
+        ) BEGIN FROM t; END",
+    );
+    assert!(parsed.ok(), "{:#?}", parsed.diagnostics());
+    let flags: Vec<(String, bool)> = nodes(&parsed.syntax(), SyntaxKind::PARAMETER)
+        .into_iter()
+        .filter_map(Parameter::cast)
+        .map(|p| {
+            (
+                p.name().unwrap().syntax().text().to_string(),
+                p.reads_rows(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        vec![
+            ("a".into(), true),
+            ("b".into(), true),
+            ("c".into(), false),
+            ("d".into(), false),
+            ("s".into(), false),
+            ("o".into(), false),
+            ("io".into(), false),
+        ]
+    );
+}

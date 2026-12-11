@@ -263,6 +263,7 @@ pub fn completion_kind(kind: CompletionKind) -> CompletionItemKind {
         CompletionKind::Window => CompletionItemKind::VARIABLE,
         CompletionKind::File => CompletionItemKind::FILE,
         CompletionKind::Folder => CompletionItemKind::FOLDER,
+        CompletionKind::Module => CompletionItemKind::MODULE,
     }
 }
 
@@ -272,6 +273,7 @@ pub fn symbol_kind(kind: SymbolKind) -> LspSymbolKind {
         SymbolKind::Table | SymbolKind::View => LspSymbolKind::CLASS,
         SymbolKind::Schema | SymbolKind::Module => LspSymbolKind::NAMESPACE,
         SymbolKind::Function => LspSymbolKind::FUNCTION,
+        SymbolKind::Component => LspSymbolKind::INTERFACE,
         SymbolKind::Query => LspSymbolKind::OBJECT,
         SymbolKind::Operator => LspSymbolKind::OPERATOR,
     }
@@ -298,7 +300,10 @@ pub const TOKEN_TYPES: [SemanticTokenType; 12] = [
 pub const NAMESPACE: SemanticTokenType = SemanticTokenType::NAMESPACE;
 
 /// The token modifiers, in the order of their bits.
-pub const TOKEN_MODIFIERS: [SemanticTokenModifier; 1] = [SemanticTokenModifier::DECLARATION];
+pub const TOKEN_MODIFIERS: [SemanticTokenModifier; 2] = [
+    SemanticTokenModifier::DECLARATION,
+    SemanticTokenModifier::MODIFICATION,
+];
 
 /// The index of the token type of `highlight` in the legend, which is [`TOKEN_TYPES`] and then
 /// [`NAMESPACE`], or `None` for punctuation and Typst markup, which have no tokens.

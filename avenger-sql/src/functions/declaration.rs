@@ -276,6 +276,10 @@ fn bind(spec: &'static Mark, call: AggregateFunction, context: &SimplifyContext)
         fields.push(data_field(&column, &key, schema)?);
         data.push(column);
     }
+    // A mark whose channels read no column takes a constant, whose rows count its instances.
+    if fields.is_empty() {
+        data.push(datafusion::logical_expr::lit(true));
+    }
     let coord = constants(name, "`coord`", coord.into_iter().collect())?;
     if let Some(coord) = coord.into_iter().next().flatten() {
         mark.coord(&coord).map_err(failed)?;

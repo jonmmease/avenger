@@ -441,9 +441,9 @@ impl ChartQuery {
         // values that it computes. The variable of a widget is a variable of the graph,
         // whose placeholder a plan holds when `reads` tells that the plans read it, and whose
         // first value otherwise, as the target of its widgets. A statement on a schedule is the
-        // value that the graph holds. A value that reads a variable of the graph, the events, or
-        // the rows of a table with a schedule changes with them, and every other value is a
-        // constant.
+        // value that the graph holds. A `DEFAULT` is computed once, so its value is the constant
+        // that the run bound. A `SET` that reads a variable of the graph, the events, or the rows
+        // of a table with a schedule changes with them, and every other value is a constant.
         let walk = |planned: &[PlannedVariable],
                     reads: &dyn Fn(&str) -> bool,
                     variables: &mut Vec<ChartVariable>|
@@ -481,6 +481,10 @@ impl ChartQuery {
                         false => Bound::Value(value),
                     };
                     bound.insert(variable.id.clone(), held);
+                    continue;
+                }
+                if variable.default {
+                    bound.insert(variable.id.clone(), Bound::Value(variable.value.clone()));
                     continue;
                 }
                 let placeholder = statement_placeholder(name, statement);

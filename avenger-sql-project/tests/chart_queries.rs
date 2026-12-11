@@ -331,8 +331,9 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
     let text = "DECLARE least INT64 DEFAULT 0;\n\
                 DECLARE twice INT64;\n\
                 DECLARE other INT64 DEFAULT 0;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 SET twice = least * 2;\n\
-                FROM host |> AGGREGATE slider(least, domain => [0, 5]) AS controls;\n\
+                FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
                 |> WHERE total >= twice + other |> ORDER BY k";
     let rows = |values: Overrides| {
@@ -377,6 +378,49 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
     // A value of another type than the variable is no value of the run, and not a cast of it.
     let wrong = Overrides::from([("least".to_string(), ScalarValue::Float64(Some(2.5)))]);
     assert_eq!(ran(wrong).await, all);
+}
+
+/// A `DEFAULT` is computed once, when the script opens, so a `DEFAULT` that reads the variable
+/// of a widget keeps the value from the widget's first value when the widget moves, in a run of
+/// the live graph.
+#[tokio::test]
+async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE least INT64 DEFAULT 0;\n\
+                DECLARE twice INT64 DEFAULT least * 2;\n\
+                IMPORT MODULE avenger.controls.*;\n\
+                FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
+                FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
+                |> WHERE total >= twice |> ORDER BY k";
+    let all = collected(&project, text, &Overrides::new()).await;
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let moved = Overrides::from([("least".to_string(), ScalarValue::Int64(Some(2)))]);
+    let ran = (graph
+        .run(&Default::default(), &graph_values(&moved), None)
+        .await)
+        .unwrap();
+    assert_eq!(pretty_format_batches(&ran[0]).unwrap().to_string(), all);
+}
+
+#[tokio::test]
+async fn a_mark_of_constants_draws_the_rows_of_a_run_of_the_graph() {
+    let (_root, project, _) = project().await;
+    let text = "DECLARE least INT64 DEFAULT 0;\n\
+                IMPORT MODULE avenger.controls.*;\n\
+                FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
+                FROM host |> WHERE v >= least \
+                |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5)) AS chart";
+    let moved = Overrides::from([("least".to_string(), ScalarValue::Int64(Some(2)))]);
+    let direct = collected(&project, text, &moved).await;
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let graph = query.chart_graph().unwrap();
+    let ran = (graph
+        .run(&Default::default(), &graph_values(&moved), None)
+        .await)
+        .unwrap();
+    assert_eq!(pretty_format_batches(&ran[0]).unwrap().to_string(), direct);
+    assert_ne!(direct, collected(&project, text, &Overrides::new()).await);
 }
 
 /// The rows of the chart script `text` with `overrides`, collected from its frame, as a table.
@@ -773,44 +817,44 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "range_slider",
         "FROM events |> WHERE selected(brush, exclude => 'values') \
-         |> AGGREGATE range_slider(brush, v, nice => TRUE, id => 'values') AS chart",
+         |> AGGREGATE range_slider(&brush, v, nice => TRUE, id => 'values') AS chart",
         true,
     ),
     (
         "slider",
         "FROM events |> WHERE selected(brush, exclude => 'value') \
-         |> AGGREGATE slider(brush, v, step => 1, readout => '%d', id => 'value') AS chart",
+         |> AGGREGATE slider(&brush, v, step => 1, readout => '%d', id => 'value') AS chart",
         true,
     ),
     (
         "checkboxes",
         "FROM events |> WHERE selected(brush, exclude => 'kinds') \
-         |> AGGREGATE checkboxes(brush, k, sort => 'descending', id => 'kinds') AS chart",
+         |> AGGREGATE checkboxes(&brush, k, sort => 'descending', id => 'kinds') AS chart",
         true,
     ),
     (
         "radio",
         "FROM events |> WHERE selected(brush, exclude => 'kind') \
-         |> AGGREGATE radio(brush, k, clear_label => 'All', id => 'kind') AS chart",
+         |> AGGREGATE radio(&brush, k, clear_label => 'All', id => 'kind') AS chart",
         true,
     ),
     (
         "checkbox",
         "FROM events |> WHERE selected(brush, exclude => 'a') \
-         |> AGGREGATE checkbox(brush, k, value => 'a', title => 'Only a', id => 'a') AS chart",
+         |> AGGREGATE checkbox(&brush, k, value => 'a', title => 'Only a', id => 'a') AS chart",
         false,
     ),
     (
         "a widget of a layer",
         "FROM events |> WHERE brush |> AGGREGATE layer(mark_bar(x => k, y => SUM(v)), \
-         range_slider(brush, v, domain => [0, 10], id => 'values')) AS chart",
+         controls => [range_slider(&brush, v, domain => [0, 10], id => 'values')]) AS chart",
         false,
     ),
     (
         "a panel of widgets",
         "FROM events |> WHERE selected(brush, exclude => ['values', 'kinds']) \
-         |> AGGREGATE vconcat(range_slider(brush, v, id => 'values'), \
-         checkboxes(brush, k, id => 'kinds')) AS chart",
+         |> AGGREGATE vconcat(range_slider(&brush, v, id => 'values'), \
+         checkboxes(&brush, k, id => 'kinds')) AS chart",
         true,
     ),
     // The widgets of variables, whose calls travel as their declarations, since a run binds
@@ -818,32 +862,32 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
     (
         "slider of a variable",
         "DECLARE least INT64 DEFAULT 2;\n\
-         FROM events |> WHERE brush |> AGGREGATE slider(least, v) AS chart",
+         FROM events |> WHERE brush |> AGGREGATE slider(&least, v) AS chart",
         true,
     ),
     (
         "range_slider of a variable",
         "DECLARE span STRUCT<low INT64, high INT64> DEFAULT STRUCT(2 AS low, 5 AS high);\n\
-         FROM events |> WHERE brush |> AGGREGATE range_slider(span, v, nice => TRUE) AS chart",
+         FROM events |> WHERE brush |> AGGREGATE range_slider(&span, v, nice => TRUE) AS chart",
         true,
     ),
     (
         "radio of a variable",
         "DECLARE pick STRING DEFAULT 'a';\n\
-         FROM events |> WHERE brush |> AGGREGATE radio(pick, k, clear_label => 'All') AS chart",
+         FROM events |> WHERE brush |> AGGREGATE radio(&pick, k, clear_label => 'All') AS chart",
         true,
     ),
     (
         "checkboxes of a variable",
         "DECLARE kinds ARRAY<STRING> DEFAULT ['a', 'b'];\n\
-         FROM events |> WHERE brush |> AGGREGATE checkboxes(kinds, k) AS chart",
+         FROM events |> WHERE brush |> AGGREGATE checkboxes(&kinds, k) AS chart",
         true,
     ),
     (
         "checkbox of a variable",
         "DECLARE every BOOL DEFAULT TRUE;\n\
          FROM events |> WHERE brush \
-         |> AGGREGATE hconcat(checkbox(every, title => 'Every row'), \
+         |> AGGREGATE hconcat(checkbox(&every, title => 'Every row'), \
          mark_bar(x => k, y => SUM(v))) AS chart",
         true,
     ),
@@ -852,7 +896,7 @@ const WIDGET_SURVEY: &[(&str, &str, bool)] = &[
         "DECLARE bins INT64 DEFAULT 4;\n\
          FROM events |> WHERE brush \
          |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-         slider(bins, domain => [2, 10], step => 2)) AS chart",
+         controls => [slider(&bins, domain => [2, 10], step => 2)]) AS chart",
         true,
     ),
 ];
@@ -866,8 +910,9 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
     use avenger_selection::{Clause, Condition};
     let (_root, project) = one_partition().await;
     let widget = "DECLARE brush SELECTION;\n\
+                  IMPORT MODULE avenger.controls.*;\n\
                   FROM events |> WHERE selected(brush, exclude => 'values') \
-                  |> AGGREGATE range_slider(brush, v, id => 'values') AS chart";
+                  |> AGGREGATE range_slider(&brush, v, id => 'values') AS chart";
     let bars = "DECLARE brush SELECTION;\n\
                 FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let widget = project.run_chart(CHART, widget).await.unwrap();
@@ -910,8 +955,9 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
 async fn a_graph_s_file_builds_the_charts_of_each_function() {
     let (_root, project) = one_partition().await;
     let brusher = "DECLARE brush SELECTION;\n\
+                   IMPORT MODULE avenger.tools.*;\n\
                    FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
-                   tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+                   tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
     let mut wrong = Vec::new();
     for (name, pipes) in SURVEY {
@@ -926,14 +972,18 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
         let cells = |default: &str| {
             let declare = format!("DECLARE least INT64 DEFAULT {default};");
             vec![
-                format!("{declare}\nFROM events |> AGGREGATE slider(least, v) AS controls"),
+                format!("{declare}\nIMPORT MODULE avenger.controls.*;\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
                 format!("{declare}\nFROM events |> WHERE v >= least {pipes}"),
             ]
         };
         wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", cells).await);
     }
     for (name, text, fits) in WIDGET_SURVEY {
-        let text = format!("DECLARE brush SELECTION;\n{text}");
+        let text = if let Some((decls, rest)) = text.rsplit_once(";\n") {
+            format!("DECLARE brush SELECTION;\n{decls};\nIMPORT MODULE avenger.controls.*;\n{rest}")
+        } else {
+            format!("DECLARE brush SELECTION;\nIMPORT MODULE avenger.controls.*;\n{text}")
+        };
         let query = project.run_chart(CHART, &text).await.unwrap();
         match file_charts(&brusher, &query).await {
             // A widget that fits its domain to the brushed rows builds another chart for them.
@@ -985,8 +1035,9 @@ const SUBQUERIES: &[(&str, &str)] = &[
 async fn a_graph_s_file_follows_a_brush_beside_a_subquery() {
     let (_root, project) = one_partition().await;
     let brusher = "DECLARE brush SELECTION;\n\
+                   IMPORT MODULE avenger.tools.*;\n\
                    FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
-                   tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+                   tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
     let mut wrong = Vec::new();
     for (name, filter) in SUBQUERIES {
@@ -1066,7 +1117,8 @@ async fn a_named_constant_of_a_mark_that_reads_a_variable_builds_a_graph() {
 async fn the_widget_of_a_variable_builds_a_graph() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE bins INT64 DEFAULT 10;\n\
-                FROM host |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls";
+                IMPORT MODULE avenger.controls.*;\n\
+                FROM host |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls";
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
     let ran = graph
@@ -1084,7 +1136,8 @@ async fn the_widget_of_a_variable_builds_a_graph() {
 async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
     let (_root, project) = one_partition().await;
     let slider = "DECLARE bins INT64 DEFAULT 10;\n\
-                  FROM host |> AGGREGATE slider(bins, domain => [5, 50], step => 5) AS controls";
+                  IMPORT MODULE avenger.controls.*;\n\
+                  FROM host |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls";
     let bars = "FROM host |> WHERE v <= bins |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let twice = |factor: i64| {
         format!(
@@ -1166,7 +1219,8 @@ fn initial(bytes: &[u8], name: &str) -> String {
 /// beside a copy of the widget in one query.
 const FOLLOWING: [&str; 5] = [
     "DECLARE bins INT64 DEFAULT 4;\n\
-     FROM events |> AGGREGATE slider(bins, domain => [2, 10], step => 2, id => 'bins') AS controls",
+     IMPORT MODULE avenger.controls.*;\n\
+     FROM events |> AGGREGATE slider(&bins, domain => [2, 10], step => 2, id => 'bins') AS controls",
     "DECLARE bins INT64 DEFAULT 4;\n\
      FROM events |> WHERE v <= bins \
      |> AGGREGATE mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)) AS chart",
@@ -1179,8 +1233,9 @@ const FOLLOWING: [&str; 5] = [
      SET label = CONCAT('Up to ', CAST(bins AS STRING));\n\
      FROM events |> AGGREGATE mark_bar(x => k, y => SUM(v), title => label) AS chart",
     "DECLARE bins INT64 DEFAULT 4;\n\
+     IMPORT MODULE avenger.controls.*;\n\
      FROM events |> AGGREGATE hconcat(\
-     slider(bins, domain => [2, 10], step => 2, id => 'bins'), \
+     slider(&bins, domain => [2, 10], step => 2, id => 'bins'), \
      mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart",
 ];
 
@@ -1253,7 +1308,8 @@ async fn a_recursion_follows_the_variable_of_its_widget() {
     let (_root, project) = one_partition().await;
     let texts = [
         "DECLARE most INT64 DEFAULT 2;\n\
-         FROM events |> AGGREGATE slider(most, domain => [0, 5], step => 1, id => 'most') AS controls",
+         IMPORT MODULE avenger.controls.*;\n\
+         FROM events |> AGGREGATE slider(&most, domain => [0, 5], step => 1, id => 'most') AS controls",
         "DECLARE most INT64 DEFAULT 2;\n\
          FROM events |> WHERE v = 1 |> SELECT v \
          |> RECURSIVE UNION ALL WITH DEPTH MAX most \
@@ -1344,8 +1400,9 @@ async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
     let (_root, project) = one_partition().await;
     let widget = "DECLARE other INT64 DEFAULT 1;\n\
                   DECLARE most INT64 DEFAULT 4;\n\
+                  IMPORT MODULE avenger.controls.*;\n\
                   FROM events |> WHERE v >= other \
-                  |> AGGREGATE slider(most, domain => [1, 6], step => 1) AS controls";
+                  |> AGGREGATE slider(&most, domain => [1, 6], step => 1) AS controls";
     let chart = "DECLARE most INT64 DEFAULT 4;\n\
                  FROM events |> WHERE v <= most |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let most =
@@ -1382,28 +1439,28 @@ const KINDS: &[(&str, &str, &str, &str, &str)] = &[
         "DECLARE least INT64{};",
         " DEFAULT 2",
         " DEFAULT 5",
-        "slider(least, v)",
+        "slider(&least, v)",
         "|> WHERE v >= least",
     ),
     (
         "DECLARE share FLOAT64{};",
         " DEFAULT 0.25",
         " DEFAULT 0.75",
-        "slider(share, domain => [0, 1])",
+        "slider(&share, domain => [0, 1])",
         "|> WHERE v >= share * 6",
     ),
     (
         "DECLARE since DATE{};",
         " DEFAULT DATE '2024-02-01'",
         " DEFAULT DATE '2024-04-01'",
-        "slider(since, d)",
+        "slider(&since, d)",
         "|> WHERE d >= since",
     ),
     (
         "DECLARE moment TIMESTAMP{};",
         " DEFAULT TIMESTAMP '2024-02-01 00:00:00+00'",
         " DEFAULT TIMESTAMP '2024-04-01 00:00:00+00'",
-        "slider(moment, domain => [TIMESTAMP '2024-01-01 00:00:00+00', \
+        "slider(&moment, domain => [TIMESTAMP '2024-01-01 00:00:00+00', \
          TIMESTAMP '2024-05-01 00:00:00+00'])",
         "|> WHERE TIMESTAMP(d) >= moment",
     ),
@@ -1411,35 +1468,35 @@ const KINDS: &[(&str, &str, &str, &str, &str)] = &[
         "DECLARE span STRUCT<low INT64, high INT64>{};",
         " DEFAULT STRUCT(2 AS low, 5 AS high)",
         " DEFAULT STRUCT(4 AS low, 6 AS high)",
-        "range_slider(span, v)",
+        "range_slider(&span, v)",
         "|> WHERE v BETWEEN span.low AND span.high",
     ),
     (
         "DECLARE pick STRING{};",
         " DEFAULT 'a'",
         " DEFAULT 'b'",
-        "radio(pick, k)",
+        "radio(&pick, k)",
         "|> WHERE pick IS NULL OR k = pick",
     ),
     (
         "DECLARE pick STRING{};",
         " DEFAULT 'a'",
         "",
-        "radio(pick, k, clear_label => 'All')",
+        "radio(&pick, k, clear_label => 'All')",
         "|> WHERE pick IS NULL OR k = pick",
     ),
     (
         "DECLARE kinds ARRAY<STRING>{};",
         " DEFAULT ['a', 'b']",
         " DEFAULT ['c']",
-        "checkboxes(kinds, k)",
+        "checkboxes(&kinds, k)",
         "|> WHERE k IN UNNEST(kinds)",
     ),
     (
         "DECLARE every BOOL{};",
         " DEFAULT TRUE",
         " DEFAULT FALSE",
-        "checkbox(every)",
+        "checkbox(&every)",
         "|> WHERE every OR v > 3",
     ),
 ];
@@ -1457,7 +1514,7 @@ async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
         let cells = |default: &str| {
             let declare = declare.replace("{}", default);
             [
-                format!("{declare}\nFROM events |> AGGREGATE {widget} AS controls"),
+                format!("{declare}\nIMPORT MODULE avenger.controls.*;\nFROM events |> AGGREGATE {widget} AS controls"),
                 format!(
                     "{declare}\nFROM events {pipes} \
                      |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
@@ -1534,7 +1591,7 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
     let again = "SET twice = twice + 1;\n";
     let bars = "|> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let texts = [
-        format!("{bins}FROM events |> AGGREGATE slider(bins, domain => [2, 10]) AS controls"),
+        format!("{bins}IMPORT MODULE avenger.controls.*;\nFROM events |> AGGREGATE slider(&bins, domain => [2, 10]) AS controls"),
         format!("{bins}{twice}{most}FROM events |> WHERE v <= twice - 5 AND v <= most {bars}"),
         format!("{bins}{twice}FROM events |> WHERE v < twice - 4 {bars}"),
         format!("{bins}{most}FROM events |> WHERE v >= most - 2 {bars}"),
@@ -1609,13 +1666,15 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
     use avenger_query_graph::chart_graph::ChartGraph;
     let (_root, project) = one_partition().await;
     let brusher = "DECLARE brush SELECTION;\n\
+                   IMPORT MODULE avenger.tools.*;\n\
                    FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
-                   tools => [select(brush, type => interval(channels => ['x']))]) AS chart";
+                   tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
     let text = "DECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 4;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 FROM events |> WHERE brush \
                 |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
-                slider(bins, domain => [2, 10], step => 2)) AS chart";
+                controls => [slider(&bins, domain => [2, 10], step => 2)]) AS chart";
     let query = project.run_chart(CHART, text).await.unwrap();
     let session = avenger_sql::bake::baked_session().unwrap();
     for bake in 0..2 {
@@ -1644,8 +1703,9 @@ async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
     let cell = |default: i64| {
         format!(
             "DECLARE bins INT64 DEFAULT {default};\n\
+             IMPORT MODULE avenger.controls.*;\n\
              FROM events |> AGGREGATE hconcat(\
-             slider(bins, domain => [1, 6], step => 1), \
+             slider(&bins, domain => [1, 6], step => 1), \
              mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart"
         )
     };
@@ -1692,35 +1752,35 @@ const PLACES: &[Place] = &[
         "WHERE",
         "DECLARE least FLOAT64",
         ["5", "18"],
-        "slider(least, km)",
+        "slider(&least, km)",
         "FROM trips |> WHERE km >= least |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "a channel",
         "DECLARE least FLOAT64",
         ["5", "18"],
-        "slider(least, km)",
+        "slider(&least, km)",
         "FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNTIF(km >= least) ORDER BY MIN(name)) AS chart",
     ),
     (
         "bin, maxbins",
         "DECLARE bins INT64",
         ["4", "9"],
-        "slider(bins, domain => [2, 12], step => 1)",
+        "slider(&bins, domain => [2, 12], step => 1)",
         "FROM trips |> AGGREGATE mark_bar(x => bin(km, maxbins => bins), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "bin, step",
         "DECLARE width FLOAT64",
         ["10", "4"],
-        "slider(width, domain => [1, 20])",
+        "slider(&width, domain => [1, 20])",
         "FROM trips |> AGGREGATE mark_bar(x => bin(km, step => width), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "timeunit, unit",
         "DECLARE unit STRING",
         ["'month'", "'week'"],
-        "radio(unit, domain => ['month', 'week'])",
+        "radio(&unit, domain => ['month', 'week'])",
         "FROM trips |> AGGREGATE mark_bar(\
          x => timeunit(CAST(day AS DATE), unit => unit), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1728,14 +1788,14 @@ const PLACES: &[Place] = &[
         "lump, n",
         "DECLARE top INT64",
         ["1", "3"],
-        "slider(top, domain => [1, 4], step => 1)",
+        "slider(&top, domain => [1, 4], step => 1)",
         "FROM trips |> AGGREGATE mark_bar(x => lump(zone, n => top), y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
     (
         "stack, offset",
         "DECLARE offset STRING",
         ["'zero'", "'normalize'"],
-        "radio(offset, domain => ['zero', 'normalize'])",
+        "radio(&offset, domain => ['zero', 'normalize'])",
         "FROM trips |> AGGREGATE mark_bar(\
          x => kind, y => stack(COUNT(*), offset => offset), fill => zone ORDER BY MIN(name)) AS chart",
     ),
@@ -1743,7 +1803,7 @@ const PLACES: &[Place] = &[
         "impute, value",
         "DECLARE gap INT64",
         ["0", "5"],
-        "slider(gap, domain => [0, 9], step => 1)",
+        "slider(&gap, domain => [0, 9], step => 1)",
         "FROM trips |> AGGREGATE COUNT(*) AS n GROUP BY kind, zone \
          |> CALL impute(zone, [kind], n, value => gap) \
          |> AGGREGATE mark_bar(x => zone, y => SUM(n), fill => kind ORDER BY zone, kind) AS chart",
@@ -1752,7 +1812,7 @@ const PLACES: &[Place] = &[
         "LIMIT",
         "DECLARE top INT64",
         ["5", "12"],
-        "slider(top, domain => [1, 20], step => 1)",
+        "slider(&top, domain => [1, 20], step => 1)",
         "FROM trips |> ORDER BY km DESC, name |> LIMIT top \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1760,7 +1820,7 @@ const PLACES: &[Place] = &[
         "OFFSET",
         "DECLARE skip INT64",
         ["0", "20"],
-        "slider(skip, domain => [0, 40], step => 10)",
+        "slider(&skip, domain => [0, 40], step => 10)",
         "FROM trips |> ORDER BY km DESC, name |> LIMIT 15 OFFSET skip \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1768,14 +1828,14 @@ const PLACES: &[Place] = &[
         "a named constant of a mark",
         "DECLARE label STRING",
         ["'First'", "'Second'"],
-        "radio(label, domain => ['First', 'Second'])",
+        "radio(&label, domain => ['First', 'Second'])",
         "FROM trips |> AGGREGATE mark_bar(x => zone, y => COUNT(*), title => label ORDER BY MIN(name)) AS chart",
     ),
     (
         "an option of a constructor",
         "DECLARE size INT64",
         ["12", "20"],
-        "slider(size, domain => [8, 24], step => 1)",
+        "slider(&size, domain => [8, 24], step => 1)",
         "FROM trips |> AGGREGATE mark_bar(\
          x => zone, y => COUNT(*), title => title('Trips', font_size => size) ORDER BY MIN(name)) AS chart",
     ),
@@ -1783,7 +1843,7 @@ const PLACES: &[Place] = &[
         "a SET that reads the variable",
         "DECLARE twice FLOAT64;\nDECLARE least FLOAT64",
         ["3", "9"],
-        "slider(least, km)",
+        "slider(&least, km)",
         "SET twice = least * 2;\n\
          FROM trips |> WHERE km >= twice |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1791,7 +1851,7 @@ const PLACES: &[Place] = &[
         "a subquery",
         "DECLARE least FLOAT64",
         ["5", "24"],
-        "slider(least, km)",
+        "slider(&least, km)",
         "FROM trips |> WHERE zone IN (FROM trips |> WHERE km >= least |> SELECT zone) \
          OR kind = 'ferry' |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1799,7 +1859,7 @@ const PLACES: &[Place] = &[
         "the values of a range slider",
         "DECLARE span STRUCT<low FLOAT64, high FLOAT64>",
         ["(2, 20)", "(10, 14)"],
-        "range_slider(span, km)",
+        "range_slider(&span, km)",
         "FROM trips |> WHERE km BETWEEN span.low AND span.high \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1807,7 +1867,7 @@ const PLACES: &[Place] = &[
         "the items of a check box list",
         "DECLARE kinds ARRAY<STRING>",
         ["['bus', 'tram', 'ferry']", "['ferry']"],
-        "checkboxes(kinds, kind)",
+        "checkboxes(&kinds, kind)",
         "FROM trips |> WHERE kind IN UNNEST(kinds) \
          |> AGGREGATE mark_bar(x => zone, y => COUNT(*) ORDER BY MIN(name)) AS chart",
     ),
@@ -1815,7 +1875,7 @@ const PLACES: &[Place] = &[
         "a check box, in a column that a mark reads",
         "DECLARE split BOOL",
         ["TRUE", "FALSE"],
-        "checkbox(split)",
+        "checkbox(&split)",
         "FROM trips |> EXTEND IF(split, zone, 'every zone') AS color \
          |> AGGREGATE mark_bar(x => kind, y => stack(COUNT(*)), fill => color ORDER BY MIN(name)) AS chart",
     ),
@@ -1949,7 +2009,9 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
     let mut wrong = Vec::new();
     for place in PLACES {
         let (_, declare, _, widget, chart) = place;
-        let controls = format!("FROM trips |> AGGREGATE {widget} AS controls");
+        let controls = format!(
+            "IMPORT MODULE avenger.controls.*;\nFROM trips |> AGGREGATE {widget} AS controls"
+        );
         let before = |default: &str| {
             let declare = format!("{declare} DEFAULT {default};");
             vec![
@@ -1970,7 +2032,7 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
             let beside = |default: &str| {
                 let (head, mark) = &mark;
                 vec![format!(
-                    "{declare} DEFAULT {default};\n{head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
+                    "{declare} DEFAULT {default};\nIMPORT MODULE avenger.controls.*;\n{head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
                 )]
             };
             let differences =
@@ -2129,12 +2191,13 @@ async fn widget_id(query: &ChartQuery) -> String {
 async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     let (_root, project, _) = project().await;
     let text = "DECLARE f SELECTION;\n\
-                FROM events |> AGGREGATE range_slider(f, v) AS first;\n\
-                FROM events |> AGGREGATE range_slider(f, v) AS second";
+                IMPORT MODULE avenger.controls.*;\n\
+                FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
+                FROM events |> AGGREGATE range_slider(&f, v) AS second";
     let first = run_part(
         &project,
         text,
-        "FROM events |> AGGREGATE range_slider(f, v) AS first",
+        "FROM events |> AGGREGATE range_slider(&f, v) AS first",
     );
     assert_eq!(widget_id(&first.await.unwrap()).await, "range_slider_1");
     let second = project.run_chart(CHART, text).await.unwrap();
@@ -2142,8 +2205,9 @@ async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     // A text of its own that a host cuts from a script after a statement, as a debugger's
     // stage is, holds every earlier call, so its ids are those of the script.
     let cut = "DECLARE f SELECTION;\n\
-               FROM events |> AGGREGATE range_slider(f, v) AS first;\n\
-               CREATE TEMP TABLE second AS (FROM events |> AGGREGATE range_slider(f, v) AS c);\n\
+               IMPORT MODULE avenger.controls.*;\n\
+               FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
+               CREATE TEMP TABLE second AS (FROM events |> AGGREGATE range_slider(&f, v) AS c);\n\
                FROM second";
     let table = project.run_chart("<part>", cut).await.unwrap();
     assert_eq!(widget_id(&table).await, "range_slider_2");
@@ -2327,9 +2391,11 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
     let text = "DECLARE brush SELECTION;\n\
                 DECLARE top INT64 DEFAULT 3;\n\
                 DECLARE floor INT64 DEFAULT 1;\n\
-                FROM events |> AGGREGATE slider(top, domain => [1, 5]) AS controls;\n\
+                IMPORT MODULE avenger.tools.*;\n\
+                IMPORT MODULE avenger.controls.*;\n\
+                FROM events |> AGGREGATE slider(&top, domain => [1, 5]) AS controls;\n\
                 FROM events |> WHERE v <= top |> AGGREGATE mark_symbol(x => v, y => k, \
-                tools => [select(brush, type => interval(channels => ['x']))]) AS points;\n\
+                tools => [select(&brush, type => interval(channels => ['x']))]) AS points;\n\
                 FROM events |> WHERE brush |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS bars;\n\
                 FROM events |> WHERE brush |> ORDER BY v;\n\
                 FROM events |> WHERE v >= floor |> ORDER BY v;\n\
@@ -2366,13 +2432,14 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
 
     // Two copies of one widget change each other, and each changes the readers of its variable.
     let text = "DECLARE top INT64 DEFAULT 3;\n\
-                FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS first;\n\
-                FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS second;\n\
+                IMPORT MODULE avenger.controls.*;\n\
+                FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS first;\n\
+                FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS second;\n\
                 FROM events |> WHERE v <= top |> ORDER BY v;\n\
                 FROM events |> WHERE v > top |> ORDER BY v";
     let queries = [
-        "FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS first",
-        "FROM events |> AGGREGATE slider(top, domain => [1, 5], id => 'top') AS second",
+        "FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS first",
+        "FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS second",
         "FROM events |> WHERE v <= top",
         "FROM events |> WHERE v > top",
     ];
@@ -2447,7 +2514,7 @@ async fn the_charts_of_an_if_follow_the_variable_of_a_widget() {
         let cells = |default: &str| {
             let declare = format!("DECLARE least INT64 DEFAULT {default};");
             vec![
-                format!("{declare}\nFROM events |> AGGREGATE slider(least, v) AS controls"),
+                format!("{declare}\nIMPORT MODULE avenger.controls.*;\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
                 format!("{declare}\n{pipes} |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"),
             ]
         };
@@ -2489,6 +2556,570 @@ fn clicks(keys: &[&str]) -> Vec<RecordBatch> {
 async fn first_chart(graph: &avenger_query_graph::chart_graph::ChartGraph) -> Vec<u8> {
     let (clauses, values) = (Default::default(), Default::default());
     chart_bytes(&graph.run(&clauses, &values, None).await.unwrap()[0])
+}
+
+/// Frames of `count` clicks on the mark `mark`, each after a move, as a host captures them.
+fn clicks_on(mark: &str, count: usize) -> Vec<RecordBatch> {
+    use avenger_chart::events::{frame, types, Event};
+    let event = |at: usize, ty: &str, on: bool| Event {
+        ts: at as i64 * 16_667,
+        ty: ty.to_string(),
+        px: Some(10.0),
+        py: Some(10.0),
+        mark_id: on.then(|| mark.to_string()),
+        instance: on.then_some(0),
+        plot_marks: vec![Some(mark.to_string())],
+        ..Event::default()
+    };
+    let mut frames = Vec::new();
+    for at in 0..count {
+        frames.push(frame(&[event(2 * at, types::CURSOR_MOVED, false)]));
+        frames.push(frame(&[
+            event(2 * at + 1, types::MOUSE_DOWN, true),
+            event(2 * at + 1, types::MOUSE_UP, true),
+            event(2 * at + 1, types::CLICK, true),
+        ]));
+    }
+    frames
+}
+
+/// An instance of a component whose body counts the clicks on its button into its target
+/// follows the frames that a host pushes to the live graph: the count of its view, and a chart
+/// that reads the target, change with each click, and no plan reads every event again.
+#[tokio::test]
+async fn an_instance_of_a_component_counts_the_clicks_on_its_button_in_a_live_graph() {
+    let text = "DECLARE clicks INT64;
+CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT n_clicks AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING)),
+    ) AS chart;
+END;
+FROM host
+|> WHERE v <= IFNULL(clicks, 0) + 1
+|> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar(x => k, y => SUM(v))) AS chart";
+    let (_root, project) = one_partition().await;
+    let run = || async {
+        let query = project.run_chart(CHART, text).await.unwrap();
+        chart_bytes(&query.collect().await.unwrap())
+    };
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert!(graph.reads_events());
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let mut charts = vec![run().await];
+    assert_eq!(first_chart(&graph).await, charts[0]);
+    // The log holds the id of the instance's mark qualified by the instance.
+    for frame in clicks_on("counter.button", 3) {
+        let changed = graph.push(frame).await.unwrap();
+        let want = run().await;
+        assert_eq!(first_chart(&graph).await, want);
+        if charts.last() != Some(&want) {
+            assert!(changed);
+            charts.push(want);
+        }
+    }
+    // The first chart, and one for each click.
+    assert_eq!(charts.len(), 4);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// A component of a module, whose body reads `avenger.events` and whose script names no read
+/// of the events, counts the clicks on its button in a live graph: the catalog of the script
+/// holds the tables that the modules of its imports read.
+#[tokio::test]
+async fn an_instance_of_a_component_of_a_module_counts_the_clicks_on_its_button() {
+    let module = "MODULE counters;
+CREATE PUBLIC COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT n_clicks AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING)),
+    ) AS chart;
+END;
+";
+    let text = "DECLARE clicks INT64;
+IMPORT MODULE counters.*;
+FROM one_row
+|> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_text(text => CAST(IFNULL(clicks, 0) AS STRING))) AS chart";
+    let (root, mut project) = one_partition().await;
+    write(root.path(), "modules/counters.av.sqlm", module);
+    project.reload_all().await.unwrap();
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert!(graph.reads_events());
+    let before = first_chart(&graph).await;
+    for frame in clicks_on("counter.button", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_ne!(first_chart(&graph).await, before);
+}
+
+/// Two instances of a component each count the clicks on their own button: a click on the
+/// button of the first raises the count of the first alone, and a read of the events in the
+/// script sees the id of the instance as the `mark_id` of a click on its button.
+#[tokio::test]
+async fn two_instances_of_a_component_each_count_the_clicks_on_their_own_button() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+DECLARE last STRING;
+CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT n_clicks AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => CAST(n AS STRING)),
+    ) AS chart;
+END;
+SET last = (
+    FROM avenger.events
+    |> WHERE type = 'click'
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT mark_id
+);
+FROM one_row
+|> SELECT FORMAT('%d %d %s', IFNULL(a, 0), IFNULL(b, 0), IFNULL(last, 'none')) AS counts
+|> AGGREGATE vconcat(
+    click_counter(&a, id => 'first'),
+    click_counter(&b, id => 'second'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
+) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let counts = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let text = (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ["0 0 none", "2 0 first", "2 1 second"]
+            .into_iter()
+            .find(|counts| text.contains(counts))
+            .map(String::from)
+    };
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("0 0 none")
+    );
+    for frame in clicks_on("first.button", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("2 0 first")
+    );
+    for frame in clicks_on("second.button", 1) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("2 1 second")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// An instance of a component whose view reads the rows of its call through `GROUP ROWS` and
+/// the count of the clicks on its marks, its target, which a click on them moves.
+#[tokio::test]
+async fn the_view_of_a_component_over_the_rows_of_its_call_counts_the_clicks_on_its_marks() {
+    let text = "DECLARE a INT64;
+CREATE TEMP COMPONENT strip(OUT n_clicks INT64, v INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'dots'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM GROUP ROWS
+    |> AGGREGATE layer(
+        mark_symbol(x => v, y => value(0.5), id => 'dots'),
+        mark_text(x => value(0.5), y => value(0.9), text => FORMAT('clicks %d of %d rows', IFNULL(n_clicks, 0), COUNT(*))),
+    ) AS chart;
+END;
+FROM events
+|> AGGREGATE strip(&a, v, id => 'one') AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    let label = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let text = (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ["clicks 0 of 6 rows", "clicks 2 of 6 rows"]
+            .into_iter()
+            .find(|label| text.contains(label))
+            .map(String::from)
+    };
+    assert_eq!(
+        label(first_chart(&graph).await).as_deref(),
+        Some("clicks 0 of 6 rows")
+    );
+    for frame in clicks_on("one.dots", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        label(first_chart(&graph).await).as_deref(),
+        Some("clicks 2 of 6 rows")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// Rectangles drawn, moved, and deleted over the plot of an image, as a plot component whose
+/// tables of drags and edits belong to its instance.
+const BOX_ANNOTATOR: &str = "CREATE TEMP TOOL box_annotator(
+  INOUT boxes ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>,
+  stroke STRING DEFAULT 'white' NOT AGGREGATE,
+  accent STRING DEFAULT 'orange' NOT AGGREGATE
+)
+OPTIONS (
+  focusable = TRUE,
+  description = 'Rectangles drawn, moved, and deleted on the plot of a layer'
+)
+BEGIN
+  DECLARE selected STRING;
+
+  CREATE TEMP TABLE drags AS (
+    FROM avenger.events
+    |> WHERE type IN ('mouse_down', 'cursor_moved', 'mouse_up')
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES
+          min(seq) AS started,
+          max(seq) AS latest,
+          any_value(press.mark_id) AS target,
+          any_value(press.ts) AS pressed_at,
+          any_value(press.keys.rects) AS box,
+          any_value(press.keys.handles) AS handle,
+          any_value(press.inverted.rects.x) AS px,
+          any_value(press.inverted.rects.y) AS py,
+          last(move.inverted.rects.x) AS mx,
+          last(move.inverted.rects.y) AS my,
+        PATTERN (press move+ release?)
+        DEFINE
+          press AS type = 'mouse_down',
+          move AS type = 'cursor_moved',
+          release AS type = 'mouse_up',
+       )
+  );
+
+  CREATE TEMP TABLE edits AS (
+    FROM drags
+    |> SELECT
+        latest,
+        CASE target
+          WHEN 'rects' THEN box.id
+          WHEN 'handles' THEN handle.id
+          ELSE FORMAT('box_%d_%d', UNIX_MILLIS(pressed_at), started)
+        END AS id,
+        CASE target
+          WHEN 'rects' THEN box.x0 + mx - px
+          WHEN 'handles' THEN if(starts_with(handle.corner, 'x0'), mx, handle.x0)
+          ELSE px
+        END AS x0,
+        CASE target
+          WHEN 'rects' THEN box.y0 + my - py
+          WHEN 'handles' THEN if(ends_with(handle.corner, 'y0'), my, handle.y0)
+          ELSE py
+        END AS y0,
+        CASE target
+          WHEN 'rects' THEN box.x1 + mx - px
+          WHEN 'handles' THEN if(starts_with(handle.corner, 'x1'), mx, handle.x1)
+          ELSE mx
+        END AS x1,
+        CASE target
+          WHEN 'rects' THEN box.y1 + my - py
+          WHEN 'handles' THEN if(ends_with(handle.corner, 'y1'), my, handle.y1)
+          ELSE my
+        END AS y1
+    |> UNION ALL (
+         FROM UNNEST(boxes) AS b
+         |> SELECT 0 AS latest, b.id, b.x0, b.y0, b.x1, b.y1
+       )
+  );
+
+  CREATE TEMP TABLE deleted AS (
+    FROM avenger.events
+    |> WHERE type = 'click'
+        OR (type = 'mouse_down' AND mark_id IS NULL)
+        OR (type = 'key_press' AND key IN ('Delete', 'Backspace'))
+    |> MATCH_RECOGNIZE(
+        ORDER BY seq
+        MEASURES any_value(coalesce(pick.keys.rects.id, pick.keys.handles.id)) AS id
+        PATTERN (pick remove)
+        DEFINE pick AS type = 'click' AND mark_id IS NOT NULL, remove AS type = 'key_press'
+       )
+  );
+
+  SET selected = (
+    FROM avenger.events
+    |> WHERE type = 'click' OR (type = 'mouse_down' AND mark_id IS NULL)
+    |> ORDER BY seq DESC
+    |> LIMIT 1
+    |> SELECT coalesce(keys.rects.id, keys.handles.id)
+  );
+
+  SET boxes = ARRAY(
+    FROM edits
+    |> EXTEND row_number() OVER (PARTITION BY id ORDER BY latest DESC) AS recent
+    |> WHERE recent = 1 AND id NOT IN (FROM deleted |> SELECT id)
+    |> SELECT AS STRUCT id, least(x0, x1) AS x0, least(y0, y1) AS y0, greatest(x0, x1) AS x1, greatest(y0, y1) AS y1
+  );
+
+  FROM (
+    FROM UNNEST(boxes) AS b
+    |> AGGREGATE mark_rect(
+         x => b.x0, x2 => b.x1, y => b.y0, y2 => b.y1,
+         fill_opacity => 0.1,
+         stroke => value(if(b.id = selected, accent, stroke)),
+         id => 'rects', keys => ['id', 'x0', 'y0', 'x1', 'y1']) AS rects
+  ) CROSS JOIN (
+    FROM UNNEST(boxes) AS b
+    |> WHERE b.id = selected
+    |> CROSS JOIN UNNEST(['x0y0', 'x1y0', 'x0y1', 'x1y1']) AS corner
+    |> AGGREGATE mark_symbol(
+         x => if(starts_with(corner, 'x0'), b.x0, b.x1),
+         y => if(ends_with(corner, 'y0'), b.y0, b.y1),
+         fill => accent, size => 100, shape => 'square',
+         id => 'handles', keys => ['id', 'corner', 'x0', 'y0', 'x1', 'y1']) AS grips
+  )
+  |> SELECT layer(rects, grips);
+END;";
+
+/// A drag that draws a rectangle, a drag that moves it, and a click on it and the Delete key
+/// that delete it, over the plot of an image, on a live graph.
+#[tokio::test]
+async fn a_plot_component_draws_moves_and_deletes_rectangles_over_an_image() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = format!(
+        "DECLARE regions ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>> DEFAULT ARRAY<STRUCT<id STRING, x0 FLOAT64, y0 FLOAT64, x1 FLOAT64, y1 FLOAT64>>[];
+{BOX_ANNOTATOR}
+FROM UNNEST(['https://example.com/photo.png']) AS file
+|> AGGREGATE layer(
+     mark_image(image => file,
+                x => x(0, scale => scale(domain => [0, 800]), axis => FALSE), x2 => 800,
+                y => y(0, scale => scale(domain => [0, 600]), axis => FALSE), y2 => 600),
+     tools => [box_annotator(&regions, id => 'notes')],
+     width => 640, height => 480) AS chart"
+    );
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    // The rows of the rectangles, as text.
+    let boxes = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let resolved = chart.resolve();
+        let layer = (resolved.tree.layers.iter())
+            .find(|layer| layer.identity.name() == "notes.rects")
+            .expect("the layer of the rectangles");
+        let mut rows = Vec::new();
+        let table = layer.table;
+        let column = |name: &str| table.column_by_name(name).cloned();
+        if let (Some(id), Some(x0), Some(y0), Some(x1), Some(y1)) = (
+            column("id"),
+            column("x0"),
+            column("y0"),
+            column("x1"),
+            column("y1"),
+        ) {
+            use datafusion::arrow::util::display::array_value_to_string as text;
+            for row in 0..table.num_rows() {
+                rows.push(
+                    [&id, &x0, &y0, &x1, &y1]
+                        .map(|column| text(column, row).unwrap())
+                        .join(" "),
+                );
+            }
+        }
+        rows
+    };
+    // An event at the position `at` of the image, on the rectangle of the keys `on`, or on no
+    // mark.
+    let mut seq = 0;
+    let mut event = |ty: &str, at: Option<(f64, f64)>, on: Option<&[String]>, key: Option<&str>| {
+        seq += 1;
+        let position = at.map(|(x, y)| [Some(x.to_string()), Some(y.to_string())]);
+        Event {
+            ts: seq * 16_667,
+            ty: ty.to_string(),
+            px: at.map(|(x, _)| x),
+            py: at.map(|(_, y)| y),
+            mark_id: on.map(|_| "notes.rects".to_string()),
+            instance: on.map(|_| 0),
+            key_texts: on.map_or(Vec::new(), |keys| keys.iter().cloned().map(Some).collect()),
+            plot_marks: match at {
+                Some(_) => vec![
+                    None,
+                    Some("notes.rects".to_string()),
+                    Some("notes.handles".to_string()),
+                ],
+                None => Vec::new(),
+            },
+            inverted_texts: position.map_or(Vec::new(), |position| {
+                (0..3).flat_map(|_| position.clone()).collect()
+            }),
+            key: key.map(String::from),
+            ..Event::default()
+        }
+    };
+    assert_eq!(boxes(first_chart(&graph).await), Vec::<String>::new());
+    // A drag on the image draws a rectangle.
+    let frames = [
+        frame(&[event(types::MOUSE_DOWN, Some((100.0, 100.0)), None, None)]),
+        frame(&[event(types::CURSOR_MOVED, Some((300.0, 250.0)), None, None)]),
+        frame(&[event(types::MOUSE_UP, Some((300.0, 250.0)), None, None)]),
+    ];
+    for frame in frames {
+        graph.push(frame).await.unwrap();
+    }
+    let drawn = boxes(first_chart(&graph).await);
+    let [row] = drawn.as_slice() else {
+        panic!("one rectangle: {drawn:?}");
+    };
+    let id = row.split(' ').next().unwrap().to_string();
+    assert!(id.starts_with("box_"), "{row}");
+    assert_eq!(row, &format!("{id} 100.0 100.0 300.0 250.0"));
+    // A drag on the rectangle moves it.
+    let keys: Vec<String> = [id.as_str(), "100", "100", "300", "250"]
+        .map(String::from)
+        .to_vec();
+    let frames = [
+        frame(&[event(
+            types::MOUSE_DOWN,
+            Some((120.0, 120.0)),
+            Some(&keys),
+            None,
+        )]),
+        frame(&[event(types::CURSOR_MOVED, Some((170.0, 140.0)), None, None)]),
+        frame(&[event(types::MOUSE_UP, Some((170.0, 140.0)), None, None)]),
+    ];
+    for frame in frames {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        boxes(first_chart(&graph).await),
+        [format!("{id} 150.0 120.0 350.0 270.0")]
+    );
+    // A click on the rectangle and the Delete key, with the focus on the annotator, delete it.
+    // The key with the focus on another instance reaches no body of the annotator.
+    let mut elsewhere = event(types::KEY_PRESS, None, None, Some("Delete"));
+    elsewhere.focused = Some("other".to_string());
+    let mut delete = event(types::KEY_PRESS, None, None, Some("Delete"));
+    delete.focused = Some("notes".to_string());
+    let keys: Vec<String> = [id.as_str(), "150", "120", "350", "270"]
+        .map(String::from)
+        .to_vec();
+    let frames = [
+        frame(&[
+            event(types::MOUSE_DOWN, Some((200.0, 200.0)), Some(&keys), None),
+            event(types::MOUSE_UP, Some((200.0, 200.0)), Some(&keys), None),
+            event(types::CLICK, Some((200.0, 200.0)), Some(&keys), None),
+        ]),
+        frame(&[elsewhere]),
+    ];
+    for frame in frames {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        boxes(first_chart(&graph).await),
+        [format!("{id} 150.0 120.0 350.0 270.0")]
+    );
+    graph.push(frame(&[delete])).await.unwrap();
+    assert_eq!(boxes(first_chart(&graph).await), Vec::<String>::new());
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// The calls of one id in two charts of a file show one instance: its body runs once, and the
+/// two charts follow a click on its button.
+#[tokio::test]
+async fn the_calls_of_one_id_in_two_charts_show_one_instance_in_a_live_graph() {
+    let text = "DECLARE clicks INT64;
+CREATE TEMP COMPONENT click_counter(OUT n_clicks INT64)
+BEGIN
+    SET n_clicks = (
+        FROM avenger.events
+        |> WHERE type = 'click' AND mark_id = 'button'
+        |> AGGREGATE COUNT(*)
+    );
+    FROM one_row
+    |> SELECT FORMAT('count %d', IFNULL(n_clicks, 0)) AS n
+    |> AGGREGATE layer(
+        mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'button'),
+        mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(n)),
+    ) AS chart;
+END;
+FROM one_row |> SELECT click_counter(&clicks, id => 'counter') AS first;
+FROM host |> AGGREGATE vconcat(click_counter(&clicks, id => 'counter'), mark_bar(x => k, y => SUM(v))) AS second";
+    let (_root, project) = one_partition().await;
+    let queries = [
+        run_part(&project, text, "FROM one_row |> SELECT click_counter")
+            .await
+            .unwrap(),
+        run_part(&project, text, "FROM host").await.unwrap(),
+    ];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let counts = |batches: &[RecordBatch]| {
+        let chart = avenger_chart::Chart::from_bytes(chart_bytes(batches)).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("count ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let run = || async {
+        let (clauses, values) = (Default::default(), Default::default());
+        let charts = graph.run(&clauses, &values, None).await.unwrap();
+        charts
+            .iter()
+            .map(|batches| counts(batches))
+            .collect::<Vec<_>>()
+    };
+    let count = |n: &str| Some(format!("count {n}"));
+    assert_eq!(run().await, [count("0"), count("0")]);
+    for frame in clicks_on("counter.button", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(run().await, [count("2"), count("2")]);
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
 
 /// The row of the latest click on the bars of `host`, whose key the scripts select.
@@ -2782,6 +3413,94 @@ async fn tick(graph: &avenger_query_graph::chart_graph::ChartGraph, at: u64) -> 
 const COUNTER: &str = "DECLARE n INT64 DEFAULT 0;\n\
                        SET n = n + 1 OPTIONS (every = 1000);\n\
                        FROM host |> WHERE v <= n |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
+
+/// Two instances of a component whose body steps a variable of its own on a schedule, from
+/// its value at the tick before, by a parameter of the call: each instance keeps its own value,
+/// which its target follows, in the live graph, the graph baked, and the graph of the file.
+#[tokio::test]
+async fn the_instances_of_a_component_step_their_own_variables_on_a_schedule() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+CREATE TEMP COMPONENT ticker(OUT n INT64, step INT64 NOT AGGREGATE) BEGIN
+    DECLARE k INT64 DEFAULT 0;
+    SET k = IFNULL(avenger.previous.k, 0) + step OPTIONS (every = 1000);
+    SET n = k;
+    FROM one_row
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(k AS STRING)) AS chart;
+END;
+FROM host
+|> WHERE v <= IFNULL(a, 0) + IFNULL(b, 0)
+|> AGGREGATE vconcat(ticker(&a, 1, id => 'one'), ticker(&b, 10, id => 'two'), mark_bar(x => k, y => SUM(v))) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
+        first_chart(graph).await;
+        assert!(!tick(graph, 50).await, "{kind}");
+        for n in 1..=2_i64 {
+            assert!(tick(graph, 50 + 1000 * n as u64).await, "{kind}");
+            assert_eq!(scheduled(graph, "one.k"), ScalarValue::from(n), "{kind}");
+            assert_eq!(
+                scheduled(graph, "two.k"),
+                ScalarValue::from(10 * n),
+                "{kind}"
+            );
+        }
+        assert_eq!(graph.fallbacks(), Vec::<String>::new(), "{kind}");
+    }
+}
+
+/// Two instances of a component whose timers write rows of the events: the body of each counts
+/// the rows of its own timer alone, by the body's name of its variable, and the script reads no
+/// row of a variable of an instance's own.
+#[tokio::test]
+async fn the_instances_of_a_component_each_read_the_rows_of_their_own_timer() {
+    let text = "DECLARE a INT64;
+DECLARE b INT64;
+DECLARE seen INT64;
+CREATE TEMP COMPONENT timer(OUT ticks INT64) BEGIN
+    DECLARE t INT64 DEFAULT 0;
+    SET t = t + 1 OPTIONS (every = 1000, events = TRUE);
+    SET ticks = (FROM avenger.events |> WHERE type = 'set' AND variable = 't' |> AGGREGATE COUNT(*));
+    FROM one_row
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(t AS STRING)) AS chart;
+END;
+SET seen = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE COUNT(*));
+FROM one_row
+|> SELECT FORMAT('counts %d %d %d', IFNULL(a, -1), IFNULL(b, -1), IFNULL(seen, -1)) AS counts
+|> AGGREGATE vconcat(
+    timer(&a, id => 'one'),
+    timer(&b, id => 'two'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
+) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let counts = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("counts ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("counts 0 0 0")
+    );
+    assert!(!tick(&graph, 50).await);
+    for n in 1..=2_u64 {
+        assert!(tick(&graph, 50 + 1000 * n).await);
+        assert_eq!(scheduled(&graph, "one.t"), ScalarValue::from(n as i64));
+        let want = format!("counts {n} {n} 0");
+        assert_eq!(counts(first_chart(&graph).await), Some(want));
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
 
 /// A `SET` with a period first runs when its first period ends, and then at each tick where
 /// its period ends and at no run between: the counter adds one, and the chart that reads it is
@@ -3187,13 +3906,14 @@ const ROWS: &str = "DECLARE n INT64 DEFAULT 0;\n\
     DECLARE quiet INT64 DEFAULT 0;\n\
     DECLARE least INT64 DEFAULT 0;\n\
     DECLARE twice, sets, latest INT64;\n\
+    IMPORT MODULE avenger.controls.*;\n\
     SET n = n + 1 OPTIONS (every = 1000, events = TRUE);\n\
     SET quiet = quiet + 1 OPTIONS (every = 1000);\n\
     SET twice = n * 2;\n\
     SET sets = (FROM avenger.events |> WHERE type = 'set' |> AGGREGATE COUNT(*));\n\
     SET latest = (FROM avenger.events |> WHERE variable = 'n' |> ORDER BY seq DESC |> LIMIT 1 \
     |> SELECT value.n);\n\
-    FROM host |> AGGREGATE slider(least, domain => [0, 5]) AS controls;\n\
+    FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
     FROM host |> WHERE v <= sets + IFNULL(latest, 0) - 1 - least + twice - quiet * 2 \
     |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
 
@@ -4288,4 +5008,799 @@ async fn a_condition_that_fails_ends_its_tick_and_keeps_what_ran_before_it() {
         assert!(tick(graph, 48).await, "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["4,3,3"]), "{kind}");
     }
+}
+
+/// The events of a private part of an instance read at each level as the level sees it: a click on
+/// the thumb of the part `lo` of the instance `r` is a click on `thumb` in the body of the part, on
+/// `lo` in the body of `r`, an instance of `span`, and on `r` in the script, and a focusable part
+/// reads the keys while `r` has the focus, as the argument that `r` gives it lets it.
+#[tokio::test]
+async fn a_private_part_of_an_instance_reads_its_events_by_its_own_ids_and_the_keys_of_its_instance(
+) {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "DECLARE lo_n INT64;
+DECLARE hi_n INT64;
+DECLARE picked STRING;
+DECLARE k INT64;
+DECLARE last STRING;
+CREATE TEMP COMPONENT knob(OUT clicks INT64, OUT keys INT64, active BOOL NOT AGGREGATE)
+OPTIONS (focusable = TRUE)
+BEGIN
+    SET clicks = (FROM avenger.events |> WHERE type = 'click' AND mark_id = 'thumb' |> AGGREGATE COUNT(*));
+    SET keys = (FROM avenger.events |> WHERE active AND type = 'key_press' |> AGGREGATE COUNT(*));
+    FROM one_row
+    |> AGGREGATE mark_rect(x => value(0), x2 => value(1), y => value(0), y2 => value(1), id => 'thumb') AS chart;
+END;
+CREATE TEMP COMPONENT span(OUT lo INT64, OUT hi INT64, OUT part STRING, OUT keys INT64)
+OPTIONS (focusable = TRUE)
+BEGIN
+    SET part = (FROM avenger.events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id);
+    FROM one_row
+    |> SELECT hconcat(knob(&lo, &keys, TRUE, id => 'lo'), knob(&hi, active => FALSE, id => 'hi')) AS chart;
+END;
+SET last = (FROM avenger.events |> WHERE type = 'click' |> ORDER BY seq DESC |> LIMIT 1 |> SELECT mark_id);
+FROM one_row
+|> SELECT FORMAT('%d %d %s %s %d', IFNULL(lo_n, 0), IFNULL(hi_n, 0), IFNULL(picked, 'none'), IFNULL(last, 'none'), IFNULL(k, 0)) AS counts
+|> AGGREGATE vconcat(
+    span(&lo_n, &hi_n, &picked, &k, id => 'r'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(counts)),
+) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let counts = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        let text = (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        ["0 0 none none 0", "2 0 lo r 0", "2 0 lo r 1"]
+            .into_iter()
+            .find(|counts| text.contains(counts))
+            .map(String::from)
+    };
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("0 0 none none 0")
+    );
+    for frame in clicks_on("r.lo.thumb", 2) {
+        graph.push(frame).await.unwrap();
+    }
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("2 0 lo r 0")
+    );
+    let key = Event {
+        ts: 10 * 16_667,
+        ty: types::KEY_PRESS.to_string(),
+        key: Some("ArrowRight".to_string()),
+        focused: Some("r".to_string()),
+        ..Event::default()
+    };
+    graph.push(frame(&[key])).await.unwrap();
+    assert_eq!(
+        counts(first_chart(&graph).await).as_deref(),
+        Some("2 0 lo r 1")
+    );
+}
+
+/// The live graph of a chart of `events` whose plot holds the `sliders.value_slider` component
+/// `mass` over `least`, which starts at 2, with the arguments `args`.
+async fn slider_graph(args: &str) -> avenger_query_graph::chart_graph::ChartGraph {
+    let module = include_str!("../../examples/quarto-events/modules/sliders.av.sqlm");
+    let text = format!(
+        "DECLARE least FLOAT64 DEFAULT 2;
+IMPORT MODULE sliders;
+FROM events
+|> AGGREGATE mark_bar(
+    x => k,
+    y => SUM(v),
+    controls => [sliders.value_slider(&least, CAST(v AS FLOAT64), {args}, id => 'mass')],
+   ) AS chart"
+    );
+    let (root, mut project) = one_partition().await;
+    write(root.path(), "modules/sliders.av.sqlm", module);
+    project.reload_all().await.unwrap();
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    ChartQuery::chart_graph_of(&queries).unwrap()
+}
+
+/// The text of the column `column` in the first row of the layer of the mark `mark` of `bytes`.
+fn slider_field(bytes: &[u8], mark: &str, column: &str) -> String {
+    use datafusion::arrow::util::display::array_value_to_string as text;
+    let chart = avenger_chart::Chart::from_bytes(bytes.to_vec()).unwrap();
+    let resolved = chart.resolve();
+    let layer = (resolved.tree.layers.iter())
+        .find(|layer| layer.identity.name() == format!("mass.{mark}"))
+        .unwrap_or_else(|| panic!("the mark {mark}"));
+    let values = (layer.table.column_by_name(column))
+        .unwrap_or_else(|| panic!("{column} in {:?}", layer.table.schema()));
+    text(values, 0).unwrap()
+}
+
+type DomainTexts = Vec<Option<Vec<Option<String>>>>;
+
+struct SliderEvents {
+    seq: i64,
+    domain: [f64; 2],
+}
+
+impl SliderEvents {
+    fn new(domain: [f64; 2]) -> Self {
+        Self { seq: 0, domain }
+    }
+
+    fn event(&mut self, ty: &str) -> avenger_chart::events::Event {
+        self.seq += 1;
+        avenger_chart::events::Event {
+            ts: self.seq * 16_667,
+            ty: ty.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn domains(&self) -> (Vec<Option<String>>, DomainTexts) {
+        let domain = self.domain.map(|end| Some(format!("{end:?}"))).to_vec();
+        (
+            vec![Some("mass.track".to_string())],
+            vec![Some(domain), None],
+        )
+    }
+
+    fn key(&mut self, key: &str, focused: &str) -> avenger_chart::events::Event {
+        let (domain_marks, domain_texts) = match focused == "mass" {
+            true => self.domains(),
+            false => Default::default(),
+        };
+        avenger_chart::events::Event {
+            key: Some(key.to_string()),
+            focused: Some(focused.to_string()),
+            domain_marks,
+            domain_texts,
+            ..self.event(avenger_chart::events::types::KEY_PRESS)
+        }
+    }
+
+    fn pointer(&mut self, ty: &str, x: f64, mark: Option<&str>) -> avenger_chart::events::Event {
+        let (domain_marks, domain_texts) = self.domains();
+        avenger_chart::events::Event {
+            button: (ty != avenger_chart::events::types::CURSOR_MOVED).then(|| "left".to_string()),
+            px: Some(42.0),
+            py: Some(300.0),
+            mark_id: mark.map(|mark| format!("mass.{mark}")),
+            instance: mark.map(|_| 0),
+            plot_marks: vec![Some("mass.track".to_string())],
+            inverted_texts: vec![Some(format!("{x:?}")), Some("0.5".to_string())],
+            domain_marks,
+            domain_texts,
+            ..self.event(ty)
+        }
+    }
+
+    fn press(&mut self, x: f64, mark: &str) -> avenger_chart::events::Event {
+        self.pointer(avenger_chart::events::types::MOUSE_DOWN, x, Some(mark))
+    }
+
+    fn move_to(&mut self, x: f64) -> avenger_chart::events::Event {
+        self.pointer(avenger_chart::events::types::CURSOR_MOVED, x, None)
+    }
+
+    fn release(&mut self, x: f64) -> avenger_chart::events::Event {
+        self.pointer(avenger_chart::events::types::MOUSE_UP, x, None)
+    }
+}
+
+async fn push_slider(
+    graph: &avenger_query_graph::chart_graph::ChartGraph,
+    frames: Vec<Vec<avenger_chart::events::Event>>,
+    expected: &[f64],
+) {
+    assert_eq!(frames.len(), expected.len());
+    for (index, (events, expected)) in frames.into_iter().zip(expected).enumerate() {
+        graph
+            .push(avenger_chart::events::frame(&events))
+            .await
+            .unwrap();
+        let at: f64 = slider_field(&first_chart(graph).await, "thumb", "thumb_at")
+            .parse()
+            .unwrap();
+        assert!(
+            (at - expected).abs() < 1e-6,
+            "frame {index}: {at} for {expected}"
+        );
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_keys_of_a_focused_slider_step_its_value_inside_its_domain_at_each_press() {
+    let graph = slider_graph("step => 1, domain => [0.0, 10.0], readout => TRUE").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    assert_eq!(
+        slider_field(&first_chart(&graph).await, "thumb", "thumb_at"),
+        "2.0"
+    );
+    let right = |events: &mut SliderEvents| events.key("ArrowRight", "mass");
+    let frames = vec![
+        vec![right(&mut events)],
+        vec![events.key("ArrowRight", "other")],
+        vec![events.press(4.2, "track"), events.release(4.2)],
+        (0..3).map(|_| right(&mut events)).collect(),
+        {
+            let mut past: Vec<_> = (0..10).map(|_| right(&mut events)).collect();
+            past.push(events.key("ArrowLeft", "mass"));
+            past
+        },
+        vec![events.key("PageDown", "mass")],
+        vec![events.key("End", "mass")],
+        vec![
+            events.key("PageDown", "mass"),
+            events.key("ArrowUp", "mass"),
+        ],
+        vec![events.key("Home", "mass"), events.key("ArrowDown", "mass")],
+    ];
+    push_slider(
+        &graph,
+        frames,
+        &[3.0, 3.0, 4.0, 7.0, 9.0, 0.0, 10.0, 1.0, 0.0],
+    )
+    .await;
+    assert_eq!(
+        slider_field(&first_chart(&graph).await, "readout", "readout_text"),
+        "0"
+    );
+}
+
+#[tokio::test]
+async fn a_drag_of_a_slider_snaps_from_its_start_and_escape_restores_the_value_before_it() {
+    use avenger_chart::events::types;
+    let graph = slider_graph("step => 1, domain => [0.5, 10.0]").await;
+    let mut events = SliderEvents::new([0.5, 10.0]);
+    let mut cancel = events.event(types::MOUSE_CANCEL);
+    cancel.button = Some("left".to_string());
+    let frames = vec![
+        vec![events.press(2.2, "thumb")],
+        vec![events.move_to(6.9)],
+        vec![events.release(6.9)],
+        // A non-Escape key press mid-drag does not terminate the drag, and Escape still cancels it.
+        vec![
+            events.press(1.2, "track"),
+            events.key("Shift", "mass"),
+            events.move_to(3.1),
+        ],
+        vec![events.key("Escape", "mass"), events.move_to(9.0)],
+        vec![events.release(9.0)],
+        vec![events.press(4.0, "track"), events.move_to(5.0), cancel],
+        vec![events.key("End", "mass"), events.key("ArrowLeft", "mass")],
+    ];
+    push_slider(&graph, frames, &[2.5, 6.5, 6.5, 3.5, 6.5, 6.5, 6.5, 9.5]).await;
+}
+
+#[tokio::test]
+async fn a_slider_without_a_step_moves_its_keys_by_a_hundredth_of_its_domain() {
+    let graph = slider_graph("domain => [0.0, 10.0]").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    let frames = vec![
+        vec![events.press(4.37, "track"), events.release(4.37)],
+        vec![events.key("ArrowRight", "mass")],
+        vec![events.key("PageUp", "mass")],
+        vec![events.key("End", "mass"), events.key("ArrowRight", "mass")],
+    ];
+    push_slider(&graph, frames, &[4.37, 4.47, 5.47, 10.0]).await;
+}
+
+#[tokio::test]
+async fn a_slider_with_a_degenerate_domain_does_not_produce_nan() {
+    let graph = slider_graph("domain => [5.0, 5.0], readout => TRUE").await;
+    let mut events = SliderEvents::new([5.0, 5.0]);
+    let frames = vec![
+        vec![events.press(5.0, "track"), events.release(5.0)],
+        vec![events.key("ArrowRight", "mass")],
+    ];
+    push_slider(&graph, frames, &[5.0, 5.0]).await;
+    assert_eq!(
+        slider_field(&first_chart(&graph).await, "readout", "readout_text"),
+        "5"
+    );
+}
+
+#[tokio::test]
+async fn the_thumb_of_a_slider_shades_for_the_pointer_and_rings_for_the_keyboard_focus() {
+    use avenger_chart::events::types;
+    let graph = slider_graph("step => 1, domain => [0.0, 10.0]").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    let mut over = events.move_to(2.0);
+    over.mark_id = Some("mass.thumb".to_string());
+    let mut tab = events.event(types::FOCUS);
+    tab.mark_id = Some("mass".to_string());
+    tab.key = Some("Tab".to_string());
+    let mut blur = events.event(types::BLUR);
+    blur.mark_id = Some("mass".to_string());
+    let mut pressed = events.event(types::FOCUS);
+    pressed.mark_id = Some("mass".to_string());
+    let left = events.event(types::CURSOR_LEFT);
+    let steps = [
+        (vec![over], "#ebedf2", "0.0"),
+        (vec![left], "#f7f7fa", "0.0"),
+        (vec![tab], "#f7f7fa", "1.0"),
+        (vec![events.press(3.0, "thumb")], "#dbdee6", "0.0"),
+        (vec![events.release(3.0)], "#f7f7fa", "0.0"),
+        (vec![blur], "#f7f7fa", "0.0"),
+        (vec![pressed, events.press(3.0, "thumb")], "#dbdee6", "0.0"),
+        (vec![events.release(3.0)], "#f7f7fa", "0.0"),
+        (vec![events.key("Shift", "mass")], "#f7f7fa", "0.0"),
+        (vec![events.key("ArrowRight", "mass")], "#f7f7fa", "1.0"),
+    ];
+    for (index, (frame, shade, ring)) in steps.into_iter().enumerate() {
+        graph
+            .push(avenger_chart::events::frame(&frame))
+            .await
+            .unwrap();
+        let chart = first_chart(&graph).await;
+        assert_eq!(
+            slider_field(&chart, "thumb", "shade"),
+            shade,
+            "frame {index}"
+        );
+        assert_eq!(
+            slider_field(&chart, "ring", "ring_opacity"),
+            ring,
+            "frame {index}"
+        );
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+/// The range stepper of the events example, whose two knobs are private parts of its instance:
+/// a click steps the knob that it is on, clamping at low/high on every turn, clicks outside the
+/// stepper do not disrupt arrow-key ownership, and arrow keys step the last clicked knob (or the
+/// lower knob before any click inside the stepper).
+#[tokio::test]
+async fn the_range_stepper_of_the_example_steps_the_knob_that_the_reader_clicked_last() {
+    use avenger_chart::events::{frame, types, Event};
+    let module = include_str!("../../examples/quarto-events/modules/steppers.av.sqlm");
+    let text = "DECLARE lightest FLOAT64;
+DECLARE heaviest FLOAT64;
+IMPORT MODULE steppers;
+FROM one_row
+|> SELECT FORMAT('ends %.0f %.0f', IFNULL(lightest, 0), IFNULL(heaviest, 0)) AS ends
+|> AGGREGATE vconcat(
+    steppers.range_stepper(&lightest, &heaviest, 100, 2700, 6300, 'From', 'To', id => 'weights'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(ends)),
+) AS chart";
+    let (root, mut project) = one_partition().await;
+    write(root.path(), "modules/steppers.av.sqlm", module);
+    project.reload_all().await.unwrap();
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let ends = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|text| {
+                let at = text.find("ends ")?;
+                Some(text[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let key = |name: &str, at: i64| {
+        frame(&[Event {
+            ts: at * 16_667,
+            ty: types::KEY_PRESS.to_string(),
+            key: Some(name.to_string()),
+            focused: Some("weights".to_string()),
+            ..Event::default()
+        }])
+    };
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2700 6300")
+    );
+    // A click outside `weights` (e.g. on a plot) must not disable `lo`'s default arrow keys.
+    let outside = Event {
+        ts: 50 * 16_667,
+        ty: types::CLICK.to_string(),
+        px: Some(5.0),
+        py: Some(5.0),
+        mark_id: Some("scatter".to_string()),
+        ..Event::default()
+    };
+    graph.push(frame(&[outside])).await.unwrap();
+    // Pressing ArrowLeft past `low` clamps immediately, so one ArrowRight moves to 2800.
+    graph.push(key("ArrowLeft", 80)).await.unwrap();
+    graph.push(key("ArrowLeft", 90)).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2700 6300")
+    );
+    graph.push(key("ArrowRight", 100)).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2800 6300")
+    );
+    let click = Event {
+        ts: 200 * 16_667,
+        ty: types::CLICK.to_string(),
+        px: Some(10.0),
+        py: Some(10.0),
+        mark_id: Some("weights.hi.down".to_string()),
+        focused: Some("weights".to_string()),
+        instance: Some(0),
+        plot_marks: vec![Some("weights.hi.down".to_string())],
+        ..Event::default()
+    };
+    graph.push(frame(&[click])).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2800 6200")
+    );
+    graph.push(key("ArrowLeft", 300)).await.unwrap();
+    assert_eq!(
+        ends(first_chart(&graph).await).as_deref(),
+        Some("ends 2800 6100")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn standard_crosshair_tracks_hover_and_toggles_pin_on_click() {
+    use avenger_chart::events::{frame, types, Event};
+    let text = "DECLARE cx FLOAT64;
+DECLARE cy FLOAT64;
+IMPORT MODULE avenger.tools;
+FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(50.0, 80.0)])
+|> EXTEND FORMAT('at %s %s', IFNULL(FORMAT('%.1f', cx), 'none'), IFNULL(FORMAT('%.1f', cy), 'none')) AS readout
+|> AGGREGATE vconcat(
+    mark_symbol(
+        x => a,
+        y => b,
+        tools => [tools.crosshair(&cx, &cy, id => 'inspect')],
+    ),
+    mark_text(
+        x => value(0.5),
+        y => value(0.5),
+        text => ANY_VALUE(readout),
+    ),
+) AS chart";
+    let (_root, project) = one_partition().await;
+    let queries = [project.run_chart(CHART, text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let readout = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("at ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let mut seq = 0i64;
+    let pointer = |seq: &mut i64, ty: &str, x: Option<f64>, y: Option<f64>| {
+        *seq += 1;
+        Event {
+            ts: *seq * 16_667,
+            ty: ty.to_string(),
+            button: (ty == types::CLICK).then(|| "left".to_string()),
+            px: x.map(|_| 100.0),
+            py: y.map(|_| 100.0),
+            plot_marks: match (x, y) {
+                (Some(_), Some(_)) => vec![Some("inspect.probe".to_string())],
+                _ => Vec::new(),
+            },
+            inverted_texts: match (x, y) {
+                (Some(x), Some(y)) => vec![Some(format!("{x:?}")), Some(format!("{y:?}"))],
+                _ => Vec::new(),
+            },
+            ..Event::default()
+        }
+    };
+
+    // Initially inactive.
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at none none")
+    );
+    // Hover moves the crosshair live.
+    graph
+        .push(frame(&[pointer(
+            &mut seq,
+            types::CURSOR_MOVED,
+            Some(22.5),
+            Some(45.0),
+        )]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 22.5 45.0")
+    );
+    // Leaving the plot clears an unpinned crosshair.
+    graph
+        .push(frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at none none")
+    );
+    // Left click pins at the clicked coordinate; moving or leaving keeps the pin.
+    graph
+        .push(frame(&[pointer(
+            &mut seq,
+            types::CLICK,
+            Some(30.0),
+            Some(60.0),
+        )]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 30.0 60.0")
+    );
+    graph
+        .push(frame(&[pointer(
+            &mut seq,
+            types::CURSOR_MOVED,
+            Some(40.0),
+            Some(70.0),
+        )]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 30.0 60.0")
+    );
+    graph
+        .push(frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 30.0 60.0")
+    );
+    // Second left click unpins and resumes live hover.
+    graph
+        .push(frame(&[
+            pointer(&mut seq, types::CURSOR_MOVED, Some(15.0), Some(25.0)),
+            pointer(&mut seq, types::CLICK, Some(15.0), Some(25.0)),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 15.0 25.0")
+    );
+    graph
+        .push(frame(&[pointer(
+            &mut seq,
+            types::CURSOR_MOVED,
+            Some(18.0),
+            Some(28.0),
+        )]))
+        .await
+        .unwrap();
+    assert_eq!(
+        readout(first_chart(&graph).await).as_deref(),
+        Some("at 18.0 28.0")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn standard_playback_scrubs_steps_and_ticks_with_loop_and_auto_pause() {
+    use avenger_chart::events::{frame, types, Event};
+    let make_script = |options: &str| {
+        format!(
+            "DECLARE yr FLOAT64 DEFAULT 10;
+IMPORT MODULE avenger.controls;
+FROM UNNEST([10.0, 30.0]) AS col_yr
+|> EXTEND FORMAT('yr %.1f', yr) AS shown
+|> AGGREGATE vconcat(
+    controls.playback(&yr, col_yr, {options}, id => 'play'),
+    mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(shown)),
+) AS chart"
+        )
+    };
+    let read_yr = |bytes: Vec<u8>| {
+        let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
+        (chart.tables().iter())
+            .map(|table| {
+                datafusion::arrow::util::pretty::pretty_format_batches(std::slice::from_ref(table))
+                    .unwrap()
+                    .to_string()
+            })
+            .find_map(|table| {
+                let at = table.find("yr ")?;
+                Some(table[at..].split(" |").next()?.trim().to_string())
+            })
+    };
+    let make_events = |domain: [f64; 2]| {
+        let seq = 0i64;
+        let domains = move || {
+            let d = domain.map(|end| Some(format!("{end:?}"))).to_vec();
+            (vec![Some("play.track".to_string())], vec![Some(d), None])
+        };
+        let click = move |seq: &mut i64, mark: &str| {
+            *seq += 1;
+            let (domain_marks, domain_texts) = domains();
+            Event {
+                ts: *seq * 16_667,
+                ty: types::CLICK.to_string(),
+                button: Some("left".to_string()),
+                px: Some(50.0),
+                py: Some(20.0),
+                mark_id: Some(format!("play.{mark}")),
+                instance: Some(0),
+                plot_marks: vec![Some("play.track".to_string())],
+                inverted_texts: vec![Some("10.0".to_string()), Some("0.5".to_string())],
+                domain_marks,
+                domain_texts,
+                ..Event::default()
+            }
+        };
+        (seq, click)
+    };
+
+    // 1) Looping playback with column-fitted domain (no explicit `domain` argument).
+    let (_root, project) = one_partition().await;
+    let text = make_script("step => 5, every => 200, loop => TRUE");
+    let queries = [project.run_chart(CHART, &text).await.unwrap()];
+    let graph = ChartQuery::chart_graph_of(&queries).unwrap();
+    let (mut seq, click) = make_events([10.0, 30.0]);
+    let domains = || {
+        let d = [10.0_f64, 30.0]
+            .map(|end| Some(format!("{end:?}")))
+            .to_vec();
+        (vec![Some("play.track".to_string())], vec![Some(d), None])
+    };
+    let key = |seq: &mut i64, name: &str| {
+        *seq += 1;
+        let (domain_marks, domain_texts) = domains();
+        Event {
+            ts: *seq * 16_667,
+            ty: types::KEY_PRESS.to_string(),
+            key: Some(name.to_string()),
+            focused: Some("play".to_string()),
+            domain_marks,
+            domain_texts,
+            ..Event::default()
+        }
+    };
+    let track_event = |seq: &mut i64, ty: &str, x: f64, mark: Option<&str>| {
+        *seq += 1;
+        let (domain_marks, domain_texts) = domains();
+        Event {
+            ts: *seq * 16_667,
+            ty: ty.to_string(),
+            button: (ty != types::CURSOR_MOVED).then(|| "left".to_string()),
+            px: Some(80.0),
+            py: Some(20.0),
+            mark_id: mark.map(|m| format!("play.{m}")),
+            instance: mark.map(|_| 0),
+            plot_marks: vec![Some("play.track".to_string())],
+            inverted_texts: vec![Some(format!("{x:?}")), Some("0.5".to_string())],
+            domain_marks,
+            domain_texts,
+            ..Event::default()
+        }
+    };
+
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 10.0")
+    );
+    // Timer is disabled while paused.
+    assert!(!tick(&graph, 500).await);
+    // Step buttons move by `step`.
+    graph.push(frame(&[click(&mut seq, "next")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 15.0")
+    );
+    graph.push(frame(&[click(&mut seq, "prev")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 10.0")
+    );
+    // Play arms the timer on the next host frame; subsequent ticks advance and wrap past 30 back to 10.
+    graph.push(frame(&[click(&mut seq, "play")])).await.unwrap();
+    assert!(!tick(&graph, 1000).await);
+    let expected = ["yr 15.0", "yr 20.0", "yr 25.0", "yr 30.0", "yr 10.0"];
+    for (i, want) in expected.iter().enumerate() {
+        assert!(tick(&graph, 1000 + (i as u64 + 1) * 200).await);
+        assert_eq!(read_yr(first_chart(&graph).await).as_deref(), Some(*want));
+    }
+    // Space pauses playback.
+    graph.push(frame(&[key(&mut seq, "Space")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 10.0")
+    );
+    assert!(!tick(&graph, 5000).await);
+    // Drag on track snaps to nearest step; Escape cancels drag.
+    graph
+        .push(frame(&[
+            track_event(&mut seq, types::MOUSE_DOWN, 22.0, Some("track")),
+            track_event(&mut seq, types::MOUSE_UP, 22.0, None),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 20.0")
+    );
+    graph
+        .push(frame(&[
+            track_event(&mut seq, types::MOUSE_DOWN, 29.0, Some("track")),
+            key(&mut seq, "Escape"),
+            track_event(&mut seq, types::MOUSE_UP, 29.0, None),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 20.0")
+    );
+    // Home / End / Arrow keys.
+    graph.push(frame(&[key(&mut seq, "End")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 30.0")
+    );
+    graph.push(frame(&[key(&mut seq, "Home")])).await.unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph).await).as_deref(),
+        Some("yr 10.0")
+    );
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+
+    // 2) Non-looping playback pauses at the end and restarts from `low` on the next Play click.
+    let text_once = make_script("step => 10, domain => [10.0, 30.0], every => 200, loop => FALSE");
+    let queries_once = [project.run_chart(CHART, &text_once).await.unwrap()];
+    let graph_once = ChartQuery::chart_graph_of(&queries_once).unwrap();
+    let (mut seq2, click2) = make_events([10.0, 30.0]);
+    graph_once
+        .push(frame(&[click2(&mut seq2, "play")]))
+        .await
+        .unwrap();
+    assert!(!tick(&graph_once, 100).await);
+    assert!(tick(&graph_once, 300).await);
+    assert_eq!(
+        read_yr(first_chart(&graph_once).await).as_deref(),
+        Some("yr 20.0")
+    );
+    assert!(tick(&graph_once, 500).await);
+    assert_eq!(
+        read_yr(first_chart(&graph_once).await).as_deref(),
+        Some("yr 30.0")
+    );
+    // Auto-paused at 30: timer no longer fires.
+    assert!(!tick(&graph_once, 900).await);
+    // Clicking Play while parked at 30 restarts at 10 and resumes playing.
+    graph_once
+        .push(frame(&[click2(&mut seq2, "play")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_yr(first_chart(&graph_once).await).as_deref(),
+        Some("yr 10.0")
+    );
+    assert!(!tick(&graph_once, 1000).await);
+    assert!(tick(&graph_once, 1200).await);
+    assert_eq!(
+        read_yr(first_chart(&graph_once).await).as_deref(),
+        Some("yr 20.0")
+    );
+    assert_eq!(graph_once.fallbacks(), Vec::<String>::new());
 }

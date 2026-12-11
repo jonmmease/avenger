@@ -40,7 +40,7 @@ pub use state::{
     Views,
 };
 pub use widgets::{
-    Control, ControlState, ControlView, EvaluatedWidget, SliderComparison, WidgetSpec,
+    Control, ControlState, ControlView, EvaluatedWidget, FocusRing, SliderComparison, WidgetSpec,
     WidgetTarget, WidgetValue,
 };
 

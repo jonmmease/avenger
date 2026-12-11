@@ -293,6 +293,57 @@ fn stylesheets_select_marks_and_plots_by_their_roles() {
 }
 
 #[test]
+fn stylesheets_select_the_marks_of_an_instance_of_a_component_by_its_id() {
+    let button = |component: &str| {
+        let layer =
+            CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
+                .id("button");
+        match component.is_empty() {
+            true => layer,
+            false => layer.scopes([avenger_chart::proto::Scope::builder()
+                .id(component)
+                .kind(avenger_chart::proto::ScopeKind::Component)]),
+        }
+    };
+    // Two instances of one component, each with its mark `button`, beside a mark of the script
+    // with the same id.
+    let chart = Chart::builder(Concat::new(Direction::Row).children([
+        NodeBuilder::from(Plot::cartesian([button("first")])),
+        Plot::cartesian([button("second")]).into(),
+        Plot::cartesian([button("")]).into(),
+    ]))
+    .build()
+    .unwrap();
+    let css = "component#first mark#button { opacity: 0.25; } #button { stroke-width: 7px; }";
+    let mut evaluator = evaluator(chart, cascade(css));
+    let tree = evaluator.style_tree();
+    let components: Vec<String> = (nodes_of(tree, Element::Component).into_iter())
+        .map(|node| tree.node(node).id.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(components, ["first", "second"]);
+    let marks: Vec<NodeId> = (nodes_of(tree, Element::Mark).into_iter())
+        .filter(|node| tree.node(*node).attribute_str("store").is_none())
+        .collect();
+    let styles = evaluator.styles(&HostInputs::sized(400.0, 300.0));
+    let numbers = |property: Property| -> Vec<Option<f32>> {
+        (marks.iter())
+            .map(|node| styles[*node].number(property))
+            .collect()
+    };
+    assert_eq!(
+        numbers(Property::Opacity),
+        [Some(0.25), Some(1.0), Some(1.0)]
+    );
+    assert_eq!(numbers(Property::StrokeWidth), [Some(7.0); 3]);
+    // The marks of an instance take the accent of the base stylesheet, as the script's own do.
+    let colors: Vec<Option<[f32; 4]>> = (marks.iter())
+        .map(|node| styles[*node].color(Property::Color))
+        .collect();
+    assert!(colors[0].is_some(), "{colors:?}");
+    assert_eq!(colors, [colors[2]; 3]);
+}
+
+#[test]
 fn style_fields_are_inline_styles_that_win_over_stylesheets() {
     let css = "axis > label { angle: 10deg; } mark { stroke-width: 3px; }";
     // Symbols of mass against flipper length, colored by species, and symbols filled by mass,
@@ -1607,4 +1658,229 @@ fn the_caps_and_joins_of_shapes_take_their_mark_styles() {
         caps_and_joins(&styled, 1),
         [(StrokeCap::Round, Some(StrokeJoin::Bevel))]
     );
+}
+
+#[test]
+fn stylesheets_select_the_marks_of_a_private_part_of_an_instance_under_its_instance() {
+    let button = |scopes: &[&str]| {
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
+            .id("button")
+            .scopes(scopes.iter().map(|id| {
+                avenger_chart::proto::Scope::builder()
+                    .id(*id)
+                    .kind(avenger_chart::proto::ScopeKind::Component)
+            }))
+    };
+    // The instance `range` with the parts `lo` and `hi`, each with its mark `button`.
+    let chart = Chart::builder(Concat::new(Direction::Row).children([
+        NodeBuilder::from(Plot::cartesian([button(&["range", "lo"])])),
+        Plot::cartesian([button(&["range", "hi"])]).into(),
+    ]))
+    .build()
+    .unwrap();
+    let css = "component#range component#lo mark#button { opacity: 0.25; } component#range mark#button { stroke-width: 7px; } component#range > mark { fill-opacity: 0.1; }";
+    let mut evaluator = evaluator(chart, cascade(css));
+    let tree = evaluator.style_tree();
+    let components: Vec<String> = (nodes_of(tree, Element::Component).into_iter())
+        .map(|node| tree.node(node).id.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(components, ["range", "lo", "range", "hi"]);
+    let marks: Vec<NodeId> = (nodes_of(tree, Element::Mark).into_iter())
+        .filter(|node| tree.node(*node).attribute_str("store").is_none())
+        .collect();
+    let styles = evaluator.styles(&HostInputs::sized(400.0, 300.0));
+    let numbers = |property: Property| -> Vec<Option<f32>> {
+        (marks.iter())
+            .map(|node| styles[*node].number(property))
+            .collect()
+    };
+    assert_eq!(numbers(Property::Opacity), [Some(0.25), Some(1.0)]);
+    assert_eq!(numbers(Property::StrokeWidth), [Some(7.0); 2]);
+    // The marks stand under their parts, not under the instance itself.
+    assert_ne!(numbers(Property::FillOpacity), [Some(0.1); 2]);
+}
+
+#[test]
+fn stylesheets_select_tool_scopes_by_tool_element_and_distinguish_them_from_components() {
+    use avenger_chart::proto::{Scope, ScopeKind};
+    let scoped = |id: &str, scopes: &[(&str, ScopeKind)]| {
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass"))
+            .id(id)
+            .scopes(
+                scopes
+                    .iter()
+                    .map(|(scope_id, kind)| Scope::builder().id(*scope_id).kind(*kind)),
+            )
+    };
+    let chart = Chart::builder(Plot::cartesian([
+        scoped("rule", &[("mean", ScopeKind::Tool)]),
+        scoped("rule", &[("panel", ScopeKind::Component)]),
+        scoped(
+            "dot",
+            &[("panel", ScopeKind::Component), ("hint", ScopeKind::Tool)],
+        ),
+    ]))
+    .build()
+    .unwrap();
+    let css = "\
+        tool#mean mark#rule { opacity: 0.25; }\n\
+        component#mean mark#rule { opacity: 0.9; }\n\
+        #rule { stroke-width: 7px; }\n\
+        component#panel tool#hint mark#dot { opacity: 0.5; }\n\
+        component#panel component#hint mark#dot { opacity: 0.1; }\n\
+    ";
+    let mut evaluator = evaluator(chart, cascade(css));
+    let tree = evaluator.style_tree();
+    let tools: Vec<String> = (nodes_of(tree, Element::Tool).into_iter())
+        .map(|node| tree.node(node).id.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(tools, ["mean", "hint"]);
+    let components: Vec<String> = (nodes_of(tree, Element::Component).into_iter())
+        .map(|node| tree.node(node).id.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(components, ["panel"]);
+    let marks: Vec<NodeId> = (nodes_of(tree, Element::Mark).into_iter())
+        .filter(|node| tree.node(*node).attribute_str("store").is_none())
+        .collect();
+    let styles = evaluator.styles(&HostInputs::sized(400.0, 300.0));
+    let numbers = |property: Property| -> Vec<Option<f32>> {
+        (marks.iter())
+            .map(|node| styles[*node].number(property))
+            .collect()
+    };
+    assert_eq!(
+        numbers(Property::Opacity),
+        [Some(0.25), Some(1.0), Some(0.5)]
+    );
+    assert_eq!(
+        numbers(Property::StrokeWidth),
+        [Some(7.0), Some(7.0), Some(2.0)]
+    );
+}
+
+#[test]
+fn spanning_guides_respect_offset_and_clamp_negative_offsets() {
+    let host = Plot::cartesian([CartesianLayer::symbol(
+        penguins(),
+        SymbolMark::builder().x("flipper").y("mass"),
+    )]);
+    let guide_layer =
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass")).scopes([
+            avenger_chart::proto::Scope::builder()
+                .id("scrub")
+                .kind(avenger_chart::proto::ScopeKind::Component),
+        ]);
+    let guide = Chart::builder(Plot::cartesian([guide_layer]).height(24.0))
+        .build()
+        .unwrap()
+        .as_guide(avenger_chart::proto::Side::Bottom);
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(host),
+        NodeBuilder::from(guide),
+    ]))
+    .build()
+    .unwrap();
+    let zero = evaluated(&chart, "component#scrub { offset: 0; }");
+    let offset = evaluated(&chart, "component#scrub { offset: 20; }");
+    let neg = evaluated(&chart, "component#scrub { offset: -15; }");
+    let gap = |eval: &EvaluatedChart| {
+        eval.plots[1].rect[1] - (eval.plots[0].rect[1] + eval.plots[0].rect[3])
+    };
+    assert!(
+        (gap(&offset) - gap(&zero) - 20.0).abs() < 1.0,
+        "spanning guide should shift by its offset: zero={}, offset={}",
+        gap(&zero),
+        gap(&offset)
+    );
+    assert!(
+        (eval_height(&offset) - 24.0).abs() < 0.5,
+        "guide keeps its own thickness: {}",
+        eval_height(&offset)
+    );
+    assert!(
+        (gap(&neg) - gap(&zero)).abs() < 1.0 && eval_height(&neg) >= 0.0,
+        "negative offset clamps to zero: zero={}, neg={}, h={}",
+        gap(&zero),
+        gap(&neg),
+        eval_height(&neg)
+    );
+    fn eval_height(eval: &EvaluatedChart) -> f32 {
+        eval.plots[1].rect[3]
+    }
+}
+
+#[test]
+fn guide_plot_max_width_and_align_cap_and_position_via_css() {
+    let host = Plot::cartesian([CartesianLayer::symbol(
+        penguins(),
+        SymbolMark::builder().x("flipper").y("mass"),
+    )]);
+    let guide_layer =
+        CartesianLayer::symbol(penguins(), SymbolMark::builder().x("flipper").y("mass")).scopes([
+            avenger_chart::proto::Scope::builder()
+                .id("play")
+                .kind(avenger_chart::proto::ScopeKind::Component),
+        ]);
+    let guide = Chart::builder(Plot::cartesian([guide_layer]).role("playback").height(24.0))
+        .build()
+        .unwrap()
+        .as_guide(avenger_chart::proto::Side::Bottom);
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(host),
+        NodeBuilder::from(guide),
+    ]))
+    .build()
+    .unwrap();
+
+    let eval_at = |css: &str, width: f32| {
+        let mut evaluator =
+            ChartEvaluator::new(chart.clone(), cascade(css), engine(), Registry::new()).unwrap();
+        evaluator
+            .evaluate(&HostInputs::sized(width, 400.0))
+            .unwrap()
+    };
+
+    // Wide canvas: base.css `plot[role=playback] { max-width: 480; }` caps and centers.
+    let wide_default = eval_at("", 800.0);
+    let [hx, _, hw, _] = wide_default.plots[0].rect;
+    let [gx, _, gw, _] = wide_default.plots[1].rect;
+    assert!(hw > 500.0, "host plot should be wider than 480: {hw}");
+    assert!((gw - 480.0).abs() < 1.0, "default playback max-width: {gw}");
+    assert!(
+        ((gx + gw / 2.0) - (hx + hw / 2.0)).abs() < 1.0,
+        "capped guide centers under host: host=[{hx}, +{hw}], guide=[{gx}, +{gw}]"
+    );
+
+    // Narrow canvas: guide shrinks to match the host plot's width.
+    let narrow = eval_at("", 280.0);
+    let [nhx, _, nhw, _] = narrow.plots[0].rect;
+    let [ngx, _, ngw, _] = narrow.plots[1].rect;
+    assert!(nhw < 480.0);
+    assert!(
+        (ngw - nhw).abs() < 1.0 && (ngx - nhx).abs() < 1.0,
+        "narrow guide spans host: host=[{nhx}, +{nhw}], guide=[{ngx}, +{ngw}]"
+    );
+
+    // CSS `max-width` + `align: left` / `right`, and `max-width: none`.
+    let left = eval_at(
+        "plot[role=playback] { max-width: 300; align: left; }",
+        800.0,
+    );
+    assert!((left.plots[1].rect[2] - 300.0).abs() < 1.0);
+    assert!((left.plots[1].rect[0] - left.plots[0].rect[0]).abs() < 1.0);
+
+    let right = eval_at(
+        "plot[role=playback] { max-width: 300; align: right; }",
+        800.0,
+    );
+    assert!((right.plots[1].rect[2] - 300.0).abs() < 1.0);
+    assert!(
+        ((right.plots[1].rect[0] + right.plots[1].rect[2])
+            - (right.plots[0].rect[0] + right.plots[0].rect[2]))
+            .abs()
+            < 1.0
+    );
+
+    let full = eval_at("plot[role=playback] { max-width: none; }", 800.0);
+    assert!((full.plots[1].rect[2] - full.plots[0].rect[2]).abs() < 1.0);
 }

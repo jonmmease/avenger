@@ -78,9 +78,10 @@ format: dashboard
 
 ```{avenger-sql}
 DECLARE bins INT64 DEFAULT 10;
+IMPORT MODULE avenger.controls.*;
 
 FROM one_row
-|> AGGREGATE slider(bins, domain => [2, 40], step => 2, title => 'Bins') AS controls
+|> AGGREGATE slider(&bins, domain => [2, 40], step => 2, title => 'Bins') AS controls
 ```
 
 ## Column

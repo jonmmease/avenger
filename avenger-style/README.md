@@ -28,6 +28,8 @@ A renderer builds a style tree for each chart. Each node has an element, attribu
 | `subtitle` | The subtitle of a chart's title, below the `title` | |
 | `plot` | The coordinate system of a chart, or the layout of a composition | `type`, `projection`, `discrete`, `role` |
 | `mark` | The marks of a layer, or the box or the lasso that a selection tool draws | `type`, `store`, `role`, `roles` |
+| `component` | The instance of a component in a plot, whose id is the instance's id, whose `mark` children are the marks of the instance's view, and whose `component` and `tool` children are the instances of the calls of components and tools in its view, its private parts, by their own ids. So `component#counter mark#button` selects the mark `button` of the instance `counter`, `#button` selects the mark `button` of each instance, and `component#range component#lo mark#thumb` selects the `thumb` of the part `lo` of the instance `range`. The outline and the `offset` of the instance of the chart, the outermost `component`, apply to the plots of its parts. | |
+| `tool` | The instance of a tool in a plot, whose id is the instance's id, whose `mark` children are the marks of the tool's view, and whose `component` and `tool` children are its private parts. So `tool#mean mark#rule` selects the mark `rule` of the tool instance `mean`. Unlike `component`, `tool` does not take `offset`, because a tool overlays its host plot rather than standing beside it. | |
 | `axis` | An axis | `channel`, `scale`, `kind` |
 | `legend` | A legend or a colorbar | `type`, `channel`, `scale`, `kind` |
 | `facet` | The title and the labels of a facet | `type` |
@@ -99,7 +101,7 @@ The language supports these selectors:
 
 A selector that names an element outside the style tree is an error, as is an attribute that the element does not have, or an attribute that no element has when the compound selector names no element. Element names and attribute names are case-sensitive. A class or an id that is not a CSS identifier needs CSS escapes, such as `#\31 st` for the id `1st`.
 
-`:focus-visible` styles the focus ring that a widget draws around its control while Tab gives it keyboard focus. It is valid only on `widget`, the one element that keyboard focus reaches, and only in the last compound selector of a rule, outside `:not()` and `:has()`. A rule with `:focus-visible` sets only the outline properties, and the outline properties apply only through `:focus-visible`. Every selector of a rule, and every alternative of an `:is()` or a `:where()` in its last compound, ends with `:focus-visible`, or none does, so a list such as `widget:focus-visible, axis` is an error. So a widget with focus differs from itself without focus in its outline alone, and the cascade computes each widget's outline once, as the ring that it draws while it has focus: nothing restyles when focus moves.
+`:focus-visible` styles the focus ring that a widget draws around its control while it has keyboard focus, and the ring around each plot of the view of a focusable instance of a component or a tool while the instance has it. The ring shows when Tab gives the focus, or when a key is pressed while a press has given it. It is valid only on `widget`, `component`, and `tool`, the elements that keyboard focus reaches, and only in the last compound selector of a rule, outside `:not()` and `:has()`. A rule with `:focus-visible` sets only the outline properties, and the outline properties apply only through `:focus-visible`. Every selector of a rule, and every alternative of an `:is()` or a `:where()` in its last compound, ends with `:focus-visible`, or none does, so a list such as `widget:focus-visible, axis` is an error. So a widget, component, or tool with focus differs from itself without focus in its outline alone, and the cascade computes each outline once, as the ring that draws while it has focus: nothing restyles when focus moves. A component or tool whose view draws its own ring takes `focus_ring = FALSE` in the options of its definition, and has no ring of the outline.
 
 The checks of elements, attributes, and focus apply to each alternative of `:is()` and `:where()` with the rest of its compound selector, and to a nested rule with its parent in place of `&`, so `title { &[type=bar] { ... } }` is an error, as `title[type=bar]` is, and so is `title { &:focus-visible { ... } }`.
 
@@ -213,7 +215,8 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `font-family` | `<family-name>#` | `sans-serif` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `attribution`, `graticule`, `label`, `widget`, `readout` |
 | `font-style` | `normal \| italic` | `normal` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `label`, `widget`, `readout` |
 | `line-height` | `normal \| <number [0,∞]> \| <length [0,∞]>` | `normal` | yes | `chart`, `plot`, `mark`, `axis`, `legend`, `facet`, `graticule`, `title`, `subtitle`, `label` |
-| `max-width` | `<length [0,∞]> \| none` | `none` | no | `mark`, `title`, `subtitle`, `label` |
+| `max-width` | `<length [0,∞]> \| none` | `none` | no | `plot`, `mark`, `title`, `subtitle`, `label` |
+| `max-height` | `<length [0,∞]> \| none` | `none` | no | `plot` |
 | `max-lines` | `<integer [1,∞]> \| none` | `none` | no | `mark`, `title`, `subtitle`, `label` |
 | `text-align` | `start \| center \| end \| auto` | `auto` | no | `title`, `label`, `attribution` |
 | `vertical-align` | `top \| middle \| bottom \| alphabetic \| auto` | `auto` | no | `label` |
@@ -225,7 +228,7 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `max-entries` | `<integer [2,∞]> \| none` | `none` | no | `legend` |
 | `length` | `<length [0,∞]>` | `5` | no | `tick` |
 | `margin` | `<length>` | `0` | no | `label`, `title`, `ramp` |
-| `offset` | `<length>` | `0` | no | `axis`, `legend`, `facet`, `title`, `attribution`, `widget` |
+| `offset` | `<length>` | `0` | no | `axis`, `legend`, `facet`, `title`, `attribution`, `widget`, `component` |
 | `thickness` | `<length [0,∞]>` | `16` | no | `ramp` |
 | `max-length` | `<length [0,∞]> \| none` | `none` | no | `ramp` |
 | `overlap` | `none \| parity \| greedy` | `none` | no | `label` |
@@ -237,12 +240,12 @@ On marks, `stroke-linecap` styles the ends of the lines and outlines of line, ar
 | `border-style` | `none \| solid \| dashed \| dotted` | `none` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
 | `border-color` | `<color>` | `currentColor` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
 | `border-radius` | `<length [0,∞]>` | `0` | no | `chart`, `plot`, `legend`, `attribution`, `widget` |
-| `outline-width` | `<length [0,∞]>` | `2` | no | `widget` |
-| `outline-style` | `auto \| none \| solid` | `auto` | no | `widget` |
-| `outline-color` | `auto \| <color>` | `auto` | no | `widget` |
-| `outline-offset` | `<length>` | `2` | no | `widget` |
-| `display` | `true \| false \| block \| none` | `true` | no | every node |
-| `forced-color-adjust` | `auto \| none` | `auto` | yes | every node |
+| `outline-width` | `<length [0,∞]>` | `2` | no | `widget`, `component`, `tool` |
+| `outline-style` | `auto \| none \| solid` | `auto` | no | `widget`, `component`, `tool` |
+| `outline-color` | `auto \| <color>` | `auto` | no | `widget`, `component`, `tool` |
+| `outline-offset` | `<length>` | `2` | no | `widget`, `component`, `tool` |
+| `display` | `true \| false \| block \| none` | `true` | no | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout` |
+| `forced-color-adjust` | `auto \| none` | `auto` | yes | `chart`, `title`, `subtitle`, `plot`, `mark`, `axis`, `legend`, `facet`, `scale`, `attribution`, `graticule`, `sphere`, `level`, `label`, `tick`, `rule`, `grid`, `swatch`, `ramp`, `widget`, `rail`, `thumb`, `readout` |
 | `scheme` | `auto \| <palette-name> <integer>? reverse?` | `auto` | no | `scale` |
 | `range` | `auto \| <output>#` | `auto` | no | `scale` |
 | `unknown` | `auto \| <output>` | `auto` | no | `scale` |
@@ -292,7 +295,7 @@ A property without a declaration takes the value of the parent when it is inheri
 
 A custom property computes at the node that declares it, with the custom properties of that node and the `env()` values of its own stylesheet, and the children inherit the computed value. So `--b: var(--a)` on a plot keeps the plot's `--a` in the marks below it, also when a mark declares its own `--a`. Custom properties that refer to each other in a cycle, also through a fallback, are invalid, and an invalid custom property has no value, so a `var()` of it takes its fallback. `initial` removes an inherited custom property, and `inherit` and `unset` keep it. `1rem` is 10 pixels times the text scale, and `em` is the font size of the node, or of its parent for `font-size`. `currentColor` is the `color` of the node, or of its parent for `color`. A node that inherits a color that reads `currentColor`, such as `fill: currentColor` or a `color-mix()` of it, resolves it against its own `color`, as CSS Color 4 specifies.
 
-`auto` paints by the kind of node: `fill: auto` is the `color` of a filled mark or a text, and `stroke: auto` is the `color` of a line, a trail, a rule, a tick, or a grid line. On a widget's `rail` and `thumb`, `auto` is the widget's own paint, as `accent-color: auto` is its own accent. Other nodes paint nothing with `auto`. `outline-style: auto` and `outline-color: auto` keep the focus ring of the widget's own style, a solid ring in its focus color, and `outline-style: none` draws no ring. When the reader prefers forced colors and a stylesheet imports the base stylesheet, its important declarations give the system colors, and `forced-color-adjust: none` on a node keeps its own colors.
+`auto` paints by the kind of node: `fill: auto` is the `color` of a filled mark or a text, and `stroke: auto` is the `color` of a line, a trail, a rule, a tick, or a grid line. On a widget's `rail` and `thumb`, `auto` is the widget's own paint, as `accent-color: auto` is its own accent. Other nodes paint nothing with `auto`. `outline-style: auto` and `outline-color: auto` keep the focus ring of the widget's own style, a solid ring in its focus color, which the ring of an instance of a component also takes, and `outline-style: none` draws no ring. When the reader prefers forced colors and a stylesheet imports the base stylesheet, its important declarations give the system colors, and `forced-color-adjust: none` on a node keeps its own colors.
 
 `ComputedStyles::needs_update` tells whether a render at new host inputs needs new styles: when the preferences or the host theme change, or when a condition changes its outcome. A resize within a breakpoint keeps the styles, so a renderer computes them again only when the host box crosses a breakpoint. Two `StyleTree`s are equal when their nodes have the same elements, ids, classes, attributes, inline styles, and places, so a renderer that builds the tree of an updated chart keeps the old computed styles when the trees are equal and the cascade and the host inputs are the same. On the tree of `examples/cascade_bench.rs`, the comparison takes about 1% of the time of `Cascade::compute`.
 

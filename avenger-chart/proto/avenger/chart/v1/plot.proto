@@ -14,6 +14,23 @@ import "avenger/chart/v1/polar.proto";
 import "avenger/chart/v1/tool.proto";
 import "avenger/chart/v1/value.proto";
 
+// An enclosing component or tool whose view holds a layer's mark. A layer's `scopes` list these
+// outermost first, as `range` then `lo` for a layer of `range`'s private part `lo`. The identity
+// of a layer with an id and scopes is the id qualified by its scope ids, as `range.lo.thumb`, and
+// a stylesheet selects each scope by its kind (`component` or `tool`) and id.
+message Scope {
+  // The instance id of the component or tool: not empty, and holds no whitespace and no dot.
+  string id = 1;
+  // Whether the enclosing definition is a component or a tool.
+  ScopeKind kind = 2;
+}
+
+// The kind of an enclosing scope on a layer.
+enum ScopeKind {
+  SCOPE_KIND_COMPONENT = 0;
+  SCOPE_KIND_TOOL = 1;
+}
+
 // A Cartesian plot: its options and its layers.
 message CartesianPlot {
   // The options of the coordinate system. When unset, the plot takes the defaults of each option.
@@ -68,6 +85,32 @@ message CartesianLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
+  // The enclosing components and tools whose views hold the layer's mark, outermost first. The
+  // identity of a layer with an id and scopes is the id qualified by its scope ids, as
+  // `counter.button`, so two instances each hold their own mark of one id, and the events report
+  // the qualified id. A stylesheet selects each scope by its kind (`component` or `tool`) and id,
+  // and selects the layer by its own `id`.
+  repeated Scope scopes = 9;
+  // Whether the layer's encodings fit none of their scales: a layer of the view of a component
+  // that draws over the plot of its host, whose marks stand on the host's scales and never
+  // change them. Its values take no part in a domain, and the explicit domain of a scale that
+  // it shares with other layers is theirs. A scale that only such layers encode fits their
+  // values, since no other layer gives it a domain. A value outside the domain takes the
+  // scale's fallback.
+  bool fits_no_scale = 20;
+  // Whether pointer events find the layer's marks: unset or true, a press, a click, or a hover
+  // on a mark hits it, and false, the pointer passes through to the marks under it, such as the
+  // label of a button whose rectangle takes the clicks. A mark that hits nothing still draws.
+  optional bool interactive = 21;
+  // Whether the instance of `component` takes the keyboard focus: a press on its marks gives it
+  // the focus, the Tab key moves the focus through the focusable instances of the chart, and the
+  // events of the keys go to the instance that has the focus. Each layer of an instance has the
+  // same value.
+  bool focusable = 22;
+  // Whether the view of the focusable instance of `component` draws its own focus ring, so the
+  // app draws no ring around the plots of the view while the instance has visible focus. Each
+  // layer of an instance has the same value.
+  bool own_focus_ring = 23;
 }
 
 // A polar plot: its options and its layers.
@@ -119,6 +162,25 @@ message PolarLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
+  // The enclosing components and tools whose views hold the layer's mark, outermost first. The
+  // identity of a layer with an id and scopes is the id qualified by its scope ids, as
+  // `counter.button`, so two instances each hold their own mark of one id, and the events report
+  // the qualified id. A stylesheet selects each scope by its kind (`component` or `tool`) and id,
+  // and selects the layer by its own `id`.
+  repeated Scope scopes = 9;
+  // Whether the layer's encodings fit none of their scales: a layer of the view of a component
+  // that draws over the plot of its host, whose marks stand on the host's scales and never
+  // change them. Its values take no part in a domain, and the explicit domain of a scale that
+  // it shares with other layers is theirs. A scale that only such layers encode fits their
+  // values, since no other layer gives it a domain. A value outside the domain takes the
+  // scale's fallback.
+  bool fits_no_scale = 18;
+  // As for `CartesianLayer.interactive`.
+  optional bool interactive = 19;
+  // As for `CartesianLayer.focusable`.
+  bool focusable = 20;
+  // As for `CartesianLayer.own_focus_ring`.
+  bool own_focus_ring = 21;
 }
 
 // A geo plot: its options and its layers. The layers share the plot's projection, because they
@@ -171,4 +233,23 @@ message GeoLayer {
   // before the layer's own role in the path of its roles. Only an overlay sets them, and each is a
   // role as `role` describes, not empty.
   repeated string overlay_roles = 8;
+  // The enclosing components and tools whose views hold the layer's mark, outermost first. The
+  // identity of a layer with an id and scopes is the id qualified by its scope ids, as
+  // `counter.button`, so two instances each hold their own mark of one id, and the events report
+  // the qualified id. A stylesheet selects each scope by its kind (`component` or `tool`) and id,
+  // and selects the layer by its own `id`.
+  repeated Scope scopes = 9;
+  // Whether the layer's encodings fit none of their scales: a layer of the view of a component
+  // that draws over the plot of its host, whose marks stand on the host's scales and never
+  // change them. Its values take no part in a domain, and the explicit domain of a scale that
+  // it shares with other layers is theirs. A scale that only such layers encode fits their
+  // values, since no other layer gives it a domain. A value outside the domain takes the
+  // scale's fallback.
+  bool fits_no_scale = 18;
+  // As for `CartesianLayer.interactive`.
+  optional bool interactive = 19;
+  // As for `CartesianLayer.focusable`.
+  bool focusable = 20;
+  // As for `CartesianLayer.own_focus_ring`.
+  bool own_focus_ring = 21;
 }

@@ -50,7 +50,8 @@ use crate::{
     style::tree::{self, StyleNodes},
     style::{color as style_color, number as style_number},
     widgets::{
-        self, EvaluatedWidget, PreparedWidget, WidgetInputs, WidgetSpec, WidgetTarget, WidgetValue,
+        self, focus_ring, own_widget_style, EvaluatedWidget, FocusRing, PreparedWidget,
+        WidgetInputs, WidgetSpec, WidgetTarget, WidgetValue,
     },
     EvalError, EvalWarning, Registry,
 };
@@ -111,6 +112,16 @@ pub struct EvaluatedLayer {
     /// The path of its roles from the root, such as `["boxplot", "outliers"]`, as the resolved
     /// tree gives it.
     pub roles: Vec<String>,
+    /// The id of the instance of a component of the chart whose view holds the layer, or empty:
+    /// for a layer of a private part of an instance, the instance that holds it, which takes the
+    /// focus for its parts.
+    pub component: String,
+    /// Whether that instance takes the keyboard focus.
+    pub focusable: bool,
+    /// The ring that surrounds the layer's plot while that instance has visible focus, from the
+    /// outline of its `component`: `None` for a layer of no focusable instance, of a view that
+    /// draws its own ring, or with an outline of no width.
+    pub focus_ring: Option<FocusRing>,
     /// The coordinates of the plot with the scales of the layer's `x` and `y`, which differ from
     /// the plot's for a layer with an independent scale.
     pub coords: PlotCoords,
@@ -569,12 +580,21 @@ impl ChartEvaluator {
             });
         }
 
+        // A guide plot in a stack of widgets keeps its own thickness at the edge of its line
+        // nearest its host, past its offset.
         let rects: Vec<avenger_layout::Rect> = (0..resolved.tree.plots.len())
             .map(|plot| {
-                solution
+                let rect = solution
                     .region(&SlabId::Plot(plot))
                     .expect("the layout has every plot")
-                    .content
+                    .content;
+                match prepared.lowered.stacked.get(&plot) {
+                    Some(&(thickness, offset)) => {
+                        let side = layout::guide_side(resolved.tree.plots[plot].plot);
+                        layout::nearest_edge(rect, side, thickness, offset)
+                    }
+                    None => rect,
+                }
             })
             .collect();
 
@@ -589,7 +609,7 @@ impl ChartEvaluator {
             if matches!(group.channel, Channel::Theta | Channel::Radius) {
                 continue;
             }
-            let plot = resolved.tree.layers[group.members[0].layer].plot;
+            let plot = resolved.tree.layers[group.lead().layer].plot;
             let rect = rects[plot];
             let length = match group.channel {
                 Channel::Y => rect.height,
@@ -641,6 +661,7 @@ impl ChartEvaluator {
             "background",
             &styles[self.nodes.chart],
             [0.0, 0.0, canvas.width, canvas.height],
+            true,
         ));
         let mut data = SceneData::new();
         let sources = crate::convert::selection::sources(&resolved);
@@ -746,10 +767,15 @@ impl ChartEvaluator {
                     }
                     _ => unreachable!("a plot draws the layers of its coordinate system"),
                 };
-                for drawn in drawn {
+                let interactive = layer.layer.interactive();
+                for mut drawn in drawn {
                     let name = drawn.mark.mark_name().to_string();
                     data.insert(name.clone(), Arc::new(drawn.rows));
                     names.push(name);
+                    // The pointer passes through the marks of a layer that is not interactive.
+                    if !interactive {
+                        drawn.mark.set_interactive(false);
+                    }
                     plot_marks.push(drawn.mark);
                 }
                 let reach = prepared.reach[index].as_deref();
@@ -776,6 +802,15 @@ impl ChartEvaluator {
                     marks: names,
                     mark_function: layer.mark.function_name(),
                     roles: layer.roles.clone(),
+                    component: (layer.layer.scopes().first())
+                        .map(|scope| scope.id.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    focusable: layer.layer.focusable(),
+                    focus_ring: (self.nodes.components[index])
+                        .filter(|_| layer.layer.focusable() && !layer.layer.own_focus_ring())
+                        .map(|node| focus_ring(&styles[node], &own_widget_style(styles)))
+                        .filter(|ring| ring.width > 0.0),
                     coords,
                 });
             }
@@ -795,11 +830,12 @@ impl ChartEvaluator {
                 }
             };
             // The background and the border of every plot draw its box, and a geo plot's
-            // `sphere` draws its sphere.
+            // `sphere` draws its sphere. A guide draws as a control, without a border.
             marks.extend(backdrop(
                 &format!("{}/background", plot_ref.name),
                 &styles[self.nodes.plot(&plot_ref.path).plot],
                 [rect.x, rect.y, rect.width, rect.height],
+                plot_ref.host.is_none(),
             ));
             marks.push(
                 SceneGroup {
@@ -1849,7 +1885,11 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
         states,
     };
     let mut warnings = Vec::new();
+    // A member that fits no scale gives its scale no values.
     let values_of = |member: &avenger_chart::resolve::Member| {
+        if !member.fits {
+            return Ok(None);
+        }
         member_values(
             chart,
             layers[member.layer].mark,
@@ -1868,6 +1908,7 @@ fn prepare(inputs: &Inputs) -> Result<Prepared> {
             // A producer's summary of lumps holds the weights of categories that the rows may not.
             values.extend(
                 (group.members.iter())
+                    .filter(|member| member.fits)
                     .filter_map(|member| member.summary.as_ref())
                     .map(|summary| {
                         let summary = crate::convert::domain::raw_summary(chart, summary);
@@ -2198,7 +2239,7 @@ pub(crate) fn fit_defaults(resolved: &Resolved, index: usize, kinds: &[FitKind])
     let zero = linear
         && !selection
         && matches!(group.channel, Channel::X | Channel::Y | Channel::Size)
-        && group.members.iter().any(asks);
+        && (group.members.iter()).any(|member| member.fits && asks(member));
     let nice = (quantitative && matches!(group.channel, Channel::X | Channel::Y))
         .then_some(FitDefaults::NICE);
     FitDefaults { zero, nice }
@@ -2273,12 +2314,18 @@ fn summary_reach(
 /// z-index across the whole scene, and the grid of an axis stands at -1, behind the data.
 const BACKGROUND_ZINDEX: i32 = -2;
 
-/// The rectangle `rect` with the computed background and border of `style`, behind the grid, or
-/// `None` when it paints neither.
-fn backdrop(name: &str, style: &ComputedStyle, rect: [f32; 4]) -> Option<SceneMark> {
+/// The rectangle `rect` with the computed background of `style`, and its border where `bordered`
+/// holds, behind the grid, or `None` when it paints neither.
+fn backdrop(
+    name: &str,
+    style: &ComputedStyle,
+    rect: [f32; 4],
+    bordered: bool,
+) -> Option<SceneMark> {
     let fill = style_color(style, Property::Background);
     let width = style_number(style, Property::BorderWidth);
     let border = (style.keyword(Property::BorderStyle))
+        .filter(|_| bordered)
         .is_some_and(|line| line != "none")
         .then(|| style.color(Property::BorderColor))
         .flatten()

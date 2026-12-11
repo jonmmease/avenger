@@ -96,7 +96,7 @@ The view builds its cascade with `avenger_style::chart_cascade`, as the CLI buil
 
 ## Input
 
-- The canvas takes `tabindex="0"`, so a click or a tap focuses it, and a page can show the focus with `:focus-visible`. Escape gives the focus back to the page, after the chart has the key.
+- The canvas takes `tabindex="0"`, so a click or a tap focuses it, and a page can show the focus with `:focus-visible`. When the Tab key of the page focuses the canvas, the chart takes the key too, so the focus moves on to its first focusable instance or widget, or to its last for Shift and the Tab key. The chart keeps the Tab key from the page while it has a next instance or a next widget, and gives it back after the last. Escape gives the focus back to the page, after the chart has the key.
 - The `wheel` option is `"focus"` by default: wheel events reach the chart only while its canvas has the focus, so a page scrolls past a chart that the user has not picked. `"always"` sends every wheel event over the canvas to the chart, for a page that does not scroll.
 - On touch, one finger scrolls the page, and a tap moves the cursor to its point and clicks there, so tooltips and selections work. Two fingers pan and zoom the chart: the movement of their midpoint is a drag, and the change of their distance is wheel steps at the midpoint. The canvas takes `touch-action: pan-x pan-y`.
 - The canvas keeps the pointer during a drag that leaves it, and shows no context menu.

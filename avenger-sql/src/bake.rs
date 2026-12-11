@@ -195,7 +195,9 @@ pub enum Bound {
     /// whose value no run changes.
     Value(ScalarValue),
     /// The placeholder of the name, without its `$`, whose value each run of the plan binds: of
-    /// a variable that a widget sets, or of one whose value is computed from such a variable.
+    /// a variable of the graph, which a widget sets, of a `SET` with a schedule, or of a `SET`
+    /// whose value reads such a variable, the events, or the rows of a table with a schedule. A
+    /// `DEFAULT` is computed once, so its value is a [`Bound::Value`].
     Placeholder(String),
 }
 

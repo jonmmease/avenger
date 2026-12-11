@@ -8,6 +8,8 @@ avenger:
 
 ```{avenger-sql}
 #| out-width: 60%
+IMPORT MODULE avenger.tools.*;
+
 FROM UNNEST(GENERATE_ARRAY(1, 200)) AS n
 |> EXTEND MOD(n * 37, 101) AS value
 |> AGGREGATE mark_symbol(x => n, y => value, tools => [navigate(), tooltip()]) AS chart
