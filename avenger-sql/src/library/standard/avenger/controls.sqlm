@@ -79,7 +79,7 @@ BEGIN
             esc AS type = 'key_press' AND key = 'Escape',
             other AS type = 'key_press' AND IFNULL(key != 'Escape', TRUE),
             toggle AS (type = 'click' AND button = 'left' AND mark_id = 'play')
-              OR (type = 'key_press' AND key = ' '),
+              OR (type = 'key_press' AND key = 'Space'),
             step_click AS type = 'click' AND button = 'left' AND mark_id IN ('prev', 'next'),
             key_step AS type = 'key_press' AND key IN (
               'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'

@@ -10,7 +10,7 @@ CREATE PUBLIC TOOL crosshair(
       description = "Which hairlines to draw: `'xy'` for both, `'x'` for a vertical hairline only, or `'y'` for a horizontal hairline only.",
       values = ['xy', 'x', 'y']),
   pin BOOL DEFAULT TRUE NOT AGGREGATE
-    OPTIONS (description = 'Whether a left click toggles pinning the crosshair in place. While pinned, Escape unpins it.'),
+    OPTIONS (description = 'Whether a left click toggles pinning the crosshair in place.'),
   readout BOOL DEFAULT TRUE NOT AGGREGATE
     OPTIONS (description = 'Whether to draw coordinate readout labels at the plot edges.'),
   format STRING DEFAULT '%.2f' NOT AGGREGATE
@@ -25,8 +25,6 @@ CREATE PUBLIC TOOL crosshair(
     OPTIONS (description = 'The dash pattern of the hover hairlines, as space-separated lengths in pixels. Pinned hairlines draw solid.')
 )
 OPTIONS (
-  focusable = TRUE,
-  focus_ring = FALSE,
   description = 'Draws hover and click-to-pin hairlines across a plot and writes the active data coordinates to `x` and `y`.'
 )
 BEGIN
@@ -42,16 +40,13 @@ BEGIN
   DECLARE y_lo FLOAT64;
   DECLARE y_hi FLOAT64;
 
-  -- Left clicks on the plot since the latest Escape toggle pinning on and off.
+  -- Left clicks on the plot toggle pinning on and off.
   SET (px, py, pinned, px_lo, px_hi, py_lo, py_hi) = (
     FROM one_row
     |> LEFT JOIN (
       FROM avenger.events
-      |> WHERE pin AND (
-        (type = 'click' AND button = 'left'
-          AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL)
-        OR (type = 'key_press' AND key = 'Escape')
-      )
+      |> WHERE pin AND type = 'click' AND button = 'left'
+        AND inverted.probe.x IS NOT NULL AND inverted.probe.y IS NOT NULL
       |> MATCH_RECOGNIZE(
         ORDER BY seq
         MEASURES
@@ -63,10 +58,9 @@ BEGIN
           LAST(tap.domain.probe.x[SAFE_OFFSET(1)]) AS px_hi,
           LAST(tap.domain.probe.y[SAFE_OFFSET(0)]) AS py_lo,
           LAST(tap.domain.probe.y[SAFE_OFFSET(1)]) AS py_hi
-        PATTERN (tap+ | esc)
+        PATTERN (tap+)
         DEFINE
-          tap AS type = 'click',
-          esc AS type = 'key_press'
+          tap AS TRUE
       )
       |> ORDER BY began DESC
       |> LIMIT 1

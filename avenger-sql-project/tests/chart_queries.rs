@@ -5423,7 +5423,7 @@ FROM one_row
 }
 
 #[tokio::test]
-async fn standard_crosshair_tracks_hover_and_toggles_pin_on_click_and_escape() {
+async fn standard_crosshair_tracks_hover_and_toggles_pin_on_click() {
     use avenger_chart::events::{frame, types, Event};
     let text = "DECLARE cx FLOAT64;
 DECLARE cy FLOAT64;
@@ -5475,16 +5475,6 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(50.0, 80.0)])
                 (Some(x), Some(y)) => vec![Some(format!("{x:?}")), Some(format!("{y:?}"))],
                 _ => Vec::new(),
             },
-            ..Event::default()
-        }
-    };
-    let escape = |seq: &mut i64| {
-        *seq += 1;
-        Event {
-            ts: *seq * 16_667,
-            ty: types::KEY_PRESS.to_string(),
-            key: Some("Escape".to_string()),
-            focused: Some("inspect".to_string()),
             ..Event::default()
         }
     };
@@ -5576,29 +5566,6 @@ FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(50.0, 80.0)])
     assert_eq!(
         readout(first_chart(&graph).await).as_deref(),
         Some("at 18.0 28.0")
-    );
-    // Pin again, then Escape unpins.
-    graph
-        .push(frame(&[pointer(
-            &mut seq,
-            types::CLICK,
-            Some(35.0),
-            Some(55.0),
-        )]))
-        .await
-        .unwrap();
-    graph
-        .push(frame(&[pointer(&mut seq, types::CURSOR_LEFT, None, None)]))
-        .await
-        .unwrap();
-    assert_eq!(
-        readout(first_chart(&graph).await).as_deref(),
-        Some("at 35.0 55.0")
-    );
-    graph.push(frame(&[escape(&mut seq)])).await.unwrap();
-    assert_eq!(
-        readout(first_chart(&graph).await).as_deref(),
-        Some("at none none")
     );
     assert_eq!(graph.fallbacks(), Vec::<String>::new());
 }
@@ -5728,7 +5695,7 @@ FROM UNNEST([10.0, 30.0]) AS col_yr
         assert_eq!(read_yr(first_chart(&graph).await).as_deref(), Some(*want));
     }
     // Space pauses playback.
-    graph.push(frame(&[key(&mut seq, " ")])).await.unwrap();
+    graph.push(frame(&[key(&mut seq, "Space")])).await.unwrap();
     assert_eq!(
         read_yr(first_chart(&graph).await).as_deref(),
         Some("yr 10.0")
