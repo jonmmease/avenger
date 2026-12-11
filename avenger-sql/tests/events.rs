@@ -540,18 +540,33 @@ fn each_read_of_the_events_has_its_outcome() {
             "3:21: fast: AGGREGATE front"
         ]
     );
-    // A table of every match that two reads limit to counts that differ keeps every match.
+    // A table of every match that two reads limit to counts that differ gives each read its own
+    // `Latest` consumer, so the front keeps only the latest matches with no warning.
     let differ = format!(
         "CREATE TEMP TABLE press AS ({presses});\n\
          FROM press |> ORDER BY began DESC |> LIMIT 1\n\
          |> CROSS JOIN (FROM press |> ORDER BY began DESC |> LIMIT 2 |> SELECT began AS other)"
     );
-    let found = event_warnings(&differ);
+    assert_eq!(event_warnings(&differ), []);
+    assert_eq!(
+        event_lines(&differ),
+        ["1:34: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
+    );
+    // An ineligible non-literal LIMIT alongside an eligible LIMIT still emits `latest-missed` and
+    // keeps every match.
+    let non_literal = format!(
+        "DECLARE k INT64 DEFAULT 2;\n\
+         SET k = (FROM avenger.events |> AGGREGATE COUNT(*));\n\
+         CREATE TEMP TABLE press AS ({presses});\n\
+         FROM press |> ORDER BY began DESC |> LIMIT 1\n\
+         |> CROSS JOIN (FROM press |> ORDER BY began DESC |> LIMIT k |> SELECT began AS other)"
+    );
+    let found = event_warnings(&non_literal);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].0, "latest-missed");
     assert_eq!(
-        event_lines(&differ),
-        ["1:34: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all"]
+        event_lines(&non_literal)[1],
+        "3:34: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all"
     );
 
     // Changing parameter read inside `Latest` stages appears in `EventRead::variables` and emits

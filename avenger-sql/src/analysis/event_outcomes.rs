@@ -445,12 +445,12 @@ impl Pass<'_> {
                     },
                     Front::Limit { .. } => EventFront::Limit,
                     Front::MatchRecognize(_) => EventFront::MatchRecognize {
-                        latest: front.latest.is_some(),
+                        latest: !front.reads_all && !front.latest.is_empty(),
                     },
                 }),
                 variables: front.map_or_else(Vec::new, |front| {
                     let mut read_names = front.reads();
-                    if let Some(latest) = &front.latest {
+                    for latest in &front.latest {
                         read_names.extend(latest.reads());
                     }
                     let mut names: Vec<String> = Vec::new();
@@ -464,11 +464,10 @@ impl Pass<'_> {
                 bounds: front.map_or_else(Vec::new, |front| {
                     // A variable can have several placeholders in one plan.
                     let bounds = front.lower_bound_reads();
-                    let latest_reads = front
-                        .latest
-                        .as_ref()
-                        .map(|latest| latest.reads())
-                        .unwrap_or_default();
+                    let mut latest_reads = std::collections::BTreeSet::new();
+                    for latest in &front.latest {
+                        latest_reads.extend(latest.reads());
+                    }
                     let mut reads = front.reads();
                     reads.extend(latest_reads.iter().cloned());
                     let mut names: Vec<String> = Vec::new();

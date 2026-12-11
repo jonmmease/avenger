@@ -248,24 +248,33 @@ async fn the_rest_reads_the_table_of_one_front_at_each_of_its_equal_reads() {
              DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup')";
     let queries = [
         // An aggregate at two places.
-        "FROM one_row |> WITH clicks AS (FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n GROUP BY target) \
-         |> SELECT (FROM clicks |> AGGREGATE MAX(n) AS most) AS most, (FROM clicks |> AGGREGATE COUNT(*) AS targets) AS targets"
-            .to_string(),
-        // A pattern at two places, of which the first reads its latest match: the one table
-        // holds every match, and not the latest ones only.
-        format!(
-            "FROM one_row |> WITH drags AS ({drags}) \
-             |> SELECT (FROM drags |> ORDER BY last DESC |> LIMIT 1 |> SELECT last - first) AS latest, \
-                       (FROM drags |> AGGREGATE COUNT(*) AS n) AS drags"
+        (
+            "FROM one_row |> WITH clicks AS (FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n GROUP BY target) \
+             |> SELECT (FROM clicks |> AGGREGATE MAX(n) AS most) AS most, (FROM clicks |> AGGREGATE COUNT(*) AS targets) AS targets"
+                .to_string(),
+            vec![0],
+        ),
+        // A pattern at two places, of which the first reads its latest match and the second
+        // reads every match: the front exposes both its full slot table and its `Latest` table.
+        (
+            format!(
+                "FROM one_row |> WITH drags AS ({drags}) \
+                 |> SELECT (FROM drags |> ORDER BY last DESC |> LIMIT 1 |> SELECT last - first) AS latest, \
+                           (FROM drags |> AGGREGATE COUNT(*) AS n) AS drags"
+            ),
+            vec![0, 1],
         ),
     ];
-    for query in queries {
+    for (query, initial_tables) in queries {
         let log = log();
         let plan = plan(&query, &log);
         let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
         assert_eq!(fronts.mode(), Mode::Streaming, "{query}");
-        assert_eq!(fronts.tables().len(), 1, "{query}");
-        assert_eq!(fronts.set_params(&HashMap::new()).await.unwrap(), [0]);
+        assert_eq!(fronts.tables().len(), initial_tables.len(), "{query}");
+        assert_eq!(
+            fronts.set_params(&HashMap::new()).await.unwrap(),
+            initial_tables
+        );
         for frame in frames(1_500, 5) {
             log.append(frame).await.unwrap();
             fronts.apply().await.unwrap();
@@ -1285,4 +1294,161 @@ async fn set_params_reuses_optimized_and_physical_plans_across_scalar_changes() 
         );
     }
     assert!(fronts.fallbacks().is_empty(), "{:?}", fronts.fallbacks());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multi_consumer_latest_mixed_and_intervening_projections_match_batch() {
+    let ctx = context();
+    let log = log();
+    let drag = "FROM events \
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last, count(*) AS steps \
+             PATTERN (down move+ up?) \
+             DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup')";
+
+    // 1. Multiple distinct `Latest` consumers on the same `MATCH_RECOGNIZE` front (different
+    //    filters, orders, and limits/offsets), with no full-history reader.
+    let multi_latest = format!(
+        "CREATE TEMP TABLE drags AS ({drag});\n\
+         FROM drags AS a |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.first AS latest_first, a.last AS latest_last\n\
+         |> CROSS JOIN (FROM drags AS b |> WHERE b.steps > 2 |> ORDER BY b.first ASC |> LIMIT 2 OFFSET 1 |> AGGREGATE COUNT(*) AS long_count, MIN(b.first) AS long_first)"
+    );
+    let multi_plan = plan(&multi_latest, &log);
+    let mut multi = Fronts::new(&ctx, log.clone(), &multi_plan, &|_| Param::Value).unwrap();
+    assert_eq!(multi.mode(), Mode::Streaming);
+    assert_eq!(multi.tables().len(), 2);
+    let multi_rest = multi.rest().display_indent().to_string();
+    assert!(multi_rest.contains("TableScan: limited"), "{multi_rest}");
+    assert!(
+        multi_rest.contains("TableScan: limited_0_1"),
+        "{multi_rest}"
+    );
+    assert!(!multi_rest.contains("TableScan: front"), "{multi_rest}");
+
+    // 2. Mixed `Latest` + full-history aggregate on the same `MATCH_RECOGNIZE` front.
+    let mixed_query = format!(
+        "CREATE TEMP TABLE drags AS ({drag});\n\
+         FROM drags AS a |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.last AS latest_last\n\
+         |> CROSS JOIN (FROM drags AS b |> AGGREGATE COUNT(*) AS total_drags, SUM(b.steps) AS total_steps)"
+    );
+    let mixed_plan = plan(&mixed_query, &log);
+    let mut mixed = Fronts::new(&ctx, log.clone(), &mixed_plan, &|_| Param::Value).unwrap();
+    assert_eq!(mixed.mode(), Mode::Streaming);
+    assert_eq!(mixed.tables().len(), 2);
+    let mixed_rest = mixed.rest().display_indent().to_string();
+    assert!(mixed_rest.contains("TableScan: front"), "{mixed_rest}");
+    assert!(mixed_rest.contains("TableScan: limited"), "{mixed_rest}");
+
+    // 3. `Projection` / `SubqueryAlias` between `Sort` and `Limit` on both `Front::Limit` and
+    //    `Latest` (including two reads differing only in post-`Sort` projections sharing one `Latest`).
+    let proj_front_plan = {
+        use datafusion::{
+            datasource::provider_as_source,
+            logical_expr::{LogicalPlanBuilder, col},
+        };
+        LogicalPlanBuilder::scan("events", provider_as_source(log.table()), None)
+            .unwrap()
+            .sort(vec![
+                col("events.x").sort(false, false),
+                col("events.seq").sort(true, false),
+            ])
+            .unwrap()
+            .alias("s")
+            .unwrap()
+            .project(vec![col("s.x"), col("s.type")])
+            .unwrap()
+            .limit(1, Some(3))
+            .unwrap()
+            .build()
+            .unwrap()
+    };
+    let mut proj_front =
+        Fronts::new(&ctx, log.clone(), &proj_front_plan, &|_| Param::Value).unwrap();
+    assert_eq!(proj_front.mode(), Mode::Streaming);
+
+    let proj_latest_plan = {
+        use datafusion::logical_expr::{LogicalPlanBuilder, col};
+        let mr = plan(drag, &log);
+        let left = LogicalPlanBuilder::from(mr.clone())
+            .sort(vec![col("last").sort(false, false)])
+            .unwrap()
+            .alias("a")
+            .unwrap()
+            .project(vec![col("a.first").alias("f1")])
+            .unwrap()
+            .limit(0, Some(1))
+            .unwrap()
+            .build()
+            .unwrap();
+        let right = LogicalPlanBuilder::from(mr)
+            .sort(vec![col("last").sort(false, false)])
+            .unwrap()
+            .alias("b")
+            .unwrap()
+            .project(vec![col("b.last").alias("l2")])
+            .unwrap()
+            .limit(0, Some(1))
+            .unwrap()
+            .build()
+            .unwrap();
+        LogicalPlanBuilder::from(left)
+            .cross_join(right)
+            .unwrap()
+            .build()
+            .unwrap()
+    };
+    let mut proj_latest =
+        Fronts::new(&ctx, log.clone(), &proj_latest_plan, &|_| Param::Value).unwrap();
+    assert_eq!(proj_latest.mode(), Mode::Streaming);
+    assert_eq!(proj_latest.tables().len(), 1);
+    assert!(
+        proj_latest
+            .rest()
+            .display_indent()
+            .to_string()
+            .contains("TableScan: limited")
+    );
+
+    let empty = HashMap::new();
+    multi.set_params(&empty).await.unwrap();
+    mixed.set_params(&empty).await.unwrap();
+    proj_front.set_params(&empty).await.unwrap();
+    proj_latest.set_params(&empty).await.unwrap();
+
+    for frame in frames(250, 41).into_iter().take(6) {
+        log.append(frame).await.unwrap();
+        multi.apply().await.unwrap();
+        mixed.apply().await.unwrap();
+        proj_front.apply().await.unwrap();
+        proj_latest.apply().await.unwrap();
+
+        assert_eq!(
+            rest_rows(&ctx, multi.rest()).await,
+            batch_rows(&ctx, &multi_plan, None).await
+        );
+        assert_eq!(
+            rest_rows(&ctx, mixed.rest()).await,
+            batch_rows(&ctx, &mixed_plan, None).await
+        );
+        assert_eq!(
+            rest_rows(&ctx, proj_front.rest()).await,
+            batch_rows(&ctx, &proj_front_plan, None).await
+        );
+        assert_eq!(
+            rest_rows(&ctx, proj_latest.rest()).await,
+            batch_rows(&ctx, &proj_latest_plan, None).await
+        );
+    }
+
+    assert!(multi.fallbacks().is_empty(), "{:?}", multi.fallbacks());
+    assert!(mixed.fallbacks().is_empty(), "{:?}", mixed.fallbacks());
+    assert!(
+        proj_front.fallbacks().is_empty(),
+        "{:?}",
+        proj_front.fallbacks()
+    );
+    assert!(
+        proj_latest.fallbacks().is_empty(),
+        "{:?}",
+        proj_latest.fallbacks()
+    );
 }

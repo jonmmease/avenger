@@ -20,7 +20,7 @@ use datafusion::{
     datasource::MemTable,
 };
 
-use crate::fronts::{FrontRun, RunKey};
+use crate::fronts::{FrontRun, FullGuard, LatestGuard, RunKey, SharedRun};
 
 /// The name of the column of an event's place in the log.
 pub const SEQ: &str = "seq";
@@ -53,7 +53,7 @@ struct Inner {
     extents: Mutex<Vec<Extents>>,
     /// The runs of the fronts over the log, which the plans of equal fronts share. The log
     /// holds a run while a plan does.
-    runs: Mutex<HashMap<RunKey, Weak<futures::lock::Mutex<FrontRun>>>>,
+    runs: Mutex<HashMap<RunKey, Weak<SharedRun>>>,
 }
 
 /// The least and the greatest value of a column over the rows of a batch, as the integer that
@@ -188,21 +188,29 @@ impl EventLog {
         Ok(first..first + count)
     }
 
-    /// The run of the front of `key` that a plan over the log holds, or the run that `new`
-    /// makes, which a later plan of an equal front shares.
+    /// The run of the front of `key` that a plan over the log holds (if it has not evicted final
+    /// match batches), or the fresh run that `new` makes, which a later plan of an equal front
+    /// shares until eviction. Consumer guards are registered atomically under the run's consumer
+    /// lock so no concurrent eviction can drop batches before the new consumer attaches.
     pub(crate) fn run(
         &self,
         key: RunKey,
+        need_full: bool,
+        latest_count: usize,
         new: impl FnOnce() -> Result<FrontRun>,
-    ) -> Result<Arc<futures::lock::Mutex<FrontRun>>> {
+    ) -> Result<(Arc<SharedRun>, Option<FullGuard>, Vec<LatestGuard>)> {
         let mut runs = self.inner.runs.lock().expect("the runs of the log");
         runs.retain(|_, run| run.strong_count() > 0);
-        if let Some(run) = runs.get(&key).and_then(Weak::upgrade) {
-            return Ok(run);
+        if let Some(shared) = runs.get(&key).and_then(Weak::upgrade)
+            && let Some((full_guard, latest_guards)) =
+                shared.attach_if_not_evicted(need_full, latest_count)
+        {
+            return Ok((shared, full_guard, latest_guards));
         }
-        let run = Arc::new(futures::lock::Mutex::new(new()?));
-        runs.insert(key, Arc::downgrade(&run));
-        Ok(run)
+        let shared = Arc::new(SharedRun::new(new()?));
+        let (full_guard, latest_guards) = shared.attach_fresh(need_full, latest_count);
+        runs.insert(key, Arc::downgrade(&shared));
+        Ok((shared, full_guard, latest_guards))
     }
 
     /// The events after the first `from`, in batches.

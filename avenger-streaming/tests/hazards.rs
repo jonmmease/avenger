@@ -84,7 +84,8 @@ fn an_order_with_a_limit_over_every_match_tells_what_keeps_the_matches() {
         &format!("{presses} |> ORDER BY began DESC |> LIMIT 1"),
         &|_| Param::Value,
     );
-    assert!(split.fronts[0].latest.is_some());
+    assert_eq!(split.fronts[0].latest.len(), 1);
+    assert!(!split.fronts[0].reads_all);
     assert_eq!(found, []);
     // A limit that a run binds.
     let found = hazard(&format!(
@@ -113,12 +114,24 @@ fn an_order_with_a_limit_over_every_match_tells_what_keeps_the_matches() {
         )),
         []
     );
-    // Two reads of the matches under orders that differ.
+    // Two reads of the matches under orders that differ each get their own `Latest`, with no
+    // `LatestMissed` hazard.
+    assert_eq!(
+        kinds(&format!(
+            "CREATE TEMP TABLE presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> ORDER BY began |> LIMIT 1 |> SELECT n AS first)"
+        )),
+        []
+    );
+    // One eligible `LIMIT` alongside one non-literal `LIMIT` still reports `LatestMissed` for the
+    // non-literal `LIMIT` because the front must retain full history for it.
     let found = hazard(&format!(
-        "CREATE TEMP TABLE presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> ORDER BY began |> LIMIT 1 |> SELECT n AS first)"
+        "DECLARE k INT64 DEFAULT 1;\nCREATE TEMP TABLE presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> ORDER BY began |> LIMIT k |> SELECT n AS first)"
     ));
     assert_eq!(found.kind, HazardKind::LatestMissed);
-    assert!(found.message.contains("limits that differ"), "{found}");
+    assert!(
+        found.message.contains("the LIMIT is not a literal"),
+        "{found}"
+    );
     // A second read that needs every match: the front keeps them for it, so the order misses
     // none.
     assert_eq!(
@@ -562,8 +575,8 @@ fn latest_hazards_cover_changing_params_subqueries_overflow_and_aliases() {
         found[0]
     );
 
-    // Structurally identical aliased reads produce no `LatestMissed` hazard, while different
-    // column predicates under different aliases still report `orders or limits that differ`.
+    // Structurally identical aliased reads share one `Latest`, and different column predicates
+    // under different aliases each get their own `Latest` with no `LatestMissed` hazard.
     let aliased_same = format!(
         "CREATE TEMP TABLE drags AS ({base});\n\
          FROM drags AS a |> WHERE a.first > 0 |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.last AS al\n\
@@ -576,12 +589,68 @@ fn latest_hazards_cover_changing_params_subqueries_overflow_and_aliases() {
          FROM drags AS a |> WHERE a.first > 0 |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.last AS al\n\
          |> CROSS JOIN (FROM drags AS b |> WHERE b.last > 0 |> ORDER BY b.last DESC |> LIMIT 1 |> SELECT b.last AS bl)"
     );
-    let found = hazard(&aliased_diff);
-    assert_eq!(found.kind, HazardKind::LatestMissed);
-    assert!(
-        found.message.contains("orders or limits that differ"),
-        "{found}"
+    assert_eq!(kinds(&aliased_diff), []);
+
+    // `RestPlansEachFrame` over a `Front::Limit` with an intervening `Projection` between `Sort`
+    // and `Limit` restores `node` cleanly back to the original plan node over `TableScan: events`.
+    let text = |name: &str| Field::new(name, DataType::Utf8, true);
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("seq", DataType::Int64, false),
+        Field::new("type", DataType::Utf8, false),
+        text("button"),
+        text("key"),
+        text("mark_id"),
+        text("variable"),
+        Field::new("x", DataType::Float64, true),
+    ]));
+    let events: Arc<dyn datafusion::catalog::TableProvider> =
+        Arc::new(MemTable::try_new(schema, vec![vec![]]).unwrap());
+    let catalog = MemoryCatalog::new().with_table(&["events"], events.clone());
+    let script = "DECLARE detail BOOL DEFAULT TRUE;\n\
+        FROM events |> ORDER BY seq DESC |> LIMIT 1 |> IF detail THEN (|> WHERE x > 0) ELSE ()";
+    let parse = avenger_sql_syntax::parse(script);
+    let analysis = analyze(
+        &parse.syntax(),
+        &catalog,
+        &Library::new(),
+        &Options::default(),
     );
+    let original = analysis.plan.unwrap();
+    // Insert a `Projection` between `Sort` and `Limit` inside the analyzed plan.
+    use datafusion::common::tree_node::{Transformed, TreeNode};
+    use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder};
+    let with_intervening = original
+        .transform_down(|node| match node {
+            LogicalPlan::Limit(mut limit) => {
+                if let LogicalPlan::Sort(_) = limit.input.as_ref() {
+                    let cols: Vec<_> = limit
+                        .input
+                        .schema()
+                        .columns()
+                        .into_iter()
+                        .map(datafusion::logical_expr::Expr::Column)
+                        .collect();
+                    let projected = LogicalPlanBuilder::from((*limit.input).clone())
+                        .project(cols)
+                        .unwrap()
+                        .build()
+                        .unwrap();
+                    limit.input = Arc::new(projected);
+                    return Ok(Transformed::yes(LogicalPlan::Limit(limit)));
+                }
+                Ok(Transformed::no(LogicalPlan::Limit(limit)))
+            }
+            other => Ok(Transformed::no(other)),
+        })
+        .unwrap()
+        .data;
+    let s = split(&with_intervening, &events, &|_| Param::Value).unwrap();
+    let h = hazards(&s, &|_| Param::Value);
+    assert_eq!(h.len(), 1, "{h:?}");
+    assert_eq!(h[0].kind, HazardKind::RestPlansEachFrame);
+    let restored = h[0].node.as_ref().unwrap().display_indent().to_string();
+    assert!(restored.contains("TableScan: events"), "{restored}");
+    assert!(restored.contains("Limit:"), "{restored}");
 
     // Overflowing `LIMIT + OFFSET` over `MATCH_RECOGNIZE` reports `LatestMissed`.
     let overflow = format!("{base} |> ORDER BY last DESC |> LIMIT 9223372036854775807 OFFSET 1");

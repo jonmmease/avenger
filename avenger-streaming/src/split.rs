@@ -37,7 +37,8 @@ use datafusion::{
     datasource::{MemTable, TableProvider, provider_as_source, source_as_provider},
     logical_expr::{
         Between, BinaryExpr, Distinct, Expr, ExprSchemable, Limit, LogicalPlan, LogicalPlanBuilder,
-        Operator, Sort, SortExpr, TableScan, Volatility, utils::split_conjunction,
+        Operator, Projection, Sort, SortExpr, SubqueryAlias, TableScan, Volatility,
+        utils::split_conjunction,
     },
     optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext},
 };
@@ -92,12 +93,18 @@ pub struct FrontSplit {
     pub front: Front,
     /// The node of the query whose rows are the front's output.
     pub output: LogicalPlan,
+    /// The plan that replaces `output` in `downstream`: `slot.plan`, or intervening
+    /// `Projection`/`SubqueryAlias` nodes between `Sort` and `Limit` re-rooted over `slot.plan`.
+    pub(crate) replacement: LogicalPlan,
     /// The table of the front's output, which the downstream reads.
     pub slot: Slot,
     /// The latest rows of the front's output, for a front whose output keeps its final rows,
-    /// such as `MATCH_RECOGNIZE`, when the downstream reads the output only under equal
-    /// `ORDER BY ... LIMIT`s, as the reads of one temporary table that holds the order are.
-    pub latest: Option<Latest>,
+    /// such as `MATCH_RECOGNIZE`, for each distinct eligible `ORDER BY ... LIMIT` consumer in
+    /// the downstream.
+    pub latest: Vec<Latest>,
+    /// Whether any read of `slot` in the downstream is not replaced by a `Latest` consumer
+    /// (so the rest still reads the full output of the front through `slot`).
+    pub reads_all: bool,
 }
 
 impl FrontSplit {
@@ -179,8 +186,11 @@ impl FrontSplit {
 /// row on each frame.
 #[derive(Debug, Clone)]
 pub struct Latest {
-    /// The downstream's stages, which read the front's output through the split's slot.
+    /// The downstream's stages, which read the front's output through `input`.
     pub stages: LogicalPlan,
+    /// Dedicated input slot for `stages`, kept separate from the front's own `slot` so mixed
+    /// full-history + `Latest` plans never overwrite the full-history table.
+    pub input: Slot,
     /// The first `skip + fetch` rows of the stages' rows that `candidates` holds, in the order.
     pub top: LogicalPlan,
     pub candidates: Slot,
@@ -726,8 +736,18 @@ pub fn split(
         return Err(reasons);
     }
     let mut downstream = plan.clone();
-    for (front, node) in fronts.iter().zip(&replaced) {
-        downstream = replace(&downstream, node, &front.slot.plan);
+    let mut targets = replaced;
+    for i in 0..fronts.len() {
+        let target = targets[i].clone();
+        let with = fronts[i].replacement.clone();
+        downstream = replace(&downstream, &target, &with);
+        for later in &mut targets[i + 1..] {
+            *later = replace(later, &target, &with);
+        }
+        for later in &mut fronts[i + 1..] {
+            later.output = replace(&later.output, &target, &with);
+            later.replacement = replace(&later.replacement, &target, &with);
+        }
     }
     // A front of final rows keeps the latest ones by its own reads, whatever the other fronts.
     // The limits of a front hold no other front's output, since their stages are row-wise, so
@@ -737,13 +757,27 @@ pub fn split(
         if !matches!(front.front, Front::MatchRecognize(_)) {
             continue;
         }
-        let Ok(latest) = latest_of(&downstream, &front.slot, index, param) else {
-            continue;
-        };
-        for (limit, replacement) in &latest.limits {
-            rest = replace(&rest, limit, replacement);
+        let analysis = latest_of(&downstream, &front.slot, index, param);
+        front.reads_all = analysis.reads_all;
+        front.latest = analysis.latest;
+    }
+    let mut all_limits: Vec<(usize, usize, usize)> = Vec::new();
+    for (fi, front) in fronts.iter().enumerate() {
+        for (li, latest) in front.latest.iter().enumerate() {
+            for ri in 0..latest.limits.len() {
+                all_limits.push((fi, li, ri));
+            }
         }
-        front.latest = Some(latest);
+    }
+    for idx in 0..all_limits.len() {
+        let (fi, li, ri) = all_limits[idx];
+        let (limit, replacement) = fronts[fi].latest[li].limits[ri].clone();
+        rest = replace(&rest, &limit, &replacement);
+        for &(nfi, nli, nri) in &all_limits[idx + 1..] {
+            let (next_limit, next_replacement) = &mut fronts[nfi].latest[nli].limits[nri];
+            *next_limit = replace(next_limit, &limit, &replacement);
+            *next_replacement = replace(next_replacement, &limit, &replacement);
+        }
     }
     Ok(Split {
         fronts,
@@ -835,15 +869,26 @@ fn front_of(
             (front, node)
         }
         LogicalPlan::Sort(sort) => {
-            let Some(LogicalPlan::Limit(limit)) = top.checked_sub(2).map(|i| &path[i]) else {
+            let sort_idx = top - 1;
+            let mut above = sort_idx;
+            while above > 0
+                && matches!(
+                    path[above - 1],
+                    LogicalPlan::Projection(_) | LogicalPlan::SubqueryAlias(_)
+                )
+            {
+                above -= 1;
+            }
+            let Some(LogicalPlan::Limit(limit)) = above.checked_sub(1).map(|i| &path[i]) else {
                 return reject(
                     Kind::OrderWithoutLimit,
                     node,
                     "This ORDER BY over avenger.events has no LIMIT, and its result grows with every event",
                 );
             };
+            let limit_idx = above - 1;
             let (skip, fetch) = limits(limit, param)
-                .map_err(|(kind, message)| Reason::new(kind, Some(&path[top - 2]), message))?;
+                .map_err(|(kind, message)| Reason::new(kind, Some(&path[limit_idx]), message))?;
             let last_is_seq = (sort.expr.last()).is_some_and(|key| is_seq(&key.expr, stages));
             if !last_is_seq {
                 return reject(
@@ -857,7 +902,20 @@ fn front_of(
                 skip,
                 fetch,
             };
-            (front, &path[top - 2])
+            let slot = Slot::new(name, node.schema());
+            let replacement = re_root_chain(&path[limit_idx + 1..sort_idx], slot.plan.clone())
+                .unwrap_or_else(|| slot.plan.clone());
+            let split = FrontSplit {
+                stages: stages.clone(),
+                scan: scan.clone(),
+                front,
+                output: path[limit_idx].clone(),
+                replacement,
+                slot,
+                latest: Vec::new(),
+                reads_all: true,
+            };
+            return Ok((split, path[limit_idx].clone()));
         }
         // `DISTINCT` is an aggregate grouped by every column, without aggregates.
         LogicalPlan::Distinct(Distinct::All(_)) => {
@@ -907,6 +965,29 @@ fn front_of(
     Ok(front_split(name, stages, scan, front, replaced))
 }
 
+/// Re-roots a chain of `Projection`/`SubqueryAlias` nodes (ordered from outer to inner, as in a
+/// root-to-leaf path) onto `base`, whose schema matches the innermost node's input schema.
+fn re_root_chain(chain: &[LogicalPlan], base: LogicalPlan) -> Option<LogicalPlan> {
+    let mut cur = base;
+    for node in chain.iter().rev() {
+        cur = match node {
+            LogicalPlan::Projection(projection) => LogicalPlan::Projection(
+                Projection::try_new_with_schema(
+                    projection.expr.clone(),
+                    Arc::new(cur),
+                    projection.schema.clone(),
+                )
+                .ok()?,
+            ),
+            LogicalPlan::SubqueryAlias(alias) => LogicalPlan::SubqueryAlias(
+                SubqueryAlias::try_new(Arc::new(cur), alias.alias.clone()).ok()?,
+            ),
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
 /// The front `front` over `stages`, whose output is the node `replaced`, and that node.
 fn front_split(
     name: &str,
@@ -915,13 +996,17 @@ fn front_split(
     front: Front,
     replaced: &LogicalPlan,
 ) -> (FrontSplit, LogicalPlan) {
+    let slot = Slot::new(name, replaced.schema());
+    let replacement = slot.plan.clone();
     let split = FrontSplit {
         stages: stages.clone(),
         scan: scan.clone(),
         front,
         output: replaced.clone(),
-        slot: Slot::new(name, replaced.schema()),
-        latest: None,
+        replacement,
+        slot,
+        latest: Vec::new(),
+        reads_all: true,
     };
     (split, replaced.clone())
 }
@@ -930,9 +1015,6 @@ fn front_split(
 /// not the latest rows of that output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Missed {
-    /// The downstream reads the front's output at several places, each under such an order, and
-    /// the orders or their limits differ.
-    DifferentLimits,
     /// The limit is no literal.
     Limit,
     /// The stages or the order before the limit read the state of a selection.
@@ -948,139 +1030,217 @@ pub(crate) struct MissedOrder {
     pub missed: Missed,
 }
 
-/// The latest rows of the output of the front at `index` of the split, when each read of `slot`
-/// in the downstream stands under row-wise stages and an `ORDER BY ... LIMIT` of literals, and
-/// those limits are equal after normalizing `SubqueryAlias` qualifiers: a runtime of the latest
-/// rows gives each of them the rows of one read. Otherwise the `LIMIT` and the condition that
-/// fails, or `None` for a downstream without such an order over `slot`, or with a read of `slot`
-/// under no such order: that read needs every row of the front, so the order misses none.
+/// The result of analyzing all reads of a `MATCH_RECOGNIZE` front's slot in `downstream`.
+pub(crate) struct LatestAnalysis {
+    pub latest: Vec<Latest>,
+    pub reads_all: bool,
+    pub missed: Vec<MissedOrder>,
+}
+
+/// The latest rows of the output of the front at `index` of the split: extracts each eligible
+/// `ORDER BY ... LIMIT` read of `slot` independently (accepting zero or more `Projection` or
+/// `SubqueryAlias` nodes between `Sort` and `Limit`), grouping structurally equal
+/// `(stages, sort, skip, fetch)` reads into one [`Latest`]. Any read that is not replaced by a
+/// [`Latest`] sets `reads_all = true`; when every read is an ordered read and at least one is
+/// ineligible, `missed` lists each ineligible `LIMIT` and its cause.
 pub(crate) fn latest_of(
     downstream: &LogicalPlan,
     slot: &Slot,
     index: usize,
     param: &dyn Fn(&str) -> Param,
-) -> Result<Latest, Option<Box<MissedOrder>>> {
+) -> LatestAnalysis {
     let mut paths = Vec::new();
     let is_slot = |node: &LogicalPlan| node == &slot.plan;
     paths_to(downstream, &is_slot, &mut Vec::new(), &mut paths);
-    // The reads under row-wise stages and an order with a limit, each with the index of its
-    // stages and whether any stage or the order contains a subquery.
-    let ordered: Vec<_> = (paths.iter())
-        .filter_map(|path| {
-            let mut at = path.len() - 1;
-            let mut subquery = false;
-            while at > 0 {
-                match stateless(&path[at - 1]) {
-                    Ok(true) => at -= 1,
-                    Err(reason) if reason.kind == Kind::StageSubquery => {
-                        subquery = true;
-                        at -= 1;
-                    }
-                    _ => break,
-                }
-            }
-            match (path.get(at.checked_sub(1)?)?, path.get(at.checked_sub(2)?)?) {
-                (sort_node @ LogicalPlan::Sort(sort), LogicalPlan::Limit(limit)) => {
-                    subquery |= has_subquery(sort_node);
-                    Some((path, at, sort, limit, subquery))
-                }
-                _ => None,
-            }
-        })
-        .collect();
-    let Some((path, at, sort, limit, _)) = ordered.first().copied() else {
-        return Err(None);
-    };
-    if ordered.len() != paths.len() {
-        return Err(None);
+    if paths.is_empty() {
+        return LatestAnalysis {
+            latest: Vec::new(),
+            reads_all: false,
+            missed: Vec::new(),
+        };
     }
-    let limit_node = &path[at - 2];
-    let missed = |node: &LogicalPlan, missed: Missed| {
-        let limit = node.clone();
-        Err(Some(Box::new(MissedOrder { limit, missed })))
-    };
-    if let Some((subq_path, subq_at, ..)) = ordered.iter().find(|(.., subquery)| *subquery) {
-        return missed(&subq_path[subq_at - 2], Missed::Subquery);
+
+    struct Group {
+        stages: LogicalPlan,
+        sort_exprs: Vec<SortExpr>,
+        skip: usize,
+        fetch: usize,
+        keep: usize,
+        reads: Vec<(LogicalPlan, DFSchemaRef, Vec<LogicalPlan>)>,
     }
-    // Structurally equal limits (after normalizing SubqueryAlias / qualifier-renaming stages)
-    // hold equal stages and orders over the slot, so one read's rows are each's.
-    let canonical_first = canonical_plan(limit_node, &slot.plan);
-    let all_equal = ordered.iter().skip(1).all(|(p, a, ..)| {
-        let node = &p[a - 2];
-        if node == limit_node {
-            return true;
+
+    let mut groups: Vec<Group> = Vec::new();
+    let mut missed: Vec<MissedOrder> = Vec::new();
+    let mut has_non_ordered = false;
+    let mut reads_all = false;
+    let push_missed = |missed: &mut Vec<MissedOrder>, limit: LogicalPlan, reason: Missed| {
+        if !missed.iter().any(|existing| existing.limit == limit) {
+            missed.push(MissedOrder {
+                limit,
+                missed: reason,
+            });
         }
-        match (&canonical_first, canonical_plan(node, &slot.plan)) {
-            (Some(first), Some(other)) => first == &other,
-            _ => false,
+    };
+
+    for path in &paths {
+        let mut at = path.len() - 1;
+        let mut subquery = false;
+        while at > 0 {
+            match stateless(&path[at - 1]) {
+                Ok(true) => at -= 1,
+                Err(reason) if reason.kind == Kind::StageSubquery => {
+                    subquery = true;
+                    at -= 1;
+                }
+                _ => break,
+            }
         }
-    });
-    if !all_equal {
-        return missed(limit_node, Missed::DifferentLimits);
-    }
-    let Ok((skip, fetch)) = limits(limit, param) else {
-        return missed(limit_node, Missed::Limit);
-    };
-    let Some(keep) = skip
-        .checked_add(fetch)
-        .filter(|&n| i64::try_from(n).is_ok())
-    else {
-        return missed(limit_node, Missed::Limit);
-    };
-    let (stages, sort_exprs) = match &canonical_first {
-        Some(LogicalPlan::Limit(canonical_limit)) => match canonical_limit.input.as_ref() {
-            LogicalPlan::Sort(canonical_sort) => (
-                canonical_sort.input.as_ref().clone(),
-                canonical_sort.expr.clone(),
-            ),
-            _ => (path[at].clone(), sort.expr.clone()),
-        },
-        _ => (path[at].clone(), sort.expr.clone()),
-    };
-    // The tables of each front have names of their own, as the slots of the fronts do.
-    let name = |table: &str| match index {
-        0 => table.to_string(),
-        n => format!("{table}_{n}"),
-    };
-    let candidates = Slot::new(&name("candidates"), stages.schema());
-    let top = LogicalPlanBuilder::from(candidates.plan.clone())
-        .sort(sort_exprs)
-        .and_then(|b| b.limit(0, Some(keep)))
-        .and_then(|b| b.build())
-        .map_err(|_| None)?;
-    let limited = Slot::new(&name("limited"), limit_node.schema());
-    let mut limit_replacements: Vec<(LogicalPlan, LogicalPlan)> = Vec::new();
-    for (p, a, ..) in &ordered {
-        let node = &p[a - 2];
-        if limit_replacements
-            .iter()
-            .any(|(existing, _)| existing == node)
+        let Some(sort_idx) = at.checked_sub(1) else {
+            has_non_ordered = true;
+            reads_all = true;
+            continue;
+        };
+        let sort_node = &path[sort_idx];
+        let LogicalPlan::Sort(sort) = sort_node else {
+            has_non_ordered = true;
+            reads_all = true;
+            continue;
+        };
+        let mut above = sort_idx;
+        while above > 0
+            && matches!(
+                path[above - 1],
+                LogicalPlan::Projection(_) | LogicalPlan::SubqueryAlias(_)
+            )
         {
+            above -= 1;
+        }
+        let Some(limit_idx) = above.checked_sub(1) else {
+            has_non_ordered = true;
+            reads_all = true;
+            continue;
+        };
+        let limit_node = &path[limit_idx];
+        let LogicalPlan::Limit(limit) = limit_node else {
+            has_non_ordered = true;
+            reads_all = true;
+            continue;
+        };
+
+        if subquery || has_subquery(sort_node) {
+            reads_all = true;
+            push_missed(&mut missed, limit_node.clone(), Missed::Subquery);
             continue;
         }
-        let replacement = if node.schema() == limited.plan.schema() {
-            limited.plan.clone()
-        } else {
-            limited.plan_for(node.schema())
+        let Ok((skip, fetch)) = limits(limit, param) else {
+            reads_all = true;
+            push_missed(&mut missed, limit_node.clone(), Missed::Limit);
+            continue;
         };
-        limit_replacements.push((node.clone(), replacement));
+        let Some(keep) = skip
+            .checked_add(fetch)
+            .filter(|&n| i64::try_from(n).is_ok())
+        else {
+            reads_all = true;
+            push_missed(&mut missed, limit_node.clone(), Missed::Limit);
+            continue;
+        };
+        let (stages, sort_exprs) = match canonical_plan(sort_node, &slot.plan) {
+            Some(LogicalPlan::Sort(canonical_sort)) => {
+                (canonical_sort.input.as_ref().clone(), canonical_sort.expr)
+            }
+            _ => (path[at].clone(), sort.expr.clone()),
+        };
+        let mut read_params = param_names(&stages);
+        for key in &sort_exprs {
+            expr_param_names(&key.expr, &mut read_params);
+        }
+        if read_params.iter().any(|name| param(name) == Param::State) {
+            reads_all = true;
+            push_missed(&mut missed, limit_node.clone(), Missed::SelectionState);
+            continue;
+        }
+
+        let intervening = path[limit_idx + 1..sort_idx].to_vec();
+        let sort_schema = sort_node.schema().clone();
+        if let Some(group) = groups.iter_mut().find(|g| {
+            g.stages == stages && g.sort_exprs == sort_exprs && g.skip == skip && g.fetch == fetch
+        }) {
+            if !group.reads.iter().any(|(node, _, _)| node == limit_node) {
+                group
+                    .reads
+                    .push((limit_node.clone(), sort_schema, intervening));
+            }
+        } else {
+            groups.push(Group {
+                stages,
+                sort_exprs,
+                skip,
+                fetch,
+                keep,
+                reads: vec![(limit_node.clone(), sort_schema, intervening)],
+            });
+        }
     }
-    let latest = Latest {
-        limits: limit_replacements,
-        stages,
-        top,
-        candidates,
-        skip,
-        limited,
-    };
-    if latest
-        .reads()
-        .iter()
-        .any(|name| param(name) == Param::State)
-    {
-        return missed(limit_node, Missed::SelectionState);
+
+    if has_non_ordered {
+        missed.clear();
     }
-    Ok(latest)
+
+    let mut latest = Vec::with_capacity(groups.len());
+    for group in groups {
+        let latest_index = latest.len();
+        let name = |table: &str| match (index, latest_index) {
+            (0, 0) => table.to_string(),
+            (n, 0) => format!("{table}_{n}"),
+            (n, m) => format!("{table}_{n}_{m}"),
+        };
+        let input = Slot::new(&name("latest_in"), slot.plan.schema());
+        let stages = replace(&group.stages, &slot.plan, &input.plan);
+        let candidates = Slot::new(&name("candidates"), stages.schema());
+        let Ok(top) = LogicalPlanBuilder::from(candidates.plan.clone())
+            .sort(group.sort_exprs)
+            .and_then(|b| b.limit(0, Some(group.keep)))
+            .and_then(|b| b.build())
+        else {
+            reads_all = true;
+            continue;
+        };
+        let limited = Slot::new(&name("limited"), stages.schema());
+        let mut limit_replacements: Vec<(LogicalPlan, LogicalPlan)> = Vec::new();
+        let mut group_ok = true;
+        for (limit_node, sort_schema, intervening) in group.reads {
+            let base = if &sort_schema == limited.plan.schema() {
+                limited.plan.clone()
+            } else {
+                limited.plan_for(&sort_schema)
+            };
+            let Some(replacement) = re_root_chain(&intervening, base) else {
+                group_ok = false;
+                break;
+            };
+            limit_replacements.push((limit_node, replacement));
+        }
+        if !group_ok {
+            reads_all = true;
+            continue;
+        }
+        latest.push(Latest {
+            limits: limit_replacements,
+            stages,
+            input,
+            top,
+            candidates,
+            skip: group.skip,
+            limited,
+        });
+    }
+
+    LatestAnalysis {
+        latest,
+        reads_all,
+        missed,
+    }
 }
 
 /// Normalizes a `Limit -> Sort -> stages -> slot` subplan by stripping `SubqueryAlias` wrappers

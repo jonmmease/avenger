@@ -114,7 +114,7 @@ impl HazardKind {
     pub fn help(self) -> &'static str {
         match self {
             HazardKind::LatestMissed => {
-                "Read the matches under one ORDER BY ... LIMIT, as a temporary table that holds the order and the limit gives to each statement that reads it, and write the LIMIT as a literal. The front then keeps only the first matches of the order."
+                "Read the matches under ORDER BY ... LIMIT with a literal LIMIT, without subqueries or selection state in the stages or order before the LIMIT. The front then keeps only the first matches of each order."
             }
             HazardKind::MatchPerFrequentEvent => {
                 "Filter the frequent events out before MATCH_RECOGNIZE, as with `|> WHERE type IN ('mouse_down', 'mouse_up')`, or give the variable a condition on type, button or key that a pointer move does not meet."
@@ -158,8 +158,7 @@ pub fn hazards(split: &Split, param: &dyn Fn(&str) -> Param) -> Vec<Hazard> {
         };
         match &front.front {
             Front::MatchRecognize(matches) => {
-                if let Some(message) = latest_missed(split, front, param) {
-                    let (limit, message) = message;
+                for (limit, message) in latest_missed(split, front, param) {
                     let mut hazard = hazard(HazardKind::LatestMissed, None, message);
                     hazard.node = Some(restore(split, &limit));
                     hazard.rest = Some(limit);
@@ -227,7 +226,7 @@ pub fn hazards(split: &Split, param: &dyn Fn(&str) -> Param) -> Vec<Hazard> {
                 ),
             ));
         }
-        if let Some(latest) = &front.latest {
+        for latest in &front.latest {
             let latest_changing: Vec<String> = (latest.reads().into_iter())
                 .filter(|name| param(name).changes() && !changing.contains(name))
                 .collect();
@@ -255,7 +254,7 @@ pub fn hazards(split: &Split, param: &dyn Fn(&str) -> Param) -> Vec<Hazard> {
         let restored = restore(split, node);
         for front in &split.fronts {
             let reads_front = reads(node, &front.slot.plan)
-                || front.latest.as_ref().is_some_and(|latest| {
+                || front.latest.iter().any(|latest| {
                     latest
                         .limits
                         .iter()
@@ -294,49 +293,47 @@ fn reads(plan: &LogicalPlan, target: &LogicalPlan) -> bool {
 /// The node `node` of the rest as the query holds it: with the output of each front in the place
 /// of its table.
 fn restore(split: &Split, node: &LogicalPlan) -> LogicalPlan {
-    (split.fronts.iter()).fold(node.clone(), |node, front| {
-        let node = match &front.latest {
-            Some(latest) => latest
-                .limits
-                .iter()
-                .fold(node, |node, (limit, replacement)| {
-                    replace(&node, replacement, limit)
-                }),
-            None => node,
-        };
-        replace(&node, &front.slot.plan, &front.output)
+    let node = (split.fronts.iter().rev()).fold(node.clone(), |node, front| {
+        (front.latest.iter().rev()).fold(node, |node, latest| {
+            (latest.limits.iter().rev()).fold(node, |node, (limit, replacement)| {
+                replace(&node, replacement, limit)
+            })
+        })
+    });
+    (split.fronts.iter().rev()).fold(node, |node, front| {
+        replace(&node, &front.replacement, &front.output)
     })
 }
 
-/// The `LIMIT` of the rest over an order of the matches of `front`, which keeps every match, and
-/// the message of the condition that fails. `None` when the rest has no such order, or when the
-/// front keeps only the latest matches.
+/// Each `LIMIT` of the rest over an order of the matches of `front` that keeps every match, and
+/// the message of the condition that fails. Empty when the rest has no such order, when a
+/// non-ordered read needs every match, or when every read is handled by `Latest`.
 fn latest_missed(
     split: &Split,
     front: &FrontSplit,
     param: &dyn Fn(&str) -> Param,
-) -> Option<(LogicalPlan, String)> {
-    if front.latest.is_some() {
-        return None;
+) -> Vec<(LogicalPlan, String)> {
+    if !front.reads_all {
+        return Vec::new();
     }
-    let Err(Some(order)) = latest_of(&split.downstream, &front.slot, 0, param) else {
-        return None;
-    };
-    let limit = order.limit;
-    let condition = match order.missed {
-        Missed::DifferentLimits => {
-            "the query reads the matches at several places, under orders or limits that differ"
-        }
-        Missed::Limit => "the LIMIT is not a literal",
-        Missed::SelectionState => "the stages before the LIMIT read a selection",
-        Missed::Subquery => "the stages or order before the LIMIT read a subquery",
-    };
-    Some((
-        limit,
-        format!(
-            "This ORDER BY ... LIMIT keeps the first rows of the matches of a MATCH_RECOGNIZE over avenger.events, but {condition}, so the front keeps every match, and each change copies them all"
-        ),
-    ))
+    let analysis = latest_of(&split.downstream, &front.slot, 0, param);
+    analysis
+        .missed
+        .into_iter()
+        .map(|order| {
+            let condition = match order.missed {
+                Missed::Limit => "the LIMIT is not a literal",
+                Missed::SelectionState => "the stages before the LIMIT read a selection",
+                Missed::Subquery => "the stages or order before the LIMIT read a subquery",
+            };
+            (
+                order.limit,
+                format!(
+                    "This ORDER BY ... LIMIT keeps the first rows of the matches of a MATCH_RECOGNIZE over avenger.events, but {condition}, so the front keeps every match, and each change copies them all"
+                ),
+            )
+        })
+        .collect()
 }
 
 /// The hazards of the frequent events of the `MATCH_RECOGNIZE` front `matches` of `front`.

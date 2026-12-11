@@ -462,28 +462,28 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
             format!(
                 "{brush} |> WHERE moves > 0 |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT LEAST(x0, x1) AS lo"
             ),
-            vec![Some(0)],
+            vec![(vec![0], false)],
         ),
         (
             format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 2 OFFSET 1"),
-            vec![Some(1)],
+            vec![(vec![1], false)],
         ),
         // The latest match in a subquery of an expression.
         (
             format!(
                 "FROM one_row |> SELECT ({brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT STRUCT(x0, x1)) AS span"
             ),
-            vec![Some(0)],
+            vec![(vec![0], false)],
         ),
         // An aggregate of every match, and a front whose output changes its rows.
         (
             format!("{brush} |> AGGREGATE COUNT(*) AS drags"),
-            vec![None],
+            vec![(vec![], true)],
         ),
         (
             "FROM events |> AGGREGATE COUNT(*) AS n GROUP BY type |> ORDER BY n DESC |> LIMIT 1"
                 .to_string(),
-            vec![None],
+            vec![(vec![], true)],
         ),
         // Each front of a query of several keeps its latest matches by its own reads, beside a
         // front of another kind too.
@@ -491,13 +491,13 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
             format!(
                 "{brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> UNION ALL ({brush} |> WHERE moves = 0 |> ORDER BY last_seq DESC |> LIMIT 2 OFFSET 1)"
             ),
-            vec![Some(0), Some(1)],
+            vec![(vec![0], false), (vec![1], false)],
         ),
         (
             format!(
                 "{brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS n)"
             ),
-            vec![Some(0), None],
+            vec![(vec![0], false), (vec![], true)],
         ),
         // The matches of one common table expression that holds the order and the limit, at
         // two places: one front, whose latest rows are the rows of each read.
@@ -505,53 +505,68 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
             format!(
                 "FROM one_row |> WITH latest AS ({brush} |> ORDER BY last_seq DESC |> LIMIT 1) |> SELECT (FROM latest |> SELECT x0) AS x0, (FROM latest |> SELECT x1) AS x1 |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS n)"
             ),
-            vec![Some(0), None],
+            vec![(vec![0], false), (vec![], true)],
         ),
-        // Reads of the matches under limits that differ, and a read under no limit, need more
-        // than the rows of one limit.
+        // Reads of the matches under limits that differ each get their own `Latest`, while a
+        // mixed query with a full-history read keeps `Latest` for the ordered read and still reads
+        // `front` for the aggregate.
         (
             format!(
                 "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> ORDER BY last_seq DESC |> LIMIT 5 |> AGGREGATE MIN(x0)) AS least"
             ),
-            vec![None],
+            vec![(vec![0, 0], false)],
         ),
         (
             format!(
                 "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> AGGREGATE COUNT(*) AS n) AS count"
             ),
-            vec![None],
+            vec![(vec![0], true)],
         ),
         // An ORDER BY with a subquery is not pulled into `Latest`.
         (
             format!(
                 "{brush} |> ORDER BY (FROM targets |> AGGREGATE COUNT(*)) DESC, last_seq DESC |> LIMIT 1"
             ),
-            vec![None],
+            vec![(vec![], true)],
         ),
     ];
-    for (query, skips) in cases {
+    for (query, want) in cases {
         let split = split_of(&query).unwrap();
-        let latest: Vec<Option<usize>> = (split.fronts.iter())
-            .map(|front| front.latest.as_ref().map(|latest| latest.skip))
+        let got: Vec<(Vec<usize>, bool)> = (split.fronts.iter())
+            .map(|front| {
+                (
+                    front.latest.iter().map(|latest| latest.skip).collect(),
+                    front.reads_all,
+                )
+            })
             .collect();
-        assert_eq!(latest, skips, "{query}");
-        // The rest reads the limited rows of a front that keeps its latest rows, under a name
-        // of its front, and the output of each other front.
-        let mut tables: Vec<String> = Vec::new();
+        assert_eq!(got, want, "{query}");
+        // The rest reads the limited rows of each `Latest` consumer under collision-free names,
+        // and the front's slot table whenever `reads_all` is true.
+        let mut expected_tables: Vec<String> = Vec::new();
         for (index, front) in split.fronts.iter().enumerate() {
-            let suffix = match index {
-                0 => String::new(),
-                n => format!("_{n}"),
+            let front_name = match index {
+                0 => "front".to_string(),
+                n => format!("front_{n}"),
             };
-            match front.latest {
-                Some(_) => tables.push(format!("limited{suffix}")),
-                None => tables.push(format!("front{suffix}")),
+            if front.reads_all || front.latest.is_empty() {
+                expected_tables.push(front_name);
+            }
+            for li in 0..front.latest.len() {
+                let limited_name = match (index, li) {
+                    (0, 0) => "limited".to_string(),
+                    (n, 0) => format!("limited_{n}"),
+                    (n, m) => format!("limited_{n}_{m}"),
+                };
+                expected_tables.push(limited_name);
             }
         }
+        expected_tables.sort();
         let mut read = scans(&split.rest);
         read.retain(|name| name != "one_row" && name != "targets");
+        read.sort();
         read.dedup();
-        assert_eq!(read, tables, "{query}");
+        assert_eq!(read, expected_tables, "{query}");
     }
     // A selection state read after a front declines `latest` for that front instead of rejecting
     // the split.
@@ -562,18 +577,20 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
     };
     let split = split_with(&filtered, &state).unwrap();
     assert_eq!(split.fronts.len(), 1);
-    assert!(split.fronts[0].latest.is_none());
+    assert!(split.fronts[0].latest.is_empty());
+    assert!(split.fronts[0].reads_all);
 
     // A subquery inside `ORDER BY` (e.g. reading a second front) is not absorbed into `Latest`.
     let subq_sort =
         format!("{brush} |> ORDER BY (FROM events |> AGGREGATE COUNT(*)) DESC |> LIMIT 1");
     let split = split_of(&subq_sort).unwrap();
     assert_eq!(split.fronts.len(), 2);
-    assert!(split.fronts[0].latest.is_none());
+    assert!(split.fronts[0].latest.is_empty());
+    assert!(split.fronts[0].reads_all);
 
     // Structurally identical `ORDER BY ... LIMIT` reads of a raw matches temp table under
-    // different `SubqueryAlias` names share one `Latest`, while semantically different reads do
-    // not.
+    // different `SubqueryAlias` names share one `Latest`, while semantically different reads each
+    // get their own `Latest` without retaining full history.
     let aliased_same = format!(
         "CREATE TEMP TABLE drags AS ({brush});\n\
          FROM drags AS a |> WHERE a.x0 > 0 |> ORDER BY a.last_seq DESC |> LIMIT 1 |> SELECT a.x0 AS ax\n\
@@ -581,7 +598,8 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
     );
     let split = split_of(&aliased_same).unwrap();
     assert_eq!(split.fronts.len(), 1);
-    assert!(split.fronts[0].latest.is_some());
+    assert_eq!(split.fronts[0].latest.len(), 1);
+    assert!(!split.fronts[0].reads_all);
 
     let aliased_diff = format!(
         "CREATE TEMP TABLE drags AS ({brush});\n\
@@ -590,13 +608,38 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
     );
     let split = split_of(&aliased_diff).unwrap();
     assert_eq!(split.fronts.len(), 1);
-    assert!(split.fronts[0].latest.is_none());
+    assert_eq!(split.fronts[0].latest.len(), 2);
+    assert!(!split.fronts[0].reads_all);
+
+    // Multi-front multi-latest slot names stay collision-free (`limited`, `limited_0_1`, `limited_1`, `limited_1_1`).
+    let multi_front = format!(
+        "CREATE TEMP TABLE d0 AS ({brush});\n\
+         CREATE TEMP TABLE d1 AS ({brush} |> WHERE x0 IS NOT NULL);\n\
+         FROM d0 AS a0 |> ORDER BY a0.last_seq DESC |> LIMIT 1 |> SELECT a0.x0 AS a0x\n\
+         |> CROSS JOIN (FROM d0 AS b0 |> ORDER BY b0.last_seq ASC |> LIMIT 1 |> SELECT b0.x0 AS b0x)\n\
+         |> CROSS JOIN (FROM d1 AS a1 |> ORDER BY a1.last_seq DESC |> LIMIT 1 |> SELECT a1.x0 AS a1x)\n\
+         |> CROSS JOIN (FROM d1 AS b1 |> ORDER BY b1.last_seq ASC |> LIMIT 1 |> SELECT b1.x0 AS b1x)"
+    );
+    let split = split_of(&multi_front).unwrap();
+    assert_eq!(split.fronts.len(), 2);
+    assert_eq!(split.fronts[0].latest.len(), 2);
+    assert_eq!(split.fronts[1].latest.len(), 2);
+    assert!(!split.fronts[0].reads_all);
+    assert!(!split.fronts[1].reads_all);
+    let mut names = scans(&split.rest);
+    names.sort();
+    assert_eq!(
+        names,
+        ["limited", "limited_0_1", "limited_1", "limited_1_1"]
+    );
 
     // `LIMIT 0` over `MATCH_RECOGNIZE` keeps `Latest`.
     let limit_zero = format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 0");
     let split = split_of(&limit_zero).unwrap();
     assert_eq!(split.fronts.len(), 1);
-    assert_eq!(split.fronts[0].latest.as_ref().map(|l| l.skip), Some(0));
+    assert_eq!(split.fronts[0].latest.len(), 1);
+    assert_eq!(split.fronts[0].latest[0].skip, 0);
+    assert!(!split.fronts[0].reads_all);
 
     // Overflowing `skip + fetch` (> i64::MAX) is rejected cleanly without panicking.
     let overflow_limit = "FROM events |> ORDER BY seq DESC |> LIMIT 9223372036854775807 OFFSET 1";
@@ -607,7 +650,110 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
         format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 9223372036854775807 OFFSET 1");
     let split = split_of(&overflow_latest).unwrap();
     assert_eq!(split.fronts.len(), 1);
-    assert!(split.fronts[0].latest.is_none());
+    assert!(split.fronts[0].latest.is_empty());
+    assert!(split.fronts[0].reads_all);
+}
+
+#[test]
+fn projection_and_subquery_alias_between_sort_and_limit_are_accepted_but_filter_is_rejected() {
+    use datafusion::{
+        datasource::provider_as_source,
+        logical_expr::{LogicalPlanBuilder, col, lit},
+    };
+
+    let (_, events) = catalog();
+    let scan = LogicalPlanBuilder::scan("events", provider_as_source(events.clone()), None)
+        .unwrap()
+        .build()
+        .unwrap();
+
+    // 1. `Front::Limit` with `Projection` + `SubqueryAlias` between `Sort` and `Limit`:
+    //    Limit -> Projection(s.x) -> SubqueryAlias("s") -> Sort(seq DESC) -> TableScan(events)
+    let front_plan = LogicalPlanBuilder::from(scan.clone())
+        .sort(vec![col("events.seq").sort(false, false)])
+        .unwrap()
+        .alias("s")
+        .unwrap()
+        .project(vec![col("s.x")])
+        .unwrap()
+        .limit(1, Some(3))
+        .unwrap()
+        .build()
+        .unwrap();
+    let s = split(&front_plan, &events, &|_| Param::Value).unwrap();
+    assert_eq!(s.fronts.len(), 1);
+    assert!(matches!(
+        s.fronts[0].front,
+        Front::Limit {
+            skip: 1,
+            fetch: 3,
+            ..
+        }
+    ));
+    let downstream_text = s.downstream.display_indent().to_string();
+    assert!(
+        downstream_text.contains("Projection: s.x")
+            && downstream_text.contains("SubqueryAlias: s")
+            && downstream_text.contains("TableScan: front"),
+        "{downstream_text}"
+    );
+
+    // 2. `Filter` between `Sort` and `Limit` MUST NOT commute past `Limit` -> `OrderWithoutLimit`.
+    let filter_plan = LogicalPlanBuilder::from(scan)
+        .sort(vec![col("events.seq").sort(false, false)])
+        .unwrap()
+        .filter(col("events.x").gt(lit(0.0)))
+        .unwrap()
+        .limit(0, Some(1))
+        .unwrap()
+        .build()
+        .unwrap();
+    let err: Vec<_> = split(&filter_plan, &events, &|_| Param::Value)
+        .unwrap_err()
+        .into_iter()
+        .map(|r| r.kind)
+        .collect();
+    assert_eq!(err, [Kind::OrderWithoutLimit]);
+
+    // 3. `Latest` with `Projection` + `SubqueryAlias` between `Sort` and `Limit`: two reads
+    //    differing only in their post-`Sort` projections share ONE `Latest`.
+    let brush = "FROM events |> WHERE type IN ('down', 'move', 'up') |> MATCH_RECOGNIZE(ORDER BY seq MEASURES FIRST(dn.x) AS x0, LAST(mv.x) AS x1, COUNT(mv.x) AS moves, MAX(seq) AS last_seq PATTERN (dn mv* up?) DEFINE dn AS type = 'down', mv AS type = 'move', up AS type = 'up')";
+    let (mr_plan, mr_events) = plan_of(brush);
+    let left = LogicalPlanBuilder::from(mr_plan.clone())
+        .sort(vec![col("last_seq").sort(false, false)])
+        .unwrap()
+        .alias("a")
+        .unwrap()
+        .project(vec![col("a.x0").alias("ax0")])
+        .unwrap()
+        .limit(0, Some(1))
+        .unwrap()
+        .build()
+        .unwrap();
+    let right = LogicalPlanBuilder::from(mr_plan)
+        .sort(vec![col("last_seq").sort(false, false)])
+        .unwrap()
+        .alias("b")
+        .unwrap()
+        .project(vec![col("b.x1").alias("bx1")])
+        .unwrap()
+        .limit(0, Some(1))
+        .unwrap()
+        .build()
+        .unwrap();
+    let joined = LogicalPlanBuilder::from(left)
+        .cross_join(right)
+        .unwrap()
+        .build()
+        .unwrap();
+    let s = split(&joined, &mr_events, &|_| Param::Value).unwrap();
+    assert_eq!(s.fronts.len(), 1);
+    assert_eq!(s.fronts[0].latest.len(), 1);
+    assert!(!s.fronts[0].reads_all);
+    let mut read = scans(&s.rest);
+    read.sort();
+    read.dedup();
+    assert_eq!(read, ["limited"]);
 }
 
 #[test]

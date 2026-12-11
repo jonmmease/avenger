@@ -9,7 +9,10 @@
 //! open rows. A row's position is its partition's count of rows before it, which is the batch
 //! plan's `MATCH_ROW_NUMBER()`, since `seq` orders the rows.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 use avenger_datafusion_transforms::match_recognize::{
     Match, MatchRecognizeCall, Program, Tail, tail_matches,
@@ -80,8 +83,10 @@ pub(crate) struct MatchState {
     /// Each partition's index, by the bytes of its partition values' row.
     index: HashMap<Box<[u8]>, usize>,
     partitions: Vec<Partition>,
-    /// The measures of the final matches, and the measures' schema.
-    finals: Vec<RecordBatch>,
+    /// The measures of the final matches from `finals_base` on, and the measures' schema.
+    finals: VecDeque<RecordBatch>,
+    /// The number of final match batches evicted from the front of `finals`.
+    finals_base: usize,
     output_schema: SchemaRef,
 }
 
@@ -153,7 +158,8 @@ impl MatchState {
             converter,
             index: HashMap::new(),
             partitions: Vec::new(),
-            finals: Vec::new(),
+            finals: VecDeque::new(),
+            finals_base: 0,
             output_schema: Arc::new(front.measures.schema().as_arrow().clone()),
             call: call.clone(),
             conditions,
@@ -332,9 +338,40 @@ impl MatchState {
         self.measures.execute(&self.sessions, sources.len()).await
     }
 
-    /// The measures of the final matches, in batches that only accumulate.
-    pub(crate) fn finals(&self) -> &[RecordBatch] {
-        &self.finals
+    /// The total number of final match batches produced so far (including evicted batches).
+    pub(crate) fn finals_total(&self) -> usize {
+        self.finals_base + self.finals.len()
+    }
+
+    /// The final match batches from batch index `given` onward, or `None` if batches at `given`
+    /// were already evicted.
+    pub(crate) fn finals_from(&self, given: usize) -> Option<Vec<RecordBatch>> {
+        if given < self.finals_base {
+            return None;
+        }
+        let start = given - self.finals_base;
+        Some(self.finals.iter().skip(start).cloned().collect())
+    }
+
+    /// Drops final match batches with index `< up_to`, returning the number of batches evicted.
+    pub(crate) fn evict_finals(&mut self, up_to: usize) -> usize {
+        let target = up_to.min(self.finals_total());
+        let drop_count = target.saturating_sub(self.finals_base);
+        if drop_count > 0 {
+            self.finals.drain(..drop_count);
+            self.finals_base += drop_count;
+        }
+        drop_count
+    }
+
+    /// The number of final match batches currently retained in memory.
+    pub(crate) fn retained_finals(&self) -> usize {
+        self.finals.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finals_base(&self) -> usize {
+        self.finals_base
     }
 
     /// The measures of the open matches of every partition.
@@ -346,6 +383,10 @@ impl MatchState {
 
     /// The measures of every match: the final ones, then each partition's open ones.
     pub(crate) fn output(&self) -> Result<Vec<ArrayRef>> {
+        debug_assert_eq!(
+            self.finals_base, 0,
+            "full output requested after final match batches were evicted"
+        );
         let batches: Vec<&RecordBatch> = (self.finals.iter())
             .chain(self.partitions.iter().flat_map(|p| p.open.iter()))
             .collect();
