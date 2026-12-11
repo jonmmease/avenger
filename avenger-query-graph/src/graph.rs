@@ -294,7 +294,7 @@ impl QueryGraph {
             }
         }
         (all.iter())
-            .flat_map(|nodes| nodes.nodes.iter().filter_map(|node| node.plans.fell_back()))
+            .flat_map(|nodes| nodes.nodes.iter().flat_map(|node| node.plans.fallbacks()))
             .collect()
     }
 

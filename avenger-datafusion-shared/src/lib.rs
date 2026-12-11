@@ -28,13 +28,14 @@
 
 use std::any::Any;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use datafusion::arrow::array::RecordBatch;
+use datafusion::arrow::datatypes::SchemaRef;
 use datafusion::catalog::{MemTable, Session};
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchemaRef, Result};
@@ -47,6 +48,7 @@ use datafusion::logical_expr::{
 };
 use datafusion::optimizer::{ApplyOrder, OptimizerConfig, OptimizerRule};
 use datafusion::physical_expr::PhysicalExpr;
+use datafusion::physical_plan::execution_plan::reset_plan_states;
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties, ReplaceChildrenOptions,
@@ -421,7 +423,8 @@ struct Partition {
 /// The input of the references to one shared node, optimized once, and its buffered batches.
 struct SharedState {
     id: u64,
-    input: Arc<dyn ExecutionPlan>,
+    input: Mutex<Arc<dyn ExecutionPlan>>,
+    schema: SchemaRef,
     /// The number of readers, each a [`SharedExec`].
     readers: Mutex<usize>,
     /// Whether a reader runs again, so that the state keeps every batch.
@@ -435,6 +438,7 @@ struct SharedState {
 impl SharedState {
     fn new(id: u64, input: Arc<dyn ExecutionPlan>) -> Self {
         let count = input.properties().partitioning.partition_count();
+        let schema = input.schema();
         let partitions = (0..count)
             .map(|_| {
                 AsyncMutex::new(Partition {
@@ -449,7 +453,8 @@ impl SharedState {
             .collect();
         Self {
             id,
-            input,
+            input: Mutex::new(input),
+            schema,
             readers: Mutex::new(0),
             replayed: AtomicBool::new(false),
             stops: (0..count).map(|_| Mutex::new(Vec::new())).collect(),
@@ -485,7 +490,8 @@ impl SharedState {
                 return Ok(None);
             }
             if p.stream.is_none() {
-                p.stream = Some(self.input.execute(partition, Arc::clone(context))?);
+                let input = Arc::clone(&self.input.lock().expect("the input of a shared input"));
+                p.stream = Some(input.execute(partition, Arc::clone(context))?);
                 p.reservation = Some(
                     MemoryConsumer::new(format!("SharedExec[{}][{partition}]", self.id))
                         .register(context.memory_pool()),
@@ -539,13 +545,76 @@ pub struct SharedExec {
 impl SharedExec {
     fn new(state: Arc<SharedState>) -> Self {
         *state.readers.lock().expect("the readers of a shared input") += 1;
-        let properties = Arc::clone(state.input.properties());
+        let properties = Arc::clone(
+            state
+                .input
+                .lock()
+                .expect("the input of a shared input")
+                .properties(),
+        );
         Self {
             state,
             properties,
             executed: AtomicBool::new(false),
         }
     }
+}
+
+/// Resets every [`SharedExec`] reachable from `plan` (including those nested inside another
+/// shared input) for a fresh top-level execution of a reused physical plan.
+///
+/// Unlike [`ExecutionPlan::reset_state`] — which marks a shared state for intra-run replay (e.g.,
+/// inside a `RecursiveExec` term or a `GroupRowsExec` subquery) so later iterations read the same
+/// batches — this resets each shared state's inner `input` via [`reset_plan_states`], clears its
+/// buffered partitions and early-stop records, and clears `replayed`. Callers must hold exclusive
+/// access to the physical plan (no execution of `plan` in flight).
+pub async fn reset_shared_states(plan: &Arc<dyn ExecutionPlan>) -> Result<()> {
+    let mut visited: HashSet<usize> = HashSet::new();
+    let mut states: Vec<Arc<SharedState>> = Vec::new();
+    let mut stack: Vec<Arc<dyn ExecutionPlan>> = vec![Arc::clone(plan)];
+
+    // Phase 1: transitively collect every unique SharedState and reset each inner input plan.
+    // Resetting an outer input via `reset_plan_states` may call `reset_state` on an inner
+    // SharedExec and set `replayed = true`; phase 2 clears `replayed` across all collected states
+    // once every inner reset is done, making the reset order-independent.
+    while let Some(node) = stack.pop() {
+        if let Some(shared) = (node.as_ref() as &dyn Any).downcast_ref::<SharedExec>() {
+            let state = Arc::clone(&shared.state);
+            if visited.insert(Arc::as_ptr(&state) as usize) {
+                let input = {
+                    let guard = state.input.lock().expect("the input of a shared input");
+                    Arc::clone(&guard)
+                };
+                let reset = reset_plan_states(input)?;
+                *state.input.lock().expect("the input of a shared input") = Arc::clone(&reset);
+                states.push(state);
+                stack.push(reset);
+            }
+            continue;
+        }
+        for child in node.children() {
+            stack.push(Arc::clone(child));
+        }
+    }
+
+    // Phase 2: clear buffered batches, early stops, and the intra-run replay flag.
+    for state in states {
+        state.replayed.store(false, AtomicOrdering::SeqCst);
+        for stops in &state.stops {
+            stops.lock().expect("the stops").clear();
+        }
+        for partition in &state.partitions {
+            let mut p = partition.lock().await;
+            p.stream = None;
+            p.done = false;
+            p.batches.clear();
+            p.first = 0;
+            p.stopped = 0;
+            p.reservation = None;
+        }
+    }
+
+    Ok(())
 }
 
 impl Drop for SharedExec {
@@ -664,7 +733,7 @@ impl ExecutionPlan for SharedExec {
             }
         });
         Ok(Box::pin(RecordBatchStreamAdapter::new(
-            self.state.input.schema(),
+            Arc::clone(&self.state.schema),
             stream,
         )))
     }

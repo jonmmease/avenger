@@ -132,7 +132,7 @@ impl HazardKind {
                 "Group by a key with few values. For the latest events, use ORDER BY seq DESC with a LIMIT."
             }
             HazardKind::RestPlansEachFrame => {
-                "Move the operator to a statement that does not read avenger.events, or write the query without it: a CASE or IF expression in the place of a pipe IF, and one read of a table in the place of several."
+                "Move the operator to a statement that does not read avenger.events, or write the query without it: a CASE or IF expression in the place of a pipe IF."
             }
         }
     }

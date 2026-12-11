@@ -9,11 +9,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use avenger_datafusion_shared::{cheap, SharedNode};
 use avenger_sql_syntax::TextRange;
 use avenger_streaming::{
     split::{Front, Split},
-    Class, Hazard, HazardKind, Param, Reason,
+    Class, Hazard, Param, Reason,
 };
 use datafusion::{
     common::{tree_node::TreeNodeRecursion, TableReference},
@@ -273,8 +272,7 @@ impl Pass<'_> {
                 let found = match avenger_streaming::split(plan, &events, &param) {
                     Err(reasons) => self.batch_reads(&reads, &reasons),
                     Ok(split) => {
-                        let mut hazards = avenger_streaming::hazards(&split, &param);
-                        hazards.retain(|hazard| !inlined_shared(hazard));
+                        let hazards = avenger_streaming::hazards(&split, &param);
                         self.split_reads(&reads, &split, &hazards)
                     }
                 };
@@ -509,35 +507,6 @@ impl Pass<'_> {
         (self.event_operators.iter())
             .find(|(_, _, plan)| holds(plan))
             .map(|(range, prefix, _)| (*range, prefix.clone()))
-    }
-}
-
-/// Whether the hazard is a shared input of the rest that the optimizer computes again in place
-/// of sharing it, so the plan that runs holds none.
-fn inlined_shared(hazard: &Hazard) -> bool {
-    if hazard.kind != HazardKind::RestPlansEachFrame {
-        return false;
-    }
-    let Some(LogicalPlan::Extension(extension)) = &hazard.rest else {
-        return false;
-    };
-    (extension.node.as_any().downcast_ref::<SharedNode>())
-        .is_some_and(|shared| cheap_inlined(&shared.input))
-}
-
-/// Whether `plan` is cheap to compute again after bottom-up inlining of nested cheap
-/// [`SharedNode`]s, matching `InlineCheapShared`.
-fn cheap_inlined(plan: &LogicalPlan) -> bool {
-    if plan.expressions().iter().any(Expr::is_volatile) {
-        return false;
-    }
-    match plan {
-        LogicalPlan::Projection(_) | LogicalPlan::Filter(_) | LogicalPlan::SubqueryAlias(_) => {
-            cheap_inlined(plan.inputs()[0])
-        }
-        LogicalPlan::Extension(extension) => (extension.node.as_any().downcast_ref::<SharedNode>())
-            .is_some_and(|shared| cheap_inlined(&shared.input)),
-        _ => cheap(plan).unwrap_or(false),
     }
 }
 

@@ -32,15 +32,13 @@ use datafusion::{
 };
 use futures::{StreamExt, TryStreamExt};
 
-/// The operator at `node` whose physical plan runs once, by its name in a message: a shared
-/// input, whose reset gives the rows of an earlier execution again, a pipe `IF`, whose branch
-/// the query planner chooses for the values of one run, or a recursive query of DataFusion,
-/// which a reset does not reach. `None` for another node.
+/// The operator at `node` whose physical plan runs once, by its name in a message: a pipe `IF`,
+/// whose branch the query planner chooses for the values of one run, or a recursive query of
+/// DataFusion, which a reset does not reach. `None` for another node.
 pub fn single_use(node: &LogicalPlan) -> Option<&'static str> {
     match node {
         LogicalPlan::RecursiveQuery(_) => Some("recursive query"),
         LogicalPlan::Extension(extension) => match extension.node.name() {
-            "Shared" => Some("shared input"),
             "If" => Some("pipe IF"),
             _ => None,
         },
@@ -101,9 +99,10 @@ impl Reusing {
         &self.0.physical
     }
 
-    /// The batches of the plan, with the state of its operators reset.
+    /// The batches of the plan, with the state of its operators and any shared inputs reset.
     pub async fn collect(&self, context: Arc<TaskContext>) -> Result<Vec<RecordBatch>> {
         let plan = reset_plan_states(self.0.physical.clone())?;
+        avenger_datafusion_shared::reset_shared_states(&plan).await?;
         datafusion::physical_plan::collect(plan, context).await
     }
 }

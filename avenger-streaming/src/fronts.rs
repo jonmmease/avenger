@@ -56,6 +56,25 @@ pub(crate) struct Sessions {
 }
 
 impl Sessions {
+    #[cfg(test)]
+    pub(crate) fn new(state: datafusion::execution::SessionState) -> Self {
+        Self {
+            small: SessionContext::new_with_state(small_state(&state)),
+            batch: state.config().batch_size(),
+            ctx: SessionContext::new_with_state(state),
+            fallbacks: Arc::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fallbacks(&self) -> Vec<String> {
+        let fallbacks = self
+            .fallbacks
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        fallbacks.clone()
+    }
+
     /// The session that runs a plan over `rows` rows.
     pub(crate) fn of(&self, rows: usize) -> &SessionContext {
         match self.small(rows) {
@@ -71,11 +90,28 @@ impl Sessions {
 
     /// Keep `error`, for which a plan plans its physical plan at each run.
     pub(crate) fn fall_back(&self, error: &DataFusionError) {
+        self.fall_back_message(error.to_string());
+    }
+
+    /// Keep `message`, for which a plan plans its physical plan at each run.
+    pub(crate) fn fall_back_message(&self, message: impl Into<String>) {
         let mut fallbacks = self
             .fallbacks
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        fallbacks.push(error.to_string());
+        fallbacks.push(message.into());
+    }
+}
+
+/// A cloneable handle that reads the reuse fallback errors of a [`Fronts`] without locking it.
+#[derive(Clone)]
+pub struct Fallbacks(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Fallbacks {
+    /// The errors recorded so far for plans of the fronts that fell back from physical plan reuse.
+    pub fn get(&self) -> Vec<String> {
+        let fallbacks = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        fallbacks.clone()
     }
 }
 
@@ -331,12 +367,16 @@ impl Fronts {
         })
     }
 
-    /// The error of each plan of the fronts whose physical plan failed to build for reuse, which
-    /// then plans its physical plan at each run. A test of a host can assert that it is empty.
+    /// The error of each plan of the fronts whose physical plan failed to build or execute for
+    /// reuse, which then plans its physical plan at each run. A test of a host can assert that it
+    /// is empty.
     pub fn fallbacks(&self) -> Vec<String> {
-        let fallbacks =
-            (self.sessions.fallbacks.lock()).unwrap_or_else(|poison| poison.into_inner());
-        fallbacks.clone()
+        self.fallback_reader().get()
+    }
+
+    /// A handle that reads [`Fronts::fallbacks`] without locking `self`.
+    pub fn fallback_reader(&self) -> Fallbacks {
+        Fallbacks(self.sessions.fallbacks.clone())
     }
 
     /// How the plan runs.

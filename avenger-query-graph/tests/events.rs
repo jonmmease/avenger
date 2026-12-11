@@ -677,3 +677,67 @@ async fn a_change_of_a_variable_while_a_run_computes_leaves_no_result_of_the_row
         want(420.0).await
     );
 }
+
+/// `ChartGraph::fallbacks()` surfaces fallbacks recorded inside its streaming `Fronts`, not just
+/// its `QueryGraph` rest plans.
+#[tokio::test(flavor = "multi_thread")]
+async fn chart_graph_fallbacks_includes_streaming_front_fallbacks() {
+    use datafusion::{
+        common::{config::ConfigOptions, DataFusionError, Result},
+        execution::session_state::SessionStateBuilder,
+        physical_optimizer::PhysicalOptimizerRule,
+        physical_plan::ExecutionPlan,
+        prelude::SessionContext,
+    };
+
+    #[derive(Debug)]
+    struct RejectLiveExec;
+
+    impl PhysicalOptimizerRule for RejectLiveExec {
+        fn optimize(
+            &self,
+            plan: Arc<dyn ExecutionPlan>,
+            _config: &ConfigOptions,
+        ) -> Result<Arc<dyn ExecutionPlan>> {
+            let mut found = false;
+            let _ = datafusion::common::tree_node::TreeNode::apply(&plan, |node| {
+                if node.name() == "LiveExec" {
+                    found = true;
+                }
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+            });
+            if found {
+                return Err(DataFusionError::Plan(
+                    "injected LiveExec failure for fallback observability test".into(),
+                ));
+            }
+            Ok(plan)
+        }
+        fn name(&self) -> &str {
+            "reject_live_exec"
+        }
+        fn schema_check(&self) -> bool {
+            false
+        }
+    }
+
+    let base_ctx = context();
+    let state = SessionStateBuilder::new_from_existing(base_ctx.state())
+        .with_physical_optimizer_rule(Arc::new(RejectLiveExec))
+        .build();
+    let ctx = SessionContext::new_with_state(state);
+    let log = log();
+    let query = "FROM events |> WHERE x > 0 |> AGGREGATE COUNT(*) AS n";
+    let p = plan(query, &log);
+    let graph = charts(&ctx, &store(), &log, vec![p.clone()]);
+    graph.push(event("click")).await.unwrap();
+    assert_eq!(chart_rows(&graph).await[0], batch_rows(&p, None).await);
+
+    let fallbacks = graph.fallbacks();
+    assert!(
+        fallbacks
+            .iter()
+            .any(|msg| msg.contains("injected LiveExec failure")),
+        "expected front fallback in ChartGraph::fallbacks(), got {fallbacks:?}"
+    );
+}

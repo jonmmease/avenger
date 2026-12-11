@@ -42,7 +42,7 @@ use avenger_common::time::{SystemTime, UNIX_EPOCH};
 use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
 use avenger_selection_datafusion::preaggregate;
-use avenger_streaming::{reads_events, EventLog, Fronts, Mode, Param, Reason};
+use avenger_streaming::{reads_events, EventLog, Fallbacks, Fronts, Mode, Param, Reason};
 use datafusion::{
     arrow::{
         array::{AsArray, RecordBatch},
@@ -950,6 +950,7 @@ struct Events {
     log: EventLog,
     store: ResultStore,
     fronts: Arc<futures::lock::Mutex<Vec<(Owner, Fronts)>>>,
+    fallbacks: Vec<Fallbacks>,
     plans: Vec<EventPlan>,
 }
 
@@ -959,6 +960,7 @@ impl Events {
             log,
             store,
             fronts: Arc::default(),
+            fallbacks: Vec::new(),
             plans: Vec::new(),
         }
     }
@@ -985,6 +987,7 @@ impl Events {
         };
         let fronts = Fronts::new(&ctx, self.log.clone(), plan, &param)?;
         let rest = fronts.rest().clone();
+        self.fallbacks.push(fronts.fallback_reader());
         self.plans.push(EventPlan {
             owner,
             mode: fronts.mode(),
@@ -3388,13 +3391,20 @@ impl ChartGraph {
         (self.graph.iter()).chain(self.values.iter().filter_map(|value| value.graph.as_ref()))
     }
 
-    /// The error of each node that stopped preparing its plan, as [`QueryGraph::fallbacks`] gives
-    /// them, of the graph of the charts' plans and of the graph of each plan of a value or of a
-    /// table with a schedule.
+    /// The error of each node that stopped preparing its plan or reusing its physical plan, as
+    /// [`QueryGraph::fallbacks`] gives them, of the graph of the charts' plans and of the graph of
+    /// each plan of a value or of a table with a schedule, together with the fallbacks of the
+    /// streaming fronts ([`Fronts::fallbacks`]).
     pub fn fallbacks(&self) -> Vec<String> {
         let tables = self.tables.iter().filter_map(|table| table.graph.as_ref());
+        let front_fallbacks = self
+            .events
+            .iter()
+            .flat_map(|events| events.fallbacks.iter())
+            .flat_map(Fallbacks::get);
         (self.graphs().chain(tables))
             .flat_map(QueryGraph::fallbacks)
+            .chain(front_fallbacks)
             .collect()
     }
 

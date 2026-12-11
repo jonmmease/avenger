@@ -419,3 +419,115 @@ async fn a_reader_that_stops_early_frees_the_batches_of_the_others() -> Result<(
     assert_eq!(rows, [1, 8 * 8192]);
     Ok(())
 }
+
+#[tokio::test]
+async fn reset_shared_states_reruns_shared_and_diamond_nested_inputs() -> Result<()> {
+    use avenger_datafusion_shared::reset_shared_states;
+    use datafusion::arrow::array::{Float64Array, RecordBatch};
+    use datafusion::physical_plan::{collect, execution_plan::reset_plan_states};
+
+    let ctx = context().await?;
+    // Inner shared input produces 3 random numbers; outer shared input aggregates inner;
+    // top-level plan reads BOTH inner directly and outer twice (diamond + nesting).
+    let inner = shared(
+        ctx.sql("SELECT column1 AS x, random() AS r FROM t")
+            .await?
+            .into_unoptimized_plan(),
+    );
+    ctx.register_table(
+        "inner_s",
+        ctx.execute_logical_plan(inner).await?.into_view(),
+    )?;
+    let outer = shared(
+        ctx.sql("SELECT sum(r) AS s FROM inner_s")
+            .await?
+            .into_unoptimized_plan(),
+    );
+    ctx.register_table(
+        "outer_s",
+        ctx.execute_logical_plan(outer).await?.into_view(),
+    )?;
+    let df = ctx
+        .sql(
+            "SELECT (SELECT sum(r) FROM inner_s) AS direct_sum, \
+                    (SELECT s FROM outer_s) AS outer_a, \
+                    (SELECT s FROM outer_s) AS outer_b",
+        )
+        .await?;
+    let physical = df.create_physical_plan().await?;
+
+    let mut run_sums = Vec::new();
+    for _ in 0..3 {
+        let reset = reset_plan_states(Arc::clone(&physical))?;
+        reset_shared_states(&reset).await?;
+        let batches: Vec<RecordBatch> = collect(reset, ctx.task_ctx()).await?;
+        let direct = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(0);
+        let a = batches[0]
+            .column(1)
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(0);
+        let b = batches[0]
+            .column(2)
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap()
+            .value(0);
+        // Within one run, every reader (direct + both outer readers) sees the SAME random run.
+        assert!((direct - a).abs() < 1e-12, "{direct} vs {a}");
+        assert!((a - b).abs() < 1e-12, "{a} vs {b}");
+        run_sums.push(direct);
+    }
+    // Across top-level runs, reset_shared_states re-executes inner_s and gets fresh random values.
+    assert_ne!(run_sums[0], run_sums[1]);
+    assert_ne!(run_sums[1], run_sums[2]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reset_shared_states_preserves_early_stop_and_reexecutes_cleanly() -> Result<()> {
+    use avenger_datafusion_shared::reset_shared_states;
+    use datafusion::arrow::array::{Float64Array, RecordBatch};
+    use datafusion::physical_plan::{collect, execution_plan::reset_plan_states};
+
+    let ctx = context_with_s().await?;
+    let df = ctx
+        .sql(
+            "SELECT r FROM (SELECT r FROM s LIMIT 1) \
+             UNION ALL \
+             SELECT r FROM s",
+        )
+        .await?;
+    let physical = df.create_physical_plan().await?;
+
+    let mut distinct_per_run = Vec::new();
+    for _ in 0..3 {
+        let reset = reset_plan_states(Arc::clone(&physical))?;
+        reset_shared_states(&reset).await?;
+        let batches: Vec<RecordBatch> = collect(reset, ctx.task_ctx()).await?;
+        let vals: Vec<f64> = batches
+            .iter()
+            .flat_map(|b| {
+                b.column(0)
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap()
+                    .values()
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        // 1 row from LIMIT 1 + 3 rows from full scan, and the first row equals one of the 3.
+        assert_eq!(vals.len(), 4);
+        assert!(vals[1..].contains(&vals[0]), "{vals:?}");
+        distinct_per_run.push(vals[0]);
+    }
+    assert_ne!(distinct_per_run[0], distinct_per_run[1]);
+    Ok(())
+}

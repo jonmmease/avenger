@@ -782,7 +782,7 @@ fn front_of(
     let node = &path[top - 1];
     if let LogicalPlan::Extension(extension) = node {
         // An input that several places of the query read, each with its own operators.
-        if crate::reuse::single_use(node) == Some("shared input") {
+        if extension.node.name() == "Shared" {
             return reject(
                 Kind::SharedInput,
                 node,

@@ -193,7 +193,7 @@ pub(crate) async fn reused(
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     let entry = &prepared.entry;
     let reuses = &entry.reuses;
-    if !entry.reusable || lock(&prepared.reuse_fell_back).is_some() {
+    if !entry.reusable || lock(&entry.reuse_fell_back).is_some() {
         return fresh(prepared.bind()?, results, state).await;
     }
     let limits = (entry.limits.iter())
@@ -229,14 +229,16 @@ pub(crate) async fn reused(
     }
 }
 
-/// Stop reusing the node's physical plans, for `error`, and free those of each of its prepared
-/// plans.
+/// Stop reusing this prepared entry's physical plans, for `error`, and free its cached plans.
+/// Other prepared entries of the same node continue reusing their plans.
 fn fall_back(prepared: &Prepared, error: &DataFusionError) {
-    lock(&prepared.reuse_fell_back).get_or_insert_with(|| error.to_string());
-    lock(&prepared.entry.reuses.plans).clear();
-    for entry in lock(&prepared.entries).iter() {
-        lock(&entry.reuses.plans).clear();
+    let mut slot = lock(&prepared.entry.reuse_fell_back);
+    if slot.is_none() {
+        let message = error.to_string();
+        *slot = Some(message.clone());
+        lock(&prepared.reuse_fallbacks).push(message);
     }
+    lock(&prepared.entry.reuses.plans).clear();
 }
 
 /// The physical plan of `prepared` in the small session `state`, with a cell for each

@@ -18,8 +18,10 @@ use datafusion::{
     },
     execution::SessionState,
     logical_expr::{
-        expr::Placeholder, expr_rewriter::NamePreserver, simplify::SimplifyContext, Expr,
-        ExprSchemable, Limit, LogicalPlan, LogicalPlanBuilder, Values, Volatility,
+        expr::Placeholder,
+        expr_rewriter::NamePreserver,
+        simplify::{ExprSimplifyResult, SimplifyContext},
+        Expr, ExprSchemable, Limit, LogicalPlan, LogicalPlanBuilder, ScalarUDF, Values, Volatility,
         WindowFunctionDefinition,
     },
     optimizer::simplify_expressions::ExprSimplifier,
@@ -39,11 +41,16 @@ use crate::{
 /// The number of prepared plans that a node keeps.
 pub(crate) const ENTRIES: usize = 8;
 
-/// The placeholder of the time at which a run starts, which stands for a call of `now()`.
-const CLOCK: &str = "$__avenger_query_graph_clock";
-
-/// The function whose calls the placeholder of the clock replaces.
-const NOW: &str = "now";
+/// The placeholder of the session-clock function `name` (`now`, `current_timestamp`,
+/// `current_date`, `today`, `current_time`), or `None` for another function.
+fn clock_placeholder(name: &str) -> Option<&'static str> {
+    match name {
+        "now" | "current_timestamp" => Some("$__avenger_query_graph_clock"),
+        "current_date" | "today" => Some("$__avenger_query_graph_clock_date"),
+        "current_time" => Some("$__avenger_query_graph_clock_time"),
+        _ => None,
+    }
+}
 
 /// How a run binds the parameters of a node, which the graph decides when it compiles the node.
 #[derive(Clone, Debug, Default)]
@@ -52,8 +59,9 @@ pub(crate) struct Binding {
     /// or of a window function that rewrites its call in the optimizer, where it can need its
     /// arguments as literals.
     early: BTreeSet<String>,
-    /// Whether the node prepares its plan. A node that calls a stable function other than
-    /// `now()` does not, because the optimizer folds the call to its value for one run.
+    /// Whether the node prepares its plan. A node that calls a stable function other than a
+    /// session-clock function does not, because the optimizer folds the call to its value for one
+    /// run.
     prepares: bool,
 }
 
@@ -70,7 +78,9 @@ impl Binding {
                     }
                     if let Expr::ScalarFunction(call) = expr {
                         let stable = call.func.signature().volatility == Volatility::Stable;
-                        prepares &= !stable || call.func.name() == NOW;
+                        let is_clock =
+                            call.args.is_empty() && clock_placeholder(call.func.name()).is_some();
+                        prepares &= !stable || is_clock;
                     }
                     Ok(TreeNodeRecursion::Continue)
                 })
@@ -120,8 +130,8 @@ struct Key {
 pub(crate) struct Entry {
     key: Key,
     pub plan: LogicalPlan,
-    /// The type of the clock, when the plan reads it.
-    clock: Option<DataType>,
+    /// The session-clock placeholders that the plan reads, paired with their UDFs.
+    clocks: Vec<(String, Arc<ScalarUDF>)>,
     /// The columns that each cut's scan of the plan reads, by the position of the cut's input,
     /// as [`cut_requests`] gives them.
     pub cuts: Vec<Option<BTreeSet<usize>>>,
@@ -132,16 +142,19 @@ pub(crate) struct Entry {
     pub reusable: bool,
     /// The physical plans that the node reuses for this plan.
     pub reuses: Arc<Reuses>,
+    /// The error for which this prepared entry stopped reusing its physical plans, scoped to this
+    /// entry so other keys of the same node continue reusing their plans.
+    pub reuse_fell_back: Mutex<Option<String>>,
 }
 
 /// The prepared plans of a node, the latest used last, the error for which the node stopped
-/// preparing its plan, and the error for which it stopped reusing its physical plans. A clone
-/// holds none of them, as a node of another graph does.
+/// preparing its plan, and the errors for which entries stopped reusing their physical plans. A
+/// clone holds none of them, as a node of another graph does.
 #[derive(Default)]
 pub(crate) struct Plans {
     entries: Arc<Mutex<Vec<Arc<Entry>>>>,
     fell_back: Mutex<Option<String>>,
-    reuse_fell_back: Arc<Mutex<Option<String>>>,
+    reuse_fallbacks: Arc<Mutex<Vec<String>>>,
 }
 
 impl Clone for Plans {
@@ -157,10 +170,13 @@ impl std::fmt::Debug for Plans {
 }
 
 impl Plans {
-    /// The error for which the node runs without a prepared plan, or else the error for which
-    /// it plans its physical plan at each run.
-    pub fn fell_back(&self) -> Option<String> {
-        (lock(&self.fell_back).clone()).or_else(|| lock(&self.reuse_fell_back).clone())
+    /// The error for which the node runs without a prepared plan, or else the errors for which
+    /// entries stopped reusing their physical plans.
+    pub fn fallbacks(&self) -> Vec<String> {
+        if let Some(error) = lock(&self.fell_back).clone() {
+            return vec![error];
+        }
+        lock(&self.reuse_fallbacks).clone()
     }
 
     /// Stop preparing the node's plan, because it failed to prepare with `error` where the plan
@@ -206,10 +222,8 @@ pub(crate) struct Prepared {
     /// The values that the run binds after the optimizer, the clock's among them, by the ids of
     /// their placeholders.
     pub values: HashMap<String, ScalarAndMetadata>,
-    /// Where the node keeps the error for which it stops reusing its physical plans.
-    pub reuse_fell_back: Arc<Mutex<Option<String>>>,
-    /// The node's prepared plans, whose physical plans a fallback of reuse frees.
-    pub entries: Arc<Mutex<Vec<Arc<Entry>>>>,
+    /// Where the node records the errors for which entries stopped reusing their physical plans.
+    pub reuse_fallbacks: Arc<Mutex<Vec<String>>>,
 }
 
 impl Prepared {
@@ -262,18 +276,32 @@ pub(crate) fn prepared(
         }
     };
     let mut values = late;
-    if let Some(DataType::Timestamp(_, zone)) = &entry.clock {
+    if !entry.clocks.is_empty() {
         let Some(start) = state.execution_props().query_execution_start_time else {
             return internal_err!("a run has no start time");
         };
-        let time = ScalarValue::TimestampNanosecond(start.timestamp_nanos_opt(), zone.clone());
-        values.insert(CLOCK.to_string(), ScalarAndMetadata::from(time));
+        let simplify = SimplifyContext::builder()
+            .with_config_options(state.config_options().clone())
+            .with_query_execution_start_time(Some(start))
+            .build();
+        for (id, func) in &entry.clocks {
+            match func.simplify(Vec::new(), &simplify)? {
+                ExprSimplifyResult::Simplified(Expr::Literal(value, metadata)) => {
+                    values.insert(id.clone(), ScalarAndMetadata::new(value, metadata));
+                }
+                _ => {
+                    return internal_err!(
+                        "clock function `{}` did not simplify to a literal",
+                        func.name()
+                    );
+                }
+            }
+        }
     }
     Ok(Prepared {
         entry,
         values,
-        reuse_fell_back: node.plans.reuse_fell_back.clone(),
-        entries: node.plans.entries.clone(),
+        reuse_fallbacks: node.plans.reuse_fallbacks.clone(),
     })
 }
 
@@ -313,7 +341,7 @@ fn prepare(
         .map(|(name, state)| (name.as_str(), state))
         .collect();
     let plan = bind_selections(projected(node, columns)?, &states)?;
-    let mut clock = None;
+    let mut clocks: Vec<(String, Arc<ScalarUDF>)> = Vec::new();
     let plan = plan
         .transform_up_with_subqueries(|plan| {
             let names = NamePreserver::new(&plan);
@@ -337,13 +365,20 @@ fn prepare(
                             field: Some(Arc::new(typed)),
                         })))
                     }
-                    Expr::ScalarFunction(call) if call.func.name() == NOW => {
-                        let call = Expr::ScalarFunction(call);
-                        let kind = call.get_type(&DFSchema::empty())?;
-                        let field = Field::new(CLOCK, kind.clone(), false);
-                        clock = Some(kind);
+                    Expr::ScalarFunction(call)
+                        if call.args.is_empty()
+                            && clock_placeholder(call.func.name()).is_some() =>
+                    {
+                        let placeholder_id =
+                            clock_placeholder(call.func.name()).expect("clock placeholder");
+                        let func = call.func.clone();
+                        let kind = Expr::ScalarFunction(call).get_type(&DFSchema::empty())?;
+                        let field = Field::new(placeholder_id, kind, false);
+                        if !clocks.iter().any(|(known, _)| known == placeholder_id) {
+                            clocks.push((placeholder_id.to_string(), func));
+                        }
                         Ok(Transformed::yes(Expr::Placeholder(Placeholder {
-                            id: CLOCK.to_string(),
+                            id: placeholder_id.to_string(),
                             field: Some(Arc::new(field)),
                         })))
                     }
@@ -392,9 +427,10 @@ fn prepare(
         key,
         reusable: reusable(&plan)?,
         plan,
-        clock,
+        clocks,
         cuts,
         limits: limits.into_iter().collect(),
         reuses: Arc::default(),
+        reuse_fell_back: Mutex::new(None),
     })
 }

@@ -592,3 +592,19 @@ fn latest_hazards_cover_changing_params_subqueries_overflow_and_aliases() {
         "{found}"
     );
 }
+
+#[test]
+fn a_shared_temp_table_in_the_rest_over_a_front_does_not_emit_rest_plans_each_frame() {
+    // A temp table with an aggregate (not cheap-inlined) read twice in the rest over a front
+    // keeps a `Shared` node in the rest, which now resets cleanly across frames.
+    let script = "\
+        CREATE TEMP TABLE per_type AS (
+            FROM events |> AGGREGATE COUNT(*) AS n GROUP BY type
+        );
+        CREATE TEMP TABLE ranked AS (
+            FROM per_type |> AGGREGATE SUM(n) AS total, MAX(n) AS peak
+        );
+        FROM ranked AS a |> CROSS JOIN (FROM ranked AS b |> SELECT b.total AS total2)
+    ";
+    assert_eq!(kinds(script), []);
+}
