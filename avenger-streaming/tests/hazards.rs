@@ -323,6 +323,81 @@ fn a_front_that_reads_a_value_of_the_frames_is_a_hazard() {
 }
 
 #[test]
+fn a_front_that_reads_a_changing_value_as_a_lower_bound_builds_from_the_latest_events() {
+    use HazardKind::{FrontBuildsEachFrame, FrontReadsVariable};
+    // The hazards of the query for a value that the events or a period set, and for a value
+    // that each frame sets.
+    let found = |query: &str, kind: Param| -> Vec<HazardKind> {
+        let script = format!("DECLARE edge INT64 DEFAULT 0;\n{query}");
+        let param = |name: &str| match name {
+            "__var_edge" => kind,
+            _ => Param::Value,
+        };
+        let (_, found) = hazards_with(&script, &param);
+        found.iter().map(|hazard| hazard.kind).collect()
+    };
+    let count = "AGGREGATE COUNT(*) AS n";
+    for (stages, frame, each_frame) in [
+        // A lower bound and an equality: a new value reads the batches of the log at and
+        // after it, which costs a frame little unless each frame has a new value.
+        ("WHERE seq > edge", vec![], vec![FrontBuildsEachFrame]),
+        (
+            "WHERE type = 'mouse_down' AND seq >= edge - 10",
+            vec![],
+            vec![FrontBuildsEachFrame],
+        ),
+        ("WHERE seq = edge", vec![], vec![FrontBuildsEachFrame]),
+        // An upper bound: a new value reads the log from its first event.
+        (
+            "WHERE seq < edge",
+            vec![FrontReadsVariable],
+            vec![FrontReadsVariable],
+        ),
+        // A value in a bound and at another place, and a value in no bound.
+        (
+            "WHERE seq > edge AND x > edge",
+            vec![FrontReadsVariable],
+            vec![FrontReadsVariable],
+        ),
+        (
+            "WHERE seq > edge |> EXTEND x + edge AS moved",
+            vec![FrontReadsVariable],
+            vec![FrontReadsVariable],
+        ),
+        (
+            "WHERE seq + 1 > edge",
+            vec![FrontReadsVariable],
+            vec![FrontReadsVariable],
+        ),
+    ] {
+        let query = format!("FROM events |> {stages} |> {count}");
+        assert_eq!(found(&query, Param::Frame), frame, "{query}");
+        assert_eq!(found(&query, Param::EachFrame), each_frame, "{query}");
+        assert_eq!(found(&query, Param::Value), [], "{query}");
+    }
+    // A front that reads the value itself.
+    let front = "FROM events |> WHERE seq > edge |> AGGREGATE SUM(x + edge) AS n";
+    assert_eq!(found(front, Param::Frame), [FrontReadsVariable]);
+    // The message names the value and the cost of each frame.
+    let script =
+        format!("DECLARE edge INT64 DEFAULT 0;\nFROM events |> WHERE seq > edge |> {count}");
+    let each_frame = |name: &str| match name {
+        "__var_edge" => Param::EachFrame,
+        _ => Param::Value,
+    };
+    let (_, found) = hazards_with(&script, &each_frame);
+    assert!(found[0].message.contains("`$__var_edge`"), "{}", found[0]);
+    assert!(
+        found[0]
+            .message
+            .contains("each frame builds the front again"),
+        "{}",
+        found[0]
+    );
+    assert!(found[0].node.is_none());
+}
+
+#[test]
 fn a_front_of_a_group_for_each_event_is_a_hazard() {
     let found = hazard("FROM events |> AGGREGATE MAX(x) AS x GROUP BY seq AS event, type");
     assert_eq!(found.kind, HazardKind::GroupPerEvent);
@@ -438,6 +513,16 @@ fn latest_hazards_cover_changing_params_subqueries_overflow_and_aliases() {
         found[0]
     );
     assert!(found[0].node.is_some());
+
+    // `Param::EachFrame` in `Latest` stages also emits `FrontReadsVariable`.
+    let each_frame = |name: &str| match name {
+        "__var_edge" => Param::EachFrame,
+        _ => Param::Value,
+    };
+    let (_, found) = hazards_with(&latest_var, &each_frame);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, HazardKind::FrontReadsVariable);
+    assert!(found[0].message.contains("`$__var_edge`"), "{}", found[0]);
 
     // If the front itself also reads the same changing parameter, only one hazard is emitted.
     let both_var = "DECLARE edge INT64 DEFAULT 0;\n\

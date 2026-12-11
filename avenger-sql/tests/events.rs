@@ -347,7 +347,7 @@ fn a_read_with_a_front_at_a_cost_that_grows_has_a_warning_of_its_hazard() {
             "1:6: grows: MATCH_RECOGNIZE front, keeps every match, a match that no row closes",
         ),
         (
-            format!("{counted}FROM avenger.events |> WHERE seq > n - 10 |> AGGREGATE COUNT(*) AS latest"),
+            format!("{counted}FROM avenger.events |> WHERE seq <= n - 10 |> AGGREGATE COUNT(*) AS before"),
             "front-reads-variable",
             "avenger.events",
             "3:6: grows: AGGREGATE front, reads `n`, builds again for each new value",
@@ -395,8 +395,80 @@ fn a_read_with_a_front_at_a_cost_that_grows_has_a_warning_of_its_hazard() {
     assert_eq!(event_warnings(widget), []);
     assert_eq!(
         event_lines(widget),
-        ["4:6: fast: AGGREGATE front, reads `edge`"]
+        ["4:6: fast: AGGREGATE front, reads `edge` as a bound"]
     );
+}
+
+#[test]
+fn a_front_reads_a_changing_variable_as_a_lower_bound_without_a_warning() {
+    // The latest ten events: each new count builds the front from the events at the end.
+    let counted = "DECLARE n INT64;\nSET n = (FROM avenger.events |> AGGREGATE COUNT(*));\n";
+    let latest = format!(
+        "{counted}FROM avenger.events |> WHERE seq > n - 10 |> AGGREGATE COUNT(*) AS latest"
+    );
+    assert_eq!(event_warnings(&latest), []);
+    assert_eq!(
+        event_lines(&latest).last().map(String::as_str),
+        Some("3:6: fast: AGGREGATE front, reads `n` as a bound")
+    );
+    // The events since a time that a statement over the events sets, beside a condition on
+    // another column and a variable of a widget in it.
+    let since = "DECLARE since TIMESTAMP;\n\
+                 DECLARE low FLOAT64 DEFAULT 0;\n\
+                 IMPORT MODULE avenger.controls.*;\n\
+                 FROM one_row |> AGGREGATE slider(&low, domain => [0, 9], step => 1) AS chart;\n\
+                 SET since = (FROM avenger.events |> WHERE type = 'key_down' |> AGGREGATE MAX(ts));\n\
+                 FROM avenger.events |> WHERE px > low AND ts >= since |> AGGREGATE COUNT(*) AS n";
+    assert_eq!(event_warnings(since), []);
+    assert_eq!(
+        event_lines(since).last().map(String::as_str),
+        Some("6:6: fast: AGGREGATE front, reads `low`, reads `since` as a bound")
+    );
+    // A variable that each frame sets builds the front at each frame, as a bound too, and so
+    // does a variable that a `SET` gives its value.
+    let moment = "DECLARE moment TIMESTAMP;\n\
+                  SET moment = current_timestamp() OPTIONS (every = 'frame');\n";
+    let recent =
+        format!("{moment}FROM avenger.events |> WHERE ts >= moment - INTERVAL 1 SECOND |> AGGREGATE COUNT(*) AS n");
+    let found = event_warnings(&recent);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0].0, found[0].2.as_str()),
+        ("front-builds-each-frame", "avenger.events")
+    );
+    assert_eq!(
+        event_lines(&recent),
+        ["3:6: grows: AGGREGATE front, reads `moment` as a bound, builds again at each frame"]
+    );
+    let analysis = pass::analysis(&recent);
+    assert!(
+        analysis.warnings[0]
+            .message
+            .contains("reads `moment`, which a statement sets at each frame"),
+        "{:?}",
+        analysis.warnings
+    );
+    let derived = format!(
+        "DECLARE start TIMESTAMP;\n{moment}SET start = moment - INTERVAL 1 SECOND;\n\
+         FROM avenger.events |> WHERE ts >= start |> AGGREGATE COUNT(*) AS n"
+    );
+    let found = event_warnings(&derived);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "front-builds-each-frame");
+    // A period of a second builds the front once a second.
+    let slow = moment.replace("'frame'", "1000");
+    let slow =
+        format!("{slow}FROM avenger.events |> WHERE ts >= moment - INTERVAL 1 SECOND |> AGGREGATE COUNT(*) AS n");
+    assert_eq!(event_warnings(&slow), []);
+    // A count of rows that follows a variable of each frame is no constant.
+    let count = "DECLARE tick INT64 DEFAULT 0;\n\
+                 DECLARE most INT64;\n\
+                 SET tick = tick + 1 OPTIONS (every = 'frame');\n\
+                 SET most = 1 + MOD(tick, 3);\n\
+                 FROM avenger.events |> ORDER BY seq DESC |> LIMIT most";
+    let found = event_warnings(count);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "limit-not-literal");
 }
 
 #[test]
@@ -528,13 +600,22 @@ fn each_read_of_the_events_has_its_outcome() {
         ["2:24: fast: In counted: AGGREGATE front"]
     );
 
-    // A read of `avenger.previous.<var>` inside a front is classified as a changing frame value.
-    let prev_read = "DECLARE since INT64 DEFAULT 0;\n\
+    // A read of `avenger.previous.<var>` inside a front inherits its schedule (`Param::EachFrame`
+    // for `every = 'frame'`): as a lower bound it emits `front-builds-each-frame`, and elsewhere
+    // it emits `front-reads-variable`.
+    let prev_bound = "DECLARE since INT64 DEFAULT 0;\n\
         SET since = COALESCE((FROM avenger.events |> WHERE seq > avenger.previous.since |> AGGREGATE MAX(seq)), 0) OPTIONS (every = 'frame');\n\
         FROM one_row |> SELECT since";
-    let prev_warns = event_warnings(prev_read);
+    let prev_warns = event_warnings(prev_bound);
     assert_eq!(prev_warns.len(), 1, "{prev_warns:?}");
-    assert_eq!(prev_warns[0].0, "front-reads-variable");
+    assert_eq!(prev_warns[0].0, "front-builds-each-frame");
+
+    let prev_non_bound = "DECLARE kind STRING DEFAULT '';\n\
+        SET kind = COALESCE((FROM avenger.events |> WHERE type = avenger.previous.kind |> AGGREGATE ANY_VALUE(type)), '') OPTIONS (every = 'frame');\n\
+        FROM one_row |> SELECT kind";
+    let prev_non_bound_warns = event_warnings(prev_non_bound);
+    assert_eq!(prev_non_bound_warns.len(), 1, "{prev_non_bound_warns:?}");
+    assert_eq!(prev_non_bound_warns[0].0, "front-reads-variable");
 
     // A `layer(...)` (`SharedNode`) over a `latest` MATCH_RECOGNIZE LIMIT is inlined and `fast`.
     let layer_over_latest = "FROM avenger.events |> WHERE type IN ('mouse_down', 'mouse_up')\n\

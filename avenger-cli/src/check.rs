@@ -84,6 +84,7 @@ fn event_reads(document: &Document, file: &File) -> Vec<EventRead> {
             outcome: read.outcome.name(),
             front: read.front.as_ref().map(|front| front.name()),
             variables: read.variables.clone(),
+            bounds: read.bounds.clone(),
             causes: (read.causes.iter())
                 .map(|cause| EventCause {
                     code: cause.code,

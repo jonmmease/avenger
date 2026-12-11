@@ -19,7 +19,7 @@
 //! which runs as its batch plan.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt,
     sync::Arc,
 };
@@ -31,16 +31,41 @@ use datafusion::{
         datatypes::{DataType, Field, Schema, SchemaRef},
     },
     common::{
-        Column, DFSchemaRef, ScalarValue, TableReference,
+        Column, DFSchema, DFSchemaRef, ScalarValue, TableReference,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::{MemTable, TableProvider, provider_as_source, source_as_provider},
     logical_expr::{
-        Distinct, Expr, Limit, LogicalPlan, LogicalPlanBuilder, Sort, SortExpr, TableScan,
-        Volatility,
+        BinaryExpr, Distinct, Expr, ExprSchemable, Limit, LogicalPlan, LogicalPlanBuilder,
+        Operator, Sort, SortExpr, TableScan, Volatility, utils::split_conjunction,
     },
     optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext},
 };
+
+/// A condition of the stages of a front that bounds a column of `events`: a comparison, at the
+/// top level of the condition of a `WHERE`, of `seq` or a timestamp column with a value. The
+/// column reaches the `WHERE` from the scan without a change, through the projections and the
+/// aliases under it. The value is an expression of literals, parameters, casts, arithmetic, and
+/// functions whose value never changes, such as an interval, and it has the type of the column,
+/// so the comparison casts neither side. The events of a part
+/// of the log whose values of the column are all outside the bound give the front no row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bound {
+    /// The name of the column of `events`.
+    pub column: String,
+    /// The comparison, with the column on its left: `>=`, `>`, `=`, `<=`, or `<`.
+    pub op: Operator,
+    pub value: Expr,
+}
+
+impl Bound {
+    /// Whether the bound leaves out the events before its value: a `>=`, a `>`, or an `=`. A
+    /// front with such a bound, by a value near the latest events, reads few events of a log
+    /// that grows.
+    pub fn lower(&self) -> bool {
+        matches!(self.op, Operator::GtEq | Operator::Gt | Operator::Eq)
+    }
+}
 
 /// A query over `events`, split for a streaming runtime.
 #[derive(Debug, Clone)]
@@ -79,6 +104,13 @@ impl FrontSplit {
     /// The names of the parameters that the stages and the front read, without `$`.
     pub fn reads(&self) -> BTreeSet<String> {
         let mut names = param_names(&self.stages);
+        names.extend(self.front_reads());
+        names
+    }
+
+    /// The names of the parameters that the front reads, without its stages.
+    fn front_reads(&self) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
         match &self.front {
             Front::Aggregate { groups, aggregates } => {
                 for expr in groups.iter().chain(aggregates) {
@@ -99,6 +131,46 @@ impl FrontSplit {
             }
         }
         names
+    }
+
+    /// The names of the parameters that the stages read only in the values of lower bounds,
+    /// and that the front does not read. A new value of such a parameter near the latest
+    /// events builds a run that reads few events.
+    pub fn lower_bound_reads(&self) -> BTreeSet<String> {
+        let mut bounded: HashMap<String, usize> = HashMap::new();
+        for bound in self.bounds().iter().filter(|bound| bound.lower()) {
+            count_params(&bound.value, &mut bounded);
+        }
+        let mut all: HashMap<String, usize> = HashMap::new();
+        let _ = self.stages.apply(|node| {
+            node.apply_expressions(|expr| {
+                count_params(expr, &mut all);
+                Ok(TreeNodeRecursion::Continue)
+            })
+        });
+        let front = self.front_reads();
+        (bounded.into_iter())
+            .filter(|(name, count)| all.get(name) == Some(count) && !front.contains(name))
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// The bounds of the stages: the conditions of their `WHERE`s that compare a column of
+    /// `events` with a value. Every row that reaches the front passes each of them.
+    pub fn bounds(&self) -> Vec<Bound> {
+        let mut bounds = Vec::new();
+        let _ = self.stages.apply(|node| {
+            if let LogicalPlan::Filter(filter) = node {
+                let conjuncts = split_conjunction(&filter.predicate);
+                bounds.extend(
+                    conjuncts
+                        .into_iter()
+                        .filter_map(|c| bound(c, &filter.input)),
+                );
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+        bounds
     }
 }
 
@@ -370,11 +442,21 @@ pub enum Param {
     Constant,
     /// A scalar value that a run binds, which can change between runs.
     Value,
-    /// A scalar value that a statement over the events or with a schedule sets, so it can change
-    /// at each frame.
+    /// A scalar value that a statement over the events or with a schedule of a period sets, so
+    /// it changes at some frames.
     Frame,
+    /// A scalar value that a statement with a schedule of each frame sets, so it changes at
+    /// every frame.
+    EachFrame,
     /// No scalar value, as the state of a selection.
     State,
+}
+
+impl Param {
+    /// Whether the value changes with the frames of a session.
+    pub fn changes(self) -> bool {
+        matches!(self, Param::Frame | Param::EachFrame)
+    }
 }
 
 fn reject<T>(kind: Kind, node: &LogicalPlan, message: impl Into<String>) -> Result<T, Reason> {
@@ -1489,40 +1571,92 @@ fn limits(
     Ok((skip, fetch))
 }
 
+/// Adds to `counts` the number of the places at which `expr` reads each parameter, by its name
+/// without `$`.
+fn count_params(expr: &Expr, counts: &mut HashMap<String, usize>) {
+    let _ = expr.apply(|e| {
+        if let Expr::Placeholder(placeholder) = e {
+            let name = placeholder.id.trim_start_matches('$').to_string();
+            *counts.entry(name).or_default() += 1;
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
+}
+
+/// The bound that `conjunct`, a condition over the rows of `input`, is.
+fn bound(conjunct: &Expr, input: &LogicalPlan) -> Option<Bound> {
+    let Expr::BinaryExpr(BinaryExpr { left, op, right }) = conjunct else {
+        return None;
+    };
+    let (column, op, value) = match source_column(left, input) {
+        Some(column) => (column, *op, right),
+        None => (source_column(right, input)?, op.swap()?, left),
+    };
+    let compares = matches!(
+        op,
+        Operator::GtEq | Operator::Gt | Operator::Eq | Operator::LtEq | Operator::Lt
+    );
+    let (name, data_type) = column;
+    let bounded = name == "seq" || matches!(data_type, DataType::Timestamp(..));
+    let other = value.exists(|e| {
+        Ok(!match e {
+            Expr::BinaryExpr(binary) => binary.op.is_numerical_operators(),
+            Expr::ScalarFunction(call) => call.func.signature().volatility == Volatility::Immutable,
+            Expr::Literal(..) | Expr::Placeholder(_) | Expr::Cast(_) | Expr::Negative(_) => true,
+            _ => false,
+        })
+    });
+    let literals = !other.unwrap_or(true);
+    let typed = value.get_type(&DFSchema::empty()).ok() == Some(data_type);
+    (compares && bounded && literals && typed).then(|| Bound {
+        column: name,
+        op,
+        value: value.as_ref().clone(),
+    })
+}
+
 /// Whether `expr`, over the output of `stages`, is the column `seq` of `events`.
 pub(crate) fn is_seq(expr: &Expr, stages: &LogicalPlan) -> bool {
+    source_column(expr, stages).is_some_and(|(name, _)| name == "seq")
+}
+
+/// The name and the type of the column of `events` that `expr`, over the output of `stages`,
+/// is, when each projection and alias of the stages passes the column without a change.
+fn source_column(expr: &Expr, stages: &LogicalPlan) -> Option<(String, DataType)> {
     let Expr::Column(column) = expr else {
-        return false;
+        return None;
     };
     let mut column = column.clone();
     let mut node = stages;
     loop {
         match node {
-            LogicalPlan::TableScan(_) => return column.name == "seq",
+            LogicalPlan::TableScan(scan) => {
+                let field = scan
+                    .projected_schema
+                    .field_with_unqualified_name(&column.name);
+                let field = field.ok()?;
+                return Some((column.name, field.data_type().clone()));
+            }
             LogicalPlan::Projection(projection) => {
-                let Ok(index) = projection.schema.index_of_column(&column) else {
-                    return false;
-                };
+                let index = projection.schema.index_of_column(&column).ok()?;
                 let mut source = &projection.expr[index];
                 while let Expr::Alias(alias) = source {
                     source = alias.expr.as_ref();
                 }
                 let Expr::Column(next) = source else {
-                    return false;
+                    return None;
                 };
                 column = next.clone();
                 node = projection.input.as_ref();
             }
             LogicalPlan::Filter(filter) => node = filter.input.as_ref(),
             LogicalPlan::SubqueryAlias(alias) => {
-                let Ok(index) = alias.schema.index_of_column(&column) else {
-                    return false;
-                };
+                let index = alias.schema.index_of_column(&column).ok()?;
                 let (qualifier, field) = alias.input.schema().qualified_field(index);
                 column = Column::new(qualifier.cloned(), field.name());
                 node = alias.input.as_ref();
             }
-            _ => return false,
+            _ => return None,
         }
     }
 }

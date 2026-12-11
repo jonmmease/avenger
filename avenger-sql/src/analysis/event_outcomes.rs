@@ -21,7 +21,7 @@ use datafusion::{
 };
 
 use super::{
-    scheduled_reads, selection, Diagnostic, DiagnosticCode, Pass, Statement, StatementPlan,
+    scheduled_reads, selection, Diagnostic, DiagnosticCode, Every, Pass, Statement, StatementPlan,
     WidgetVariable,
 };
 
@@ -142,6 +142,9 @@ pub struct EventRead {
     pub front: Option<EventFront>,
     /// The variables that the stages and the front of the read read, in any of its plans.
     pub variables: Vec<String>,
+    /// The variables among them that the read reads only as a lower bound of `seq` or of a
+    /// timestamp of the events, in each of its plans that reads them.
+    pub bounds: Vec<String>,
     /// The reasons of a `batch` read, also those of another read of its query, and the hazards
     /// of a read that `grows`.
     pub causes: Vec<EventCause>,
@@ -163,13 +166,17 @@ impl EventRead {
 
     fn text(&self, place: Option<&dyn Fn(TextRange) -> String>) -> String {
         let front = (self.front.as_ref()).map_or_else(String::new, EventFront::text);
-        let reads = match self.variables.as_slice() {
-            [] => String::new(),
-            names => {
-                let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
-                format!(", reads {}", names.join(" and "))
+        let reads = |bound: bool, after: &str| {
+            let names: Vec<String> = (self.variables.iter())
+                .filter(|name| self.bounds.contains(name) == bound)
+                .map(|name| format!("`{name}`"))
+                .collect();
+            match names.is_empty() {
+                true => String::new(),
+                false => format!(", reads {}{after}", names.join(" and ")),
             }
         };
+        let reads = format!("{}{}", reads(false, ""), reads(true, " as a bound"));
         let what = match self.outcome {
             EventOutcome::Fast => format!("{front}{reads}"),
             EventOutcome::Grows => {
@@ -209,9 +216,10 @@ impl Pass<'_> {
     /// come to, as a graph of the script's charts binds it. `widgets` holds the variables that
     /// the widgets of the script set, whose values change when a reader moves a widget. The
     /// value of a statement with a schedule, and of a `SET` that reads the events, the rows of a
-    /// table with a schedule, or such a value, changes with the frames. Every other variable
-    /// that reads no value of a widget is a constant, which the plan that runs holds as a
-    /// literal. The state of a selection is no scalar value.
+    /// table with a schedule, or such a value, changes with the frames. The value of a statement
+    /// with a schedule of each frame, and of a `SET` that reads such a value, changes at every
+    /// frame. Every other variable that reads no value of a widget is a constant, which the
+    /// plan that runs holds as a literal. The state of a selection is no scalar value.
     pub(super) fn check_event_queries(
         &mut self,
         statements: &[Statement],
@@ -227,14 +235,15 @@ impl Pass<'_> {
         for statement in statements {
             // The plans of a statement with a schedule read the values that a graph holds of
             // its variables, their own among them.
-            if matches!(
-                &statement.plan,
-                StatementPlan::Variable { every: Some(_), .. }
-            ) {
+            if let StatementPlan::Variable {
+                every: Some(every), ..
+            } = &statement.plan
+            {
                 for other in statements.iter().filter(|s| s.index == statement.index) {
                     if let StatementPlan::Variable { name, id, .. } = &other.plan {
-                        kinds.insert(key(id), Param::Frame);
-                        kinds.insert(super::previous_placeholder(name), Param::Frame);
+                        let kind = scheduled(every);
+                        kinds.insert(key(id), kind);
+                        kinds.insert(super::previous_placeholder(name), kind);
                     }
                 }
             }
@@ -295,16 +304,17 @@ impl Pass<'_> {
                 let frames = avenger_streaming::reads_events(plan, &events)
                     || !scheduled_reads(plan).is_empty()
                     || reads.contains(&Param::Frame);
-                match (frames, reads.contains(&Param::Value)) {
-                    (true, _) => Param::Frame,
-                    (false, true) => Param::Value,
+                match (reads.contains(&Param::EachFrame), frames) {
+                    (true, _) => Param::EachFrame,
+                    (false, true) => Param::Frame,
+                    (false, false) if reads.contains(&Param::Value) => Param::Value,
                     (false, false) => Param::Constant,
                 }
             };
             let kind = match (widget, *default, every) {
                 (true, ..) => Param::Value,
                 (false, true, _) => Param::Constant,
-                (false, false, Some(_)) => Param::Frame,
+                (false, false, Some(every)) => scheduled(every),
                 (false, false, None) => read(),
             };
             kinds.insert(key(id), kind);
@@ -383,6 +393,7 @@ impl Pass<'_> {
                 outcome: EventOutcome::Batch,
                 front: None,
                 variables: Vec::new(),
+                bounds: Vec::new(),
                 causes: found,
             }
         };
@@ -436,6 +447,27 @@ impl Pass<'_> {
                     let mut names: Vec<String> = Vec::new();
                     for name in read_names.iter().map(|name| display_name(name)) {
                         if !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                    names
+                }),
+                bounds: front.map_or_else(Vec::new, |front| {
+                    // A variable can have several placeholders in one plan.
+                    let bounds = front.lower_bound_reads();
+                    let latest_reads = front
+                        .latest
+                        .as_ref()
+                        .map(|latest| latest.reads())
+                        .unwrap_or_default();
+                    let mut reads = front.reads();
+                    reads.extend(latest_reads.iter().cloned());
+                    let mut names: Vec<String> = Vec::new();
+                    for name in bounds.iter().map(|id| display_name(id)) {
+                        let mut ids = reads.iter().filter(|id| display_name(id) == name);
+                        if ids.all(|id| bounds.contains(id) && !latest_reads.contains(id))
+                            && !names.contains(&name)
+                        {
                             names.push(name);
                         }
                     }
@@ -510,6 +542,15 @@ fn scans(plan: &LogicalPlan) -> Vec<TableReference> {
     scans
 }
 
+/// What the variable of a statement with the schedule `every` holds: a value that changes at
+/// every frame, or at the frames where a period ends.
+fn scheduled(every: &Every) -> Param {
+    match every {
+        Every::Frame => Param::EachFrame,
+        Every::Millis(_) | Every::Plan(_) => Param::Frame,
+    }
+}
+
 /// Adds `read` to `outcomes`, or gives the entry of its place the worse of the two outcomes,
 /// with its front, and the causes of both.
 fn merge(outcomes: &mut Vec<EventRead>, read: EventRead) {
@@ -532,11 +573,23 @@ fn merge(outcomes: &mut Vec<EventRead>, read: EventRead) {
         *latest = false;
     }
     if known.outcome != EventOutcome::Batch {
+        // A variable is a bound of the read when it is one in each plan that reads it.
+        known
+            .bounds
+            .retain(|name| !other.variables.contains(name) || other.bounds.contains(name));
+        for name in other.bounds {
+            if !known.variables.contains(&name) {
+                known.bounds.push(name);
+            }
+        }
         for name in other.variables {
             if !known.variables.contains(&name) {
                 known.variables.push(name);
             }
         }
+    } else {
+        known.bounds.clear();
+        known.variables.clear();
     }
     for cause in other.causes {
         if known.outcome == EventOutcome::Batch && cause.class == EventCauseClass::Hazard {

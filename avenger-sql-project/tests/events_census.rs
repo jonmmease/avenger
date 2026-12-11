@@ -273,6 +273,15 @@ async fn the_analysis_and_the_graph_give_one_answer_for_the_plans_of_a_project()
             "DECLARE most INT64;\nSET most = 1 + 1;\nFROM avenger.events\n|> ORDER BY seq DESC\n|> LIMIT most\n{shown}"
         ),
     );
+    // A count that follows a variable of each frame, through a `SET` without a schedule.
+    write(
+        "charts/ticked.av.sql",
+        &format!(
+            "DECLARE tick INT64 DEFAULT 0;\nDECLARE most INT64;\n\
+             SET tick = tick + 1 OPTIONS (every = 'frame');\nSET most = 1 + MOD(tick, 3);\n\
+             FROM avenger.events\n|> ORDER BY seq DESC\n|> LIMIT most\n{shown}"
+        ),
+    );
     write(
         "charts/window.av.sql",
         &format!("FROM avenger.events\n|> EXTEND LAG(px) OVER (ORDER BY seq) AS last\n{shown}"),
@@ -305,13 +314,17 @@ reads/charts/layers.av.sql
 reads/charts/set.av.sql
   3:6: events: fast: ORDER BY ... LIMIT front
   graph of 1 queries, reads the events: true
+reads/charts/ticked.av.sql
+  5:6: events: batch: limit-not-literal at 7:4
+  graph of 1 queries, reads the events: true
+  batch plan: the chart 0: limit-not-literal
 reads/charts/window.av.sql
   1:6: events: batch: window at 2:4
   graph of 1 queries, reads the events: true
   batch plan: the chart 0: window
 counts
-  reads: batch 3, fast 3
-  reasons: limit-not-literal 1, shared-input 1, window 1
+  reads: batch 4, fast 3
+  reasons: limit-not-literal 2, shared-input 1, window 1
   hazards: none
 "
     );

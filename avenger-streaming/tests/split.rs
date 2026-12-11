@@ -609,3 +609,80 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
     assert_eq!(split.fronts.len(), 1);
     assert!(split.fronts[0].latest.is_none());
 }
+
+#[test]
+fn the_stages_give_the_bounds_of_their_conditions() {
+    // The column, the comparison with the column on its left, and the value of each bound.
+    let bounds = |query: &str| -> Vec<String> {
+        let split = split_of(query).unwrap_or_else(|kinds| panic!("{query}: {kinds:?}"));
+        (split.fronts[0].bounds().iter())
+            .map(|bound| format!("{} {} {}", bound.column, bound.op, bound.value))
+            .collect()
+    };
+    let count = "AGGREGATE COUNT(*) AS n";
+    for (condition, want) in [
+        // Each comparison, of `seq` and of a timestamp.
+        ("seq >= @a", vec!["seq >= CAST($a AS Int64)"]),
+        ("seq > 10", vec!["seq > Int64(10)"]),
+        ("ts = @t", vec!["ts = CAST($t AS Timestamp(µs, \"UTC\"))"]),
+        ("ts <= @t", vec!["ts <= CAST($t AS Timestamp(µs, \"UTC\"))"]),
+        ("seq < @a", vec!["seq < CAST($a AS Int64)"]),
+        // The value on the left.
+        ("@a <= seq", vec!["seq >= CAST($a AS Int64)"]),
+        ("@t > ts", vec!["ts < CAST($t AS Timestamp(µs, \"UTC\"))"]),
+        // A value of literals, parameters, and arithmetic.
+        ("seq > @a - 10", vec!["seq > CAST($a AS Int64) - Int64(10)"]),
+        (
+            "ts >= CAST(@t AS TIMESTAMP) - INTERVAL 1 SECOND",
+            vec![
+                "ts >= CAST($t AS Timestamp(µs, \"UTC\")) - $interval(Int64(1), Int64(2), Int64(1000000000))",
+            ],
+        ),
+        (
+            "ts >= TIMESTAMP '2026-01-01 00:00:00+00'",
+            vec!["ts >= TimestampMicrosecond(1767225600000000, Some(\"UTC\"))"],
+        ),
+        // Each condition of an `AND`, beside the conditions that bound no column.
+        (
+            "type = 'click' AND seq >= @a AND ts < @t",
+            vec![
+                "seq >= CAST($a AS Int64)",
+                "ts < CAST($t AS Timestamp(µs, \"UTC\"))",
+            ],
+        ),
+        // A condition under an `OR` or a `NOT` passes rows outside the bound.
+        ("seq >= @a OR type = 'click'", vec![]),
+        ("NOT seq >= @a", vec![]),
+        // An expression of the column is no bound of the column.
+        ("seq + 1 >= @a", vec![]),
+        ("CAST(seq AS FLOAT64) >= 1.5", vec![]),
+        // The other comparisons, the other columns, and a value that reads a row.
+        ("seq != @a", vec![]),
+        ("x >= @x", vec![]),
+        ("seq >= CAST(x AS INT64)", vec![]),
+    ] {
+        let query = format!("FROM events |> WHERE {condition} |> {count}");
+        assert_eq!(bounds(&query), want, "{condition}");
+    }
+    // The column reaches the condition through a projection that renames it, or that computes
+    // other columns beside it, and each `WHERE` of the stages gives its bounds.
+    for (stages, want) in [
+        (
+            "SELECT seq, ts AS t, upper(type) AS type |> WHERE t >= @t",
+            vec!["ts >= CAST($t AS Timestamp(µs, \"UTC\"))"],
+        ),
+        (
+            "AS e |> WHERE e.seq > @a |> SELECT seq, x |> WHERE seq <= @b",
+            vec!["seq <= CAST($b AS Int64)", "seq > CAST($a AS Int64)"],
+        ),
+        // A column that a projection computes is no column of the events.
+        ("SELECT seq + 1 AS seq |> WHERE seq >= @a", vec![]),
+        (
+            "SELECT seq AS ts |> WHERE ts >= @a",
+            vec!["seq >= CAST($a AS Int64)"],
+        ),
+    ] {
+        let query = format!("FROM events |> {stages} |> {count}");
+        assert_eq!(bounds(&query), want, "{stages}");
+    }
+}

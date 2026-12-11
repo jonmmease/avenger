@@ -22,7 +22,8 @@ use datafusion::{
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::{MemTable, provider_as_source},
-    logical_expr::{LogicalPlan, LogicalPlanBuilder},
+    logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder, Operator, simplify::SimplifyContext},
+    optimizer::simplify_expressions::ExprSimplifier,
     prelude::SessionContext,
 };
 use futures::lock::Mutex;
@@ -30,8 +31,11 @@ use futures::lock::Mutex;
 use crate::{
     EventLog, Mode, Planned,
     front::FrontState,
+    log::Extent,
     small::small_state,
-    split::{Front, FrontSplit, Latest, Param, Reason, Slot, Split, compact, reads_events, split},
+    split::{
+        Bound, Front, FrontSplit, Latest, Param, Reason, Slot, Split, compact, reads_events, split,
+    },
 };
 
 /// The most events that a catch-up runs through the stages at once.
@@ -142,6 +146,9 @@ pub(crate) struct FrontRun {
     events_schema: SchemaRef,
     /// The stages over the frame, bound to the parameters and optimized.
     stages: Planned,
+    /// The bounds of the stages with the values of the parameters. The run reads no batch of
+    /// the log that one of them excludes.
+    edges: Vec<Edge>,
     state: FrontState,
     /// The number of the log's events that the front holds.
     applied: usize,
@@ -149,6 +156,74 @@ pub(crate) struct FrontRun {
     version: u64,
     /// The compact columns of the output of the version, once a plan read them.
     output: Option<Vec<ArrayRef>>,
+}
+
+/// A bound of the stages of a front with the value of its parameters: the place of its column in
+/// the extents of the log's batches, the comparison with the column on its left, and the value
+/// as the integer that holds it, or `None` for `NULL`, with which no row compares.
+struct Edge {
+    column: usize,
+    op: Operator,
+    value: Option<i64>,
+}
+
+impl Edge {
+    /// `bound` with the values `params`, over the columns of `log`, or `None` for a value that
+    /// is no constant of the type of the column, which excludes no batch.
+    fn new(bound: &Bound, params: &Option<ParamValues>, log: &EventLog) -> Result<Option<Edge>> {
+        let Some(column) = log.extent_of(&bound.column) else {
+            return Ok(None);
+        };
+        let value = (bound.value.clone()).transform(|e| match (&e, params) {
+            (Expr::Placeholder(placeholder), Some(params)) => {
+                let value = params.get_placeholders_with_values(&placeholder.id)?;
+                Ok(Transformed::yes(Expr::Literal(value.value, None)))
+            }
+            _ => Ok(Transformed::no(e)),
+        })?;
+        let value = ExprSimplifier::new(SimplifyContext::default()).simplify(value.data);
+        let Ok(Expr::Literal(value, _)) = value else {
+            return Ok(None);
+        };
+        let schema = log.schema();
+        let typed = &value.data_type() == schema.field_with_name(&bound.column)?.data_type();
+        let value = match value {
+            value if value.is_null() => None,
+            ScalarValue::Int64(value)
+            | ScalarValue::TimestampSecond(value, _)
+            | ScalarValue::TimestampMillisecond(value, _)
+            | ScalarValue::TimestampMicrosecond(value, _)
+            | ScalarValue::TimestampNanosecond(value, _)
+                if typed =>
+            {
+                value
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Edge {
+            column,
+            op: bound.op,
+            value,
+        }))
+    }
+
+    /// Whether no row of a batch with `extents` passes the bound.
+    fn excludes(&self, extents: &[Option<Extent>]) -> bool {
+        let Some(value) = self.value else {
+            return true;
+        };
+        let Some(Extent { least, greatest }) = extents[self.column] else {
+            return false;
+        };
+        match self.op {
+            Operator::GtEq => greatest < value,
+            Operator::Gt => greatest <= value,
+            Operator::Eq => value < least || greatest < value,
+            Operator::LtEq => value < least,
+            Operator::Lt => value <= least,
+            _ => false,
+        }
+    }
 }
 
 /// What tells the run of a front from the other runs over a log: the session, the stages and the
@@ -444,7 +519,7 @@ impl Streaming {
                         .filter_map(|name| Some((name.clone(), values.get(name)?.clone())))
                         .collect(),
                 };
-                Some(log.run(key, || FrontRun::new(sessions, front, &params))?)
+                Some(log.run(key, || FrontRun::new(sessions, log, front, &params))?)
             } else {
                 None
             };
@@ -555,9 +630,11 @@ impl Streaming {
 }
 
 impl FrontRun {
-    /// The run of `front` with the values `params` of its parameters, which holds no event.
+    /// The run of `front` over `log` with the values `params` of its parameters, which holds no
+    /// event.
     fn new(
         sessions: &Sessions,
+        log: &EventLog,
         front: &FrontSplit,
         params: &Option<ParamValues>,
     ) -> Result<FrontRun> {
@@ -565,7 +642,12 @@ impl FrontRun {
         let frame = Arc::new(MemTable::try_new(events_schema.clone(), vec![vec![]])?);
         let stages = bind(&frame_stages(front, &frame)?, params)?;
         let state = sessions.ctx.state();
+        let mut edges = Vec::new();
+        for bound in front.bounds() {
+            edges.extend(Edge::new(&bound, params, log)?);
+        }
         Ok(FrontRun {
+            edges,
             state: FrontState::new(
                 sessions,
                 &front.front,
@@ -587,33 +669,38 @@ impl FrontRun {
     /// the frame, and the front. The version counts each change of the front's output, so a
     /// plan that holds the run reads the change whichever plan applied the events.
     async fn apply(&mut self, log: &EventLog) -> Result<()> {
-        let batches = log.events_after(self.applied).await;
+        let batches = log.batches_after(self.applied).await;
         // The stages map each row on its own and the fronts read rows in order, so a catch-up
         // over many batches runs them in chunks. The cursor passes a chunk once it applied, so
         // an event that fails fails again on the next frame, and for each plan that holds the
-        // run, as the batch plan does.
+        // run, as the batch plan does. A batch that a bound excludes gives the stages no row,
+        // so the cursor passes it with the chunk before it.
         let mut chunk: Vec<RecordBatch> = Vec::new();
-        let mut rows = 0;
+        let (mut rows, mut passed) = (0, 0);
         let count = batches.len();
-        for (index, events) in batches.into_iter().enumerate() {
-            rows += events.num_rows();
-            chunk.push(RecordBatch::try_new(
-                self.events_schema.clone(),
-                events.columns().to_vec(),
-            )?);
+        for (index, (events, extents)) in batches.into_iter().enumerate() {
+            passed += events.num_rows();
+            if !self.edges.iter().any(|edge| edge.excludes(&extents)) {
+                rows += events.num_rows();
+                chunk.push(RecordBatch::try_new(
+                    self.events_schema.clone(),
+                    events.columns().to_vec(),
+                )?);
+            }
             if rows >= CHUNK_ROWS || index + 1 == count {
-                let events = concat_batches(&self.events_schema, &chunk)?;
-                chunk.clear();
-                rows = 0;
-                let count = events.num_rows();
-                *self.frame.batches[0].write().await = vec![events];
-                for kept in self.stages.execute(&self.sessions, count).await? {
-                    if kept.num_rows() > 0 && self.state.apply(&kept).await? {
-                        self.version += 1;
-                        self.output = None;
+                if !chunk.is_empty() {
+                    let events = concat_batches(&self.events_schema, &chunk)?;
+                    chunk.clear();
+                    *self.frame.batches[0].write().await = vec![events];
+                    for kept in self.stages.execute(&self.sessions, rows).await? {
+                        if kept.num_rows() > 0 && self.state.apply(&kept).await? {
+                            self.version += 1;
+                            self.output = None;
+                        }
                     }
                 }
-                self.applied += count;
+                self.applied += passed;
+                (rows, passed) = (0, 0);
             }
         }
         Ok(())

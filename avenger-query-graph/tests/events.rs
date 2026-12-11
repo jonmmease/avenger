@@ -194,6 +194,14 @@ async fn a_changed_variable_rebuilds_the_front_or_runs_the_rest_again() {
             ScalarValue::Float64(Some(380.0)),
             ScalarValue::Float64(Some(420.0)),
         ),
+        // The stages read the variable as a lower bound of the time of the events, so its
+        // change replays the events of the batches of the log at and after it.
+        (
+            "FROM events |> WHERE ts >= @since |> AGGREGATE COUNT(*) AS n, MIN(seq) AS first, MAX(seq) AS last",
+            "since",
+            ScalarValue::TimestampMicrosecond(Some(5_000_000), Some("UTC".into())),
+            ScalarValue::TimestampMicrosecond(Some(25_000_000), Some("UTC".into())),
+        ),
         // The stages after MATCH_RECOGNIZE read the variable, before the latest match.
         (
             "FROM events |> WHERE type IN ('pointerdown', 'pointermove', 'pointerup') |> MATCH_RECOGNIZE(ORDER BY seq MEASURES COUNT(mv.x) AS moves, MAX(seq) AS last_seq PATTERN (dn mv* up?) DEFINE dn AS type = 'pointerdown', mv AS type = 'pointermove', up AS type = 'pointerup') |> WHERE moves >= @least |> ORDER BY last_seq DESC |> LIMIT 1",

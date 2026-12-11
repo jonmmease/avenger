@@ -106,6 +106,8 @@ pub struct EventRead {
     pub front: Option<&'static str>,
     /// The variables that the front reads.
     pub variables: Vec<String>,
+    /// The variables among them that the front reads only as a lower bound.
+    pub bounds: Vec<String>,
     pub causes: Vec<EventCause>,
     /// The outcome with the front or the causes, as the text output shows the read.
     pub text: String,
@@ -293,6 +295,7 @@ impl Output {
             "outcome": read.outcome,
             "front": read.front,
             "variables": read.variables,
+            "bounds": read.bounds,
             "causes": causes,
             "text": read.text,
         })

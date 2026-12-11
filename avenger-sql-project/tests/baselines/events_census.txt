@@ -13,9 +13,9 @@ quarto-events/reports/events.av.qmd
   450:10: events: fast: MATCH_RECOGNIZE front, keeps every match
   528:10: events: fast: MATCH_RECOGNIZE front, keeps every match
   666:10: events: fast: MATCH_RECOGNIZE front, the rest keeps the latest match
-  738:10: events: grows: AGGREGATE front, reads `since`, builds again for each new value
+  738:10: events: fast: AGGREGATE front, reads `since` as a bound
   graph of 13 queries, reads the events: true
 counts
-  reads: fast 12, grows 1
+  reads: fast 13
   reasons: none
-  hazards: front-reads-variable 1
+  hazards: none

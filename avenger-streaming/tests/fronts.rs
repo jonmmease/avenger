@@ -12,12 +12,18 @@ use std::{
 };
 
 use avenger_streaming::{Fronts, Kind, Mode, Param, reads_events};
-use common::{batch_rows, batches, context, log, plan, session};
+use common::{Random, batch_rows, batches, context, log, plan, session};
 use datafusion::{
-    arrow::{array::RecordBatch, datatypes::DataType},
+    arrow::{
+        array::{AsArray, RecordBatch},
+        datatypes::{DataType, TimestampMicrosecondType},
+    },
     common::{ParamValues, ScalarValue, config::ConfigOptions, tree_node::Transformed},
     execution::session_state::SessionStateBuilder,
-    logical_expr::{ColumnarValue, Filter, LogicalPlan, ScalarUDF, Volatility, create_udf},
+    logical_expr::{
+        ColumnarValue, Filter, LogicalPlan, ScalarUDF, Volatility, create_udf,
+        utils::{conjunction, split_conjunction_owned},
+    },
     physical_optimizer::PhysicalOptimizerRule,
     physical_plan::ExecutionPlan,
     prelude::SessionContext,
@@ -54,11 +60,14 @@ fn counter() -> (ScalarUDF, Arc<AtomicUsize>) {
     (function, calls)
 }
 
-/// `plan` with the condition of each `WHERE` in a call of `function`.
+/// `plan` with the first condition of each `WHERE` in a call of `function`. The conditions
+/// that an `AND` joins to it stay beside the call.
 fn counted(plan: &LogicalPlan, function: &ScalarUDF) -> LogicalPlan {
     let wrap = |node: LogicalPlan| match node {
         LogicalPlan::Filter(filter) => {
-            let predicate = function.call(vec![filter.predicate.clone()]);
+            let mut conditions = split_conjunction_owned(filter.predicate.clone());
+            conditions[0] = function.call(vec![conditions[0].clone()]);
+            let predicate = conjunction(conditions).expect("the conditions of a WHERE");
             let filter = Filter::try_new(predicate, filter.input.clone())?;
             Ok(Transformed::yes(LogicalPlan::Filter(filter)))
         }
@@ -539,6 +548,178 @@ async fn the_plans_of_the_fronts_plan_their_physical_plans_once() {
     assert!(frames_seen > 100, "{frames_seen}");
     assert!(planned <= 5, "{planned} plans in {frames_seen} frames");
     assert!(fronts.fallbacks().is_empty(), "{:?}", fronts.fallbacks());
+}
+
+/// A value of the column `ts` of the events.
+fn time(micros: Option<i64>) -> ScalarValue {
+    ScalarValue::TimestampMicrosecond(micros, Some("UTC".into()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_front_with_a_bound_has_the_rows_of_the_batch_plan() {
+    let ctx = context();
+    let log = log();
+    // The frames of a session in another order, so the times of the events of the log neither
+    // rise nor fall, and a search that takes the log as ordered by time loses events.
+    let mut frames = frames(20_000, 23);
+    let mut random = Random(41);
+    for index in (1..frames.len()).rev() {
+        frames.swap(index, random.below(index as u64 + 1) as usize);
+    }
+    let (first, later) = frames.split_at(frames.len() * 3 / 4);
+    for frame in first {
+        log.append(frame.clone()).await.unwrap();
+    }
+    let times = |frames: &[RecordBatch]| -> Vec<i64> {
+        let mut times: Vec<i64> = (frames.iter())
+            .flat_map(|frame| {
+                let column = frame.column(0);
+                column
+                    .as_primitive::<TimestampMicrosecondType>()
+                    .values()
+                    .to_vec()
+            })
+            .collect();
+        times.sort();
+        times
+    };
+    // The values of each column: before every event, at the first, inside, at the last, after
+    // every event, and `NULL`.
+    let values = |log: &avenger_streaming::EventLog, frames: &[RecordBatch]| {
+        let events = log.len() as i64;
+        let seqs = [0, 1, events / 3, events - 40, events, events + 1];
+        let mut seqs: Vec<ScalarValue> = seqs.into_iter().map(|n| n.into()).collect();
+        seqs.push(ScalarValue::Int64(None));
+        let all = times(frames);
+        let last = all.len() - 1;
+        let places = [0, all.len() / 3, last - 40, last];
+        let mut at: Vec<ScalarValue> = vec![time(Some(all[0] - 1)), time(Some(all[last] + 1))];
+        at.extend(places.into_iter().map(|place| time(Some(all[place]))));
+        at.push(time(None));
+        // A value of another unit, which the plan casts to the unit of the column.
+        at.push(ScalarValue::TimestampMillisecond(
+            Some(all[last / 2] / 1_000),
+            Some("UTC".into()),
+        ));
+        (seqs, at)
+    };
+    let reduce = "AGGREGATE COUNT(*) AS n, MIN(seq) AS first, MAX(seq) AS last, MIN(x) AS low, MAX(x) AS high";
+    let mut all = Vec::new();
+    for column in ["seq", "ts"] {
+        for comparison in [">=", ">", "=", "<=", "<"] {
+            let query = format!("FROM events |> WHERE {column} {comparison} @v |> {reduce}");
+            let plan = plan(&query, &log);
+            let fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+            assert_eq!(fronts.mode(), Mode::Streaming, "{query}");
+            all.push((column, query, plan, fronts));
+        }
+    }
+    // Each value in turn: a new run of the front, over the events of the log.
+    async fn check(
+        ctx: &SessionContext,
+        (query, plan, fronts): (&str, &LogicalPlan, &mut Fronts),
+        value: &ScalarValue,
+    ) {
+        let params = HashMap::from([("v".to_string(), value.clone())]);
+        fronts.set_params(&params).await.unwrap();
+        let want = batch_rows(ctx, plan, bound(&params)).await;
+        assert_eq!(rest_rows(ctx, fronts.rest()).await, want, "{query} {value}");
+    }
+    let (seqs, at) = values(&log, first);
+    for (column, query, plan, fronts) in &mut all {
+        for value in if *column == "seq" { &seqs } else { &at } {
+            check(&ctx, (query, plan, fronts), value).await;
+        }
+    }
+    // The frames after: each run reads the events of a frame, which its bound keeps or not.
+    for (column, query, plan, fronts) in &mut all {
+        let value = if *column == "seq" { &seqs[3] } else { &at[3] };
+        check(&ctx, (query, plan, fronts), value).await;
+    }
+    let values_at_3 = (seqs[3].clone(), at[3].clone());
+    for (index, frame) in later.iter().enumerate() {
+        log.append(frame.clone()).await.unwrap();
+        if index % 97 != 0 && index + 1 != later.len() {
+            continue;
+        }
+        for (column, query, plan, fronts) in &mut all {
+            fronts.apply().await.unwrap();
+            let value = if *column == "seq" {
+                &values_at_3.0
+            } else {
+                &values_at_3.1
+            };
+            let params = HashMap::from([("v".to_string(), value.clone())]);
+            let want = batch_rows(&ctx, plan, bound(&params)).await;
+            assert_eq!(
+                rest_rows(&ctx, fronts.rest()).await,
+                want,
+                "{query} {value}"
+            );
+        }
+    }
+    // New values once the log merged the batches of those frames.
+    let (seqs, at) = values(&log, &frames);
+    for (column, query, plan, fronts) in &mut all {
+        for value in if *column == "seq" { &seqs } else { &at } {
+            check(&ctx, (query, plan, fronts), value).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_run_with_a_lower_bound_reads_the_latest_batches_of_the_log() {
+    let ctx = context();
+    let log = log();
+    let (function, calls) = counter();
+    let query = "FROM events |> WHERE type != 'none' AND seq > @after |> AGGREGATE COUNT(*) AS n";
+    let plan = counted(&plan(query, &log), &function);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    assert_eq!(fronts.mode(), Mode::Streaming);
+    // The calls of the stages of a new run for the value `after`, which has the rows of the
+    // batch plan.
+    async fn runs(
+        after: i64,
+        fronts: &mut Fronts,
+        calls: &AtomicUsize,
+        (ctx, plan): (&SessionContext, &LogicalPlan),
+    ) -> usize {
+        let params = HashMap::from([("after".to_string(), ScalarValue::Int64(Some(after)))]);
+        let before = calls.load(Ordering::SeqCst);
+        fronts.set_params(&params).await.unwrap();
+        let runs = calls.load(Ordering::SeqCst) - before;
+        let want = batch_rows(ctx, plan, bound(&params)).await;
+        assert_eq!(rest_rows(ctx, fronts.rest()).await, want);
+        runs
+    }
+    let frames = frames(120_000, 29);
+    let (short, long) = frames.split_at(frames.len() / 4);
+    // A value near the latest events: the stages read the batches at the end of the log, in a
+    // short log and in a long one.
+    for frames in [short, long] {
+        for frame in frames {
+            log.append(frame.clone()).await.unwrap();
+        }
+        let events = log.len() as i64;
+        let near = runs(events - 100, &mut fronts, &calls, (&ctx, &plan)).await;
+        assert!((1..=2).contains(&near), "{near} of {events}");
+    }
+    // A value before every event: the stages read the whole log.
+    let whole = runs(0, &mut fronts, &calls, (&ctx, &plan)).await;
+    assert!(whole > 10, "{whole}");
+    // A bound of the time of the events, a second before the latest of them.
+    let query = "FROM events |> WHERE type != 'none' AND ts >= @since |> AGGREGATE COUNT(*) AS n";
+    let plan = counted(&common::plan(query, &log), &function);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    let latest = frames[frames.len() - 1].column(0);
+    let latest = latest.as_primitive::<TimestampMicrosecondType>().value(0);
+    let params = HashMap::from([("since".to_string(), time(Some(latest - 1_000_000)))]);
+    let before = calls.load(Ordering::SeqCst);
+    fronts.set_params(&params).await.unwrap();
+    let near = calls.load(Ordering::SeqCst) - before;
+    assert!((1..=2).contains(&near), "{near}");
+    let want = batch_rows(&ctx, &plan, bound(&params)).await;
+    assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
 }
 
 #[test]

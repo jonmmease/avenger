@@ -8,7 +8,10 @@
 //!   front still keeps every match ([`HazardKind::LatestMissed`]);
 //! - an event of a frequent type can start a match ([`HazardKind::MatchPerFrequentEvent`]), or
 //!   no row closes a match that such events reach ([`HazardKind::MatchNeverSettles`]);
-//! - a front reads a value that changes with the frames ([`HazardKind::FrontReadsVariable`]);
+//! - a front reads a value that changes with the frames, at another place than the value of a
+//!   lower bound ([`HazardKind::FrontReadsVariable`]);
+//! - a lower bound of a front reads a value that changes at every frame
+//!   ([`HazardKind::FrontBuildsEachFrame`]);
 //! - a front groups the events by `seq` ([`HazardKind::GroupPerEvent`]);
 //! - an operator of the rest has a physical plan that cannot run again
 //!   ([`HazardKind::RestPlansEachFrame`]).
@@ -69,8 +72,11 @@ pub enum HazardKind {
     MatchPerFrequentEvent,
     /// A match can end in a repetition without a most that every row meets.
     MatchNeverSettles,
-    /// The stages or the front read a value that changes with the frames.
+    /// The stages or the front read a value that changes with the frames, at another place than
+    /// the value of a lower bound.
     FrontReadsVariable,
+    /// A lower bound of the stages reads a value that changes at every frame.
+    FrontBuildsEachFrame,
     /// A front groups the events by `seq`.
     GroupPerEvent,
     /// An operator of the rest plans its physical plan at each frame.
@@ -85,6 +91,7 @@ impl HazardKind {
             HazardKind::MatchPerFrequentEvent => "match-per-frequent-event",
             HazardKind::MatchNeverSettles => "match-never-settles",
             HazardKind::FrontReadsVariable => "front-reads-variable",
+            HazardKind::FrontBuildsEachFrame => "front-builds-each-frame",
             HazardKind::GroupPerEvent => "group-per-event",
             HazardKind::RestPlansEachFrame => "rest-plans-each-frame",
         }
@@ -97,6 +104,7 @@ impl HazardKind {
             HazardKind::MatchPerFrequentEvent => "a match for each pointer move",
             HazardKind::MatchNeverSettles => "a match that no row closes",
             HazardKind::FrontReadsVariable => "builds again for each new value",
+            HazardKind::FrontBuildsEachFrame => "builds again at each frame",
             HazardKind::GroupPerEvent => "a group for each event",
             HazardKind::RestPlansEachFrame => "the rest plans again at each frame",
         }
@@ -115,7 +123,10 @@ impl HazardKind {
                 "Give the variable a condition that a later event does not meet, give the repetition a most, as in `{1,20}`, or filter the frequent events out before MATCH_RECOGNIZE."
             }
             HazardKind::FrontReadsVariable => {
-                "Read the variable in an operator after the front, over the front's result, or reduce the events without it."
+                "Read the variable in an operator after the front, over the front's result, or reduce the events without it. A front can read such a variable as a lower bound of seq or of a timestamp of the events, as in `|> WHERE ts >= since`, which a new value builds from the latest events."
+            }
+            HazardKind::FrontBuildsEachFrame => {
+                "Read the bound in an operator after the front, over the front's result, or give the statement that sets the variable a longer period, so the front builds again less often."
             }
             HazardKind::GroupPerEvent => {
                 "Group by a key with few values. For the latest events, use ORDER BY seq DESC with a LIMIT."
@@ -182,29 +193,45 @@ pub fn hazards(split: &Split, param: &dyn Fn(&str) -> Param) -> Vec<Hazard> {
             }
             Front::Limit { .. } => {}
         }
+        // A value that changes builds the front again. A front that reads the value only as a
+        // lower bound builds again from the latest events, which costs a frame little unless
+        // every frame has a new value.
+        let bounds = front.lower_bound_reads();
+        let quoted = |names: &[String]| {
+            let names: Vec<String> = names.iter().map(|name| format!("`${name}`")).collect();
+            names.join(" and ")
+        };
         let changing: Vec<String> = (front.reads().into_iter())
-            .filter(|name| param(name) == Param::Frame)
+            .filter(|name| param(name).changes() && !bounds.contains(name))
             .collect();
         if !changing.is_empty() {
-            let names: Vec<String> = changing.iter().map(|name| format!("`${name}`")).collect();
             found.push(hazard(
                 HazardKind::FrontReadsVariable,
                 None,
                 format!(
                     "The front of this read of avenger.events reads {}, which a statement over the events or with a schedule sets, so each new value builds the front again from every event",
-                    names.join(" and ")
+                    quoted(&changing)
+                ),
+            ));
+        }
+        let each_frame: Vec<String> = (bounds.into_iter())
+            .filter(|name| param(name) == Param::EachFrame)
+            .collect();
+        if !each_frame.is_empty() {
+            found.push(hazard(
+                HazardKind::FrontBuildsEachFrame,
+                None,
+                format!(
+                    "A bound of the front of this read of avenger.events reads {}, which a statement sets at each frame, so each frame builds the front again and plans its stages",
+                    quoted(&each_frame)
                 ),
             ));
         }
         if let Some(latest) = &front.latest {
             let latest_changing: Vec<String> = (latest.reads().into_iter())
-                .filter(|name| param(name) == Param::Frame && !changing.contains(name))
+                .filter(|name| param(name).changes() && !changing.contains(name))
                 .collect();
             if !latest_changing.is_empty() {
-                let names: Vec<String> = latest_changing
-                    .iter()
-                    .map(|name| format!("`${name}`"))
-                    .collect();
                 let node = latest
                     .limits
                     .first()
@@ -214,7 +241,7 @@ pub fn hazards(split: &Split, param: &dyn Fn(&str) -> Param) -> Vec<Hazard> {
                     node.as_ref(),
                     format!(
                         "The stages or order before the LIMIT of this read of avenger.events read {}, which a statement over the events or with a schedule sets, so each new value scans every match again",
-                        names.join(" and ")
+                        quoted(&latest_changing)
                     ),
                 ));
             }

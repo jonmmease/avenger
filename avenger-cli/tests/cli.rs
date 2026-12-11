@@ -146,6 +146,7 @@ fn check_with_events_lists_each_read_of_the_events_with_how_it_runs() {
     assert_eq!(fast["outcome"], "fast");
     assert_eq!(fast["front"], "aggregate");
     assert_eq!(fast["variables"], serde_json::json!([]));
+    assert_eq!(fast["bounds"], serde_json::json!([]));
     assert_eq!(fast["causes"], serde_json::json!([]));
     assert_eq!(fast["text"], "fast: AGGREGATE front by type");
     let batch = &events[1];
