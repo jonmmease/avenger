@@ -166,17 +166,19 @@ impl EventRead {
 
     fn text(&self, place: Option<&dyn Fn(TextRange) -> String>) -> String {
         let front = (self.front.as_ref()).map_or_else(String::new, EventFront::text);
-        let reads = |bound: bool, after: &str| {
+        let reads = |bound: bool| {
             let names: Vec<String> = (self.variables.iter())
                 .filter(|name| self.bounds.contains(name) == bound)
                 .map(|name| format!("`{name}`"))
                 .collect();
-            match names.is_empty() {
-                true => String::new(),
-                false => format!(", reads {}{after}", names.join(" and ")),
+            match names.len() {
+                0 => String::new(),
+                1 if bound => format!(", reads {} as a bound", names[0]),
+                _ if bound => format!(", reads {} as bounds", names.join(" and ")),
+                _ => format!(", reads {}", names.join(" and ")),
             }
         };
-        let reads = format!("{}{}", reads(false, ""), reads(true, " as a bound"));
+        let reads = format!("{}{}", reads(false), reads(true));
         let what = match self.outcome {
             EventOutcome::Fast => format!("{front}{reads}"),
             EventOutcome::Grows => {
@@ -230,6 +232,7 @@ impl Pass<'_> {
         };
         let key = |id: &str| id.trim_start_matches('$').to_string();
         let mut kinds: HashMap<String, Param> = HashMap::new();
+        let mut table_schedules: HashMap<String, Param> = HashMap::new();
         let mut warned = HashSet::new();
         let mut outcomes: Vec<EventRead> = Vec::new();
         for statement in statements {
@@ -246,6 +249,9 @@ impl Pass<'_> {
                         kinds.insert(super::previous_placeholder(name), kind);
                     }
                 }
+            }
+            if let StatementPlan::Table { name, every, .. } = &statement.plan {
+                table_schedules.insert(name.clone(), scheduled(every));
             }
             let param = |name: &str| match kinds.get(name) {
                 Some(kind) => *kind,
@@ -301,10 +307,15 @@ impl Pass<'_> {
             let read = || {
                 let reads = crate::bake::variable_placeholders(plan);
                 let reads: Vec<Param> = reads.iter().map(|name| param(name)).collect();
+                let tables = scheduled_reads(plan);
+                let table_each_frame = tables
+                    .iter()
+                    .any(|(name, _)| table_schedules.get(name) == Some(&Param::EachFrame));
+                let each_frame = reads.contains(&Param::EachFrame) || table_each_frame;
                 let frames = avenger_streaming::reads_events(plan, &events)
-                    || !scheduled_reads(plan).is_empty()
+                    || !tables.is_empty()
                     || reads.contains(&Param::Frame);
-                match (reads.contains(&Param::EachFrame), frames) {
+                match (each_frame, frames) {
                     (true, _) => Param::EachFrame,
                     (false, true) => Param::Frame,
                     (false, false) if reads.contains(&Param::Value) => Param::Value,

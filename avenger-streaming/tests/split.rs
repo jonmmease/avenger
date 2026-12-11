@@ -660,6 +660,19 @@ fn the_stages_give_the_bounds_of_their_conditions() {
         ("seq != @a", vec![]),
         ("x >= @x", vec![]),
         ("seq >= CAST(x AS INT64)", vec![]),
+        // `BETWEEN` gives both lower and upper bounds; `NOT BETWEEN` gives none.
+        (
+            "seq BETWEEN @a AND @b",
+            vec!["seq >= CAST($a AS Int64)", "seq <= CAST($b AS Int64)"],
+        ),
+        (
+            "ts BETWEEN @t1 AND @t2",
+            vec![
+                "ts >= CAST($t1 AS Timestamp(µs, \"UTC\"))",
+                "ts <= CAST($t2 AS Timestamp(µs, \"UTC\"))",
+            ],
+        ),
+        ("seq NOT BETWEEN @a AND @b", vec![]),
     ] {
         let query = format!("FROM events |> WHERE {condition} |> {count}");
         assert_eq!(bounds(&query), want, "{condition}");
@@ -685,4 +698,20 @@ fn the_stages_give_the_bounds_of_their_conditions() {
         let query = format!("FROM events |> {stages} |> {count}");
         assert_eq!(bounds(&query), want, "{stages}");
     }
+    // A column named `seq` whose type is not `Int64` is not treated as the log's `seq` bound.
+    let schema = Arc::new(Schema::new(vec![Field::new("seq", DataType::Utf8, false)]));
+    let table: Arc<dyn datafusion::catalog::TableProvider> =
+        Arc::new(MemTable::try_new(schema, vec![vec![]]).unwrap());
+    let catalog = MemoryCatalog::new().with_table(&["events"], table.clone());
+    let parse =
+        avenger_sql_syntax::parse("FROM events |> WHERE seq >= 'a' |> AGGREGATE COUNT(*) AS n");
+    let analysis = analyze(
+        &parse.syntax(),
+        &catalog,
+        &Library::new(),
+        &Options::default(),
+    );
+    let plan = analysis.plan.expect("non-int64 seq plan");
+    let split = split(&plan, &table, &|_| Param::Value).unwrap();
+    assert!(split.fronts[0].bounds().is_empty());
 }

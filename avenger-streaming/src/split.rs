@@ -36,7 +36,7 @@ use datafusion::{
     },
     datasource::{MemTable, TableProvider, provider_as_source, source_as_provider},
     logical_expr::{
-        BinaryExpr, Distinct, Expr, ExprSchemable, Limit, LogicalPlan, LogicalPlanBuilder,
+        Between, BinaryExpr, Distinct, Expr, ExprSchemable, Limit, LogicalPlan, LogicalPlanBuilder,
         Operator, Sort, SortExpr, TableScan, Volatility, utils::split_conjunction,
     },
     optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext},
@@ -162,11 +162,9 @@ impl FrontSplit {
         let _ = self.stages.apply(|node| {
             if let LogicalPlan::Filter(filter) = node {
                 let conjuncts = split_conjunction(&filter.predicate);
-                bounds.extend(
-                    conjuncts
-                        .into_iter()
-                        .filter_map(|c| bound(c, &filter.input)),
-                );
+                for conjunct in conjuncts {
+                    bounds_of(conjunct, &filter.input, &mut bounds);
+                }
             }
             Ok(TreeNodeRecursion::Continue)
         });
@@ -1583,21 +1581,46 @@ fn count_params(expr: &Expr, counts: &mut HashMap<String, usize>) {
     });
 }
 
-/// The bound that `conjunct`, a condition over the rows of `input`, is.
-fn bound(conjunct: &Expr, input: &LogicalPlan) -> Option<Bound> {
-    let Expr::BinaryExpr(BinaryExpr { left, op, right }) = conjunct else {
-        return None;
-    };
-    let (column, op, value) = match source_column(left, input) {
-        Some(column) => (column, *op, right),
-        None => (source_column(right, input)?, op.swap()?, left),
-    };
+/// Appends any bounds that `conjunct`, a condition over the rows of `input`, expresses.
+fn bounds_of(conjunct: &Expr, input: &LogicalPlan, out: &mut Vec<Bound>) {
+    match conjunct {
+        Expr::BinaryExpr(BinaryExpr { left, op, right }) => {
+            let Some((column, op, value)) = (match source_column(left, input) {
+                Some(column) => Some((column, *op, right)),
+                None => source_column(right, input)
+                    .zip(op.swap())
+                    .map(|(column, op)| (column, op, left)),
+            }) else {
+                return;
+            };
+            out.extend(comparison_bound(column, op, value));
+        }
+        Expr::Between(Between {
+            expr,
+            negated: false,
+            low,
+            high,
+        }) => {
+            let Some(column) = source_column(expr, input) else {
+                return;
+            };
+            out.extend(comparison_bound(column.clone(), Operator::GtEq, low));
+            out.extend(comparison_bound(column, Operator::LtEq, high));
+        }
+        _ => {}
+    }
+}
+
+/// The bound that `column <op> value` expresses, when `column` is `seq` (`Int64`) or a timestamp
+/// column and `value` is a constant/parameter expression of the same type.
+fn comparison_bound(column: (String, DataType), op: Operator, value: &Expr) -> Option<Bound> {
     let compares = matches!(
         op,
         Operator::GtEq | Operator::Gt | Operator::Eq | Operator::LtEq | Operator::Lt
     );
     let (name, data_type) = column;
-    let bounded = name == "seq" || matches!(data_type, DataType::Timestamp(..));
+    let bounded = (name == "seq" && data_type == DataType::Int64)
+        || matches!(data_type, DataType::Timestamp(..));
     let other = value.exists(|e| {
         Ok(!match e {
             Expr::BinaryExpr(binary) => binary.op.is_numerical_operators(),
@@ -1611,7 +1634,7 @@ fn bound(conjunct: &Expr, input: &LogicalPlan) -> Option<Bound> {
     (compares && bounded && literals && typed).then(|| Bound {
         column: name,
         op,
-        value: value.as_ref().clone(),
+        value: value.clone(),
     })
 }
 

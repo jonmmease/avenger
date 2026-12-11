@@ -156,23 +156,33 @@ impl EventLog {
         columns.extend(events.columns().iter().cloned());
         // The table's schema checks that a column that can't be NULL has no NULL.
         let batch = RecordBatch::try_new(self.inner.schema.clone(), columns)?;
+        let batch_extents = self.extents_of(&batch)?;
         let mut extents = self.inner.extents.lock().expect("the extents of the log");
-        extents.push(self.extents_of(&batch)?);
-        batches.push(batch);
         // Each frame appends a few events, and a plan reads many small batches slowly, so the
         // log merges the small batches at the end of the table into one.
         let small_from = self.inner.small_from.load(Ordering::SeqCst);
-        let small_rows: usize = batches[small_from..].iter().map(|b| b.num_rows()).sum();
-        if small_rows >= MERGED_ROWS || batches.len() - small_from >= SMALL_BATCHES {
-            let merged = concat_batches(&self.inner.schema, &batches[small_from..])?;
+        let small_rows: usize = batches[small_from..]
+            .iter()
+            .map(|b| b.num_rows())
+            .sum::<usize>()
+            + batch.num_rows();
+        if small_rows >= MERGED_ROWS || batches.len() + 1 - small_from >= SMALL_BATCHES {
+            let mut to_merge: Vec<&RecordBatch> = batches[small_from..].iter().collect();
+            to_merge.push(&batch);
+            let merged = concat_batches(&self.inner.schema, to_merge)?;
+            let mut extent_parts: Vec<Extents> = extents[small_from..].to_vec();
+            extent_parts.push(batch_extents);
+            let merged_extents = union(&extent_parts);
             batches.truncate(small_from);
             batches.push(merged);
-            let merged = union(&extents[small_from..]);
             extents.truncate(small_from);
-            extents.push(merged);
+            extents.push(merged_extents);
             if small_rows >= MERGED_ROWS {
                 self.inner.small_from.store(batches.len(), Ordering::SeqCst);
             }
+        } else {
+            batches.push(batch);
+            extents.push(batch_extents);
         }
         self.inner.next.store(first + count, Ordering::SeqCst);
         Ok(first..first + count)

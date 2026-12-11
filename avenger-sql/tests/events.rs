@@ -455,6 +455,30 @@ fn a_front_reads_a_changing_variable_as_a_lower_bound_without_a_warning() {
     let found = event_warnings(&derived);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].0, "front-builds-each-frame");
+    // A variable derived from an `every = 'frame'` temp table (or its `avenger.previous.*` view)
+    // also emits `front-builds-each-frame`.
+    for source in ["frame_clock", "avenger.previous.frame_clock"] {
+        let from_table = format!(
+            "DECLARE start TIMESTAMP;\n\
+             CREATE TEMP TABLE frame_clock (ts TIMESTAMP) OPTIONS (every = 'frame') AS \
+             (FROM UNNEST([1]) |> SELECT current_timestamp() AS ts);\n\
+             SET start = (FROM {source} |> SELECT ts);\n\
+             FROM avenger.events |> WHERE ts >= start |> AGGREGATE COUNT(*) AS n"
+        );
+        let found = event_warnings(&from_table);
+        assert_eq!(found.len(), 1, "{source}: {found:?}");
+        assert_eq!(found[0].0, "front-builds-each-frame", "{source}");
+    }
+    // Two lower-bound variables pluralize as `reads ... as bounds`.
+    let two_bounds = "\
+        DECLARE lo INT64 DEFAULT 1;\n\
+        DECLARE since TIMESTAMP DEFAULT TIMESTAMP '2026-01-01 00:00:00+00';\n\
+        FROM avenger.events |> WHERE seq >= lo AND ts >= since |> AGGREGATE COUNT(*) AS n";
+    assert_eq!(event_warnings(two_bounds), []);
+    assert_eq!(
+        event_lines(two_bounds),
+        ["3:6: fast: AGGREGATE front, reads `lo` and `since` as bounds"]
+    );
     // A period of a second builds the front once a second.
     let slow = moment.replace("'frame'", "1000");
     let slow =

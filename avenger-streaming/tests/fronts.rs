@@ -919,3 +919,213 @@ async fn aliased_multi_read_of_match_recognize_shares_latest_and_matches_batch()
         assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runtime_pruning_on_expression_and_between_bounds() {
+    let ctx = context();
+    let log = log();
+    let frames = frames(120_000, 31);
+    for frame in &frames {
+        log.append(frame.clone()).await.unwrap();
+    }
+    let events = log.len() as i64;
+    let latest = frames[frames.len() - 1].column(0);
+    let latest = latest.as_primitive::<TimestampMicrosecondType>().value(0);
+
+    // Arithmetic expression on `seq`: `seq > @after - 10` prunes earlier batches and matches batch.
+    let (function, calls) = counter();
+    let query =
+        "FROM events |> WHERE type != 'none' AND seq > @after - 10 |> AGGREGATE COUNT(*) AS n";
+    let plan = counted(&common::plan(query, &log), &function);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    let params = HashMap::from([("after".to_string(), ScalarValue::Int64(Some(events - 90)))]);
+    let before = calls.load(Ordering::SeqCst);
+    fronts.set_params(&params).await.unwrap();
+    let near = calls.load(Ordering::SeqCst) - before;
+    assert!((1..=2).contains(&near), "{near} of {events}");
+    let want = batch_rows(&ctx, &plan, bound(&params)).await;
+    assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+
+    // Interval arithmetic on `ts`: `ts >= @since - INTERVAL 1 SECOND` prunes earlier batches.
+    let query = "FROM events |> WHERE type != 'none' AND ts >= CAST(@since AS TIMESTAMP) - INTERVAL 1 SECOND |> AGGREGATE COUNT(*) AS n";
+    let plan = counted(&common::plan(query, &log), &function);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    let params = HashMap::from([("since".to_string(), time(Some(latest)))]);
+    let before = calls.load(Ordering::SeqCst);
+    fronts.set_params(&params).await.unwrap();
+    let near = calls.load(Ordering::SeqCst) - before;
+    assert!((1..=2).contains(&near), "{near}");
+    let want = batch_rows(&ctx, &plan, bound(&params)).await;
+    assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+
+    // `BETWEEN` on `seq`: prunes batches outside `[lo, hi]` on both sides.
+    let query = "FROM events |> WHERE type != 'none' AND seq BETWEEN @lo AND @hi |> AGGREGATE COUNT(*) AS n";
+    let plan = counted(&common::plan(query, &log), &function);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    let mid = events / 2;
+    let params = HashMap::from([
+        ("lo".to_string(), ScalarValue::Int64(Some(mid))),
+        ("hi".to_string(), ScalarValue::Int64(Some(mid + 100))),
+    ]);
+    let before = calls.load(Ordering::SeqCst);
+    fronts.set_params(&params).await.unwrap();
+    let window = calls.load(Ordering::SeqCst) - before;
+    assert!((1..=2).contains(&window), "{window} of {events}");
+    let want = batch_rows(&ctx, &plan, bound(&params)).await;
+    assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bounded_rebuild_on_match_recognize_with_latest() {
+    let ctx = context();
+    let log = log();
+    let frames = frames(12_000, 37);
+    let (first, later) = frames.split_at(frames.len() * 3 / 4);
+    for frame in first {
+        log.append(frame.clone()).await.unwrap();
+    }
+    let query = "\
+        FROM events \
+        |> WHERE ts >= @since \
+        |> MATCH_RECOGNIZE( \
+             ORDER BY seq \
+             MEASURES min(seq) AS first, max(seq) AS last, max(ts) AS ended \
+             PATTERN (down move+ up?) \
+             DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup' \
+           ) \
+        |> ORDER BY last DESC |> LIMIT 1";
+    let plan = plan(query, &log);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    assert_eq!(fronts.mode(), Mode::Streaming);
+    assert!(
+        fronts
+            .rest()
+            .display_indent()
+            .to_string()
+            .contains("TableScan: limited")
+    );
+
+    let ts_of = |frame: &RecordBatch| {
+        frame
+            .column(0)
+            .as_primitive::<TimestampMicrosecondType>()
+            .value(0)
+    };
+    let earliest = ts_of(&first[0]);
+    let middle = ts_of(&first[first.len() / 2]);
+    let past_all = ts_of(&first[first.len() - 1]) + 10_000_000;
+
+    // Start at earliest -> move to middle (same latest match, unchanged) -> move past all matches
+    // (empty, changed) -> move back to middle (restored, changed).
+    for (since, expect_changed) in [
+        (earliest, true),
+        (middle, false),
+        (past_all, true),
+        (middle, true),
+    ] {
+        let params = HashMap::from([("since".to_string(), time(Some(since)))]);
+        let changed = fronts.set_params(&params).await.unwrap();
+        assert_eq!(!changed.is_empty(), expect_changed, "since={since}");
+        let want = batch_rows(&ctx, &plan, bound(&params)).await;
+        assert_eq!(rest_rows(&ctx, fronts.rest()).await, want, "since={since}");
+        if since == past_all {
+            assert!(want.is_empty(), "expected empty table: {want:?}");
+        }
+    }
+
+    // Continuing with new frames keeps matching batch.
+    let params = HashMap::from([("since".to_string(), time(Some(middle)))]);
+    for frame in later.iter().take(5) {
+        log.append(frame.clone()).await.unwrap();
+        fronts.apply().await.unwrap();
+        let want = batch_rows(&ctx, &plan, bound(&params)).await;
+        assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_null_optional_timestamp_batches_are_pruned() {
+    use datafusion::arrow::{
+        array::{ArrayRef, StringArray, TimestampMicrosecondArray},
+        datatypes::{Field, Schema, TimeUnit},
+    };
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new(
+            "ts_opt",
+            DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
+            true,
+        ),
+        Field::new("type", DataType::Utf8, false),
+    ]));
+    let log = avenger_streaming::EventLog::new(schema.clone()).unwrap();
+    let null_batch_size = 8_192usize;
+    // Append 5 all-NULL batches (at `MERGED_ROWS` so each stays its own batch) and 1 non-NULL batch.
+    for _ in 0..5 {
+        let ts_opt: ArrayRef = Arc::new(
+            TimestampMicrosecondArray::from(vec![None; null_batch_size]).with_timezone("UTC"),
+        );
+        let kinds: ArrayRef = Arc::new(StringArray::from(vec!["click"; null_batch_size]));
+        let batch = RecordBatch::try_new(schema.clone(), vec![ts_opt, kinds]).unwrap();
+        log.append(batch).await.unwrap();
+    }
+    let non_null_size = 1_000usize;
+    let ts_opt: ArrayRef = Arc::new(
+        TimestampMicrosecondArray::from_iter((0..non_null_size as i64).map(|i| Some(i * 1_000)))
+            .with_timezone("UTC"),
+    );
+    let kinds: ArrayRef = Arc::new(StringArray::from(vec!["click"; non_null_size]));
+    let batch = RecordBatch::try_new(schema.clone(), vec![ts_opt, kinds]).unwrap();
+    log.append(batch).await.unwrap();
+
+    let ctx = context();
+    let (function, calls) = counter();
+    let query =
+        "FROM events |> WHERE type != 'none' AND ts_opt >= @since |> AGGREGATE COUNT(*) AS n";
+    let plan = counted(&common::plan(query, &log), &function);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    assert_eq!(fronts.mode(), Mode::Streaming);
+
+    let params = HashMap::from([("since".to_string(), time(Some(500_000)))]);
+    let before = calls.load(Ordering::SeqCst);
+    fronts.set_params(&params).await.unwrap();
+    let ran = calls.load(Ordering::SeqCst) - before;
+    // All 5 all-NULL batches must be skipped; only the single non-NULL batch runs.
+    assert_eq!(ran, 1, "expected only the non-NULL batch to run, ran {ran}");
+    let want = batch_rows(&ctx, &plan, bound(&params)).await;
+    assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mismatched_timezone_timestamp_bound_matches_batch() {
+    let ctx = context();
+    let log = log();
+    let frames = frames(12_000, 43);
+    for frame in &frames {
+        log.append(frame.clone()).await.unwrap();
+    }
+    let mid_ts = frames[frames.len() / 2]
+        .column(0)
+        .as_primitive::<TimestampMicrosecondType>()
+        .value(0);
+    let query = "FROM events |> WHERE ts >= @since |> AGGREGATE COUNT(*) AS n, MIN(seq) AS lo, MAX(seq) AS hi";
+    let plan = common::plan(query, &log);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    assert_eq!(fronts.mode(), Mode::Streaming);
+
+    // Both naive (None timezone) and named non-UTC timezone values must match batch evaluation.
+    for value in [
+        ScalarValue::TimestampMicrosecond(Some(mid_ts), None),
+        ScalarValue::TimestampMicrosecond(Some(mid_ts), Some("America/New_York".into())),
+        ScalarValue::TimestampMillisecond(Some(mid_ts / 1_000), Some("America/New_York".into())),
+    ] {
+        let params = HashMap::from([("since".to_string(), value.clone())]);
+        fronts.set_params(&params).await.unwrap();
+        let want = batch_rows(&ctx, &plan, bound(&params)).await;
+        assert_eq!(
+            rest_rows(&ctx, fronts.rest()).await,
+            want,
+            "value={value:?}"
+        );
+    }
+}

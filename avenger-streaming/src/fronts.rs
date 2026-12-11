@@ -170,7 +170,12 @@ struct Edge {
 impl Edge {
     /// `bound` with the values `params`, over the columns of `log`, or `None` for a value that
     /// is no constant of the type of the column, which excludes no batch.
-    fn new(bound: &Bound, params: &Option<ParamValues>, log: &EventLog) -> Result<Option<Edge>> {
+    fn new(
+        bound: &Bound,
+        params: &Option<ParamValues>,
+        log: &EventLog,
+        simplify: &SimplifyContext,
+    ) -> Result<Option<Edge>> {
         let Some(column) = log.extent_of(&bound.column) else {
             return Ok(None);
         };
@@ -181,7 +186,7 @@ impl Edge {
             }
             _ => Ok(Transformed::no(e)),
         })?;
-        let value = ExprSimplifier::new(SimplifyContext::default()).simplify(value.data);
+        let value = ExprSimplifier::new(simplify.clone()).simplify(value.data);
         let Ok(Expr::Literal(value, _)) = value else {
             return Ok(None);
         };
@@ -213,7 +218,7 @@ impl Edge {
             return true;
         };
         let Some(Extent { least, greatest }) = extents[self.column] else {
-            return false;
+            return true;
         };
         match self.op {
             Operator::GtEq => greatest < value,
@@ -642,9 +647,13 @@ impl FrontRun {
         let frame = Arc::new(MemTable::try_new(events_schema.clone(), vec![vec![]])?);
         let stages = bind(&frame_stages(front, &frame)?, params)?;
         let state = sessions.ctx.state();
+        let simplify = SimplifyContext::builder()
+            .with_config_options(state.config_options().clone())
+            .with_query_execution_start_time(state.execution_props().query_execution_start_time)
+            .build();
         let mut edges = Vec::new();
         for bound in front.bounds() {
-            edges.extend(Edge::new(&bound, params, log)?);
+            edges.extend(Edge::new(&bound, params, log, &simplify)?);
         }
         Ok(FrontRun {
             edges,
