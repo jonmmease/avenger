@@ -1,6 +1,7 @@
-//! The built-in table `avenger.events`: its columns, the state before any event, the warning of
-//! a query that doesn't run incrementally, and the fields of the marks that a statement names in
-//! the struct columns `keys` and `inverted` and of the facets that it names in `facet`, over a
+//! The built-in table `avenger.events`: its columns, the state before any event, the outcome of
+//! each read and the warnings of a query that doesn't run on the fast path, and the fields of
+//! the marks that a statement names in the struct columns `keys` and `inverted` and of the
+//! facets that it names in `facet`, over a
 //! log whose rows a test writes, also of a mark or a facet that a statement below the read
 //! defines, and the values of the variables that it names in `value`.
 
@@ -108,38 +109,619 @@ async fn before_any_event_a_table_has_no_row_and_a_value_is_null() {
     assert_eq!(values(&table(script).await), ["0"]);
 }
 
-#[test]
-fn a_query_that_does_not_run_incrementally_has_a_warning_at_its_read() {
-    // A window function before the front.
-    let found = warnings(
-        "FROM avenger.events\n\
-         |> EXTEND ROW_NUMBER() OVER (ORDER BY seq) AS n\n\
-         |> AGGREGATE MAX(n) AS n",
-    );
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "avenger.events");
+/// The place of `range` in `text`, as `2:4`: its line and its column, from 1.
+fn place(text: &str, range: avenger_sql_syntax::TextRange) -> String {
+    let before = &text[..usize::from(range.start())];
+    let line = before.matches('\n').count() + 1;
+    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    format!("{line}:{column}")
+}
+
+/// The warnings of the events of `text`: the code of each, its place, and the text there.
+fn event_warnings(text: &str) -> Vec<(&'static str, String, String)> {
+    let analysis = pass::analysis(text);
     assert!(
-        found[0].1.starts_with(
-            "A query of this read of avenger.events does not run incrementally, so it reads every event again at each frame of events: "
+        analysis.diagnostics.is_empty(),
+        "{text}: {:?}",
+        analysis.diagnostics
+    );
+    (analysis.warnings.iter())
+        .filter_map(|warning| {
+            let avenger_sql::analysis::DiagnosticCode::Events(code) = warning.code? else {
+                return None;
+            };
+            let range = std::ops::Range::<usize>::from(warning.range);
+            Some((code, place(text, warning.range), text[range].to_string()))
+        })
+        .collect()
+}
+
+/// The line of each read of the events of `text`, after its place.
+fn event_lines(text: &str) -> Vec<String> {
+    let analysis = pass::analysis(text);
+    (analysis.event_outcomes.iter())
+        .map(|read| {
+            let line = read.line(|range| place(text, range));
+            format!("{}: {line}", place(text, read.range))
+        })
+        .collect()
+}
+
+const PRESSES: &str = "MATCH_RECOGNIZE(ORDER BY seq MEASURES MIN(seq) AS began PATTERN (press up) DEFINE press AS type = 'mouse_down', up AS type = 'mouse_up')";
+
+#[test]
+fn a_query_that_does_not_run_incrementally_has_a_warning_at_the_operator_of_its_cause() {
+    // A window function before the front: the warning states the cause and the effect, and
+    // its help the correction.
+    let text = "FROM avenger.events\n\
+                |> EXTEND LAG(px) OVER (ORDER BY seq) AS last\n\
+                |> AGGREGATE MAX(last) AS last";
+    let analysis = pass::analysis(text);
+    assert_eq!(analysis.warnings.len(), 1, "{:?}", analysis.warnings);
+    let warning = &analysis.warnings[0];
+    assert_eq!(place(text, warning.range), "2:4");
+    assert_eq!(
+        warning.message,
+        "This window reads every row of avenger.events, so the query does not run incrementally: each frame of events reads every event again"
+    );
+    assert_eq!(
+        warning.help.as_deref(),
+        Some("For the row before or after, use PREV or NEXT in a MATCH_RECOGNIZE ordered by seq. A window over the result of a front runs incrementally.")
+    );
+    assert_eq!(
+        warning.code,
+        Some(avenger_sql::analysis::DiagnosticCode::Events("window"))
+    );
+    assert_eq!(event_lines(text), ["1:6: batch: window at 2:4"]);
+
+    // Each kind of reason stands at the operator that causes it, or at the read where no one
+    // operator of the text does.
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "FROM avenger.events |> WHERE type = 'click' |> SELECT seq",
+            "no-front",
+            "avenger.events",
         ),
-        "{found:?}"
+        (
+            "FROM avenger.events |> ORDER BY seq DESC",
+            "order-without-limit",
+            "avenger.events",
+        ),
+        (
+            "FROM avenger.events |> ORDER BY ts DESC |> LIMIT 3",
+            "order-key",
+            "LIMIT 3",
+        ),
+        (
+            "DECLARE n INT64;\nSET n = (FROM avenger.events |> AGGREGATE COUNT(*));\nFROM avenger.events |> ORDER BY seq DESC |> LIMIT n",
+            "limit-not-literal",
+            "LIMIT n",
+        ),
+        (
+            "FROM avenger.events |> AGGREGATE ANY_VALUE(type HAVING MAX px) AS t",
+            "window",
+            "AGGREGATE ANY_VALUE(type HAVING MAX px) AS t",
+        ),
+        (
+            "FROM avenger.events AS e\n|> JOIN t ON t.x = e.seq\n|> AGGREGATE COUNT(*) AS n",
+            "join",
+            "JOIN t ON t.x = e.seq",
+        ),
+        (
+            "FROM avenger.events |> UNION ALL (FROM avenger.events) |> AGGREGATE COUNT(*) AS n",
+            "set-operation",
+            "UNION ALL (FROM avenger.events)",
+        ),
+        (
+            "FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY ROLLUP(type, button)",
+            "grouping-sets",
+            "AGGREGATE COUNT(*) AS n GROUP BY ROLLUP(type, button)",
+        ),
+        (
+            "FROM avenger.events |> CALL impute(type, [button], seq, value => 0)",
+            "table-function",
+            "CALL impute(type, [button], seq, value => 0)",
+        ),
+        (
+            "FROM avenger.events |> WHERE seq > (FROM t |> AGGREGATE MAX(x)) |> AGGREGATE COUNT(*) AS n",
+            "stage-subquery",
+            "WHERE seq > (FROM t |> AGGREGATE MAX(x))",
+        ),
+        (
+            "FROM avenger.events |> AGGREGATE COUNTIF(seq > (FROM t |> AGGREGATE MAX(x))) AS n",
+            "front-subquery",
+            "AGGREGATE COUNTIF(seq > (FROM t |> AGGREGATE MAX(x))) AS n",
+        ),
+        (
+            "FROM avenger.events |> AGGREGATE MAX(ts) AS last |> SELECT CURRENT_TIMESTAMP() AS now, last",
+            "changing-function",
+            "SELECT CURRENT_TIMESTAMP() AS now, last",
+        ),
+        (
+            "FROM t |> SELECT (FROM avenger.events |> WHERE seq > t.x |> AGGREGATE COUNT(*)) AS n",
+            "correlated-read",
+            "avenger.events",
+        ),
+        (
+            "DECLARE brush SELECTION;\nFROM avenger.events |> WHERE brush |> AGGREGATE COUNT(*) AS n",
+            "selection-state",
+            "avenger.events",
+        ),
+        (
+            "FROM avenger.events |> MATCH_RECOGNIZE(ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a+) DEFINE a AS type = 'click')",
+            "match-order",
+            "MATCH_RECOGNIZE(ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a+) DEFINE a AS type = 'click')",
+        ),
+        ("FROM avenger.events |> LIMIT 5", "operator", "LIMIT 5"),
+        // The value of a variable, at the operator of its subquery.
+        (
+            "DECLARE n INT64;\nSET n = (FROM avenger.events |> EXTEND LAG(seq) OVER (ORDER BY seq) AS last |> AGGREGATE MAX(last));\nFROM one_row |> SELECT n",
+            "window",
+            "EXTEND LAG(seq) OVER (ORDER BY seq) AS last",
+        ),
+        // A chart of two marks reads the rows of the events at two places.
+        (
+            "FROM avenger.events\n|> AGGREGATE layer(mark_symbol(x => MAX(px), y => MAX(py)), mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(type))) AS chart",
+            "shared-input",
+            "AGGREGATE layer(mark_symbol(x => MAX(px), y => MAX(py)), mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(type))) AS chart",
+        ),
+    ];
+    for (text, code, at) in cases {
+        let found = event_warnings(text);
+        let found: Vec<(&str, &str)> = (found.iter())
+            .map(|(code, _, at)| (*code, at.as_str()))
+            .collect();
+        assert_eq!(found, [(*code, *at)], "{text}");
+        let analysis = pass::analysis(text);
+        let help = analysis.warnings[0].help.as_deref();
+        assert!(help.is_some_and(|help| !help.is_empty()), "{text}");
+    }
+    // The message names the selection and the function as the script writes them.
+    let analysis = pass::analysis(cases[13].0);
+    assert!(
+        analysis.warnings[0]
+            .message
+            .contains("`brush`, the state of a selection"),
+        "{:?}",
+        analysis.warnings
     );
-    // A join of the events before the front.
-    let found = warnings(
-        "FROM avenger.events AS e\n\
-         |> JOIN t ON t.x = e.seq\n\
-         |> AGGREGATE COUNT(*) AS n",
+}
+
+#[test]
+fn a_count_of_a_constant_bounds_a_front_and_a_value_that_changes_does_not() {
+    // The plan that runs holds the default of a variable that nothing sets as a literal.
+    let constant =
+        "DECLARE n INT64 DEFAULT 2;\nFROM avenger.events |> ORDER BY seq DESC |> LIMIT n";
+    assert_eq!(event_warnings(constant), []);
+    assert_eq!(
+        event_lines(constant),
+        ["2:6: fast: ORDER BY ... LIMIT front"]
     );
+    // A `SET` of a constant is a constant too.
+    let set =
+        "DECLARE n INT64;\nSET n = 1 + 1;\nFROM avenger.events |> ORDER BY seq DESC |> LIMIT n";
+    assert_eq!(event_warnings(set), []);
+    // The value of a widget changes when a reader moves it.
+    let widget = "DECLARE n INT64 DEFAULT 2;\n\
+                  IMPORT MODULE avenger.controls.*;\n\
+                  FROM one_row |> AGGREGATE slider(&n, domain => [1, 9], step => 1) AS chart;\n\
+                  FROM avenger.events |> ORDER BY seq DESC |> LIMIT n";
+    let found = event_warnings(widget);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "avenger.events");
-    // The value of a variable, at the read of its subquery.
-    let found = warnings(
-        "DECLARE n INT64;\n\
-         SET n = (FROM avenger.events |> EXTEND LAG(seq) OVER (ORDER BY seq) AS last |> AGGREGATE MAX(last));\n\
-         FROM one_row |> SELECT n",
+    assert_eq!(
+        (found[0].0, found[0].2.as_str()),
+        ("limit-not-literal", "LIMIT n")
     );
+    // So does a value that reads the value of a widget.
+    let derived = "DECLARE n INT64 DEFAULT 2;\n\
+                   DECLARE twice INT64;\n\
+                   IMPORT MODULE avenger.controls.*;\n\
+                   FROM one_row |> AGGREGATE slider(&n, domain => [1, 9], step => 1) AS chart;\n\
+                   SET twice = 2 * n;\n\
+                   FROM avenger.events |> ORDER BY seq DESC |> LIMIT twice";
+    let found = event_warnings(derived);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "avenger.events");
+    assert_eq!(found[0].0, "limit-not-literal");
+}
+
+#[test]
+fn a_read_with_a_front_at_a_cost_that_grows_has_a_warning_of_its_hazard() {
+    let counted = "DECLARE n INT64;\nSET n = (FROM avenger.events |> AGGREGATE COUNT(*));\n";
+    let cases: Vec<(String, &str, &str, &str)> = vec![
+        (
+            format!("{counted}FROM avenger.events |> {PRESSES} |> ORDER BY began DESC |> LIMIT n"),
+            "latest-missed",
+            "LIMIT n",
+            "3:6: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all",
+        ),
+        (
+            "FROM avenger.events\n|> MATCH_RECOGNIZE(ORDER BY seq MEASURES MIN(seq) AS began PATTERN (a b) DEFINE a AS mark_id = 'track', b AS type = 'mouse_up')\n|> ORDER BY began DESC |> LIMIT 1".to_string(),
+            "match-per-frequent-event",
+            "MATCH_RECOGNIZE(ORDER BY seq MEASURES MIN(seq) AS began PATTERN (a b) DEFINE a AS mark_id = 'track', b AS type = 'mouse_up')",
+            "1:6: grows: MATCH_RECOGNIZE front, the rest keeps the latest match, a match for each pointer move",
+        ),
+        (
+            "FROM avenger.events |> MATCH_RECOGNIZE(ORDER BY seq MEASURES MIN(seq) AS began PATTERN (press move+) DEFINE press AS type = 'mouse_down', move AS TRUE)".to_string(),
+            "match-never-settles",
+            "MATCH_RECOGNIZE(ORDER BY seq MEASURES MIN(seq) AS began PATTERN (press move+) DEFINE press AS type = 'mouse_down', move AS TRUE)",
+            "1:6: grows: MATCH_RECOGNIZE front, keeps every match, a match that no row closes",
+        ),
+        (
+            format!("{counted}FROM avenger.events |> WHERE seq <= n - 10 |> AGGREGATE COUNT(*) AS before"),
+            "front-reads-variable",
+            "avenger.events",
+            "3:6: grows: AGGREGATE front, reads `n`, builds again for each new value",
+        ),
+        (
+            "FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY seq".to_string(),
+            "group-per-event",
+            "AGGREGATE COUNT(*) AS n GROUP BY seq",
+            "1:6: grows: AGGREGATE front by seq, a group for each event",
+        ),
+        (
+            "DECLARE detail BOOL DEFAULT TRUE;\nFROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY type |> IF detail THEN (|> WHERE n > 1) ELSE ()".to_string(),
+            "rest-plans-each-frame",
+            "IF detail THEN (|> WHERE n > 1) ELSE ()",
+            "2:6: grows: AGGREGATE front by type, the rest plans again at each frame",
+        ),
+    ];
+    for (text, code, at, line) in &cases {
+        let found = event_warnings(text);
+        let found: Vec<(&str, &str)> = (found.iter())
+            .map(|(code, _, at)| (*code, at.as_str()))
+            .collect();
+        assert_eq!(found, [(*code, *at)], "{text}");
+        let lines = event_lines(text);
+        assert_eq!(lines.last().map(String::as_str), Some(*line), "{text}");
+        let analysis = pass::analysis(text);
+        let help = analysis.warnings[0].help.as_deref();
+        assert!(help.is_some_and(|help| !help.is_empty()), "{text}");
+    }
+    // The message names the variable as the script writes it.
+    let analysis = pass::analysis(&cases[3].0);
+    assert!(
+        analysis.warnings[0]
+            .message
+            .contains("reads `n`, which a statement over the events"),
+        "{:?}",
+        analysis.warnings
+    );
+    // A value that a widget sets changes when a reader moves the widget, so a front that reads
+    // it has no warning.
+    let widget = "DECLARE edge INT64 DEFAULT 2;\n\
+                  IMPORT MODULE avenger.controls.*;\n\
+                  FROM one_row |> AGGREGATE slider(&edge, domain => [1, 9], step => 1) AS chart;\n\
+                  FROM avenger.events |> WHERE seq > edge |> AGGREGATE COUNT(*) AS n";
+    assert_eq!(event_warnings(widget), []);
+    assert_eq!(
+        event_lines(widget),
+        ["4:6: fast: AGGREGATE front, reads `edge` as a bound"]
+    );
+}
+
+#[test]
+fn a_front_reads_a_changing_variable_as_a_lower_bound_without_a_warning() {
+    // The latest ten events: each new count builds the front from the events at the end.
+    let counted = "DECLARE n INT64;\nSET n = (FROM avenger.events |> AGGREGATE COUNT(*));\n";
+    let latest = format!(
+        "{counted}FROM avenger.events |> WHERE seq > n - 10 |> AGGREGATE COUNT(*) AS latest"
+    );
+    assert_eq!(event_warnings(&latest), []);
+    assert_eq!(
+        event_lines(&latest).last().map(String::as_str),
+        Some("3:6: fast: AGGREGATE front, reads `n` as a bound")
+    );
+    // The events since a time that a statement over the events sets, beside a condition on
+    // another column and a variable of a widget in it.
+    let since = "DECLARE since TIMESTAMP;\n\
+                 DECLARE low FLOAT64 DEFAULT 0;\n\
+                 IMPORT MODULE avenger.controls.*;\n\
+                 FROM one_row |> AGGREGATE slider(&low, domain => [0, 9], step => 1) AS chart;\n\
+                 SET since = (FROM avenger.events |> WHERE type = 'key_down' |> AGGREGATE MAX(ts));\n\
+                 FROM avenger.events |> WHERE px > low AND ts >= since |> AGGREGATE COUNT(*) AS n";
+    assert_eq!(event_warnings(since), []);
+    assert_eq!(
+        event_lines(since).last().map(String::as_str),
+        Some("6:6: fast: AGGREGATE front, reads `low`, reads `since` as a bound")
+    );
+    // A variable that each frame sets builds the front at each frame, as a bound too, and so
+    // does a variable that a `SET` gives its value.
+    let moment = "DECLARE moment TIMESTAMP;\n\
+                  SET moment = current_timestamp() OPTIONS (every = 'frame');\n";
+    let recent =
+        format!("{moment}FROM avenger.events |> WHERE ts >= moment - INTERVAL 1 SECOND |> AGGREGATE COUNT(*) AS n");
+    let found = event_warnings(&recent);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0].0, found[0].2.as_str()),
+        ("front-builds-each-frame", "avenger.events")
+    );
+    assert_eq!(
+        event_lines(&recent),
+        ["3:6: grows: AGGREGATE front, reads `moment` as a bound, builds again at each frame"]
+    );
+    let analysis = pass::analysis(&recent);
+    assert!(
+        analysis.warnings[0]
+            .message
+            .contains("reads `moment`, which a statement sets at each frame"),
+        "{:?}",
+        analysis.warnings
+    );
+    let derived = format!(
+        "DECLARE start TIMESTAMP;\n{moment}SET start = moment - INTERVAL 1 SECOND;\n\
+         FROM avenger.events |> WHERE ts >= start |> AGGREGATE COUNT(*) AS n"
+    );
+    let found = event_warnings(&derived);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "front-builds-each-frame");
+    // A variable derived from an `every = 'frame'` temp table (or its `avenger.previous.*` view)
+    // also emits `front-builds-each-frame`.
+    for source in ["frame_clock", "avenger.previous.frame_clock"] {
+        let from_table = format!(
+            "DECLARE start TIMESTAMP;\n\
+             CREATE TEMP TABLE frame_clock (ts TIMESTAMP) OPTIONS (every = 'frame') AS \
+             (FROM UNNEST([1]) |> SELECT current_timestamp() AS ts);\n\
+             SET start = (FROM {source} |> SELECT ts);\n\
+             FROM avenger.events |> WHERE ts >= start |> AGGREGATE COUNT(*) AS n"
+        );
+        let found = event_warnings(&from_table);
+        assert_eq!(found.len(), 1, "{source}: {found:?}");
+        assert_eq!(found[0].0, "front-builds-each-frame", "{source}");
+    }
+    // Two lower-bound variables pluralize as `reads ... as bounds`.
+    let two_bounds = "\
+        DECLARE lo INT64 DEFAULT 1;\n\
+        DECLARE since TIMESTAMP DEFAULT TIMESTAMP '2026-01-01 00:00:00+00';\n\
+        FROM avenger.events |> WHERE seq >= lo AND ts >= since |> AGGREGATE COUNT(*) AS n";
+    assert_eq!(event_warnings(two_bounds), []);
+    assert_eq!(
+        event_lines(two_bounds),
+        ["3:6: fast: AGGREGATE front, reads `lo` and `since` as bounds"]
+    );
+    // A period of a second builds the front once a second.
+    let slow = moment.replace("'frame'", "1000");
+    let slow =
+        format!("{slow}FROM avenger.events |> WHERE ts >= moment - INTERVAL 1 SECOND |> AGGREGATE COUNT(*) AS n");
+    assert_eq!(event_warnings(&slow), []);
+    // A count of rows that follows a variable of each frame is no constant.
+    let count = "DECLARE tick INT64 DEFAULT 0;\n\
+                 DECLARE most INT64;\n\
+                 SET tick = tick + 1 OPTIONS (every = 'frame');\n\
+                 SET most = 1 + MOD(tick, 3);\n\
+                 FROM avenger.events |> ORDER BY seq DESC |> LIMIT most";
+    let found = event_warnings(count);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "limit-not-literal");
+}
+
+#[test]
+fn each_read_of_the_events_has_its_outcome() {
+    // The fronts of the reads that run incrementally.
+    for (text, line) in [
+        (
+            "FROM avenger.events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n GROUP BY button, key",
+            "1:6: fast: AGGREGATE front by button, key",
+        ),
+        (
+            "FROM avenger.events |> SELECT type, button |> DISTINCT",
+            "1:6: fast: DISTINCT front",
+        ),
+        (
+            "FROM avenger.events |> ORDER BY seq DESC |> LIMIT 1",
+            "1:6: fast: ORDER BY ... LIMIT front",
+        ),
+    ] {
+        assert_eq!(event_lines(text), [line], "{text}");
+    }
+    let presses =
+        format!("FROM avenger.events |> WHERE type IN ('mouse_down', 'mouse_up') |> {PRESSES}");
+    assert_eq!(
+        event_lines(&presses),
+        ["1:6: fast: MATCH_RECOGNIZE front, keeps every match"]
+    );
+    assert_eq!(
+        event_lines(&format!("{presses} |> ORDER BY began DESC |> LIMIT 1")),
+        ["1:6: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
+    );
+    // A temporary table gives its order and its limit to each read of it, so the reads of
+    // the latest match are equal, and another reduction of the events stands beside them.
+    let latest = format!(
+        "CREATE TEMP TABLE press AS ({presses} |> ORDER BY began DESC |> LIMIT 1);\n\
+         FROM press |> CROSS JOIN (FROM press |> SELECT began AS other)\n\
+         |> CROSS JOIN (FROM avenger.events |> AGGREGATE COUNT(*) AS n);\n\
+         FROM press |> SELECT began"
+    );
+    assert_eq!(event_warnings(&latest), []);
+    assert_eq!(
+        event_lines(&latest),
+        [
+            "1:34: fast: MATCH_RECOGNIZE front, the rest keeps the latest match",
+            "3:21: fast: AGGREGATE front"
+        ]
+    );
+    // A table of every match that two reads limit to counts that differ gives each read its own
+    // `Latest` consumer, so the front keeps only the latest matches with no warning.
+    let differ = format!(
+        "CREATE TEMP TABLE press AS ({presses});\n\
+         FROM press |> ORDER BY began DESC |> LIMIT 1\n\
+         |> CROSS JOIN (FROM press |> ORDER BY began DESC |> LIMIT 2 |> SELECT began AS other)"
+    );
+    assert_eq!(event_warnings(&differ), []);
+    assert_eq!(
+        event_lines(&differ),
+        ["1:34: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
+    );
+    // An ineligible non-literal LIMIT alongside an eligible LIMIT still emits `latest-missed` and
+    // keeps every match.
+    let non_literal = format!(
+        "DECLARE k INT64 DEFAULT 2;\n\
+         SET k = (FROM avenger.events |> AGGREGATE COUNT(*));\n\
+         CREATE TEMP TABLE press AS ({presses});\n\
+         FROM press |> ORDER BY began DESC |> LIMIT 1\n\
+         |> CROSS JOIN (FROM press |> ORDER BY began DESC |> LIMIT k |> SELECT began AS other)"
+    );
+    let found = event_warnings(&non_literal);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "latest-missed");
+    assert_eq!(
+        event_lines(&non_literal)[1],
+        "3:34: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all"
+    );
+
+    // Changing parameter read inside `Latest` stages appears in `EventRead::variables` and emits
+    // a `front-reads-variable` warning.
+    let latest_var = format!(
+        "DECLARE edge INT64 DEFAULT 0;\n\
+         SET edge = (FROM avenger.events |> AGGREGATE COUNT(*));\n\
+         {presses} |> WHERE began > edge |> ORDER BY began DESC |> LIMIT 1"
+    );
+    let analysis = pass::analysis(&latest_var);
+    let reads = &analysis.event_outcomes;
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    assert_eq!(reads[1].variables, ["edge"]);
+    let warnings = event_warnings(&latest_var);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].0, "front-reads-variable");
+    assert!(
+        analysis
+            .warnings
+            .iter()
+            .any(|d| d.message.contains("`edge`")),
+        "{:?}",
+        analysis.warnings
+    );
+
+    // Two reasons of one query, each at its operator, and each read with its own.
+    let two = "FROM avenger.events |> EXTEND LAG(seq) OVER (ORDER BY seq) AS last |> AGGREGATE MAX(last) AS m\n\
+               |> CROSS JOIN (FROM avenger.events |> ORDER BY ts |> LIMIT 1 |> SELECT type)";
+    let found = event_warnings(two);
+    let found: Vec<(&str, &str)> = (found.iter())
+        .map(|(code, at, _)| (*code, at.as_str()))
+        .collect();
+    assert_eq!(found, [("window", "1:24"), ("order-key", "2:54")]);
+    assert_eq!(
+        event_lines(two),
+        [
+            "1:6: batch: window at 1:24",
+            "2:21: batch: order-key at 2:54"
+        ]
+    );
+
+    // A read with a front in a query that another read keeps from the fast path: one
+    // warning, at the cause, and the line of each read names it.
+    let other = "FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY type\n\
+                 |> CROSS JOIN (FROM avenger.events |> EXTEND LAG(seq) OVER (ORDER BY seq) AS last |> AGGREGATE MAX(last) AS m)";
+    assert_eq!(event_warnings(other).len(), 1);
+    assert_eq!(
+        event_lines(other),
+        ["1:6: batch: window at 2:39", "2:21: batch: window at 2:39"]
+    );
+
+    // A temporary table is part of each statement that reads it: its read has the worst
+    // outcome of those statements.
+    let table = "CREATE TEMP TABLE counts AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY type);\n\
+                 FROM counts |> WHERE n > 1;\n";
+    assert_eq!(event_lines(table), ["1:35: fast: AGGREGATE front by type"]);
+    let read_twice =
+        format!("{table}FROM counts |> CROSS JOIN (FROM avenger.events |> SELECT seq)");
+    assert_eq!(
+        event_lines(&read_twice),
+        ["1:35: batch: join at 3:16", "3:33: batch: join at 3:16"]
+    );
+    assert_eq!(event_warnings(&read_twice).len(), 1);
+
+    // A read in a body stands at its call, with the prefix of the call.
+    let body = "CREATE TEMP FUNCTION counted() AS ((FROM avenger.events |> AGGREGATE COUNT(*)));\n\
+                FROM one_row |> SELECT counted() AS n";
+    assert_eq!(
+        event_lines(body),
+        ["2:24: fast: In counted: AGGREGATE front"]
+    );
+
+    // A read of `avenger.previous.<var>` inside a front inherits its schedule (`Param::EachFrame`
+    // for `every = 'frame'`): as a lower bound it emits `front-builds-each-frame`, and elsewhere
+    // it emits `front-reads-variable`.
+    let prev_bound = "DECLARE since INT64 DEFAULT 0;\n\
+        SET since = COALESCE((FROM avenger.events |> WHERE seq > avenger.previous.since |> AGGREGATE MAX(seq)), 0) OPTIONS (every = 'frame');\n\
+        FROM one_row |> SELECT since";
+    let prev_warns = event_warnings(prev_bound);
+    assert_eq!(prev_warns.len(), 1, "{prev_warns:?}");
+    assert_eq!(prev_warns[0].0, "front-builds-each-frame");
+
+    let prev_non_bound = "DECLARE kind STRING DEFAULT '';\n\
+        SET kind = COALESCE((FROM avenger.events |> WHERE type = avenger.previous.kind |> AGGREGATE ANY_VALUE(type)), '') OPTIONS (every = 'frame');\n\
+        FROM one_row |> SELECT kind";
+    let prev_non_bound_warns = event_warnings(prev_non_bound);
+    assert_eq!(prev_non_bound_warns.len(), 1, "{prev_non_bound_warns:?}");
+    assert_eq!(prev_non_bound_warns[0].0, "front-reads-variable");
+
+    // A `layer(...)` (`SharedNode`) over a `latest` MATCH_RECOGNIZE LIMIT is inlined and `fast`.
+    let layer_over_latest = "FROM avenger.events |> WHERE type IN ('mouse_down', 'mouse_up')\n\
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES MAX(seq) AS last, ANY_VALUE(type) AS ty PATTERN (a b) DEFINE a AS type = 'mouse_down', b AS type = 'mouse_up')\n\
+        |> ORDER BY last DESC |> LIMIT 1\n\
+        |> AGGREGATE layer(mark_text(text => ty), mark_symbol(x => last, y => last)) AS chart";
+    assert_eq!(event_warnings(layer_over_latest), []);
+    assert_eq!(
+        event_lines(layer_over_latest),
+        ["1:6: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
+    );
+
+    // A query with one uncorrelated read and one correlated read warns only at the correlated read.
+    let mixed_corr = "FROM avenger.events |> AGGREGATE COUNT(*) AS total\n\
+        |> CROSS JOIN (FROM t |> SELECT (FROM avenger.events |> WHERE seq > t.x |> AGGREGATE COUNT(*)) AS n)";
+    let corr_warns = event_warnings(mixed_corr);
+    assert_eq!(corr_warns.len(), 1, "{corr_warns:?}");
+    assert_eq!(corr_warns[0].0, "correlated-read");
+    assert_eq!(
+        event_lines(mixed_corr),
+        [
+            "1:6: batch: correlated-read at 2:39",
+            "2:39: batch: correlated-read at 2:39",
+        ]
+    );
+
+    // Merging a `Grows` plan and a `Batch` plan on the same temp table does not leak hazards into
+    // the `Batch` read's causes.
+    let mixed_temp = "CREATE TEMP TABLE by_seq AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY seq);\n\
+        FROM by_seq |> WHERE n > 0;\n\
+        FROM by_seq |> CROSS JOIN (FROM avenger.events |> SELECT seq AS s)";
+    let analysis = pass::analysis(mixed_temp);
+    assert_eq!(
+        analysis.event_outcomes[0].outcome,
+        avenger_sql::analysis::EventOutcome::Batch
+    );
+    assert!(
+        analysis.event_outcomes[0]
+            .causes
+            .iter()
+            .all(|cause| cause.class != avenger_sql::analysis::EventCauseClass::Hazard),
+        "{:?}",
+        analysis.event_outcomes[0].causes
+    );
+
+    // A constant `DECLARE` parameter in LIMIT matches baked runtime (`fast`).
+    let const_param_limit = "DECLARE n INT64 DEFAULT 2;\n\
+        FROM avenger.events |> ORDER BY seq DESC |> LIMIT n";
+    assert_eq!(event_warnings(const_param_limit), []);
+    assert_eq!(
+        event_lines(const_param_limit),
+        ["2:6: fast: ORDER BY ... LIMIT front"]
+    );
+
+    // A read of the events since the last tick has no outcome.
+    let new = "DECLARE clicks INT64 DEFAULT 0;\n\
+               SET clicks = clicks + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) OPTIONS (every = 100);\n\
+               FROM one_row |> SELECT clicks";
+    let analysis = pass::analysis(new);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    assert_eq!(analysis.event_reads.len(), 1);
+    assert_eq!(analysis.event_outcomes, []);
+    assert_eq!(analysis.warnings, []);
 }
 
 #[test]

@@ -1,0 +1,21 @@
+quarto-events/charts/stdlib_demo.av.sql
+  54:15: events: fast: In crosshair: MATCH_RECOGNIZE front, the rest keeps the latest match
+  56:9: events: fast: In playback: MATCH_RECOGNIZE front, keeps every match
+  graph of 1 queries, reads the events: true
+quarto-events/reports/events.av.qmd
+  55:14: events: fast: ORDER BY ... LIMIT front
+  110:10: events: fast: ORDER BY ... LIMIT front
+  144:10: events: fast: MATCH_RECOGNIZE front, the rest keeps the latest match
+  197:9: events: fast: In value_slider: MATCH_RECOGNIZE front, keeps every match
+  232:5: events: fast: In range_stepper: In knob: MATCH_RECOGNIZE front, keeps every match
+  233:5: events: fast: In stepper: In knob: MATCH_RECOGNIZE front, keeps every match
+  423:19: events: fast: In box_annotator: ORDER BY ... LIMIT front
+  450:10: events: fast: MATCH_RECOGNIZE front, keeps every match
+  528:10: events: fast: MATCH_RECOGNIZE front, keeps every match
+  666:10: events: fast: MATCH_RECOGNIZE front, the rest keeps the latest match
+  738:10: events: fast: AGGREGATE front, reads `since` as a bound
+  graph of 13 queries, reads the events: true
+counts
+  reads: fast 13
+  reasons: none
+  hazards: none

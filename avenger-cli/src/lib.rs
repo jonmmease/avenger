@@ -65,6 +65,11 @@ enum Command {
         /// runs.
         #[arg(long)]
         run: bool,
+        /// Also list each read of `avenger.events` with how it runs at each frame of events:
+        /// `fast` with the front that keeps its state, `grows` with the cost that grows, or
+        /// `batch` with the causes for which it reads every event again.
+        #[arg(long)]
+        events: bool,
     },
     /// Serve the Language Server Protocol on standard input and standard output, for an editor.
     Lsp,
@@ -372,7 +377,9 @@ pub fn main() -> ExitCode {
         }
     };
     let result = match cli.command {
-        Command::Check { paths, run } => runtime.block_on(check::run(&paths, run, &output)),
+        Command::Check { paths, run, events } => {
+            runtime.block_on(check::run(&paths, run, events, &output))
+        }
         Command::Fmt { paths, check } => runtime.block_on(fmt::run(&paths, check, &output)),
         Command::Render {
             target,

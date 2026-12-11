@@ -99,7 +99,17 @@ impl Document {
                     typed(name, ty.as_ref().map(googlesql_name))
                 )
             }
-            Definition::Table { names } => self.table_read_hover(names, offset)?,
+            Definition::Table { names } => {
+                let mut markdown = self.table_read_hover(names, offset)?;
+                // How a read of the events that this text writes runs, frame by frame.
+                let read = (self.analysis().into_iter())
+                    .flat_map(|analysis| &analysis.event_outcomes)
+                    .find(|read| read.prefix.is_empty() && read.range.contains_range(name.range));
+                if let Some(read) = read {
+                    markdown.push_str(&format!("\n\n**Events:** {}", read.summary()));
+                }
+                markdown
+            }
             Definition::Query { name, definition } => {
                 let columns = (definition.and_then(|range| self.query_columns(&root, range)))
                     .map(|output| format!("\n\nA query of the columns:\n\n{}", columns(output)))

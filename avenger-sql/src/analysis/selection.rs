@@ -47,6 +47,18 @@ pub fn placeholder(name: &str) -> String {
 /// The prefix of the name of the placeholder of a selection's state.
 const PLACEHOLDER: &str = "__sel_";
 
+/// Whether `name`, the name of a placeholder without its `$`, is that of the state of a
+/// selection, as [`placeholder`] names it.
+pub(super) fn is_placeholder(name: &str) -> bool {
+    name.starts_with(PLACEHOLDER)
+}
+
+/// The name of the selection of the placeholder `id`, without its `$`, or `None` for a
+/// placeholder of another kind.
+pub(super) fn placeholder_name(id: &str) -> Option<&str> {
+    id.strip_prefix(PLACEHOLDER)
+}
+
 /// The names of the selections whose states `plan` reads, by the placeholders of its `selected`
 /// calls.
 pub(super) fn reads(

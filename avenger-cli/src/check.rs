@@ -1,6 +1,8 @@
 //! `avenger check`: the errors and warnings of the selected files. A project loads as an editor
 //! loads it, so the data scripts run and their tables have their schemas, and each file has the
-//! diagnostics of its analysis, the project's, and the loader's. A stylesheet has the errors of
+//! diagnostics of its analysis, the project's, and the loader's. With `--events`, each read of
+//! `avenger.events` of a chart script or a cell has a line that tells how it runs frame by frame
+//! of events. A stylesheet has the errors of
 //! the load of the entry stylesheet. Each `{avenger-sql}` cell of a Quarto document is a chart
 //! script of the document's project, whose diagnostics are at their places in the document. With
 //! `--run`, each chart script and cell without errors runs too. A loose script, module, or cell
@@ -10,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library, ScriptError};
-use avenger_sql_language::{Diagnostic, Document, Role as TextRole, Severity as LanguageSeverity};
+use avenger_sql_language::{
+    Code, Diagnostic, Document, Role as TextRole, Severity as LanguageSeverity,
+};
 use avenger_sql_project::{
     qmd::{is_document, Cell, Qmd},
     Analysis, ChartError, Loader, Part, ProjectStylesheet, Role, MODULE_SUFFIX,
@@ -20,7 +24,7 @@ use datafusion::{common::DataFusionError, prelude::SessionContext};
 use crate::{
     files::{select, ProjectSelection},
     render::{cell_aim, Pick},
-    report::{Output, Report, Severity},
+    report::{EventCause, EventRead, Output, Range, Report, Severity},
     Status,
 };
 
@@ -32,28 +36,76 @@ pub(crate) fn same(offset: usize) -> usize {
     offset
 }
 
-/// Checks the files of `paths`, and runs the charts when `run`.
-pub async fn run(paths: &[PathBuf], run: bool, output: &Output) -> Result<Status, String> {
+/// Checks the files of `paths`, runs the charts when `run`, and lists the reads of
+/// `avenger.events` when `events`.
+pub async fn run(
+    paths: &[PathBuf],
+    run: bool,
+    events: bool,
+    output: &Output,
+) -> Result<Status, String> {
     let selection = select(paths).await?;
     let mut reports = Vec::new();
+    let mut reads = Vec::new();
     for project in &selection.projects {
-        reports.extend(check_project(project, run).await?);
+        reports.extend(check_project(project, run, &mut reads).await?);
     }
     for path in &selection.loose {
-        reports.extend(check_loose(path)?);
+        reports.extend(check_loose(path, &mut reads)?);
     }
     let failed = reports
         .iter()
         .any(|report| report.severity == Severity::Error);
-    output.diagnostics(reports);
+    output.check(reports, reads, events);
     Ok(match failed {
         true => Status::Failed,
         false => Status::Ok,
     })
 }
 
-/// The reports of the selected files of a project, after its load.
-async fn check_project(project: &ProjectSelection, run: bool) -> Result<Vec<Report>, String> {
+/// The reads of `avenger.events` of `document`, at their places in `file`.
+fn event_reads(document: &Document, file: &File) -> Vec<EventRead> {
+    let range = |range: avenger_sql_syntax::TextRange| {
+        let bytes = (
+            (file.place)(usize::from(range.start())),
+            (file.place)(usize::from(range.end())),
+        );
+        Range::at(file.text, bytes)
+    };
+    let place = |at: avenger_sql_syntax::TextRange| {
+        let start = range(at).start;
+        format!("{}:{}", start.line, start.column)
+    };
+    (document.analysis().into_iter())
+        .flat_map(|analysis| &analysis.event_outcomes)
+        .map(|read| EventRead {
+            path: file.path.to_path_buf(),
+            range: range(read.range),
+            outcome: read.outcome.name(),
+            front: read.front.as_ref().map(|front| front.name()),
+            variables: read.variables.clone(),
+            bounds: read.bounds.clone(),
+            causes: (read.causes.iter())
+                .map(|cause| EventCause {
+                    code: cause.code,
+                    class: cause.class.name(),
+                    range: range(cause.range),
+                    message: cause.message.clone(),
+                    help: cause.help.clone(),
+                })
+                .collect(),
+            text: read.line(place),
+        })
+        .collect()
+}
+
+/// The reports of the selected files of a project, after its load, with the reads of
+/// `avenger.events` of its chart scripts and its documents added to `reads`.
+async fn check_project(
+    project: &ProjectSelection,
+    run: bool,
+    reads: &mut Vec<EventRead>,
+) -> Result<Vec<Report>, String> {
     let files = &project.files;
     let error = |error: &dyn std::fmt::Display| format!("{}: {error}", project.root.display());
     let mut analysis = Analysis::new(files).await.map_err(|e| error(&e))?;
@@ -87,6 +139,7 @@ async fn check_project(project: &ProjectSelection, run: bool) -> Result<Vec<Repo
                     place: &same,
                     first_line: None,
                 };
+                reads.extend(event_reads(document, &file));
                 reports.extend(check_text(&analysis, &loader, path, text, chart, &file).await);
             }
             Role::Document => {
@@ -101,6 +154,9 @@ async fn check_project(project: &ProjectSelection, run: bool) -> Result<Vec<Repo
                     first_line: None,
                 };
                 let text = &document.script.text;
+                if let Some(cells) = analysis.project().document(path) {
+                    reads.extend(event_reads(cells, &script));
+                }
                 let checked = check_text(&analysis, &loader, path, text, false, &script).await;
                 let errors = (checked.iter()).any(|report| report.severity == Severity::Error);
                 reports.extend(checked);
@@ -284,8 +340,13 @@ fn language_report(file: &File, diagnostic: &Diagnostic) -> Report {
         (file.place)(usize::from(range.end())),
     );
     let message = diagnostic.message.clone();
+    let code = match diagnostic.code {
+        Some(Code::Events(kind)) => Some(kind),
+        Some(Code::Syntax(_)) | None => None,
+    };
     Report::at(file.path, file.text, bytes, severity, message, source)
         .with_help(diagnostic.help.clone())
+        .with_code(code)
 }
 
 /// The errors of a run of the part `part` of the chart script at `path`, with `text`, in `file`:
@@ -339,8 +400,8 @@ pub(crate) fn failure_reports(error: &DataFusionError, file: &File<'_>) -> Vec<R
 
 /// The reports of the loose script, module, or document at `path`, which analyzes alone: a
 /// script or a cell as a chart script and a module as a module, with no tables but the ones that
-/// it defines.
-fn check_loose(path: &Path) -> Result<Vec<Report>, String> {
+/// it defines. Its reads of `avenger.events` are added to `reads`.
+fn check_loose(path: &Path, reads: &mut Vec<EventRead>) -> Result<Vec<Report>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let name = path.to_string_lossy();
     if is_document(&name) {
@@ -359,6 +420,7 @@ fn check_loose(path: &Path) -> Result<Vec<Report>, String> {
             Arc::new(Library::new()),
             Options::default(),
         );
+        reads.extend(event_reads(&script, &file));
         let mut reports = loose_reports(&script, &file);
         reports.extend(option_reports(&document, path));
         return Ok(reports);
@@ -380,6 +442,7 @@ fn check_loose(path: &Path) -> Result<Vec<Report>, String> {
         Arc::new(Library::new()),
         Options::default(),
     );
+    reads.extend(event_reads(&document, &file));
     Ok(loose_reports(&document, &file))
 }
 

@@ -115,10 +115,22 @@ pub struct Diagnostic {
     pub help: Option<String>,
     pub severity: Severity,
     pub source: Source,
-    /// The code of an error of the syntax. An error of the analysis has none.
-    pub code: Option<DiagnosticCode>,
+    /// The code of an error of the syntax or of a warning of a read of the events. Another
+    /// diagnostic has none.
+    pub code: Option<Code>,
     /// The edits that fix the error, which an editor offers as code actions.
     pub fixes: Vec<Fix>,
+}
+
+/// The kind of a diagnostic, for a host that handles a kind itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Code {
+    /// An error of the syntax.
+    Syntax(DiagnosticCode),
+    /// A warning of a read of `avenger.events` that does not run incrementally, or that runs
+    /// incrementally at a cost that grows, with the name of the kind of its cause, as `window`
+    /// or `group-per-event`.
+    Events(&'static str),
 }
 
 /// Whether a diagnostic is an error, or a warning of a text that works here and can fail
@@ -495,7 +507,7 @@ impl Document {
                 help: diagnostic.help.clone(),
                 severity: Severity::Error,
                 source: Source::Syntax,
-                code: Some(diagnostic.code),
+                code: Some(Code::Syntax(diagnostic.code)),
                 fixes: diagnostic.fixes.clone(),
             })
             .collect();
@@ -519,10 +531,15 @@ impl Document {
             diagnostics.extend((analysis.warnings.iter()).map(|warning| Diagnostic {
                 range: warning.range,
                 message: warning.message.clone(),
-                help: None,
+                help: warning.help.clone(),
                 severity: Severity::Warning,
                 source: Source::Analysis,
-                code: None,
+                code: match warning.code {
+                    Some(avenger_sql::analysis::DiagnosticCode::Events(kind)) => {
+                        Some(Code::Events(kind))
+                    }
+                    _ => None,
+                },
                 fixes: Vec::new(),
             }));
         }

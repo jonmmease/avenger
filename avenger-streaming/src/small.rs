@@ -7,6 +7,11 @@
 
 use datafusion::execution::{SessionState, SessionStateBuilder};
 
+/// The rules of DataFusion's physical optimizer that push dynamic filters between operators.
+/// Any session that caches physical plans across runs must skip these rules so no operator holds
+/// a dynamic filter populated by an earlier run.
+pub const DYNAMIC_FILTER_RULES: [&str; 2] = ["FilterPushdown", "FilterPushdown(Post)"];
+
 /// The rules of DataFusion's physical optimizer, by their names, that the session of small plans
 /// runs without. Each one moves a projection, a filter, a limit, or a sort towards the sources,
 /// answers an aggregate from the statistics of a source, or changes how many rows an operator
@@ -32,6 +37,20 @@ pub const SKIPPED_RULES: [&str; 12] = [
     "PushdownSort",
     "FilterPushdown(Post)",
 ];
+
+/// `state` as the session of reusable plans: preserves `state`'s `target_partitions` and every
+/// physical optimizer rule except [`DYNAMIC_FILTER_RULES`], so physical plans over large tables
+/// in memory can still run in parallel with projection pushdown, join buffering, top-N windowing,
+/// and limit pushdown while remaining safe to reset and reuse across runs.
+pub fn reusable_state(state: &SessionState) -> SessionState {
+    let rules = (state.physical_optimizers().iter())
+        .filter(|rule| !DYNAMIC_FILTER_RULES.contains(&rule.name()))
+        .cloned()
+        .collect();
+    SessionStateBuilder::new_from_existing(state.clone())
+        .with_physical_optimizer_rules(rules)
+        .build()
+}
 
 /// `state` as the session of small plans: with one partition, and with its physical optimizer
 /// without the rules [`SKIPPED_RULES`].
@@ -84,5 +103,32 @@ mod tests {
                 "SanityCheckPlan",
             ]
         );
+    }
+
+    /// `reusable_state` keeps `target_partitions` and every physical optimizer rule except the
+    /// two dynamic-filter pushdown phases.
+    #[test]
+    fn the_session_of_reusable_plans_keeps_partitions_and_other_rules() {
+        let mut state = SessionContext::new().state();
+        state.config_mut().options_mut().execution.target_partitions = 4;
+        let reusable = reusable_state(&state);
+        assert_eq!(reusable.config().target_partitions(), 4);
+        let names: Vec<String> = reusable
+            .physical_optimizers()
+            .iter()
+            .map(|r| r.name().to_string())
+            .collect();
+        for skipped in DYNAMIC_FILTER_RULES {
+            assert!(!names.iter().any(|n| n == skipped), "{skipped}");
+        }
+        for kept in [
+            "ProjectionPushdown",
+            "HashJoinBuffering",
+            "WindowTopN",
+            "LimitPushdown",
+            "PushdownSort",
+        ] {
+            assert!(names.iter().any(|n| n == kept), "{kept}");
+        }
     }
 }

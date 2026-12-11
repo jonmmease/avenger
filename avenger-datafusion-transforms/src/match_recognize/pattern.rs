@@ -10,6 +10,8 @@
 //! instruction once at each row, `(() | a)*` takes the rows of `a`, and `(() | a)+`, `(a??)?` and
 //! `(() | a){0,3}` match no rows, as in GoogleSQL.
 
+use std::collections::BTreeSet;
+
 /// An anchor of a pattern, which matches no rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Anchor {
@@ -115,6 +117,179 @@ impl Pattern {
         }
         if grouped {
             out.push(')');
+        }
+    }
+
+    /// Whether the pattern matches without a row, as `()`, `a*` and `a? b?` do.
+    pub fn matches_empty(&self) -> bool {
+        match self {
+            Pattern::Empty | Pattern::Anchor(_) => true,
+            Pattern::Variable(_) => false,
+            Pattern::Concat(parts) => parts.iter().all(Pattern::matches_empty),
+            Pattern::Alternation(parts) => parts.iter().any(Pattern::matches_empty),
+            Pattern::Repeat { body, min, max, .. } => {
+                *min == 0 || *max == Some(0) || body.matches_empty()
+            }
+        }
+    }
+
+    /// Whether the pattern matches without a row at an arbitrary row of a partition, so neither
+    /// `^` nor `$` satisfies it.
+    pub fn matches_empty_unanchored(&self) -> bool {
+        match self {
+            Pattern::Empty => true,
+            Pattern::Anchor(_) | Pattern::Variable(_) => false,
+            Pattern::Concat(parts) => parts.iter().all(Pattern::matches_empty_unanchored),
+            Pattern::Alternation(parts) => parts.iter().any(Pattern::matches_empty_unanchored),
+            Pattern::Repeat { body, min, max, .. } => {
+                *min == 0 || *max == Some(0) || body.matches_empty_unanchored()
+            }
+        }
+    }
+
+    /// The variables that can match the first row of a match, in the order of their indexes:
+    /// `a` and `b` of `a? b c`.
+    pub fn first_variables(&self) -> Vec<usize> {
+        let mut variables = BTreeSet::new();
+        self.firsts(&mut variables, true);
+        variables.into_iter().collect()
+    }
+
+    /// The variables that can match the first row of a match starting at an arbitrary row of a
+    /// partition (excluding branches gated by `^` or `$`), in the order of their indexes.
+    pub fn first_variables_unanchored(&self) -> Vec<usize> {
+        let mut variables = BTreeSet::new();
+        self.firsts(&mut variables, false);
+        variables.into_iter().collect()
+    }
+
+    fn firsts(&self, out: &mut BTreeSet<usize>, anchored: bool) {
+        match self {
+            Pattern::Empty | Pattern::Anchor(_) => {}
+            Pattern::Variable(variable) => {
+                out.insert(*variable);
+            }
+            Pattern::Concat(parts) => {
+                for part in parts {
+                    part.firsts(out, anchored);
+                    let empty = match anchored {
+                        true => part.matches_empty(),
+                        false => part.matches_empty_unanchored(),
+                    };
+                    if !empty {
+                        break;
+                    }
+                }
+            }
+            Pattern::Alternation(parts) => {
+                parts.iter().for_each(|part| part.firsts(out, anchored));
+            }
+            Pattern::Repeat { body, max, .. } => {
+                if *max != Some(0) {
+                    body.firsts(out, anchored);
+                }
+            }
+        }
+    }
+
+    /// The variables `a` of the greedy repetitions without a most (`a*`, `a+`, `a{n,}`, and
+    /// alternations such as `(a | b)*`) in which a match can end, in the order of their indexes:
+    /// `b` of `a b+` and of `a b* c?`. While rows meet the condition of such a variable, the
+    /// match takes them, so only a row that does not meet it tells where the match ends.
+    pub fn open_ends(&self) -> Vec<usize> {
+        let mut variables = BTreeSet::new();
+        self.lasts(&mut variables);
+        variables.into_iter().collect()
+    }
+
+    /// The variables `a` that can match one row of any greedy repetition without a most anywhere
+    /// in the pattern, in the order of their indexes: `b` of `a b+` and of `a b+ c`, and `b`
+    /// and `c` of `a (b | c)* d`. When every row meets such a variable, the greedy repetition
+    /// keeps a live match attempt past any following variable to the end of the partition.
+    pub fn unbounded_repeats(&self) -> Vec<usize> {
+        let mut variables = BTreeSet::new();
+        self.collect_unbounded_repeats(&mut variables);
+        variables.into_iter().collect()
+    }
+
+    fn lasts(&self, out: &mut BTreeSet<usize>) {
+        match self {
+            Pattern::Empty | Pattern::Anchor(_) | Pattern::Variable(_) => {}
+            Pattern::Concat(parts) => {
+                for part in parts.iter().rev() {
+                    part.lasts(out);
+                    if !part.matches_empty() {
+                        break;
+                    }
+                }
+            }
+            Pattern::Alternation(parts) => parts.iter().for_each(|part| part.lasts(out)),
+            Pattern::Repeat {
+                body, max, greedy, ..
+            } => {
+                if *max == Some(0) {
+                    return;
+                }
+                if max.is_none() && *greedy {
+                    body.single_step_variables(out);
+                }
+                body.lasts(out);
+            }
+        }
+    }
+
+    fn collect_unbounded_repeats(&self, out: &mut BTreeSet<usize>) {
+        match self {
+            Pattern::Empty | Pattern::Anchor(_) | Pattern::Variable(_) => {}
+            Pattern::Concat(parts) | Pattern::Alternation(parts) => {
+                parts
+                    .iter()
+                    .for_each(|part| part.collect_unbounded_repeats(out));
+            }
+            Pattern::Repeat {
+                body, max, greedy, ..
+            } => {
+                if *max == Some(0) {
+                    return;
+                }
+                if max.is_none() && *greedy {
+                    body.single_step_variables(out);
+                }
+                body.collect_unbounded_repeats(out);
+            }
+        }
+    }
+
+    /// Variables `v` for which a single row meeting `v` satisfies `self`.
+    fn single_step_variables(&self, out: &mut BTreeSet<usize>) {
+        match self {
+            Pattern::Empty | Pattern::Anchor(_) => {}
+            Pattern::Variable(variable) => {
+                out.insert(*variable);
+            }
+            Pattern::Alternation(parts) => {
+                parts
+                    .iter()
+                    .for_each(|part| part.single_step_variables(out));
+            }
+            Pattern::Concat(parts) => {
+                let non_empty: Vec<usize> = (parts.iter().enumerate())
+                    .filter(|(_, part)| !part.matches_empty())
+                    .map(|(index, _)| index)
+                    .collect();
+                match non_empty.as_slice() {
+                    [] => parts
+                        .iter()
+                        .for_each(|part| part.single_step_variables(out)),
+                    [only] => parts[*only].single_step_variables(out),
+                    _ => {}
+                }
+            }
+            Pattern::Repeat { body, min, max, .. } => {
+                if *max != Some(0) && *min <= 1 {
+                    body.single_step_variables(out);
+                }
+            }
         }
     }
 

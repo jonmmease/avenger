@@ -2614,7 +2614,7 @@ FROM host
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
     assert!(graph.reads_events());
-    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    assert_eq!(graph.batch_plans(), []);
     let mut charts = vec![run().await];
     assert_eq!(first_chart(&graph).await, charts[0]);
     // The log holds the id of the instance's mark qualified by the instance.
@@ -2709,7 +2709,7 @@ FROM one_row
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    assert_eq!(graph.batch_plans(), []);
     let counts = |bytes: Vec<u8>| {
         let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
         let text = (chart.tables().iter())
@@ -2769,7 +2769,7 @@ FROM events
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, text).await.unwrap()];
     let graph = ChartQuery::chart_graph_of(&queries).unwrap();
-    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    assert_eq!(graph.batch_plans(), []);
     let label = |bytes: Vec<u8>| {
         let chart = avenger_chart::Chart::from_bytes(bytes).unwrap();
         let text = (chart.tables().iter())
@@ -3168,7 +3168,7 @@ async fn a_live_graph_follows_the_frames_of_the_events() {
         let queries = [project.run_chart(CHART, text).await.unwrap()];
         let graph = ChartQuery::chart_graph_of(&queries).unwrap();
         assert!(graph.reads_events(), "{text}");
-        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{text}");
+        assert_eq!(graph.batch_plans(), [], "{text}");
         let mut charts = vec![run().await];
         assert_eq!(first_chart(&graph).await, charts[0], "{text}");
         for frame in clicks(&["a", "b", "b", "c", "a"]) {
@@ -3235,7 +3235,7 @@ async fn the_file_of_a_graph_follows_the_frames_of_the_events() {
     let session = avenger_sql::bake::baked_session().unwrap();
     let file = ChartGraph::decode(&encoded.bytes, &session.state()).unwrap();
     assert!(file.reads_events());
-    assert_eq!(file.batch_plans(), Vec::<String>::new());
+    assert_eq!(file.batch_plans(), []);
     assert_eq!(charts(&file).await, first);
 
     // The live graph of the document in a project without an event.
@@ -3704,7 +3704,7 @@ async fn a_scheduled_set_reads_the_events_of_its_tick() {
     }
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
         assert!(graph.reads_events(), "{kind}");
-        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{kind}");
+        assert_eq!(graph.batch_plans(), [], "{kind}");
         assert!(first_chart(graph).await == charts[0], "{kind}");
         assert!(!tick(graph, 0).await, "{kind}");
         // Two clicks: the statement does not run for their frames.
@@ -3987,7 +3987,7 @@ async fn a_scheduled_set_that_reads_its_own_rows_runs_at_its_ticks_only() {
         charts.push(chart_with(&project, text, &[("n", n)]).await);
     }
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
-        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{kind}");
+        assert_eq!(graph.batch_plans(), [], "{kind}");
         // The start runs the statement, which counts no row, and writes the first.
         for _ in 0..2 {
             assert!(first_chart(graph).await == charts[0], "{kind}");
@@ -4401,7 +4401,7 @@ async fn a_query_that_reads_the_events_and_a_table_with_a_schedule_follows_both(
     let (_root, project) = one_partition().await;
     let queries = [project.run_chart(CHART, &text).await.unwrap()];
     for (kind, graph) in three_graphs(&queries).await.iter().enumerate() {
-        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{kind}");
+        assert_eq!(graph.batch_plans(), [], "{kind}");
         assert_eq!(first_rows(graph).await, table(header, &["0,0"]), "{kind}");
         assert!(!tick(graph, 0).await, "{kind}");
         for frame in clicks(&["a"]) {
@@ -5349,6 +5349,44 @@ async fn the_thumb_of_a_slider_shades_for_the_pointer_and_rings_for_the_keyboard
         assert_eq!(
             slider_field(&chart, "ring", "ring_opacity"),
             ring,
+            "frame {index}"
+        );
+    }
+    assert_eq!(graph.fallbacks(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_press_that_a_drag_of_a_slider_does_not_take_ends_the_drag_and_keeps_its_value() {
+    use avenger_chart::events::types;
+    let graph = slider_graph("step => 1, domain => [0.0, 10.0]").await;
+    let mut events = SliderEvents::new([0.0, 10.0]);
+    // A press of another button, away from the slider.
+    let mut elsewhere = events.event(types::MOUSE_DOWN);
+    elsewhere.button = Some("right".to_string());
+    let steps = [
+        (vec![events.press(3.0, "thumb")], 3.0, "#dbdee6"),
+        (vec![elsewhere], 3.0, "#f7f7fa"),
+        (vec![events.move_to(7.0)], 3.0, "#f7f7fa"),
+        (vec![events.press(5.0, "track")], 5.0, "#dbdee6"),
+        // A press on the slider with no release of the press before it starts a drag of its own.
+        (vec![events.press(8.0, "track")], 8.0, "#dbdee6"),
+        (vec![events.move_to(6.0)], 6.0, "#dbdee6"),
+        (vec![events.release(6.0)], 6.0, "#f7f7fa"),
+    ];
+    for (index, (frame, at, shade)) in steps.into_iter().enumerate() {
+        graph
+            .push(avenger_chart::events::frame(&frame))
+            .await
+            .unwrap();
+        let chart = first_chart(&graph).await;
+        assert_eq!(
+            slider_field(&chart, "thumb", "thumb_at"),
+            format!("{at:?}"),
+            "frame {index}"
+        );
+        assert_eq!(
+            slider_field(&chart, "thumb", "shade"),
+            shade,
             "frame {index}"
         );
     }

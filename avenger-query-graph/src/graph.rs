@@ -12,7 +12,7 @@ use avenger_selection_datafusion::{
     preaggregate::{prepare, Focus, Strategy},
     SelectionRead,
 };
-use avenger_streaming::small::small_state;
+use avenger_streaming::small::{reusable_state, small_state};
 use datafusion::{
     catalog::TableProvider,
     common::{
@@ -62,6 +62,10 @@ pub(crate) struct GraphInner {
     /// `state` as the session of small plans, which plans the nodes that read at most a batch
     /// of rows.
     pub small: SessionState,
+    /// `state` as the session of reusable plans, which plans the nodes over tables in memory with
+    /// more than a batch of rows (keeping `target_partitions` and every physical optimizer rule
+    /// except dynamic-filter pushdown).
+    pub reusable: SessionState,
     pub settings: u64,
     /// Whether every scan is a node of its own, as the bake of a chart graph needs: a baked graph
     /// has no source, so it keeps the rows of each scan as a result.
@@ -176,6 +180,7 @@ impl QueryGraph {
                 settings: settings_hash(state),
                 state: state.clone(),
                 small: small_state(state),
+                reusable: reusable_state(state),
                 cut_scans,
                 plans,
                 direct,
@@ -294,7 +299,7 @@ impl QueryGraph {
             }
         }
         (all.iter())
-            .flat_map(|nodes| nodes.nodes.iter().filter_map(|node| node.plans.fell_back()))
+            .flat_map(|nodes| nodes.nodes.iter().flat_map(|node| node.plans.fallbacks()))
             .collect()
     }
 

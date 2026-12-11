@@ -37,6 +37,13 @@ use datafusion::{
 };
 use tokio::sync::watch;
 
+/// The plans of a graph that run in batch, each with its reasons.
+fn batch_plans(graph: &ChartGraph) -> Vec<String> {
+    (graph.batch_plans().iter())
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// The queries of the fronts: ungrouped and grouped aggregates, and `ORDER BY ... LIMIT`.
 const QUERIES: &[&str] = &[
     // Ungrouped aggregates over every event, with NULL, NaN and the infinities.
@@ -144,7 +151,7 @@ async fn the_charts_have_the_batch_rows_after_every_frame() {
             let plan = plan(query, &log);
             let graph = charts(&ctx, &store(), &log, vec![plan.clone()]);
             assert!(graph.reads_events());
-            assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{query}");
+            assert_eq!(graph.batch_plans(), [], "{query}");
             let mut previous = batch_rows(&plan, None).await;
             assert_eq!(
                 chart_rows(&graph).await[0],
@@ -187,6 +194,14 @@ async fn a_changed_variable_rebuilds_the_front_or_runs_the_rest_again() {
             ScalarValue::Float64(Some(380.0)),
             ScalarValue::Float64(Some(420.0)),
         ),
+        // The stages read the variable as a lower bound of the time of the events, so its
+        // change replays the events of the batches of the log at and after it.
+        (
+            "FROM events |> WHERE ts >= @since |> AGGREGATE COUNT(*) AS n, MIN(seq) AS first, MAX(seq) AS last",
+            "since",
+            ScalarValue::TimestampMicrosecond(Some(5_000_000), Some("UTC".into())),
+            ScalarValue::TimestampMicrosecond(Some(25_000_000), Some("UTC".into())),
+        ),
         // The stages after MATCH_RECOGNIZE read the variable, before the latest match.
         (
             "FROM events |> WHERE type IN ('pointerdown', 'pointermove', 'pointerup') |> MATCH_RECOGNIZE(ORDER BY seq MEASURES COUNT(mv.x) AS moves, MAX(seq) AS last_seq PATTERN (dn mv* up?) DEFINE dn AS type = 'pointerdown', mv AS type = 'pointermove', up AS type = 'pointerup') |> WHERE moves >= @least |> ORDER BY last_seq DESC |> LIMIT 1",
@@ -227,7 +242,7 @@ async fn a_changed_variable_rebuilds_the_front_or_runs_the_rest_again() {
         let graph = charts(&ctx, &store(), &log, vec![plan.clone()])
             .with_variables(vec![variable], Vec::new())
             .unwrap();
-        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{query}");
+        assert_eq!(graph.batch_plans(), [], "{query}");
         // The graph tells that the chart follows the variable, also where only a front reads it.
         assert_eq!(graph.variable_reads(), BTreeSet::from([name.to_string()]));
         let mut results = HashSet::new();
@@ -257,8 +272,8 @@ async fn a_plan_that_doesnt_split_runs_over_the_log_after_each_frame() {
     let plan = plan(query, &log);
     let graph = charts(&ctx, &store(), &log, vec![plan.clone()]);
     assert_eq!(
-        graph.batch_plans(),
-        ["the chart 0: a window over events, which reads every row, as a window function or HAVING MAX does"]
+        batch_plans(&graph),
+        ["the chart 0: This window reads every row of avenger.events, so the query does not run incrementally: each frame of events reads every event again"]
     );
     let mut changes = 0;
     for frame in frames(300, 2) {
@@ -422,7 +437,7 @@ async fn an_event_that_a_front_fails_on_fails_each_run_after_it() {
     // A click divides by zero, as its batch plan does over every event from then on.
     let query = "FROM events |> SELECT IF(type = 'click', DIV(1, 0 * CAST(inside AS INT64)), 1) AS one |> AGGREGATE SUM(one) AS total";
     let graph = charts(&ctx, &store(), &log, vec![plan(query, &log)]);
-    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    assert_eq!(graph.batch_plans(), []);
     graph.push(event("pointermove")).await.unwrap();
     assert_eq!(chart_rows(&graph).await[0], ["1"]);
     // The push tells the host to run, and the run has the error.
@@ -501,7 +516,7 @@ async fn the_file_of_a_graph_follows_the_frames_as_the_live_graph_does() {
         let empty = batch_rows(&batch, None).await;
         for (name, graph) in [("baked", &baked), ("decoded", &decoded)] {
             assert!(graph.is_baked() && graph.reads_events(), "{query}, {name}");
-            assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{query}, {name}");
+            assert_eq!(graph.batch_plans(), [], "{query}, {name}");
             assert_eq!(
                 chart_rows(graph).await[0],
                 empty,
@@ -556,7 +571,7 @@ async fn a_baked_graph_holds_a_log_only_for_the_plans_that_read_the_events() {
     let encoded = baked.encode().await.unwrap();
     assert_eq!(encoded.warnings, Vec::<String>::new());
     let decoded = ChartGraph::decode(&encoded.bytes, &session).unwrap();
-    assert_eq!(decoded.batch_plans(), graph.batch_plans());
+    assert_eq!(batch_plans(&decoded), batch_plans(&graph));
     assert_eq!(chart_rows(&decoded).await[0], ["null"]);
     assert!(decoded.push(event("click")).await.unwrap());
     assert!(decoded.push(event("click")).await.unwrap());
@@ -660,5 +675,69 @@ async fn a_change_of_a_variable_while_a_run_computes_leaves_no_result_of_the_row
     assert_eq!(
         rows(&run(420.0).await.unwrap().unwrap()[0]),
         want(420.0).await
+    );
+}
+
+/// `ChartGraph::fallbacks()` surfaces fallbacks recorded inside its streaming `Fronts`, not just
+/// its `QueryGraph` rest plans.
+#[tokio::test(flavor = "multi_thread")]
+async fn chart_graph_fallbacks_includes_streaming_front_fallbacks() {
+    use datafusion::{
+        common::{config::ConfigOptions, DataFusionError, Result},
+        execution::session_state::SessionStateBuilder,
+        physical_optimizer::PhysicalOptimizerRule,
+        physical_plan::ExecutionPlan,
+        prelude::SessionContext,
+    };
+
+    #[derive(Debug)]
+    struct RejectLiveExec;
+
+    impl PhysicalOptimizerRule for RejectLiveExec {
+        fn optimize(
+            &self,
+            plan: Arc<dyn ExecutionPlan>,
+            _config: &ConfigOptions,
+        ) -> Result<Arc<dyn ExecutionPlan>> {
+            let mut found = false;
+            let _ = datafusion::common::tree_node::TreeNode::apply(&plan, |node| {
+                if node.name() == "LiveExec" {
+                    found = true;
+                }
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+            });
+            if found {
+                return Err(DataFusionError::Plan(
+                    "injected LiveExec failure for fallback observability test".into(),
+                ));
+            }
+            Ok(plan)
+        }
+        fn name(&self) -> &str {
+            "reject_live_exec"
+        }
+        fn schema_check(&self) -> bool {
+            false
+        }
+    }
+
+    let base_ctx = context();
+    let state = SessionStateBuilder::new_from_existing(base_ctx.state())
+        .with_physical_optimizer_rule(Arc::new(RejectLiveExec))
+        .build();
+    let ctx = SessionContext::new_with_state(state);
+    let log = log();
+    let query = "FROM events |> WHERE x > 0 |> AGGREGATE COUNT(*) AS n";
+    let p = plan(query, &log);
+    let graph = charts(&ctx, &store(), &log, vec![p.clone()]);
+    graph.push(event("click")).await.unwrap();
+    assert_eq!(chart_rows(&graph).await[0], batch_rows(&p, None).await);
+
+    let fallbacks = graph.fallbacks();
+    assert!(
+        fallbacks
+            .iter()
+            .any(|msg| msg.contains("injected LiveExec failure")),
+        "expected front fallback in ChartGraph::fallbacks(), got {fallbacks:?}"
     );
 }

@@ -172,6 +172,19 @@ pub fn statement_placeholder(name: &str, index: usize) -> String {
 /// tick began.
 const PREVIOUS: &str = "__prev_";
 
+/// The name of the variable of the placeholder `id`, without its `$`, as its `DECLARE` writes
+/// it, or `None` for a placeholder of another kind.
+pub(super) fn placeholder_variable(id: &str) -> Option<&str> {
+    if let Some(name) = id
+        .strip_prefix(VARIABLE)
+        .or_else(|| id.strip_prefix(PREVIOUS))
+    {
+        return Some(name);
+    }
+    let rest = id.strip_prefix(STATEMENT)?;
+    rest.split_once('_').map(|(_, name)| name)
+}
+
 /// The name of the placeholder of the value that the variable `name` with a schedule held when
 /// the latest tick began, as its `DECLARE` writes the name, without its `$`: what
 /// `avenger.previous.name` reads in an expression. Before the first tick, it is the value that
@@ -4330,10 +4343,11 @@ impl Pass<'_> {
             self.diagnostics.len(),
             self.reads.len(),
         );
-        let (event_reads, new_event_reads, new_events) = (
+        let (event_reads, new_event_reads, new_events, event_operators) = (
             self.event_reads.len(),
             self.new_event_reads.len(),
             self.statement_new_events.len(),
+            self.event_operators.len(),
         );
         let result = plan(self);
         // The names of an instance's body stay out of the model, and its checks read them. The
@@ -4364,6 +4378,10 @@ impl Pass<'_> {
         }
         // The reads of the events stand at the call too, and their warnings take the prefix.
         for (_, at, known) in &mut self.event_reads[event_reads..] {
+            *at = range;
+            *known = format!("{prefix}{known}");
+        }
+        for (at, known, _) in &mut self.event_operators[event_operators..] {
             *at = range;
             *known = format!("{prefix}{known}");
         }
