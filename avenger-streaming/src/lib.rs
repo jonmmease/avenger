@@ -22,34 +22,22 @@ mod fronts;
 mod hazards;
 mod log;
 mod matching;
+mod planned;
 pub mod reuse;
 pub mod small;
 pub mod split;
 
-use std::{
-    collections::BTreeSet,
-    sync::{Arc, Mutex},
-};
+use std::collections::BTreeSet;
 
 use datafusion::{
-    arrow::array::RecordBatch,
-    common::{
-        Result,
-        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
-    },
-    datasource::{provider_as_source, source_as_provider},
-    logical_expr::{Expr, LogicalPlan, TableScan},
-    prelude::SessionContext,
-};
-
-use crate::{
-    fronts::Sessions,
-    reuse::{LiveTable, Reusable},
+    common::tree_node::{TreeNode, TreeNodeRecursion},
+    logical_expr::{Expr, LogicalPlan},
 };
 
 pub use fronts::{Fallbacks, Fronts};
 pub use hazards::{FREQUENT_TYPES, Hazard, HazardKind, hazards};
 pub use log::{EventLog, SEQ};
+pub(crate) use planned::{Planned, TemplateCache};
 pub use split::{Class, Kind, Param, Reason, reads_events, split};
 
 /// How the plan of a query over the events runs.
@@ -60,169 +48,6 @@ pub enum Mode {
     /// As its batch plan over the whole log on each frame with events, for the reasons that
     /// [`split`] gives.
     Batch(Vec<Reason>),
-}
-
-/// Runs the physical plan of the optimized `plan`.
-async fn execute(ctx: &SessionContext, plan: &LogicalPlan) -> Result<Vec<RecordBatch>> {
-    let state = ctx.state();
-    let physical = state
-        .query_planner()
-        .create_physical_plan(plan, &state)
-        .await?;
-    datafusion::physical_plan::collect(physical, state.task_ctx()).await
-}
-
-/// Lifecycle of a [`Planned`]'s reusable physical plan.
-enum ReuseState {
-    Unbuilt,
-    Built(Arc<Reusable>),
-    /// Reuse was disabled after a build skip, build failure, or runtime execution fallback.
-    Disabled,
-}
-
-/// An optimized plan of the fronts, over rows that a caller writes into the tables in memory
-/// that it scans before each run. A run over at most a batch of rows runs in the session of
-/// small plans and reuses the plan's physical plan, whose scans read the tables when they
-/// execute. Another run plans at each run.
-pub(crate) struct Planned {
-    plan: LogicalPlan,
-    reusable: Mutex<ReuseState>,
-}
-
-impl Planned {
-    pub(crate) fn new(plan: LogicalPlan) -> Self {
-        Self {
-            plan,
-            reusable: Mutex::new(ReuseState::Unbuilt),
-        }
-    }
-
-    pub(crate) fn plan(&self) -> &LogicalPlan {
-        &self.plan
-    }
-
-    /// The batches of the plan over `rows` rows, in the session that `sessions` gives for them.
-    /// A run plans its own physical plan when another run uses the reusable one.
-    pub(crate) async fn execute(
-        &self,
-        sessions: &Sessions,
-        rows: usize,
-    ) -> Result<Vec<RecordBatch>> {
-        let ctx = sessions.of(rows);
-        if sessions.small(rows) {
-            let current = {
-                let state = self.reusable.lock().unwrap_or_else(|p| p.into_inner());
-                match &*state {
-                    ReuseState::Unbuilt => None,
-                    ReuseState::Built(plan) => Some(Some(plan.clone())),
-                    ReuseState::Disabled => Some(None),
-                }
-            };
-            let built = match current {
-                Some(existing) => existing,
-                None => match reusable_plan(ctx, &self.plan).await {
-                    Ok(Ok(plan)) => {
-                        let mut state = self.reusable.lock().unwrap_or_else(|p| p.into_inner());
-                        match &*state {
-                            ReuseState::Unbuilt => {
-                                *state = ReuseState::Built(plan.clone());
-                                Some(plan)
-                            }
-                            ReuseState::Built(existing) => Some(existing.clone()),
-                            ReuseState::Disabled => None,
-                        }
-                    }
-                    Ok(Err(reason)) => {
-                        let batches = execute(ctx, &self.plan).await?;
-                        let mut state = self.reusable.lock().unwrap_or_else(|p| p.into_inner());
-                        if !matches!(*state, ReuseState::Disabled) {
-                            *state = ReuseState::Disabled;
-                            sessions.fall_back_message(reason);
-                        }
-                        return Ok(batches);
-                    }
-                    Err(error) => {
-                        let batches = execute(ctx, &self.plan).await?;
-                        let mut state = self.reusable.lock().unwrap_or_else(|p| p.into_inner());
-                        if !matches!(*state, ReuseState::Disabled) {
-                            *state = ReuseState::Disabled;
-                            sessions.fall_back(&error);
-                        }
-                        return Ok(batches);
-                    }
-                },
-            };
-            if let Some(using) = built.as_ref().and_then(Reusable::take) {
-                return match using.collect(ctx.task_ctx()).await {
-                    Ok(batches) => Ok(batches),
-                    Err(error) => {
-                        drop(using);
-                        let batches = execute(ctx, &self.plan).await?;
-                        let mut state = self.reusable.lock().unwrap_or_else(|p| p.into_inner());
-                        if !matches!(*state, ReuseState::Disabled) {
-                            *state = ReuseState::Disabled;
-                            sessions.fall_back(&error);
-                        }
-                        Ok(batches)
-                    }
-                };
-            }
-        }
-        execute(ctx, &self.plan).await
-    }
-}
-
-/// The reusable physical plan of `plan` in `ctx`, the session of small plans, with a live scan
-/// of each table in memory, or `Ok(Err(reason))` when the plan is not [`reuse::reusable`] or
-/// scans a non-memory table.
-async fn reusable_plan(
-    ctx: &SessionContext,
-    plan: &LogicalPlan,
-) -> Result<std::result::Result<Arc<Reusable>, String>> {
-    let mut single = None;
-    plan.apply_with_subqueries(|node| {
-        if let Some(operator) = reuse::single_use(node) {
-            single = Some(operator);
-            return Ok(TreeNodeRecursion::Stop);
-        }
-        Ok(TreeNodeRecursion::Continue)
-    })?;
-    if let Some(operator) = single {
-        return Ok(Err(format!(
-            "reusable front plan holds single-use operator: {operator}"
-        )));
-    }
-    let mut other: Option<String> = None;
-    let live = (plan.clone())
-        .transform_up_with_subqueries(|plan| {
-            let LogicalPlan::TableScan(scan) = plan else {
-                return Ok(Transformed::no(plan));
-            };
-            let live = source_as_provider(&scan.source)
-                .ok()
-                .and_then(|table| LiveTable::of(&table));
-            let Some(live) = live else {
-                if other.is_none() {
-                    other = Some(scan.table_name.to_string());
-                }
-                return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
-            };
-            Ok(Transformed::yes(LogicalPlan::TableScan(TableScan {
-                source: provider_as_source(Arc::new(live)),
-                ..scan
-            })))
-        })?
-        .data;
-    if let Some(table) = other {
-        return Ok(Err(format!(
-            "reusable front plan scans non-memory table `{table}`"
-        )));
-    }
-    let state = ctx.state();
-    let physical = (state.query_planner())
-        .create_physical_plan(&live, &state)
-        .await?;
-    Ok(Ok(Reusable::new(physical)))
 }
 
 /// The names of the parameters that `plan` reads, in its subqueries too, without `$`.
@@ -278,7 +103,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::small::small_state;
+    use crate::{fronts::Sessions, reuse::Reusable, small::small_state};
 
     fn test_sessions() -> Sessions {
         let ctx = SessionContext::new();
@@ -424,10 +249,7 @@ mod tests {
             properties: props,
             calls: calls.clone(),
         });
-        let planned = Planned {
-            plan,
-            reusable: Mutex::new(ReuseState::Built(Reusable::new(failing))),
-        };
+        let planned = Planned::with_reusable(plan, Reusable::new(failing));
 
         // First call fails in Reusable::collect, falls back to fresh execute, and records once.
         let batches = planned.execute(&sessions, 1).await.unwrap();

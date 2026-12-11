@@ -105,13 +105,8 @@ impl MatchState {
         params: &Option<ParamValues>,
         props: &ExecutionProps,
     ) -> Result<MatchState> {
-        let bind = |plan: &LogicalPlan| match params {
-            Some(params) => plan.clone().with_param_values(params.clone()),
-            None => Ok(plan.clone()),
-        };
-        let state = sessions.ctx.state();
-        let conditions = state.optimize(&bind(&front.conditions)?)?;
-        let measures = state.optimize(&bind(&front.measures)?)?;
+        let conditions = Planned::from_template(sessions, &front.conditions, None, params)?;
+        let measures = Planned::from_template(sessions, &front.measures, None, params)?;
         let planning = PhysicalPlanningContext::default();
         let partition: Vec<Arc<dyn PhysicalExpr>> = (front.partition.iter())
             .map(|e| create_physical_expr(&bind_params(e, params)?, input, props, &planning))
@@ -146,7 +141,7 @@ impl MatchState {
             back: front.back,
             ahead: front.ahead,
             seq: seq_in(
-                &conditions,
+                conditions.plan(),
                 input.field(input.index_of_column(&front.seq)?).name(),
             )?,
             staged_schema,
@@ -161,8 +156,8 @@ impl MatchState {
             finals: Vec::new(),
             output_schema: Arc::new(front.measures.schema().as_arrow().clone()),
             call: call.clone(),
-            conditions: Planned::new(conditions),
-            measures: Planned::new(measures),
+            conditions,
+            measures,
         })
     }
 

@@ -1,5 +1,5 @@
-//! Reused plans: a node's physical plan in the session of small plans, which each run executes
-//! again with its values and its inputs.
+//! Reused plans: a node's physical plan in the small or reusable session, which each run
+//! executes again with its values and its inputs.
 //!
 //! A reused plan reads each value of a run from a cell, through a call of a function that
 //! returns the cell's value, each cut's result from a slot that the run fills, and each table in
@@ -12,13 +12,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use avenger_streaming::reuse::{LiveTable, Reusable, Reusing};
+use avenger_streaming::reuse::{
+    has_dynamic_filter, Cell, CellFunction, LiveTable, Reusable, Reusing,
+};
 use datafusion::{
-    arrow::{
-        array::RecordBatch,
-        compute::SortOptions,
-        datatypes::{DataType, Field, FieldRef, SchemaRef},
-    },
+    arrow::{array::RecordBatch, compute::SortOptions, datatypes::SchemaRef},
     catalog::{Session, TableProvider},
     common::{
         internal_err,
@@ -30,10 +28,7 @@ use datafusion::{
     datasource::{provider_as_source, source_as_provider, TableType},
     execution::{SendableRecordBatchStream, SessionState, TaskContext},
     logical_expr::{
-        expr::{Placeholder, ScalarFunction},
-        expr_rewriter::NamePreserver,
-        ColumnarValue, Expr, Limit, LogicalPlan, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
-        ScalarUDFImpl, Signature, TableScan, Volatility,
+        expr::Placeholder, expr_rewriter::NamePreserver, Expr, Limit, LogicalPlan, TableScan,
     },
     physical_expr::{
         expressions::Column as PhysicalColumn, EquivalenceProperties, PhysicalExpr,
@@ -53,20 +48,18 @@ use crate::{
     store::lock,
 };
 
-/// The value of a placeholder in a reused plan, which each run writes before it executes the
-/// plan.
-type Cell = Arc<Mutex<ScalarValue>>;
-
 /// The result of a cut in a reused plan, which a run sets while it executes the plan.
 type Slot = Arc<Mutex<Option<Arc<Kept>>>>;
 
 /// Whether the result of a cut is in the order of its rows, and in which order.
 type Order = (bool, Vec<(usize, SortOptions)>);
 
-/// What a reused plan depends on beside its prepared plan: the values of its limits and
-/// offsets, and the order of each result of a cut.
+/// What a reused plan depends on beside its prepared plan: whether it runs in the 1-partition
+/// small session or the multi-partition reusable session, the values of its limits and offsets,
+/// and the order of each result of a cut.
 #[derive(Clone, PartialEq)]
 struct ReuseKey {
+    small: bool,
     limits: Vec<ScalarValue>,
     inputs: Vec<Option<Order>>,
 }
@@ -190,6 +183,7 @@ pub(crate) async fn reused(
     prepared: Prepared,
     results: &[Option<Arc<Kept>>],
     state: &SessionState,
+    small: bool,
 ) -> Result<(Arc<dyn ExecutionPlan>, Vec<RecordBatch>)> {
     let entry = &prepared.entry;
     let reuses = &entry.reuses;
@@ -205,7 +199,11 @@ pub(crate) async fn reused(
     let inputs = (results.iter())
         .map(|kept| (kept.as_ref()).map(|kept| (kept.ordered, kept.ordering.clone())))
         .collect();
-    let key = ReuseKey { limits, inputs };
+    let key = ReuseKey {
+        small,
+        limits,
+        inputs,
+    };
     let usage = match reuses.take(&key) {
         Found::Free(usage) => usage,
         Found::Busy => return fresh(prepared.bind()?, results, state).await,
@@ -334,20 +332,11 @@ async fn build(
                             cell
                         }
                     };
-                    // The field of the value, as a literal of the value has it.
-                    let field = Field::new(&id, value.value.data_type(), true);
-                    let field = match &value.metadata {
-                        Some(metadata) => metadata.add_to_field(field),
-                        None => field,
-                    };
-                    let function = ScalarUDF::new_from_impl(CellFunction {
-                        name: id,
-                        field: Arc::new(field),
+                    Ok(Transformed::yes(CellFunction::expr(
+                        id,
+                        &value.value,
+                        value.metadata.as_ref(),
                         cell,
-                        signature: Signature::nullary(Volatility::Stable),
-                    });
-                    Ok(Transformed::yes(Expr::ScalarFunction(
-                        ScalarFunction::new_udf(Arc::new(function), vec![]),
                     )))
                 })?;
                 Ok(called.update_data(|expr| name.restore(expr)))
@@ -390,60 +379,15 @@ async fn build(
         .query_planner()
         .create_physical_plan(&plan, state)
         .await?;
+    if has_dynamic_filter(&physical) {
+        return internal_err!("reusable physical plan holds a dynamic filter");
+    }
     Ok(Reused {
         key,
         plan: Reusable::new(physical),
         cells,
         slots,
     })
-}
-
-/// A function without arguments that returns the value of its cell, with the field and the
-/// metadata of the value of the run that built the plan. Its volatility is stable,
-/// so the optimizer, which folds only immutable functions, keeps its calls, and no simplifier
-/// runs on the physical plan, so each execution of the plan reads the cell again.
-#[derive(Debug)]
-struct CellFunction {
-    name: String,
-    field: FieldRef,
-    cell: Cell,
-    signature: Signature,
-}
-
-impl PartialEq for CellFunction {
-    fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && Arc::ptr_eq(&self.cell, &other.cell)
-    }
-}
-
-impl Eq for CellFunction {}
-
-impl std::hash::Hash for CellFunction {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
-    }
-}
-
-impl ScalarUDFImpl for CellFunction {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn signature(&self) -> &Signature {
-        &self.signature
-    }
-
-    fn return_type(&self, _: &[DataType]) -> Result<DataType> {
-        Ok(self.field.data_type().clone())
-    }
-
-    fn return_field_from_args(&self, _: ReturnFieldArgs) -> Result<FieldRef> {
-        Ok(self.field.clone())
-    }
-
-    fn invoke_with_args(&self, _: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        Ok(ColumnarValue::Scalar(lock(&self.cell).clone()))
-    }
 }
 
 /// The table of a cut in a reused plan, whose scan reads the result in its slot when it

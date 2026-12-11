@@ -1129,3 +1129,160 @@ async fn mismatched_timezone_timestamp_bound_matches_batch() {
         );
     }
 }
+
+/// A logical optimizer rule that counts optimization runs without modifying the plan.
+#[derive(Debug, Default)]
+struct CountedLogical(AtomicUsize);
+
+impl datafusion::optimizer::OptimizerRule for CountedLogical {
+    fn name(&self) -> &str {
+        "counted_logical"
+    }
+
+    fn rewrite(
+        &self,
+        plan: LogicalPlan,
+        _config: &dyn datafusion::optimizer::OptimizerConfig,
+    ) -> datafusion::common::Result<datafusion::common::tree_node::Transformed<LogicalPlan>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(datafusion::common::tree_node::Transformed::no(plan))
+    }
+}
+
+/// Scalar parameter updates via `set_params` reuse cached logically-optimized and physical plans
+/// across rolling windows, `MATCH_RECOGNIZE` conditions/measures, `Latest` stages/top, typed
+/// `NULL`s, and re-plan cleanly on parameter type changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn set_params_reuses_optimized_and_physical_plans_across_scalar_changes() {
+    let logical = Arc::new(CountedLogical::default());
+    let physical = Arc::new(Counted::default());
+    let state = SessionStateBuilder::new_from_existing(context().state())
+        .with_optimizer_rule(logical.clone())
+        .with_physical_optimizer_rule(physical.clone())
+        .build();
+    let ctx = SessionContext::new_with_state(state);
+
+    // 1. Rolling-window front (`FrontRun::stages`) with many changing `@since` values + typed NULL
+    //    and a type change (`Int64` -> `Float64` -> `Int64`).
+    let log = log();
+    for frame in frames(2_000, 17) {
+        log.append(frame).await.unwrap();
+    }
+    let rolling = common::plan(
+        "FROM events |> WHERE seq > @since |> AGGREGATE COUNT(*) AS n, SUM(x) AS total",
+        &log,
+    );
+    let mut fronts = Fronts::new(&ctx, log.clone(), &rolling, &|_| Param::Value).unwrap();
+    let p = |v: ScalarValue| HashMap::from([("since".to_string(), v)]);
+
+    fronts
+        .set_params(&p(ScalarValue::Int64(Some(100))))
+        .await
+        .unwrap();
+    let want = batch_rows(&ctx, &rolling, bound(&p(ScalarValue::Int64(Some(100))))).await;
+    assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+
+    // Reset counters after warmup; all subsequent Int64 values (including typed NULL) must hit
+    // both the template cache (0 logical optimizations) and the reusable physical plan (0 physical
+    // plans).
+    logical.0.store(0, Ordering::SeqCst);
+    physical.0.store(0, Ordering::SeqCst);
+    for value in [
+        ScalarValue::Int64(Some(250)),
+        ScalarValue::Int64(Some(500)),
+        ScalarValue::Int64(Some(1000)),
+        ScalarValue::Int64(None),
+        ScalarValue::Int64(Some(1500)),
+    ] {
+        let params = p(value.clone());
+        let l_before = logical.0.load(Ordering::SeqCst);
+        let p_before = physical.0.load(Ordering::SeqCst);
+        fronts.set_params(&params).await.unwrap();
+        let l_delta = logical.0.load(Ordering::SeqCst) - l_before;
+        let p_delta = physical.0.load(Ordering::SeqCst) - p_before;
+        assert_eq!(l_delta, 0, "expected 0 logical optimizations for {value:?}");
+        assert_eq!(p_delta, 0, "expected 0 physical plans for {value:?}");
+        let want = batch_rows(&ctx, &rolling, bound(&params)).await;
+        assert_eq!(rest_rows(&ctx, fronts.rest()).await, want, "{value:?}");
+    }
+
+    // Type change (`Float64`) plans once, reuses on second `Float64`, and returning to `Int64`
+    // hits the cached `Int64` entry with 0 optimizations/plans.
+    let l_before = logical.0.load(Ordering::SeqCst);
+    let p_before = physical.0.load(Ordering::SeqCst);
+    fronts
+        .set_params(&p(ScalarValue::Float64(Some(300.5))))
+        .await
+        .unwrap();
+    assert!(logical.0.load(Ordering::SeqCst) > l_before);
+    assert!(physical.0.load(Ordering::SeqCst) > p_before);
+    let want = batch_rows(&ctx, &rolling, bound(&p(ScalarValue::Float64(Some(300.5))))).await;
+    assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+
+    for value in [
+        ScalarValue::Float64(Some(600.5)),
+        ScalarValue::Int64(Some(750)),
+    ] {
+        let params = p(value.clone());
+        let l_before = logical.0.load(Ordering::SeqCst);
+        let p_before = physical.0.load(Ordering::SeqCst);
+        fronts.set_params(&params).await.unwrap();
+        assert_eq!(logical.0.load(Ordering::SeqCst) - l_before, 0, "{value:?}");
+        assert_eq!(physical.0.load(Ordering::SeqCst) - p_before, 0, "{value:?}");
+        let want = batch_rows(&ctx, &rolling, bound(&params)).await;
+        assert_eq!(rest_rows(&ctx, fronts.rest()).await, want, "{value:?}");
+    }
+    assert!(fronts.fallbacks().is_empty(), "{:?}", fronts.fallbacks());
+
+    // 2. `MATCH_RECOGNIZE` (`conditions`, `measures`) + `Latest` (`stages`, `top`) all parameterized.
+    let mr = common::plan(
+        "FROM events \
+         |> MATCH_RECOGNIZE(ORDER BY seq \
+              MEASURES min(seq) AS first, max(seq) + @bonus AS last \
+              PATTERN (down move+ up?) \
+              DEFINE down AS type = 'pointerdown' AND x >= @min_x, \
+                     move AS type = 'pointermove', \
+                     up AS type = 'pointerup') \
+         |> WHERE last - first > @least \
+         |> ORDER BY last DESC |> LIMIT 1 |> SELECT first, last",
+        &log,
+    );
+    let mut fronts = Fronts::new(&ctx, log.clone(), &mr, &|_| Param::Value).unwrap();
+    let mr_params = |min_x: f64, bonus: i64, least: i64| {
+        HashMap::from([
+            ("min_x".to_string(), ScalarValue::Float64(Some(min_x))),
+            ("bonus".to_string(), ScalarValue::Int64(Some(bonus))),
+            ("least".to_string(), ScalarValue::Int64(Some(least))),
+        ])
+    };
+    let p0 = mr_params(0.0, 0, 0);
+    fronts.set_params(&p0).await.unwrap();
+    assert_eq!(
+        rest_rows(&ctx, fronts.rest()).await,
+        batch_rows(&ctx, &mr, bound(&p0)).await
+    );
+
+    logical.0.store(0, Ordering::SeqCst);
+    physical.0.store(0, Ordering::SeqCst);
+    for (min_x, bonus, least) in [(100.0, 10, 2), (200.0, 20, 5), (50.0, 0, 1)] {
+        let params = mr_params(min_x, bonus, least);
+        let l_before = logical.0.load(Ordering::SeqCst);
+        let p_before = physical.0.load(Ordering::SeqCst);
+        fronts.set_params(&params).await.unwrap();
+        assert_eq!(
+            logical.0.load(Ordering::SeqCst) - l_before,
+            0,
+            "MATCH_RECOGNIZE logical re-opt for ({min_x}, {bonus}, {least})"
+        );
+        assert_eq!(
+            physical.0.load(Ordering::SeqCst) - p_before,
+            0,
+            "MATCH_RECOGNIZE physical re-plan for ({min_x}, {bonus}, {least})"
+        );
+        assert_eq!(
+            rest_rows(&ctx, fronts.rest()).await,
+            batch_rows(&ctx, &mr, bound(&params)).await
+        );
+    }
+    assert!(fronts.fallbacks().is_empty(), "{:?}", fronts.fallbacks());
+}

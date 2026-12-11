@@ -373,6 +373,10 @@ struct States {
     /// The state of the graph as the session of small plans, which plans the nodes that read at
     /// most a batch of rows.
     small: SessionState,
+    /// The state of the graph as the session of reusable plans, which plans the nodes over tables
+    /// in memory with more than a batch of rows (preserving `target_partitions` and all rules
+    /// except dynamic-filter pushdown).
+    reusable: SessionState,
 }
 
 impl States {
@@ -382,7 +386,13 @@ impl States {
         session.mark_start_execution();
         let mut small = inner.small.clone();
         *small.execution_props_mut() = session.execution_props().clone();
-        Arc::new(Self { session, small })
+        let mut reusable = inner.reusable.clone();
+        *reusable.execution_props_mut() = session.execution_props().clone();
+        Arc::new(Self {
+            session,
+            small,
+            reusable,
+        })
     }
 }
 
@@ -450,14 +460,13 @@ async fn compute(
         .map(|present| present.then(|| computed.next().expect("a result for each cut")))
         .collect();
     let started = Instant::now();
-    // A node that reads at most the rows of one batch of the session, from its results and
-    // from the tables in memory that it scans, is a small plan. It computes with one partition
-    // and without the rules of the physical optimizer that pay over many rows: the partitions
-    // and those rules cost such a node more than they give it. Its result is then in the order
-    // of its rows. A node that scans another table computes in the session of the graph, since
-    // nothing counts the rows of that table before the scan.
+    // A node whose scans are all in memory reuses its physical plan across runs: when its inputs
+    // total at most one batch of rows it plans in `states.small` (1 partition, light optimizer),
+    // and when larger it plans in `states.reusable` (full `target_partitions` and every physical
+    // optimizer rule except dynamic-filter pushdown). A node that scans an external table runs in
+    // `states.session`, since nothing counts its rows or exposes a `LiveTable` scan.
     let mut state = &states.session;
-    let mut small = false;
+    let mut reuse_mode: Option<bool> = None;
     if let Some(tables) = tables_in_memory(job.plan.logical())? {
         let mut rows: usize = (results.iter().flatten()).map(|kept| kept.rows).sum();
         for table in tables {
@@ -471,14 +480,18 @@ async fn compute(
         }
         if rows <= state.config().batch_size() {
             state = &states.small;
-            small = true;
+            reuse_mode = Some(true);
+        } else {
+            state = &states.reusable;
+            reuse_mode = Some(false);
         }
     }
-    // A small plan reuses its physical plan. Another plans at each run.
-    let (physical, batches) = match job.plan {
-        Plan::Prepared(prepared) if small => reuse::reused(prepared, &results, state).await?,
-        Plan::Prepared(prepared) => fresh(prepared.bind()?, &results, state).await?,
-        Plan::Optimized(plan) => fresh(plan, &results, state).await?,
+    let (physical, batches) = match (job.plan, reuse_mode) {
+        (Plan::Prepared(prepared), Some(small)) => {
+            reuse::reused(prepared, &results, state, small).await?
+        }
+        (Plan::Prepared(prepared), None) => fresh(prepared.bind()?, &results, state).await?,
+        (Plan::Optimized(plan), _) => fresh(plan, &results, state).await?,
     };
     // One partition gives the rows in an order that a reader can depend on, and the plan can
     // declare which order it is.

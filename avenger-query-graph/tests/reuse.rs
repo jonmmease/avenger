@@ -254,10 +254,10 @@ async fn a_node_over_another_table_plans_at_each_run() {
     assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
 }
 
-/// A node that reads more rows than a batch holds computes with the partitions of the session,
-/// and plans at each run.
+/// A node over in-memory tables that reads more rows than a batch holds computes with the
+/// partitions of the session and still reuses its physical plan across runs.
 #[tokio::test]
-async fn a_node_over_more_than_a_batch_plans_at_each_run() {
+async fn a_node_over_more_than_a_batch_reuses_its_physical_plan() {
     let ctx = context();
     let mut state = ctx.state();
     (state.config_mut().options_mut())
@@ -267,7 +267,137 @@ async fn a_node_over_more_than_a_batch_plans_at_each_run() {
     let sql = "SELECT carrier, count(*) AS n FROM flights WHERE year = $year GROUP BY carrier";
     let graph = Reusing::of(ctx, store(), sql).await;
     let planned = each(&graph, &[&[year(2022)], &[year(2023)], &[year(2024)]]).await;
-    assert!(planned.iter().all(|planned| *planned > 0), "{planned:?}");
+    assert!(planned[0] > 0, "{planned:?}");
+    assert_eq!(&planned[1..], &[0, 0], "{planned:?}");
+}
+
+/// Large (> 8,192 rows) in-memory tables reuse physical plans across parameter changes for joins,
+/// aggregates, sorts, and window functions while keeping multi-partition execution.
+#[tokio::test]
+async fn large_memory_tables_reuse_joins_aggregates_sorts_and_windows() {
+    use datafusion::arrow::array::Float64Array;
+
+    let n = 10_000usize;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("grp", DataType::Int64, false),
+        Field::new("val", DataType::Float64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int64Array::from_iter_values(0..n as i64)),
+            Arc::new(Int64Array::from_iter_values((0..n as i64).map(|i| i % 8))),
+            Arc::new(Float64Array::from_iter_values(
+                (0..n).map(|i| (i % 100) as f64),
+            )),
+        ],
+    )
+    .unwrap();
+    let dim_schema = Arc::new(Schema::new(vec![
+        Field::new("grp", DataType::Int64, false),
+        Field::new("weight", DataType::Float64, false),
+    ]));
+    let dim_batch = RecordBatch::try_new(
+        dim_schema.clone(),
+        vec![
+            Arc::new(Int64Array::from_iter_values(0..8)),
+            Arc::new(Float64Array::from_iter_values(
+                (0..8).map(|i| (i + 1) as f64),
+            )),
+        ],
+    )
+    .unwrap();
+
+    for sql in [
+        // HashJoin + Aggregate + Sort over > 8,192 rows
+        "SELECT f.grp, sum(f.val * d.weight) AS total \
+         FROM big f JOIN dim d ON f.grp = d.grp \
+         WHERE f.val >= $min_val \
+         GROUP BY f.grp ORDER BY f.grp",
+        // Window + Sort over > 8,192 rows
+        "SELECT grp, max(rn) AS top_rn FROM ( \
+             SELECT grp, row_number() OVER (PARTITION BY grp ORDER BY val DESC, id ASC) AS rn \
+             FROM big WHERE val >= $min_val \
+         ) GROUP BY grp ORDER BY grp",
+    ] {
+        let ctx = SessionContext::new();
+        let mut state = ctx.state();
+        state.config_mut().options_mut().execution.target_partitions = 4;
+        let ctx = SessionContext::new_with_state(state);
+        ctx.register_table(
+            "big",
+            Arc::new(MemTable::try_new(schema.clone(), vec![vec![batch.clone()]]).unwrap()),
+        )
+        .unwrap();
+        ctx.register_table(
+            "dim",
+            Arc::new(MemTable::try_new(dim_schema.clone(), vec![vec![dim_batch.clone()]]).unwrap()),
+        )
+        .unwrap();
+        let graph = Reusing::of(ctx, store(), sql).await;
+        let planned = each(
+            &graph,
+            &[
+                &[("min_val", ScalarValue::from(10.0))],
+                &[("min_val", ScalarValue::from(50.0))],
+                &[("min_val", ScalarValue::from(80.0))],
+            ],
+        )
+        .await;
+        assert!(planned[0] > 0, "{sql}: {planned:?}");
+        assert_eq!(&planned[1..], &[0, 0], "{sql}: {planned:?}");
+    }
+}
+
+/// A node whose in-memory table crosses `batch_size` caches and reuses both its small (1-partition)
+/// and large (multi-partition) physical plans independently.
+#[tokio::test]
+async fn a_node_crossing_the_small_threshold_reuses_both_tiers() {
+    let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)]));
+    let make_batch = |n: usize| {
+        RecordBatch::try_new(
+            schema.clone(),
+            vec![Arc::new(Int64Array::from_iter_values(0..n as i64))],
+        )
+        .unwrap()
+    };
+    let table = Arc::new(MemTable::try_new(schema.clone(), vec![vec![make_batch(10)]]).unwrap());
+    let ctx = SessionContext::new();
+    let mut state = ctx.state();
+    state.config_mut().options_mut().execution.target_partitions = 4;
+    (state.config_mut().options_mut())
+        .set("datafusion.execution.batch_size", "50")
+        .unwrap();
+    let ctx = SessionContext::new_with_state(state);
+    ctx.register_table("t", table.clone()).unwrap();
+    let graph = Reusing::of(ctx, store(), "SELECT count(*) AS n FROM t WHERE x >= $min").await;
+
+    // 1. Small tier builds once, then reuses.
+    assert!(graph.planned(&[("min", ScalarValue::from(2_i64))]).await > 0);
+    assert_eq!(graph.planned(&[("min", ScalarValue::from(5_i64))]).await, 0);
+
+    // 2. Grow table above batch_size: large tier builds once, then reuses.
+    *table.batches[0].write().await = vec![make_batch(100)];
+    graph.store.table_changed("t");
+    assert!(graph.planned(&[("min", ScalarValue::from(10_i64))]).await > 0);
+    assert_eq!(
+        graph.planned(&[("min", ScalarValue::from(20_i64))]).await,
+        0
+    );
+
+    // 3. Shrink back below batch_size: hits cached small tier with 0 re-plans!
+    *table.batches[0].write().await = vec![make_batch(15)];
+    graph.store.table_changed("t");
+    assert_eq!(graph.planned(&[("min", ScalarValue::from(3_i64))]).await, 0);
+
+    // 4. Grow again: hits cached large tier with 0 re-plans!
+    *table.batches[0].write().await = vec![make_batch(120)];
+    graph.store.table_changed("t");
+    assert_eq!(
+        graph.planned(&[("min", ScalarValue::from(30_i64))]).await,
+        0
+    );
 }
 
 /// A shared input reuses its physical plan across runs: `reset_shared_states` clears the shared

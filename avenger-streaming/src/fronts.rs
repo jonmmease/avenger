@@ -19,20 +19,19 @@ use datafusion::{
     catalog::TableProvider,
     common::{
         DataFusionError, ParamValues, Result, ScalarValue, plan_err,
-        tree_node::{Transformed, TreeNode, TreeNodeRecursion},
+        tree_node::{Transformed, TreeNode},
     },
-    datasource::{MemTable, provider_as_source},
-    logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder, Operator, simplify::SimplifyContext},
+    logical_expr::{Expr, LogicalPlan, Operator, simplify::SimplifyContext},
     optimizer::simplify_expressions::ExprSimplifier,
     prelude::SessionContext,
 };
 use futures::lock::Mutex;
 
 use crate::{
-    EventLog, Mode, Planned,
+    EventLog, Mode, Planned, TemplateCache,
     front::FrontState,
     log::Extent,
-    small::small_state,
+    small::{reusable_state, small_state},
     split::{
         Bound, Front, FrontSplit, Latest, Param, Reason, Slot, Split, compact, reads_events, split,
     },
@@ -49,10 +48,15 @@ pub(crate) struct Sessions {
     pub(crate) ctx: SessionContext,
     /// The session of small plans, which runs a plan over at most `batch` rows.
     small: SessionContext,
+    /// The session of reusable plans over more than `batch` rows (skips only dynamic-filter
+    /// pushdown).
+    reusable: SessionContext,
     /// The rows of a batch of the session.
     batch: usize,
-    /// The error of each plan whose reusable physical plan failed to build.
+    /// The error of each plan whose reusable physical plan failed to build or execute.
     fallbacks: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Cached parameterized templates shared across parameter updates of this session's fronts.
+    pub(crate) templates: Arc<std::sync::Mutex<TemplateCache>>,
 }
 
 impl Sessions {
@@ -60,9 +64,11 @@ impl Sessions {
     pub(crate) fn new(state: datafusion::execution::SessionState) -> Self {
         Self {
             small: SessionContext::new_with_state(small_state(&state)),
+            reusable: SessionContext::new_with_state(reusable_state(&state)),
             batch: state.config().batch_size(),
             ctx: SessionContext::new_with_state(state),
             fallbacks: Arc::default(),
+            templates: Arc::default(),
         }
     }
 
@@ -75,8 +81,16 @@ impl Sessions {
         fallbacks.clone()
     }
 
-    /// The session that runs a plan over `rows` rows.
+    /// The session that builds and runs a reusable plan over `rows` rows.
     pub(crate) fn of(&self, rows: usize) -> &SessionContext {
+        match self.small(rows) {
+            true => &self.small,
+            false => &self.reusable,
+        }
+    }
+
+    /// The session that runs a fresh fallback plan over `rows` rows.
+    pub(crate) fn fallback_of(&self, rows: usize) -> &SessionContext {
         match self.small(rows) {
             true => &self.small,
             false => &self.ctx,
@@ -177,10 +191,8 @@ struct FrontRead {
 /// state of the front. The plans whose fronts have equal [`RunKey`]s hold one run.
 pub(crate) struct FrontRun {
     sessions: Sessions,
-    /// The table of the events of a batch of the log, which the stages read.
-    frame: Arc<MemTable>,
     events_schema: SchemaRef,
-    /// The stages over the frame, bound to the parameters and optimized.
+    /// The stages over a frame, backed by a parameterized reusable template.
     stages: Planned,
     /// The bounds of the stages with the values of the parameters. The run reads no batch of
     /// the log that one of them excludes.
@@ -318,9 +330,11 @@ impl Fronts {
         state.config_mut().options_mut().execution.target_partitions = 1;
         let sessions = Sessions {
             small: SessionContext::new_with_state(small_state(&state)),
+            reusable: SessionContext::new_with_state(reusable_state(&state)),
             batch: state.config().batch_size(),
             ctx: SessionContext::new_with_state(state),
             fallbacks: Arc::default(),
+            templates: Arc::default(),
         };
         let constant = std::cell::RefCell::new(None);
         let checked = |name: &str| {
@@ -571,10 +585,9 @@ impl Streaming {
             let latest_plans = if rebuild[index] || latest[index] {
                 if let Some(latest) = &self.fronts[index].latest {
                     let params = Self::param_values(values, &latest.reads);
-                    let state = sessions.ctx.state();
                     let stages =
-                        Planned::new(state.optimize(&bind(&latest.pieces.stages, &params)?)?);
-                    let top = Planned::new(state.optimize(&bind(&latest.pieces.top, &params)?)?);
+                        Planned::from_template(sessions, &latest.pieces.stages, None, &params)?;
+                    let top = Planned::from_template(sessions, &latest.pieces.top, None, &params)?;
                     Some((stages, top))
                 } else {
                     None
@@ -684,8 +697,7 @@ impl FrontRun {
         params: &Option<ParamValues>,
     ) -> Result<FrontRun> {
         let events_schema = Arc::new(front.scan.projected_schema.as_arrow().clone());
-        let frame = Arc::new(MemTable::try_new(events_schema.clone(), vec![vec![]])?);
-        let stages = bind(&frame_stages(front, &frame)?, params)?;
+        let stages = Planned::from_template(sessions, &front.stages, Some(&front.scan), params)?;
         let state = sessions.ctx.state();
         let simplify = SimplifyContext::builder()
             .with_config_options(state.config_options().clone())
@@ -700,13 +712,12 @@ impl FrontRun {
             state: FrontState::new(
                 sessions,
                 &front.front,
-                stages.schema(),
+                stages.unoptimized_schema(),
                 params,
                 state.execution_props(),
             )?,
-            stages: Planned::new(state.optimize(&stages)?),
+            stages,
             sessions: sessions.clone(),
-            frame,
             events_schema,
             applied: 0,
             version: 0,
@@ -740,8 +751,11 @@ impl FrontRun {
                 if !chunk.is_empty() {
                     let events = concat_batches(&self.events_schema, &chunk)?;
                     chunk.clear();
-                    *self.frame.batches[0].write().await = vec![events];
-                    for kept in self.stages.execute(&self.sessions, rows).await? {
+                    for kept in self
+                        .stages
+                        .execute_with_input(&self.sessions, rows, events)
+                        .await?
+                    {
                         if kept.num_rows() > 0 && self.state.apply(&kept).await? {
                             self.version += 1;
                             self.output = None;
@@ -763,36 +777,6 @@ impl FrontRun {
             self.output = Some(columns.into_iter().map(compact).collect());
         }
         Ok(self.output.clone().expect("the columns of the output"))
-    }
-}
-
-/// The stages of `front` over `frame` in place of `events`.
-fn frame_stages(front: &FrontSplit, frame: &Arc<MemTable>) -> Result<LogicalPlan> {
-    let scan = LogicalPlanBuilder::scan(
-        front.scan.table_name.clone(),
-        provider_as_source(frame.clone()),
-        None,
-    )?
-    .build()?;
-    let original = LogicalPlan::TableScan(front.scan.clone());
-    let stages = (front.stages.clone())
-        .transform_down(|p| match p == original {
-            true => Ok(Transformed::new(
-                scan.clone(),
-                true,
-                TreeNodeRecursion::Jump,
-            )),
-            false => Ok(Transformed::no(p)),
-        })?
-        .data;
-    Ok(stages)
-}
-
-/// `plan` bound to `params`.
-fn bind(plan: &LogicalPlan, params: &Option<ParamValues>) -> Result<LogicalPlan> {
-    match params {
-        Some(params) => plan.clone().with_param_values(params.clone()),
-        None => Ok(plan.clone()),
     }
 }
 
