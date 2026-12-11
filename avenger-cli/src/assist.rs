@@ -158,5 +158,6 @@ fn kind(kind: CompletionKind) -> &'static str {
         CompletionKind::Option => "option",
         CompletionKind::File => "file",
         CompletionKind::Folder => "folder",
+        CompletionKind::Module => "module",
     }
 }

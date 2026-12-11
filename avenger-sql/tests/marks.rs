@@ -625,7 +625,8 @@ async fn an_empty_group_gives_a_chart_of_no_rows() {
 #[tokio::test]
 async fn a_mark_call_places_its_options_on_its_plot_and_its_layer() {
     let chart = chart(
-        "FROM t |> AGGREGATE mark_symbol(x => a, y => b, title => 'Points', \
+        "IMPORT MODULE avenger.tools.*;\n\
+         FROM t |> AGGREGATE mark_symbol(x => a, y => b, title => 'Points', \
          tools => [navigate(), tooltip(nearest => TRUE, max_radius => 20)], width => 200, \
          id => 'points') AS chart",
     )
@@ -660,11 +661,10 @@ async fn a_mark_call_places_its_options_on_its_plot_and_its_layer() {
 #[tokio::test]
 async fn a_select_tool_takes_a_selection_that_the_script_declares() {
     // A string names no selection of the script, so the chart could declare none.
-    let message = run(
-        "FROM t |> AGGREGATE mark_symbol(x => a, y => b, id => 'points', \
+    let message = run("IMPORT MODULE avenger.tools.*;\n\
+         FROM t |> AGGREGATE mark_symbol(x => a, y => b, id => 'points', \
          tools => [select('brush', type => interval(channels => ['x']))]) \
-         AS chart",
-    )
+         AS chart")
     .await
     .unwrap_err()
     .to_string();

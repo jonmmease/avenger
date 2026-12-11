@@ -148,9 +148,6 @@ pub(super) fn functions() -> Vec<Function> {
             })
         }));
     }
-    for spec in widgets() {
-        functions.push(widget(spec));
-    }
     for composition in compositions() {
         functions.push(aggregate_composition(composition));
         if !composition.kind.takes_key() {
@@ -165,6 +162,12 @@ pub(super) fn functions() -> Vec<Function> {
     }
     functions.push(selected());
     functions
+}
+
+/// The Rust-implemented widget functions (`slider`, `range_slider`, `radio`, `checkboxes`,
+/// `checkbox`), exported by `avenger.controls` and kept out of the unimported global namespace.
+pub(super) fn widget_functions() -> Vec<Function> {
+    widgets().iter().map(widget).collect()
 }
 
 /// The constructors of avenger-chart, by their unique names, which the arguments of the chart
@@ -323,6 +326,7 @@ fn channel(function: &'static ChannelFunction) -> Function {
 /// results.
 pub(super) fn fill_forms(
     functions: &mut [Function],
+    widgets: &mut [Function],
     constructors: &mut std::collections::HashMap<String, Function>,
 ) {
     let signatures: std::collections::HashMap<String, Signature> = (constructors.iter())
@@ -330,7 +334,10 @@ pub(super) fn fill_forms(
             Some((name.clone(), function.forms.first()?.signature.clone()))
         })
         .collect();
-    let builds = (functions.iter_mut().chain(constructors.values_mut()))
+    let builds = functions
+        .iter_mut()
+        .chain(widgets.iter_mut())
+        .chain(constructors.values_mut())
         .flat_map(|function| &mut function.params)
         .flat_map(|param| &mut param.takes.constructors);
     for builds in builds {
@@ -934,59 +941,62 @@ fn widget(spec: &'static WidgetFunction) -> Function {
     });
     let (query, result) = match spec.kind {
         WidgetKind::Slider => (
-            "DECLARE f SELECTION; FROM penguins |> AGGREGATE slider(&f, body_mass_g, comparison \
-             => 'at_least') AS chart",
+            "DECLARE f SELECTION; IMPORT MODULE avenger.controls.slider; FROM penguins |> \
+             AGGREGATE slider(&f, body_mass_g, comparison => 'at_least') AS chart",
             "A slider over the body masses, whose selection `f` selects the penguins at or \
              above the thumb's mass.",
         ),
         WidgetKind::RangeSlider => (
-            "DECLARE f SELECTION; FROM penguins |> AGGREGATE range_slider(&f, body_mass_g, nice \
-             => TRUE) AS chart",
+            "DECLARE f SELECTION; IMPORT MODULE avenger.controls.range_slider; FROM penguins |> \
+             AGGREGATE range_slider(&f, body_mass_g, nice => TRUE) AS chart",
             "A slider with two thumbs over the body masses, between round ends.",
         ),
         WidgetKind::Radio => (
-            "DECLARE f SELECTION; FROM penguins |> AGGREGATE radio(&f, species, clear_label => \
-             'All') AS chart",
+            "DECLARE f SELECTION; IMPORT MODULE avenger.controls.radio; FROM penguins |> \
+             AGGREGATE radio(&f, species, clear_label => 'All') AS chart",
             "A radio group of the species, with an item that selects every penguin.",
         ),
         WidgetKind::Checkboxes => (
-            "DECLARE f SELECTION; FROM penguins |> AGGREGATE checkboxes(&f, island) AS chart",
+            "DECLARE f SELECTION; IMPORT MODULE avenger.controls.checkboxes; FROM penguins |> \
+             AGGREGATE checkboxes(&f, island) AS chart",
             "A check box for each island.",
         ),
         WidgetKind::Checkbox => (
-            "DECLARE f SELECTION; FROM penguins |> AGGREGATE checkbox(&f, sex, value => \
-             'female', title => 'Females') AS chart",
+            "DECLARE f SELECTION; IMPORT MODULE avenger.controls.checkbox; FROM penguins |> \
+             AGGREGATE checkbox(&f, sex, value => 'female', title => 'Females') AS chart",
             "A check box that selects the female penguins when it is checked.",
         ),
     };
     let (variable_query, variable_result) = match spec.kind {
         WidgetKind::Slider => (
-            "DECLARE mass FLOAT64 DEFAULT 4000; FROM penguins |> AGGREGATE slider(&mass, \
-             body_mass_g) AS chart",
+            "DECLARE mass FLOAT64 DEFAULT 4000; IMPORT MODULE avenger.controls.slider; FROM \
+             penguins |> AGGREGATE slider(&mass, body_mass_g) AS chart",
             "A slider over the body masses that sets the variable `mass`, which a query reads, \
              as `WHERE body_mass_g >= mass`.",
         ),
         WidgetKind::RangeSlider => (
-            "DECLARE masses STRUCT<low FLOAT64, high FLOAT64> DEFAULT (3000.0, 5000.0); FROM \
-             penguins |> AGGREGATE range_slider(&masses, body_mass_g) AS chart",
+            "DECLARE masses STRUCT<low FLOAT64, high FLOAT64> DEFAULT (3000.0, 5000.0); IMPORT \
+             MODULE avenger.controls.range_slider; FROM penguins |> AGGREGATE \
+             range_slider(&masses, body_mass_g) AS chart",
             "A slider with two thumbs that sets the variable `masses` to the masses at its \
              thumbs, which a query reads as `masses.low` and `masses.high`.",
         ),
         WidgetKind::Radio => (
-            "DECLARE kind STRING; FROM penguins |> AGGREGATE radio(&kind, species, clear_label \
-             => 'All') AS chart",
+            "DECLARE kind STRING; IMPORT MODULE avenger.controls.radio; FROM penguins |> \
+             AGGREGATE radio(&kind, species, clear_label => 'All') AS chart",
             "A radio group that sets the variable `kind` to the chosen species, and to `NULL` \
              with `All` chosen.",
         ),
         WidgetKind::Checkboxes => (
-            "DECLARE islands ARRAY<STRING> DEFAULT ['Biscoe', 'Dream']; FROM penguins |> \
-             AGGREGATE checkboxes(&islands, island) AS chart",
+            "DECLARE islands ARRAY<STRING> DEFAULT ['Biscoe', 'Dream']; IMPORT MODULE \
+             avenger.controls.checkboxes; FROM penguins |> AGGREGATE checkboxes(&islands, island) \
+             AS chart",
             "A check box for each island that sets the variable `islands` to the checked \
              islands, which a query reads, as `WHERE island IN UNNEST(islands)`.",
         ),
         WidgetKind::Checkbox => (
-            "DECLARE trend BOOL DEFAULT TRUE; FROM penguins |> AGGREGATE checkbox(&trend, title \
-             => 'Trend line') AS chart",
+            "DECLARE trend BOOL DEFAULT TRUE; IMPORT MODULE avenger.controls.checkbox; FROM \
+             penguins |> AGGREGATE checkbox(&trend, title => 'Trend line') AS chart",
             "A check box that sets the variable `trend` to whether it is checked.",
         ),
     };

@@ -743,12 +743,18 @@ impl Pass<'_> {
                 .iter()
                 .map(|node| node.syntax().text_range())
                 .collect(),
-            parts: print::parts(&roots, aggregating, library, &|call| {
-                (call.path().and_then(|path| path.names()))
-                    .and_then(|names| self.temp_function(&names))
-                    .filter(|function| function.kind == super::script::Kind::Window)
-                    .map(|function| function.mark_window)
-            }),
+            parts: print::parts(
+                &roots,
+                aggregating,
+                library,
+                &|names| self.imported_builtin_function(names),
+                &|call| {
+                    (call.path().and_then(|path| path.names()))
+                        .and_then(|names| self.temp_function(&names))
+                        .filter(|function| function.kind == super::script::Kind::Window)
+                        .map(|function| function.mark_window)
+                },
+            ),
             position: indices(&partitions.position),
             series: indices(&partitions.series),
             other: indices(&partitions.other),

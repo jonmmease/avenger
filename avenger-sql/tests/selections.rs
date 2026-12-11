@@ -9,9 +9,65 @@ use avenger_selection::{Clause, Condition, Resolution, SelectionState};
 use avenger_sql::analysis::{Analysis, Overrides};
 use datafusion::arrow::array::StringArray;
 
+mod imported {
+    use super::pass;
+    use avenger_sql::analysis::Analysis;
+
+    const IMPORTS: &str = "IMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\n";
+
+    pub fn with_imports(text: &str) -> String {
+        use avenger_sql_syntax::ast::{self, AstNode};
+        if text.contains("IMPORT MODULE") {
+            return text.to_string();
+        }
+        let parse = avenger_sql_syntax::parse(text);
+        let mut last_decl = None;
+        for stmt in parse.syntax().children().filter_map(ast::Stmt::cast) {
+            if let ast::Stmt::DeclareStmt(decl) = stmt {
+                last_decl = Some(decl.syntax().clone());
+            } else {
+                break;
+            }
+        }
+        let Some(decl) = last_decl else {
+            return format!("{IMPORTS}{text}");
+        };
+        let mut end: usize = decl.text_range().end().into();
+        let mut cursor = decl.next_sibling_or_token();
+        while let Some(elem) = cursor {
+            match elem.kind() {
+                avenger_sql_syntax::SyntaxKind::WHITESPACE
+                | avenger_sql_syntax::SyntaxKind::COMMENT => cursor = elem.next_sibling_or_token(),
+                avenger_sql_syntax::SyntaxKind::SEMICOLON => {
+                    end = elem.text_range().end().into();
+                    break;
+                }
+                _ => break,
+            }
+        }
+        format!("{}\n{IMPORTS}{}", &text[..end], &text[end..])
+    }
+
+    pub fn analysis(text: &str) -> Analysis {
+        pass::analysis(&with_imports(text))
+    }
+
+    pub fn errors(text: &str) -> Vec<(String, String)> {
+        pass::errors(&with_imports(text))
+    }
+
+    pub async fn charts(text: &str) -> Vec<avenger_chart::Chart> {
+        pass::charts(&with_imports(text)).await
+    }
+
+    pub async fn run(text: &str) -> Result<Vec<arrow::record_batch::RecordBatch>, Vec<String>> {
+        pass::run(&with_imports(text)).await
+    }
+}
+
 /// The analysis of `text`, which has no errors.
 fn analysis(text: &str) -> Analysis {
-    let analysis = pass::analysis(text);
+    let analysis = imported::analysis(text);
     assert!(
         analysis.diagnostics.is_empty(),
         "{text}: {:?}",
@@ -22,7 +78,7 @@ fn analysis(text: &str) -> Analysis {
 
 #[test]
 fn a_script_declares_selections_of_each_resolution() {
-    let analysis = analysis(
+    let analysis = pass::analysis(
         "DECLARE brush SELECTION;
 DECLARE picks SELECTION OPTIONS (resolution = 'union');
 DECLARE one SELECTION OPTIONS (resolution = 'GLOBAL');
@@ -103,7 +159,7 @@ fn a_misuse_of_a_selection_is_an_error_at_its_place() {
         ),
     ];
     for (text, message, at) in cases {
-        let errors = pass::errors(text);
+        let errors = imported::errors(text);
         assert!(
             (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
             "{text}: {errors:?}"
@@ -270,12 +326,12 @@ DECLARE one SELECTION OPTIONS (resolution = 'global');
 FROM penguins |> AGGREGATE {item} AS chart"
         )
     };
-    let scatter = pass::charts(&script(
+    let scatter = imported::charts(&script(
         "mark_symbol(x => bill_length_mm, y => body_mass_g, id => 'scatter', \
          tools => [select(&brush, type => interval(channels => ['x']))])",
     ))
     .await;
-    let bars = pass::charts(&script("mark_bar(x => species, y => COUNT(*))")).await;
+    let bars = imported::charts(&script("mark_bar(x => species, y => COUNT(*))")).await;
     for chart in [&scatter[0], &bars[0]] {
         let declared: Vec<(&str, SelectionResolution)> = (chart.selections().iter())
             .map(|selection| (selection.name.as_str(), selection.resolution()))
@@ -338,11 +394,11 @@ FROM penguins
         ("interval(cell => 0)", Some(0.0)),
     ];
     for (interval, expected) in cases {
-        let charts = pass::charts(&script(interval)).await;
+        let charts = imported::charts(&script(interval)).await;
         assert_eq!(declared(&charts[0]), expected, "{interval}");
     }
     // A cell is not negative.
-    let errors = pass::run(&script("interval(cell => -1)"))
+    let errors = imported::run(&script("interval(cell => -1)"))
         .await
         .unwrap_err();
     assert!(
@@ -371,7 +427,7 @@ FROM penguins
      mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(&brush)]) AS first,
      mark_bar(x => species, y => COUNT(*), tools => [select(&brush, type => point(channels => ['x']))]) AS second,
      mark_bar(x => species, y => COUNT(*)) AS plain";
-    let batches = pass::run(text).await.unwrap();
+    let batches = imported::run(text).await.unwrap();
     let ids: Vec<String> = ["first", "second", "plain"]
         .into_iter()
         .map(|name| {
@@ -396,7 +452,7 @@ FROM penguins
 |> AGGREGATE
      mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(&brush)]) AS first,
      mark_bar(x => species, y => COUNT(*), tools => [select(&brush, type => point(channels => ['x']))]) AS second";
-    let batches = pass::run(text).await.unwrap();
+    let batches = imported::run(text).await.unwrap();
     for name in ["first", "second"] {
         let column = batches[0].column_by_name(name).unwrap();
         let chart = charts_from_arrow(column, Decode::Auto)
@@ -434,7 +490,7 @@ async fn a_case_or_an_if_of_selections_restyles_a_channel() {
     use avenger_chart::proto::{
         conditional_value::Kind, encoding, predicate::Predicate, EmptySelection,
     };
-    let charts = pass::charts(
+    let charts = imported::charts(
         "DECLARE brush SELECTION;
 DECLARE picks SELECTION;
 FROM penguins
@@ -512,7 +568,7 @@ FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, {c
     ];
     for (channel, message) in cases {
         let text = script(channel);
-        let errors = pass::errors(&text);
+        let errors = imported::errors(&text);
         assert!(
             (errors.iter()).any(|(found, _)| found.contains(message)),
             "{channel}: {errors:?}"
@@ -522,7 +578,7 @@ FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, {c
 
 #[tokio::test]
 async fn a_mark_that_computes_statistics_restyles_by_a_selection() {
-    let charts = pass::charts(
+    let charts = imported::charts(
         "DECLARE picks SELECTION;
 FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), fill => IF(picks, value('red'), value('gray')),
@@ -535,7 +591,8 @@ FROM penguins
 
 /// The messages of the warnings of `text`, and the text at each.
 fn warnings(text: &str) -> Vec<(String, String)> {
-    (pass::analysis(text).warnings.iter())
+    let text = imported::with_imports(text);
+    (pass::analysis(&text).warnings.iter())
         .map(|warning| {
             let range = std::ops::Range::<usize>::from(warning.range);
             (warning.message.clone(), text[range].to_string())
@@ -562,7 +619,7 @@ fn a_read_of_a_selection_needs_the_fields_that_its_tools_test() {
 FROM counts |> WHERE brush;",
         scatter,
     );
-    let errors = pass::errors(&text);
+    let errors = imported::errors(&text);
     assert!(
         (errors.iter()).any(|(message, at)| at == "brush"
             && message.starts_with("`brush` tests `body_mass_g`, which these rows lack")),
@@ -570,14 +627,18 @@ FROM counts |> WHERE brush;",
     );
     // The rows of penguins carry both fields.
     let text = with_scatter("FROM penguins |> WHERE brush;", scatter);
-    assert!(pass::errors(&text).is_empty(), "{:?}", pass::errors(&text));
+    assert!(
+        imported::errors(&text).is_empty(),
+        "{:?}",
+        imported::errors(&text)
+    );
     // A restyle of bars of counts, whose items lack the fields.
     let text = "DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE
      mark_bar(x => species, y => COUNT(*), fill => IF(brush, value('red'), value('gray'))) AS bars,
      mark_symbol(x => body_mass_g, y => bill_length_mm, tools => [select(&brush)]) AS chart";
-    let errors = pass::errors(text);
+    let errors = imported::errors(text);
     assert!(
         (errors.iter()).any(|(message, _)| message
             .starts_with("`brush` tests `body_mass_g`, which the items of this mark lack")),
@@ -588,12 +649,16 @@ FROM penguins
         "FROM penguins |> WHERE brush;",
         "x => x(body_mass_g / 1000, selection_field => 'body_mass_g'), y => bill_length_mm",
     );
-    assert!(pass::errors(&text).is_empty(), "{:?}", pass::errors(&text));
+    assert!(
+        imported::errors(&text).is_empty(),
+        "{:?}",
+        imported::errors(&text)
+    );
     let text = with_scatter(
         "FROM penguins |> WHERE brush;",
         "x => body_mass_g / 1000, y => bill_length_mm",
     );
-    assert!(!pass::errors(&text).is_empty());
+    assert!(!imported::errors(&text).is_empty());
 }
 
 #[test]
@@ -631,7 +696,7 @@ fn a_tool_of_a_binned_channel_tests_the_column_that_its_bins_divide() {
         );
     }
     // The bins of another expression test a column that the rows lack, under its text.
-    let errors = pass::errors(&script("FROM penguins", "bin(body_mass_g / 1000)"));
+    let errors = imported::errors(&script("FROM penguins", "bin(body_mass_g / 1000)"));
     assert!(
         (errors.iter()).any(|(message, _)| message
             .starts_with("`brush` tests `body_mass_g / 1000`, which these rows lack")),
@@ -649,13 +714,17 @@ fn a_tool_of_a_binned_channel_tests_the_column_that_its_bins_divide() {
      tools => [select(&brush, type => interval(channels => ['x']))]) AS chart",
     ] {
         let text = format!("DECLARE brush SELECTION;\nFROM penguins\n|> AGGREGATE {tools}");
-        assert!(pass::errors(&text).is_empty(), "{:?}", pass::errors(&text));
+        assert!(
+            imported::errors(&text).is_empty(),
+            "{:?}",
+            imported::errors(&text)
+        );
     }
 }
 
 #[tokio::test]
 async fn a_binned_channel_draws_a_column_under_the_name_of_the_column_that_its_bins_divide() {
-    let charts = pass::charts(
+    let charts = imported::charts(
         "DECLARE brush SELECTION;
 FROM penguins
 |> AGGREGATE mark_bar(x => bin(body_mass_g), y => COUNT(*),
@@ -709,8 +778,12 @@ FROM penguins |> AGGREGATE hist(body_mass_g) AS controls;
 FROM penguins |> WHERE f |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart";
     // The brush tests `body_mass_g`, so the read over the rows of `penguins` holds, and so does
     // the restyle of the bars, whose bins divide the column.
-    assert!(pass::errors(text).is_empty(), "{:?}", pass::errors(text));
-    let analysis = pass::analysis(text);
+    assert!(
+        imported::errors(text).is_empty(),
+        "{:?}",
+        imported::errors(text)
+    );
+    let analysis = imported::analysis(text);
     assert_eq!(
         analysis.selections[0].fields,
         Some(vec!["body_mass_g".to_string()])
@@ -719,7 +792,7 @@ FROM penguins |> WHERE f |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill
         "\nFROM penguins |> WHERE f |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm) AS chart",
         "",
     );
-    let charts = chart_column(pass::run(&drawn).await.unwrap());
+    let charts = chart_column(imported::run(&drawn).await.unwrap());
     let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
         panic!("a plot");
     };
@@ -742,7 +815,7 @@ FROM penguins |> WHERE f |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill
     // A function called over the same column in the script tests it without a selection field.
     let same = (drawn.replace("hist(v FLOAT64)", "hist(body_mass_g FLOAT64)"))
         .replace("bin(v)", "bin(body_mass_g)");
-    let charts = chart_column(pass::run(&same).await.unwrap());
+    let charts = chart_column(imported::run(&same).await.unwrap());
     let Some(avenger_chart::proto::node::Node::Plot(plot)) = &charts[0].root().node else {
         panic!("a plot");
     };
@@ -762,7 +835,7 @@ fn exclude_names_a_mark_that_writes_the_selection() {
         "FROM penguins |> WHERE selected(brush, exclude => ['scatter', 'nope']);",
         "x => body_mass_g, y => bill_length_mm, id => 'scatter'",
     );
-    let errors = pass::errors(&text);
+    let errors = imported::errors(&text);
     assert_eq!(
         errors,
         [(
@@ -821,7 +894,7 @@ FROM penguins
         "CREATE TEMP TABLE counts AS (FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY species);
 FROM counts |> WHERE f",
     );
-    let errors = pass::errors(&text);
+    let errors = imported::errors(&text);
     assert!(
         (errors.iter()).any(|(message, at)| at == "f"
             && message.starts_with("`f` tests `body_mass_g`, which these rows lack")),
@@ -831,7 +904,7 @@ FROM counts |> WHERE f",
         "FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), fill => IF(f, value('red'), value('gray'))) AS chart",
     );
-    let errors = pass::errors(&text);
+    let errors = imported::errors(&text);
     assert!(
         (errors.iter()).any(|(message, _)| message
             .starts_with("`f` tests `body_mass_g`, which the items of this mark lack")),
@@ -845,9 +918,13 @@ fn exclude_names_a_widget_by_its_id_or_its_generated_id() {
     // script that takes a generated id would be `checkboxes_2`, and it is the first.
     let text =
         with_widgets("FROM penguins |> WHERE selected(f, exclude => ['mass', 'checkboxes_1'])");
-    assert!(pass::errors(&text).is_empty(), "{:?}", pass::errors(&text));
+    assert!(
+        imported::errors(&text).is_empty(),
+        "{:?}",
+        imported::errors(&text)
+    );
     let text = with_widgets("FROM penguins |> WHERE selected(f, exclude => 'checkboxes_2')");
-    let errors = pass::errors(&text);
+    let errors = imported::errors(&text);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].1, "'checkboxes_2'");
     assert!(
@@ -877,7 +954,7 @@ FROM penguins
     // The widget's own clauses skipped, by its generated id or by its own.
     let skipped = text.replace("WHERE f", "WHERE selected(f, exclude => 'checkboxes_1')");
     assert!(warnings(&skipped).is_empty(), "{:?}", warnings(&skipped));
-    assert!(pass::errors(&skipped).is_empty());
+    assert!(imported::errors(&skipped).is_empty());
     let named = text
         .replace("WHERE f", "WHERE selected(f, exclude => 'kinds')")
         .replace("species)", "species, id => 'kinds')");
@@ -893,7 +970,7 @@ FROM penguins
     controls => [range_slider(&f, body_mass_g, domain => [2000, 7000])],
    ) AS chart";
     assert!(warnings(attached).is_empty(), "{:?}", warnings(attached));
-    assert!(pass::errors(attached).is_empty());
+    assert!(imported::errors(attached).is_empty());
     let fitted = attached.replace(", domain => [2000, 7000]", "");
     let found = warnings(&fitted);
     assert_eq!(found.len(), 1, "{found:?}");
@@ -935,7 +1012,11 @@ FROM penguins
 |> AGGREGATE mark_symbol(x => body_mass_g, y => bill_length_mm, id => 'scatter', tools => [select(&brush)]) AS chart
 |> CROSS JOIN (FROM penguins |> WHERE brush |> AGGREGATE mark_bar(x => species, y => COUNT(*)) AS bars)";
     assert!(warnings(text).is_empty(), "{:?}", warnings(text));
-    assert!(pass::errors(text).is_empty(), "{:?}", pass::errors(text));
+    assert!(
+        imported::errors(text).is_empty(),
+        "{:?}",
+        imported::errors(text)
+    );
 }
 
 /// A selection records the columns that the clauses of its tools test: the channels' columns of
@@ -944,7 +1025,7 @@ FROM penguins
 #[test]
 fn a_selection_records_the_columns_of_its_tools() {
     let fields = |text: &str, name: &str| -> Option<Vec<String>> {
-        let analysis = pass::analysis(text);
+        let analysis = imported::analysis(text);
         assert!(
             analysis.diagnostics.is_empty(),
             "{:?}",
@@ -1006,7 +1087,7 @@ FROM penguins
     assert_eq!(fields(unwritten, "brush"), Some(Vec::new()));
     // A click without channels on a mark without keys has nothing to select by.
     let unkeyed = mark("select(&brush, type => point())");
-    let errors = pass::errors(&unkeyed);
+    let errors = imported::errors(&unkeyed);
     assert!(
         (errors.iter()).any(|(message, at)| at == "select(&brush, type => point())"
             && message.starts_with(
@@ -1019,7 +1100,7 @@ FROM penguins
 #[tokio::test]
 async fn a_click_without_channels_selects_by_the_keys_of_its_mark() {
     // The keys of a mark call are the keys of its layer.
-    let charts = pass::charts(
+    let charts = imported::charts(
         "DECLARE picks SELECTION;
 FROM penguins
 |> AGGREGATE mark_bar(x => species, y => COUNT(*), keys => ['species'],
@@ -1045,8 +1126,8 @@ FROM penguins
      tools => [select(&picks, type => {tool})]) AS chart"
         )
     };
-    pass::charts(&histogram("point(channels => ['x'], toggle => TRUE)")).await;
-    pass::charts(&histogram("point(channels => ['x', 'y'])")).await;
+    imported::charts(&histogram("point(channels => ['x'], toggle => TRUE)")).await;
+    imported::charts(&histogram("point(channels => ['x', 'y'])")).await;
     // With `toggle`, the bins are the one channel of the click, and a lasso selects through no
     // bins.
     for (tool, reason) in [
@@ -1059,7 +1140,7 @@ FROM penguins
             "a lasso does not select through",
         ),
     ] {
-        let errors = pass::run(&histogram(tool)).await.unwrap_err();
+        let errors = imported::run(&histogram(tool)).await.unwrap_err();
         assert!(
             errors.iter().any(|error| error.contains(reason)),
             "{tool}: {errors:?}"
@@ -1078,7 +1159,7 @@ FROM penguins
     };
     // The table of a scatter holds the column of its key, which no channel draws, so a click
     // selects the clicked point by it.
-    let charts = pass::charts(&script(
+    let charts = imported::charts(&script(
         "mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['species', 'island'],
      tools => [select(&picks, type => point())])",
     ))
@@ -1100,14 +1181,14 @@ FROM penguins
         ["bill_length_mm", "body_mass_g", "species", "island"]
     );
     // A key that a channel draws adds no column.
-    let charts = pass::charts(&script(
+    let charts = imported::charts(&script(
         "mark_symbol(x => bill_length_mm, y => body_mass_g, keys => ['body_mass_g'])",
     ))
     .await;
     assert_eq!(charts[0].tables()[0].num_columns(), 2);
     // A key is a column of the rows that the mark draws. Bars of counts draw one row for each
     // species, so their keys are among their groups.
-    pass::charts(&script(
+    imported::charts(&script(
         "mark_bar(x => species, y => COUNT(*), keys => ['species'])",
     ))
     .await;
@@ -1135,7 +1216,7 @@ FROM penguins
             "`island` is a column of lumps, which a key does not name",
         ),
     ] {
-        let errors = pass::errors(&script(mark));
+        let errors = imported::errors(&script(mark));
         assert!(
             (errors.iter()).any(|(message, place)| place == at && message.starts_with(reason)),
             "{mark}: {errors:?}"

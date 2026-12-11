@@ -847,6 +847,7 @@ fn the_generated_ids_of_a_script_of_several_rounds_are_those_of_one_round() {
     let analysis = pass::analysis(&format!(
         "DECLARE f SELECTION;
          DECLARE picked STRING;
+         IMPORT MODULE avenger.tools.*;
          SET picked = ({PICKED});
          {dots};
          {};
@@ -1220,7 +1221,7 @@ fn a_path_that_names_a_variable_without_rows_has_the_reason_at_the_name() {
         ),
         (
             format!(
-                "DECLARE level INT64 DEFAULT 1;\n{slider}\n\
+                "DECLARE level INT64 DEFAULT 1;\nIMPORT MODULE avenger.controls.*;\n{slider}\n\
                  FROM avenger.events |> SELECT value.level"
             ),
             "level",

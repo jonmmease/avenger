@@ -433,6 +433,15 @@ fn exports_of(
     // The module's own items, then the names of its imports of one item, then those of its
     // imports of all items, which a name of a higher level hides, as the analysis reads them.
     let (mut own, mut items, mut all) = (Vec::new(), Vec::new(), Vec::new());
+    for builtin in crate::library::standard::module_builtins(names) {
+        own.push(Export {
+            name: builtin.to_string(),
+            item: ModuleItem {
+                module: names.to_vec(),
+                name: builtin.to_string(),
+            },
+        });
+    }
     for stmt in module.stmts() {
         let create = |path: Option<ast::Path>, scope: Option<ast::Scope>| {
             let name = path?.names().filter(|names| names.len() == 1)?.pop()?;

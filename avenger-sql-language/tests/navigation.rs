@@ -278,6 +278,7 @@ FROM penguins |> WHERE brush |> AGGREGATE COUNTIF(selected(brush, empty => 'none
 #[test]
 fn the_target_of_a_widget_is_a_use_of_its_selection() {
     let text = "DECLARE picks SELECTION;
+IMPORT MODULE avenger.controls.*;
 FROM penguins |> WHERE picks |> AGGREGATE checkboxes(&picks, species, domain => ['Adelie']) AS chart";
     let document = document(text);
     assert!(
@@ -297,6 +298,7 @@ FROM penguins |> WHERE picks |> AGGREGATE checkboxes(&picks, species, domain => 
 #[test]
 fn the_target_of_a_widget_is_a_use_of_its_variable() {
     let text = "DECLARE bins INT64 DEFAULT 20;
+IMPORT MODULE avenger.controls.*;
 FROM penguins |> AGGREGATE slider(&bins, domain => [5, 50]) AS controls;
 FROM penguins |> AGGREGATE mark_bar(x => bin(body_mass_g, maxbins => bins), y => COUNT(*)) AS chart";
     let document = document(text);

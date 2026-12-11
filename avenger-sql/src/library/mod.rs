@@ -1586,6 +1586,11 @@ pub struct Library {
     index: HashMap<String, usize>,
     /// The operators, by their names in GoogleSQL's resolved tree, such as `$add`.
     operators: HashMap<String, Function>,
+    /// The Rust-implemented widget functions (`slider`, `range_slider`, `radio`, `checkboxes`,
+    /// `checkbox`), exported by `avenger.controls` and reached only through an import, in
+    /// declaration order.
+    widgets: Vec<Function>,
+    widget_index: HashMap<String, usize>,
     /// The constructors, by their unique names, such as `log_scale` and `scale.type`.
     constructors: HashMap<String, Function>,
     /// The places of each name of a constructor, such as ``pin => pin(...)` in `scale(...)``,
@@ -1628,18 +1633,24 @@ impl Library {
     /// `impute`, and the entries of the prelude's functions, such as `stack`, with the
     /// constructors and the channel functions of avenger-chart apart from them.
     pub fn new() -> Self {
+        let widgets = avenger::widget_functions();
+        let widget_index = (widgets.iter().enumerate())
+            .map(|(i, function)| (function.name.to_ascii_lowercase(), i))
+            .collect();
         let mut library = Self {
             functions: Vec::new(),
             index: HashMap::new(),
             operators: (operator::operators().into_iter())
                 .map(|function| (function.name.clone(), function))
                 .collect(),
+            widgets,
+            widget_index,
             constructors: (avenger::constructors().into_iter())
                 .map(|function| (function.name.clone(), function))
                 .collect(),
             places: HashMap::new(),
             written: Default::default(),
-            modules: standard::module_references(),
+            modules: Vec::new(),
             outside: avenger::outside(),
             column_options: avenger::column_options(),
         };
@@ -1657,7 +1668,12 @@ impl Library {
         {
             library.add(function);
         }
-        avenger::fill_forms(&mut library.functions, &mut library.constructors);
+        avenger::fill_forms(
+            &mut library.functions,
+            &mut library.widgets,
+            &mut library.constructors,
+        );
+        library.modules = standard::module_references(&library.widgets, &library.constructors);
         library.places = library.find_places();
         library.written = library.find_written();
         library
@@ -1670,19 +1686,24 @@ impl Library {
     fn find_places(&self) -> HashMap<String, Vec<String>> {
         let mut places: HashMap<String, Vec<String>> = HashMap::new();
         let mut seen = std::collections::HashSet::new();
-        let starts = |widgets: bool| {
-            (self.functions.iter())
-                .filter(move |function| (function.family == Family::Widget) == widgets)
-                .filter(|function| {
-                    function
-                        .params
-                        .iter()
-                        .any(|p| !p.takes.constructors.is_empty())
-                })
-                .map(|function| (function, function.name.clone()))
-        };
-        let mut queue: std::collections::VecDeque<(&Function, String)> = starts(false).collect();
-        let mut widgets: Vec<(&Function, String)> = starts(true).collect();
+        let mut queue: std::collections::VecDeque<(&Function, String)> = (self.functions.iter())
+            .filter(|function| {
+                function
+                    .params
+                    .iter()
+                    .any(|p| !p.takes.constructors.is_empty())
+            })
+            .map(|function| (function, function.name.clone()))
+            .collect();
+        let mut widgets: Vec<(&Function, String)> = (self.widgets.iter())
+            .filter(|function| {
+                function
+                    .params
+                    .iter()
+                    .any(|p| !p.takes.constructors.is_empty())
+            })
+            .map(|function| (function, function.name.clone()))
+            .collect();
         loop {
             let Some((function, name)) = queue.pop_front() else {
                 if widgets.is_empty() {
@@ -1732,6 +1753,28 @@ impl Library {
     /// Whether `function` is [`Library::outside`].
     pub fn is_outside(&self, function: &Function) -> bool {
         std::ptr::eq(function, &self.outside)
+    }
+
+    /// The Rust-implemented widget named `name`, without regard to case, exported by
+    /// `avenger.controls`.
+    pub fn widget(&self, name: &str) -> Option<&Function> {
+        self.widget_index
+            .get(&name.to_ascii_lowercase())
+            .map(|&i| &self.widgets[i])
+    }
+
+    /// The Rust-implemented widget functions (`slider`, `range_slider`, `radio`, `checkboxes`,
+    /// `checkbox`), in declaration order.
+    pub fn widgets(&self) -> impl Iterator<Item = &Function> {
+        self.widgets.iter()
+    }
+
+    /// The Rust-implemented built-in exported by the standard module `module` under `name`: a
+    /// widget of `avenger.controls` or a tool constructor of `avenger.tools`.
+    pub fn standard_builtin(&self, module: &[String], name: &str) -> Option<&Function> {
+        let builtin = standard::builtin_in_module(module, name)?;
+        self.widget(builtin.name)
+            .or_else(|| self.constructor(builtin.name))
     }
 
     /// The constructors of avenger's charts, by their unique names, in no order.

@@ -97,6 +97,8 @@ pub enum CompletionKind {
     File,
     /// A directory of the project, in a URI, which ends with `/`.
     Folder,
+    /// A module or module path segment in an `IMPORT MODULE` statement.
+    Module,
 }
 
 /// The rank of each kind of item, the first part of its sort key.
@@ -272,8 +274,20 @@ impl Document {
             .as_ref()
             .filter(|token| token.kind() == SyntaxKind::DOT)
         {
+            if self.import_module_segments(&root, dot, &mut items) {
+                return finish(range, replace, items, quote);
+            }
             self.fields(dot, scope, &mut items);
             return finish(range, replace, items, quote);
+        }
+
+        if let Some(before) = before
+            .as_ref()
+            .filter(|token| token.kind() == SyntaxKind::MODULE_KW)
+        {
+            if self.import_module_segments(&root, before, &mut items) {
+                return finish(range, replace, items, quote);
+            }
         }
 
         // After a named argument, or past the positional arguments of every form, an argument
@@ -953,6 +967,15 @@ impl Document {
         // [...]`, only tools (offered by `array_elements`) belong, not components.
         if host_array != Some(HostArray::Tools) {
             let rows = place.is_some_and(|place| place.aggregates);
+            if rows {
+                for (name, builtin, function) in self.imported_builtins() {
+                    if builtin.is_widget() {
+                        let mut renamed = function.clone();
+                        renamed.name = name;
+                        items.push(self.function_item(&renamed));
+                    }
+                }
+            }
             for create in temporary_components(&self.text, root, start) {
                 if !create.is_tool() && (rows || !reads_rows(&create)) {
                     items.extend_component(&create);
@@ -971,6 +994,83 @@ impl Document {
             detail: Some(function.summary.clone()),
             documentation: Some(entry(function)),
         }
+    }
+
+    /// Offers standard-library module path segments when `before` is `MODULE` or a `.` inside an
+    /// `IMPORT MODULE` statement (e.g. `IMPORT MODULE ‸` -> `avenger`, `IMPORT MODULE avenger.‸`
+    /// -> `tools`, `controls`, ...). Works even on incomplete/cut syntax trees by walking tokens
+    /// backwards from `before`. Returns `true` when `before` is in an `IMPORT MODULE` path and at
+    /// least one segment matched.
+    fn import_module_segments(
+        &self,
+        root: &SyntaxNode,
+        before: &SyntaxToken,
+        items: &mut Items,
+    ) -> bool {
+        let is_import_module = |module_kw: &SyntaxToken| -> bool {
+            let Some(prev) = token_before(root, module_kw.text_range().start()) else {
+                return false;
+            };
+            match prev.kind() {
+                SyntaxKind::IMPORT_KW => true,
+                SyntaxKind::PUBLIC_KW => token_before(root, prev.text_range().start())
+                    .is_some_and(|tok| tok.kind() == SyntaxKind::IMPORT_KW),
+                _ => false,
+            }
+        };
+        let prefix: Vec<String> = if before.kind() == SyntaxKind::MODULE_KW {
+            if !is_import_module(before) {
+                return false;
+            }
+            Vec::new()
+        } else {
+            let mut rev = Vec::new();
+            let mut cur = token_before(root, before.text_range().start());
+            loop {
+                let Some(tok) = cur else {
+                    return false;
+                };
+                if !matches!(tok.kind(), SyntaxKind::WORD | SyntaxKind::QUOTED_IDENT)
+                    && !tok.kind().is_keyword()
+                {
+                    return false;
+                }
+                rev.push(tok.text().trim_matches('`').to_string());
+                let Some(prev) = token_before(root, tok.text_range().start()) else {
+                    return false;
+                };
+                match prev.kind() {
+                    SyntaxKind::DOT => {
+                        cur = token_before(root, prev.text_range().start());
+                    }
+                    SyntaxKind::MODULE_KW if is_import_module(&prev) => break,
+                    _ => return false,
+                }
+            }
+            rev.reverse();
+            rev
+        };
+        let mut seen = Vec::new();
+        for module in avenger_sql::library::standard::MODULES {
+            if module.path == avenger_sql::library::standard::PRELUDE {
+                continue;
+            }
+            if module.path.len() <= prefix.len() {
+                continue;
+            }
+            if prefix
+                .iter()
+                .zip(module.path.iter())
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            {
+                let next = module.path[prefix.len()];
+                if !seen.iter().any(|s: &&str| s.eq_ignore_ascii_case(next)) {
+                    seen.push(next);
+                    items.simple(next.to_string(), CompletionKind::Module, None, rank::COLUMN);
+                }
+            }
+        }
+        !seen.is_empty()
     }
 
     /// Whether the keyword `kind`, which the grammar takes after `before`, fits the function
@@ -1253,6 +1353,20 @@ impl Document {
         match host_array_of(&array, &self.library) {
             Some(HostArray::Tools) => {
                 self.push_constructors(function, &param, true, items);
+                for (index, (name, builtin, builtin_fn)) in
+                    self.imported_builtins().into_iter().enumerate()
+                {
+                    if builtin.is_tool() {
+                        let mut renamed = builtin_fn.clone();
+                        renamed.name = name;
+                        items.push(CompletionItem {
+                            filter: None,
+                            sort: format!("{}!{index:03}", rank::ARGUMENT),
+                            detail: Some(format!("builds `{param}`")),
+                            ..self.function_item(&renamed)
+                        });
+                    }
+                }
                 for create in temporary_components(&self.text, root, start) {
                     if create.is_tool() && (rows || !reads_rows(&create)) {
                         items.extend_component_ranked(&create, rank::ARGUMENT);
@@ -1261,7 +1375,19 @@ impl Document {
                 true
             }
             Some(HostArray::Controls) => {
-                self.push_widgets(items);
+                for (index, (name, builtin, builtin_fn)) in
+                    self.imported_builtins().into_iter().enumerate()
+                {
+                    if builtin.is_widget() {
+                        let mut renamed = builtin_fn.clone();
+                        renamed.name = name;
+                        items.push(CompletionItem {
+                            filter: None,
+                            sort: format!("{}!{index:03}", rank::ARGUMENT),
+                            ..self.function_item(&renamed)
+                        });
+                    }
+                }
                 for create in temporary_components(&self.text, root, start) {
                     if !create.is_tool() && (rows || !reads_rows(&create)) {
                         items.extend_component_ranked(&create, rank::ARGUMENT);
@@ -1273,18 +1399,6 @@ impl Document {
                 self.push_constructors(function, &param, true, items);
                 true
             }
-        }
-    }
-
-    /// The built-in widgets (`slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`).
-    fn push_widgets(&self, items: &mut Items) {
-        for function in self.library.functions() {
-            if function.family != Family::Widget {
-                continue;
-            }
-            let mut item = self.function_item(function);
-            item.sort = sort(rank::ARGUMENT, &function.name);
-            items.push(item);
         }
     }
 
@@ -1303,8 +1417,10 @@ impl Document {
         let Some(named) = function.param_named(param) else {
             return;
         };
-        let constructors =
-            (named.takes.constructors.iter()).filter(|builds| builds.array == elements);
+        let constructors = (named.takes.constructors.iter()).filter(|builds| {
+            builds.array == elements
+                && avenger_sql::library::standard::builtin_module(&builds.constructor).is_none()
+        });
         for (index, builds) in constructors.enumerate() {
             let Some(constructor) = self.library.constructor(&builds.constructor) else {
                 continue;

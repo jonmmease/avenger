@@ -303,7 +303,8 @@ async fn a_text_mark_formats_its_values_with_a_googlesql_pattern() {
 
 #[tokio::test]
 async fn a_tooltip_field_takes_a_googlesql_pattern() {
-    let chart = one("FROM penguins
+    let chart = one("IMPORT MODULE avenger.tools.*;
+FROM penguins
 |> WHERE body_mass_g IS NOT NULL
 |> AGGREGATE mark_symbol(
      x => bill_length_mm,

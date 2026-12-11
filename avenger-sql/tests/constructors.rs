@@ -961,6 +961,7 @@ async fn the_tools_of_a_mark_take_the_members_of_the_choice_of_a_tool() {
     use avenger_chart::proto::tool::Kind;
     let built = tools(
         "DECLARE brush SELECTION;
+         IMPORT MODULE avenger.tools.*;
          FROM penguins
          |> AGGREGATE mark_symbol(
               x => body_mass_g,
@@ -1019,6 +1020,7 @@ async fn one_name_builds_a_point_scale_and_a_point_selection() {
     use avenger_chart::proto::tool::Kind;
     let built = tools(
         "DECLARE pick SELECTION;
+         IMPORT MODULE avenger.tools.*;
          FROM penguins
          |> AGGREGATE mark_symbol(
               x => x(species, scale => scale(type => point(padding => 0.5))),

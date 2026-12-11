@@ -139,6 +139,7 @@ fn avengers_functions_and_their_enum_values() {
 #[test]
 fn a_widget_and_its_target() {
     let text = "DECLARE picks SELECTION;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 FROM penguins |> AGGREGATE slider(&picks, body_mass_g, comparison => 'at_least', \
                 title => 'Mass') AS chart";
     let analysis = pass::analysis(text);
@@ -245,7 +246,8 @@ fn the_strings_of_parameters_that_take_markup_hold_typst() {
 
 #[test]
 fn the_strings_of_parameters_that_take_format_patterns_are_formats() {
-    let text = "FROM penguins\n\
+    let text = "IMPORT MODULE avenger.tools.*;\n\
+                FROM penguins\n\
                 |> EXTEND DATE '2024-01-01' AS day\n\
                 |> AGGREGATE mark_text(x => species, y => body_mass_g, text => body_mass_g, format => '%.1f', title => 'Mass') AS mass,\n\
                    mark_bar(x => x(species, axis => axis(labels => labels(format => '%d'))), y => body_mass_g, tools => [tooltip(fields => [field(column => 'day', format => '%Y-%m')])]) AS bars\n\

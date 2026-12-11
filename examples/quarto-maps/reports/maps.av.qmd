@@ -8,6 +8,8 @@ catalog. Drag a map to pan it, and hold Ctrl or Cmd and scroll over it to zoom.
 ## Earthquakes on an equal-area projection
 
 ```{avenger-sql}
+IMPORT MODULE avenger.tools.*;
+
 FROM geo.earthquakes
 |> EXTEND geometry[offset(0)] AS longitude, geometry[offset(1)] AS latitude
 |> AGGREGATE mark_geo_symbol(
@@ -65,6 +67,7 @@ FROM geo.earthquakes
 
 ```{avenger-sql}
 DECLARE least FLOAT64 DEFAULT 7.5;
+IMPORT MODULE avenger.controls.*;
 
 FROM one_row
 |> AGGREGATE slider(&least, domain => [6, 9], step => 0.1, title => 'Least magnitude') AS controls

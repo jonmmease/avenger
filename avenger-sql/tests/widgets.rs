@@ -12,16 +12,52 @@ use avenger_chart::{
     Chart,
 };
 
+const IMPORTS: &str = "IMPORT MODULE avenger.controls.*;\nIMPORT MODULE avenger.tools.*;\n";
+
+fn with_imports(query: &str) -> String {
+    use avenger_sql_syntax::ast::{self, AstNode};
+    if query.contains("IMPORT MODULE") {
+        return query.to_string();
+    }
+    let parse = avenger_sql_syntax::parse(query);
+    let mut last_decl = None;
+    for stmt in parse.syntax().children().filter_map(ast::Stmt::cast) {
+        if let ast::Stmt::DeclareStmt(decl) = stmt {
+            last_decl = Some(decl.syntax().clone());
+        } else {
+            break;
+        }
+    }
+    let Some(decl) = last_decl else {
+        return format!("{IMPORTS}{query}");
+    };
+    let mut end: usize = decl.text_range().end().into();
+    let mut cursor = decl.next_sibling_or_token();
+    while let Some(elem) = cursor {
+        match elem.kind() {
+            avenger_sql_syntax::SyntaxKind::WHITESPACE
+            | avenger_sql_syntax::SyntaxKind::COMMENT => cursor = elem.next_sibling_or_token(),
+            avenger_sql_syntax::SyntaxKind::SEMICOLON => {
+                end = elem.text_range().end().into();
+                break;
+            }
+            _ => break,
+        }
+    }
+    format!("{}\n{IMPORTS}{}", &query[..end], &query[end..])
+}
+
 /// The one chart of the column `chart` of `query`.
 async fn chart(query: &str) -> Chart {
-    let mut charts = pass::charts(query).await;
+    let mut charts = pass::charts(&with_imports(query)).await;
     assert_eq!(charts.len(), 1, "{query}: one chart");
     charts.remove(0)
 }
 
 /// The planning error of `query`, which the analysis accepts.
 async fn planning_error(query: &str) -> String {
-    let result = avenger_sql::sql(&pass::session(), query).await;
+    let query = with_imports(query);
+    let result = avenger_sql::sql(&pass::session(), &query).await;
     let result = match result {
         Ok(frame) => frame.into_optimized_plan().map(|_| ()),
         Err(error) => Err(error),
@@ -31,7 +67,8 @@ async fn planning_error(query: &str) -> String {
 
 /// The error of the run of `query`, which plans.
 async fn run_error(query: &str) -> String {
-    let frame = avenger_sql::sql(&pass::session(), query).await.unwrap();
+    let query = with_imports(query);
+    let frame = avenger_sql::sql(&pass::session(), &query).await.unwrap();
     frame.collect().await.unwrap_err().to_string()
 }
 
@@ -434,12 +471,12 @@ FROM penguins
 
 #[tokio::test]
 async fn a_widget_of_each_group_fits_the_rows_of_its_group() {
-    let charts = pass::charts(
+    let charts = pass::charts(&with_imports(
         "DECLARE f SELECTION;
 FROM penguins
 |> AGGREGATE range_slider(&f, body_mass_g, id => 'mass') AS chart GROUP BY species
 |> ORDER BY species",
-    )
+    ))
     .await;
     let extents: Vec<Vec<String>> = (charts.iter())
         .map(|chart| summary_values(chart, leaf(chart)))
@@ -496,9 +533,9 @@ FROM penguins |> AGGREGATE radio(&f, island) AS chart";
     };
     assert_eq!(cartesian.layers[0].id, "mark_symbol_1");
     // The generated id of a widget is an id that `exclude` names.
-    let analysis = pass::analysis(&format!(
+    let analysis = pass::analysis(&with_imports(&format!(
         "{text};\nFROM penguins |> WHERE selected(f, exclude => ['radio_3', 'kinds'])"
-    ));
+    )));
     assert!(
         analysis.diagnostics.is_empty(),
         "{:?}",
@@ -508,6 +545,7 @@ FROM penguins |> AGGREGATE radio(&f, island) AS chart";
 
 /// A mark whose channels aggregate, with two widgets attached as controls.
 const LIFTED: &str = "DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE layer(
     mark_bar(x => species, y => COUNT(*)),
@@ -556,6 +594,7 @@ FROM penguins
     );
     // Also works when `controls => [...]` is written directly on a lifted mark, including lift().
     let lifted_on_mark_sql = "DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE mark_bar(
     x => species,
@@ -600,6 +639,7 @@ FROM penguins
 #[tokio::test]
 async fn a_layer_of_widgets_alone_has_no_plot() {
     let text = "DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE layer(range_slider(&f, body_mass_g), checkboxes(&f, species)) AS chart";
     let errors = pass::errors(text);
@@ -617,6 +657,7 @@ FROM penguins
         ]
     );
     let text = "DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE layer(controls => [range_slider(&f, body_mass_g), checkboxes(&f, species)]) AS chart";
     let errors = pass::errors(text);
@@ -628,6 +669,7 @@ FROM penguins
     );
     // Duplicate `controls => [...]` is rejected.
     let dup = "DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
 FROM penguins
 |> AGGREGATE mark_symbol(
     x => bill_length_mm,
@@ -939,7 +981,7 @@ FROM penguins |> AGGREGATE slider(&f, body_mass_g, comparison => 'near') AS char
         ),
     ];
     for (text, message, at) in cases {
-        let errors = pass::errors(text);
+        let errors = pass::errors(&with_imports(text));
         assert!(
             (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
             "{text}: {errors:?}"
@@ -1377,7 +1419,7 @@ FROM penguins |> AGGREGATE slider(&v, domain => [0, 9], zero => TRUE) AS chart",
         ),
     ];
     for (text, message, at) in cases {
-        let errors = pass::errors(text);
+        let errors = pass::errors(&with_imports(text));
         assert!(
             (errors.iter()).any(|(found, range)| found.contains(message) && range == at),
             "{text}: {errors:?}"
@@ -1465,6 +1507,7 @@ FROM penguins |> AGGREGATE slider(&more, domain => [5, 50], id => 'a') AS chart"
         ),
     ];
     for (text, message, at, occurrence) in cases {
+        let text = with_imports(&text);
         let analysis = pass::analysis(&text);
         let found: Vec<(&str, std::ops::Range<usize>)> = (analysis.diagnostics.iter())
             .map(|diagnostic| (diagnostic.message.as_str(), diagnostic.range.into()))
@@ -1493,18 +1536,18 @@ FROM penguins |> AGGREGATE slider(&more, domain => [5, 50], id => 'a') AS chart"
             "DECLARE bins INT64 DEFAULT 20;\nDECLARE twice INT64;\nSET twice = bins * 2;\n{slider}"
         ),
     ] {
-        assert_eq!(pass::errors(&text), [], "{text}");
+        assert_eq!(pass::errors(&with_imports(&text)), [], "{text}");
     }
     // A target that the call gives by name is the target of a widget too.
     let named = "DECLARE bins INT64 DEFAULT 20;\nSET bins = 30;\nFROM penguins |> AGGREGATE \
                  slider(domain => [5, 50], target => &bins) AS chart";
-    let errors = pass::errors(named);
+    let errors = pass::errors(&with_imports(named));
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].0.contains("so SET can't assign it"), "{errors:?}");
     // The analysis names the variables that widgets set, with their types.
-    let analysis = pass::analysis(&format!(
+    let analysis = pass::analysis(&with_imports(&format!(
         "DECLARE bins INT64 DEFAULT 20;\nDECLARE other INT64 DEFAULT 1;\n{slider}"
-    ));
+    )));
     let variables: Vec<(&str, &arrow::datatypes::DataType)> = (analysis.widget_variables.iter())
         .map(|variable| (variable.name.as_str(), &variable.data_type))
         .collect();
@@ -1541,7 +1584,7 @@ async fn a_value_of_the_variable_of_a_widget_reaches_the_rows_through_a_set() {
         "DECLARE bins INT64 DEFAULT 20;
 DECLARE other INT64 DEFAULT 1;
 DECLARE twice INT64;
-SET twice = bins * 2;
+{IMPORTS}SET twice = bins * 2;
 {CARS}
 |> AGGREGATE slider(&bins, domain => [5, 50]) AS controls;
 FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
@@ -1570,10 +1613,10 @@ FROM penguins |> SELECT twice + other AS n |> LIMIT 1"
         ]
     );
     // The query of the widget names its variable and reads no value of it.
-    let widget = pass::analysis(&format!(
+    let widget = pass::analysis(&with_imports(&format!(
         "DECLARE bins INT64 DEFAULT 20;\n{CARS}\n|> AGGREGATE slider(&bins, domain => [5, 50]) \
          AS controls"
-    ));
+    )));
     let query = (widget
         .planned_query(&Default::default(), &ctx, &Overrides::new())
         .await)
@@ -1778,6 +1821,7 @@ FROM penguins
         ),
     ];
     for (text, message, at, occurrence) in cases {
+        let text = with_imports(&text);
         let analysis = pass::analysis(&text);
         let found: Vec<(&str, std::ops::Range<usize>)> = (analysis.diagnostics.iter())
             .map(|diagnostic| (diagnostic.message.as_str(), diagnostic.range.into()))
@@ -1794,7 +1838,10 @@ FROM penguins
         assert_eq!(found.len(), 1, "{text}: {found:?}");
     }
     // A mark and a widget of two ids.
-    let text = format!("DECLARE f SELECTION;\n{};\n{boxes}", mark("'points'"));
+    let text = format!(
+        "DECLARE f SELECTION;\n{IMPORTS}{};\n{boxes}",
+        mark("'points'")
+    );
     assert_eq!(pass::errors(&text), [], "{text}");
 }
 
@@ -1842,7 +1889,7 @@ fn a_call_marks_the_target_that_it_writes() {
             })
             .collect()
     };
-    let declare = "DECLARE least FLOAT64 DEFAULT 3000;\nDECLARE brush SELECTION;\n";
+    let declare = "DECLARE least FLOAT64 DEFAULT 3000;\nDECLARE brush SELECTION;\nIMPORT MODULE avenger.controls.*;\nIMPORT MODULE avenger.tools.*;\n";
     let marked = format!(
         "{declare}FROM penguins |> AGGREGATE vconcat(slider(&least, body_mass_g), \
          mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [select(selection => &brush)])) AS chart"

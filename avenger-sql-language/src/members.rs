@@ -629,8 +629,24 @@ impl Project {
     }
 
     /// The item of the name `export` that a module gives its importers, from the statement of
-    /// its member in the file of the module that defines it.
+    /// its member in the file of the module that defines it, or from the built-in library for a
+    /// Rust-implemented standard-module tool or widget.
     fn export_item(&self, export: &Export) -> Option<CompletionItem> {
+        if let Some(function) = self
+            .library
+            .standard_builtin(&export.item.module, &export.item.name)
+        {
+            let kind = CompletionKind::Function(function.role());
+            return Some(CompletionItem {
+                filter: None,
+                label: export.name.clone(),
+                kind,
+                detail: Some(function.summary.clone()),
+                documentation: Some(avenger_sql::library::entry(function)),
+                insert: quote(&export.name),
+                sort: member_sort(kind, &export.name),
+            });
+        }
         let member = self.exported_member(&export.item)?;
         let (kind, detail, options) = match &member.statement {
             Statement::Function(create) => {
@@ -671,11 +687,13 @@ impl Project {
             .and_then(|token| token.parent())
             .and_then(|node| host_array_of(&node, &document.library));
         let in_tools = host_array == Some(HostArray::Tools);
+        let in_controls = host_array == Some(HostArray::Controls);
         let offers = |kind: &CompletionKind| {
             let role = match kind {
                 CompletionKind::Constant | CompletionKind::Function(FunctionRole::Component) => {
                     FunctionRole::Scalar
                 }
+                CompletionKind::Function(FunctionRole::Widget) => FunctionRole::Mark,
                 CompletionKind::Function(role) => *role,
                 _ => return false,
             };
@@ -689,12 +707,12 @@ impl Project {
             .filter(|export| rows || !self.export_reads_rows(export))
             .filter(|export| match self.export_is_tool(export) {
                 Some(is_tool) => is_tool == in_tools,
-                None => true,
+                None => !in_tools && !in_controls,
             })
             .filter_map(|export| self.export_item(&export))
             .collect();
         bound.retain(|item| {
-            (in_tools && item.kind == CompletionKind::Function(FunctionRole::Component))
+            ((in_tools || in_controls) && matches!(item.kind, CompletionKind::Function(_)))
                 || offers(&item.kind)
         });
         let labels: Vec<String> = (completions.items.iter())
@@ -704,9 +722,12 @@ impl Project {
         merge(completions, bound);
     }
 
-    /// Whether `export` names a component (`Some(false)`) or a tool (`Some(true)`), or `None`
-    /// for a function or constant.
+    /// Whether `export` names a component or widget (`Some(false)`) or a tool (`Some(true)`), or
+    /// `None` for a function or constant.
     fn export_is_tool(&self, export: &Export) -> Option<bool> {
+        if let Some(builtin) = standard::builtin_in_module(&export.item.module, &export.item.name) {
+            return Some(builtin.is_tool());
+        }
         let member = self.exported_member(&export.item)?;
         match &member.statement {
             Statement::Component(create) => Some(create.is_tool()),
@@ -716,6 +737,12 @@ impl Project {
 
     /// Whether `export` names a component or tool that takes a row parameter.
     fn export_reads_rows(&self, export: &Export) -> bool {
+        if let Some(function) = self
+            .library
+            .standard_builtin(&export.item.module, &export.item.name)
+        {
+            return function.kind == avenger_sql::library::FunctionKind::Aggregate;
+        }
         (self.exported_member(&export.item)).is_some_and(|member| {
             matches!(&member.statement, Statement::Component(create) if reads_rows(create))
         })

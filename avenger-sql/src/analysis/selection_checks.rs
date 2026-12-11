@@ -8,7 +8,7 @@
 use super::{
     lifting::{self, Written},
     script::VariableWidget,
-    selection::{named, select_calls, single_name},
+    selection::{named, single_name},
     Diagnostic, Pass,
 };
 use avenger_chart::functions::WidgetKind;
@@ -255,7 +255,7 @@ impl Pass<'_> {
         if self.defining || known {
             return;
         }
-        for select in select_calls(list) {
+        for select in self.select_calls(list) {
             let first = (select.arg_list()).and_then(|list| list.arguments().next());
             let Some((selection, _)) = first.and_then(|arg| match arg {
                 ast::Argument::Arg(arg) => single_name(&arg.expr()?),

@@ -88,6 +88,7 @@ enum Item {
     Name,
     Function,
     Keyword,
+    Module,
 }
 
 /// The reason that `insert` cannot follow `prefix`, or `None` when it can.
@@ -151,6 +152,28 @@ fn oracle(env: &Env, prefix: &str, insert: &str, item: Item) -> Option<String> {
             first_valid((calls.iter()).map(|call| judge(env, prefix, insert, call, true)))
         }
         Item::Name => judge(env, prefix, insert, "", false),
+        Item::Module => {
+            let mut suffixes = vec![String::new()];
+            for module in avenger_sql::library::standard::MODULES {
+                if module.path == avenger_sql::library::standard::PRELUDE {
+                    continue;
+                }
+                if let Some(pos) = module
+                    .path
+                    .iter()
+                    .position(|seg| seg.eq_ignore_ascii_case(insert))
+                {
+                    if pos + 1 < module.path.len() {
+                        suffixes.push(format!(".{}", module.path[pos + 1..].join(".")));
+                    }
+                }
+            }
+            first_valid(
+                suffixes
+                    .into_iter()
+                    .map(|after| judge(env, prefix, insert, &after, false)),
+            )
+        }
     }
 }
 
@@ -684,6 +707,7 @@ fn probe(env: &Env, query: usize, text: &str, location: &Location, index: usize)
                 let kind = match item.kind {
                     CompletionKind::Function(_) => Item::Function,
                     CompletionKind::Keyword => Item::Keyword,
+                    CompletionKind::Module => Item::Module,
                     _ => Item::Name,
                 };
                 if let Some(reason) = oracle(env, prefix, &item.insert, kind) {

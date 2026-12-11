@@ -1089,7 +1089,7 @@ async fn the_printouts_of_the_stages() {
 }
 
 /// A mark call longer than a line, with nested calls and an array, written on one line.
-const LONG_CALL: &str = "FROM penguins\n|> AGGREGATE mark_symbol(x => x(species, title => 'Species', \
+const LONG_CALL: &str = "IMPORT MODULE avenger.tools.*;\nFROM penguins\n|> AGGREGATE mark_symbol(x => x(species, title => 'Species', \
      axis => axis(grid => FALSE)), y => y(AVG(body_mass_g), scale => scale(zero => FALSE), \
      axis => axis(labels => labels(angle => -45), title => title('Mean body mass (g)', font_size => 14))), \
      color => species, tools => [navigate(), tooltip(nearest => TRUE, max_radius => 20)] ORDER BY \

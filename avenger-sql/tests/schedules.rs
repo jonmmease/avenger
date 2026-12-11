@@ -162,7 +162,7 @@ fn a_misuse_of_a_schedule_is_an_error_at_its_place() {
         ),
         // The widget of a variable sets it.
         (
-            format!("DECLARE n INT64 DEFAULT 1;\nSET n = n + 1 OPTIONS (every = 5);\n{slider}"),
+            format!("DECLARE n INT64 DEFAULT 1;\nIMPORT MODULE avenger.controls.*;\nSET n = n + 1 OPTIONS (every = 5);\n{slider}"),
             "the widget `slider_1` sets `n`, so SET can't assign it",
             "n",
         ),

@@ -151,17 +151,25 @@ pub(crate) struct PrintedWindow {
 /// channel.
 pub(crate) type ScriptWindow<'a> = dyn Fn(&ast::CallExpr) -> Option<Option<String>> + 'a;
 
-/// The function of the library that `call` calls, when its name has one part, and not a
-/// constructor of a chart's option, which the parameter of its argument names.
+/// The resolver for imported standard built-ins (tools and widgets) in scope at a call site.
+pub(crate) type BuiltinResolver<'a, 'l> =
+    dyn Fn(&[String]) -> Option<&'l crate::library::Function> + 'a;
+
+/// The function of the library that `call` calls, including imported standard built-ins, and not
+/// a constructor of a chart's option, which the parameter of its argument names.
 fn function<'l>(
     call: &ast::CallExpr,
     library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
 ) -> Option<&'l crate::library::Function> {
     let names = call.path()?.names()?;
+    if let Some(function) = resolve_builtin(&names) {
+        return Some(function);
+    }
     let [_] = names.as_slice() else {
         return None;
     };
-    let called = crate::library::context::called(library, call.syntax())?;
+    let called = crate::library::context::called_with(library, call.syntax(), resolve_builtin)?;
     called.fills.is_none().then_some(called.function)
 }
 
@@ -170,10 +178,11 @@ fn function<'l>(
 /// a window function of the script, each one window that reads the order of its rows, with the
 /// function's window of a mark call, which a call without `OVER` takes. The arguments that `lump`
 /// evaluates in its own scope, `weight` and `keep`, hold no part of the call.
-pub(crate) fn parts(
+pub(crate) fn parts<'l>(
     roots: &[ast::Expr],
     aggregating: bool,
-    library: &Library,
+    library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
     script_window: &ScriptWindow,
 ) -> Vec<Part> {
     let mut parts = Vec::new();
@@ -194,18 +203,19 @@ pub(crate) fn parts(
             // channel its window of a mark call, and its body reads the order of the call's rows.
             let script = script_window(&call);
             let mark_window = script.clone().flatten().filter(|_| over.is_none());
-            let (own, kind, default_window, window_order) = match function(&call, library) {
-                _ if script.is_some() && (over.is_some() || mark_window.is_some()) => {
-                    (Vec::new(), FunctionKind::Window, None, WindowOrder::Rows)
-                }
-                Some(function) => (
-                    own_scope(&call, function),
-                    function.kind,
-                    function.default_window,
-                    function.window_order,
-                ),
-                None => continue,
-            };
+            let (own, kind, default_window, window_order) =
+                match function(&call, library, resolve_builtin) {
+                    _ if script.is_some() && (over.is_some() || mark_window.is_some()) => {
+                        (Vec::new(), FunctionKind::Window, None, WindowOrder::Rows)
+                    }
+                    Some(function) => (
+                        own_scope(&call, function),
+                        function.kind,
+                        function.default_window,
+                        function.window_order,
+                    ),
+                    None => continue,
+                };
             skipped.extend(own.iter().copied());
             let window = over.is_some()
                 || mark_window.is_some()
@@ -253,13 +263,20 @@ pub(crate) fn parts(
                 .filter_map(ast::CallExpr::cast)
                 .any(|inner| {
                     inner.over_clause().is_none()
-                        && function_kind(&inner, library) == Some(FunctionKind::Aggregate)
+                        && function_kind(&inner, library, resolve_builtin)
+                            == Some(FunctionKind::Aggregate)
                 });
             let late = aggregating
                 && (holds_aggregate
                     || matches!(named.as_deref(), Some("position" | "series"))
                     || default == Some(DefaultWindow::Position)
-                    || beside_aggregate(root.syntax(), &call, library, script_window));
+                    || beside_aggregate(
+                        root.syntax(),
+                        &call,
+                        library,
+                        resolve_builtin,
+                        script_window,
+                    ));
             parts.push(Part {
                 range: call.syntax().text_range(),
                 kind: match late {
@@ -285,20 +302,21 @@ pub(crate) fn parts(
 /// Whether the window `call` sits outside the aggregates of `root`, a channel value or an
 /// `ORDER BY` key that holds an aggregate outside its windows, so that it runs on the aggregated
 /// rows beside the aggregate.
-fn beside_aggregate(
+fn beside_aggregate<'l>(
     root: &SyntaxNode,
     call: &ast::CallExpr,
-    library: &Library,
+    library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
     script_window: &ScriptWindow,
 ) -> bool {
     let aggregate = |inner: &ast::CallExpr| {
         inner.over_clause().is_none()
-            && function_kind(inner, library) == Some(FunctionKind::Aggregate)
+            && function_kind(inner, library, resolve_builtin) == Some(FunctionKind::Aggregate)
     };
     let window = |inner: &ast::CallExpr| {
         inner.over_clause().is_some()
             || script_window(inner).flatten().is_some()
-            || function(inner, library).is_some_and(|function| {
+            || function(inner, library, resolve_builtin).is_some_and(|function| {
                 function.kind == FunctionKind::Window && function.default_window.is_some()
             })
     };
@@ -339,8 +357,12 @@ fn own_scope(call: &ast::CallExpr, function: &crate::library::Function) -> Vec<T
         .collect()
 }
 
-fn function_kind(call: &ast::CallExpr, library: &Library) -> Option<FunctionKind> {
-    function(call, library).map(|function| function.kind)
+fn function_kind<'l>(
+    call: &ast::CallExpr,
+    library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
+) -> Option<FunctionKind> {
+    function(call, library, resolve_builtin).map(|function| function.kind)
 }
 
 /// The start of the `OVER` clause `over`, after the spaces before it.
@@ -349,10 +371,11 @@ fn over_start(over: &ast::OverClause) -> TextSize {
 }
 
 /// The outermost aggregates of `expr`, an item of an `AGGREGATE`, outside its lifted `calls`.
-pub(crate) fn aggregates(
+pub(crate) fn aggregates<'l>(
     expr: &ast::Expr,
     calls: &[PrintedCall],
-    library: &Library,
+    library: &'l Library,
+    resolve_builtin: &BuiltinResolver<'_, 'l>,
 ) -> Vec<TextRange> {
     let mut found: Vec<TextRange> = Vec::new();
     for node in expr.syntax().descendants() {
@@ -377,7 +400,7 @@ pub(crate) fn aggregates(
             continue;
         };
         if call.over_clause().is_none()
-            && function_kind(&call, library) == Some(FunctionKind::Aggregate)
+            && function_kind(&call, library, resolve_builtin) == Some(FunctionKind::Aggregate)
         {
             found.push(range);
         }

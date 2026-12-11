@@ -311,7 +311,7 @@ fn the_errors_of_the_definitions_and_the_calls_of_components() {
             "mark_rule(x => 1)",
         ),
         (
-            "FROM one_row |> AGGREGATE layer(tools => [navigate()]) AS chart".to_string(),
+            "IMPORT MODULE avenger.tools.*;\nFROM one_row |> AGGREGATE layer(tools => [navigate()]) AS chart".to_string(),
             "a `layer` with only `tools` or `controls` has no plot that holds them",
             "layer(tools => [navigate()])",
         ),
@@ -412,6 +412,7 @@ async fn calls_of_one_id_show_one_instance() {
 #[test]
 fn a_widget_of_a_view_writes_the_target_of_its_instance() {
     let text = "DECLARE bins INT64 DEFAULT 20;
+IMPORT MODULE avenger.controls.*;
 CREATE TEMP COMPONENT bins_slider(INOUT n INT64) BEGIN
     FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
 END;
@@ -428,6 +429,7 @@ FROM one_row |> SELECT bins_slider(&bins) AS chart";
     assert_eq!(names, ["bins"]);
     // A widget of the view of a part of an instance writes the target of the instance.
     let text = "DECLARE bins INT64 DEFAULT 20;
+IMPORT MODULE avenger.controls.*;
 CREATE TEMP COMPONENT bins_slider(INOUT n INT64) BEGIN
     FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5) AS chart;
 END;
@@ -508,6 +510,7 @@ FROM one_row |> SELECT vconcat(timer(&a, id => 'one'), timer(&b, id => 'two')) A
 async fn the_widgets_of_two_instances_have_ids_of_their_own() {
     let text = "DECLARE x INT64 DEFAULT 20;
 DECLARE y INT64 DEFAULT 20;
+IMPORT MODULE avenger.controls.*;
 CREATE TEMP COMPONENT bins_slider(INOUT n INT64) BEGIN
     FROM one_row |> AGGREGATE slider(&n, domain => [5, 50], step => 5, id => 'knob') AS chart;
 END;
@@ -906,7 +909,7 @@ FROM penguins
 #[test]
 fn lift_preserves_sql_tools_on_lifted_marks() {
     let text = format!(
-        "DECLARE n INT64;\n{MARKER}\n\
+        "DECLARE n INT64;\nIMPORT MODULE avenger.tools.*;\n{MARKER}\n\
          FROM penguins\n\
          |> AGGREGATE mark_bar(\n\
              x => species,\n\
@@ -961,7 +964,7 @@ END;";
 /// as `filter`.
 fn brushed_histograms(filter: &str) -> String {
     format!(
-        "DECLARE f SELECTION;\n{BRUSH_HISTOGRAM}\n\
+        "DECLARE f SELECTION;\nIMPORT MODULE avenger.tools.*;\n{BRUSH_HISTOGRAM}\n\
          FROM penguins\n\
          |> AGGREGATE vconcat(\n\
               brush_histogram(&f, body_mass_g, id => 'mass'),\n\
@@ -1072,6 +1075,7 @@ async fn anonymous_marks_and_column_options_and_widgets_in_components_propagate_
     // 1) Two instances of a component with an anonymous mark (no explicit `id =>`) each record
     //    their own selection field instead of deduplicating against the first instance.
     let anon = "DECLARE f SELECTION;
+IMPORT MODULE avenger.tools.*;
 CREATE TEMP COMPONENT anon_hist(INOUT sel SELECTION, v FLOAT64) BEGIN
     FROM GROUP ROWS
     |> AGGREGATE mark_bar(
@@ -1100,6 +1104,7 @@ FROM penguins |> WHERE selected(f, exclude => 'mass') |> AGGREGATE COUNT(*) AS n
 
     // 2) A column with OPTIONS (...) passed to a component retains its `selection_field`.
     let with_opts = "DECLARE f SELECTION;
+IMPORT MODULE avenger.tools.*;
 CREATE TEMP TABLE p (body_mass_g FLOAT64 OPTIONS (title = 'Mass (g)')) AS (
     FROM penguins
     |> SELECT body_mass_g
@@ -1126,6 +1131,7 @@ FROM p |> WHERE f |> AGGREGATE COUNT(*) AS n";
 
     // 3) A widget over a row parameter inside a component propagates `selection_field`.
     let with_widget = "DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
 CREATE TEMP COMPONENT range_ctl(INOUT sel SELECTION, v FLOAT64) BEGIN
     FROM GROUP ROWS |> AGGREGATE range_slider(&sel, v) AS chart;
 END;
@@ -1145,6 +1151,7 @@ FROM penguins |> WHERE f |> AGGREGATE COUNT(*) AS n";
     // 4) An invalid component body referencing an outer script selection does not record a bogus
     //    write that poisons the script's reads of that selection.
     let invalid_outer = "DECLARE outer_sel SELECTION;
+IMPORT MODULE avenger.tools.*;
 CREATE TEMP COMPONENT bad(v FLOAT64) BEGIN
     FROM GROUP ROWS
     |> AGGREGATE mark_bar(
@@ -1505,7 +1512,7 @@ fn module_component_post_pass_checks_do_not_panic_and_report_at_script_call() {
     // `check_ids`, `check_variables`) on ranges whose byte offsets exceed the script's length.
     let padding = "-- ".to_string() + &"x".repeat(400) + "\n";
     let long_mod = format!(
-        "MODULE longmod;\n{padding}\
+        "MODULE longmod;\nIMPORT MODULE avenger.tools.*;\nIMPORT MODULE avenger.controls.*;\n{padding}\
 CREATE PUBLIC COMPONENT bad_sel(INOUT sel SELECTION) BEGIN
     FROM penguins
     |> WHERE sel
@@ -2026,7 +2033,7 @@ fn a_call_whose_id_names_an_instance_of_another_component_reports_the_clash() {
 /// reads the rows that `script_filter` keeps.
 fn brushed_pair(filter: &str, script_filter: &str) -> String {
     format!(
-        "DECLARE f SELECTION;\n{BRUSH_HISTOGRAM}\n\
+        "DECLARE f SELECTION;\nIMPORT MODULE avenger.tools.*;\n{BRUSH_HISTOGRAM}\n\
          CREATE TEMP COMPONENT pair(INOUT sel SELECTION) BEGIN\n\
              FROM penguins |> WHERE {filter} |> AGGREGATE vconcat(brush_histogram(&sel, body_mass_g, id => 'a'), brush_histogram(&sel, body_mass_g)) AS chart;\n\
          END;\n\
@@ -2035,8 +2042,8 @@ fn brushed_pair(filter: &str, script_filter: &str) -> String {
     )
 }
 
-/// The plan of the query of the statement `index` of `text`, which names the marks whose clauses
-/// its reads of a selection skip.
+/// The plan of the query `index` of `text` (counting only query statements), which names the
+/// marks whose clauses its reads of a selection skip.
 fn query_plan(text: &str, index: usize) -> String {
     let analysis = pass::analysis(text);
     assert!(
@@ -2044,16 +2051,21 @@ fn query_plan(text: &str, index: usize) -> String {
         "{text}: {:?}",
         analysis.diagnostics
     );
-    match &analysis.statements[index].plan {
-        StatementPlan::Query(plan) => plan.display_indent().to_string(),
-        _ => panic!("statement {index} is a query"),
-    }
+    analysis
+        .statements
+        .iter()
+        .filter_map(|stmt| match &stmt.plan {
+            StatementPlan::Query(plan) => Some(plan.display_indent().to_string()),
+            _ => None,
+        })
+        .nth(index)
+        .unwrap_or_else(|| panic!("query {index} exists"))
 }
 
 #[tokio::test]
 async fn exclude_of_an_instance_skips_the_clauses_of_the_marks_of_its_private_parts() {
     let text = format!(
-        "DECLARE f SELECTION;\n{BRUSH_HISTOGRAM}\n\
+        "DECLARE f SELECTION;\nIMPORT MODULE avenger.tools.*;\n{BRUSH_HISTOGRAM}\n\
          CREATE TEMP COMPONENT pair(INOUT sel SELECTION) BEGIN\n\
              FROM penguins |> AGGREGATE vconcat(brush_histogram(&sel, body_mass_g, id => 'a'), brush_histogram(&sel, body_mass_g)) AS chart;\n\
          END;\n\
@@ -2191,7 +2203,7 @@ fn two_writers_of_one_target_in_the_view_of_a_component_are_an_error() {
             "In twin: the instance `a` writes `total`, which the body of component twin sets too, and one writer sets a variable: give the instance a variable of its own",
         ),
         (
-            "DECLARE t INT64 DEFAULT 0;\nCREATE TEMP COMPONENT nudge(INOUT v INT64) BEGIN SET v = 5; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart; END;\nCREATE TEMP COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> AGGREGATE hconcat(nudge(&total, id => 'a'), slider(&total, domain => [0, 10], id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
+            "DECLARE t INT64 DEFAULT 0;\nIMPORT MODULE avenger.controls.*;\nCREATE TEMP COMPONENT nudge(INOUT v INT64) BEGIN SET v = 5; FROM one_row |> SELECT v |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => CAST(v AS STRING), id => 'thumb') AS chart; END;\nCREATE TEMP COMPONENT twin(INOUT total INT64) BEGIN FROM one_row |> AGGREGATE hconcat(nudge(&total, id => 'a'), slider(&total, domain => [0, 10], id => 's')) AS chart; END;\nFROM one_row |> SELECT twin(&t, id => 'p') AS chart".to_string(),
             "In twin: the widget `s` sets `total`, and the instance `a` writes it, and one writer sets a variable: give the instance a variable of its own",
         ),
     ];

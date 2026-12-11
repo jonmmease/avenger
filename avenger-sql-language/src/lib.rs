@@ -153,11 +153,11 @@ pub enum Source {
 
 impl Document {
     /// The function of the call, table function source, or pipe `CALL` `call`: a constructor of a
-    /// chart's option, by the name that the parameter of its argument gives it, or a function of
-    /// the library.
+    /// chart's option, by the name that the parameter of its argument gives it, an imported
+    /// standard-module tool or widget, or a function of the library.
     fn called(&self, call: &SyntaxNode) -> Option<avenger_sql::library::context::Called<'_>> {
-        use avenger_sql::library::context::{called, Called};
-        called(&self.library, call).or_else(|| {
+        use avenger_sql::library::context::{called_with, Called};
+        called_with(&self.library, call, &|names| self.imported_builtin(names)).or_else(|| {
             let function = self.library.get(&hover::callee(call)?)?;
             Some(Called {
                 function,
@@ -165,6 +165,119 @@ impl Document {
                 fills: None,
             })
         })
+    }
+
+    /// The library descriptor of a Rust-implemented standard-module built-in (`avenger.tools` or
+    /// `avenger.controls`) imported under `names` in this document, if any.
+    fn imported_builtin(&self, names: &[String]) -> Option<&avenger_sql::library::Function> {
+        use avenger_sql::catalog::{import_exports, module_exports};
+        use avenger_sql::library::standard;
+        use avenger_sql_syntax::ast::{self, AstNode};
+
+        let modules = |path: &[String]| {
+            if standard::is_standard(path) {
+                standard::text(path)
+            } else {
+                self.catalog.module(path)
+            }
+        };
+        let root = self.root();
+        let imports: Vec<ast::ImportStmt> = root
+            .descendants()
+            .filter_map(ast::ImportStmt::cast)
+            .collect();
+        match names {
+            [name] => {
+                for import in &imports {
+                    for export in import_exports(import, &modules) {
+                        if export.name.eq_ignore_ascii_case(name) {
+                            if let Some(function) = self
+                                .library
+                                .standard_builtin(&export.item.module, &export.item.name)
+                            {
+                                return Some(function);
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            [alias, member] => {
+                for import in &imports {
+                    if import.star().is_some() {
+                        continue;
+                    }
+                    let Some(path) = import.path().and_then(|p| p.names()) else {
+                        continue;
+                    };
+                    if modules(&path).is_none() {
+                        continue;
+                    }
+                    let Some(bound_alias) = import
+                        .alias()
+                        .and_then(|a| a.name()?.text())
+                        .or_else(|| path.last().cloned())
+                    else {
+                        continue;
+                    };
+                    if !bound_alias.eq_ignore_ascii_case(alias) {
+                        continue;
+                    }
+                    for export in module_exports(&path, &modules) {
+                        if export.name.eq_ignore_ascii_case(member) {
+                            if let Some(function) = self
+                                .library
+                                .standard_builtin(&export.item.module, &export.item.name)
+                            {
+                                return Some(function);
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Every Rust-implemented standard-module built-in (`avenger.tools` or `avenger.controls`)
+    /// bound as a bare name in this document via single-item or wildcard `IMPORT MODULE`.
+    pub(crate) fn imported_builtins(
+        &self,
+    ) -> Vec<(
+        String,
+        &'static avenger_sql::library::standard::StandardBuiltin,
+        &avenger_sql::library::Function,
+    )> {
+        use avenger_sql::catalog::import_exports;
+        use avenger_sql::library::standard;
+        use avenger_sql_syntax::ast::{self, AstNode};
+
+        let modules = |path: &[String]| {
+            if standard::is_standard(path) {
+                standard::text(path)
+            } else {
+                self.catalog.module(path)
+            }
+        };
+        let mut found = Vec::new();
+        for import in self.root().descendants().filter_map(ast::ImportStmt::cast) {
+            for export in import_exports(&import, &modules) {
+                let Some(builtin) =
+                    standard::builtin_in_module(&export.item.module, &export.item.name)
+                else {
+                    continue;
+                };
+                let Some(function) = self
+                    .library
+                    .standard_builtin(&export.item.module, &export.item.name)
+                else {
+                    continue;
+                };
+                found.push((export.name, builtin, function));
+            }
+        }
+        found
     }
 
     /// Parses and analyzes `text`, a file of the role `role`, whose tables come from `catalog`

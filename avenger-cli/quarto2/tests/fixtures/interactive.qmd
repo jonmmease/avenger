@@ -5,6 +5,8 @@ title: Interactive
 ```{avenger-sql}
 #| label: fig-cars
 #| fig-cap: Cars by origin
+IMPORT MODULE avenger.tools.*;
+
 FROM UNNEST([STRUCT('Europe' AS origin, 3 AS cars), STRUCT('USA', 8)])
 |> AGGREGATE mark_bar(x => origin, y => cars, tools => [tooltip()]) AS chart
 ```

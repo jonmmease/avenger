@@ -15,6 +15,7 @@ million flights.
 #| label: fig-delay
 #| fig-cap: Flights by their arrival delay
 DECLARE brush SELECTION;
+IMPORT MODULE avenger.tools.*;
 
 FROM flights
 |> WHERE selected(brush, exclude => 'delay')

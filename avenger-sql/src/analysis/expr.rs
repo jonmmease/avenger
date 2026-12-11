@@ -1786,25 +1786,40 @@ impl Pass<'_> {
         let refs: Vec<ast::NameRef> = path.name_refs().collect();
         let names = path.names()?;
         let library = self.library;
+        let path_range = path.syntax().text_range();
         // A constructor of a chart's option, by the name that the parameter of its argument gives
-        // it, before a temporary function and the library's functions.
-        let argument = match names.as_slice() {
-            [_] => context::argument(library, call.syntax()),
+        // it, before a temporary function and the library's functions. Standard-module tools
+        // (`avenger.tools`: `tooltip`, `navigate`, `select`) are not resolved contextually without
+        // an `IMPORT MODULE`.
+        let argument = context::argument_with(library, call.syntax(), &|call_names| {
+            let builtin = self.imported_builtin(call_names)?;
+            if builtin.is_widget() {
+                library.widget(builtin.name)
+            } else {
+                library.constructor(builtin.name)
+            }
+        });
+        let contextual = match names.as_slice() {
+            [name] => (argument.as_ref())
+                .and_then(|argument| context::contextual(library, argument, name))
+                .filter(|called| {
+                    called.fills.as_ref().is_none_or(|fills| {
+                        library::standard::builtin_module(&fills.builds.constructor).is_none()
+                    })
+                }),
             _ => None,
         };
-        let contextual = (argument.as_ref())
-            .and_then(|argument| context::contextual(library, argument, &names[0]));
         // In an argument of a function outside the library, a function of the script hides a
         // channel function of its name.
         let outside =
             (argument.as_ref()).is_some_and(|argument| library.is_outside(argument.owner.function));
         // A temporary function, or a function of a module.
         if contextual.is_none() || outside {
-            let Ok(function) = self.scope_function(&names, path.syntax().text_range()) else {
+            let Ok(function) = self.scope_function(&names, path_range) else {
                 return None;
             };
             if let Some(function) = function {
-                return self.call_temp(function, call, scope, path.syntax().text_range());
+                return self.call_temp(function, call, scope, path_range);
             }
         }
         // A call of a component or tool in scope: of the script, or of a module by its path or
@@ -1823,102 +1838,200 @@ impl Pass<'_> {
         if names.len() > 1 && component {
             return self.component_call(&names.join("."), call, scope);
         }
-        let (safe, name, name_range) = match names.as_slice() {
-            [name] => (false, name.clone(), refs[0].syntax().text_range()),
-            [safe, name] if safe.eq_ignore_ascii_case("SAFE") => {
-                (true, name.clone(), refs[1].syntax().text_range())
+        // A Rust-implemented tool (`avenger.tools`) or widget control (`avenger.controls`) that
+        // was imported into the current scope.
+        let imported_builtin = if contextual.is_none() && !component {
+            match self.scope_builtin(&names, path_range) {
+                Ok(found) => found,
+                Err(()) => return None,
             }
-            _ => {
-                let message = self.function_not_found(&names.join("."));
-                self.hidden_error(path.syntax().text_range(), message, &names, Item::Function);
-                return None;
-            }
+        } else {
+            None
         };
-        // The constructor of a place, under the name that the call writes, or the library's
+        // The constructor of a place, an imported standard-module built-in, or a global library
         // function.
         let constructed: Function;
-        let (function, fills) = match contextual {
-            Some(called) => {
-                let fills = called.fills.expect("a constructor fills a place");
-                if fills.builds.array != fills.element {
-                    let param = &argument.as_ref().expect("an argument").param.name;
-                    let message = match fills.builds.array {
-                        true => format!(
-                            "`{param}` takes an array of its elements, as `{param} => [{name}(...)]`"
-                        ),
-                        false => format!(
-                            "`{param}` takes one `{name}(...)`, not an array of them"
-                        ),
-                    };
-                    self.error(range, message);
+        let (safe, name_range, function, fills, builtin_used) = if let Some(builtin) =
+            imported_builtin
+        {
+            let display = names.join(".");
+            if builtin.is_widget() {
+                let func = library.widget(builtin.name)?;
+                (false, path_range, func, None, Some(builtin))
+            } else {
+                match (argument.as_ref())
+                    .and_then(|argument| context::contextual(library, argument, builtin.name))
+                {
+                    Some(called) => {
+                        let fills = called.fills.expect("a constructor fills a place");
+                        if fills.builds.array != fills.element {
+                            let param = &argument.as_ref().expect("an argument").param.name;
+                            let message = match fills.builds.array {
+                                true => format!(
+                                    "`{param}` takes an array of its elements, as `{param} => [{display}(...)]`"
+                                ),
+                                false => format!(
+                                    "`{param}` takes one `{display}(...)`, not an array of them"
+                                ),
+                            };
+                            self.error(range, message);
+                            return None;
+                        }
+                        self.model.constructors.push(model::ConstructorUse {
+                            range: path_range,
+                            constructor: fills.builds.constructor.clone(),
+                            place: fills.describe(),
+                        });
+                        constructed = called.function.clone();
+                        (false, path_range, &constructed, Some(fills), Some(builtin))
+                    }
+                    None => {
+                        if let Some(message) = (argument.as_ref()).and_then(|argument| {
+                            self.misplaced_builtin_tool(argument, call, builtin.name)
+                        }) {
+                            self.error(range, message);
+                        } else {
+                            self.report(
+                                range,
+                                format!(
+                                    "`{display}(...)` is a plot tool, so it only goes in `tools => [...]`"
+                                ),
+                            )
+                            .help(format!("pass it in `tools => [{display}(...)]`"));
+                        }
+                        return None;
+                    }
+                }
+            }
+        } else {
+            let (safe, name, name_range) = match names.as_slice() {
+                [name] => (false, name.clone(), refs[0].syntax().text_range()),
+                [safe, name] if safe.eq_ignore_ascii_case("SAFE") => {
+                    (true, name.clone(), refs[1].syntax().text_range())
+                }
+                [prefix, item] => {
+                    if let Some(builtin) = library::standard::BUILTINS.iter().find(|entry| {
+                        entry
+                            .module
+                            .last()
+                            .is_some_and(|m| m.eq_ignore_ascii_case(prefix))
+                            && entry.name.eq_ignore_ascii_case(item)
+                    }) {
+                        self.report_unimported_builtin_module(
+                            call,
+                            path_range,
+                            &names.join("."),
+                            builtin,
+                        );
+                        return None;
+                    }
+                    let message = self.function_not_found(&names.join("."));
+                    self.hidden_error(path_range, message, &names, Item::Function);
                     return None;
                 }
-                self.model.constructors.push(model::ConstructorUse {
-                    range: name_range,
-                    constructor: fills.builds.constructor.clone(),
-                    place: fills.describe(),
-                });
-                let mut renamed = called.function.clone();
-                renamed.name = called.name.clone();
-                constructed = renamed;
-                (&constructed, Some(fills))
-            }
-            None => {
-                // Component and tool calls inside `tools => [...]` or `controls => [...]` are
-                // checked by the host argument handler rather than `misplaced` (which only knows
-                // built-in constructor functions).
-                let in_host_array =
-                    super::component::in_host_array(call, library::avenger::TOOLS, library)
-                        || super::component::in_host_array(
-                            call,
-                            library::avenger::CONTROLS,
-                            library,
-                        );
-                if !(in_host_array && self.is_component_call(call)) {
-                    if let Some(message) = (argument.as_ref())
-                        .and_then(|argument| self.misplaced(argument, call, &name))
-                    {
+                _ => {
+                    let message = self.function_not_found(&names.join("."));
+                    self.hidden_error(path_range, message, &names, Item::Function);
+                    return None;
+                }
+            };
+            let (function, fills) = match contextual {
+                Some(called) => {
+                    let fills = called.fills.expect("a constructor fills a place");
+                    if fills.builds.array != fills.element {
+                        let param = &argument.as_ref().expect("an argument").param.name;
+                        let message = match fills.builds.array {
+                            true => format!(
+                                "`{param}` takes an array of its elements, as `{param} => [{name}(...)]`"
+                            ),
+                            false => format!(
+                                "`{param}` takes one `{name}(...)`, not an array of them"
+                            ),
+                        };
                         self.error(range, message);
                         return None;
                     }
+                    self.model.constructors.push(model::ConstructorUse {
+                        range: name_range,
+                        constructor: fills.builds.constructor.clone(),
+                        place: fills.describe(),
+                    });
+                    let mut renamed = called.function.clone();
+                    renamed.name = called.name.clone();
+                    constructed = renamed;
+                    (&constructed, Some(fills))
                 }
-                match library.get(&name) {
-                    Some(function) => (function, None),
-                    None if component => return self.component_call(&name, call, scope),
-                    None => {
-                        let places = library.constructor_places(&name);
-                        let channel = avenger_chart::functions::channel_function(&name);
-                        let message = match places.is_empty() {
-                            true => self.function_not_found(&name),
-                            false if channel.is_some() => format!(
-                                "`{name}(...)` sets the channel `{name}` of a mark, so only the \
-                                 value of that channel holds it, as {}",
-                                places.join(" or ")
-                            ),
-                            false => format!(
-                                "`{name}(...)` builds an option of a chart, so only a chart \
-                                 function's options hold it, as {}",
-                                places.join(" or ")
-                            ),
-                        };
-                        self.hidden_error(name_range, message, &names, Item::Function);
-                        return None;
+                None => {
+                    // Component and tool calls inside `tools => [...]` or `controls => [...]` are
+                    // checked by the host argument handler rather than `misplaced` (which only
+                    // knows built-in constructor functions).
+                    let in_host_array =
+                        super::component::in_host_array(call, library::avenger::TOOLS, library)
+                            || super::component::in_host_array(
+                                call,
+                                library::avenger::CONTROLS,
+                                library,
+                            );
+                    if !(in_host_array && self.is_component_call(call))
+                        && library::standard::builtin_module(&name).is_none()
+                    {
+                        if let Some(message) = (argument.as_ref())
+                            .and_then(|argument| self.misplaced(argument, call, &name))
+                        {
+                            self.error(range, message);
+                            return None;
+                        }
+                    }
+                    match library.get(&name) {
+                        Some(function) => (function, None),
+                        None if component => return self.component_call(&name, call, scope),
+                        None => {
+                            if let Some(builtin) = library::standard::BUILTINS
+                                .iter()
+                                .find(|entry| entry.name.eq_ignore_ascii_case(&name))
+                            {
+                                self.report_unimported_builtin(call, name_range, &name, builtin);
+                                return None;
+                            }
+                            let places = library.constructor_places(&name);
+                            let channel = avenger_chart::functions::channel_function(&name);
+                            let message = match places.is_empty() {
+                                true => self.function_not_found(&name),
+                                false if channel.is_some() => format!(
+                                    "`{name}(...)` sets the channel `{name}` of a mark, so only the \
+                                     value of that channel holds it, as {}",
+                                    places.join(" or ")
+                                ),
+                                false => format!(
+                                    "`{name}(...)` builds an option of a chart, so only a chart \
+                                     function's options hold it, as {}",
+                                    places.join(" or ")
+                                ),
+                            };
+                            self.hidden_error(name_range, message, &names, Item::Function);
+                            return None;
+                        }
                     }
                 }
-            }
+            };
+            (safe, name_range, function, fills, None)
         };
-        self.use_name(
-            name_range,
-            Definition::Function {
-                name: function.name.clone(),
-                role: function.role(),
-                definition: None,
-                description: None,
-                mark_window: None,
-                mark_title: None,
-                item: None,
-            },
-        );
+        if let Some(builtin) = builtin_used {
+            self.use_name(name_range, self.builtin_definition(builtin));
+        } else {
+            self.use_name(
+                name_range,
+                Definition::Function {
+                    name: function.name.clone(),
+                    role: function.role(),
+                    definition: None,
+                    description: None,
+                    mark_window: None,
+                    mark_title: None,
+                    item: None,
+                },
+            );
+        }
         if function.name == "lump" {
             return self.lump(call, scope, range);
         }
@@ -2129,12 +2242,17 @@ impl Pass<'_> {
             };
             Some(name.clone())
         };
-        let widget_call_name = |expr: &ast::Expr| -> Option<String> {
-            let name = single_call_name(expr)?;
-            library
-                .get(&name)
-                .filter(|called| called.family == library::Family::Widget)
-                .map(|called| called.name.clone())
+        let call_names = |expr: &ast::Expr| -> Option<Vec<String>> {
+            let ast::Expr::CallExpr(call) = expr else {
+                return None;
+            };
+            call.path()?.names()
+        };
+        let widget_call_name = |pass: &Self, expr: &ast::Expr| -> Option<String> {
+            let names = call_names(expr)?;
+            pass.imported_builtin(&names)
+                .filter(|builtin| builtin.is_widget())
+                .map(|_| names.join("."))
         };
         let chart_call_name = |expr: &ast::Expr| -> Option<String> {
             let name = single_call_name(expr)?;
@@ -2148,15 +2266,11 @@ impl Pass<'_> {
                 })
                 .map(|called| called.name.clone())
         };
-        let tool_constructor_name = |expr: &ast::Expr| -> Option<String> {
-            let name = single_call_name(expr)?;
-            let tools_param = function.param_named(library::avenger::TOOLS)?;
-            tools_param
-                .takes
-                .constructors
-                .iter()
-                .find(|builds| builds.constructor.eq_ignore_ascii_case(&name))
-                .map(|builds| builds.constructor.clone())
+        let tool_constructor_name = |pass: &Self, expr: &ast::Expr| -> Option<String> {
+            let names = call_names(expr)?;
+            pass.imported_builtin(&names)
+                .filter(|builtin| builtin.is_tool())
+                .map(|_| names.join("."))
         };
         let is_chart_expr = |expr: &Expr, schema: Option<&DFSchema>| -> bool {
             schema.is_some_and(|schema| {
@@ -2300,7 +2414,7 @@ impl Pass<'_> {
                                 }
                                 continue;
                             }
-                            if let Some(wname) = widget_call_name(&elem) {
+                            if let Some(wname) = widget_call_name(self, &elem) {
                                 self.report(
                                     elem_range,
                                     format!(
@@ -2416,7 +2530,7 @@ impl Pass<'_> {
                                 ast::Expr::CallExpr(elem_call) => self.is_component_call(elem_call),
                                 _ => false,
                             };
-                            if is_component || widget_call_name(&elem).is_some() {
+                            if is_component || widget_call_name(self, &elem).is_some() {
                                 match self.expr(&elem, scope) {
                                     Some(expr) => {
                                         attached.push((expr, elem_range));
@@ -2426,7 +2540,7 @@ impl Pass<'_> {
                                 }
                                 continue;
                             }
-                            if let Some(cname) = tool_constructor_name(&elem) {
+                            if let Some(cname) = tool_constructor_name(self, &elem) {
                                 self.report(
                                     elem_range,
                                     format!(
@@ -2491,7 +2605,7 @@ impl Pass<'_> {
             }
             // Positional arguments of `layer` are marks or layered charts, not widgets.
             if is_layer && named.is_none() {
-                if let Some(wname) = widget_call_name(&value) {
+                if let Some(wname) = widget_call_name(self, &value) {
                     self.report(
                         value.syntax().text_range(),
                         format!(
@@ -3018,6 +3132,69 @@ impl Pass<'_> {
                 self.error(range, error.message);
                 None
             }
+        }
+    }
+
+    /// The error for an imported standard-module tool (such as `tools.tooltip(...)`) passed to a
+    /// chart parameter other than `tools => [...]`.
+    fn misplaced_builtin_tool(
+        &self,
+        argument: &context::Argument,
+        call: &ast::CallExpr,
+        name: &str,
+    ) -> Option<String> {
+        self.misplaced(argument, call, name)
+    }
+
+    /// Reports that an unqualified call to a Rust-implemented standard-module tool or widget
+    /// control needs an `IMPORT MODULE`, with a quick-fix that inserts the import after any
+    /// leading `DECLARE` statements of the script.
+    fn report_unimported_builtin(
+        &mut self,
+        call: &ast::CallExpr,
+        range: TextRange,
+        written: &str,
+        builtin: &library::standard::StandardBuiltin,
+    ) {
+        let module = builtin.module.join(".");
+        let canonical = builtin.name;
+        let alias = builtin.module.last().copied().unwrap_or("");
+        let is_script = self.module_context.is_empty();
+        let report = self
+            .report(range, format!("`{written}` is in module `{module}`"))
+            .help(format!(
+                "import it with `IMPORT MODULE {module}.{canonical};` or `IMPORT MODULE {module};` \
+                 and call `{alias}.{canonical}(...)`"
+            ));
+        if is_script {
+            let edit = import_fix_edit(
+                call.syntax(),
+                &format!("IMPORT MODULE {module}.{canonical};"),
+            );
+            report.fix(format!("Import {module}.{canonical}"), vec![edit]);
+        }
+    }
+
+    /// Reports that a qualified call like `tools.tooltip(...)` or `controls.slider(...)` needs
+    /// `IMPORT MODULE avenger.tools;` or `IMPORT MODULE avenger.controls;`.
+    fn report_unimported_builtin_module(
+        &mut self,
+        call: &ast::CallExpr,
+        range: TextRange,
+        written: &str,
+        builtin: &library::standard::StandardBuiltin,
+    ) {
+        let module = builtin.module.join(".");
+        let is_script = self.module_context.is_empty();
+        let report = self
+            .report(
+                range,
+                format!("`{written}` requires importing module `{module}`"),
+            )
+            .help(format!("add `IMPORT MODULE {module};`"));
+        if is_script {
+            let edit = import_fix_edit(call.syntax(), &format!("IMPORT MODULE {module};"));
+            report.fix(format!("Import {module}"), vec![edit]);
         }
     }
 
@@ -3845,6 +4022,51 @@ pub(crate) fn common_arrow(ty: &Ty, arrows: &[DataType]) -> DataType {
         }
         _ => ty.arrow(),
     }
+}
+
+/// Builds a [`TextEdit`](avenger_sql_syntax::TextEdit) that inserts `import_stmt` into the
+/// script containing `node`, placed after any leading `DECLARE` statements so the edit keeps
+/// GoogleSQL's `DECLARE`-first statement order intact.
+fn import_fix_edit(
+    node: &avenger_sql_syntax::SyntaxNode,
+    import_stmt: &str,
+) -> avenger_sql_syntax::TextEdit {
+    let Some(root) = node.ancestors().last() else {
+        return avenger_sql_syntax::TextEdit::new(
+            TextRange::empty(0.into()),
+            format!("{import_stmt}\n"),
+        );
+    };
+    let mut last_declare: Option<avenger_sql_syntax::SyntaxNode> = None;
+    for stmt in root.children().filter_map(ast::Stmt::cast) {
+        if let ast::Stmt::DeclareStmt(decl) = stmt {
+            last_declare = Some(decl.syntax().clone());
+        } else {
+            break;
+        }
+    }
+    let Some(decl) = last_declare else {
+        return avenger_sql_syntax::TextEdit::new(
+            TextRange::empty(0.into()),
+            format!("{import_stmt}\n"),
+        );
+    };
+    let mut end = decl.text_range().end();
+    let mut cursor = decl.next_sibling_or_token();
+    while let Some(elem) = cursor {
+        match elem.kind() {
+            avenger_sql_syntax::SyntaxKind::WHITESPACE
+            | avenger_sql_syntax::SyntaxKind::COMMENT => {
+                cursor = elem.next_sibling_or_token();
+            }
+            avenger_sql_syntax::SyntaxKind::SEMICOLON => {
+                end = elem.text_range().end();
+                break;
+            }
+            _ => break,
+        }
+    }
+    avenger_sql_syntax::TextEdit::new(TextRange::empty(end), format!("\n{import_stmt}"))
 }
 
 #[cfg(test)]

@@ -263,6 +263,7 @@ pub fn completion_kind(kind: CompletionKind) -> CompletionItemKind {
         CompletionKind::Window => CompletionItemKind::VARIABLE,
         CompletionKind::File => CompletionItemKind::FILE,
         CompletionKind::Folder => CompletionItemKind::FOLDER,
+        CompletionKind::Module => CompletionItemKind::MODULE,
     }
 }
 

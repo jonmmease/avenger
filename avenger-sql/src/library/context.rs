@@ -97,6 +97,17 @@ impl Argument<'_> {
 /// The argument whose value is the expression `node`, of a call of a function of the library or
 /// of a constructor.
 pub fn argument<'l>(library: &'l Library, node: &SyntaxNode) -> Option<Argument<'l>> {
+    argument_with(library, node, &|_| None)
+}
+
+/// Like [`argument`], with `resolve` resolving calls to imported standard built-ins (such as
+/// `tools.tooltip(...)`, `tools.select(...)`, or `controls.slider(...)`) so nested option
+/// constructors inside their arguments resolve against their parameters.
+pub fn argument_with<'l>(
+    library: &'l Library,
+    node: &SyntaxNode,
+    resolve: &dyn Fn(&[String]) -> Option<&'l Function>,
+) -> Option<Argument<'l>> {
     let mut node = node.clone();
     let mut element = false;
     let argument = loop {
@@ -116,7 +127,7 @@ pub fn argument<'l>(library: &'l Library, node: &SyntaxNode) -> Option<Argument<
     let call = list.syntax().parent()?;
     // An argument of a call of a function outside the library, such as a SQL function, takes the
     // channel functions.
-    let Some(owner) = called(library, &call) else {
+    let Some(owner) = called_with(library, &call, resolve) else {
         let names = ast::CallExpr::cast(call)?.path()?.names()?;
         let function = library.outside();
         return Some(Argument {
@@ -179,12 +190,41 @@ fn column_option<'l>(
 /// The function of the call `node`: the constructor that the parameter of its argument takes under
 /// its name, or the function of the library of its name.
 pub fn called<'l>(library: &'l Library, node: &SyntaxNode) -> Option<Called<'l>> {
+    called_with(library, node, &|_| None)
+}
+
+/// Like [`called`], with `resolve` resolving calls to imported standard built-ins (such as
+/// `tools.tooltip(...)`, `tools.select(...)`, or `controls.slider(...)`).
+pub fn called_with<'l>(
+    library: &'l Library,
+    node: &SyntaxNode,
+    resolve: &dyn Fn(&[String]) -> Option<&'l Function>,
+) -> Option<Called<'l>> {
     let call = ast::CallExpr::cast(node.clone())?;
     let names = call.path()?.names()?;
     if let [name] = names.as_slice() {
-        if let Some(called) = constructor(library, node, name) {
-            return Some(called);
+        if let Some(called) = constructor_with(library, node, name, resolve) {
+            if called.fills.as_ref().is_none_or(|fills| {
+                super::standard::builtin_module(&fills.builds.constructor).is_none()
+            }) {
+                return Some(called);
+            }
         }
+    }
+    if let Some(function) = resolve(&names) {
+        if let Some(argument) = argument_with(library, node, resolve) {
+            if let Some(called) = contextual(library, &argument, &function.name) {
+                return Some(Called {
+                    name: names.join("."),
+                    ..called
+                });
+            }
+        }
+        return Some(Called {
+            function,
+            name: names.join("."),
+            fills: None,
+        });
     }
     let name = match names.as_slice() {
         [name] => name,
@@ -201,7 +241,16 @@ pub fn called<'l>(library: &'l Library, node: &SyntaxNode) -> Option<Called<'l>>
 
 /// The constructor named `name` that the argument whose value is the call `node` takes.
 pub fn constructor<'l>(library: &'l Library, node: &SyntaxNode, name: &str) -> Option<Called<'l>> {
-    let argument = argument(library, node)?;
+    constructor_with(library, node, name, &|_| None)
+}
+
+fn constructor_with<'l>(
+    library: &'l Library,
+    node: &SyntaxNode,
+    name: &str,
+    resolve: &dyn Fn(&[String]) -> Option<&'l Function>,
+) -> Option<Called<'l>> {
+    let argument = argument_with(library, node, resolve)?;
     contextual(library, &argument, name)
 }
 

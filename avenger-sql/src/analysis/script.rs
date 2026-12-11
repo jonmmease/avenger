@@ -500,6 +500,18 @@ impl ScopeItem for Pending {
     }
 }
 
+impl ScopeItem for standard::StandardBuiltin {
+    fn module_key(&self) -> Option<&str> {
+        Some(self.key)
+    }
+    fn item_name(&self) -> &str {
+        self.name
+    }
+    fn is_public(&self) -> bool {
+        true
+    }
+}
+
 impl Pass<'_> {
     /// The plan of the value `expr` in one row, as its column `$value`.
     pub(super) fn value_plan(
@@ -2208,6 +2220,75 @@ impl Pass<'_> {
         }
     }
 
+    /// The Rust-implemented standard-module built-in (a tool in `avenger.tools` or a widget
+    /// control in `avenger.controls`) that `names` resolves to in the current scope, if any.
+    pub(super) fn imported_builtin(
+        &self,
+        names: &[String],
+    ) -> Option<&'static standard::StandardBuiltin> {
+        self.in_scope(standard::BUILTINS, names).one()
+    }
+
+    /// The Rust-implemented standard-module built-in that `names` resolves to at `range`, or
+    /// `Err` after reporting an ambiguity across wildcard imports.
+    pub(super) fn scope_builtin(
+        &mut self,
+        names: &[String],
+        range: TextRange,
+    ) -> Result<Option<&'static standard::StandardBuiltin>, ()> {
+        match self.in_scope(standard::BUILTINS, names) {
+            Found::One(builtin) => Ok(Some(builtin)),
+            Found::Missing => Ok(None),
+            Found::Ambiguous(modules) => {
+                self.ambiguous(names, Item::Function, &modules, range);
+                Err(())
+            }
+        }
+    }
+
+    /// The library [`Function`](crate::library::Function) descriptor for an imported standard
+    /// built-in named `names`, if any.
+    pub(super) fn imported_builtin_function(
+        &self,
+        names: &[String],
+    ) -> Option<&crate::library::Function> {
+        let builtin = self.imported_builtin(names)?;
+        self.library.standard_builtin(
+            &builtin
+                .module
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+            builtin.name,
+        )
+    }
+
+    /// The [`Definition`] of a Rust-implemented standard-module built-in, carrying its defining
+    /// module path so hover and navigation identify it cleanly.
+    pub(super) fn builtin_definition(&self, builtin: &standard::StandardBuiltin) -> Definition {
+        let role = if builtin.is_widget() {
+            self.library
+                .widget(builtin.name)
+                .map_or(FunctionRole::Aggregate, |f| f.role())
+        } else {
+            self.library
+                .constructor(builtin.name)
+                .map_or(FunctionRole::Scalar, |f| f.role())
+        };
+        Definition::Function {
+            name: builtin.name.to_string(),
+            role,
+            definition: None,
+            description: None,
+            mark_window: None,
+            mark_title: None,
+            item: Some(ModuleItem {
+                module: builtin.module.iter().map(|s| (*s).to_string()).collect(),
+                name: builtin.name.to_string(),
+            }),
+        }
+    }
+
     /// The paths that calls write for the functions that the scope of the body that the pass
     /// plans reads, such as `f` and `m.f`.
     pub(super) fn function_paths(&self) -> Vec<String> {
@@ -3588,6 +3669,9 @@ impl Pass<'_> {
                 let own = (self.functions.iter()).any(|function| {
                     function.module == scope_import.scope
                         && function.name.eq_ignore_ascii_case(name)
+                }) || (self.components.iter()).any(|component| {
+                    component.module == scope_import.scope
+                        && component.name.eq_ignore_ascii_case(name)
                 });
                 if own {
                     self.import_conflict(path_range, name, Item::Function);
@@ -3629,6 +3713,11 @@ impl Pass<'_> {
         }
         if let Some(component) = self.given(&self.components, &key, &item) {
             let definition = self.component_definition(&component);
+            self.use_name(at, definition);
+            return;
+        }
+        if let Some(builtin) = self.given(standard::BUILTINS, &key, &item) {
+            let definition = self.builtin_definition(&builtin);
             self.use_name(at, definition);
         }
     }

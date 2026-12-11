@@ -170,8 +170,10 @@ FROM penguins
 
 `avenger.tools` and `avenger.controls` hold standard plot tools and interactive controls, which a script reaches with an import:
 
-- `avenger.tools.crosshair(&x, &y, axes => 'xy', pin => TRUE, readout => TRUE, format => '%.2f', ...)` is a plot tool for `tools => [...]` that draws hover hairlines and edge readouts across a plot without fitting its scales. Left-clicking the plot toggles pinning the crosshair in place (solid hairlines). Its `OUT` targets `x` and `y` are optional, so both `crosshair()` and `crosshair(&cx, &cy)` work. `avenger docs avenger.tools` lists the module's tools.
-- `avenger.controls.playback(&v, col, step => NULL, domain => NULL, every => 250, loop => TRUE, title => NULL, readout => TRUE, width => NULL, max_width => NULL)` is a component for `controls => [...]` (or standalone) that draws play/pause, previous/next step buttons, and a draggable timeline scrubber that animates a numeric variable on a schedule. Space toggles playback, Left/Right/Up/Down step by `step`, PageUp/PageDown jump by ten steps, Home/End jump to the bounds, and Escape cancels a drag. When `loop` is `FALSE`, playback pauses at the end and Play restarts from the start. `plot[role=playback]` caps at `max-width: 480` centered by default, configurable via CSS (`max-width`, `align`) or `max_width` / `width`. `avenger docs avenger.controls` lists the module's components.
+- `avenger.tools`: `tooltip`, `navigate`, `select`, and `crosshair`.
+  - `crosshair(&x, &y, axes => 'xy', pin => TRUE, readout => TRUE, format => '%.2f', ...)` is a plot tool for `tools => [...]` that draws hover hairlines and edge readouts across a plot without fitting its scales. Left-clicking the plot toggles pinning the crosshair in place (solid hairlines). Its `OUT` targets `x` and `y` are optional, so both `crosshair()` and `crosshair(&cx, &cy)` work. `avenger docs avenger.tools` lists the module's tools.
+- `avenger.controls`: `slider`, `range_slider`, `radio`, `checkboxes`, `checkbox`, and `playback`.
+  - `playback(&v, col, step => NULL, domain => NULL, every => 250, loop => TRUE, title => NULL, readout => TRUE, width => NULL, max_width => NULL)` is a component for `controls => [...]` (or standalone) that draws play/pause, previous/next step buttons, and a draggable timeline scrubber that animates a numeric variable on a schedule. Space toggles playback, Left/Right/Up/Down step by `step`, PageUp/PageDown jump by ten steps, Home/End jump to the bounds, and Escape cancels a drag. When `loop` is `FALSE`, playback pauses at the end and Play restarts from the start. `plot[role=playback]` caps at `max-width: 480` centered by default, configurable via CSS (`max-width`, `align`) or `max_width` / `width`. `avenger docs avenger.controls` lists the module's controls.
 
 ```sql
 DECLARE max_mass FLOAT64 DEFAULT 5000.0;
@@ -273,10 +275,11 @@ FROM penguins
 
 ## Widgets
 
-A widget is an aggregate function that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox`. It acts as a built-in component with an `INOUT` target, which the call marks with `&`: the widget of a variable starts from the variable's `DEFAULT` and writes it. Its first argument is its target, a selection or a variable that the script declares, and its second is its column, an expression of the rows. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.
+A widget is an aggregate function in `avenger.controls` that returns a `CHART`, as a mark is: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` (imported via `IMPORT MODULE avenger.controls;` or `IMPORT MODULE avenger.controls.slider;` / `IMPORT MODULE avenger.controls.*;`). It acts as a built-in component with an `INOUT` target, which the call marks with `&`: the widget of a variable starts from the variable's `DEFAULT` and writes it. Its first argument is its target, a selection or a variable that the script declares, and its second is its column, an expression of the rows. A widget of a selection writes a clause of its selection over its column, as a select tool of a mark does, so a query that filters by the selection and a channel that restyles by it follow the widget. A widget of a variable sets the variable, so a query that reads the variable follows the widget.
 
 ```sql
 DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
 
 FROM penguins
 |> AGGREGATE vconcat(
@@ -304,6 +307,7 @@ FROM penguins
 
 ```sql
 DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.slider;
 
 FROM penguins
 |> WHERE f
@@ -317,6 +321,7 @@ FROM penguins
 ```sql
 DECLARE bins INT64 DEFAULT 20;
 DECLARE least FLOAT64 DEFAULT 3000;
+IMPORT MODULE avenger.controls.slider;
 
 FROM penguins
 |> AGGREGATE vconcat(
@@ -394,6 +399,7 @@ A component with a row parameter and a selection target, called twice, puts a br
 
 ```sql
 DECLARE picked SELECTION;
+IMPORT MODULE avenger.tools.select;
 
 CREATE TEMP COMPONENT brush_histogram(
     INOUT sel SELECTION,
@@ -596,6 +602,8 @@ FROM penguins
 Every example follows the style of [STYLE.md](STYLE.md), which avenger-sql-syntax's formatter writes. A call that fits in 100 columns stays on one line. A call that doesn't fit breaks after its `(`, with one argument on each line, 4 spaces deeper than the line on which the call starts, followed by a comma, and its `)` on its own line at that line's depth. A pipe operator's line has the depth of its keyword, column 3 after `|> `, and the arguments of a call that it opens are 4 spaces deeper than its `|>`, so the arguments of a mark in `|> AGGREGATE` start at column 4, and its `)` lines up with `AGGREGATE`. A comma after the last argument keeps a call broken.
 
 ```sql
+IMPORT MODULE avenger.tools.*;
+
 FROM penguins
 |> AGGREGATE mark_symbol(
     x => x(

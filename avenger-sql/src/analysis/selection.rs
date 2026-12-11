@@ -438,7 +438,7 @@ impl Pass<'_> {
         fname: &str,
         range: TextRange,
     ) -> Option<String> {
-        if named(list, "id").is_some() || select_calls(list).next().is_none() {
+        if named(list, "id").is_some() || self.select_calls(list).is_empty() {
             return None;
         }
         Some(self.next_id(fname, range))
@@ -486,23 +486,26 @@ pub(super) fn named(list: Option<&ast::ArgList>, name: &str) -> Option<ast::Expr
     })
 }
 
-/// The calls of `select(...)` in the `tools` of the mark call whose arguments are `list`.
-pub(super) fn select_calls(list: Option<&ast::ArgList>) -> impl Iterator<Item = ast::CallExpr> {
-    let tools = named(list, "tools");
-    (tools
-        .into_iter()
-        .flat_map(|tools| tools.syntax().descendants()))
-    .filter_map(ast::CallExpr::cast)
-    .filter(|call| {
-        let names = call
-            .path()
-            .and_then(|path| path.names())
-            .unwrap_or_default();
-        matches!(names.as_slice(), [name] if name.eq_ignore_ascii_case("select"))
-    })
-}
-
 impl Pass<'_> {
+    /// The calls of `avenger.tools.select(...)` (by any imported form) in the `tools` of the mark
+    /// call whose arguments are `list`.
+    pub(super) fn select_calls(&self, list: Option<&ast::ArgList>) -> Vec<ast::CallExpr> {
+        let tools = named(list, "tools");
+        (tools
+            .into_iter()
+            .flat_map(|tools| tools.syntax().descendants()))
+        .filter_map(ast::CallExpr::cast)
+        .filter(|call| {
+            let names = call
+                .path()
+                .and_then(|path| path.names())
+                .unwrap_or_default();
+            self.imported_builtin(&names)
+                .is_some_and(|builtin| builtin.is_tool() && builtin.name == "select")
+        })
+        .collect()
+    }
+
     /// The channel argument `expr` of a mark, at `at`, with a searched `CASE` or an `IF` over
     /// selections as a restyle that the renderer tests, or `None` after the error of another read
     /// of a selection in the channel, which a conditional encoding can't hold.

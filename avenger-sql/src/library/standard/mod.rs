@@ -78,6 +78,103 @@ pub const MODULES: &[StandardModule] = &[
     },
 ];
 
+/// A Rust-implemented built-in function that belongs to a standard module rather than the
+/// unimported global library namespace, so callers import it the same way as SQL-implemented
+/// standard tools and components.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandardBuiltin {
+    /// The path of the standard module that exports the item, such as `&["avenger", "tools"]`.
+    pub module: &'static [&'static str],
+    /// The canonical standard-module import key, matching [`key`].
+    pub key: &'static str,
+    /// The item's name within its module, such as `"tooltip"` or `"slider"`.
+    pub name: &'static str,
+}
+
+impl StandardBuiltin {
+    /// Whether this built-in is a tool from `avenger.tools`.
+    pub fn is_tool(&self) -> bool {
+        self.module == ["avenger", "tools"]
+    }
+
+    /// Whether this built-in is a widget control from `avenger.controls`.
+    pub fn is_widget(&self) -> bool {
+        self.module == ["avenger", "controls"]
+    }
+}
+
+/// Rust-implemented tools and widgets that live in standard modules (`avenger.tools` and
+/// `avenger.controls`) and require an `IMPORT MODULE` to call.
+pub const BUILTINS: &[StandardBuiltin] = &[
+    StandardBuiltin {
+        module: &["avenger", "tools"],
+        key: "#avenger.tools",
+        name: "tooltip",
+    },
+    StandardBuiltin {
+        module: &["avenger", "tools"],
+        key: "#avenger.tools",
+        name: "navigate",
+    },
+    StandardBuiltin {
+        module: &["avenger", "tools"],
+        key: "#avenger.tools",
+        name: "select",
+    },
+    StandardBuiltin {
+        module: &["avenger", "controls"],
+        key: "#avenger.controls",
+        name: "slider",
+    },
+    StandardBuiltin {
+        module: &["avenger", "controls"],
+        key: "#avenger.controls",
+        name: "range_slider",
+    },
+    StandardBuiltin {
+        module: &["avenger", "controls"],
+        key: "#avenger.controls",
+        name: "radio",
+    },
+    StandardBuiltin {
+        module: &["avenger", "controls"],
+        key: "#avenger.controls",
+        name: "checkboxes",
+    },
+    StandardBuiltin {
+        module: &["avenger", "controls"],
+        key: "#avenger.controls",
+        name: "checkbox",
+    },
+];
+
+/// The standard module that exports the Rust-implemented built-in `name`, if any.
+pub fn builtin_module(name: &str) -> Option<&'static [&'static str]> {
+    (BUILTINS.iter())
+        .find(|entry| entry.name.eq_ignore_ascii_case(name))
+        .map(|entry| entry.module)
+}
+
+/// The canonical name of a Rust-implemented built-in exported by the standard module `module`.
+pub fn builtin_in_module(module: &[String], name: &str) -> Option<&'static StandardBuiltin> {
+    (BUILTINS.iter()).find(|entry| {
+        let path: Vec<String> = entry.module.iter().map(|s| s.to_string()).collect();
+        same_path(&path, module) && entry.name.eq_ignore_ascii_case(name)
+    })
+}
+
+/// The names of the Rust-implemented built-ins exported by the standard module `names`, in
+/// declaration order.
+pub fn module_builtins(names: &[String]) -> Vec<&'static str> {
+    (BUILTINS.iter())
+        .filter(|entry| {
+            let path: Vec<String> = entry.module.iter().map(|s| s.to_string()).collect();
+            same_path(&path, names)
+        })
+        .map(|entry| entry.name)
+        .collect()
+}
+
 /// Whether the path `names` of an import is in the standard library: whether its first name is
 /// `avenger`, without regard to case.
 pub fn is_standard(names: &[String]) -> bool {
@@ -163,7 +260,10 @@ pub struct ModuleReference {
 }
 
 /// The references of the standard modules other than the prelude.
-pub(super) fn module_references() -> Vec<ModuleReference> {
+pub(super) fn module_references(
+    widgets: &[Function],
+    constructors: &std::collections::HashMap<String, Function>,
+) -> Vec<ModuleReference> {
     let prelude: Vec<String> = PRELUDE.iter().map(|name| name.to_string()).collect();
     let bound = module_exports(&prelude, &text);
     let mut references = Vec::new();
@@ -178,6 +278,33 @@ pub(super) fn module_references() -> Vec<ModuleReference> {
         let path = names.join(".");
         let mut reference_names = Vec::new();
         let mut functions = Vec::new();
+        // Rust-implemented built-ins that this standard module exports (tools and widgets).
+        for builtin in module_builtins(&names) {
+            let entry = widgets
+                .iter()
+                .find(|w| w.name.eq_ignore_ascii_case(builtin))
+                .cloned()
+                .or_else(|| {
+                    constructors.get(builtin).cloned().map(|mut f| {
+                        if let Some(family) = module.family {
+                            f.family = family;
+                        }
+                        f
+                    })
+                })
+                .map(|mut f| {
+                    f.name = format!("{path}.{builtin}");
+                    f
+                });
+            let bound_by_prelude = bound.iter().any(|bound| {
+                same_path(&bound.item.module, &names)
+                    && bound.item.name.eq_ignore_ascii_case(builtin)
+            });
+            if !bound_by_prelude {
+                functions.extend(entry);
+            }
+            reference_names.push(builtin.to_string());
+        }
         // The module's own public functions, components, and tools, in the order of its text.
         for stmt in root.stmts() {
             let (name, entry) = match stmt {

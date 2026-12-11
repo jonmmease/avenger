@@ -205,13 +205,21 @@ fn pages(library: &Library, name: &str, options: &Options) -> Result<Vec<Page>, 
         }
     }
     // The constructors that calls write by the name, or the constructor of the unique name.
-    let written = library.written_constructors(name);
+    let written: Vec<_> = library
+        .written_constructors(name)
+        .into_iter()
+        .filter(|(_, constructor)| {
+            avenger_sql::library::standard::builtin_module(&constructor.name).is_none()
+        })
+        .collect();
     if !written.is_empty() {
         for (written, constructor) in written {
             let places = library.constructor_places(written).to_vec();
             pages.push(function_page(constructor, written, Some(&places), options));
         }
-    } else if let Some(constructor) = library.constructor(name) {
+    } else if let Some(constructor) = library.constructor(name).filter(|constructor| {
+        avenger_sql::library::standard::builtin_module(&constructor.name).is_none()
+    }) {
         let places = unique_places(library, &constructor.name);
         let unique = &constructor.name;
         pages.push(function_page(constructor, unique, Some(&places), options));
@@ -232,7 +240,7 @@ fn module_page(library: &Library, module: &ModuleReference) -> Page {
     if !module.names.is_empty() {
         let heading = match module.functions.first().map(|f| f.family) {
             Some(Family::Tool) => "Its public tools",
-            Some(Family::Component) => "Its public components",
+            Some(Family::Component | Family::Widget) => "Its public components",
             _ => "Its public functions",
         };
         markdown.push_str(&format!("\n{heading}:\n\n"));
@@ -344,6 +352,7 @@ fn path_page(library: &Library, path: &str, options: &Options) -> Result<Page, S
     let first = names[0];
     let start = (library
         .get(first)
+        .or_else(|| library.widget(first))
         .map(|function| (function, function.name.clone())))
     .or_else(|| {
         let (name, constructor) = *library.written_constructors(first).first()?;

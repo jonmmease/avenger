@@ -221,8 +221,9 @@ fn style_entries_and_syntax_forms_have_pages() {
     let (status, stdout, _) = avenger(&here, &["docs", "checkboxes"]);
     assert_eq!(status, 0);
     assert!(
-        stdout
-            .starts_with("## `checkboxes`\n\n```googlesql\ncheckboxes(&target: ANY[, column: ANY]"),
+        stdout.starts_with("## `avenger.controls.checkboxes`\n")
+            && stdout
+                .contains("```googlesql\navenger.controls.checkboxes(&target: ANY[, column: ANY]"),
         "{stdout}"
     );
     assert!(
@@ -250,7 +251,7 @@ fn style_entries_and_syntax_forms_have_pages() {
     for name in [
         "## `COUNT`",
         "## `mark_bar`",
-        "## `range_slider`",
+        "## `avenger.controls.range_slider`",
         "## Widgets",
         "# Constructors",
         "## `stroke-width`",
@@ -303,7 +304,13 @@ fn search_ranks_the_entries_and_names_an_alias() {
         .collect();
     assert_eq!(
         widgets,
-        ["slider", "range_slider", "radio", "checkboxes", "checkbox"]
+        [
+            "avenger.controls.slider",
+            "avenger.controls.range_slider",
+            "avenger.controls.radio",
+            "avenger.controls.checkboxes",
+            "avenger.controls.checkbox",
+        ]
     );
     let (_, value) = json(&here, &["docs", "search", "date", "--returns", "INT64"]);
     let names: Vec<&str> = (value["results"].as_array().unwrap().iter())

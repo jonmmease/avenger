@@ -144,10 +144,11 @@ A constructor builds an option of a chart, and only an argument of a chart funct
 
 ## Widgets
 
-The widget functions of avenger-chart's `functions` feature are aggregates too: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` build the chart of a widget. A widget of a selection writes a clause of the selection over a column, as a select tool of a mark does, and a widget of a variable sets the variable.
+The widget functions of avenger-chart's `functions` feature are aggregates in `avenger.controls`: `slider`, `range_slider`, `radio`, `checkboxes`, and `checkbox` build the chart of a widget. A widget of a selection writes a clause of the selection over a column, as a select tool (`avenger.tools.select`) of a mark does, and a widget of a variable sets the variable.
 
 ```sql
 DECLARE f SELECTION;
+IMPORT MODULE avenger.controls.*;
 
 FROM penguins
 |> AGGREGATE vconcat(

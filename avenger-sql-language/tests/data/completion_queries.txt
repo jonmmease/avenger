@@ -76,6 +76,7 @@ FROM penguins
      y => species,
    ) AS chart
 constructors
+IMPORT MODULE avenger.tools.*;
 FROM penguins
 |> AGGREGATE mark_symbol(
      x => x(body_mass_g, scale => scale(type => log(base => 2))),
@@ -313,6 +314,7 @@ FROM penguins
    )
 
 editor examples
+IMPORT MODULE avenger.tools.*;
 FROM penguins
 |> WHERE body_mass_g IS NOT NULL
 |> AGGREGATE layer(mark_bar(

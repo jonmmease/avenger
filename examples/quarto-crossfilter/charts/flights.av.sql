@@ -1,6 +1,7 @@
 -- Three histograms of one million flights that filter each other: a box in one histogram
 -- filters the other two. `avenger view charts/flights.av.sql` shows them as a column.
 DECLARE brush SELECTION;
+IMPORT MODULE avenger.tools.*;
 
 FROM flights
 |> WHERE selected(brush, exclude => 'delay')

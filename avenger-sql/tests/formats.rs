@@ -19,7 +19,11 @@ fn errors(text: &str) -> Vec<(String, String)> {
 
 /// A chart of the penguins, with the date `day`, whose items are `items`.
 fn chart(items: &str) -> String {
-    format!("FROM penguins |> EXTEND DATE '2024-01-01' AS day |> AGGREGATE {items}")
+    format!(
+        "IMPORT MODULE avenger.tools.*;\n\
+         IMPORT MODULE avenger.controls.*;\n\
+         FROM penguins |> EXTEND DATE '2024-01-01' AS day |> AGGREGATE {items}"
+    )
 }
 
 #[test]

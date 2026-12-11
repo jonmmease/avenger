@@ -331,6 +331,7 @@ async fn a_new_value_of_the_variable_of_a_widget_changes_the_rows_that_read_a_se
     let text = "DECLARE least INT64 DEFAULT 0;\n\
                 DECLARE twice INT64;\n\
                 DECLARE other INT64 DEFAULT 0;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 SET twice = least * 2;\n\
                 FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
@@ -387,6 +388,7 @@ async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
     let (_root, project, _) = project().await;
     let text = "DECLARE least INT64 DEFAULT 0;\n\
                 DECLARE twice INT64 DEFAULT least * 2;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
                 FROM host |> AGGREGATE SUM(v) AS total GROUP BY k \
                 |> WHERE total >= twice |> ORDER BY k";
@@ -405,6 +407,7 @@ async fn a_default_that_reads_the_variable_of_a_widget_keeps_its_first_value() {
 async fn a_mark_of_constants_draws_the_rows_of_a_run_of_the_graph() {
     let (_root, project, _) = project().await;
     let text = "DECLARE least INT64 DEFAULT 0;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 FROM host |> AGGREGATE slider(&least, domain => [0, 5]) AS controls;\n\
                 FROM host |> WHERE v >= least \
                 |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5)) AS chart";
@@ -907,6 +910,7 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
     use avenger_selection::{Clause, Condition};
     let (_root, project) = one_partition().await;
     let widget = "DECLARE brush SELECTION;\n\
+                  IMPORT MODULE avenger.controls.*;\n\
                   FROM events |> WHERE selected(brush, exclude => 'values') \
                   |> AGGREGATE range_slider(&brush, v, id => 'values') AS chart";
     let bars = "DECLARE brush SELECTION;\n\
@@ -951,6 +955,7 @@ async fn a_graph_s_file_follows_a_widget_and_skips_its_own_clause() {
 async fn a_graph_s_file_builds_the_charts_of_each_function() {
     let (_root, project) = one_partition().await;
     let brusher = "DECLARE brush SELECTION;\n\
+                   IMPORT MODULE avenger.tools.*;\n\
                    FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
                    tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
@@ -967,14 +972,18 @@ async fn a_graph_s_file_builds_the_charts_of_each_function() {
         let cells = |default: &str| {
             let declare = format!("DECLARE least INT64 DEFAULT {default};");
             vec![
-                format!("{declare}\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
+                format!("{declare}\nIMPORT MODULE avenger.controls.*;\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
                 format!("{declare}\nFROM events |> WHERE v >= least {pipes}"),
             ]
         };
         wrong.extend(place_differences(&project, name, ["1", "5"], "a variable", cells).await);
     }
     for (name, text, fits) in WIDGET_SURVEY {
-        let text = format!("DECLARE brush SELECTION;\n{text}");
+        let text = if let Some((decls, rest)) = text.rsplit_once(";\n") {
+            format!("DECLARE brush SELECTION;\n{decls};\nIMPORT MODULE avenger.controls.*;\n{rest}")
+        } else {
+            format!("DECLARE brush SELECTION;\nIMPORT MODULE avenger.controls.*;\n{text}")
+        };
         let query = project.run_chart(CHART, &text).await.unwrap();
         match file_charts(&brusher, &query).await {
             // A widget that fits its domain to the brushed rows builds another chart for them.
@@ -1026,6 +1035,7 @@ const SUBQUERIES: &[(&str, &str)] = &[
 async fn a_graph_s_file_follows_a_brush_beside_a_subquery() {
     let (_root, project) = one_partition().await;
     let brusher = "DECLARE brush SELECTION;\n\
+                   IMPORT MODULE avenger.tools.*;\n\
                    FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
                    tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
@@ -1107,6 +1117,7 @@ async fn a_named_constant_of_a_mark_that_reads_a_variable_builds_a_graph() {
 async fn the_widget_of_a_variable_builds_a_graph() {
     let (_root, project) = one_partition().await;
     let text = "DECLARE bins INT64 DEFAULT 10;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 FROM host |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls";
     let query = project.run_chart(CHART, text).await.unwrap();
     let graph = query.chart_graph().unwrap();
@@ -1125,6 +1136,7 @@ async fn the_widget_of_a_variable_builds_a_graph() {
 async fn a_graph_fails_for_queries_that_disagree_about_a_variable() {
     let (_root, project) = one_partition().await;
     let slider = "DECLARE bins INT64 DEFAULT 10;\n\
+                  IMPORT MODULE avenger.controls.*;\n\
                   FROM host |> AGGREGATE slider(&bins, domain => [5, 50], step => 5) AS controls";
     let bars = "FROM host |> WHERE v <= bins |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let twice = |factor: i64| {
@@ -1207,6 +1219,7 @@ fn initial(bytes: &[u8], name: &str) -> String {
 /// beside a copy of the widget in one query.
 const FOLLOWING: [&str; 5] = [
     "DECLARE bins INT64 DEFAULT 4;\n\
+     IMPORT MODULE avenger.controls.*;\n\
      FROM events |> AGGREGATE slider(&bins, domain => [2, 10], step => 2, id => 'bins') AS controls",
     "DECLARE bins INT64 DEFAULT 4;\n\
      FROM events |> WHERE v <= bins \
@@ -1220,6 +1233,7 @@ const FOLLOWING: [&str; 5] = [
      SET label = CONCAT('Up to ', CAST(bins AS STRING));\n\
      FROM events |> AGGREGATE mark_bar(x => k, y => SUM(v), title => label) AS chart",
     "DECLARE bins INT64 DEFAULT 4;\n\
+     IMPORT MODULE avenger.controls.*;\n\
      FROM events |> AGGREGATE hconcat(\
      slider(&bins, domain => [2, 10], step => 2, id => 'bins'), \
      mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart",
@@ -1294,6 +1308,7 @@ async fn a_recursion_follows_the_variable_of_its_widget() {
     let (_root, project) = one_partition().await;
     let texts = [
         "DECLARE most INT64 DEFAULT 2;\n\
+         IMPORT MODULE avenger.controls.*;\n\
          FROM events |> AGGREGATE slider(&most, domain => [0, 5], step => 1, id => 'most') AS controls",
         "DECLARE most INT64 DEFAULT 2;\n\
          FROM events |> WHERE v = 1 |> SELECT v \
@@ -1385,6 +1400,7 @@ async fn a_variable_of_a_widget_is_one_variable_at_any_place_of_its_cells() {
     let (_root, project) = one_partition().await;
     let widget = "DECLARE other INT64 DEFAULT 1;\n\
                   DECLARE most INT64 DEFAULT 4;\n\
+                  IMPORT MODULE avenger.controls.*;\n\
                   FROM events |> WHERE v >= other \
                   |> AGGREGATE slider(&most, domain => [1, 6], step => 1) AS controls";
     let chart = "DECLARE most INT64 DEFAULT 4;\n\
@@ -1498,7 +1514,7 @@ async fn the_value_of_each_kind_of_widget_binds_in_a_graph() {
         let cells = |default: &str| {
             let declare = declare.replace("{}", default);
             [
-                format!("{declare}\nFROM events |> AGGREGATE {widget} AS controls"),
+                format!("{declare}\nIMPORT MODULE avenger.controls.*;\nFROM events |> AGGREGATE {widget} AS controls"),
                 format!(
                     "{declare}\nFROM events {pipes} \
                      |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"
@@ -1575,7 +1591,7 @@ async fn the_cells_of_a_document_share_the_values_of_its_sets() {
     let again = "SET twice = twice + 1;\n";
     let bars = "|> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart";
     let texts = [
-        format!("{bins}FROM events |> AGGREGATE slider(&bins, domain => [2, 10]) AS controls"),
+        format!("{bins}IMPORT MODULE avenger.controls.*;\nFROM events |> AGGREGATE slider(&bins, domain => [2, 10]) AS controls"),
         format!("{bins}{twice}{most}FROM events |> WHERE v <= twice - 5 AND v <= most {bars}"),
         format!("{bins}{twice}FROM events |> WHERE v < twice - 4 {bars}"),
         format!("{bins}{most}FROM events |> WHERE v >= most - 2 {bars}"),
@@ -1650,10 +1666,12 @@ async fn a_second_bake_on_the_project_s_store_gives_a_file_that_runs() {
     use avenger_query_graph::chart_graph::ChartGraph;
     let (_root, project) = one_partition().await;
     let brusher = "DECLARE brush SELECTION;\n\
+                   IMPORT MODULE avenger.tools.*;\n\
                    FROM events |> AGGREGATE mark_symbol(x => v, y => v, \
                    tools => [select(&brush, type => interval(channels => ['x']))]) AS chart";
     let brusher = project.run_chart(CHART, brusher).await.unwrap();
     let text = "DECLARE brush SELECTION;\nDECLARE bins INT64 DEFAULT 4;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 FROM events |> WHERE brush \
                 |> AGGREGATE layer(mark_bar(x => bin(v, maxbins => bins), y => COUNT(*)), \
                 controls => [slider(&bins, domain => [2, 10], step => 2)]) AS chart";
@@ -1685,6 +1703,7 @@ async fn a_slider_without_a_column_beside_its_chart_follows_from_the_file() {
     let cell = |default: i64| {
         format!(
             "DECLARE bins INT64 DEFAULT {default};\n\
+             IMPORT MODULE avenger.controls.*;\n\
              FROM events |> AGGREGATE hconcat(\
              slider(&bins, domain => [1, 6], step => 1), \
              mark_bar(x => bin(v, maxbins => bins), y => COUNT(*))) AS chart"
@@ -1990,7 +2009,9 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
     let mut wrong = Vec::new();
     for place in PLACES {
         let (_, declare, _, widget, chart) = place;
-        let controls = format!("FROM trips |> AGGREGATE {widget} AS controls");
+        let controls = format!(
+            "IMPORT MODULE avenger.controls.*;\nFROM trips |> AGGREGATE {widget} AS controls"
+        );
         let before = |default: &str| {
             let declare = format!("{declare} DEFAULT {default};");
             vec![
@@ -2011,7 +2032,7 @@ async fn a_page_follows_a_variable_at_each_place_as_a_window_does() {
             let beside = |default: &str| {
                 let (head, mark) = &mark;
                 vec![format!(
-                    "{declare} DEFAULT {default};\n{head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
+                    "{declare} DEFAULT {default};\nIMPORT MODULE avenger.controls.*;\n{head}|> AGGREGATE hconcat({widget}, {mark}) AS chart"
                 )]
             };
             let differences =
@@ -2170,6 +2191,7 @@ async fn widget_id(query: &ChartQuery) -> String {
 async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     let (_root, project, _) = project().await;
     let text = "DECLARE f SELECTION;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
                 FROM events |> AGGREGATE range_slider(&f, v) AS second";
     let first = run_part(
@@ -2183,6 +2205,7 @@ async fn the_parts_of_a_text_keep_the_ids_of_the_whole_text() {
     // A text of its own that a host cuts from a script after a statement, as a debugger's
     // stage is, holds every earlier call, so its ids are those of the script.
     let cut = "DECLARE f SELECTION;\n\
+               IMPORT MODULE avenger.controls.*;\n\
                FROM events |> AGGREGATE range_slider(&f, v) AS first;\n\
                CREATE TEMP TABLE second AS (FROM events |> AGGREGATE range_slider(&f, v) AS c);\n\
                FROM second";
@@ -2368,6 +2391,8 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
     let text = "DECLARE brush SELECTION;\n\
                 DECLARE top INT64 DEFAULT 3;\n\
                 DECLARE floor INT64 DEFAULT 1;\n\
+                IMPORT MODULE avenger.tools.*;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 FROM events |> AGGREGATE slider(&top, domain => [1, 5]) AS controls;\n\
                 FROM events |> WHERE v <= top |> AGGREGATE mark_symbol(x => v, y => k, \
                 tools => [select(&brush, type => interval(channels => ['x']))]) AS points;\n\
@@ -2407,6 +2432,7 @@ async fn the_queries_of_a_query_are_those_that_change_it_and_that_it_changes() {
 
     // Two copies of one widget change each other, and each changes the readers of its variable.
     let text = "DECLARE top INT64 DEFAULT 3;\n\
+                IMPORT MODULE avenger.controls.*;\n\
                 FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS first;\n\
                 FROM events |> AGGREGATE slider(&top, domain => [1, 5], id => 'top') AS second;\n\
                 FROM events |> WHERE v <= top |> ORDER BY v;\n\
@@ -2488,7 +2514,7 @@ async fn the_charts_of_an_if_follow_the_variable_of_a_widget() {
         let cells = |default: &str| {
             let declare = format!("DECLARE least INT64 DEFAULT {default};");
             vec![
-                format!("{declare}\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
+                format!("{declare}\nIMPORT MODULE avenger.controls.*;\nFROM events |> AGGREGATE slider(&least, v) AS controls"),
                 format!("{declare}\n{pipes} |> AGGREGATE mark_bar(x => k, y => SUM(v)) AS chart"),
             ]
         };
@@ -3880,6 +3906,7 @@ const ROWS: &str = "DECLARE n INT64 DEFAULT 0;\n\
     DECLARE quiet INT64 DEFAULT 0;\n\
     DECLARE least INT64 DEFAULT 0;\n\
     DECLARE twice, sets, latest INT64;\n\
+    IMPORT MODULE avenger.controls.*;\n\
     SET n = n + 1 OPTIONS (every = 1000, events = TRUE);\n\
     SET quiet = quiet + 1 OPTIONS (every = 1000);\n\
     SET twice = n * 2;\n\

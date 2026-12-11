@@ -721,3 +721,150 @@ fn qualifier_completion_filters_tools_and_components_in_host_arrays() {
         ["helper", "panel"]
     );
 }
+
+#[test]
+fn standard_tools_and_controls_import_completion_hover_and_signature() {
+    let mut project = project();
+
+    // `IMPORT MODULE avenger.tools.‸` lists both Rust built-in tools and SQL `crosshair` plus `*`.
+    let import_tools = "IMPORT MODULE avenger.tools.\n";
+    project.add(TYPING, FileRole::Chart, import_tools);
+    let offset = at(
+        &project,
+        TYPING,
+        "avenger.tools.",
+        0,
+        "avenger.tools.".len(),
+    );
+    let mut labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["*", "crosshair", "navigate", "select", "tooltip"]);
+
+    // `IMPORT MODULE avenger.controls.‸` lists both Rust built-in widgets and SQL `playback` plus `*`.
+    let import_controls = "IMPORT MODULE avenger.controls.\n";
+    project.add(TYPING, FileRole::Chart, import_controls);
+    let offset = at(
+        &project,
+        TYPING,
+        "avenger.controls.",
+        0,
+        "avenger.controls.".len(),
+    );
+    let mut labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    labels.sort();
+    assert_eq!(
+        labels,
+        [
+            "*",
+            "checkbox",
+            "checkboxes",
+            "playback",
+            "radio",
+            "range_slider",
+            "slider"
+        ]
+    );
+
+    // Qualified `tools.‸` inside `tools => [...]` and `controls.‸` inside `controls => [...]`.
+    let qualified_tools = "IMPORT MODULE avenger.tools;\n\
+        FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, tools => [tools.]) AS chart\n";
+    project.add(TYPING, FileRole::Chart, qualified_tools);
+    let offset = at(
+        &project,
+        TYPING,
+        "tools => [tools.",
+        0,
+        "tools => [tools.".len(),
+    );
+    let mut labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["crosshair", "navigate", "select", "tooltip"]);
+
+    let qualified_controls = "IMPORT MODULE avenger.controls;\n\
+        FROM penguins |> AGGREGATE mark_symbol(x => bill_length_mm, y => body_mass_g, controls => [controls.]) AS chart\n";
+    project.add(TYPING, FileRole::Chart, qualified_controls);
+    let offset = at(
+        &project,
+        TYPING,
+        "controls => [controls.",
+        0,
+        "controls => [controls.".len(),
+    );
+    let mut labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
+        .map(|item| item.label)
+        .collect();
+    labels.sort();
+    assert_eq!(
+        labels,
+        [
+            "checkbox",
+            "checkboxes",
+            "playback",
+            "radio",
+            "range_slider",
+            "slider"
+        ]
+    );
+
+    // Hover and signature help on qualified `controls.slider(...)` and `tools.tooltip(...)`.
+    let script = "DECLARE v FLOAT64 DEFAULT 1.5;\n\
+        IMPORT MODULE avenger.tools;\n\
+        IMPORT MODULE avenger.controls;\n\
+        FROM one_row |> SELECT 1.0 AS a, 2.0 AS b |> AGGREGATE vconcat(\n\
+            mark_symbol(x => a, y => b, tools => [tools.tooltip(nearest => TRUE)]),\n\
+            controls.slider(&v, b),\n\
+        ) AS chart\n";
+    project.add(TYPING, FileRole::Chart, script);
+    assert!(
+        project.diagnostics(TYPING).is_empty(),
+        "{:?}",
+        project.diagnostics(TYPING)
+    );
+    let tip_hover = project
+        .hover(
+            TYPING,
+            at(&project, TYPING, "tools.tooltip", 0, "tools.tool".len()),
+        )
+        .expect("hover on tools.tooltip");
+    assert!(
+        tip_hover.markdown.contains("tooltip"),
+        "{}",
+        tip_hover.markdown
+    );
+    let slider_hover = project
+        .hover(
+            TYPING,
+            at(&project, TYPING, "controls.slider", 0, "controls.sli".len()),
+        )
+        .expect("hover on controls.slider");
+    assert!(
+        slider_hover.markdown.contains("slider"),
+        "{}",
+        slider_hover.markdown
+    );
+    let slider_sig = project
+        .signature_help(
+            TYPING,
+            at(
+                &project,
+                TYPING,
+                "controls.slider(&v, ",
+                0,
+                "controls.slider(&v, ".len(),
+            ),
+        )
+        .expect("signature help on controls.slider");
+    assert!(
+        slider_sig.signatures[slider_sig.active_signature]
+            .label
+            .starts_with("controls.slider("),
+        "{:?}",
+        slider_sig.signatures
+    );
+}
