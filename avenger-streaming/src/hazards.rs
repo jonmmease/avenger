@@ -196,6 +196,29 @@ pub fn hazards(split: &Split, param: &dyn Fn(&str) -> Param) -> Vec<Hazard> {
                 ),
             ));
         }
+        if let Some(latest) = &front.latest {
+            let latest_changing: Vec<String> = (latest.reads().into_iter())
+                .filter(|name| param(name) == Param::Frame && !changing.contains(name))
+                .collect();
+            if !latest_changing.is_empty() {
+                let names: Vec<String> = latest_changing
+                    .iter()
+                    .map(|name| format!("`${name}`"))
+                    .collect();
+                let node = latest
+                    .limits
+                    .first()
+                    .map(|(limit, _)| restore(split, limit));
+                found.push(hazard(
+                    HazardKind::FrontReadsVariable,
+                    node.as_ref(),
+                    format!(
+                        "The stages or order before the LIMIT of this read of avenger.events read {}, which a statement over the events or with a schedule sets, so each new value scans every match again",
+                        names.join(" and ")
+                    ),
+                ));
+            }
+        }
     }
     // The operators of the rest over a front's table whose physical plans run once.
     let _ = split.rest.apply_with_subqueries(|node| {
@@ -205,10 +228,12 @@ pub fn hazards(split: &Split, param: &dyn Fn(&str) -> Param) -> Vec<Hazard> {
         let restored = restore(split, node);
         for front in &split.fronts {
             let reads_front = reads(node, &front.slot.plan)
-                || front
-                    .latest
-                    .as_ref()
-                    .is_some_and(|latest| reads(node, &latest.limited.plan));
+                || front.latest.as_ref().is_some_and(|latest| {
+                    latest
+                        .limits
+                        .iter()
+                        .any(|(_, replacement)| reads(node, replacement))
+                });
             if reads_front {
                 found.push(Hazard {
                     kind: HazardKind::RestPlansEachFrame,
@@ -244,7 +269,12 @@ fn reads(plan: &LogicalPlan, target: &LogicalPlan) -> bool {
 fn restore(split: &Split, node: &LogicalPlan) -> LogicalPlan {
     (split.fronts.iter()).fold(node.clone(), |node, front| {
         let node = match &front.latest {
-            Some(latest) => replace(&node, &latest.limited.plan, &latest.limit),
+            Some(latest) => latest
+                .limits
+                .iter()
+                .fold(node, |node, (limit, replacement)| {
+                    replace(&node, replacement, limit)
+                }),
             None => node,
         };
         replace(&node, &front.slot.plan, &front.output)
@@ -272,6 +302,7 @@ fn latest_missed(
         }
         Missed::Limit => "the LIMIT is not a literal",
         Missed::SelectionState => "the stages before the LIMIT read a selection",
+        Missed::Subquery => "the stages or order before the LIMIT read a subquery",
     };
     Some((
         limit,

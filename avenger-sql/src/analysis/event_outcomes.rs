@@ -429,8 +429,12 @@ impl Pass<'_> {
                     },
                 }),
                 variables: front.map_or_else(Vec::new, |front| {
+                    let mut read_names = front.reads();
+                    if let Some(latest) = &front.latest {
+                        read_names.extend(latest.reads());
+                    }
                     let mut names: Vec<String> = Vec::new();
-                    for name in front.reads().iter().map(|name| display_name(name)) {
+                    for name in read_names.iter().map(|name| display_name(name)) {
                         if !names.contains(&name) {
                             names.push(name);
                         }

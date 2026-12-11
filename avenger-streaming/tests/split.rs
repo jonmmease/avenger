@@ -570,4 +570,42 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
     let split = split_of(&subq_sort).unwrap();
     assert_eq!(split.fronts.len(), 2);
     assert!(split.fronts[0].latest.is_none());
+
+    // Structurally identical `ORDER BY ... LIMIT` reads of a raw matches temp table under
+    // different `SubqueryAlias` names share one `Latest`, while semantically different reads do
+    // not.
+    let aliased_same = format!(
+        "CREATE TEMP TABLE drags AS ({brush});\n\
+         FROM drags AS a |> WHERE a.x0 > 0 |> ORDER BY a.last_seq DESC |> LIMIT 1 |> SELECT a.x0 AS ax\n\
+         |> CROSS JOIN (FROM drags AS b |> WHERE b.x0 > 0 |> ORDER BY b.last_seq DESC |> LIMIT 1 |> SELECT b.x0 AS bx)"
+    );
+    let split = split_of(&aliased_same).unwrap();
+    assert_eq!(split.fronts.len(), 1);
+    assert!(split.fronts[0].latest.is_some());
+
+    let aliased_diff = format!(
+        "CREATE TEMP TABLE drags AS ({brush});\n\
+         FROM drags AS a |> WHERE a.x0 > 0 |> ORDER BY a.last_seq DESC |> LIMIT 1 |> SELECT a.x0 AS ax\n\
+         |> CROSS JOIN (FROM drags AS b |> WHERE b.x1 > 0 |> ORDER BY b.last_seq DESC |> LIMIT 1 |> SELECT b.x0 AS bx)"
+    );
+    let split = split_of(&aliased_diff).unwrap();
+    assert_eq!(split.fronts.len(), 1);
+    assert!(split.fronts[0].latest.is_none());
+
+    // `LIMIT 0` over `MATCH_RECOGNIZE` keeps `Latest`.
+    let limit_zero = format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 0");
+    let split = split_of(&limit_zero).unwrap();
+    assert_eq!(split.fronts.len(), 1);
+    assert_eq!(split.fronts[0].latest.as_ref().map(|l| l.skip), Some(0));
+
+    // Overflowing `skip + fetch` (> i64::MAX) is rejected cleanly without panicking.
+    let overflow_limit = "FROM events |> ORDER BY seq DESC |> LIMIT 9223372036854775807 OFFSET 1";
+    let reasons = split_of(overflow_limit).unwrap_err();
+    assert_eq!(reasons[0], Kind::LimitNotLiteral);
+
+    let overflow_latest =
+        format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 9223372036854775807 OFFSET 1");
+    let split = split_of(&overflow_latest).unwrap();
+    assert_eq!(split.fronts.len(), 1);
+    assert!(split.fronts[0].latest.is_none());
 }

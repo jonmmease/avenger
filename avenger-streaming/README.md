@@ -16,7 +16,7 @@ None needs a retraction, since events only grow and a final match never changes.
 
 `hazards` gives the costs of a query that splits and that still grow with the session, or that each frame pays again, each a `Hazard` with a `HazardKind`, its read, its node, a message, and a help:
 
-- `latest-missed`: the rest keeps the first rows of an order over the matches of a `MATCH_RECOGNIZE`, and the front keeps every match, because the query reads the matches at several places under orders or limits that differ, or has a limit that is no literal. A read of the matches under no such order needs them all, so it gives no hazard.
+- `latest-missed`: the rest keeps the first rows of an order over the matches of a `MATCH_RECOGNIZE`, and the front keeps every match, because the query reads the matches at several places under orders or limits that differ, has a limit that is no literal, or reads the state of a selection or a subquery in the stages or order before the `LIMIT`. A read of the matches under no such order needs them all, so it gives no hazard.
 - `match-per-frequent-event`: an event of a type that a pointer writes many times a second (`FREQUENT_TYPES`) can pass the stages and start a match.
 - `match-never-settles`: such an event reaches the pattern, and a match can end in a repetition without a most of a variable whose condition is `TRUE`, so no row closes the match.
 - `front-reads-variable`: the stages or the front read a value that changes with the frames, so each new value builds the front again from the log.

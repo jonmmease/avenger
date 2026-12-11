@@ -458,6 +458,29 @@ fn each_read_of_the_events_has_its_outcome() {
         ["1:34: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all"]
     );
 
+    // Changing parameter read inside `Latest` stages appears in `EventRead::variables` and emits
+    // a `front-reads-variable` warning.
+    let latest_var = format!(
+        "DECLARE edge INT64 DEFAULT 0;\n\
+         SET edge = (FROM avenger.events |> AGGREGATE COUNT(*));\n\
+         {presses} |> WHERE began > edge |> ORDER BY began DESC |> LIMIT 1"
+    );
+    let analysis = pass::analysis(&latest_var);
+    let reads = &analysis.event_outcomes;
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    assert_eq!(reads[1].variables, ["edge"]);
+    let warnings = event_warnings(&latest_var);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].0, "front-reads-variable");
+    assert!(
+        analysis
+            .warnings
+            .iter()
+            .any(|d| d.message.contains("`edge`")),
+        "{:?}",
+        analysis.warnings
+    );
+
     // Two reasons of one query, each at its operator, and each read with its own.
     let two = "FROM avenger.events |> EXTEND LAG(seq) OVER (ORDER BY seq) AS last |> AGGREGATE MAX(last) AS m\n\
                |> CROSS JOIN (FROM avenger.events |> ORDER BY ts |> LIMIT 1 |> SELECT type)";

@@ -413,3 +413,97 @@ fn an_operator_of_the_rest_that_plans_at_each_frame_is_a_hazard() {
         found[0]
     );
 }
+
+#[test]
+fn latest_hazards_cover_changing_params_subqueries_overflow_and_aliases() {
+    let base = "FROM events |> WHERE type IN ('mouse_down', 'mouse_up') \
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES MIN(seq) AS first, MAX(seq) AS last \
+             PATTERN (a b) DEFINE a AS type = 'mouse_down', b AS type = 'mouse_up')";
+
+    // Changing parameter in `Latest` stages emits `FrontReadsVariable`.
+    let latest_var = format!(
+        "DECLARE edge INT64 DEFAULT 0;\n{base} |> WHERE last > edge |> ORDER BY last DESC |> LIMIT 1"
+    );
+    let frame = |name: &str| match name {
+        "__var_edge" => Param::Frame,
+        _ => Param::Value,
+    };
+    let (_, found) = hazards_with(&latest_var, &frame);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, HazardKind::FrontReadsVariable);
+    assert!(found[0].message.contains("`$__var_edge`"), "{}", found[0]);
+    assert!(
+        found[0].message.contains("scans every match again"),
+        "{}",
+        found[0]
+    );
+    assert!(found[0].node.is_some());
+
+    // If the front itself also reads the same changing parameter, only one hazard is emitted.
+    let both_var = "DECLARE edge INT64 DEFAULT 0;\n\
+         FROM events |> WHERE type IN ('mouse_down', 'mouse_up') AND seq > edge \
+         |> MATCH_RECOGNIZE(ORDER BY seq MEASURES MAX(seq) AS last PATTERN (a b) DEFINE a AS type = 'mouse_down', b AS type = 'mouse_up') \
+         |> WHERE last > edge |> ORDER BY last DESC |> LIMIT 1";
+    let (_, found) = hazards_with(both_var, &frame);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, HazardKind::FrontReadsVariable);
+
+    // Subquery in `ORDER BY` or pre-`LIMIT` stage emits `LatestMissed` with subquery cause.
+    let sort_subq = format!(
+        "{base} |> ORDER BY (FROM events |> AGGREGATE COUNT(*)) DESC, last DESC |> LIMIT 1"
+    );
+    let (_, found) = hazards_with(&sort_subq, &|_| Param::Value);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, HazardKind::LatestMissed);
+    assert!(
+        found[0]
+            .message
+            .contains("the stages or order before the LIMIT read a subquery"),
+        "{}",
+        found[0]
+    );
+
+    let stage_subq = format!(
+        "{base} |> WHERE last > (FROM events |> AGGREGATE COUNT(*)) |> ORDER BY last DESC |> LIMIT 1"
+    );
+    let (_, found) = hazards_with(&stage_subq, &|_| Param::Value);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, HazardKind::LatestMissed);
+    assert!(
+        found[0]
+            .message
+            .contains("the stages or order before the LIMIT read a subquery"),
+        "{}",
+        found[0]
+    );
+
+    // Structurally identical aliased reads produce no `LatestMissed` hazard, while different
+    // column predicates under different aliases still report `orders or limits that differ`.
+    let aliased_same = format!(
+        "CREATE TEMP TABLE drags AS ({base});\n\
+         FROM drags AS a |> WHERE a.first > 0 |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.last AS al\n\
+         |> CROSS JOIN (FROM drags AS b |> WHERE b.first > 0 |> ORDER BY b.last DESC |> LIMIT 1 |> SELECT b.last AS bl)"
+    );
+    assert_eq!(kinds(&aliased_same), []);
+
+    let aliased_diff = format!(
+        "CREATE TEMP TABLE drags AS ({base});\n\
+         FROM drags AS a |> WHERE a.first > 0 |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.last AS al\n\
+         |> CROSS JOIN (FROM drags AS b |> WHERE b.last > 0 |> ORDER BY b.last DESC |> LIMIT 1 |> SELECT b.last AS bl)"
+    );
+    let found = hazard(&aliased_diff);
+    assert_eq!(found.kind, HazardKind::LatestMissed);
+    assert!(
+        found.message.contains("orders or limits that differ"),
+        "{found}"
+    );
+
+    // Overflowing `LIMIT + OFFSET` over `MATCH_RECOGNIZE` reports `LatestMissed`.
+    let overflow = format!("{base} |> ORDER BY last DESC |> LIMIT 9223372036854775807 OFFSET 1");
+    let found = hazard(&overflow);
+    assert_eq!(found.kind, HazardKind::LatestMissed);
+    assert!(
+        found.message.contains("the LIMIT is not a literal"),
+        "{found}"
+    );
+}

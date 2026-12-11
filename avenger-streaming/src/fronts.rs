@@ -331,9 +331,9 @@ impl Fronts {
                 .map(|(name, _)| name)
                 .collect();
             if !streaming.prepared {
-                streaming.params = values;
                 let all = vec![true; streaming.fronts.len()];
-                streaming.prepare(&self.sessions, &self.log, &all, &all)?;
+                streaming.prepare(&self.sessions, &self.log, &values, &all, &all)?;
+                streaming.params = values;
                 streaming.prepared = true;
             } else if !changed.is_empty() {
                 let reads_changed =
@@ -346,8 +346,8 @@ impl Fronts {
                 let rebuild: Vec<bool> = (streaming.fronts.iter())
                     .map(|front| reads_changed(&front.reads))
                     .collect();
+                streaming.prepare(&self.sessions, &self.log, &values, &rebuild, &latest)?;
                 streaming.params = values;
-                streaming.prepare(&self.sessions, &self.log, &rebuild, &latest)?;
             }
         }
         self.apply().await
@@ -403,64 +403,83 @@ impl Streaming {
             .collect()
     }
 
-    /// The values of the parameters `names`, or `None` without parameters.
-    fn param_values(&self, names: &BTreeSet<String>) -> Option<ParamValues> {
+    /// The values of the parameters `names` from `values`, or `None` without parameters.
+    fn param_values(
+        values: &HashMap<String, ScalarValue>,
+        names: &BTreeSet<String>,
+    ) -> Option<ParamValues> {
         if names.is_empty() {
             return None;
         }
-        let values = (names.iter())
-            .filter_map(|name| Some((name.clone(), self.params.get(name)?.clone().into())))
+        let map = (names.iter())
+            .filter_map(|name| Some((name.clone(), values.get(name)?.clone().into())))
             .collect();
-        Some(ParamValues::Map(values))
+        Some(ParamValues::Map(map))
     }
 
     /// The run of the values of the parameters for each front whose place `rebuild` holds, which
     /// is the log's run of an equal front or a new one, and the plans of the latest rows of each
     /// front whose place `latest` holds or that has another run. The kept rows of the other
-    /// fronts stay.
+    /// fronts stay. Changes commit only once every front succeeds, so an error leaves the
+    /// previous runs and caches intact.
     fn prepare(
         &mut self,
         sessions: &Sessions,
         log: &EventLog,
+        values: &HashMap<String, ScalarValue>,
         rebuild: &[bool],
         latest: &[bool],
     ) -> Result<()> {
+        let mut staged = Vec::with_capacity(self.fronts.len());
         for index in 0..self.fronts.len() {
-            if rebuild[index] {
+            let run = if rebuild[index] {
                 let front = &self.split.fronts[index];
                 let reads = &self.fronts[index].reads;
-                let params = self.param_values(reads);
+                let params = Self::param_values(values, reads);
                 let key = RunKey {
                     session: sessions.ctx.session_id(),
                     stages: front.stages.clone(),
                     front: front.front.clone(),
                     params: (reads.iter())
-                        .filter_map(|name| Some((name.clone(), self.params.get(name)?.clone())))
+                        .filter_map(|name| Some((name.clone(), values.get(name)?.clone())))
                         .collect(),
                 };
-                let run = log.run(key, || FrontRun::new(sessions, front, &params))?;
-                let read = &mut self.fronts[index];
+                Some(log.run(key, || FrontRun::new(sessions, front, &params))?)
+            } else {
+                None
+            };
+            let latest_plans = if rebuild[index] || latest[index] {
+                if let Some(latest) = &self.fronts[index].latest {
+                    let params = Self::param_values(values, &latest.reads);
+                    let state = sessions.ctx.state();
+                    let stages =
+                        Planned::new(state.optimize(&bind(&latest.pieces.stages, &params)?)?);
+                    let top = Planned::new(state.optimize(&bind(&latest.pieces.top, &params)?)?);
+                    Some((stages, top))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            staged.push((run, latest_plans));
+        }
+        for (index, (run, latest_plans)) in staged.into_iter().enumerate() {
+            let read = &mut self.fronts[index];
+            if let Some(run) = run {
                 read.run = Some(run);
                 read.version = None;
             }
-            if !(rebuild[index] || latest[index]) {
-                continue;
+            if let Some((stages, top)) = latest_plans {
+                // The kept rows follow the front's final rows and the parameters of the rest's
+                // stages, so they start again from every final row.
+                let latest = read.latest.as_mut().expect("the latest rows of the front");
+                latest.stages = stages;
+                latest.top = top;
+                latest.kept = Vec::new();
+                latest.given = 0;
+                read.version = None;
             }
-            // The kept rows follow the front's final rows and the parameters of the rest's
-            // stages, so they start again from every final row.
-            let reads = (self.fronts[index].latest.as_ref()).map(|latest| latest.reads.clone());
-            let Some(reads) = reads else {
-                continue;
-            };
-            let params = self.param_values(&reads);
-            let state = sessions.ctx.state();
-            let read = &mut self.fronts[index];
-            let latest = read.latest.as_mut().expect("the latest rows of the front");
-            latest.stages = Planned::new(state.optimize(&bind(&latest.pieces.stages, &params)?)?);
-            latest.top = Planned::new(state.optimize(&bind(&latest.pieces.top, &params)?)?);
-            latest.kept = Vec::new();
-            latest.given = 0;
-            read.version = None;
         }
         Ok(())
     }

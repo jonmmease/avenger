@@ -561,3 +561,180 @@ fn fronts_rejects_param_constant() {
         "unexpected error: {err}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_fronts_share_match_recognize_run_with_different_latest_caches() {
+    let ctx = context();
+    let log = log();
+    let base = "FROM events \
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
+             PATTERN (down move+ up?) \
+             DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup')";
+    let query_a = format!("{base} |> WHERE last - first > @least |> ORDER BY last DESC |> LIMIT 1");
+    let query_b = format!("{base} |> ORDER BY first ASC |> LIMIT 2 OFFSET 1");
+    let plan_a = plan(&query_a, &log);
+    let plan_b = plan(&query_b, &log);
+
+    let mut fronts_a = Fronts::new(&ctx, log.clone(), &plan_a, &|_| Param::Value).unwrap();
+    let mut fronts_b = Fronts::new(&ctx, log.clone(), &plan_b, &|_| Param::Value).unwrap();
+    assert_eq!(fronts_a.mode(), Mode::Streaming);
+    assert_eq!(fronts_b.mode(), Mode::Streaming);
+
+    let mut params_a = HashMap::from([("least".to_string(), ScalarValue::Int64(Some(1)))]);
+    fronts_a.set_params(&params_a).await.unwrap();
+    fronts_b.set_params(&HashMap::new()).await.unwrap();
+
+    for (i, frame) in frames(300, 17).into_iter().enumerate() {
+        log.append(frame).await.unwrap();
+        if i == 5 {
+            params_a.insert("least".to_string(), ScalarValue::Int64(Some(3)));
+            fronts_a.set_params(&params_a).await.unwrap();
+        } else {
+            fronts_a.apply().await.unwrap();
+        }
+        fronts_b.apply().await.unwrap();
+
+        let want_a = batch_rows(&ctx, &plan_a, bound(&params_a)).await;
+        let want_b = batch_rows(&ctx, &plan_b, None).await;
+        assert_eq!(
+            rest_rows(&ctx, fronts_a.rest()).await,
+            want_a,
+            "frame {i} a"
+        );
+        assert_eq!(
+            rest_rows(&ctx, fronts_b.rest()).await,
+            want_b,
+            "frame {i} b"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_params_error_leaves_state_intact_for_retry_with_identical_params() {
+    let ctx = context();
+    let log = log();
+    let query = "FROM events \
+        |> WHERE x > @a \
+        |> AGGREGATE COUNT(*) AS n \
+        |> CROSS JOIN ( \
+             FROM events \
+             |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
+                  PATTERN (down move+ up?) \
+                  DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup') \
+             |> WHERE last - first > @b \
+             |> ORDER BY last DESC |> LIMIT 1 \
+           )";
+    let plan = plan(query, &log);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    assert_eq!(fronts.mode(), Mode::Streaming);
+
+    // An error on the first prepare leaves `prepared = false` and `params` uncommitted, so
+    // retrying with identical params fails again instead of skipping `prepare()`.
+    let bad = HashMap::from([
+        ("a".to_string(), ScalarValue::Float64(Some(0.0))),
+        (
+            "b".to_string(),
+            ScalarValue::Utf8(Some("not_an_int".into())),
+        ),
+    ]);
+    assert!(fronts.set_params(&bad).await.is_err());
+    assert!(fronts.set_params(&bad).await.is_err());
+
+    // Valid params succeed and apply events.
+    let good = HashMap::from([
+        ("a".to_string(), ScalarValue::Float64(Some(0.0))),
+        ("b".to_string(), ScalarValue::Int64(Some(0))),
+    ]);
+    fronts.set_params(&good).await.unwrap();
+    for frame in frames(200, 19).into_iter().take(4) {
+        log.append(frame).await.unwrap();
+        fronts.apply().await.unwrap();
+    }
+    let want = batch_rows(&ctx, &plan, bound(&good)).await;
+    assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+
+    // A later mid-prepare error (front 0 changes `@a` and succeeds; front 1's latest stages fail
+    // on `@b`) leaves both `params` and front 0's run uncommitted, so retrying with the exact
+    // same failing params fails again and continuing with the previous state still matches `good`.
+    let mid_bad = HashMap::from([
+        ("a".to_string(), ScalarValue::Float64(Some(10.0))),
+        ("b".to_string(), ScalarValue::Utf8(Some("still_bad".into()))),
+    ]);
+    assert!(fronts.set_params(&mid_bad).await.is_err());
+    assert!(fronts.set_params(&mid_bad).await.is_err());
+
+    // Applying a new frame still runs against the intact `good` runs and caches.
+    for frame in frames(200, 19).into_iter().skip(4).take(2) {
+        log.append(frame).await.unwrap();
+        fronts.apply().await.unwrap();
+    }
+    let want_after = batch_rows(&ctx, &plan, bound(&good)).await;
+    assert_eq!(rest_rows(&ctx, fronts.rest()).await, want_after);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn latest_limit_zero_over_match_recognize() {
+    let ctx = context();
+    let log = log();
+    for suffix in ["LIMIT 0", "LIMIT 0 OFFSET 2"] {
+        let query = format!(
+            "FROM events \
+             |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
+                  PATTERN (down move+ up?) \
+                  DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup') \
+             |> ORDER BY last DESC |> {suffix}"
+        );
+        let plan = plan(&query, &log);
+        let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+        assert_eq!(fronts.mode(), Mode::Streaming);
+        assert!(
+            fronts
+                .rest()
+                .display_indent()
+                .to_string()
+                .contains("TableScan: limited"),
+            "{suffix}"
+        );
+        fronts.set_params(&HashMap::new()).await.unwrap();
+        for frame in frames(150, 23).into_iter().take(3) {
+            log.append(frame).await.unwrap();
+            fronts.apply().await.unwrap();
+            let want = batch_rows(&ctx, &plan, None).await;
+            assert_eq!(rest_rows(&ctx, fronts.rest()).await, want, "{suffix}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn aliased_multi_read_of_match_recognize_shares_latest_and_matches_batch() {
+    let ctx = context();
+    let log = log();
+    let query = "\
+        CREATE TEMP TABLE drags AS ( \
+            FROM events \
+            |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
+                 PATTERN (down move+ up?) \
+                 DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup') \
+        ); \
+        FROM drags AS a |> ORDER BY a.last DESC |> LIMIT 1 |> SELECT a.first AS a_first, a.last AS a_last \
+        |> CROSS JOIN ( \
+            FROM drags AS b |> ORDER BY b.last DESC |> LIMIT 1 |> SELECT b.first AS b_first, b.last AS b_last \
+        )";
+    let plan = plan(query, &log);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    assert_eq!(fronts.mode(), Mode::Streaming);
+    assert!(
+        fronts
+            .rest()
+            .display_indent()
+            .to_string()
+            .contains("TableScan: limited")
+    );
+    fronts.set_params(&HashMap::new()).await.unwrap();
+    for frame in frames(200, 29).into_iter().take(5) {
+        log.append(frame).await.unwrap();
+        fronts.apply().await.unwrap();
+        let want = batch_rows(&ctx, &plan, None).await;
+        assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+    }
+}
