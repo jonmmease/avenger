@@ -106,7 +106,7 @@ impl HazardKind {
     pub fn help(self) -> &'static str {
         match self {
             HazardKind::LatestMissed => {
-                "Give the statement one read of avenger.events, read the matches at one place, and write the LIMIT as a literal. The front then keeps only the first matches of the order."
+                "Read the matches under one ORDER BY ... LIMIT, as a temporary table that holds the order and the limit gives to each statement that reads it, and write the LIMIT as a literal. The front then keeps only the first matches of the order."
             }
             HazardKind::MatchPerFrequentEvent => {
                 "Filter the frequent events out before MATCH_RECOGNIZE, as with `|> WHERE type IN ('mouse_down', 'mouse_up')`, or give the variable a condition on type, button or key that a pointer move does not meet."
@@ -198,21 +198,18 @@ pub fn hazards(split: &Split, param: &dyn Fn(&str) -> Param) -> Vec<Hazard> {
         }
     }
     // The operators of the rest over a front's table whose physical plans run once.
-    let rest = match &split.latest {
-        Some(latest) => &latest.rest,
-        None => &split.downstream,
-    };
-    let _ = rest.apply_with_subqueries(|node| {
+    let _ = split.rest.apply_with_subqueries(|node| {
         let Some(operator) = single_use(node) else {
             return Ok(TreeNodeRecursion::Continue);
         };
         let restored = restore(split, node);
         for front in &split.fronts {
-            let table = match &split.latest {
-                Some(latest) => &latest.limited.plan,
-                None => &front.slot.plan,
-            };
-            if reads(node, table) {
+            let reads_front = reads(node, &front.slot.plan)
+                || front
+                    .latest
+                    .as_ref()
+                    .is_some_and(|latest| reads(node, &latest.limited.plan));
+            if reads_front {
                 found.push(Hazard {
                     kind: HazardKind::RestPlansEachFrame,
                     read: front.scan.table_name.clone(),
@@ -245,11 +242,11 @@ fn reads(plan: &LogicalPlan, target: &LogicalPlan) -> bool {
 /// The node `node` of the rest as the query holds it: with the output of each front in the place
 /// of its table.
 fn restore(split: &Split, node: &LogicalPlan) -> LogicalPlan {
-    let node = match &split.latest {
-        Some(latest) => replace(node, &latest.limited.plan, &latest.limit),
-        None => node.clone(),
-    };
-    (split.fronts.iter()).fold(node, |node, front| {
+    (split.fronts.iter()).fold(node.clone(), |node, front| {
+        let node = match &front.latest {
+            Some(latest) => replace(&node, &latest.limited.plan, &latest.limit),
+            None => node,
+        };
         replace(&node, &front.slot.plan, &front.output)
     })
 }
@@ -262,17 +259,17 @@ fn latest_missed(
     front: &FrontSplit,
     param: &dyn Fn(&str) -> Param,
 ) -> Option<(LogicalPlan, String)> {
-    if split.latest.is_some() {
+    if front.latest.is_some() {
         return None;
     }
-    let (limit, missed) = match latest_of(&split.downstream, &front.slot, param) {
-        Ok((_, limit)) => (limit, Missed::AnotherFront),
-        Err(Some(order)) => (order.limit, order.missed),
-        Err(None) => return None,
+    let Err(Some(order)) = latest_of(&split.downstream, &front.slot, 0, param) else {
+        return None;
     };
-    let condition = match missed {
-        Missed::AnotherFront => "the statement has another front over avenger.events",
-        Missed::SeveralReads => "the query reads the matches at several places",
+    let limit = order.limit;
+    let condition = match order.missed {
+        Missed::DifferentLimits => {
+            "the query reads the matches at several places, under orders or limits that differ"
+        }
         Missed::Limit => "the LIMIT is not a literal",
         Missed::SelectionState => "the stages before the LIMIT read a selection",
     };

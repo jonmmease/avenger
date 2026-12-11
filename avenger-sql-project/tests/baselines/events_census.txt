@@ -12,10 +12,10 @@ quarto-events/reports/events.av.qmd
   423:19: events: fast: In box_annotator: ORDER BY ... LIMIT front
   450:10: events: fast: MATCH_RECOGNIZE front, keeps every match
   528:10: events: fast: MATCH_RECOGNIZE front, keeps every match
-  666:10: events: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all
+  666:10: events: fast: MATCH_RECOGNIZE front, the rest keeps the latest match
   738:10: events: grows: AGGREGATE front, reads `since`, builds again for each new value
   graph of 13 queries, reads the events: true
 counts
-  reads: fast 11, grows 2
+  reads: fast 12, grows 1
   reasons: none
-  hazards: front-reads-variable 1, latest-missed 1
+  hazards: front-reads-variable 1

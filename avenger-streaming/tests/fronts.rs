@@ -110,6 +110,77 @@ async fn the_rest_reads_the_table_of_each_front_which_changes_when_its_rows_do()
     assert_eq!(changes[1], 1);
 }
 
+/// A `MATCH_RECOGNIZE` of the drags of the test sessions.
+const DRAGS: &str = "FROM events \
+    |> MATCH_RECOGNIZE(ORDER BY seq MEASURES min(seq) AS first, max(seq) AS last \
+         PATTERN (down move+ up?) \
+         DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup')";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_front_keeps_its_latest_rows_for_equal_reads_beside_another_front() {
+    let ctx = context();
+    let log = log();
+    // The clicks after a place, and the latest drag as a table that holds its order and limit,
+    // which the rest reads twice.
+    let query = format!(
+        "FROM events |> WHERE type = 'click' AND seq > @least |> AGGREGATE COUNT(*) AS clicks \
+         |> WITH latest AS ({DRAGS} |> ORDER BY last DESC |> LIMIT 1) \
+         |> CROSS JOIN latest |> CROSS JOIN latest AS again"
+    );
+    let plan = plan(&query, &log);
+    let mut params = HashMap::from([("least".to_string(), ScalarValue::Int64(Some(0)))]);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    assert_eq!(fronts.mode(), Mode::Streaming);
+    // A table of the count, and one of the latest drag for both of its reads.
+    assert_eq!(fronts.tables().len(), 2);
+    assert_eq!(fronts.set_params(&params).await.unwrap(), [0, 1]);
+    let frames = frames(2_000, 11);
+    let half = frames.len() / 2;
+    let mut drags = 0;
+    for (index, frame) in frames.into_iter().enumerate() {
+        log.append(frame).await.unwrap();
+        drags += usize::from(fronts.apply().await.unwrap().contains(&1));
+        if index == half {
+            // A new value of the parameter of the count builds that front again, and the latest
+            // drag keeps its rows.
+            params.insert(
+                "least".to_string(),
+                ScalarValue::Int64(Some(log.len() as i64)),
+            );
+            assert_eq!(fronts.set_params(&params).await.unwrap(), [0]);
+        }
+        let want = batch_rows(&ctx, &plan, bound(&params)).await;
+        assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+    }
+    assert!(drags > 1, "{drags}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_fronts_of_one_plan_each_keep_their_latest_rows() {
+    let ctx = context();
+    let log = log();
+    let query = format!(
+        "{DRAGS} |> ORDER BY last DESC |> LIMIT 1 \
+         |> UNION ALL ({DRAGS} |> WHERE last - first > 30 |> ORDER BY last DESC |> LIMIT 2 OFFSET 1)"
+    );
+    let plan = plan(&query, &log);
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
+    assert_eq!(fronts.mode(), Mode::Streaming);
+    assert_eq!(fronts.tables().len(), 2);
+    fronts.set_params(&HashMap::new()).await.unwrap();
+    let mut changes = [0, 0];
+    for frame in frames(2_000, 5) {
+        log.append(frame).await.unwrap();
+        for table in fronts.apply().await.unwrap() {
+            changes[table] += 1;
+        }
+        let want = batch_rows(&ctx, &plan, None).await;
+        assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
+    }
+    // The long drags are fewer than the drags, so their table changes on fewer frames.
+    assert!(changes[1] > 0 && changes[1] < changes[0], "{changes:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_rest_of_the_latest_matches_reads_one_table_of_their_rows() {
     let ctx = context();

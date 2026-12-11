@@ -84,7 +84,7 @@ fn an_order_with_a_limit_over_every_match_tells_what_keeps_the_matches() {
         &format!("{presses} |> ORDER BY began DESC |> LIMIT 1"),
         &|_| Param::Value,
     );
-    assert!(split.latest.is_some());
+    assert!(split.fronts[0].latest.is_some());
     assert_eq!(found, []);
     // A limit that a run binds.
     let found = hazard(&format!(
@@ -99,18 +99,26 @@ fn an_order_with_a_limit_over_every_match_tells_what_keeps_the_matches() {
     let (node, rest) = (found.node.unwrap(), found.rest.unwrap());
     assert!(node.display().to_string().starts_with("Limit"), "{node}");
     assert_ne!(node, rest);
-    // Another front.
-    let found = hazard(&format!(
-        "{presses} |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS events)"
-    ));
-    assert_eq!(found.kind, HazardKind::LatestMissed);
-    assert!(found.message.contains("another front"), "{found}");
-    // Two reads of the matches, each under an order with a limit.
+    // Another front has no part in it.
+    assert_eq!(
+        kinds(&format!(
+            "{presses} |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS events)"
+        )),
+        []
+    );
+    // Two reads of a table that holds the order and the limit read the rows of one limit.
+    assert_eq!(
+        kinds(&format!(
+            "CREATE TEMP TABLE latest AS {presses} |> ORDER BY began DESC |> LIMIT 1;\nFROM latest |> CROSS JOIN (FROM latest |> SELECT n AS again)"
+        )),
+        []
+    );
+    // Two reads of the matches under orders that differ.
     let found = hazard(&format!(
         "CREATE TEMP TABLE presses AS {presses};\nFROM presses |> ORDER BY began DESC |> LIMIT 1 |> CROSS JOIN (FROM presses |> ORDER BY began |> LIMIT 1 |> SELECT n AS first)"
     ));
     assert_eq!(found.kind, HazardKind::LatestMissed);
-    assert!(found.message.contains("several places"), "{found}");
+    assert!(found.message.contains("limits that differ"), "{found}");
     // A second read that needs every match: the front keeps them for it, so the order misses
     // none.
     assert_eq!(
@@ -358,7 +366,7 @@ fn an_operator_of_the_rest_that_plans_at_each_frame_is_a_hazard() {
         kinds(&format!("{counts} |> WHERE IF(detail, n > 1, TRUE)")),
         []
     );
-    // Over a `latest` front, the hazard inspects `latest.rest` (holding `TableScan: limited`),
+    // Over a `latest` front, the hazard inspects `split.rest` (holding `TableScan: limited`),
     // and `node` restores back to `TableScan: events`.
     let latest_if = "DECLARE detail BOOL DEFAULT TRUE;\n\
         FROM events |> WHERE type IN ('mouse_down', 'mouse_up') \

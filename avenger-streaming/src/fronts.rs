@@ -112,8 +112,6 @@ struct Streaming {
     split: Split,
     /// The fronts, in the order of the split's fronts.
     fronts: Vec<FrontRead>,
-    /// The rest as the latest rows of the front's output, and the rows that it keeps.
-    latest: Option<LatestState>,
     /// The values of the parameters that the fronts read, by their names without `$`.
     params: HashMap<String, ScalarValue>,
     /// Whether the parameters have their first values, and each front its state.
@@ -130,6 +128,9 @@ struct FrontRead {
     /// The version of the run's output that the plan's table holds, or `None` when the table
     /// holds the rows of no version of the run.
     version: Option<u64>,
+    /// The latest rows of the front's output that the rest reads, and the rows that it keeps,
+    /// for a front that keeps them.
+    latest: Option<LatestState>,
 }
 
 /// The run of a front over the events of a log: the stages over its read of the events, and the
@@ -225,13 +226,11 @@ impl Fronts {
         let streaming = split_result.map(Streaming::new);
         let (run, tables) = match streaming {
             Ok(streaming) => {
-                let slots: Vec<&Slot> = match &streaming.latest {
-                    Some(latest) => vec![&latest.pieces.limited],
-                    None => (streaming.split.fronts.iter())
-                        .map(|front| &front.slot)
-                        .collect(),
+                let slot = |front: &FrontSplit| match &front.latest {
+                    Some(latest) => latest.limited.table(),
+                    None => front.slot.table(),
                 };
-                let tables = slots.iter().map(|slot| slot.table()).collect();
+                let tables = streaming.split.fronts.iter().map(slot).collect();
                 (Run::Streaming(Box::new(streaming)), tables)
             }
             Err(reasons) => {
@@ -272,16 +271,14 @@ impl Fronts {
     /// placeholders. It is the plan itself when the plan doesn't split.
     pub fn rest(&self) -> &LogicalPlan {
         match &self.run {
-            Run::Streaming(streaming) => match &streaming.latest {
-                Some(latest) => &latest.pieces.rest,
-                None => &streaming.split.downstream,
-            },
+            Run::Streaming(streaming) => &streaming.split.rest,
             Run::Batch { plan, .. } => plan,
         }
     }
 
-    /// The tables that the rest reads and that the fronts change: the output of each front, or
-    /// the table of the log when the plan doesn't split.
+    /// The tables that the rest reads and that the fronts change, one for each front in their
+    /// order: the output of the front, or its latest rows when the front keeps them. The one
+    /// table of a plan that doesn't split is the log's.
     pub fn tables(&self) -> &[Arc<dyn TableProvider>] {
         &self.tables
     }
@@ -336,18 +333,21 @@ impl Fronts {
             if !streaming.prepared {
                 streaming.params = values;
                 let all = vec![true; streaming.fronts.len()];
-                streaming.prepare(&self.sessions, &self.log, &all, true)?;
+                streaming.prepare(&self.sessions, &self.log, &all, &all)?;
                 streaming.prepared = true;
             } else if !changed.is_empty() {
                 let reads_changed =
                     |reads: &BTreeSet<String>| reads.iter().any(|name| changed.contains(name));
-                let latest =
-                    (streaming.latest.as_ref()).is_some_and(|latest| reads_changed(&latest.reads));
+                let latest: Vec<bool> = (streaming.fronts.iter())
+                    .map(|front| {
+                        (front.latest.as_ref()).is_some_and(|latest| reads_changed(&latest.reads))
+                    })
+                    .collect();
                 let rebuild: Vec<bool> = (streaming.fronts.iter())
                     .map(|front| reads_changed(&front.reads))
                     .collect();
                 streaming.params = values;
-                streaming.prepare(&self.sessions, &self.log, &rebuild, latest)?;
+                streaming.prepare(&self.sessions, &self.log, &rebuild, &latest)?;
             }
         }
         self.apply().await
@@ -357,29 +357,26 @@ impl Fronts {
 impl Streaming {
     /// The fronts of `split`, which hold no event and no value of a parameter.
     fn new(split: Split) -> Streaming {
+        let latest = |pieces: Latest| LatestState {
+            stages: Planned::new(LogicalPlan::default()),
+            top: Planned::new(LogicalPlan::default()),
+            reads: pieces.reads(),
+            pieces,
+            kept: Vec::new(),
+            given: 0,
+            limited: None,
+        };
         let fronts = (split.fronts.iter())
             .map(|front| FrontRead {
                 reads: front.reads(),
                 run: None,
                 version: None,
+                latest: front.latest.clone().map(latest),
             })
             .collect();
-        let latest = split.latest.clone().map(|pieces| {
-            let reads = pieces.reads();
-            LatestState {
-                stages: Planned::new(LogicalPlan::default()),
-                top: Planned::new(LogicalPlan::default()),
-                pieces,
-                reads,
-                kept: Vec::new(),
-                given: 0,
-                limited: None,
-            }
-        });
         Streaming {
             split,
             fronts,
-            latest,
             params: HashMap::new(),
             prepared: false,
         }
@@ -387,9 +384,10 @@ impl Streaming {
 
     /// The names of the parameters that the fronts read.
     fn reads(&self) -> impl Iterator<Item = &String> {
-        let fronts = self.fronts.iter().flat_map(|front| &front.reads);
-        let latest = self.latest.iter().flat_map(|latest| &latest.reads);
-        fronts.chain(latest)
+        (self.fronts.iter()).flat_map(|front| {
+            let latest = front.latest.iter().flat_map(|latest| &latest.reads);
+            front.reads.iter().chain(latest)
+        })
     }
 
     /// The values of the parameters that the fronts read, from `params`.
@@ -417,49 +415,52 @@ impl Streaming {
     }
 
     /// The run of the values of the parameters for each front whose place `rebuild` holds, which
-    /// is the log's run of an equal front or a new one, and the plans of the latest rows when
-    /// `latest` or when a front has another run.
+    /// is the log's run of an equal front or a new one, and the plans of the latest rows of each
+    /// front whose place `latest` holds or that has another run. The kept rows of the other
+    /// fronts stay.
     fn prepare(
         &mut self,
         sessions: &Sessions,
         log: &EventLog,
         rebuild: &[bool],
-        latest: bool,
+        latest: &[bool],
     ) -> Result<()> {
-        let mut rebuilt = false;
-        for (index, _) in rebuild.iter().enumerate().filter(|(_, rebuild)| **rebuild) {
-            rebuilt = true;
-            let front = &self.split.fronts[index];
-            let reads = &self.fronts[index].reads;
-            let params = self.param_values(reads);
-            let key = RunKey {
-                session: sessions.ctx.session_id(),
-                stages: front.stages.clone(),
-                front: front.front.clone(),
-                params: (reads.iter())
-                    .filter_map(|name| Some((name.clone(), self.params.get(name)?.clone())))
-                    .collect(),
+        for index in 0..self.fronts.len() {
+            if rebuild[index] {
+                let front = &self.split.fronts[index];
+                let reads = &self.fronts[index].reads;
+                let params = self.param_values(reads);
+                let key = RunKey {
+                    session: sessions.ctx.session_id(),
+                    stages: front.stages.clone(),
+                    front: front.front.clone(),
+                    params: (reads.iter())
+                        .filter_map(|name| Some((name.clone(), self.params.get(name)?.clone())))
+                        .collect(),
+                };
+                let run = log.run(key, || FrontRun::new(sessions, front, &params))?;
+                let read = &mut self.fronts[index];
+                read.run = Some(run);
+                read.version = None;
+            }
+            if !(rebuild[index] || latest[index]) {
+                continue;
+            }
+            // The kept rows follow the front's final rows and the parameters of the rest's
+            // stages, so they start again from every final row.
+            let reads = (self.fronts[index].latest.as_ref()).map(|latest| latest.reads.clone());
+            let Some(reads) = reads else {
+                continue;
             };
-            let run = log.run(key, || FrontRun::new(sessions, front, &params))?;
+            let params = self.param_values(&reads);
+            let state = sessions.ctx.state();
             let read = &mut self.fronts[index];
-            read.run = Some(run);
-            read.version = None;
-        }
-        if !(latest || rebuilt) {
-            return Ok(());
-        }
-        // The kept rows follow the front's final rows and the parameters of the rest's stages, so
-        // they start again from every final row.
-        let state = sessions.ctx.state();
-        let params = (self.latest.as_ref()).and_then(|latest| self.param_values(&latest.reads));
-        if let Some(latest) = &mut self.latest {
+            let latest = read.latest.as_mut().expect("the latest rows of the front");
             latest.stages = Planned::new(state.optimize(&bind(&latest.pieces.stages, &params)?)?);
             latest.top = Planned::new(state.optimize(&bind(&latest.pieces.top, &params)?)?);
             latest.kept = Vec::new();
             latest.given = 0;
-            for read in &mut self.fronts {
-                read.version = None;
-            }
+            read.version = None;
         }
         Ok(())
     }
@@ -484,7 +485,7 @@ impl Streaming {
             if read.version == Some(run.version) {
                 continue;
             }
-            match &mut self.latest {
+            match &mut read.latest {
                 Some(latest) => {
                     let FrontState::Match(front) = &run.state else {
                         unreachable!("the latest rows are of a front of MATCH_RECOGNIZE");
@@ -519,7 +520,7 @@ impl Streaming {
                             None => pieces.limited.set_empty().await,
                         }
                         latest.limited = Some(rows);
-                        changed.insert(0);
+                        changed.insert(index);
                     }
                 }
                 None => {

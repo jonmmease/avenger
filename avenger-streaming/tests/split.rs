@@ -462,54 +462,99 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
             format!(
                 "{brush} |> WHERE moves > 0 |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT LEAST(x0, x1) AS lo"
             ),
-            Some(0),
+            vec![Some(0)],
         ),
         (
             format!("{brush} |> ORDER BY last_seq DESC |> LIMIT 2 OFFSET 1"),
-            Some(1),
+            vec![Some(1)],
         ),
         // The latest match in a subquery of an expression.
         (
             format!(
                 "FROM one_row |> SELECT ({brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT STRUCT(x0, x1)) AS span"
             ),
-            Some(0),
+            vec![Some(0)],
         ),
         // An aggregate of every match, and a front whose output changes its rows.
-        (format!("{brush} |> AGGREGATE COUNT(*) AS drags"), None),
+        (
+            format!("{brush} |> AGGREGATE COUNT(*) AS drags"),
+            vec![None],
+        ),
         (
             "FROM events |> AGGREGATE COUNT(*) AS n GROUP BY type |> ORDER BY n DESC |> LIMIT 1"
                 .to_string(),
-            None,
+            vec![None],
         ),
-        // The latest matches of a query of several fronts.
+        // Each front of a query of several keeps its latest matches by its own reads, beside a
+        // front of another kind too.
         (
             format!(
-                "{brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> UNION ALL ({brush} |> WHERE moves = 0 |> ORDER BY last_seq DESC |> LIMIT 1)"
+                "{brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> UNION ALL ({brush} |> WHERE moves = 0 |> ORDER BY last_seq DESC |> LIMIT 2 OFFSET 1)"
             ),
-            None,
+            vec![Some(0), Some(1)],
         ),
-        // The matches of one common table expression at two places: one front, whose slot the
-        // downstream reads at both, where the latest rows are the rows of one read.
+        (
+            format!(
+                "{brush} |> ORDER BY last_seq DESC |> LIMIT 1 |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS n)"
+            ),
+            vec![Some(0), None],
+        ),
+        // The matches of one common table expression that holds the order and the limit, at
+        // two places: one front, whose latest rows are the rows of each read.
+        (
+            format!(
+                "FROM one_row |> WITH latest AS ({brush} |> ORDER BY last_seq DESC |> LIMIT 1) |> SELECT (FROM latest |> SELECT x0) AS x0, (FROM latest |> SELECT x1) AS x1 |> CROSS JOIN (FROM events |> AGGREGATE COUNT(*) AS n)"
+            ),
+            vec![Some(0), None],
+        ),
+        // Reads of the matches under limits that differ, and a read under no limit, need more
+        // than the rows of one limit.
+        (
+            format!(
+                "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> ORDER BY last_seq DESC |> LIMIT 5 |> AGGREGATE MIN(x0)) AS least"
+            ),
+            vec![None],
+        ),
         (
             format!(
                 "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> AGGREGATE COUNT(*) AS n) AS count"
             ),
-            None,
+            vec![None],
         ),
         // An ORDER BY with a subquery is not pulled into `Latest`.
         (
             format!(
                 "{brush} |> ORDER BY (FROM targets |> AGGREGATE COUNT(*)) DESC, last_seq DESC |> LIMIT 1"
             ),
-            None,
+            vec![None],
         ),
     ];
-    for (query, skip) in cases {
+    for (query, skips) in cases {
         let split = split_of(&query).unwrap();
-        assert_eq!(split.latest.map(|latest| latest.skip), skip, "{query}");
+        let latest: Vec<Option<usize>> = (split.fronts.iter())
+            .map(|front| front.latest.as_ref().map(|latest| latest.skip))
+            .collect();
+        assert_eq!(latest, skips, "{query}");
+        // The rest reads the limited rows of a front that keeps its latest rows, under a name
+        // of its front, and the output of each other front.
+        let mut tables: Vec<String> = Vec::new();
+        for (index, front) in split.fronts.iter().enumerate() {
+            let suffix = match index {
+                0 => String::new(),
+                n => format!("_{n}"),
+            };
+            match front.latest {
+                Some(_) => tables.push(format!("limited{suffix}")),
+                None => tables.push(format!("front{suffix}")),
+            }
+        }
+        let mut read = scans(&split.rest);
+        read.retain(|name| name != "one_row" && name != "targets");
+        read.dedup();
+        assert_eq!(read, tables, "{query}");
     }
-    // A selection state read after the front declines `latest` instead of rejecting the split.
+    // A selection state read after a front declines `latest` for that front instead of rejecting
+    // the split.
     let filtered = format!("{brush} |> WHERE @brush |> ORDER BY last_seq DESC |> LIMIT 1");
     let state = |name: &str| match name {
         "brush" => Param::State,
@@ -517,10 +562,12 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
     };
     let split = split_with(&filtered, &state).unwrap();
     assert_eq!(split.fronts.len(), 1);
-    assert!(split.latest.is_none());
-    let split = split_of(&format!(
-        "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> AGGREGATE COUNT(*) AS n) AS count"
-    ))
-    .unwrap();
-    assert_eq!(split.fronts.len(), 1);
+    assert!(split.fronts[0].latest.is_none());
+
+    // A subquery inside `ORDER BY` (e.g. reading a second front) is not absorbed into `Latest`.
+    let subq_sort =
+        format!("{brush} |> ORDER BY (FROM events |> AGGREGATE COUNT(*)) DESC |> LIMIT 1");
+    let split = split_of(&subq_sort).unwrap();
+    assert_eq!(split.fronts.len(), 2);
+    assert!(split.fronts[0].latest.is_none());
 }

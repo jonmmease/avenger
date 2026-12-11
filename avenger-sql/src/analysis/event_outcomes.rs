@@ -425,7 +425,7 @@ impl Pass<'_> {
                     },
                     Front::Limit { .. } => EventFront::Limit,
                     Front::MatchRecognize(_) => EventFront::MatchRecognize {
-                        latest: split.latest.is_some(),
+                        latest: front.latest.is_some(),
                     },
                 }),
                 variables: front.map_or_else(Vec::new, |front| {

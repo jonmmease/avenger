@@ -50,10 +50,9 @@ pub struct Split {
     /// The rest of the query, which reads each front's output through its slot, and joins or
     /// unions the outputs of several fronts.
     pub downstream: LogicalPlan,
-    /// The downstream as the latest rows of the front's output, for a query of one front whose
-    /// output keeps its final rows, such as `MATCH_RECOGNIZE`, and that the downstream reads at
-    /// one place.
-    pub latest: Option<Latest>,
+    /// The rest that a runtime of the fronts runs: the downstream, with the limited rows of each
+    /// front that keeps its latest rows in the place of each `LIMIT` over the front's output.
+    pub rest: LogicalPlan,
 }
 
 /// A read of `events`, or several with equal outputs: the stages over its scan, the front over
@@ -69,6 +68,10 @@ pub struct FrontSplit {
     pub output: LogicalPlan,
     /// The table of the front's output, which the downstream reads.
     pub slot: Slot,
+    /// The latest rows of the front's output, for a front whose output keeps its final rows,
+    /// such as `MATCH_RECOGNIZE`, when the downstream reads the output only under equal
+    /// `ORDER BY ... LIMIT`s, as the reads of one temporary table that holds the order are.
+    pub latest: Option<Latest>,
 }
 
 impl FrontSplit {
@@ -98,10 +101,11 @@ impl FrontSplit {
     }
 }
 
-/// A downstream that starts with row-wise stages and an `ORDER BY ... LIMIT` over the front's
-/// output. Over an output of final rows, which only accumulate, and open rows, the limit's rows
-/// are the limit's rows of the first `skip + fetch` final rows in its order and the open rows, so
-/// a runtime keeps those final rows instead of reading every final row on each frame.
+/// The row-wise stages and the `ORDER BY ... LIMIT` over a front's output, at each place where
+/// the downstream reads the output. Over an output of final rows, which only accumulate, and open
+/// rows, the limit's rows are the limit's rows of the first `skip + fetch` final rows in its
+/// order and the open rows, so a runtime keeps those final rows instead of reading every final
+/// row on each frame.
 #[derive(Debug, Clone)]
 pub struct Latest {
     /// The downstream's stages, which read the front's output through the split's slot.
@@ -110,10 +114,8 @@ pub struct Latest {
     pub top: LogicalPlan,
     pub candidates: Slot,
     pub skip: usize,
-    /// The rest of the downstream, over the limit's rows that `limited` holds.
-    pub rest: LogicalPlan,
-    /// The `LIMIT` node in the downstream that `limited` replaces.
     pub(crate) limit: LogicalPlan,
+    /// The limit's rows, which the split's rest reads in the place of each of the limits.
     pub limited: Slot,
 }
 
@@ -511,7 +513,7 @@ pub fn split(
         return Ok(Split {
             fronts: Vec::new(),
             downstream: plan.clone(),
-            latest: None,
+            rest: plan.clone(),
         });
     }
     let mut reasons: Vec<Reason> = Vec::new();
@@ -623,16 +625,24 @@ pub fn split(
     for (front, node) in fronts.iter().zip(&replaced) {
         downstream = replace(&downstream, node, &front.slot.plan);
     }
-    let latest = match fronts.as_slice() {
-        [only] if matches!(only.front, Front::MatchRecognize(_)) => {
-            (latest_of(&downstream, &only.slot, param).ok()).map(|(latest, _)| latest)
+    // A front of final rows keeps the latest ones by its own reads, whatever the other fronts.
+    // The limits of a front hold no other front's output, since their stages are row-wise, so
+    // the rest takes the limited rows of each front in turn.
+    let mut rest = downstream.clone();
+    for (index, front) in fronts.iter_mut().enumerate() {
+        if !matches!(front.front, Front::MatchRecognize(_)) {
+            continue;
         }
-        _ => None,
-    };
+        let Ok((latest, limit)) = latest_of(&downstream, &front.slot, index, param) else {
+            continue;
+        };
+        rest = replace(&rest, &limit, &latest.limited.plan);
+        front.latest = Some(latest);
+    }
     Ok(Split {
         fronts,
         downstream,
-        latest,
+        rest,
     })
 }
 
@@ -805,6 +815,7 @@ fn front_split(
         front,
         output: replaced.clone(),
         slot: Slot::new(name, replaced.schema()),
+        latest: None,
     };
     (split, replaced.clone())
 }
@@ -813,11 +824,9 @@ fn front_split(
 /// not the latest rows of that output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Missed {
-    /// The query has another front. No call of [`latest_of`] gives it: a caller that knows the
-    /// fronts does.
-    AnotherFront,
-    /// The downstream reads the front's output at several places, each under such an order.
-    SeveralReads,
+    /// The downstream reads the front's output at several places, each under such an order, and
+    /// the orders or their limits differ.
+    DifferentLimits,
     /// The limit is no literal.
     Limit,
     /// The stages or the order before the limit read the state of a selection.
@@ -831,15 +840,16 @@ pub(crate) struct MissedOrder {
     pub missed: Missed,
 }
 
-/// The downstream as the latest rows of the front's output, with the downstream's `LIMIT`, when
-/// it starts with row-wise stages over `slot` and an `ORDER BY ... LIMIT` of literals, and reads
-/// `slot` at no other place: a runtime of the latest rows gives the slot the rows of one read.
-/// Otherwise the `LIMIT` and the condition that fails, or `None` for a downstream without such
-/// an order over `slot`, or with a read of `slot` under no such order: that read needs every row
-/// of the front, so the order misses none.
+/// The latest rows of the output of the front at `index` of the split, with the downstream's
+/// `LIMIT` over them, when each read of `slot` in the downstream stands under row-wise stages and
+/// an `ORDER BY ... LIMIT` of literals, and those limits are equal nodes: a runtime of the latest
+/// rows gives each of them the rows of one read. Otherwise the `LIMIT` and the condition that
+/// fails, or `None` for a downstream without such an order over `slot`, or with a read of `slot`
+/// under no such order: that read needs every row of the front, so the order misses none.
 pub(crate) fn latest_of(
     downstream: &LogicalPlan,
     slot: &Slot,
+    index: usize,
     param: &dyn Fn(&str) -> Param,
 ) -> Result<(Latest, LogicalPlan), Option<Box<MissedOrder>>> {
     let mut paths = Vec::new();
@@ -847,47 +857,54 @@ pub(crate) fn latest_of(
     paths_to(downstream, &is_slot, &mut Vec::new(), &mut paths);
     // The reads under row-wise stages and an order with a limit, each with the index of its
     // stages.
-    let mut ordered = paths.iter().filter_map(|path| {
-        let mut at = path.len() - 1;
-        while at > 0 && stateless(&path[at - 1]).unwrap_or(false) {
-            at -= 1;
-        }
-        match (path.get(at.checked_sub(1)?)?, path.get(at.checked_sub(2)?)?) {
-            (sort_node @ LogicalPlan::Sort(sort), LogicalPlan::Limit(limit))
-                if !has_subquery(sort_node) =>
-            {
-                Some((path, at, sort, limit))
+    let ordered: Vec<_> = (paths.iter())
+        .filter_map(|path| {
+            let mut at = path.len() - 1;
+            while at > 0 && stateless(&path[at - 1]).unwrap_or(false) {
+                at -= 1;
             }
-            _ => None,
-        }
-    });
-    let Some((path, at, sort, limit)) = ordered.next() else {
+            match (path.get(at.checked_sub(1)?)?, path.get(at.checked_sub(2)?)?) {
+                (sort_node @ LogicalPlan::Sort(sort), LogicalPlan::Limit(limit))
+                    if !has_subquery(sort_node) =>
+                {
+                    Some((path, at, sort, limit))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let Some((path, at, sort, limit)) = ordered.first().copied() else {
         return Err(None);
     };
+    if ordered.len() != paths.len() {
+        return Err(None);
+    }
     let limit_node = &path[at - 2];
     let missed = |missed| {
         let limit = limit_node.clone();
         Err(Some(Box::new(MissedOrder { limit, missed })))
     };
-    if paths.len() != 1 {
-        return match ordered.count() + 1 == paths.len() {
-            true => missed(Missed::SeveralReads),
-            false => Err(None),
-        };
+    // Equal limits hold equal stages and orders over the slot, so one read's rows are each's.
+    if (ordered.iter()).any(|(path, at, ..)| &path[at - 2] != limit_node) {
+        return missed(Missed::DifferentLimits);
     }
     let Ok((skip, fetch)) = limits(limit, param) else {
         return missed(Missed::Limit);
     };
     let stages = path[at].clone();
-    let candidates = Slot::new("candidates", stages.schema());
+    // The tables of each front have names of their own, as the slots of the fronts do.
+    let name = |table: &str| match index {
+        0 => table.to_string(),
+        n => format!("{table}_{n}"),
+    };
+    let candidates = Slot::new(&name("candidates"), stages.schema());
     let top = LogicalPlanBuilder::from(candidates.plan.clone())
         .sort(sort.expr.clone())
         .and_then(|b| b.limit(0, Some(skip + fetch)))
         .and_then(|b| b.build())
         .map_err(|_| None)?;
-    let limited = Slot::new("limited", limit_node.schema());
+    let limited = Slot::new(&name("limited"), limit_node.schema());
     let latest = Latest {
-        rest: replace(downstream, limit_node, &limited.plan),
         limit: limit_node.clone(),
         stages,
         top,

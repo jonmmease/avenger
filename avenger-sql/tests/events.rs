@@ -428,6 +428,35 @@ fn each_read_of_the_events_has_its_outcome() {
         event_lines(&format!("{presses} |> ORDER BY began DESC |> LIMIT 1")),
         ["1:6: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
     );
+    // A temporary table gives its order and its limit to each read of it, so the reads of
+    // the latest match are equal, and another reduction of the events stands beside them.
+    let latest = format!(
+        "CREATE TEMP TABLE press AS ({presses} |> ORDER BY began DESC |> LIMIT 1);\n\
+         FROM press |> CROSS JOIN (FROM press |> SELECT began AS other)\n\
+         |> CROSS JOIN (FROM avenger.events |> AGGREGATE COUNT(*) AS n);\n\
+         FROM press |> SELECT began"
+    );
+    assert_eq!(event_warnings(&latest), []);
+    assert_eq!(
+        event_lines(&latest),
+        [
+            "1:34: fast: MATCH_RECOGNIZE front, the rest keeps the latest match",
+            "3:21: fast: AGGREGATE front"
+        ]
+    );
+    // A table of every match that two reads limit to counts that differ keeps every match.
+    let differ = format!(
+        "CREATE TEMP TABLE press AS ({presses});\n\
+         FROM press |> ORDER BY began DESC |> LIMIT 1\n\
+         |> CROSS JOIN (FROM press |> ORDER BY began DESC |> LIMIT 2 |> SELECT began AS other)"
+    );
+    let found = event_warnings(&differ);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "latest-missed");
+    assert_eq!(
+        event_lines(&differ),
+        ["1:34: grows: MATCH_RECOGNIZE front, keeps every match, an ORDER BY ... LIMIT reads them all"]
+    );
 
     // Two reasons of one query, each at its operator, and each read with its own.
     let two = "FROM avenger.events |> EXTEND LAG(seq) OVER (ORDER BY seq) AS last |> AGGREGATE MAX(last) AS m\n\
