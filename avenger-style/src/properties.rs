@@ -114,7 +114,7 @@ const LINES: &[Element] = &[Mark, Tick, Rule, Grid];
 const OUTLINES: &[Element] = &[Mark, Tick, Rule, Grid, Sphere];
 const BOXES: &[Element] = &[Chart, Plot, Legend, Attribution, Widget];
 /// The nodes that can have keyboard focus, which draw a focus ring.
-const FOCUS: &[Element] = &[Widget, Component];
+const FOCUS: &[Element] = &[Widget, Component, Tool];
 const MARK: &[Element] = &[Mark];
 const PLOT: &[Element] = &[Plot];
 const SCALE: &[Element] = &[Scale];

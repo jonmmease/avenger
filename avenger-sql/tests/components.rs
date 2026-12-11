@@ -1797,7 +1797,7 @@ async fn the_calls_of_the_view_of_a_component_are_private_parts_of_its_instance(
     let resolved = chart.resolve();
     let layers: Vec<(String, String)> = (resolved.tree.layers.iter())
         .filter(|layer| !layer.identity.name().starts_with("root"))
-        .map(|layer| (layer.identity.name(), layer.layer.component().to_string()))
+        .map(|layer| (layer.identity.name(), layer.layer.scope_path()))
         .collect();
     assert_eq!(
         layers,
@@ -2365,4 +2365,54 @@ FROM UNNEST([0.0, 10.0]) AS step_val
         analysis.diagnostics
     );
     chart(standalone).await;
+}
+
+#[tokio::test]
+async fn create_tool_emits_tool_scope_and_create_component_emits_component_scope() {
+    use avenger_chart::proto::ScopeKind;
+    let text = "CREATE TEMP TOOL mean_rule(spot FLOAT64 NOT AGGREGATE)
+OPTIONS (focusable = TRUE)
+BEGIN
+    FROM one_row
+    |> AGGREGATE mark_rule(x => spot, id => 'rule') AS chart;
+END;
+CREATE TEMP COMPONENT badge()
+BEGIN
+    FROM one_row
+    |> AGGREGATE mark_text(x => value(0.5), y => value(0.5), text => 'ok', id => 'label') AS chart;
+END;
+FROM UNNEST([STRUCT(10.0 AS a, 20.0 AS b), STRUCT(30.0, 40.0)])
+|> AGGREGATE mark_symbol(
+    x => a,
+    y => b,
+    tools => [mean_rule(20.0, id => 'mean')],
+    controls => [badge(id => 'tag')],
+) AS chart";
+    let built = chart(text).await;
+    let resolved = built.resolve();
+    type ScopedLayer<'a> = (String, Vec<(&'a str, ScopeKind)>, bool);
+    let scoped: Vec<ScopedLayer<'_>> = (resolved.tree.layers.iter())
+        .filter(|layer| !layer.layer.scopes().is_empty())
+        .map(|layer| {
+            let scopes = (layer.layer.scopes().iter())
+                .map(|s| (s.id.as_str(), ScopeKind::try_from(s.kind).unwrap()))
+                .collect();
+            (layer.identity.name(), scopes, layer.layer.focusable())
+        })
+        .collect();
+    assert_eq!(
+        scoped,
+        [
+            (
+                "mean.rule".to_string(),
+                vec![("mean", ScopeKind::Tool)],
+                true,
+            ),
+            (
+                "tag.label".to_string(),
+                vec![("tag", ScopeKind::Component)],
+                false,
+            ),
+        ]
+    );
 }

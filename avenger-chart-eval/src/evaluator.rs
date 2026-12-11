@@ -802,7 +802,8 @@ impl ChartEvaluator {
                     marks: names,
                     mark_function: layer.mark.function_name(),
                     roles: layer.roles.clone(),
-                    component: (layer.layer.component().split('.').next())
+                    component: (layer.layer.scopes().first())
+                        .map(|scope| scope.id.as_str())
                         .unwrap_or_default()
                         .to_string(),
                     focusable: layer.layer.focusable(),

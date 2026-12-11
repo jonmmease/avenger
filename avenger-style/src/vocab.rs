@@ -38,6 +38,7 @@ elements! {
     Plot = "plot",
     Mark = "mark",
     Component = "component",
+    Tool = "tool",
     Axis = "axis",
     Legend = "legend",
     Facet = "facet",
@@ -82,6 +83,7 @@ impl Element {
             Plot => &[
                 Mark,
                 Component,
+                Tool,
                 Axis,
                 Legend,
                 Facet,
@@ -92,7 +94,7 @@ impl Element {
                 Widget,
                 Chart,
             ],
-            Component => &[Component, Mark],
+            Component | Tool => &[Component, Tool, Mark],
             Mark | Label => &[Other, Null],
             Axis => &[Title, Label, Tick, Rule, Grid, Level],
             Level => &[Label],
@@ -106,10 +108,10 @@ impl Element {
     }
 
     /// Whether a node of the element can have keyboard focus, so `:focus-visible` is valid on it:
-    /// a widget, which draws a ring around its control while it has focus, and a component, whose
-    /// focusable instance has a ring around each plot of its view while it has focus.
+    /// a widget, which draws a ring around its control while it has focus, and a component or a
+    /// tool, whose focusable instance has a ring around each plot of its view while it has focus.
     pub fn can_focus(self) -> bool {
-        matches!(self, Element::Widget | Element::Component)
+        matches!(self, Element::Widget | Element::Component | Element::Tool)
     }
 
     /// The names of the attributes that nodes of the element have.

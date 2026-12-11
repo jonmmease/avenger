@@ -147,27 +147,26 @@ pub(crate) fn build(
     let mut marks = Vec::with_capacity(resolved.tree.layers.len());
     let mut instances = Vec::with_capacity(resolved.tree.layers.len());
     let mut variants = Vec::with_capacity(resolved.tree.layers.len());
-    // The node of the instance of a component in each plot, between the plot and the marks of
-    // the instance's view, by the path of the instance: one node for each part, as `range` and
-    // then `lo` under it for the path `range.lo`.
-    let mut component_nodes: HashMap<(NodeId, &str), NodeId> = HashMap::new();
+    // The node of each enclosing component or tool in each plot, between the plot and the marks
+    // of the view, outermost first: one node for each scope, as `component#range` and then
+    // `component#lo` or `tool#hint` under it.
+    let mut scope_nodes: HashMap<(NodeId, &str, Element), NodeId> = HashMap::new();
     for (index, layer) in resolved.tree.layers.iter().enumerate() {
         let plot_node = nodes[&resolved.tree.plots[layer.plot].path].plot;
-        let path = layer.layer.component();
         let mut instance = None;
         let mut parent = plot_node;
-        let ends = (path.match_indices('.').map(|(at, _)| at))
-            .chain((!path.is_empty()).then_some(path.len()));
-        let mut start = 0;
-        for end in ends {
-            let id = &path[start..end];
-            parent = *(component_nodes.entry((plot_node, &path[..end]))).or_insert_with(|| {
-                let node = tree.add(parent, Element::Component);
-                identify(&mut tree, node, id, &[]);
-                node
-            });
+        for scope in layer.layer.scopes() {
+            let element = match proto::ScopeKind::try_from(scope.kind) {
+                Ok(proto::ScopeKind::Tool) => Element::Tool,
+                _ => Element::Component,
+            };
+            parent =
+                *(scope_nodes.entry((parent, scope.id.as_str(), element))).or_insert_with(|| {
+                    let node = tree.add(parent, element);
+                    identify(&mut tree, node, &scope.id, &[]);
+                    node
+                });
             instance.get_or_insert(parent);
-            start = end + 1;
         }
         instances.push(instance);
         let node = tree.add(parent, Element::Mark);

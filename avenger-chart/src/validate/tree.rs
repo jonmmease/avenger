@@ -4,8 +4,8 @@
 use arrow::{datatypes::DataType, record_batch::RecordBatch};
 
 use super::{
-    classes, fail, label_settings, non_negative, overlay_roles, positive, role, shown_labels, size,
-    title, within, Checker, Result, REQUIRED,
+    classes, fail, label_settings, non_negative, overlay_roles, positive, role, scopes,
+    shown_labels, size, title, within, Checker, Result, REQUIRED,
 };
 use crate::{
     layer::{CoordKind, LayerRef},
@@ -250,11 +250,11 @@ impl Checker<'_> {
                     "a layer that declares a selection has an id, which its clauses name",
                 ));
             }
-            if layer.focusable() && layer.component().is_empty() {
+            if layer.focusable() && layer.scopes().is_empty() {
                 return Err(fail(
                     &path,
-                    "a focusable layer is of the view of an instance of a component, which takes \
-                     the focus, so it has a `component`",
+                    "a focusable layer is of the view of a scoped instance, which takes the \
+                     focus, so it has at least one scope",
                 ));
             }
             if layer.own_focus_ring() && !layer.focusable() {
@@ -264,6 +264,7 @@ impl Checker<'_> {
                      whose ring it draws, so it is focusable",
                 ));
             }
+            scopes(layer.scopes(), &path)?;
             classes(layer.classes(), &path)?;
             role(layer.role(), &path)?;
             overlay_roles(layer.overlay_roles(), &path)?;

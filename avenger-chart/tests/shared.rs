@@ -40,7 +40,13 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
     let row = |first: &str, second: &str| {
         let layer = |component: &str| proto::CartesianLayer {
             id: "button".to_string(),
-            component: component.to_string(),
+            scopes: match component.is_empty() {
+                true => vec![],
+                false => vec![proto::Scope {
+                    id: component.to_string(),
+                    kind: proto::ScopeKind::Component as i32,
+                }],
+            },
             ..symbols(0)
         };
         concat(
@@ -61,6 +67,32 @@ fn the_id_of_a_layer_of_a_component_is_qualified_by_the_component() {
             "one id and one partition",
         );
     }
+    for bad_id in ["", "a.b", "a b"] {
+        let bad = proto::CartesianLayer {
+            scopes: vec![proto::Scope {
+                id: bad_id.to_string(),
+                kind: proto::ScopeKind::Tool as i32,
+            }],
+            ..symbols(0)
+        };
+        invalid(
+            parts(plot(vec![bad]), vec![]),
+            "root.plot.cartesian.layers[0].scopes[0].id",
+            "scope id",
+        );
+    }
+    let bad_kind = proto::CartesianLayer {
+        scopes: vec![proto::Scope {
+            id: "mean".to_string(),
+            kind: 99,
+        }],
+        ..symbols(0)
+    };
+    invalid(
+        parts(plot(vec![bad_kind]), vec![]),
+        "root.plot.cartesian.layers[0].scopes[0].kind",
+        "is not a value of `ScopeKind`",
+    );
 }
 
 #[test]

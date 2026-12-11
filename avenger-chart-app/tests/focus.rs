@@ -73,7 +73,7 @@ fn instance(cars: RecordBatch, id: &str, focusable: bool) -> Chart {
     let chart = Chart::builder(Plot::cartesian([layer]))
         .build()
         .unwrap()
-        .with_component(id);
+        .with_scope(id, avenger_chart::proto::ScopeKind::Component);
     if focusable {
         chart.focusable()
     } else {
@@ -165,7 +165,7 @@ async fn the_panels_of_one_instance_are_one_stop() {
     )
     .build()
     .unwrap()
-    .with_component("panels")
+    .with_scope("panels", avenger_chart::proto::ScopeKind::Component)
     .focusable();
     let mut app = capturing(chart).await;
     assert!(app.state().plots().len() > 1);
@@ -524,7 +524,7 @@ async fn an_instance_with_private_parts_is_one_stop_with_a_ring_around_the_plots
         instance(cars.clone(), "lo", true).own_focus_ring(),
         instance(cars.clone(), "hi", false),
     ])
-    .with_component("range")
+    .with_scope("range", avenger_chart::proto::ScopeKind::Component)
     .focusable();
     let chart = column([parts, instance(cars, "after", true)]);
     let (mut app, updates, _) = app(chart).await;
@@ -576,7 +576,7 @@ async fn a_key_row_holds_the_domains_of_every_plot_of_an_instance_with_private_p
         instance(cars.clone(), "lo", false),
         instance(cars, "hi", false),
     ])
-    .with_component("range")
+    .with_scope("range", avenger_chart::proto::ScopeKind::Component)
     .focusable();
     let mut app = capturing(parts).await;
     send(&mut app, [tab(), press(Key::Character('a'))]).await;
@@ -591,4 +591,44 @@ async fn a_key_row_holds_the_domains_of_every_plot_of_an_instance_with_private_p
         ]
     );
     assert_eq!(key.domain_texts.len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_focusable_tool_draws_a_ring_styled_by_tool_focus_visible() {
+    let cars = cars();
+    let host = CartesianLayer::symbol(cars.clone(), SymbolMark::builder().x("weight").y("mpg"));
+    let overlay = Chart::builder(Plot::cartesian([CartesianLayer::symbol(
+        cars,
+        SymbolMark::builder().x("weight").y("mpg"),
+    )
+    .id("dot")]))
+    .build()
+    .unwrap()
+    .with_scope("mean", avenger_chart::proto::ScopeKind::Tool)
+    .fitting_no_scale()
+    .focusable();
+    let chart = Chart::builder(Plot::overlay([
+        NodeBuilder::from(Plot::cartesian([host])),
+        NodeBuilder::from(overlay),
+    ]))
+    .build()
+    .unwrap();
+    let (mut app, updates, _) = app(chart).await;
+    updates.capture_events(true);
+    app.refresh().await;
+    assert_eq!(
+        moves(&mut app, [tab()]).await,
+        [
+            row(types::KEY_PRESS, None, None),
+            row(types::FOCUS, Some("mean"), Some("mean")),
+        ]
+    );
+    assert_eq!(rings(&app), [ring(&app, 0, 2.0, 2.0)]);
+    let css = "\
+        tool#mean:focus-visible { outline: 4 solid red; outline-offset: 1; }\n\
+        component#mean:focus-visible { outline: 1 solid blue; outline-offset: 9; }\n\
+    ";
+    updates.send(ChartUpdate::styles(cascade_with(css)));
+    app.refresh().await;
+    assert_eq!(rings(&app), [ring(&app, 0, 4.0, 1.0)]);
 }

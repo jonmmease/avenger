@@ -969,10 +969,10 @@ fn the_views_of_two_instances_of_a_component_hold_plots_of_their_own_ids() {
     };
     let twice = Chart::builder(Concat::new(Direction::Row).children([view(), view()])).build();
     assert!(twice.is_err());
-    let chart = Chart::builder(
-        Concat::new(Direction::Row)
-            .children([view().with_component("one"), view().with_component("two")]),
-    )
+    let chart = Chart::builder(Concat::new(Direction::Row).children([
+        view().with_scope("one", proto::ScopeKind::Component),
+        view().with_scope("two", proto::ScopeKind::Component),
+    ]))
     .build()
     .unwrap();
     let ids: Vec<&str> = (chart.resolve().tree.plots.iter())
@@ -982,34 +982,63 @@ fn the_views_of_two_instances_of_a_component_hold_plots_of_their_own_ids() {
 }
 
 #[test]
-fn the_view_of_an_instance_qualifies_the_components_and_decides_the_focus_of_its_parts() {
-    let part = |id: &str| {
+fn the_view_of_an_instance_qualifies_the_scopes_and_decides_the_focus_of_its_parts() {
+    let part = |id: &str, kind: proto::ScopeKind| {
         let symbols = CartesianLayer::symbol(points(), SymbolMark::builder().x("a").y("b"));
         Chart::builder(Plot::cartesian([symbols]).id("panel"))
             .build()
             .unwrap()
-            .with_component(id)
+            .with_scope(id, kind)
             .focusable()
             .own_focus_ring()
     };
-    let chart = Chart::builder(Concat::new(Direction::Row).children([part("lo"), part("hi")]))
-        .build()
-        .unwrap()
-        .with_component("range")
-        .focusable();
+    let chart = Chart::builder(Concat::new(Direction::Row).children([
+        part("lo", proto::ScopeKind::Component),
+        part("hint", proto::ScopeKind::Tool),
+    ]))
+    .build()
+    .unwrap()
+    .with_scope("range", proto::ScopeKind::Component)
+    .focusable();
     let resolved = chart.resolve();
-    let layers: Vec<(&str, bool, bool)> = (resolved.tree.layers.iter())
+    type LayerScopes<'a> = (Vec<(&'a str, proto::ScopeKind)>, bool, bool);
+    let layers: Vec<LayerScopes<'_>> = (resolved.tree.layers.iter())
         .map(|layer| {
             let layer = &layer.layer;
-            (layer.component(), layer.focusable(), layer.own_focus_ring())
+            let scopes = (layer.scopes().iter())
+                .map(|scope| {
+                    (
+                        scope.id.as_str(),
+                        proto::ScopeKind::try_from(scope.kind).unwrap(),
+                    )
+                })
+                .collect();
+            (scopes, layer.focusable(), layer.own_focus_ring())
         })
         .collect();
     assert_eq!(
         layers,
-        [("range.lo", true, false), ("range.hi", true, false)]
+        [
+            (
+                vec![
+                    ("range", proto::ScopeKind::Component),
+                    ("lo", proto::ScopeKind::Component),
+                ],
+                true,
+                false,
+            ),
+            (
+                vec![
+                    ("range", proto::ScopeKind::Component),
+                    ("hint", proto::ScopeKind::Tool),
+                ],
+                true,
+                false,
+            ),
+        ]
     );
     let ids: Vec<&str> = (resolved.tree.plots.iter())
         .map(|plot| plot.plot.id.as_str())
         .collect();
-    assert_eq!(ids, ["range.lo.panel", "range.hi.panel"]);
+    assert_eq!(ids, ["range.lo.panel", "range.hint.panel"]);
 }

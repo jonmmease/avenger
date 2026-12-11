@@ -1428,6 +1428,32 @@ fn a_widget_takes_the_outline_of_its_focus_rule_and_nothing_else() {
     assert!(computed[widget].color(Property::OutlineColor).is_some());
 }
 
+#[test]
+fn a_tool_takes_focus_outline_and_ignores_offset() {
+    let (mut tree, nodes) = chart();
+    let tool = tree.add(nodes.plot, Element::Tool);
+    tree.set_id(tool, "mean");
+    let component = tree.add(nodes.plot, Element::Component);
+    tree.set_id(component, "badge");
+    let computed = styles(
+        &with(
+            "tool#mean { offset: 20; } \
+             component#badge { offset: 20; } \
+             tool#mean:focus-visible { outline: 3 solid green; outline-offset: 1; }",
+        ),
+        &tree,
+        &HostInputs::default(),
+    );
+    assert_eq!(computed[tool].number(Property::Offset), Some(0.0));
+    assert_eq!(computed[component].number(Property::Offset), Some(20.0));
+    assert_eq!(
+        computed[tool].keyword(Property::OutlineStyle),
+        Some("solid")
+    );
+    assert_eq!(computed[tool].number(Property::OutlineWidth), Some(3.0));
+    assert_eq!(computed[tool].number(Property::OutlineOffset), Some(1.0));
+}
+
 /// A tree adds a node only where its element is a part of the parent's element.
 #[test]
 #[should_panic(expected = "`swatch` is not a part of `axis`")]

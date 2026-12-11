@@ -642,6 +642,29 @@ fn overlay_roles(roles: &[String], path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Checks the enclosing scopes of a layer at `path`: each id is not empty and holds no whitespace
+/// or dot, and each kind is a known [`proto::ScopeKind`].
+fn scopes(scopes: &[proto::Scope], path: &str) -> Result<()> {
+    for (index, scope) in scopes.iter().enumerate() {
+        if scope.id.is_empty()
+            || scope.id.chars().any(char::is_whitespace)
+            || scope.id.contains('.')
+        {
+            return Err(fail(
+                format!("{path}.scopes[{index}].id"),
+                "a scope id is not empty and holds no whitespace and no dot",
+            ));
+        }
+        if proto::ScopeKind::try_from(scope.kind).is_err() {
+            return Err(fail(
+                format!("{path}.scopes[{index}].kind"),
+                format!("unknown scope kind {}", scope.kind),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Checks the class names of a node, which stylesheets select: each is not empty and holds no
 /// whitespace.
 fn classes(classes: &[String], path: &str) -> Result<()> {

@@ -397,11 +397,12 @@ impl<'a> Walk<'a> {
         for (position, layer) in LayerRef::of(plot).into_iter().enumerate() {
             let layer_path = format!("{path}.{coord}.layers[{position}]");
             let partition = self.add(&own, layer.partition(), &layer_path)?;
+            let scope_path = layer.scope_path();
             let identity = Identity {
-                id: match (layer.id(), layer.component()) {
+                id: match (layer.id(), scope_path.as_str()) {
                     ("", _) => Id::Path(format!("{place}.{coord}.layers[{position}]")),
                     (id, "") => Id::Given(id.to_string()),
-                    (id, component) => Id::Given(format!("{component}.{id}")),
+                    (id, scopes) => Id::Given(format!("{scopes}.{id}")),
                 },
                 partition: partition.clone(),
             };

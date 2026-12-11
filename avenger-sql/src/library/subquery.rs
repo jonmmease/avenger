@@ -204,8 +204,12 @@ impl ScalarUDFImpl for Component {
             .map(|chart| {
                 chart.map(|chart| {
                     let chart = match side {
-                        None => chart.with_component(id).fitting_no_scale(),
-                        Some(side) => chart.with_component(id).as_guide(side),
+                        None => chart
+                            .with_scope(id, avenger_chart::proto::ScopeKind::Tool)
+                            .fitting_no_scale(),
+                        Some(side) => chart
+                            .with_scope(id, avenger_chart::proto::ScopeKind::Component)
+                            .as_guide(side),
                     };
                     match focus {
                         Focus::None => chart,

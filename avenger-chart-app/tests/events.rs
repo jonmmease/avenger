@@ -733,7 +733,7 @@ async fn a_click_on_a_mark_of_a_component_writes_its_qualified_id() {
     let chart = Chart::builder(Plot::cartesian([points(cars.clone())]))
         .build()
         .unwrap()
-        .with_component("one");
+        .with_scope("one", avenger_chart::proto::ScopeKind::Component);
     let mut app = capturing(chart).await;
     let at = car(&app, 0, &cars, 0);
     send(

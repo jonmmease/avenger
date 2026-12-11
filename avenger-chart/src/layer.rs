@@ -217,13 +217,26 @@ impl<'a> LayerRef<'a> {
         }
         .unwrap_or(true)
     }
-    /// The id of the instance of a component whose view holds the layer's mark, or empty.
-    pub fn component(self) -> &'a str {
+    /// The enclosing components and tools whose views hold the layer's mark, outermost first.
+    pub fn scopes(self) -> &'a [proto::Scope] {
         match self {
-            Self::Cartesian(layer) => &layer.component,
-            Self::Polar(layer) => &layer.component,
-            Self::Geo(layer) => &layer.component,
+            Self::Cartesian(layer) => &layer.scopes,
+            Self::Polar(layer) => &layer.scopes,
+            Self::Geo(layer) => &layer.scopes,
         }
+    }
+
+    /// The dot-joined ids of the layer's enclosing scopes, or empty when the layer has no scopes.
+    pub fn scope_path(self) -> String {
+        let scopes = self.scopes();
+        let mut path = String::new();
+        for (index, scope) in scopes.iter().enumerate() {
+            if index > 0 {
+                path.push('.');
+            }
+            path.push_str(&scope.id);
+        }
+        path
     }
 
     /// Whether the layer's encodings fit none of their scales, as `fits_no_scale` of the format

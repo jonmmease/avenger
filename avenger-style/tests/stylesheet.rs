@@ -82,10 +82,20 @@ fn marks_have_roles_and_plots_have_a_role() {
 }
 
 #[test]
-fn a_component_holds_the_marks_of_its_instance() {
-    let (_, diagnostics) =
-        parse("component#counter mark#button { opacity: 1; } plot > component { opacity: 1; }");
-    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+fn a_component_and_tool_hold_the_marks_and_parts_of_their_instances() {
+    for css in [
+        "component#counter mark#button { opacity: 1; } plot > component { opacity: 1; }",
+        "tool#mean mark#rule { stroke-width: 3; } plot > tool { opacity: 1; }",
+        "component#panel tool#hint mark#dot { opacity: 0.5; }",
+        "tool#overlay component#badge mark#label { opacity: 0.5; }",
+        ":is(component, tool) > mark { color: red; }",
+    ] {
+        let (_, diagnostics) = parse(css);
+        assert!(diagnostics.is_empty(), "{css}: {diagnostics:#?}");
+    }
+    assert!(Property::Offset.applies_to(avenger_style::Element::Component));
+    assert!(!Property::Offset.applies_to(avenger_style::Element::Tool));
+    assert!(Property::OutlineStyle.applies_to(avenger_style::Element::Tool));
 }
 
 #[test]
@@ -110,11 +120,13 @@ fn interaction_pseudo_classes_other_than_focus_visible_are_errors() {
 }
 
 #[test]
-fn focus_visible_sets_the_outline_of_widgets_and_components_only() {
+fn focus_visible_sets_the_outline_of_widgets_components_and_tools_only() {
     for css in [
         "widget:focus-visible { outline: 3 solid red; outline-offset: 1; }",
         "component:focus-visible { outline: 1 solid blue; }",
         "component#annotator:focus-visible { outline-style: none; }",
+        "tool:focus-visible { outline: 2 solid green; outline-offset: 1; }",
+        "tool#annotator:focus-visible { outline-style: none; }",
         ":focus-visible { outline-color: red; }",
         "widget[type=slider]:focus-visible { outline-style: none; }",
         ":is(widget):focus-visible { outline-width: 1; }",
@@ -129,7 +141,7 @@ fn focus_visible_sets_the_outline_of_widgets_and_components_only() {
     for (css, message) in [
         (
             "axis:focus-visible { outline-color: red; }",
-            "`axis` cannot have focus; :focus-visible is valid on widget and component",
+            "`axis` cannot have focus; :focus-visible is valid on widget, component, and tool",
         ),
         (
             "title { &:focus-visible { outline-color: red; } }",

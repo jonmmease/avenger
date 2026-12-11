@@ -212,28 +212,29 @@ impl Chart {
         self
     }
 
-    /// The chart with `component` as the component of each of its layers, before the component
-    /// that a layer has already, as `range.lo` for a layer of `lo`, and with the id of each of
-    /// its widgets, plots, concats, wraps, facets, axes, and legends qualified by `component`:
-    /// the view of the instance of a component whose id is `component`, whose parts then have
-    /// identities of their own, and whose views of other instances are its private parts. Its
-    /// layers take no focus, as the instance decides with [`Chart::focusable`] and
-    /// [`Chart::own_focus_ring`] after, so the instance that holds the others decides for all.
-    pub fn with_component(mut self, component: &str) -> Self {
+    /// The chart with `id` of kind `kind` as the outermost scope of each of its layers, before
+    /// the scopes that a layer has already, as `[range, lo]` for a layer of `lo`, and with the id
+    /// of each of its widgets, plots, concats, wraps, facets, axes, and legends qualified by `id`:
+    /// the view of the instance whose id is `id`, whose parts then have identities of their own,
+    /// and whose views of other instances are its private parts. Its layers take no focus, as the
+    /// instance decides with [`Chart::focusable`] and [`Chart::own_focus_ring`] after, so the
+    /// instance that holds the others decides for all.
+    pub fn with_scope(mut self, id: &str, kind: proto::ScopeKind) -> Self {
         use proto::node::Node;
-        let qualify = |id: &mut String| {
-            if !id.is_empty() {
-                *id = format!("{component}.{id}");
+        let qualify = |existing: &mut String| {
+            if !existing.is_empty() {
+                *existing = format!("{id}.{existing}");
             }
+        };
+        let scope = proto::Scope {
+            id: id.to_string(),
+            kind: kind as i32,
         };
         self.each_plot(&mut |plot| {
             qualify(&mut plot.id);
             (plot.widgets.iter_mut()).for_each(|each| qualify(&mut each.id));
             each_layer!(plot, |layer| {
-                layer.component = match layer.component.is_empty() {
-                    true => component.to_string(),
-                    false => format!("{component}.{}", layer.component),
-                };
+                layer.scopes.insert(0, scope.clone());
                 layer.focusable = false;
                 layer.own_focus_ring = false;
                 if let Some(mark) = layer.mark.as_mut() {
@@ -260,31 +261,36 @@ impl Chart {
         self
     }
 
-    /// The ids of the instances of components whose views hold the layers of the chart, each
-    /// the outermost instance, as `range` for a layer of its part `range.lo`.
+    /// The ids of the instances of components and tools whose views hold the layers of the chart,
+    /// each the outermost scope, as `range` for a layer of its part `range.lo`.
     pub fn instances(&self) -> std::collections::BTreeSet<String> {
         use std::collections::BTreeSet;
-        fn add(found: &mut BTreeSet<String>, component: &str) {
-            if let Some(outer) = component.split('.').next().filter(|id| !id.is_empty()) {
-                found.insert(outer.to_string());
+        fn add_id(found: &mut BTreeSet<String>, id: &str) {
+            if !id.is_empty() {
+                found.insert(id.to_string());
+            }
+        }
+        fn add_scopes(found: &mut BTreeSet<String>, scopes: &[proto::Scope]) {
+            if let Some(outer) = scopes.first() {
+                add_id(found, &outer.id);
             }
         }
         fn widget(each: &proto::Widget, found: &mut BTreeSet<String>) {
             if let Some((outer, _)) = each.id.split_once('.') {
-                add(found, outer);
+                add_id(found, outer);
             }
         }
         fn plot(each: &proto::Plot, found: &mut BTreeSet<String>) {
             use proto::plot::Coord;
             match &each.coord {
                 Some(Coord::Cartesian(cartesian)) => {
-                    (cartesian.layers.iter()).for_each(|layer| add(found, &layer.component))
+                    (cartesian.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes))
                 }
                 Some(Coord::Polar(polar)) => {
-                    (polar.layers.iter()).for_each(|layer| add(found, &layer.component))
+                    (polar.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes))
                 }
                 Some(Coord::Geo(geo)) => {
-                    (geo.layers.iter()).for_each(|layer| add(found, &layer.component))
+                    (geo.layers.iter()).for_each(|layer| add_scopes(found, &layer.scopes))
                 }
                 None => {}
             }

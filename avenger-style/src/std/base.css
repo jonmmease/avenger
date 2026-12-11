@@ -108,8 +108,8 @@ axis[channel=x]:is([scale=band], [scale=point]) > label { angle: auto; }
 axis > level:last-of-type > label { angle: auto; }
 
 /* Marks: the accent, and the foreground for rules and texts. The marks of an instance of a
-   component are in its element, inside the plot. */
-plot > mark, component > mark { color: env(accent, #4c78a8); }
+   component or a tool are in its element, inside the plot. */
+plot > mark, :is(component, tool) > mark { color: env(accent, #4c78a8); }
 mark:is([type=rule], [type=text]) {
   color: env(foreground, contrast-color(env(background, white)));
 }
