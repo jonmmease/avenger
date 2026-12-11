@@ -262,7 +262,7 @@ impl OptimizerRule for InlineShared {
 
 /// Whether `plan` is cheap to compute again and computes nothing volatile: a `VALUES` list, an
 /// empty relation, or a scan of an in-memory table, under projections, filters, and aliases.
-fn cheap(plan: &LogicalPlan) -> Result<bool> {
+pub fn cheap(plan: &LogicalPlan) -> Result<bool> {
     if plan.expressions().iter().any(Expr::is_volatile) {
         return Ok(false);
     }

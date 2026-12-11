@@ -195,7 +195,7 @@ async fn a_read_of_the_fields_of_marks_has_the_batch_result_after_every_frame() 
             let log = EventLog::new(events::schema()).unwrap();
             let plan = plan(&format!("{MARKS}{query}"), &log);
             let graph = charts(&ctx, &store(), &log, vec![plan.clone()]);
-            assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{query}");
+            assert_eq!(graph.batch_plans(), [], "{query}");
             let mut previous = batch_rows(&plan, None).await;
             for frame in frames(240, seed) {
                 graph.push(frame).await.unwrap();
@@ -261,7 +261,7 @@ async fn a_read_of_a_mark_below_it_has_the_batch_result_after_every_frame() {
             .expect("a plan")
             .clone();
         let graph = charts(&ctx, &store(), &log, vec![plan.clone()]);
-        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{script}");
+        assert_eq!(graph.batch_plans(), [], "{script}");
         let mut previous = batch_rows(&plan, None).await;
         for frame in frames(240, 23) {
             graph.push(frame).await.unwrap();
@@ -316,7 +316,7 @@ FROM items
         let log = EventLog::new(events::schema()).unwrap();
         let plan = plan(&format!("{panels}{query}"), &log);
         let graph = charts(&ctx, &store(), &log, vec![plan.clone()]);
-        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{query}");
+        assert_eq!(graph.batch_plans(), [], "{query}");
         let mut previous = batch_rows(&plan, None).await;
         for frame in frames(240, 31) {
             graph.push(frame).await.unwrap();

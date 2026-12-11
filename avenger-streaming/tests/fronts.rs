@@ -4,14 +4,14 @@
 mod common;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
-use avenger_streaming::{Fronts, Mode, reads_events};
+use avenger_streaming::{Fronts, Kind, Mode, Param, reads_events};
 use common::{batch_rows, batches, context, log, plan, session};
 use datafusion::{
     arrow::{array::RecordBatch, datatypes::DataType},
@@ -87,7 +87,7 @@ async fn the_rest_reads_the_table_of_each_front_which_changes_when_its_rows_do()
                  |> CROSS JOIN (FROM events |> ORDER BY seq |> LIMIT 1 |> SELECT type)";
     let plan = plan(query, &log);
     assert!(reads_events(&plan, &log.table()));
-    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
     assert_eq!(fronts.mode(), Mode::Streaming);
     assert_eq!(fronts.tables().len(), 2);
     assert!(!reads_events(fronts.rest(), &log.table()));
@@ -122,7 +122,7 @@ async fn the_rest_of_the_latest_matches_reads_one_table_of_their_rows() {
         |> ORDER BY last DESC |> LIMIT 1 |> SELECT first, last";
     let plan = plan(query, &log);
     let mut params = HashMap::from([("least".to_string(), ScalarValue::Int64(Some(0)))]);
-    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
     assert_eq!(fronts.mode(), Mode::Streaming);
     assert_eq!(fronts.tables().len(), 1);
     assert_eq!(fronts.reads().into_iter().collect::<Vec<_>>(), ["least"]);
@@ -182,7 +182,7 @@ async fn the_rest_reads_the_table_of_one_front_at_each_of_its_equal_reads() {
     for query in queries {
         let log = log();
         let plan = plan(&query, &log);
-        let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+        let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
         assert_eq!(fronts.mode(), Mode::Streaming, "{query}");
         assert_eq!(fronts.tables().len(), 1, "{query}");
         assert_eq!(fronts.set_params(&HashMap::new()).await.unwrap(), [0]);
@@ -218,7 +218,7 @@ async fn the_plans_of_one_log_run_an_equal_front_once() {
         .collect();
     let mut all = Vec::new();
     for (plan, tables) in plans.iter().zip([1, 2]) {
-        let mut fronts = Fronts::new(&ctx, log.clone(), plan, &BTreeSet::new()).unwrap();
+        let mut fronts = Fronts::new(&ctx, log.clone(), plan, &|_| Param::Value).unwrap();
         assert_eq!(fronts.mode(), Mode::Streaming);
         assert_eq!(fronts.tables().len(), tables);
         fronts.set_params(&HashMap::new()).await.unwrap();
@@ -243,7 +243,7 @@ async fn the_plans_of_one_log_run_an_equal_front_once() {
     assert_eq!(stage_runs, frames_seen);
     // A plan that comes later holds the run with its events, which the stages do not read again.
     let before = calls.load(Ordering::SeqCst);
-    let mut late = Fronts::new(&ctx, log.clone(), &plans[1], &BTreeSet::new()).unwrap();
+    let mut late = Fronts::new(&ctx, log.clone(), &plans[1], &|_| Param::Value).unwrap();
     assert_eq!(late.set_params(&HashMap::new()).await.unwrap(), [0, 1]);
     assert_eq!(calls.load(Ordering::SeqCst), before);
     let want = batch_rows(&ctx, &plans[1], None).await;
@@ -251,7 +251,7 @@ async fn the_plans_of_one_log_run_an_equal_front_once() {
     // Without a plan that holds it, the log drops the run, and a new plan reads the log again.
     drop((all, late));
     let before = calls.load(Ordering::SeqCst);
-    let mut again = Fronts::new(&ctx, log.clone(), &plans[0], &BTreeSet::new()).unwrap();
+    let mut again = Fronts::new(&ctx, log.clone(), &plans[0], &|_| Param::Value).unwrap();
     again.set_params(&HashMap::new()).await.unwrap();
     assert!(calls.load(Ordering::SeqCst) > before);
     let want = batch_rows(&ctx, &plans[0], None).await;
@@ -269,7 +269,7 @@ async fn the_plans_share_a_front_while_the_values_that_it_reads_are_equal() {
     let mut params = [value(380.0), value(420.0)];
     let mut all = Vec::new();
     for params in &params {
-        let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+        let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
         assert_eq!(fronts.mode(), Mode::Streaming);
         fronts.set_params(params).await.unwrap();
         all.push(fronts);
@@ -333,7 +333,7 @@ async fn a_plan_that_doesnt_split_is_its_own_rest_over_the_table_of_the_log() {
     let query =
         "FROM events AS e |> JOIN events AS f ON e.seq = f.seq + 1 |> AGGREGATE COUNT(*) AS n";
     let plan = plan(query, &log);
-    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
     assert!(matches!(fronts.mode(), Mode::Batch(_)));
     assert_eq!(fronts.rest(), &plan);
     let [table] = fronts.tables() else {
@@ -355,15 +355,17 @@ async fn a_plan_whose_front_reads_a_state_is_its_own_rest() {
     let log = log();
     let query = "FROM events |> WHERE x > @min_x |> AGGREGATE COUNT(*) AS n";
     let plan = plan(query, &log);
-    let states = BTreeSet::from(["min_x".to_string()]);
-    let fronts = Fronts::new(&ctx, log.clone(), &plan, &states).unwrap();
-    let Mode::Batch(rejection) = fronts.mode() else {
+    let param = |name: &str| match name {
+        "min_x" => Param::State,
+        _ => Param::Value,
+    };
+    let fronts = Fronts::new(&ctx, log.clone(), &plan, &param).unwrap();
+    let Mode::Batch(reasons) = fronts.mode() else {
         panic!("a batch plan");
     };
-    assert_eq!(
-        rejection.message,
-        "a front over events reads `$min_x`, which is no scalar value"
-    );
+    let kinds: Vec<Kind> = reasons.iter().map(|reason| reason.kind).collect();
+    assert_eq!(kinds, [Kind::SelectionState]);
+    assert!(reasons[0].message.contains("`$min_x`"));
     assert_eq!(fronts.rest(), &plan);
     assert!(fronts.reads().is_empty());
 }
@@ -377,7 +379,7 @@ async fn the_fronts_built_after_events_hold_them() {
     }
     let query = "FROM events |> WHERE type = 'click' |> AGGREGATE COUNT(*) AS n GROUP BY target";
     let plan = plan(query, &log);
-    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
     assert_eq!(fronts.set_params(&HashMap::new()).await.unwrap(), [0]);
     let want = batch_rows(&ctx, &plan, None).await;
     assert_eq!(rest_rows(&ctx, fronts.rest()).await, want);
@@ -401,7 +403,7 @@ async fn the_fronts_of_a_session_of_several_partitions_read_a_frame_in_its_order
              DEFINE down AS type = 'pointerdown', move AS type = 'pointermove', up AS type = 'pointerup') \
         |> AGGREGATE COUNT(*) AS drags, SUM(last - first) AS length";
     let plan = plan(query, &log);
-    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
     assert_eq!(fronts.mode(), Mode::Streaming);
     fronts.set_params(&HashMap::new()).await.unwrap();
     let want = batch_rows(&context(), &plan, None).await;
@@ -451,7 +453,7 @@ async fn the_plans_of_the_fronts_plan_their_physical_plans_once() {
         |> ORDER BY last DESC |> LIMIT 1 |> SELECT first, last";
     let plan = plan(query, &log);
     let params = HashMap::from([("least".to_string(), ScalarValue::Int64(Some(0)))]);
-    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
     fronts.set_params(&params).await.unwrap();
     let (mut planned, mut frames_seen) = (0, 0);
     for frame in frames(2_000, 11) {

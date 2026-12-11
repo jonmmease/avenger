@@ -10,6 +10,8 @@
 //! instruction once at each row, `(() | a)*` takes the rows of `a`, and `(() | a)+`, `(a??)?` and
 //! `(() | a){0,3}` match no rows, as in GoogleSQL.
 
+use std::collections::BTreeSet;
+
 /// An anchor of a pattern, which matches no rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Anchor {
@@ -115,6 +117,98 @@ impl Pattern {
         }
         if grouped {
             out.push(')');
+        }
+    }
+
+    /// Whether the pattern matches without a row, as `()`, `a*` and `a? b?` do.
+    pub fn matches_empty(&self) -> bool {
+        match self {
+            Pattern::Empty | Pattern::Anchor(_) => true,
+            Pattern::Variable(_) => false,
+            Pattern::Concat(parts) => parts.iter().all(Pattern::matches_empty),
+            Pattern::Alternation(parts) => parts.iter().any(Pattern::matches_empty),
+            Pattern::Repeat { body, min, max, .. } => {
+                *min == 0 || *max == Some(0) || body.matches_empty()
+            }
+        }
+    }
+
+    /// The variables that can match the first row of a match, in the order of their indexes:
+    /// `a` and `b` of `a? b c`.
+    pub fn first_variables(&self) -> Vec<usize> {
+        let mut variables = BTreeSet::new();
+        self.firsts(&mut variables);
+        variables.into_iter().collect()
+    }
+
+    fn firsts(&self, out: &mut BTreeSet<usize>) {
+        match self {
+            Pattern::Empty | Pattern::Anchor(_) => {}
+            Pattern::Variable(variable) => {
+                out.insert(*variable);
+            }
+            Pattern::Concat(parts) => {
+                for part in parts {
+                    part.firsts(out);
+                    if !part.matches_empty() {
+                        break;
+                    }
+                }
+            }
+            Pattern::Alternation(parts) => parts.iter().for_each(|part| part.firsts(out)),
+            Pattern::Repeat { body, max, .. } => {
+                if *max != Some(0) {
+                    body.firsts(out);
+                }
+            }
+        }
+    }
+
+    /// The variables `a` of the greedy repetitions without a most `a*`, `a+` and `a{n,}` in
+    /// which a match can end, in the order of their indexes: `b` of `a b+` and of `a b* c?`.
+    /// While rows meet the condition of such a variable, the match takes them, so only a row
+    /// that does not meet it tells where the match ends.
+    pub fn open_ends(&self) -> Vec<usize> {
+        let mut variables = BTreeSet::new();
+        self.lasts(&mut variables);
+        variables.into_iter().collect()
+    }
+
+    fn lasts(&self, out: &mut BTreeSet<usize>) {
+        match self {
+            Pattern::Empty | Pattern::Anchor(_) | Pattern::Variable(_) => {}
+            Pattern::Concat(parts) => {
+                for part in parts.iter().rev() {
+                    part.lasts(out);
+                    if !part.matches_empty() {
+                        break;
+                    }
+                }
+            }
+            Pattern::Alternation(parts) => parts.iter().for_each(|part| part.lasts(out)),
+            Pattern::Repeat {
+                body, max, greedy, ..
+            } => {
+                if *max == Some(0) {
+                    return;
+                }
+                if let (None, true, Some(variable)) = (max, greedy, body.only_variable()) {
+                    out.insert(variable);
+                }
+                body.lasts(out);
+            }
+        }
+    }
+
+    /// The variable of a pattern that is one variable, also in parentheses.
+    fn only_variable(&self) -> Option<usize> {
+        match self {
+            Pattern::Variable(variable) => Some(*variable),
+            Pattern::Concat(parts) | Pattern::Alternation(parts) => match parts.as_slice() {
+                [only] => only.only_variable(),
+                _ => None,
+            },
+            _ => None,
         }
     }
 

@@ -1,6 +1,8 @@
 //! The results of the commands, as text for people or as JSON for programs: diagnostics as
 //! `path:line:column: severity: message` with the line of the text, and the files that
-//! formatting changes.
+//! formatting changes. With `avenger check --events`, also the reads of `avenger.events` as
+//! `path:line:column: events: outcome: front or causes`, with the call of a read in a body
+//! after the outcome.
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -45,6 +47,70 @@ pub struct Range {
     pub line: String,
 }
 
+impl Range {
+    /// The range of the bytes `start..end` of `text`.
+    pub fn at(text: &str, (start, end): (usize, usize)) -> Range {
+        let position = |offset: usize| {
+            let (line, column) = line_column(text, Offset::from(offset.min(text.len()) as u32));
+            Position { line, column }
+        };
+        let line_start = text[..start.min(text.len())]
+            .rfind('\n')
+            .map_or(0, |at| at + 1);
+        let line_end = text[line_start..]
+            .find('\n')
+            .map_or(text.len(), |at| line_start + at);
+        Range {
+            start: position(start),
+            end: position(end),
+            bytes: (start, end),
+            line: text[line_start..line_end]
+                .trim_end_matches('\r')
+                .to_string(),
+        }
+    }
+
+    fn value(&self) -> serde_json::Value {
+        let position = |p: Position| json!({"line": p.line, "column": p.column});
+        json!({
+            "start": position(self.start),
+            "end": position(self.end),
+            "bytes": [self.bytes.0, self.bytes.1],
+        })
+    }
+}
+
+/// A cause for which a read of `avenger.events` is not `fast`, at the place of its warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventCause {
+    /// The kind of the cause, as `window`.
+    pub code: &'static str,
+    /// `grows` or `unsupported` for a reason of a `batch` read, and `hazard` for a cost of a
+    /// read with a front.
+    pub class: &'static str,
+    pub range: Range,
+    pub message: String,
+    pub help: String,
+}
+
+/// A read of `avenger.events` of a file, with how it runs frame by frame of events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventRead {
+    /// The file on disk.
+    pub path: PathBuf,
+    /// The read, or the call whose body holds it.
+    pub range: Range,
+    /// `fast`, `grows`, or `batch`.
+    pub outcome: &'static str,
+    /// The kind of the front over the read, or `None` for a `batch` read.
+    pub front: Option<&'static str>,
+    /// The variables that the front reads.
+    pub variables: Vec<String>,
+    pub causes: Vec<EventCause>,
+    /// The outcome with the front or the causes, as the text output shows the read.
+    pub text: String,
+}
+
 /// An error or a warning of a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -57,6 +123,9 @@ pub struct Report {
     pub help: Option<String>,
     /// What found it: `syntax`, `analysis`, `project`, `loader`, `style`, or `run`.
     pub source: &'static str,
+    /// The kind of the cause of a warning of a read of `avenger.events`, as `window`, and `None`
+    /// for another report.
+    pub code: Option<&'static str>,
 }
 
 impl Report {
@@ -69,30 +138,14 @@ impl Report {
         message: String,
         source: &'static str,
     ) -> Report {
-        let position = |offset: usize| {
-            let (line, column) = line_column(text, Offset::from(offset.min(text.len()) as u32));
-            Position { line, column }
-        };
-        let line_start = text[..start.min(text.len())]
-            .rfind('\n')
-            .map_or(0, |at| at + 1);
-        let line_end = text[line_start..]
-            .find('\n')
-            .map_or(text.len(), |at| line_start + at);
         Report {
             path: path.to_path_buf(),
-            range: Some(Range {
-                start: position(start),
-                end: position(end),
-                bytes: (start, end),
-                line: text[line_start..line_end]
-                    .trim_end_matches('\r')
-                    .to_string(),
-            }),
+            range: Some(Range::at(text, (start, end))),
             severity,
             message,
             help: None,
             source,
+            code: None,
         }
     }
 
@@ -105,11 +158,17 @@ impl Report {
             message,
             help: None,
             source,
+            code: None,
         }
     }
 
     pub fn with_help(mut self, help: Option<String>) -> Report {
         self.help = help;
+        self
+    }
+
+    pub fn with_code(mut self, code: Option<&'static str>) -> Report {
+        self.code = code;
         self
     }
 }
@@ -164,27 +223,92 @@ impl Output {
         self.write_diagnostics(&mut std::io::stdout().lock(), reports);
     }
 
+    /// Prints the result of `avenger check`: `reports` as [`Output::diagnostics`] prints them,
+    /// and the reads of `avenger.events` of the run, `reads`. With `list`, a line for each read
+    /// follows the diagnostics, or as JSON, the array `events`. Without it, when a report is a
+    /// warning of the events, a line after the counts tells how many reads are not `fast` and
+    /// names the flag that lists them.
+    pub fn check(&self, reports: Vec<Report>, mut reads: Vec<EventRead>, list: bool) {
+        reads.sort_by_key(|read| (self.display(&read.path), read.range.start));
+        if self.json {
+            let mut object = serde_json::Map::new();
+            object.insert("version".into(), json!(JSON_VERSION));
+            object.insert("diagnostics".into(), json!(self.diagnostic_values(reports)));
+            if list {
+                let events: Vec<serde_json::Value> =
+                    reads.iter().map(|read| self.event_value(read)).collect();
+                object.insert("events".into(), json!(events));
+            }
+            println!("{}", serde_json::Value::Object(object));
+            return;
+        }
+        let warned = reports.iter().any(|report| report.code.is_some());
+        let mut out = std::io::stdout().lock();
+        self.write_diagnostics(&mut out, reports);
+        if list {
+            for read in &reads {
+                let start = read.range.start;
+                let place = format!(
+                    "{}:{}:{}",
+                    self.display(&read.path),
+                    start.line,
+                    start.column
+                );
+                let _ = writeln!(out, "{}: events: {}", self.paint(&place, "1"), read.text);
+            }
+        } else if warned {
+            let slow = reads.iter().filter(|read| read.outcome != "fast").count();
+            eprintln!(
+                "{slow} of {} reads of avenger.events are not on the fast path: `avenger check \
+                 --events` lists every read",
+                reads.len()
+            );
+        }
+    }
+
+    /// `read` as a value of JSON's `events`.
+    fn event_value(&self, read: &EventRead) -> serde_json::Value {
+        let causes: Vec<serde_json::Value> = (read.causes.iter())
+            .map(|cause| {
+                json!({
+                    "code": cause.code,
+                    "class": cause.class,
+                    "range": cause.range.value(),
+                    "message": cause.message,
+                    "help": cause.help,
+                })
+            })
+            .collect();
+        json!({
+            "path": self.display(&read.path),
+            "range": read.range.value(),
+            "outcome": read.outcome,
+            "front": read.front,
+            "variables": read.variables,
+            "causes": causes,
+            "text": read.text,
+        })
+    }
+
     /// `reports` as the values of JSON's `diagnostics`, in the order of their paths and their
     /// positions.
     pub fn diagnostic_values(&self, reports: Vec<Report>) -> Vec<serde_json::Value> {
         (self.sorted(reports).iter())
             .map(|report| {
-                let range = report.range.as_ref().map(|range| {
-                    let position = |p: Position| json!({"line": p.line, "column": p.column});
-                    json!({
-                        "start": position(range.start),
-                        "end": position(range.end),
-                        "bytes": [range.bytes.0, range.bytes.1],
-                    })
-                });
-                json!({
+                let range = report.range.as_ref().map(Range::value);
+                let mut value = json!({
                     "path": self.display(&report.path),
                     "range": range,
                     "severity": report.severity.name(),
                     "message": report.message,
                     "help": report.help,
                     "source": report.source,
-                })
+                });
+                // Only a warning of the events has a code, so the others keep their fields.
+                if let Some(code) = report.code {
+                    value["code"] = json!(code);
+                }
+                value
             })
             .collect()
     }

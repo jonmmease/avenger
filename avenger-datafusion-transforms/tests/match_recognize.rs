@@ -461,6 +461,35 @@ fn a_pattern_writes_as_googlesql_reads_it() {
     }
 }
 
+/// A pattern tells the variables of the first row of a match, whether it matches without a
+/// row, and the variables of the repetitions without a most in which a match can end.
+#[test]
+fn a_pattern_tells_its_first_variables_and_its_open_ends() {
+    for (text, firsts, empty, open) in [
+        ("a b+", "a", false, "b"),
+        ("a? b c", "ab", false, ""),
+        ("a* b? c*", "abc", true, "ac"),
+        ("(a | b c) a+?", "ab", false, ""),
+        ("a b{2,} $", "a", false, "b"),
+        ("a b{2,5}", "a", false, ""),
+        ("^ (a b*)+", "a", false, "b"),
+        ("a (b | c+)", "a", false, "c"),
+        ("(a b)+", "a", false, ""),
+        ("() | a{0}", "", true, ""),
+        ("(() | a)+ b*", "ab", true, "b"),
+    ] {
+        let parsed = pattern(text, "abc");
+        let letters = |variables: Vec<usize>| -> String {
+            (variables.iter())
+                .map(|&variable| char::from(b'a' + variable as u8))
+                .collect()
+        };
+        assert_eq!(letters(parsed.first_variables()), firsts, "{text}");
+        assert_eq!(parsed.matches_empty(), empty, "{text}");
+        assert_eq!(letters(parsed.open_ends()), open, "{text}");
+    }
+}
+
 #[test]
 fn the_matcher_finds_the_corpus_matches_of_googlesql() {
     let recorded: Vec<&str> = include_str!("data/googlesql_match_recognize.txt")

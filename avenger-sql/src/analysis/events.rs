@@ -1,6 +1,6 @@
 //! The reads of the built-in table of events, [`super::EVENTS`]: the marks, the facets, and the
 //! variables whose fields a read holds in its struct columns, the fields as casts of the text of
-//! the log, and the check of the queries that do not run incrementally.
+//! the log.
 
 use std::collections::HashSet;
 
@@ -14,17 +14,17 @@ use datafusion::{
         compute::can_cast_types,
         datatypes::{DataType, Field},
     },
-    common::{tree_node::TreeNodeRecursion, Column, TableReference},
+    common::{Column, TableReference},
     functions::core::expr_fn as core,
     functions_nested::expr_fn::{array_element, array_position},
-    logical_expr::{lit, try_cast, when, Expr, LogicalPlan, TableScan},
+    logical_expr::{lit, try_cast, when, Expr},
 };
 
 use super::{
     expr::{literal_string, Scope},
     lifting::{self, Written},
     selection::named,
-    Diagnostic, Pass, Statement,
+    Diagnostic, Pass,
 };
 use crate::library::{Family, Library};
 
@@ -1013,42 +1013,5 @@ impl Pass<'_> {
              in it, as `{0}.{id}`, so the statement that reads avenger.events names the {noun}",
             column.name()
         ))
-    }
-
-    /// A warning at each read of the events of a plan of `statements` that doesn't split into
-    /// fronts: the plan runs over every event of the log for each frame of events, so its cost
-    /// grows with the session. A temporary table is part of the plans of the statements that
-    /// read it, so a table whose own query has no front gives no warning.
-    pub(super) fn check_event_queries(&mut self, statements: &[Statement]) {
-        let Some(events) = self.events.clone() else {
-            return;
-        };
-        let mut warned = HashSet::new();
-        for plan in statements
-            .iter()
-            .flat_map(|statement| statement.plan.plans())
-        {
-            let Err(rejection) = avenger_streaming::split(plan, &events) else {
-                continue;
-            };
-            let mut scans = Vec::new();
-            let _ = plan.apply_with_subqueries(|node| {
-                if let LogicalPlan::TableScan(TableScan { table_name, .. }) = node {
-                    scans.push(table_name.clone());
-                }
-                Ok(TreeNodeRecursion::Continue)
-            });
-            for (name, range, prefix) in &self.event_reads {
-                if scans.contains(name) && warned.insert((*range, prefix.clone())) {
-                    self.warnings.push(Diagnostic::new(
-                        *range,
-                        format!(
-                            "{prefix}A query of this read of avenger.events does not run incrementally, so it reads every event again at each frame of events: {}",
-                            rejection.message
-                        ),
-                    ));
-                }
-            }
-        }
     }
 }

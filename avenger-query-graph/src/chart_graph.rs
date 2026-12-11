@@ -42,7 +42,7 @@ use avenger_common::time::{SystemTime, UNIX_EPOCH};
 use avenger_selection::{Clause, Resolution, SelectionState};
 pub use avenger_selection::{Focus, FocusDimension};
 use avenger_selection_datafusion::preaggregate;
-use avenger_streaming::{reads_events, EventLog, Fronts, Mode};
+use avenger_streaming::{reads_events, EventLog, Fronts, Mode, Param, Reason};
 use datafusion::{
     arrow::{
         array::{AsArray, RecordBatch},
@@ -910,6 +910,22 @@ impl Of {
     }
 }
 
+/// A plan of a graph that reads the events and doesn't split: its chart, its value, or its table,
+/// and the reasons, as avenger-streaming's `split` gives them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchPlan {
+    pub owner: String,
+    pub reasons: Vec<Reason>,
+}
+
+/// The owner, then each reason, as `the chart 0: a join over events`.
+impl std::fmt::Display for BatchPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reasons: Vec<String> = self.reasons.iter().map(Reason::to_string).collect();
+        write!(f, "{}: {}", self.owner, reasons.join(", and "))
+    }
+}
+
 /// What a graph knows, without a wait, of a plan that reads the events: how the plan runs, and
 /// the parameters that its fronts read, without `$`.
 #[derive(Clone)]
@@ -961,7 +977,13 @@ impl Events {
             return Ok(None);
         }
         let ctx = SessionContext::new_with_state(state.clone());
-        let fronts = Fronts::new(&ctx, self.log.clone(), plan, states)?;
+        // A baked plan holds its constants as literals, so each placeholder is a value that a
+        // run binds or the state of a selection.
+        let param = |name: &str| match states.contains(name) {
+            true => Param::State,
+            false => Param::Value,
+        };
+        let fronts = Fronts::new(&ctx, self.log.clone(), plan, &param)?;
         let rest = fronts.rest().clone();
         self.plans.push(EventPlan {
             owner,
@@ -1504,14 +1526,14 @@ impl ChartGraph {
             || !self.new_events().is_empty()
     }
 
-    /// The reason of each plan that reads the events and doesn't split, with its chart or its
-    /// value: such a plan runs over every event of the log after each frame, where the fronts of
-    /// a plan that splits read the events of the frame.
-    pub fn batch_plans(&self) -> Vec<String> {
+    /// Each plan that reads the events and doesn't split, with its chart or its value and the
+    /// reasons: such a plan runs over every event of the log after each frame, where the fronts
+    /// of a plan that splits read the events of the frame.
+    pub fn batch_plans(&self) -> Vec<BatchPlan> {
         let plans = self.events.iter().flat_map(|events| &events.plans);
         plans
             .filter_map(|plan| {
-                let Mode::Batch(rejection) = &plan.mode else {
+                let Mode::Batch(reasons) = &plan.mode else {
                     return None;
                 };
                 let owner = match plan.owner {
@@ -1521,7 +1543,10 @@ impl ChartGraph {
                         format!("the table `{}`", self.tables[position].name)
                     }
                 };
-                Some(format!("{owner}: {}", rejection.message))
+                Some(BatchPlan {
+                    owner,
+                    reasons: reasons.clone(),
+                })
             })
             .collect()
     }

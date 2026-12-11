@@ -15,18 +15,19 @@
 //! - a `MATCH_RECOGNIZE` ordered by `seq`, whose matches before its settled frontier are final.
 //!
 //! A read of the events in a subquery of an expression that reads no row around it has its stages
-//! and its front in the subquery. [`split`] rejects a query of another shape, which runs as its
-//! batch plan.
+//! and its front in the subquery. [`split`] gives the [`Reason`]s of a query of another shape,
+//! which runs as its batch plan.
 
-use std::{fmt, sync::Arc};
+use std::{collections::BTreeSet, fmt, sync::Arc};
 
+use crate::{expr_param_names, param_names};
 use datafusion::{
     arrow::{
         array::{Array, ArrayRef, AsArray, RecordBatch, make_array},
         datatypes::{DataType, Field, Schema, SchemaRef},
     },
     common::{
-        Column, DFSchemaRef, ScalarValue,
+        Column, DFSchemaRef, ScalarValue, TableReference,
         tree_node::{Transformed, TreeNode, TreeNodeRecursion},
     },
     datasource::{MemTable, TableProvider, provider_as_source, source_as_provider},
@@ -59,8 +60,37 @@ pub struct FrontSplit {
     /// The scan of `events` in `stages`, which the fronts replace with a scan of each frame.
     pub scan: TableScan,
     pub front: Front,
+    /// The node of the query whose rows are the front's output.
+    pub output: LogicalPlan,
     /// The table of the front's output, which the downstream reads.
     pub slot: Slot,
+}
+
+impl FrontSplit {
+    /// The names of the parameters that the stages and the front read, without `$`.
+    pub fn reads(&self) -> BTreeSet<String> {
+        let mut names = param_names(&self.stages);
+        match &self.front {
+            Front::Aggregate { groups, aggregates } => {
+                for expr in groups.iter().chain(aggregates) {
+                    expr_param_names(expr, &mut names);
+                }
+            }
+            Front::Limit { order, .. } => {
+                for key in order {
+                    expr_param_names(&key.expr, &mut names);
+                }
+            }
+            Front::MatchRecognize(front) => {
+                names.extend(param_names(&front.conditions));
+                names.extend(param_names(&front.measures));
+                for expr in &front.partition {
+                    expr_param_names(expr, &mut names);
+                }
+            }
+        }
+        names
+    }
 }
 
 /// A downstream that starts with row-wise stages and an `ORDER BY ... LIMIT` over the front's
@@ -78,6 +108,15 @@ pub struct Latest {
     /// The rest of the downstream, over the limit's rows that `limited` holds.
     pub rest: LogicalPlan,
     pub limited: Slot,
+}
+
+impl Latest {
+    /// The names of the parameters that the stages and the order read, without `$`.
+    pub fn reads(&self) -> BTreeSet<String> {
+        let mut names = param_names(&self.stages);
+        names.extend(param_names(&self.top));
+        names
+    }
 }
 
 /// The front of a streaming query, over the rows of the stages.
@@ -121,22 +160,213 @@ pub struct MatchFront {
     pub ahead: usize,
 }
 
-/// Why a query doesn't split, and runs as a batch plan.
+/// A cause for which a query over the events does not split, so it runs as its batch plan over
+/// the whole log after each frame of events.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rejection {
+pub struct Reason {
+    pub kind: Kind,
+    /// The node of the plan that causes the reason, or `None` for a reason of the whole query
+    /// or of a read without such a node.
+    pub node: Option<Arc<LogicalPlan>>,
+    /// The name under which the plan scans the events at the read of the reason, or `None`
+    /// for a reason of the whole query.
+    pub read: Option<TableReference>,
+    /// The cause and its effect, with the function, the operator, or the placeholder that the
+    /// reason names.
     pub message: String,
 }
 
-impl fmt::Display for Rejection {
+impl Reason {
+    fn new(kind: Kind, node: Option<&LogicalPlan>, message: impl Into<String>) -> Reason {
+        Reason {
+            kind,
+            node: node.cloned().map(Arc::new),
+            read: None,
+            message: effect(message.into()),
+        }
+    }
+}
+
+/// The name of the operator of `node`, as `Limit`: the start of its line in a plan's text.
+fn operator_name(node: &LogicalPlan) -> String {
+    let text = node.display().to_string();
+    let name = text.split([':', ' ']).next().unwrap_or_default();
+    name.to_string()
+}
+
+/// The message of a reason: its cause, and what it costs a query.
+fn effect(cause: String) -> String {
+    format!(
+        "{cause}, so the query does not run incrementally: each frame of events reads every event again"
+    )
+}
+
+impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
     }
 }
 
-fn reject<T>(message: impl Into<String>) -> Result<T, Rejection> {
-    Err(Rejection {
-        message: message.into(),
-    })
+/// The kind of a [`Reason`], which a host matches in place of the reason's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    /// Only row-wise operators stand over the read, so the result has a row for each event.
+    NoFront,
+    /// An `ORDER BY` over the read without a `LIMIT`.
+    OrderWithoutLimit,
+    /// An `OFFSET` over the read without a `LIMIT`.
+    OffsetWithoutLimit,
+    /// The last key of an `ORDER BY ... LIMIT` is not `seq`.
+    OrderKey,
+    /// A `LIMIT` or an `OFFSET` that is not a literal or a constant.
+    LimitNotLiteral,
+    /// A window function over the read, or `HAVING MAX` or `HAVING MIN`.
+    Window,
+    /// A join over the read, before a front.
+    Join,
+    /// A set operation over the read, before a front.
+    SetOperation,
+    /// An `AGGREGATE` with `ROLLUP`, `CUBE`, or `GROUPING SETS`.
+    GroupingSets,
+    /// A table function other than `MATCH_RECOGNIZE` over the read, before a front.
+    TableFunction,
+    /// An input that the query reads at several places, as a chart of several marks reads its
+    /// rows, over the read, before a front.
+    SharedInput,
+    /// A row-wise operator before the front reads a subquery.
+    StageSubquery,
+    /// An expression of the front reads a subquery.
+    FrontSubquery,
+    /// The query calls a function whose value changes as time passes.
+    ChangingFunction,
+    /// A subquery that reads the events also reads a row of the query around it.
+    CorrelatedRead,
+    /// The stages or the front read a placeholder that takes no scalar value, as the state of
+    /// a selection.
+    SelectionState,
+    /// A `MATCH_RECOGNIZE` whose `ORDER BY` is not `seq` ascending.
+    MatchOrder,
+    /// A `PREV` or a `NEXT` whose offset is not a literal or a constant.
+    MatchOffset,
+    /// A `MATCH_RECOGNIZE` whose plan the runtime does not read.
+    MatchPlan,
+    /// Another operator over the read, before a front.
+    Operator,
+}
+
+/// Whether the result of a query that does not split grows by its nature, or the fronts do not
+/// cover its shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Class {
+    /// The result holds a row for each event, so no front bounds it.
+    Grows,
+    /// A shape that no front covers.
+    Unsupported,
+}
+
+impl Kind {
+    /// The name of the kind, which a diagnostic holds as its code.
+    pub fn code(self) -> &'static str {
+        match self {
+            Kind::NoFront => "no-front",
+            Kind::OrderWithoutLimit => "order-without-limit",
+            Kind::OffsetWithoutLimit => "offset-without-limit",
+            Kind::OrderKey => "order-key",
+            Kind::LimitNotLiteral => "limit-not-literal",
+            Kind::Window => "window",
+            Kind::Join => "join",
+            Kind::SetOperation => "set-operation",
+            Kind::GroupingSets => "grouping-sets",
+            Kind::TableFunction => "table-function",
+            Kind::SharedInput => "shared-input",
+            Kind::StageSubquery => "stage-subquery",
+            Kind::FrontSubquery => "front-subquery",
+            Kind::ChangingFunction => "changing-function",
+            Kind::CorrelatedRead => "correlated-read",
+            Kind::SelectionState => "selection-state",
+            Kind::MatchOrder => "match-order",
+            Kind::MatchOffset => "match-offset",
+            Kind::MatchPlan => "match-plan",
+            Kind::Operator => "operator",
+        }
+    }
+
+    /// The correction of a query with a reason of the kind.
+    pub fn help(self) -> &'static str {
+        match self {
+            Kind::NoFront => {
+                "End the read with AGGREGATE, DISTINCT, ORDER BY ... LIMIT, or MATCH_RECOGNIZE."
+            }
+            Kind::OrderWithoutLimit | Kind::OffsetWithoutLimit => "Add a LIMIT.",
+            Kind::OrderKey => "Add seq as the last key.",
+            Kind::LimitNotLiteral => "Write the count as a literal.",
+            Kind::Window => {
+                "For the row before or after, use PREV or NEXT in a MATCH_RECOGNIZE ordered by seq. A window over the result of a front runs incrementally."
+            }
+            Kind::Join => "Reduce the events first and join the result.",
+            Kind::SetOperation => "Give each read its own reduction and combine the results.",
+            Kind::GroupingSets => {
+                "Write an AGGREGATE for each grouping and combine them with UNION ALL."
+            }
+            Kind::TableFunction => "Reduce the events first and apply the function to the result.",
+            Kind::SharedInput => {
+                "Reduce the events first, as with an AGGREGATE or a MATCH_RECOGNIZE in a temporary table, and read the result at several places."
+            }
+            Kind::StageSubquery | Kind::FrontSubquery => {
+                "Read the subquery's value through a variable."
+            }
+            Kind::ChangingFunction => {
+                "Read the time of an event from its ts, or read a variable that a statement with a schedule sets."
+            }
+            Kind::CorrelatedRead => {
+                "Reduce the events in a statement of its own and join its result."
+            }
+            Kind::SelectionState => {
+                "Reduce the events first and filter the result by the selection."
+            }
+            Kind::MatchOrder => "Order by seq.",
+            Kind::MatchOffset => "Write the offset as a literal.",
+            Kind::MatchPlan => {
+                "Report this query: a MATCH_RECOGNIZE ordered by seq runs incrementally."
+            }
+            Kind::Operator => "Reduce the events first.",
+        }
+    }
+
+    pub fn class(self) -> Class {
+        match self {
+            Kind::NoFront | Kind::OrderWithoutLimit | Kind::OffsetWithoutLimit => Class::Grows,
+            _ => Class::Unsupported,
+        }
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+/// What a placeholder of a plan holds, which a caller of [`split`] tells by the placeholder's
+/// name without `$`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Param {
+    /// A value that does not change while the plan lives. The plan that runs holds it as a
+    /// literal, so a count that must be a literal can be a constant. A caller that splits the
+    /// plan before the value is known, as an analysis does, gets a front whose count is one in
+    /// place of the value, and runs no such front.
+    Constant,
+    /// A scalar value that a run binds, which can change between runs.
+    Value,
+    /// A scalar value that a statement over the events or with a schedule sets, so it can change
+    /// at each frame.
+    Frame,
+    /// No scalar value, as the state of a selection.
+    State,
+}
+
+fn reject<T>(kind: Kind, node: &LogicalPlan, message: impl Into<String>) -> Result<T, Reason> {
+    Err(Reason::new(kind, Some(node), message))
 }
 
 /// A table that the fronts fill, and the plan that reads it under the names and qualifiers of the
@@ -248,10 +478,21 @@ pub fn reads_events(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> bool
     found
 }
 
-/// The split of `plan`, the plan of a query, whose catalog's table of events is `events`, or why
-/// it doesn't split. Each read of `events` has a front, which the reads with equal outputs
-/// share, and the downstream reads the fronts' outputs.
-pub fn split(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> Result<Split, Rejection> {
+/// The split of `plan`, the plan of a query that reads `events`, its catalog's table of events,
+/// or every reason for which it doesn't split. Each read of `events` has a front, which the
+/// reads with equal outputs share, and the downstream reads the fronts' outputs. `param` tells
+/// what each placeholder of the plan holds, by its name without `$`.
+///
+/// Each read that has no front gives one reason, of the first node over it that ends its stages
+/// without one. A cause of the whole query gives one reason. The first reason is the one that
+/// decides alone: the others tell what else the query needs to split.
+///
+/// A plan that reads no events is its own downstream, without a front.
+pub fn split(
+    plan: &LogicalPlan,
+    events: &Arc<dyn TableProvider>,
+    param: &dyn Fn(&str) -> Param,
+) -> Result<Split, Vec<Reason>> {
     let mut reads = 0;
     let _ = plan.apply_with_subqueries(|node| {
         if scans(node, events) {
@@ -259,15 +500,18 @@ pub fn split(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> Result<Spli
         }
         Ok(TreeNodeRecursion::Continue)
     });
-    if reads == 0 {
-        return reject("the query doesn't read events");
-    }
+    let mut reasons: Vec<Reason> = Vec::new();
     let mut paths = Vec::new();
-    paths_to_events(plan, events, &mut Vec::new(), &mut paths);
+    let is_scan = |node: &LogicalPlan| scans(node, events);
+    paths_to(plan, &is_scan, &mut Vec::new(), &mut paths);
     // A subquery with a reference to the rows around it has no rows of its own, so a front in it
     // has none to keep.
     if paths.len() < reads {
-        return reject("a correlated subquery reads events");
+        reasons.push(Reason::new(
+            Kind::CorrelatedRead,
+            None,
+            "A subquery that reads avenger.events also reads a row of the query around it",
+        ));
     }
     // The analyzer names each scan of a table on its own, so the output nodes of two reads that
     // a query writes differ. The reads of one plan that a query holds at several places, as the
@@ -280,27 +524,77 @@ pub fn split(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> Result<Spli
             0 => "front".to_string(),
             n => format!("front_{n}"),
         };
-        let (front, node) = front_of(path, &name)?;
-        if !replaced.contains(&node) {
-            fronts.push(front);
-            replaced.push(node);
+        match front_of(path, &name, param) {
+            Ok((front, node)) => {
+                if !replaced.contains(&node) {
+                    fronts.push(front);
+                    replaced.push(node);
+                }
+            }
+            Err(mut reason) => {
+                if let Some(LogicalPlan::TableScan(scan)) = path.last() {
+                    reason.read = Some(scan.table_name.clone());
+                }
+                // The reads under one node that ends their stages share its reason.
+                let known = reasons.iter().any(|known| {
+                    known.kind == reason.kind
+                        && known.node == reason.node
+                        && (known.node.is_some() || known.read == reason.read)
+                });
+                if !known {
+                    reasons.push(reason);
+                }
+            }
         }
     }
     // A function whose value changes as time passes, anywhere: a stream would read it at other
-    // times than the batch plan does, and an optimized plan holds its value as a constant.
-    if let Some(name) = time_function(plan) {
-        return reject(format!(
-            "the query reads the function {name}, whose value changes as time passes"
+    // times than the batch plan does, and an optimized plan holds its value as a constant. A
+    // stage that reads one has its reason already.
+    if let Some((name, node)) = time_function(plan)
+        && !(reasons.iter()).any(|reason| reason.kind == Kind::ChangingFunction)
+    {
+        reasons.push(Reason::new(
+            Kind::ChangingFunction,
+            Some(&node),
+            format!("The query reads the function {name}, whose value changes as time passes"),
         ));
+    }
+    // A front holds the scalar values of its parameters, and a state is none.
+    let state =
+        |names: BTreeSet<String>| names.into_iter().find(|name| param(name) == Param::State);
+    let state_reason = |name: String, read: Option<&TableScan>| Reason {
+        kind: Kind::SelectionState,
+        node: None,
+        read: read.map(|scan| scan.table_name.clone()),
+        message: effect(format!(
+            "The front over avenger.events reads `${name}`, the state of a selection, which is no scalar value"
+        )),
+    };
+    for front in &fronts {
+        if let Some(name) = state(front.reads()) {
+            reasons.push(state_reason(name, Some(&front.scan)));
+        }
+    }
+    if !reasons.is_empty() {
+        return Err(reasons);
     }
     let mut downstream = plan.clone();
     for (front, node) in fronts.iter().zip(&replaced) {
         downstream = replace(&downstream, node, &front.slot.plan);
     }
     let latest = match fronts.as_slice() {
-        [only] if matches!(only.front, Front::MatchRecognize(_)) => latest(&downstream, &only.slot),
+        [only] if matches!(only.front, Front::MatchRecognize(_)) => {
+            (latest_of(&downstream, &only.slot, param).ok()).map(|(latest, _)| latest)
+        }
         _ => None,
     };
+    // The latest rows read the values of the parameters of the rest's stages and order.
+    if let Some(name) = latest.as_ref().and_then(|latest| state(latest.reads())) {
+        return Err(vec![state_reason(
+            name,
+            fronts.first().map(|front| &front.scan),
+        )]);
+    }
     Ok(Split {
         fronts,
         downstream,
@@ -310,7 +604,11 @@ pub fn split(plan: &LogicalPlan, events: &Arc<dyn TableProvider>) -> Result<Spli
 
 /// The front of the read of `events` at the end of `path`, the nodes from the plan's root down to
 /// the scan, and the node of the front's output, which the slot of the table `name` replaces.
-fn front_of(path: &[LogicalPlan], name: &str) -> Result<(FrontSplit, LogicalPlan), Rejection> {
+fn front_of(
+    path: &[LogicalPlan],
+    name: &str,
+    param: &dyn Fn(&str) -> Param,
+) -> Result<(FrontSplit, LogicalPlan), Reason> {
     let LogicalPlan::TableScan(scan) = path.last().expect("the scan") else {
         unreachable!("the path ends at the scan");
     };
@@ -320,10 +618,14 @@ fn front_of(path: &[LogicalPlan], name: &str) -> Result<(FrontSplit, LogicalPlan
         top -= 1;
     }
     if top == 0 {
-        return reject("the query has no front over events, so its result grows with every event");
+        return Err(Reason::new(
+            Kind::NoFront,
+            None,
+            "This read of avenger.events has only row-wise operators over it, and its result grows with every event",
+        ));
     }
     let stages = &path[top];
-    if let Some((front, measures)) = match_recognize(path, top)? {
+    if let Some((front, measures)) = match_recognize(path, top, param)? {
         let front = Front::MatchRecognize(Box::new(front));
         return Ok(front_split(name, stages, scan, front, &path[measures]));
     }
@@ -332,22 +634,48 @@ fn front_of(path: &[LogicalPlan], name: &str) -> Result<(FrontSplit, LogicalPlan
         .rev()
         .find(|&i| matches!(path[i], LogicalPlan::Aggregate(_) | LogicalPlan::Limit(_)));
     let lowest = reduced.map_or(0, |i| i + 1);
-    for node in path[lowest..top].iter().rev() {
+    for (index, node) in path[lowest..top].iter().enumerate().rev() {
         if let LogicalPlan::Extension(extension) = node {
-            return reject(format!(
-                "the table function {} over events isn't a streaming front",
-                extension.node.name()
-            ));
+            // An operator between the stages and the function that is no front has a reason of
+            // its own below, and it is the nearer cause.
+            let nearest = lowest + index == top - 1;
+            if !nearest && !matches!(path[top - 1], LogicalPlan::Distinct(_)) {
+                break;
+            }
+            // An input that several places of the query read, each with its own operators.
+            if crate::reuse::single_use(node) == Some("shared input") {
+                return reject(
+                    Kind::SharedInput,
+                    node,
+                    "The query reads these rows at several places, as a chart of several marks does, and they come from avenger.events before a front reduces them",
+                );
+            }
+            return reject(
+                Kind::TableFunction,
+                node,
+                format!(
+                    "The table function {} reads avenger.events before a front reduces them",
+                    extension.node.name()
+                ),
+            );
         }
     }
     let node = &path[top - 1];
     if has_subquery(node) {
-        return reject("a subquery in the front over events, which the runtime doesn't evaluate");
+        return reject(
+            Kind::FrontSubquery,
+            node,
+            "The front over avenger.events reads a subquery",
+        );
     }
     let (front, replaced) = match node {
         LogicalPlan::Aggregate(aggregate) => {
             if (aggregate.group_expr.iter()).any(|e| matches!(e, Expr::GroupingSet(_))) {
-                return reject("an AGGREGATE over events with ROLLUP, CUBE or GROUPING SETS");
+                return reject(
+                    Kind::GroupingSets,
+                    node,
+                    "This AGGREGATE over avenger.events has ROLLUP, CUBE or GROUPING SETS",
+                );
             }
             let front = Front::Aggregate {
                 groups: aggregate.group_expr.clone(),
@@ -358,14 +686,19 @@ fn front_of(path: &[LogicalPlan], name: &str) -> Result<(FrontSplit, LogicalPlan
         LogicalPlan::Sort(sort) => {
             let Some(LogicalPlan::Limit(limit)) = top.checked_sub(2).map(|i| &path[i]) else {
                 return reject(
-                    "an ORDER BY over events without a LIMIT, whose result grows with every event",
+                    Kind::OrderWithoutLimit,
+                    node,
+                    "This ORDER BY over avenger.events has no LIMIT, and its result grows with every event",
                 );
             };
-            let (skip, fetch) = limits(limit)?;
+            let (skip, fetch) = limits(limit, param)
+                .map_err(|(kind, message)| Reason::new(kind, Some(&path[top - 2]), message))?;
             let last_is_seq = (sort.expr.last()).is_some_and(|key| is_seq(&key.expr, stages));
             if !last_is_seq {
                 return reject(
-                    "an ORDER BY ... LIMIT over events whose last key isn't seq, so ties have no order of their own",
+                    Kind::OrderKey,
+                    node,
+                    "The last key of this ORDER BY ... LIMIT over avenger.events is not seq, which gives ties no order of their own",
                 );
             }
             let front = Front::Limit {
@@ -390,16 +723,34 @@ fn front_of(path: &[LogicalPlan], name: &str) -> Result<(FrontSplit, LogicalPlan
         }
         LogicalPlan::Window(_) => {
             return reject(
-                "a window over events, which reads every row, as a window function or HAVING MAX does",
+                Kind::Window,
+                node,
+                "This window reads every row of avenger.events",
             );
         }
-        LogicalPlan::Join(_) => return reject("a join over events"),
-        LogicalPlan::Union(_) => return reject("a set operation over events"),
+        LogicalPlan::Join(_) => {
+            return reject(
+                Kind::Join,
+                node,
+                "This join reads avenger.events before a front reduces them",
+            );
+        }
+        LogicalPlan::Union(_) => {
+            return reject(
+                Kind::SetOperation,
+                node,
+                "This set operation reads avenger.events before a front reduces them",
+            );
+        }
         other => {
-            return reject(format!(
-                "the operator {} over events isn't a streaming front",
-                other.display()
-            ));
+            return reject(
+                Kind::Operator,
+                node,
+                format!(
+                    "The operator {} reads avenger.events before a front reduces them",
+                    operator_name(other)
+                ),
+            );
         }
     };
     Ok(front_split(name, stages, scan, front, replaced))
@@ -417,67 +768,92 @@ fn front_split(
         stages: stages.clone(),
         scan: scan.clone(),
         front,
+        output: replaced.clone(),
         slot: Slot::new(name, replaced.schema()),
     };
     (split, replaced.clone())
 }
 
-/// The downstream as the latest rows of the front's output, when it starts with row-wise stages
-/// over `slot` and an `ORDER BY ... LIMIT` of literals, and reads `slot` at no other place: a
-/// runtime of the latest rows gives the slot the rows of one read.
-fn latest(downstream: &LogicalPlan, slot: &Slot) -> Option<Latest> {
-    let mut reads = 0;
-    let _ = downstream.apply_with_subqueries(|node| {
-        reads += usize::from(node == &slot.plan);
-        Ok(TreeNodeRecursion::Continue)
+/// The condition for which a downstream with an `ORDER BY ... LIMIT` over a front's output is
+/// not the latest rows of that output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Missed {
+    /// The query has another front. No call of [`latest_of`] gives it: a caller that knows the
+    /// fronts does.
+    AnotherFront,
+    /// The downstream reads the front's output at several places, each under such an order.
+    SeveralReads,
+    /// The limit is no literal.
+    Limit,
+}
+
+/// An `ORDER BY ... LIMIT` over a front's output that is not the latest rows of that output: its
+/// `LIMIT`, and the condition that fails.
+pub(crate) struct MissedOrder {
+    pub limit: LogicalPlan,
+    pub missed: Missed,
+}
+
+/// The downstream as the latest rows of the front's output, with the downstream's `LIMIT`, when
+/// it starts with row-wise stages over `slot` and an `ORDER BY ... LIMIT` of literals, and reads
+/// `slot` at no other place: a runtime of the latest rows gives the slot the rows of one read.
+/// Otherwise the `LIMIT` and the condition that fails, or `None` for a downstream without such
+/// an order over `slot`, or with a read of `slot` under no such order: that read needs every row
+/// of the front, so the order misses none.
+pub(crate) fn latest_of(
+    downstream: &LogicalPlan,
+    slot: &Slot,
+    param: &dyn Fn(&str) -> Param,
+) -> Result<(Latest, LogicalPlan), Option<Box<MissedOrder>>> {
+    let mut paths = Vec::new();
+    let is_slot = |node: &LogicalPlan| node == &slot.plan;
+    paths_to(downstream, &is_slot, &mut Vec::new(), &mut paths);
+    // The reads under row-wise stages and an order with a limit, each with the index of its
+    // stages.
+    let mut ordered = paths.iter().filter_map(|path| {
+        let mut at = path.len() - 1;
+        while at > 0 && stateless(&path[at - 1]).unwrap_or(false) {
+            at -= 1;
+        }
+        match (path.get(at.checked_sub(1)?)?, path.get(at.checked_sub(2)?)?) {
+            (LogicalPlan::Sort(sort), LogicalPlan::Limit(limit)) => Some((path, at, sort, limit)),
+            _ => None,
+        }
     });
-    if reads != 1 {
-        return None;
-    }
-    let path = path_to(downstream, &slot.plan)?;
-    let mut at = path.len() - 1;
-    while at > 0 && stateless(&path[at - 1]).unwrap_or(false) {
-        at -= 1;
-    }
-    let (LogicalPlan::Sort(sort), Some(LogicalPlan::Limit(limit))) = (
-        path.get(at.checked_sub(1)?)?,
-        at.checked_sub(2).map(|i| &path[i]),
-    ) else {
-        return None;
+    let Some((path, at, sort, limit)) = ordered.next() else {
+        return Err(None);
     };
-    let (skip, fetch) = limits(limit).ok()?;
+    let limit_node = &path[at - 2];
+    let missed = |missed| {
+        let limit = limit_node.clone();
+        Err(Some(Box::new(MissedOrder { limit, missed })))
+    };
+    if paths.len() != 1 {
+        return match ordered.count() + 1 == paths.len() {
+            true => missed(Missed::SeveralReads),
+            false => Err(None),
+        };
+    }
+    let Ok((skip, fetch)) = limits(limit, param) else {
+        return missed(Missed::Limit);
+    };
     let stages = path[at].clone();
     let candidates = Slot::new("candidates", stages.schema());
     let top = LogicalPlanBuilder::from(candidates.plan.clone())
         .sort(sort.expr.clone())
         .and_then(|b| b.limit(0, Some(skip + fetch)))
         .and_then(|b| b.build())
-        .ok()?;
-    let limit_node = &path[at - 2];
+        .map_err(|_| None)?;
     let limited = Slot::new("limited", limit_node.schema());
-    Some(Latest {
+    let latest = Latest {
         rest: replace(downstream, limit_node, &limited.plan),
         stages,
         top,
         candidates,
         skip,
         limited,
-    })
-}
-
-/// The nodes down to the node `target` of `plan`, or `None` without one, from `plan` or from the
-/// subquery that holds the node, as [`paths_to_events`] gives a path.
-fn path_to(plan: &LogicalPlan, target: &LogicalPlan) -> Option<Vec<LogicalPlan>> {
-    if plan == target {
-        return Some(vec![plan.clone()]);
-    }
-    for input in plan.inputs() {
-        if let Some(mut path) = path_to(input, target) {
-            path.insert(0, plan.clone());
-            return Some(path);
-        }
-    }
-    (subqueries(plan).iter()).find_map(|subquery| path_to(subquery, target))
+    };
+    Ok((latest, limit_node.clone()))
 }
 
 /// The plans of the subqueries of the expressions of `node` that read no row around them. Each is
@@ -504,7 +880,7 @@ fn subqueries(node: &LogicalPlan) -> Vec<Arc<LogicalPlan>> {
 }
 
 /// `plan` with the node `target` replaced by `with`, in its subqueries too.
-fn replace(plan: &LogicalPlan, target: &LogicalPlan, with: &LogicalPlan) -> LogicalPlan {
+pub(crate) fn replace(plan: &LogicalPlan, target: &LogicalPlan, with: &LogicalPlan) -> LogicalPlan {
     plan.clone()
         .transform_down_with_subqueries(|p| match &p == target {
             true => Ok(Transformed::new(
@@ -525,7 +901,8 @@ fn replace(plan: &LogicalPlan, target: &LogicalPlan, with: &LogicalPlan) -> Logi
 fn match_recognize(
     path: &[LogicalPlan],
     top: usize,
-) -> Result<Option<(MatchFront, usize)>, Rejection> {
+    param: &dyn Fn(&str) -> Param,
+) -> Result<Option<(MatchFront, usize)>, Reason> {
     let mut at = top;
     let mut windows = Vec::new();
     while at > 0 {
@@ -555,8 +932,13 @@ fn match_recognize(
     // The measures: the aggregate over the copies, under windows of HAVING MAX, and its
     // projection.
     let mut up = at - 2;
-    let unexpected =
-        || reject("MATCH_RECOGNIZE over events with a plan that the runtime doesn't read");
+    let unexpected = || {
+        reject(
+            Kind::MatchPlan,
+            node,
+            "This MATCH_RECOGNIZE over avenger.events has a plan that the runtime does not read",
+        )
+    };
     if up == 0 || !matches!(path[up - 1], LogicalPlan::Projection(_)) {
         return unexpected();
     }
@@ -572,7 +954,11 @@ fn match_recognize(
     }
     let measures = up - 2;
     if path[measures..top].iter().any(has_subquery) {
-        return reject("a subquery in the front over events, which the runtime doesn't evaluate");
+        return reject(
+            Kind::FrontSubquery,
+            node,
+            "The front over avenger.events reads a subquery",
+        );
     }
     // The order of the positions, and the reach of PREV and NEXT.
     let stages = &path[top];
@@ -583,8 +969,16 @@ fn match_recognize(
         };
         let offset = match function.params.args.get(1) {
             None => 1,
-            Some(Expr::Literal(ScalarValue::Int64(Some(k)), _)) if *k >= 0 => *k as usize,
-            Some(_) => return reject("a PREV or NEXT over events whose offset isn't a literal"),
+            Some(offset) => match count(offset, param) {
+                Some(offset) => offset,
+                None => {
+                    return reject(
+                        Kind::MatchOffset,
+                        node,
+                        "A PREV or NEXT of this MATCH_RECOGNIZE over avenger.events has an offset that is not a literal",
+                    );
+                }
+            },
         };
         match function.fun.name() {
             "row_number" => {
@@ -604,7 +998,9 @@ fn match_recognize(
     }
     let Some(seq) = seq else {
         return reject(
-            "a MATCH_RECOGNIZE over events whose ORDER BY isn't seq ascending, the order in which events arrive",
+            Kind::MatchOrder,
+            node,
+            "The ORDER BY of this MATCH_RECOGNIZE over avenger.events is not seq ascending, the order in which events arrive",
         );
     };
     let staged = Slot::new("staged", stages.schema());
@@ -634,25 +1030,25 @@ fn scans(node: &LogicalPlan, events: &Arc<dyn TableProvider>) -> bool {
     }
 }
 
-/// The paths of nodes down to each scan of `events` of `plan`, after `prefix`, in `out`. The path
-/// of a scan in a subquery of an expression that reads no row around it starts at the subquery,
-/// whose plan has its own stages and its own front, and the rest of the query reads the front's
-/// output there.
-fn paths_to_events(
+/// The paths of nodes down to each node of `plan` that `is_target` holds for, after `prefix`, in
+/// `out`. The path of a node in a subquery of an expression that reads no row around it starts
+/// at the subquery, whose plan has its own stages and its own front, and the rest of the query
+/// reads the front's output there.
+fn paths_to(
     plan: &LogicalPlan,
-    events: &Arc<dyn TableProvider>,
+    is_target: &dyn Fn(&LogicalPlan) -> bool,
     prefix: &mut Vec<LogicalPlan>,
     out: &mut Vec<Vec<LogicalPlan>>,
 ) {
     prefix.push(plan.clone());
-    if scans(plan, events) {
+    if is_target(plan) {
         out.push(prefix.clone());
     }
     for input in plan.inputs() {
-        paths_to_events(input, events, prefix, out);
+        paths_to(input, is_target, prefix, out);
     }
     for subquery in subqueries(plan) {
-        paths_to_events(&subquery, events, &mut Vec::new(), out);
+        paths_to(&subquery, is_target, &mut Vec::new(), out);
     }
     prefix.pop();
 }
@@ -660,7 +1056,7 @@ fn paths_to_events(
 /// Whether `node` is a stage: an operator that maps each row on its own. A stage that reads a
 /// subquery or a function whose value can change between calls is an error, since a stream would
 /// read it at another time than the batch plan does.
-fn stateless(node: &LogicalPlan) -> Result<bool, Rejection> {
+fn stateless(node: &LogicalPlan) -> Result<bool, Reason> {
     let exprs: Vec<&Expr> = match node {
         LogicalPlan::Projection(projection) => projection.expr.iter().collect(),
         LogicalPlan::Filter(filter) => vec![&filter.predicate],
@@ -672,12 +1068,13 @@ fn stateless(node: &LogicalPlan) -> Result<bool, Rejection> {
         expr.apply(|e| {
             match e {
                 Expr::ScalarSubquery(_) | Expr::Exists(_) | Expr::InSubquery(_) => {
-                    found = Some("a subquery".to_string());
+                    found = Some((Kind::StageSubquery, "a subquery".to_string()));
                 }
                 Expr::ScalarFunction(call)
                     if call.func.signature().volatility != Volatility::Immutable =>
                 {
-                    found = Some(format!("the function {}", call.func.name()));
+                    let what = format!("the function {}", call.func.name());
+                    found = Some((Kind::ChangingFunction, what));
                 }
                 _ => {}
             }
@@ -687,10 +1084,14 @@ fn stateless(node: &LogicalPlan) -> Result<bool, Rejection> {
             })
         })
         .expect("a walk of an expression");
-        if let Some(what) = found {
-            return reject(format!(
-                "a stage over events reads {what}, whose value a stream reads at another time than the batch plan does"
-            ));
+        if let Some((kind, what)) = found {
+            return reject(
+                kind,
+                node,
+                format!(
+                    "An operator before the front over avenger.events reads {what}, whose value a stream reads at another time than the batch plan does"
+                ),
+            );
         }
     }
     Ok(true)
@@ -714,8 +1115,8 @@ fn has_subquery(node: &LogicalPlan) -> bool {
 }
 
 /// The name of a function that `plan` reads, in its subqueries too, whose value changes between
-/// calls, such as `now`.
-fn time_function(plan: &LogicalPlan) -> Option<String> {
+/// calls, such as `now`, with the node that reads it.
+fn time_function(plan: &LogicalPlan) -> Option<(String, LogicalPlan)> {
     let mut found = None;
     let _ = plan.apply_with_subqueries(|node| {
         let _ = node.apply_expressions(|expr| {
@@ -723,7 +1124,7 @@ fn time_function(plan: &LogicalPlan) -> Option<String> {
                 if let Expr::ScalarFunction(call) = e
                     && call.func.signature().volatility != Volatility::Immutable
                 {
-                    found.get_or_insert_with(|| call.func.name().to_string());
+                    found.get_or_insert_with(|| (call.func.name().to_string(), node.clone()));
                 }
                 Ok(TreeNodeRecursion::Continue)
             });
@@ -734,24 +1135,51 @@ fn time_function(plan: &LogicalPlan) -> Option<String> {
     found
 }
 
-/// The skip and the fetch of `limit`, which are literals.
-fn limits(limit: &Limit) -> Result<(usize, usize), Rejection> {
+/// The count that `expr` holds, for a literal that is no less than zero. A constant gives one in
+/// place of its value, which the plan that runs holds as a literal. A cast or an alias around
+/// either gives the same count.
+fn count(expr: &Expr, param: &dyn Fn(&str) -> Param) -> Option<usize> {
+    match expr {
+        Expr::Literal(ScalarValue::Int64(Some(n)), _) if *n >= 0 => Some(*n as usize),
+        Expr::Placeholder(placeholder)
+            if param(placeholder.id.trim_start_matches('$')) == Param::Constant =>
+        {
+            Some(1)
+        }
+        Expr::Cast(cast) => count(&cast.expr, param),
+        Expr::Alias(alias) => count(&alias.expr, param),
+        _ => None,
+    }
+}
+
+/// The skip and the fetch of `limit`, which are literals or constants, or the kind and the text
+/// of the reason for which the limit bounds no front.
+fn limits(
+    limit: &Limit,
+    param: &dyn Fn(&str) -> Param,
+) -> Result<(usize, usize), (Kind, &'static str)> {
     let value = |expr: &Option<Box<Expr>>| match expr.as_deref() {
         None => Ok(None),
-        Some(Expr::Literal(ScalarValue::Int64(Some(n)), _)) if *n >= 0 => Ok(Some(*n as usize)),
-        Some(_) => reject("a LIMIT or OFFSET over events that isn't a literal"),
+        Some(expr) => match count(expr, param) {
+            Some(count) => Ok(Some(count)),
+            None => Err((
+                Kind::LimitNotLiteral,
+                "This LIMIT or OFFSET over avenger.events is not a literal or a constant",
+            )),
+        },
     };
     let skip = value(&limit.skip)?.unwrap_or(0);
     let Some(fetch) = value(&limit.fetch)? else {
-        return reject(
-            "an OFFSET over events without a LIMIT, whose result grows with every event",
-        );
+        return Err((
+            Kind::OffsetWithoutLimit,
+            "This OFFSET over avenger.events has no LIMIT, and its result grows with every event",
+        ));
     };
     Ok((skip, fetch))
 }
 
 /// Whether `expr`, over the output of `stages`, is the column `seq` of `events`.
-fn is_seq(expr: &Expr, stages: &LogicalPlan) -> bool {
+pub(crate) fn is_seq(expr: &Expr, stages: &LogicalPlan) -> bool {
     let Expr::Column(column) = expr else {
         return false;
     };

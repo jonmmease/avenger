@@ -5,7 +5,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use avenger_sql_syntax::{
     ast::{self, AstNode, LiteralKind},
-    TextRange,
+    SyntaxKind, TextRange,
 };
 use datafusion::{
     common::{
@@ -155,6 +155,16 @@ impl Pass<'_> {
             let input = rows.clone();
             rows = self.pipe(rows, &operator);
             self.record_operator(operator.syntax().text_range(), Some(&input), &rows);
+            if let (Some(_), Some(plan)) = (&self.events, &rows.plan) {
+                // The range from the keyword of the operator, after its `|>`.
+                let node = operator.syntax();
+                let start = (node.children_with_tokens())
+                    .find(|part| part.kind() != SyntaxKind::PIPE && !part.kind().is_trivia())
+                    .map_or(node.text_range().start(), |part| part.text_range().start());
+                let range = TextRange::new(start, node.text_range().end());
+                self.event_operators
+                    .push((range, String::new(), plan.clone()));
+            }
         }
         rows
     }

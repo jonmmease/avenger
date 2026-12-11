@@ -28,11 +28,10 @@ use datafusion::{
 use futures::lock::Mutex;
 
 use crate::{
-    EventLog, Mode, Planned, expr_param_names,
+    EventLog, Mode, Planned,
     front::FrontState,
-    param_names,
     small::small_state,
-    split::{Front, FrontSplit, Latest, Slot, Split, compact, reads_events, split},
+    split::{Front, FrontSplit, Latest, Param, Reason, Slot, Split, compact, reads_events, split},
 };
 
 /// The most events that a catch-up runs through the stages at once.
@@ -102,7 +101,7 @@ enum Run {
     Streaming(Box<Streaming>),
     /// A plan that doesn't split, and the number of the log's events at the last apply.
     Batch {
-        rejection: crate::Rejection,
+        reasons: Vec<Reason>,
         plan: LogicalPlan,
         applied: usize,
     },
@@ -183,9 +182,9 @@ impl Fronts {
     /// of `ctx`, a session with the functions of the plan, with one partition, since the stages
     /// of a front read the rows of a frame in their order. A plan of a front over at most a
     /// batch of rows, as the stages over the events of a frame, runs in the session of small
-    /// plans ([`small_state`]). `states` holds the names, without `$`, of the placeholders of
-    /// the plan that take no scalar value, as the state of a selection: a plan with a front
-    /// that reads one runs as its batch plan.
+    /// plans ([`small_state`]). `param` tells what each placeholder of the plan holds, by its
+    /// name without `$`, as [`split`] takes it: a plan with a front that reads a placeholder
+    /// that takes no scalar value, as the state of a selection, runs as its batch plan.
     ///
     /// The fronts hold no event until the first [`Fronts::set_params`], which gives their
     /// parameters their first values.
@@ -193,8 +192,11 @@ impl Fronts {
         ctx: &SessionContext,
         log: EventLog,
         plan: &LogicalPlan,
-        states: &BTreeSet<String>,
+        param: &dyn Fn(&str) -> Param,
     ) -> Result<Fronts> {
+        if !reads_events(plan, &log.table()) {
+            return plan_err!("the plan doesn't read the events of the log");
+        }
         let mut state = ctx.state();
         state.config_mut().options_mut().execution.target_partitions = 1;
         let sessions = Sessions {
@@ -203,18 +205,7 @@ impl Fronts {
             ctx: SessionContext::new_with_state(state),
             fallbacks: Arc::default(),
         };
-        let streaming = split(plan, &log.table()).and_then(|split| {
-            let streaming = Streaming::new(split);
-            let state = streaming.reads().find(|name| states.contains(*name));
-            match state.cloned() {
-                Some(name) => Err(crate::Rejection {
-                    message: format!(
-                        "a front over events reads `${name}`, which is no scalar value"
-                    ),
-                }),
-                None => Ok(streaming),
-            }
-        });
+        let streaming = split(plan, &log.table(), param).map(Streaming::new);
         let (run, tables) = match streaming {
             Ok(streaming) => {
                 let slots: Vec<&Slot> = match &streaming.latest {
@@ -226,12 +217,9 @@ impl Fronts {
                 let tables = slots.iter().map(|slot| slot.table()).collect();
                 (Run::Streaming(Box::new(streaming)), tables)
             }
-            Err(rejection) => {
-                if !reads_events(plan, &log.table()) {
-                    return plan_err!("the plan doesn't read the events of the log");
-                }
+            Err(reasons) => {
                 let run = Run::Batch {
-                    rejection,
+                    reasons,
                     plan: plan.clone(),
                     applied: 0,
                 };
@@ -259,7 +247,7 @@ impl Fronts {
     pub fn mode(&self) -> Mode {
         match &self.run {
             Run::Streaming(_) => Mode::Streaming,
-            Run::Batch { rejection, .. } => Mode::Batch(rejection.clone()),
+            Run::Batch { reasons, .. } => Mode::Batch(reasons.clone()),
         }
     }
 
@@ -353,19 +341,14 @@ impl Streaming {
     /// The fronts of `split`, which hold no event and no value of a parameter.
     fn new(split: Split) -> Streaming {
         let fronts = (split.fronts.iter())
-            .map(|front| {
-                let mut reads = param_names(&front.stages);
-                reads.extend(front_reads(&front.front));
-                FrontRead {
-                    reads,
-                    run: None,
-                    version: None,
-                }
+            .map(|front| FrontRead {
+                reads: front.reads(),
+                run: None,
+                version: None,
             })
             .collect();
         let latest = split.latest.clone().map(|pieces| {
-            let mut reads = param_names(&pieces.stages);
-            reads.extend(param_names(&pieces.top));
+            let reads = pieces.reads();
             LatestState {
                 stages: Planned::new(LogicalPlan::default()),
                 top: Planned::new(LogicalPlan::default()),
@@ -664,29 +647,4 @@ async fn run_over(
     };
     slot.set(rows.columns().to_vec()).await;
     plan.execute(sessions, rows.num_rows()).await
-}
-
-/// The parameters that `front` reads.
-fn front_reads(front: &Front) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    match front {
-        Front::Aggregate { groups, aggregates } => {
-            for expr in groups.iter().chain(aggregates) {
-                expr_param_names(expr, &mut names);
-            }
-        }
-        Front::Limit { order, .. } => {
-            for key in order {
-                expr_param_names(&key.expr, &mut names);
-            }
-        }
-        Front::MatchRecognize(front) => {
-            names.extend(param_names(&front.conditions));
-            names.extend(param_names(&front.measures));
-            for expr in &front.partition {
-                expr_param_names(expr, &mut names);
-            }
-        }
-    }
-    names
 }

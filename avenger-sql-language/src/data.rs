@@ -16,9 +16,11 @@ use avenger_sql_syntax::{
 
 use crate::{hover::describe, node_at, Document, Offset};
 
-pub(crate) use avenger_sql::analysis::ONE_ROW;
+pub(crate) use avenger_sql::analysis::{EVENTS, ONE_ROW};
 
 /// What an editor says of the built-in table [`ONE_ROW`].
+/// What an editor says of the built-in table [`EVENTS`], when the catalog holds no table of it.
+pub(crate) const EVENTS_DESCRIPTION: &str = "The built-in table of the events of the charts of a script, with a row for each event, which a host appends frame by frame.";
 pub(crate) const ONE_ROW_DESCRIPTION: &str = "The built-in table of one row and no columns, for a query that needs a row and no data. A table of the same name takes its place.";
 
 /// Whether the analysis of a text of `role` reads the statement `stmt` with its options: each
@@ -421,9 +423,20 @@ impl Document {
             return Some(table_hover(self.definitions(), index));
         }
         let Some(table) = self.catalog.table(names) else {
-            // The built-in table, which the analysis reads when no table has its name.
-            return matches!(names, [single] if single.eq_ignore_ascii_case(ONE_ROW))
-                .then(|| format!("```googlesql\nTABLE {ONE_ROW}\n```\n\n{ONE_ROW_DESCRIPTION}"));
+            // A built-in table, which the analysis reads when no table has its name.
+            if matches!(names, [single] if single.eq_ignore_ascii_case(ONE_ROW)) {
+                return Some(format!(
+                    "```googlesql\nTABLE {ONE_ROW}\n```\n\n{ONE_ROW_DESCRIPTION}"
+                ));
+            }
+            let events = names.len() == EVENTS.len()
+                && (names.iter().zip(EVENTS)).all(|(name, part)| name.eq_ignore_ascii_case(part));
+            return events.then(|| {
+                format!(
+                    "```googlesql\nTABLE {}\n```\n\n{EVENTS_DESCRIPTION}",
+                    EVENTS.join(".")
+                )
+            });
         };
         let mut markdown = format!("```googlesql\nTABLE {}\n```", names.join("."));
         if let Some(definition) = self.catalog.definition(names) {

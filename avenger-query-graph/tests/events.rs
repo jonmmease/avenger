@@ -37,6 +37,13 @@ use datafusion::{
 };
 use tokio::sync::watch;
 
+/// The plans of a graph that run in batch, each with its reasons.
+fn batch_plans(graph: &ChartGraph) -> Vec<String> {
+    (graph.batch_plans().iter())
+        .map(ToString::to_string)
+        .collect()
+}
+
 /// The queries of the fronts: ungrouped and grouped aggregates, and `ORDER BY ... LIMIT`.
 const QUERIES: &[&str] = &[
     // Ungrouped aggregates over every event, with NULL, NaN and the infinities.
@@ -144,7 +151,7 @@ async fn the_charts_have_the_batch_rows_after_every_frame() {
             let plan = plan(query, &log);
             let graph = charts(&ctx, &store(), &log, vec![plan.clone()]);
             assert!(graph.reads_events());
-            assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{query}");
+            assert_eq!(graph.batch_plans(), [], "{query}");
             let mut previous = batch_rows(&plan, None).await;
             assert_eq!(
                 chart_rows(&graph).await[0],
@@ -227,7 +234,7 @@ async fn a_changed_variable_rebuilds_the_front_or_runs_the_rest_again() {
         let graph = charts(&ctx, &store(), &log, vec![plan.clone()])
             .with_variables(vec![variable], Vec::new())
             .unwrap();
-        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{query}");
+        assert_eq!(graph.batch_plans(), [], "{query}");
         // The graph tells that the chart follows the variable, also where only a front reads it.
         assert_eq!(graph.variable_reads(), BTreeSet::from([name.to_string()]));
         let mut results = HashSet::new();
@@ -257,8 +264,8 @@ async fn a_plan_that_doesnt_split_runs_over_the_log_after_each_frame() {
     let plan = plan(query, &log);
     let graph = charts(&ctx, &store(), &log, vec![plan.clone()]);
     assert_eq!(
-        graph.batch_plans(),
-        ["the chart 0: a window over events, which reads every row, as a window function or HAVING MAX does"]
+        batch_plans(&graph),
+        ["the chart 0: This window reads every row of avenger.events, so the query does not run incrementally: each frame of events reads every event again"]
     );
     let mut changes = 0;
     for frame in frames(300, 2) {
@@ -422,7 +429,7 @@ async fn an_event_that_a_front_fails_on_fails_each_run_after_it() {
     // A click divides by zero, as its batch plan does over every event from then on.
     let query = "FROM events |> SELECT IF(type = 'click', DIV(1, 0 * CAST(inside AS INT64)), 1) AS one |> AGGREGATE SUM(one) AS total";
     let graph = charts(&ctx, &store(), &log, vec![plan(query, &log)]);
-    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    assert_eq!(graph.batch_plans(), []);
     graph.push(event("pointermove")).await.unwrap();
     assert_eq!(chart_rows(&graph).await[0], ["1"]);
     // The push tells the host to run, and the run has the error.
@@ -501,7 +508,7 @@ async fn the_file_of_a_graph_follows_the_frames_as_the_live_graph_does() {
         let empty = batch_rows(&batch, None).await;
         for (name, graph) in [("baked", &baked), ("decoded", &decoded)] {
             assert!(graph.is_baked() && graph.reads_events(), "{query}, {name}");
-            assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{query}, {name}");
+            assert_eq!(graph.batch_plans(), [], "{query}, {name}");
             assert_eq!(
                 chart_rows(graph).await[0],
                 empty,
@@ -556,7 +563,7 @@ async fn a_baked_graph_holds_a_log_only_for_the_plans_that_read_the_events() {
     let encoded = baked.encode().await.unwrap();
     assert_eq!(encoded.warnings, Vec::<String>::new());
     let decoded = ChartGraph::decode(&encoded.bytes, &session).unwrap();
-    assert_eq!(decoded.batch_plans(), graph.batch_plans());
+    assert_eq!(batch_plans(&decoded), batch_plans(&graph));
     assert_eq!(chart_rows(&decoded).await[0], ["null"]);
     assert!(decoded.push(event("click")).await.unwrap());
     assert!(decoded.push(event("click")).await.unwrap());

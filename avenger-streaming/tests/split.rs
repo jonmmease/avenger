@@ -8,7 +8,7 @@ use avenger_sql::{
     catalog::MemoryCatalog,
     library::Library,
 };
-use avenger_streaming::split::{Front, Split, split};
+use avenger_streaming::split::{Front, Kind, Param, Split, split};
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema, TimeUnit},
     common::tree_node::TreeNodeRecursion,
@@ -44,7 +44,13 @@ fn catalog() -> (MemoryCatalog, Arc<dyn datafusion::catalog::TableProvider>) {
     (catalog, events)
 }
 
-fn split_of(query: &str) -> Result<Split, String> {
+/// The split of `query`, whose placeholders are values that a run binds, or the kinds of the
+/// reasons for which it doesn't split.
+fn split_of(query: &str) -> Result<Split, Vec<Kind>> {
+    split_with(query, &|_| Param::Value)
+}
+
+fn split_with(query: &str, param: &dyn Fn(&str) -> Param) -> Result<Split, Vec<Kind>> {
     let parse = avenger_sql_syntax::parse(query);
     assert!(parse.ok(), "{query}: {:?}", parse.diagnostics());
     let (catalog, events) = catalog();
@@ -59,7 +65,8 @@ fn split_of(query: &str) -> Result<Split, String> {
         "{query}: {:?}",
         analysis.diagnostics
     );
-    split(&analysis.plan.unwrap(), &events).map_err(|rejection| rejection.message)
+    split(&analysis.plan.unwrap(), &events, param)
+        .map_err(|reasons| reasons.iter().map(|reason| reason.kind).collect())
 }
 
 #[test]
@@ -168,7 +175,7 @@ fn the_fronts_split() {
                 })
                 .collect::<Vec<_>>()
                 .join("; "),
-            Err(message) => message,
+            Err(kinds) => format!("{kinds:?}"),
         };
         assert_eq!(found, want, "{query}");
     }
@@ -200,101 +207,138 @@ fn the_downstream_reads_the_slot_of_one_front_at_each_of_its_equal_reads() {
 
 #[test]
 fn the_other_shapes_are_rejected() {
-    let cases = [
-        (
-            "FROM targets |> AGGREGATE COUNT(*) AS n",
-            "the query doesn't read events",
-        ),
+    let cases: [(&str, &[Kind]); 20] = [
         // The review's cases: a descending order, subqueries, and the clock.
         (
             "FROM events |> MATCH_RECOGNIZE(ORDER BY seq DESC MEASURES COUNT(*) AS n PATTERN (a) DEFINE a AS TRUE)",
-            "a MATCH_RECOGNIZE over events whose ORDER BY isn't seq ascending, the order in which events arrive",
+            &[Kind::MatchOrder],
         ),
         (
             "FROM targets AS t |> SELECT (FROM events |> WHERE target = t.target |> AGGREGATE COUNT(*) AS c) AS clicks",
-            "a correlated subquery reads events",
+            &[Kind::CorrelatedRead],
         ),
         (
             "FROM targets |> SELECT (FROM events |> SELECT x) AS x",
-            "the query has no front over events, so its result grows with every event",
+            &[Kind::NoFront],
         ),
         (
             "FROM events |> MATCH_RECOGNIZE(ORDER BY seq MEASURES COUNT(*) AS n PATTERN (a) DEFINE a AS x > (FROM targets |> AGGREGATE COUNT(*) AS c))",
-            "a subquery in the front over events, which the runtime doesn't evaluate",
+            &[Kind::FrontSubquery],
         ),
         (
             "FROM events |> AGGREGATE COUNTIF(target IN (FROM targets |> SELECT target)) AS known",
-            "a subquery in the front over events, which the runtime doesn't evaluate",
+            &[Kind::FrontSubquery],
         ),
         (
             "FROM events |> AGGREGATE COUNTIF(ts <= CURRENT_TIMESTAMP()) AS past",
-            "the query reads the function now, whose value changes as time passes",
+            &[Kind::ChangingFunction],
         ),
         (
             "FROM events |> AGGREGATE MAX(ts) AS last |> SELECT TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), last, SECOND) AS idle",
-            "the query reads the function now, whose value changes as time passes",
+            &[Kind::ChangingFunction],
         ),
         (
             "FROM events |> JOIN events AS other USING (seq) |> AGGREGATE COUNT(*) AS n",
-            "a join over events",
+            &[Kind::Join],
         ),
         // One read of several without a front of its own.
         (
             "FROM events |> AGGREGATE COUNT(*) AS n |> CROSS JOIN (FROM events |> WHERE type = 'click' |> SELECT seq)",
-            "a join over events",
+            &[Kind::Join],
         ),
         (
             "FROM events |> JOIN targets USING (target) |> AGGREGATE COUNT(*) AS n",
-            "a join over events",
+            &[Kind::Join],
         ),
-        (
-            "FROM events |> WHERE type = 'click'",
-            "the query has no front over events, so its result grows with every event",
-        ),
+        ("FROM events |> WHERE type = 'click'", &[Kind::NoFront]),
         (
             "FROM events |> ORDER BY seq DESC",
-            "an ORDER BY over events without a LIMIT, whose result grows with every event",
+            &[Kind::OrderWithoutLimit],
         ),
         (
             "FROM events |> ORDER BY x DESC |> LIMIT 1",
-            "an ORDER BY ... LIMIT over events whose last key isn't seq, so ties have no order of their own",
+            &[Kind::OrderKey],
         ),
         (
             "FROM events |> ORDER BY seq DESC |> LIMIT @n",
-            "a LIMIT or OFFSET over events that isn't a literal",
+            &[Kind::LimitNotLiteral],
         ),
         (
             "FROM events |> AGGREGATE COUNT(*) AS n GROUP BY ROLLUP (type, target)",
-            "an AGGREGATE over events with ROLLUP, CUBE or GROUPING SETS",
+            &[Kind::GroupingSets],
         ),
         (
             "FROM events |> EXTEND ROW_NUMBER() OVER (ORDER BY seq) AS n |> AGGREGATE MAX(n) AS m",
-            "a window over events, which reads every row, as a window function or HAVING MAX does",
+            &[Kind::Window],
         ),
         (
             "FROM events |> AGGREGATE ANY_VALUE(target HAVING MAX x) AS rightmost",
-            "a window over events, which reads every row, as a window function or HAVING MAX does",
+            &[Kind::Window],
         ),
         (
             "FROM events |> WHERE ts > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 MINUTE) |> AGGREGATE COUNT(*) AS n",
-            "a stage over events reads the function now, whose value a stream reads at another time than the batch plan does",
+            &[Kind::ChangingFunction],
         ),
         (
             "FROM events |> WHERE target IN (FROM targets |> SELECT target) |> AGGREGATE COUNT(*) AS n",
-            "a stage over events reads a subquery, whose value a stream reads at another time than the batch plan does",
+            &[Kind::StageSubquery],
         ),
         (
             "FROM events |> MATCH_RECOGNIZE(ORDER BY ts MEASURES COUNT(*) AS n PATTERN (a+) DEFINE a AS TRUE)",
-            "a MATCH_RECOGNIZE over events whose ORDER BY isn't seq ascending, the order in which events arrive",
+            &[Kind::MatchOrder],
         ),
     ];
     for (query, want) in cases {
-        let found = match split_of(query) {
-            Ok(_) => "split".to_string(),
-            Err(message) => message,
-        };
+        let found = split_of(query).map(|_| ()).unwrap_err();
         assert_eq!(found, want, "{query}");
     }
+}
+
+#[test]
+fn a_query_that_reads_no_events_is_its_own_downstream() {
+    let split = split_of("FROM targets |> AGGREGATE COUNT(*) AS n").unwrap();
+    assert!(split.fronts.is_empty());
+    assert_eq!(scans(&split.downstream), ["targets"]);
+}
+
+#[test]
+fn a_query_gives_the_reason_of_each_read_without_a_front() {
+    let query = "FROM events |> EXTEND ROW_NUMBER() OVER (ORDER BY seq) AS n |> CROSS JOIN (FROM events |> WHERE type = 'click' |> SELECT seq AS other)";
+    let found = split_of(query).map(|_| ()).unwrap_err();
+    assert_eq!(found, [Kind::Window, Kind::Join]);
+    // The reads under one node that ends their stages share its reason.
+    let query = "FROM events |> CROSS JOIN (FROM events |> SELECT seq AS other)";
+    let found = split_of(query).map(|_| ()).unwrap_err();
+    assert_eq!(found, [Kind::Join]);
+}
+
+#[test]
+fn rows_that_a_query_reads_at_several_places_have_no_front_over_the_events() {
+    // The marks of a layer read the rows of the events at two places.
+    let marks = "|> AGGREGATE layer(mark_symbol(x => MAX(x), y => MAX(x)), mark_text(x => value(0.5), y => value(0.5), text => ANY_VALUE(type))) AS chart";
+    let found = split_of(&format!("FROM events |> WHERE type = 'click' {marks}"));
+    assert_eq!(found.map(|_| ()).unwrap_err(), [Kind::SharedInput]);
+    // An operator under such rows that is no front is the nearer cause.
+    let query = format!("FROM events |> EXTEND LAG(x) OVER (ORDER BY seq) AS last {marks}");
+    assert_eq!(split_of(&query).map(|_| ()).unwrap_err(), [Kind::Window]);
+    // Over a front, the rows are part of the rest.
+    let query = format!("FROM events |> AGGREGATE MAX(x) AS x, ANY_VALUE(type) AS type {marks}");
+    assert_eq!(split_of(&query).unwrap().fronts.len(), 1);
+}
+
+#[test]
+fn a_limit_of_a_constant_bounds_a_front() {
+    let query = "DECLARE n INT64 DEFAULT 2;\nFROM events |> ORDER BY seq DESC |> LIMIT n OFFSET n";
+    // A value that a run binds can change between frames, so it bounds no front.
+    let found = split_of(query).map(|_| ()).unwrap_err();
+    assert_eq!(found, [Kind::LimitNotLiteral]);
+    // The plan that runs holds a constant as a literal.
+    let constant = |name: &str| match name {
+        "__var_n" => Param::Constant,
+        _ => Param::Value,
+    };
+    let split = split_with(query, &constant).unwrap();
+    assert!(matches!(split.fronts[0].front, Front::Limit { .. }));
 }
 
 #[test]

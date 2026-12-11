@@ -87,7 +87,7 @@ async fn a_graph_over_events_against_batch() {
         let plan = plan(query, &log);
         let batch_plan = reference.state().optimize(&plan).unwrap();
         let graph = charts(&ctx, &store(), &log, vec![plan]);
-        assert_eq!(graph.batch_plans(), Vec::<String>::new(), "{name}");
+        assert_eq!(graph.batch_plans(), [], "{name}");
         chart_rows(&graph).await;
         let mut index = 0usize;
         for checkpoint in checkpoints {

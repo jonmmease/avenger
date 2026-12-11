@@ -14,6 +14,7 @@
 mod build;
 mod component;
 mod data;
+mod event_outcomes;
 mod events;
 mod expr;
 mod formats;
@@ -48,6 +49,7 @@ use datafusion::{
 
 pub use data::analyze_data;
 pub(crate) use data::{script_targets, StatementTarget};
+pub use event_outcomes::{EventCause, EventCauseClass, EventFront, EventOutcome, EventRead};
 pub use events::{EventFacet, EventMark};
 pub use held::{
     reads_new_events, replace_held, scheduled_reads, Held, NewEvents, ScheduledRows, Tick,
@@ -136,6 +138,10 @@ impl Diagnostic {
 pub enum DiagnosticCode {
     /// The files of a statement whose catalog reads no files, so that the files have no schema.
     NoFiles,
+    /// A warning of a read of [`EVENTS`] that does not run incrementally, or that runs
+    /// incrementally at a cost that grows, with the kind of its cause, as `window` or
+    /// `group-per-event`.
+    Events(&'static str),
 }
 
 /// The result of an analysis: the plans of the script's statements, the plan of its last query,
@@ -173,6 +179,10 @@ pub struct Analysis {
     /// The ranges of the reads of [`EVENTS`] and of [`NEW_EVENTS`], in the order of the text. A
     /// script without one needs no log of events.
     pub event_reads: Vec<TextRange>,
+    /// The reads of [`EVENTS`], in the order of the text, each with how it runs at each frame
+    /// of events: on the fast path, at a cost that grows, or as a batch plan over every event.
+    /// A read that is not on the fast path has a warning for each of its causes.
+    pub event_outcomes: Vec<EventRead>,
     /// The marks of the script that have an `id`, in the order of the text: a read of [`EVENTS`]
     /// holds the fields of those that its statement names in `keys`, `inverted`, and `domain`.
     pub event_marks: Vec<EventMark>,
@@ -1469,7 +1479,6 @@ pub fn analyze(
         data,
         ..
     } = round;
-    pass.check_event_queries(&statements);
     // The uses of the names that the parts share, before the checks take them.
     let writes = (pass.selection_writes.iter()).map(|write| SharedUse {
         name: write.selection.clone(),
@@ -1492,6 +1501,7 @@ pub fn analyze(
     pass.check_ids();
     let instance_reads = pass.instance_reads();
     let widget_variables = pass.check_variables();
+    let event_outcomes = pass.check_event_queries(&statements, &widget_variables);
     let event_variables = pass.row_variables();
     Analysis {
         statements,
@@ -1511,6 +1521,7 @@ pub fn analyze(
             reads.sort_by_key(|range| range.start());
             reads
         },
+        event_outcomes,
         event_marks: pass.marks,
         event_facets: pass.facets,
         event_variables,
@@ -1798,6 +1809,12 @@ pub(crate) struct Pass<'a> {
     /// an instance for a read in a body, as its errors have.
     events: Option<Arc<dyn datafusion::catalog::TableProvider>>,
     event_reads: Vec<(datafusion::common::TableReference, TextRange, String)>,
+    /// The pipe operators of the statements since the first read of the events, in the order
+    /// in which the pass planned them: the range of each from its keyword, the prefix of its
+    /// messages, and the plan after it. An operator of a body stands at its call with the
+    /// prefix of the call, as a read does. The warning of a query of the events that does not
+    /// run incrementally stands at the first operator whose plan holds the node of its cause.
+    event_operators: Vec<(TextRange, String, LogicalPlan)>,
     /// The marks and the facets with an `id` of the statements so far, whose fields a read of
     /// the events holds.
     marks: Vec<EventMark>,
@@ -1971,6 +1988,7 @@ impl<'a> Pass<'a> {
             warnings: Vec::new(),
             events: None,
             event_reads: Vec::new(),
+            event_operators: Vec::new(),
             marks: Vec::new(),
             facets: Vec::new(),
             written_ids: Vec::new(),

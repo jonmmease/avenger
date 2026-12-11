@@ -32,18 +32,28 @@ use datafusion::{
 };
 use futures::{StreamExt, TryStreamExt};
 
-/// Whether the physical plan of the optimized `plan` can run again. It cannot when `plan` holds a
-/// shared input, whose reset gives the rows of an earlier execution again, a pipe `IF`, whose
-/// branch the query planner chooses for the values of one run, or a recursive query of
-/// DataFusion, which a reset does not reach.
+/// The operator at `node` whose physical plan runs once, by its name in a message: a shared
+/// input, whose reset gives the rows of an earlier execution again, a pipe `IF`, whose branch
+/// the query planner chooses for the values of one run, or a recursive query of DataFusion,
+/// which a reset does not reach. `None` for another node.
+pub fn single_use(node: &LogicalPlan) -> Option<&'static str> {
+    match node {
+        LogicalPlan::RecursiveQuery(_) => Some("recursive query"),
+        LogicalPlan::Extension(extension) => match extension.node.name() {
+            "Shared" => Some("shared input"),
+            "If" => Some("pipe IF"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether the physical plan of the optimized `plan` can run again: it holds no operator that
+/// [`single_use`] names.
 pub fn reusable(plan: &LogicalPlan) -> Result<bool> {
     let mut reusable = true;
     plan.apply_with_subqueries(|plan| {
-        reusable &= match plan {
-            LogicalPlan::RecursiveQuery(_) => false,
-            LogicalPlan::Extension(extension) => !matches!(extension.node.name(), "Shared" | "If"),
-            _ => true,
-        };
+        reusable &= single_use(plan).is_none();
         Ok(match reusable {
             true => TreeNodeRecursion::Continue,
             false => TreeNodeRecursion::Stop,

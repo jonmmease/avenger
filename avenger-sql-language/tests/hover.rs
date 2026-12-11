@@ -636,3 +636,37 @@ FROM penguins |> AGGREGATE mark_symbol(x => body_mass_g, y => flipper_length_mm,
         assert!(markdown.contains(part), "{part}: {markdown}");
     }
 }
+
+#[test]
+fn hover_on_a_read_of_the_events_tells_how_the_read_runs() {
+    let document = document(
+        "FROM avenger.events
+         |> AGGREGATE COUNT(*) AS n GROUP BY type;
+         FROM avenger.events
+         |> EXTEND LAG(px) OVER (ORDER BY seq) AS last
+         |> AGGREGATE MAX(last) AS last",
+    );
+    let (range, markdown) = hover(&document, "events", 0).unwrap();
+    assert_eq!(range, "avenger.events");
+    assert!(
+        markdown.ends_with("\n\n**Events:** fast: AGGREGATE front by type"),
+        "{markdown}"
+    );
+    let (_, markdown) = hover(&document, "events", 1).unwrap();
+    assert!(
+        markdown.ends_with("\n\n**Events:** batch: window"),
+        "{markdown}"
+    );
+    // The warning of the second read holds the kind of its cause and its help.
+    let warnings: Vec<_> = (document.diagnostics().into_iter())
+        .filter(|diagnostic| diagnostic.severity == avenger_sql_language::Severity::Warning)
+        .collect();
+    let [warning] = warnings.as_slice() else {
+        panic!("{warnings:?}");
+    };
+    assert_eq!(
+        warning.code,
+        Some(avenger_sql_language::Code::Events("window"))
+    );
+    assert!(warning.help.is_some(), "{warning:?}");
+}

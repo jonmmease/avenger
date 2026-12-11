@@ -33,23 +33,24 @@ BEGIN
                         MIN(seq) AS began,
                         COUNT(press.seq) AS presses,
                         COUNT(abort.seq) + COUNT(esc.seq) AS cancels,
-                        COUNT(release.seq) AS releases,
+                        COUNT(release.seq) + COUNT(other_down.seq) AS releases,
                         COALESCE(last(move.inverted.track.x), any_value(press.inverted.track.x)) AS pointed,
                         any_value(moving.key) AS pressed,
                         MAX(low) AS low,
                         MAX(high) AS high
-                    PATTERN (press (move | other)* (abort | esc (move | other)* release? | release)? | moving | stray)
+                    PATTERN (press (move | other)* (abort | esc (move | other)* release? | release | other_down)? | moving)
                     DEFINE
                         press AS type = 'mouse_down' AND button = 'left'
                             AND mark_id IN ('track', 'fill', 'thumb'),
                         move AS type = 'cursor_moved',
                         release AS type = 'mouse_up',
                         abort AS type = 'mouse_cancel',
+                        other_down AS type = 'mouse_down' AND NOT IFNULL(
+                            button = 'left' AND mark_id IN ('track', 'fill', 'thumb'), FALSE),
                         esc AS key = 'Escape',
                         other AS type = 'key_press' AND IFNULL(key != 'Escape', TRUE),
                         moving AS key IN (
-                            'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'),
-                        stray AS TRUE
+                            'ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End')
                 )
                 |> EXTEND MAX(began) OVER () AS latest
                 |> WHERE (presses > 0 AND cancels = 0) OR pressed IS NOT NULL

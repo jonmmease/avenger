@@ -3,12 +3,9 @@
 
 mod common;
 
-use std::{
-    collections::{BTreeSet, HashMap},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
-use avenger_streaming::{EventLog, Fronts};
+use avenger_streaming::{EventLog, Fronts, Param};
 use common::{batch_rows, batches, context, log, plan, session};
 use datafusion::arrow::{
     array::{AsArray, RecordBatch, StringArray},
@@ -77,7 +74,7 @@ async fn the_log_keeps_its_events_in_order_as_it_merges_batches() {
     // The fronts of a plan over the merged log, and its batch plan, agree.
     let query = "FROM events |> AGGREGATE COUNT(*) AS n, MIN(seq) AS first, MAX(seq) AS last";
     let plan = plan(query, &log);
-    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &BTreeSet::new()).unwrap();
+    let mut fronts = Fronts::new(&ctx, log.clone(), &plan, &|_| Param::Value).unwrap();
     fronts.set_params(&HashMap::new()).await.unwrap();
     log.append(frame.clone()).await.unwrap();
     fronts.apply().await.unwrap();

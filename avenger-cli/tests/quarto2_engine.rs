@@ -1014,7 +1014,7 @@ fn a_document_that_reads_the_events_follows_them_in_the_page() {
         ```\n";
     let graph = graph_of(&root, text);
     assert!(graph.reads_events());
-    assert_eq!(graph.batch_plans(), Vec::<String>::new());
+    assert_eq!(graph.batch_plans(), []);
     let charts = || {
         let ran = block(graph.run(&BTreeMap::new(), &BTreeMap::new(), None));
         let chart = |batches: &Vec<arrow::array::RecordBatch>| {

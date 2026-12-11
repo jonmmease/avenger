@@ -2133,7 +2133,7 @@ fn a_warning_of_a_read_of_the_events_in_a_body_of_a_module_stands_at_the_call() 
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
         warnings[0].0.starts_with(
-            "In counter: A query of this read of avenger.events does not run incrementally"
+            "In counter: This window reads every row of avenger.events, so the query does not run incrementally"
         ),
         "{warnings:?}"
     );

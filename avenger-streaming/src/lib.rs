@@ -19,6 +19,7 @@
 pub mod chain;
 mod front;
 mod fronts;
+mod hazards;
 mod log;
 mod matching;
 pub mod reuse;
@@ -47,17 +48,18 @@ use crate::{
 };
 
 pub use fronts::Fronts;
+pub use hazards::{FREQUENT_TYPES, Hazard, HazardKind, hazards};
 pub use log::{EventLog, SEQ};
-pub use split::{Rejection, reads_events, split};
+pub use split::{Class, Kind, Param, Reason, reads_events, split};
 
 /// How the plan of a query over the events runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     /// Incrementally: its cost of a frame doesn't grow with the log.
     Streaming,
-    /// As its batch plan over the whole log on each frame with events, for the reason that the
-    /// rejection gives.
-    Batch(Rejection),
+    /// As its batch plan over the whole log on each frame with events, for the reasons that
+    /// [`split`] gives.
+    Batch(Vec<Reason>),
 }
 
 /// Runs the physical plan of the optimized `plan`.
