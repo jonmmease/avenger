@@ -472,11 +472,12 @@ fn a_pattern_tells_its_first_variables_and_its_open_ends() {
         ("(a | b c) a+?", "ab", false, ""),
         ("a b{2,} $", "a", false, "b"),
         ("a b{2,5}", "a", false, ""),
-        ("^ (a b*)+", "a", false, "b"),
+        ("^ (a b*)+", "a", false, "ab"),
         ("a (b | c+)", "a", false, "c"),
         ("(a b)+", "a", false, ""),
         ("() | a{0}", "", true, ""),
-        ("(() | a)+ b*", "ab", true, "b"),
+        ("(() | a)+ b*", "ab", true, "ab"),
+        ("a (b | c)*", "a", false, "bc"),
     ] {
         let parsed = pattern(text, "abc");
         let letters = |variables: Vec<usize>| -> String {
@@ -488,6 +489,25 @@ fn a_pattern_tells_its_first_variables_and_its_open_ends() {
         assert_eq!(parsed.matches_empty(), empty, "{text}");
         assert_eq!(letters(parsed.open_ends()), open, "{text}");
     }
+    let letters = |variables: Vec<usize>| -> String {
+        (variables.iter())
+            .map(|&variable| char::from(b'a' + variable as u8))
+            .collect()
+    };
+    // Unanchored firsts/empty exclude `^`-gated branches, and `unbounded_repeats` includes
+    // non-trailing greedy unbounded repetitions.
+    let anchored = pattern("^ a*", "abc");
+    assert!(!anchored.matches_empty_unanchored());
+    assert_eq!(letters(anchored.first_variables_unanchored()), "");
+    let mixed = pattern("^ a | b", "abc");
+    assert_eq!(letters(mixed.first_variables_unanchored()), "b");
+    let middle = pattern("a b+ c", "abc");
+    assert_eq!(letters(middle.open_ends()), "");
+    assert_eq!(letters(middle.unbounded_repeats()), "b");
+    let reluctant = pattern("a b+? c", "abc");
+    assert_eq!(letters(reluctant.unbounded_repeats()), "");
+    let alt = pattern("a (b | c)* d", "abcd");
+    assert_eq!(letters(alt.unbounded_repeats()), "bc");
 }
 
 #[test]

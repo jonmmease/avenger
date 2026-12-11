@@ -197,9 +197,25 @@ fn a_frequent_event_that_can_start_a_match_is_a_hazard() {
             "|> EXTEND type = 'mouse_down' AS down |> WHERE down",
             "PATTERN (a*) DEFINE a AS mark_id = 'track'",
         ),
+        // `^`-anchored patterns can only start at row 0 of a partition, not on every pointer move.
+        matches("", "PATTERN (^ a*) DEFINE a AS type = 'mouse_down'"),
+        matches("", "PATTERN (^ a) DEFINE a AS mark_id = 'track'"),
+        // Boolean equality in three-valued logic: `(type = 'mouse_down') = TRUE` is false for a move.
+        matches(
+            "",
+            "PATTERN (press up) DEFINE press AS (type = 'mouse_down') = TRUE, up AS type = 'mouse_up'",
+        ),
     ] {
         assert_eq!(kinds(&near), [], "{near}");
     }
+    // `CAST` to a non-string type does not falsely preserve `Value::Text`.
+    assert_eq!(
+        kinds(&matches(
+            "",
+            "PATTERN (a b) DEFINE a AS SAFE_CAST(type AS INT64) IS NULL, b AS type = 'mouse_up'",
+        )),
+        [HazardKind::MatchPerFrequentEvent]
+    );
     // One of the frequent types passes the stages.
     let found = hazard(&matches(
         "|> WHERE type != 'mouse_wheel'",
@@ -230,6 +246,23 @@ fn a_match_that_no_row_closes_is_a_hazard() {
         )),
         [HazardKind::MatchNeverSettles]
     );
+    // An alternation with an `AS TRUE` branch inside a greedy repetition never settles either.
+    assert_eq!(
+        kinds(&matches(
+            "",
+            "PATTERN (press (move | other)*) DEFINE press AS type = 'mouse_down', move AS type = 'cursor_moved', other AS TRUE",
+        )),
+        [HazardKind::MatchNeverSettles]
+    );
+    // A greedy unbounded `AS TRUE` repetition before a following variable still keeps a live
+    // attempt past that variable to the end of the partition, so it never settles.
+    assert_eq!(
+        kinds(&matches(
+            "",
+            "PATTERN (press move+ up) DEFINE press AS type = 'mouse_down', move AS TRUE, up AS type = 'mouse_up'",
+        )),
+        [HazardKind::MatchNeverSettles]
+    );
     for near in [
         // The taps of a session: no frequent event reaches the pattern.
         matches(
@@ -241,7 +274,7 @@ fn a_match_that_no_row_closes_is_a_hazard() {
             "",
             "PATTERN (press move+) DEFINE press AS type = 'mouse_down', move AS type = 'cursor_moved'",
         ),
-        // A repetition with a most, a reluctant one, and one before a row that must match.
+        // A repetition with a most, a reluctant one, and one whose condition rejects the closing row.
         matches(
             "",
             "PATTERN (press move{1,20}) DEFINE press AS type = 'mouse_down', move AS TRUE",
@@ -252,7 +285,7 @@ fn a_match_that_no_row_closes_is_a_hazard() {
         ),
         matches(
             "",
-            "PATTERN (press move+ up) DEFINE press AS type = 'mouse_down', move AS TRUE, up AS type = 'mouse_up'",
+            "PATTERN (press move+ up) DEFINE press AS type = 'mouse_down', move AS type != 'mouse_up', up AS type = 'mouse_up'",
         ),
     ] {
         assert_eq!(kinds(&near), [], "{near}");
@@ -324,5 +357,51 @@ fn an_operator_of_the_rest_that_plans_at_each_frame_is_a_hazard() {
     assert_eq!(
         kinds(&format!("{counts} |> WHERE IF(detail, n > 1, TRUE)")),
         []
+    );
+    // Over a `latest` front, the hazard inspects `latest.rest` (holding `TableScan: limited`),
+    // and `node` restores back to `TableScan: events`.
+    let latest_if = "DECLARE detail BOOL DEFAULT TRUE;\n\
+        FROM events |> WHERE type IN ('mouse_down', 'mouse_up') \
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES MAX(seq) AS last PATTERN (a b) DEFINE a AS type = 'mouse_down', b AS type = 'mouse_up') \
+        |> ORDER BY last DESC |> LIMIT 1 \
+        |> IF detail THEN (|> WHERE last > 0) ELSE ()";
+    let found = hazard(latest_if);
+    assert_eq!(found.kind, HazardKind::RestPlansEachFrame);
+    assert!(
+        text(&found.rest.unwrap()).contains("TableScan: limited"),
+        "expected rest over limited"
+    );
+    assert!(
+        text(&found.node.unwrap()).contains("TableScan: events"),
+        "expected restored node over events"
+    );
+    // A single-use operator reading two fronts attributes the hazard to both fronts.
+    let two_fronts = "DECLARE detail BOOL DEFAULT TRUE;\n\
+        FROM events |> AGGREGATE COUNT(*) AS n \
+        |> CROSS JOIN (FROM events |> AGGREGATE MAX(seq) AS m) \
+        |> IF detail THEN (|> WHERE n > 0) ELSE ()";
+    let (_, found) = hazards_with(two_fronts, &|_| Param::Value);
+    let rest_hazards: Vec<_> = found
+        .iter()
+        .filter(|h| h.kind == HazardKind::RestPlansEachFrame)
+        .collect();
+    assert_eq!(rest_hazards.len(), 2, "{rest_hazards:?}");
+    assert_ne!(rest_hazards[0].read, rest_hazards[1].read);
+    // A selection state in stages before `LIMIT` declines `latest` as `LatestMissed`.
+    let brush_latest = "FROM events |> WHERE type IN ('mouse_down', 'mouse_up') \
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES MAX(seq) AS last PATTERN (a b) DEFINE a AS type = 'mouse_down', b AS type = 'mouse_up') \
+        |> WHERE @brush |> ORDER BY last DESC |> LIMIT 1";
+    let (_, found) = hazards_with(brush_latest, &|name| match name {
+        "brush" => Param::State,
+        _ => Param::Value,
+    });
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].kind, HazardKind::LatestMissed);
+    assert!(
+        found[0]
+            .message
+            .contains("the stages before the LIMIT read a selection"),
+        "{}",
+        found[0]
     );
 }

@@ -22,6 +22,7 @@
 use std::fmt;
 
 use datafusion::{
+    arrow::datatypes::DataType,
     common::{Column, ScalarValue, TableReference, tree_node::TreeNodeRecursion},
     logical_expr::{Expr, LogicalPlan, Operator},
 };
@@ -197,22 +198,32 @@ pub fn hazards(split: &Split, param: &dyn Fn(&str) -> Param) -> Vec<Hazard> {
         }
     }
     // The operators of the rest over a front's table whose physical plans run once.
-    let _ = split.downstream.apply_with_subqueries(|node| {
+    let rest = match &split.latest {
+        Some(latest) => &latest.rest,
+        None => &split.downstream,
+    };
+    let _ = rest.apply_with_subqueries(|node| {
         let Some(operator) = single_use(node) else {
             return Ok(TreeNodeRecursion::Continue);
         };
-        let Some(front) = (split.fronts.iter()).find(|front| reads(node, &front.slot.plan)) else {
-            return Ok(TreeNodeRecursion::Continue);
-        };
-        found.push(Hazard {
-            kind: HazardKind::RestPlansEachFrame,
-            read: front.scan.table_name.clone(),
-            node: Some(restore(split, node)),
-            rest: Some(node.clone()),
-            message: format!(
-                "This {operator} reads the result of a front over avenger.events, and its physical plan cannot run again, so each frame of events plans it again"
-            ),
-        });
+        let restored = restore(split, node);
+        for front in &split.fronts {
+            let table = match &split.latest {
+                Some(latest) => &latest.limited.plan,
+                None => &front.slot.plan,
+            };
+            if reads(node, table) {
+                found.push(Hazard {
+                    kind: HazardKind::RestPlansEachFrame,
+                    read: front.scan.table_name.clone(),
+                    node: Some(restored.clone()),
+                    rest: Some(node.clone()),
+                    message: format!(
+                        "This {operator} reads the result of a front over avenger.events, and its physical plan cannot run again, so each frame of events plans it again"
+                    ),
+                });
+            }
+        }
         Ok(TreeNodeRecursion::Continue)
     });
     found
@@ -234,7 +245,11 @@ fn reads(plan: &LogicalPlan, target: &LogicalPlan) -> bool {
 /// The node `node` of the rest as the query holds it: with the output of each front in the place
 /// of its table.
 fn restore(split: &Split, node: &LogicalPlan) -> LogicalPlan {
-    (split.fronts.iter()).fold(node.clone(), |node, front| {
+    let node = match &split.latest {
+        Some(latest) => replace(node, &latest.limited.plan, &latest.limit),
+        None => node.clone(),
+    };
+    (split.fronts.iter()).fold(node, |node, front| {
         replace(&node, &front.slot.plan, &front.output)
     })
 }
@@ -259,6 +274,7 @@ fn latest_missed(
         Missed::AnotherFront => "the statement has another front over avenger.events",
         Missed::SeveralReads => "the query reads the matches at several places",
         Missed::Limit => "the LIMIT is not a literal",
+        Missed::SelectionState => "the stages before the LIMIT read a selection",
     };
     Some((
         limit,
@@ -299,8 +315,8 @@ fn frequent(front: &FrontSplit, matches: &MatchFront) -> Vec<(HazardKind, String
         kinds.join(" or ")
     };
     // A row that can start a match: one that can meet the condition of a variable of the first
-    // row of a match.
-    if call.pattern.matches_empty() {
+    // row of a match at an arbitrary row (so `^` does not match every event).
+    if call.pattern.matches_empty_unanchored() {
         found.push((
             HazardKind::MatchPerFrequentEvent,
             format!(
@@ -310,7 +326,7 @@ fn frequent(front: &FrontSplit, matches: &MatchFront) -> Vec<(HazardKind, String
         ));
     } else {
         let mut starts: Vec<(&str, Vec<&'static str>)> = Vec::new();
-        for variable in call.pattern.first_variables() {
+        for variable in call.pattern.first_variables_unanchored() {
             let kinds: Vec<&'static str> = (passing.iter().copied())
                 .filter(|kind| match condition(variable) {
                     Some(expr) => row(kind).truth(expr, &conditions.input).can_be_true(),
@@ -341,13 +357,13 @@ fn frequent(front: &FrontSplit, matches: &MatchFront) -> Vec<(HazardKind, String
             ));
         }
     }
-    // A match that no row closes: it can end in a repetition without a most of a variable that
-    // every row meets.
+    // A match that no row closes: a greedy repetition without a most of a variable that every
+    // row meets keeps a live attempt past any following variable to the end of the partition.
     let always = |variable: &usize| match condition(*variable) {
         Some(expr) => is_true(expr),
         None => true,
     };
-    let open: Vec<String> = (call.pattern.open_ends().into_iter())
+    let open: Vec<String> = (call.pattern.unbounded_repeats().into_iter())
         .filter(always)
         .filter_map(|variable| call.names.get(variable))
         .map(|name| format!("`{name}`"))
@@ -356,7 +372,7 @@ fn frequent(front: &FrontSplit, matches: &MatchFront) -> Vec<(HazardKind, String
         found.push((
             HazardKind::MatchNeverSettles,
             format!(
-                "A match of this MATCH_RECOGNIZE can end in a repetition of {}, which every row meets, and a {} event reaches the pattern, so no row closes the match: the front over avenger.events keeps every row since the match started and reads them again at each frame",
+                "A match of this MATCH_RECOGNIZE has a repetition of {}, which every row meets, and a {} event reaches the pattern, so no row closes the match: the front over avenger.events keeps every row since the match started and reads them again at each frame",
                 open.join(" or "),
                 types(&passing)
             ),
@@ -423,6 +439,14 @@ impl Truth {
 
     fn or(self, other: Truth) -> Truth {
         self.not().and(other.not()).not()
+    }
+
+    fn eq_value(self, other: Truth) -> Truth {
+        Truth::of(
+            (self.yes && other.yes) || (self.no && other.no),
+            (self.yes && other.no) || (self.no && other.yes),
+            self.null || other.null,
+        )
     }
 }
 
@@ -502,13 +526,10 @@ impl Row<'_> {
                 _ => Value::Unknown,
             },
             Expr::Column(column) => self.column(column, input),
-            // A cast keeps a text as it is, and `NULL` as `NULL`.
-            Expr::Cast(cast) => value(&cast.expr),
-            Expr::TryCast(cast) => match value(&cast.expr) {
-                Value::Null => Value::Null,
-                Value::Text(text) => Value::Text(text),
-                _ => Value::Unknown,
-            },
+            // A cast keeps `NULL` as `NULL`, a text as text for string targets, and a boolean
+            // as boolean for `Boolean`.
+            Expr::Cast(cast) => Self::cast_value(value(&cast.expr), cast.field.data_type()),
+            Expr::TryCast(cast) => Self::cast_value(value(&cast.expr), cast.field.data_type()),
             Expr::Not(inner) => Value::Truth(truth(inner).not()),
             Expr::IsNull(inner) => Value::Truth(value(inner).is_null()),
             Expr::IsNotNull(inner) => Value::Truth(value(inner).is_null().not()),
@@ -535,6 +556,7 @@ impl Row<'_> {
                     let equal = match (value(&binary.left), value(&binary.right)) {
                         (Value::Null, _) | (_, Value::Null) => Truth::NULL,
                         (Value::Text(left), Value::Text(right)) => Truth::is(left == right),
+                        (Value::Truth(left), Value::Truth(right)) => left.eq_value(right),
                         _ => Truth::UNKNOWN,
                     };
                     Value::Truth(match binary.op {
@@ -589,6 +611,23 @@ impl Row<'_> {
                     first => first,
                 })
             }
+            _ => Value::Unknown,
+        }
+    }
+
+    /// The result of casting `value` to `target`.
+    fn cast_value(value: Value, target: &DataType) -> Value {
+        match value {
+            Value::Null => Value::Null,
+            Value::Text(text)
+                if matches!(
+                    target,
+                    DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+                ) =>
+            {
+                Value::Text(text)
+            }
+            Value::Truth(truth) if matches!(target, DataType::Boolean) => Value::Truth(truth),
             _ => Value::Unknown,
         }
     }
@@ -656,5 +695,13 @@ mod tests {
         assert!(unknown.or(null).can_be_true());
         assert!(unknown.and(yes).can_be_true());
         assert!(!unknown.and(no).can_be_true());
+        // Equality on booleans follows SQL three-valued logic.
+        assert_eq!(yes.eq_value(yes), yes);
+        assert_eq!(no.eq_value(no), yes);
+        assert_eq!(yes.eq_value(no), no);
+        assert_eq!(no.eq_value(yes), no);
+        assert_eq!(yes.eq_value(null), null);
+        assert_eq!(no.eq_value(null), null);
+        assert_eq!(unknown.eq_value(no), unknown);
     }
 }

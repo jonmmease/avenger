@@ -232,8 +232,9 @@ impl Pass<'_> {
                 StatementPlan::Variable { every: Some(_), .. }
             ) {
                 for other in statements.iter().filter(|s| s.index == statement.index) {
-                    if let StatementPlan::Variable { id, .. } = &other.plan {
+                    if let StatementPlan::Variable { name, id, .. } = &other.plan {
                         kinds.insert(key(id), Param::Frame);
+                        kinds.insert(super::previous_placeholder(name), Param::Frame);
                     }
                 }
             }
@@ -307,6 +308,9 @@ impl Pass<'_> {
                 (false, false, None) => read(),
             };
             kinds.insert(key(id), kind);
+            if every.is_some() {
+                kinds.insert(super::previous_placeholder(name), kind);
+            }
         }
         outcomes.sort_by_key(|read| read.range.start());
         outcomes
@@ -358,7 +362,7 @@ impl Pass<'_> {
             // of its own place.
             let own =
                 |(concerns, at, cause): &&(Option<Vec<TableReference>>, String, EventCause)| {
-                    let concerned = (concerns.as_ref()).is_some_and(|names| names.contains(name));
+                    let concerned = (concerns.as_ref()).is_none_or(|names| names.contains(name));
                     let elsewhere = reads.iter().any(|other| {
                         other.1 == cause.range
                             && other.2 == *at
@@ -471,7 +475,23 @@ fn inlined_shared(hazard: &Hazard) -> bool {
         return false;
     };
     (extension.node.as_any().downcast_ref::<SharedNode>())
-        .is_some_and(|shared| cheap(&shared.input).unwrap_or(false))
+        .is_some_and(|shared| cheap_inlined(&shared.input))
+}
+
+/// Whether `plan` is cheap to compute again after bottom-up inlining of nested cheap
+/// [`SharedNode`]s, matching `InlineCheapShared`.
+fn cheap_inlined(plan: &LogicalPlan) -> bool {
+    if plan.expressions().iter().any(Expr::is_volatile) {
+        return false;
+    }
+    match plan {
+        LogicalPlan::Projection(_) | LogicalPlan::Filter(_) | LogicalPlan::SubqueryAlias(_) => {
+            cheap_inlined(plan.inputs()[0])
+        }
+        LogicalPlan::Extension(extension) => (extension.node.as_any().downcast_ref::<SharedNode>())
+            .is_some_and(|shared| cheap_inlined(&shared.input)),
+        _ => cheap(plan).unwrap_or(false),
+    }
 }
 
 /// The names of the scans of `plan`, in its subqueries too.
@@ -507,12 +527,17 @@ fn merge(outcomes: &mut Vec<EventRead>, read: EventRead) {
     {
         *latest = false;
     }
-    for name in other.variables {
-        if !known.variables.contains(&name) {
-            known.variables.push(name);
+    if known.outcome != EventOutcome::Batch {
+        for name in other.variables {
+            if !known.variables.contains(&name) {
+                known.variables.push(name);
+            }
         }
     }
     for cause in other.causes {
+        if known.outcome == EventOutcome::Batch && cause.class == EventCauseClass::Hazard {
+            continue;
+        }
         if !known.causes.contains(&cause) {
             known.causes.push(cause);
         }

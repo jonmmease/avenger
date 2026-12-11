@@ -18,7 +18,11 @@
 //! and its front in the subquery. [`split`] gives the [`Reason`]s of a query of another shape,
 //! which runs as its batch plan.
 
-use std::{collections::BTreeSet, fmt, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt,
+    sync::Arc,
+};
 
 use crate::{expr_param_names, param_names};
 use datafusion::{
@@ -34,6 +38,7 @@ use datafusion::{
     logical_expr::{
         Distinct, Expr, Limit, LogicalPlan, LogicalPlanBuilder, SortExpr, TableScan, Volatility,
     },
+    optimizer::simplify_expressions::{ExprSimplifier, SimplifyContext},
 };
 
 /// A query over `events`, split for a streaming runtime.
@@ -107,6 +112,8 @@ pub struct Latest {
     pub skip: usize,
     /// The rest of the downstream, over the limit's rows that `limited` holds.
     pub rest: LogicalPlan,
+    /// The `LIMIT` node in the downstream that `limited` replaces.
+    pub(crate) limit: LogicalPlan,
     pub limited: Slot,
 }
 
@@ -500,6 +507,13 @@ pub fn split(
         }
         Ok(TreeNodeRecursion::Continue)
     });
+    if reads == 0 {
+        return Ok(Split {
+            fronts: Vec::new(),
+            downstream: plan.clone(),
+            latest: None,
+        });
+    }
     let mut reasons: Vec<Reason> = Vec::new();
     let mut paths = Vec::new();
     let is_scan = |node: &LogicalPlan| scans(node, events);
@@ -507,11 +521,34 @@ pub fn split(
     // A subquery with a reference to the rows around it has no rows of its own, so a front in it
     // has none to keep.
     if paths.len() < reads {
-        reasons.push(Reason::new(
-            Kind::CorrelatedRead,
-            None,
-            "A subquery that reads avenger.events also reads a row of the query around it",
-        ));
+        let uncorrelated: HashSet<TableReference> = (paths.iter())
+            .filter_map(|path| match path.last() {
+                Some(LogicalPlan::TableScan(scan)) => Some(scan.table_name.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut correlated: Vec<TableReference> = Vec::new();
+        let _ = plan.apply_with_subqueries(|node| {
+            if scans(node, events)
+                && let LogicalPlan::TableScan(scan) = node
+                && !uncorrelated.contains(&scan.table_name)
+                && !correlated.contains(&scan.table_name)
+            {
+                correlated.push(scan.table_name.clone());
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+        let message =
+            "A subquery that reads avenger.events also reads a row of the query around it";
+        if correlated.is_empty() {
+            reasons.push(Reason::new(Kind::CorrelatedRead, None, message));
+        } else {
+            for read in correlated {
+                let mut reason = Reason::new(Kind::CorrelatedRead, None, message);
+                reason.read = Some(read);
+                reasons.push(reason);
+            }
+        }
     }
     // The analyzer names each scan of a table on its own, so the output nodes of two reads that
     // a query writes differ. The reads of one plan that a query holds at several places, as the
@@ -547,16 +584,20 @@ pub fn split(
             }
         }
     }
-    // A function whose value changes as time passes, anywhere: a stream would read it at other
+    // A function whose value changes between calls, anywhere: a stream would read it at other
     // times than the batch plan does, and an optimized plan holds its value as a constant. A
     // stage that reads one has its reason already.
-    if let Some((name, node)) = time_function(plan)
+    if let Some((name, volatility, node)) = time_function(plan)
         && !(reasons.iter()).any(|reason| reason.kind == Kind::ChangingFunction)
     {
+        let why = match volatility {
+            Volatility::Volatile => "changes on each call",
+            _ => "changes as time passes",
+        };
         reasons.push(Reason::new(
             Kind::ChangingFunction,
             Some(&node),
-            format!("The query reads the function {name}, whose value changes as time passes"),
+            format!("The query reads the function {name}, whose value {why}"),
         ));
     }
     // A front holds the scalar values of its parameters, and a state is none.
@@ -588,13 +629,6 @@ pub fn split(
         }
         _ => None,
     };
-    // The latest rows read the values of the parameters of the rest's stages and order.
-    if let Some(name) = latest.as_ref().and_then(|latest| state(latest.reads())) {
-        return Err(vec![state_reason(
-            name,
-            fronts.first().map(|front| &front.scan),
-        )]);
-    }
     Ok(Split {
         fronts,
         downstream,
@@ -629,27 +663,21 @@ fn front_of(
         let front = Front::MatchRecognize(Box::new(front));
         return Ok(front_split(name, stages, scan, front, &path[measures]));
     }
-    // Another table function over the stages, below any aggregate or limit.
-    let reduced = (0..top)
-        .rev()
-        .find(|&i| matches!(path[i], LogicalPlan::Aggregate(_) | LogicalPlan::Limit(_)));
-    let lowest = reduced.map_or(0, |i| i + 1);
-    for (index, node) in path[lowest..top].iter().enumerate().rev() {
-        if let LogicalPlan::Extension(extension) = node {
-            // An operator between the stages and the function that is no front has a reason of
-            // its own below, and it is the nearer cause.
-            let nearest = lowest + index == top - 1;
-            if !nearest && !matches!(path[top - 1], LogicalPlan::Distinct(_)) {
-                break;
-            }
-            // An input that several places of the query read, each with its own operators.
-            if crate::reuse::single_use(node) == Some("shared input") {
-                return reject(
-                    Kind::SharedInput,
-                    node,
-                    "The query reads these rows at several places, as a chart of several marks does, and they come from avenger.events before a front reduces them",
-                );
-            }
+    let node = &path[top - 1];
+    if let LogicalPlan::Extension(extension) = node {
+        // An input that several places of the query read, each with its own operators.
+        if crate::reuse::single_use(node) == Some("shared input") {
+            return reject(
+                Kind::SharedInput,
+                node,
+                "The query reads these rows at several places, as a chart of several marks does, and they come from avenger.events before a front reduces them",
+            );
+        }
+        if extension
+            .node
+            .as_any()
+            .is::<avenger_datafusion_transforms::table_function::TableFunctionNode>()
+        {
             return reject(
                 Kind::TableFunction,
                 node,
@@ -659,8 +687,15 @@ fn front_of(
                 ),
             );
         }
+        return reject(
+            Kind::Operator,
+            node,
+            format!(
+                "The operator {} reads avenger.events before a front reduces them",
+                extension.node.name()
+            ),
+        );
     }
-    let node = &path[top - 1];
     if has_subquery(node) {
         return reject(
             Kind::FrontSubquery,
@@ -785,6 +820,8 @@ pub(crate) enum Missed {
     SeveralReads,
     /// The limit is no literal.
     Limit,
+    /// The stages or the order before the limit read the state of a selection.
+    SelectionState,
 }
 
 /// An `ORDER BY ... LIMIT` over a front's output that is not the latest rows of that output: its
@@ -816,7 +853,11 @@ pub(crate) fn latest_of(
             at -= 1;
         }
         match (path.get(at.checked_sub(1)?)?, path.get(at.checked_sub(2)?)?) {
-            (LogicalPlan::Sort(sort), LogicalPlan::Limit(limit)) => Some((path, at, sort, limit)),
+            (sort_node @ LogicalPlan::Sort(sort), LogicalPlan::Limit(limit))
+                if !has_subquery(sort_node) =>
+            {
+                Some((path, at, sort, limit))
+            }
             _ => None,
         }
     });
@@ -847,12 +888,20 @@ pub(crate) fn latest_of(
     let limited = Slot::new("limited", limit_node.schema());
     let latest = Latest {
         rest: replace(downstream, limit_node, &limited.plan),
+        limit: limit_node.clone(),
         stages,
         top,
         candidates,
         skip,
         limited,
     };
+    if latest
+        .reads()
+        .iter()
+        .any(|name| param(name) == Param::State)
+    {
+        return missed(Missed::SelectionState);
+    }
     Ok((latest, limit_node.clone()))
 }
 
@@ -1114,40 +1163,92 @@ fn has_subquery(node: &LogicalPlan) -> bool {
     found
 }
 
-/// The name of a function that `plan` reads, in its subqueries too, whose value changes between
-/// calls, such as `now`, with the node that reads it.
-fn time_function(plan: &LogicalPlan) -> Option<(String, LogicalPlan)> {
+/// The name and volatility of a function that `plan` reads, in its subqueries too, whose value
+/// changes between calls, such as `now` or `random`, with the node that reads it.
+fn time_function(plan: &LogicalPlan) -> Option<(String, Volatility, LogicalPlan)> {
     let mut found = None;
     let _ = plan.apply_with_subqueries(|node| {
         let _ = node.apply_expressions(|expr| {
             let _ = expr.apply(|e| {
-                if let Expr::ScalarFunction(call) = e
-                    && call.func.signature().volatility != Volatility::Immutable
-                {
-                    found.get_or_insert_with(|| (call.func.name().to_string(), node.clone()));
+                if let Expr::ScalarFunction(call) = e {
+                    let volatility = call.func.signature().volatility;
+                    if volatility != Volatility::Immutable {
+                        found.get_or_insert_with(|| {
+                            (call.func.name().to_string(), volatility, node.clone())
+                        });
+                        return Ok(TreeNodeRecursion::Stop);
+                    }
                 }
                 Ok(TreeNodeRecursion::Continue)
             });
-            Ok(TreeNodeRecursion::Continue)
+            Ok(match found.is_some() {
+                true => TreeNodeRecursion::Stop,
+                false => TreeNodeRecursion::Continue,
+            })
         });
-        Ok(TreeNodeRecursion::Continue)
+        Ok(match found.is_some() {
+            true => TreeNodeRecursion::Stop,
+            false => TreeNodeRecursion::Continue,
+        })
     });
     found
 }
 
-/// The count that `expr` holds, for a literal that is no less than zero. A constant gives one in
-/// place of its value, which the plan that runs holds as a literal. A cast or an alias around
-/// either gives the same count.
+/// The count that `expr` holds, for a literal or immutable constant expression that is no less
+/// than zero. An expression over `Param::Constant` placeholders gives one in place of its value,
+/// which the plan that runs holds as a literal.
 fn count(expr: &Expr, param: &dyn Fn(&str) -> Param) -> Option<usize> {
     match expr {
-        Expr::Literal(ScalarValue::Int64(Some(n)), _) if *n >= 0 => Some(*n as usize),
+        Expr::Literal(ScalarValue::Int64(Some(n)), _) if *n >= 0 => return Some(*n as usize),
         Expr::Placeholder(placeholder)
             if param(placeholder.id.trim_start_matches('$')) == Param::Constant =>
         {
-            Some(1)
+            return Some(1);
         }
-        Expr::Cast(cast) => count(&cast.expr, param),
-        Expr::Alias(alias) => count(&alias.expr, param),
+        Expr::Cast(cast) => {
+            if let Some(n) = count(&cast.expr, param) {
+                return Some(n);
+            }
+        }
+        Expr::Alias(alias) => return count(&alias.expr, param),
+        _ => {}
+    }
+    let mut has_constant = false;
+    let mut only_constants = true;
+    let _ = expr.apply(|e| {
+        match e {
+            Expr::Literal(..)
+            | Expr::Cast(_)
+            | Expr::TryCast(_)
+            | Expr::Alias(_)
+            | Expr::Negative(_)
+            | Expr::BinaryExpr(_)
+            | Expr::Case(_) => {}
+            Expr::Placeholder(placeholder)
+                if param(placeholder.id.trim_start_matches('$')) == Param::Constant =>
+            {
+                has_constant = true;
+            }
+            Expr::ScalarFunction(call)
+                if call.func.signature().volatility == Volatility::Immutable => {}
+            _ => {
+                only_constants = false;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
+    if !only_constants {
+        return None;
+    }
+    if has_constant {
+        return Some(1);
+    }
+    let simplified = ExprSimplifier::new(SimplifyContext::default())
+        .simplify(expr.clone())
+        .ok()?;
+    match simplified {
+        Expr::Literal(ScalarValue::Int64(Some(n)), _) if n >= 0 => Some(n as usize),
         _ => None,
     }
 }

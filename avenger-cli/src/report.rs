@@ -258,10 +258,18 @@ impl Output {
             }
         } else if warned {
             let slow = reads.iter().filter(|read| read.outcome != "fast").count();
+            let total = reads.len();
+            let noun = match total {
+                1 => "read",
+                _ => "reads",
+            };
+            let verb = match slow {
+                1 => "is",
+                _ => "are",
+            };
             eprintln!(
-                "{slow} of {} reads of avenger.events are not on the fast path: `avenger check \
-                 --events` lists every read",
-                reads.len()
+                "{slow} of {total} {noun} of avenger.events {verb} not on the fast path: `avenger check \
+                 --events` lists every read"
             );
         }
     }

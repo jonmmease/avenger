@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library};
-use avenger_sql_language::{Diagnostic, Document, FileRole, Role};
+use avenger_sql_language::{Code, Diagnostic, Document, FileRole, Role};
 use avenger_sql_project::{
     find_root,
     watch::{watched, Burst, Watch, Watched},
@@ -857,9 +857,14 @@ fn lsp_diagnostic(place: &Place, diagnostic: &Diagnostic) -> lsp_types::Diagnost
         Some(help) => format!("{}\n\nhelp: {help}", diagnostic.message),
         None => diagnostic.message.clone(),
     };
+    let code = match diagnostic.code {
+        Some(Code::Events(code)) => Some(lsp_types::NumberOrString::String(code.to_string())),
+        _ => None,
+    };
     lsp_types::Diagnostic {
         range: place.range(diagnostic.range),
         severity: Some(convert::severity(diagnostic.severity)),
+        code,
         source: Some(convert::source(diagnostic.source).to_string()),
         message,
         ..Default::default()
@@ -889,4 +894,30 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
         .map(|component| component.as_os_str().to_str())
         .collect();
     Some(names?.join("/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use avenger_sql_language::{Code, Diagnostic, Severity, Source};
+    use avenger_sql_syntax::TextRange;
+    use lsp_types::NumberOrString;
+
+    use super::{convert::Encoding, lsp_diagnostic, Place};
+
+    #[test]
+    fn lsp_diagnostic_forwards_event_code() {
+        let place = Place::new("FROM avenger.events", None, Encoding::Utf16);
+        let diagnostic = Diagnostic {
+            range: TextRange::new(0.into(), 4.into()),
+            severity: Severity::Warning,
+            source: Source::Analysis,
+            message: "window".to_string(),
+            help: Some("use MATCH_RECOGNIZE".to_string()),
+            code: Some(Code::Events("window")),
+            fixes: Vec::new(),
+        };
+        let lsp = lsp_diagnostic(&place, &diagnostic);
+        assert_eq!(lsp.code, Some(NumberOrString::String("window".to_string())));
+        assert!(lsp.message.contains("help: use MATCH_RECOGNIZE"));
+    }
 }

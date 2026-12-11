@@ -205,7 +205,24 @@ impl Fronts {
             ctx: SessionContext::new_with_state(state),
             fallbacks: Arc::default(),
         };
-        let streaming = split(plan, &log.table(), param).map(Streaming::new);
+        let constant = std::cell::RefCell::new(None);
+        let checked = |name: &str| {
+            let kind = param(name);
+            if kind == Param::Constant {
+                let mut slot = constant.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(name.to_string());
+                }
+            }
+            kind
+        };
+        let split_result = split(plan, &log.table(), &checked);
+        if let Some(name) = constant.into_inner() {
+            return plan_err!(
+                "Fronts::new cannot run a plan with Param::Constant for `{name}`; bind constants before building fronts"
+            );
+        }
+        let streaming = split_result.map(Streaming::new);
         let (run, tables) = match streaming {
             Ok(streaming) => {
                 let slots: Vec<&Slot> = match &streaming.latest {

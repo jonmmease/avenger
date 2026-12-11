@@ -74,7 +74,7 @@ fn a_query_of_the_events_that_does_not_run_incrementally_has_a_warning() {
     // A run with a warning of the events names the flag that lists every read.
     assert_eq!(
         stderr,
-        "0 errors, 1 warning\n1 of 1 reads of avenger.events are not on the fast path: `avenger check --events` lists every read\n"
+        "0 errors, 1 warning\n1 of 1 read of avenger.events is not on the fast path: `avenger check --events` lists every read\n"
     );
 
     // As JSON, the warning holds the kind of its cause, and without the flag, no read is listed.

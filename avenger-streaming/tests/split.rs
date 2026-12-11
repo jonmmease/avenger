@@ -8,7 +8,7 @@ use avenger_sql::{
     catalog::MemoryCatalog,
     library::Library,
 };
-use avenger_streaming::split::{Front, Kind, Param, Split, split};
+use avenger_streaming::split::{Front, Kind, Param, Reason, Split, split};
 use datafusion::{
     arrow::datatypes::{DataType, Field, Schema, TimeUnit},
     common::tree_node::TreeNodeRecursion,
@@ -50,7 +50,7 @@ fn split_of(query: &str) -> Result<Split, Vec<Kind>> {
     split_with(query, &|_| Param::Value)
 }
 
-fn split_with(query: &str, param: &dyn Fn(&str) -> Param) -> Result<Split, Vec<Kind>> {
+fn plan_of(query: &str) -> (LogicalPlan, Arc<dyn datafusion::catalog::TableProvider>) {
     let parse = avenger_sql_syntax::parse(query);
     assert!(parse.ok(), "{query}: {:?}", parse.diagnostics());
     let (catalog, events) = catalog();
@@ -65,7 +65,17 @@ fn split_with(query: &str, param: &dyn Fn(&str) -> Param) -> Result<Split, Vec<K
         "{query}: {:?}",
         analysis.diagnostics
     );
-    split(&analysis.plan.unwrap(), &events, param)
+    (analysis.plan.expect("the query's plan"), events)
+}
+
+fn reasons_of(query: &str) -> Vec<Reason> {
+    let (plan, events) = plan_of(query);
+    split(&plan, &events, &|_| Param::Value).unwrap_err()
+}
+
+fn split_with(query: &str, param: &dyn Fn(&str) -> Param) -> Result<Split, Vec<Kind>> {
+    let (plan, events) = plan_of(query);
+    split(&plan, &events, param)
         .map_err(|reasons| reasons.iter().map(|reason| reason.kind).collect())
 }
 
@@ -299,6 +309,14 @@ fn a_query_that_reads_no_events_is_its_own_downstream() {
     let split = split_of("FROM targets |> AGGREGATE COUNT(*) AS n").unwrap();
     assert!(split.fronts.is_empty());
     assert_eq!(scans(&split.downstream), ["targets"]);
+    // A query that reads no events is never rejected for a time or volatile function.
+    for query in [
+        "FROM targets |> SELECT CURRENT_TIMESTAMP() AS now",
+        "FROM targets |> SELECT RAND() AS r",
+    ] {
+        let split = split_of(query).unwrap();
+        assert!(split.fronts.is_empty(), "{query}");
+    }
 }
 
 #[test]
@@ -321,9 +339,26 @@ fn rows_that_a_query_reads_at_several_places_have_no_front_over_the_events() {
     // An operator under such rows that is no front is the nearer cause.
     let query = format!("FROM events |> EXTEND LAG(x) OVER (ORDER BY seq) AS last {marks}");
     assert_eq!(split_of(&query).map(|_| ()).unwrap_err(), [Kind::Window]);
-    // Over a front, the rows are part of the rest.
+    // Over a front, the rows are part of the rest — including over `DISTINCT`.
     let query = format!("FROM events |> AGGREGATE MAX(x) AS x, ANY_VALUE(type) AS type {marks}");
     assert_eq!(split_of(&query).unwrap().fronts.len(), 1);
+    let query = format!("FROM events |> SELECT type, x |> DISTINCT {marks}");
+    assert_eq!(split_of(&query).unwrap().fronts.len(), 1);
+    let query = "DECLARE detail BOOL DEFAULT TRUE;\nFROM events |> SELECT type, x |> DISTINCT |> IF detail THEN (|> WHERE x > 0) ELSE ()";
+    assert_eq!(split_of(query).unwrap().fronts.len(), 1);
+    let query = "FROM events |> SELECT type, target, seq |> DISTINCT |> CALL impute(type, [target], seq, value => 0)";
+    assert_eq!(split_of(query).unwrap().fronts.len(), 1);
+    // Non-table-function extension nodes (such as pipe `IF`) before a front report `Operator`,
+    // not `TableFunction`.
+    let query = "DECLARE detail BOOL DEFAULT TRUE;\nFROM events |> IF detail THEN (|> WHERE x > 0) ELSE () |> AGGREGATE COUNT(*) AS n";
+    let reasons = reasons_of(query);
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons[0].kind, Kind::Operator);
+    assert!(
+        reasons[0].message.contains("The operator If reads"),
+        "{}",
+        reasons[0]
+    );
 }
 
 #[test]
@@ -332,13 +367,90 @@ fn a_limit_of_a_constant_bounds_a_front() {
     // A value that a run binds can change between frames, so it bounds no front.
     let found = split_of(query).map(|_| ()).unwrap_err();
     assert_eq!(found, [Kind::LimitNotLiteral]);
-    // The plan that runs holds a constant as a literal.
+    // The plan that runs holds a constant as a literal, including constant arithmetic.
     let constant = |name: &str| match name {
         "__var_n" => Param::Constant,
         _ => Param::Value,
     };
-    let split = split_with(query, &constant).unwrap();
-    assert!(matches!(split.fronts[0].front, Front::Limit { .. }));
+    let constant_split = split_with(query, &constant).unwrap();
+    assert!(matches!(
+        constant_split.fronts[0].front,
+        Front::Limit { .. }
+    ));
+
+    // Constant arithmetic in a `LogicalPlan::Limit` (such as `2 + 3` or `n + 1`) folds to a
+    // literal bound or is accepted as a constant parameter expression, while negative literal
+    // expressions are rejected.
+    let (sample, events) = plan_of("FROM events |> ORDER BY seq DESC |> LIMIT 1");
+    let limit_plan = |fetch: datafusion::logical_expr::Expr| {
+        use datafusion::common::tree_node::{Transformed, TreeNode};
+        sample
+            .clone()
+            .transform_down(|node| match node {
+                LogicalPlan::Limit(mut limit) => {
+                    limit.fetch = Some(Box::new(fetch.clone()));
+                    Ok(Transformed::yes(LogicalPlan::Limit(limit)))
+                }
+                other => Ok(Transformed::no(other)),
+            })
+            .unwrap()
+            .data
+    };
+    let expr_plan = limit_plan(
+        datafusion::logical_expr::Expr::Placeholder(datafusion::logical_expr::expr::Placeholder {
+            id: "$__var_n".into(),
+            field: None,
+        }) + datafusion::logical_expr::lit(1i64),
+    );
+    let result = split(&expr_plan, &events, &constant).unwrap();
+    assert!(matches!(result.fronts[0].front, Front::Limit { .. }));
+
+    let lit_plan =
+        limit_plan(datafusion::logical_expr::lit(2i64) + datafusion::logical_expr::lit(3i64));
+    let result = split(&lit_plan, &events, &|_| Param::Value).unwrap();
+    assert!(matches!(
+        result.fronts[0].front,
+        Front::Limit { fetch: 5, .. }
+    ));
+
+    let neg_plan =
+        limit_plan(datafusion::logical_expr::lit(2i64) - datafusion::logical_expr::lit(5i64));
+    let err: Vec<_> = split(&neg_plan, &events, &|_| Param::Value)
+        .unwrap_err()
+        .into_iter()
+        .map(|r| r.kind)
+        .collect();
+    assert_eq!(err, [Kind::LimitNotLiteral]);
+}
+
+#[test]
+fn volatile_and_time_functions_name_why_they_change() {
+    let rand_reasons =
+        reasons_of("FROM events |> AGGREGATE COUNT(*) AS n |> SELECT RAND() AS r, n");
+    assert_eq!(rand_reasons[0].kind, Kind::ChangingFunction);
+    assert!(
+        rand_reasons[0].message.contains("changes on each call"),
+        "{}",
+        rand_reasons[0]
+    );
+    let now_reasons = reasons_of(
+        "FROM events |> AGGREGATE COUNT(*) AS n |> SELECT CURRENT_TIMESTAMP() AS now, n",
+    );
+    assert_eq!(now_reasons[0].kind, Kind::ChangingFunction);
+    assert!(
+        now_reasons[0].message.contains("changes as time passes"),
+        "{}",
+        now_reasons[0]
+    );
+}
+
+#[test]
+fn correlated_read_pinpoints_only_the_correlated_scan() {
+    let query = "FROM events |> AGGREGATE COUNT(*) AS total |> CROSS JOIN (FROM targets |> SELECT (FROM events |> WHERE events.target = targets.target |> AGGREGATE COUNT(*)) AS n)";
+    let reasons = reasons_of(query);
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons[0].kind, Kind::CorrelatedRead);
+    assert!(reasons[0].read.is_some());
 }
 
 #[test]
@@ -385,11 +497,27 @@ fn a_downstream_of_the_latest_matches_keeps_the_first_final_rows() {
             ),
             None,
         ),
+        // An ORDER BY with a subquery is not pulled into `Latest`.
+        (
+            format!(
+                "{brush} |> ORDER BY (FROM targets |> AGGREGATE COUNT(*)) DESC, last_seq DESC |> LIMIT 1"
+            ),
+            None,
+        ),
     ];
     for (query, skip) in cases {
         let split = split_of(&query).unwrap();
         assert_eq!(split.latest.map(|latest| latest.skip), skip, "{query}");
     }
+    // A selection state read after the front declines `latest` instead of rejecting the split.
+    let filtered = format!("{brush} |> WHERE @brush |> ORDER BY last_seq DESC |> LIMIT 1");
+    let state = |name: &str| match name {
+        "brush" => Param::State,
+        _ => Param::Value,
+    };
+    let split = split_with(&filtered, &state).unwrap();
+    assert_eq!(split.fronts.len(), 1);
+    assert!(split.latest.is_none());
     let split = split_of(&format!(
         "FROM one_row |> WITH drags AS ({brush}) |> SELECT (FROM drags |> ORDER BY last_seq DESC |> LIMIT 1 |> SELECT x0) AS latest, (FROM drags |> AGGREGATE COUNT(*) AS n) AS count"
     ))

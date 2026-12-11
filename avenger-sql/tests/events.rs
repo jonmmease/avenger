@@ -476,6 +476,67 @@ fn each_read_of_the_events_has_its_outcome() {
         ["2:24: fast: In counted: AGGREGATE front"]
     );
 
+    // A read of `avenger.previous.<var>` inside a front is classified as a changing frame value.
+    let prev_read = "DECLARE since INT64 DEFAULT 0;\n\
+        SET since = COALESCE((FROM avenger.events |> WHERE seq > avenger.previous.since |> AGGREGATE MAX(seq)), 0) OPTIONS (every = 'frame');\n\
+        FROM one_row |> SELECT since";
+    let prev_warns = event_warnings(prev_read);
+    assert_eq!(prev_warns.len(), 1, "{prev_warns:?}");
+    assert_eq!(prev_warns[0].0, "front-reads-variable");
+
+    // A `layer(...)` (`SharedNode`) over a `latest` MATCH_RECOGNIZE LIMIT is inlined and `fast`.
+    let layer_over_latest = "FROM avenger.events |> WHERE type IN ('mouse_down', 'mouse_up')\n\
+        |> MATCH_RECOGNIZE(ORDER BY seq MEASURES MAX(seq) AS last, ANY_VALUE(type) AS ty PATTERN (a b) DEFINE a AS type = 'mouse_down', b AS type = 'mouse_up')\n\
+        |> ORDER BY last DESC |> LIMIT 1\n\
+        |> AGGREGATE layer(mark_text(text => ty), mark_symbol(x => last, y => last)) AS chart";
+    assert_eq!(event_warnings(layer_over_latest), []);
+    assert_eq!(
+        event_lines(layer_over_latest),
+        ["1:6: fast: MATCH_RECOGNIZE front, the rest keeps the latest match"]
+    );
+
+    // A query with one uncorrelated read and one correlated read warns only at the correlated read.
+    let mixed_corr = "FROM avenger.events |> AGGREGATE COUNT(*) AS total\n\
+        |> CROSS JOIN (FROM t |> SELECT (FROM avenger.events |> WHERE seq > t.x |> AGGREGATE COUNT(*)) AS n)";
+    let corr_warns = event_warnings(mixed_corr);
+    assert_eq!(corr_warns.len(), 1, "{corr_warns:?}");
+    assert_eq!(corr_warns[0].0, "correlated-read");
+    assert_eq!(
+        event_lines(mixed_corr),
+        [
+            "1:6: batch: correlated-read at 2:39",
+            "2:39: batch: correlated-read at 2:39",
+        ]
+    );
+
+    // Merging a `Grows` plan and a `Batch` plan on the same temp table does not leak hazards into
+    // the `Batch` read's causes.
+    let mixed_temp = "CREATE TEMP TABLE by_seq AS (FROM avenger.events |> AGGREGATE COUNT(*) AS n GROUP BY seq);\n\
+        FROM by_seq |> WHERE n > 0;\n\
+        FROM by_seq |> CROSS JOIN (FROM avenger.events |> SELECT seq AS s)";
+    let analysis = pass::analysis(mixed_temp);
+    assert_eq!(
+        analysis.event_outcomes[0].outcome,
+        avenger_sql::analysis::EventOutcome::Batch
+    );
+    assert!(
+        analysis.event_outcomes[0]
+            .causes
+            .iter()
+            .all(|cause| cause.class != avenger_sql::analysis::EventCauseClass::Hazard),
+        "{:?}",
+        analysis.event_outcomes[0].causes
+    );
+
+    // A constant `DECLARE` parameter in LIMIT matches baked runtime (`fast`).
+    let const_param_limit = "DECLARE n INT64 DEFAULT 2;\n\
+        FROM avenger.events |> ORDER BY seq DESC |> LIMIT n";
+    assert_eq!(event_warnings(const_param_limit), []);
+    assert_eq!(
+        event_lines(const_param_limit),
+        ["2:6: fast: ORDER BY ... LIMIT front"]
+    );
+
     // A read of the events since the last tick has no outcome.
     let new = "DECLARE clicks INT64 DEFAULT 0;\n\
                SET clicks = clicks + (FROM avenger.new_events |> WHERE type = 'click' |> AGGREGATE COUNT(*)) OPTIONS (every = 100);\n\

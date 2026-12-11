@@ -469,3 +469,24 @@ async fn the_plans_of_the_fronts_plan_their_physical_plans_once() {
     assert!(planned <= 5, "{planned} plans in {frames_seen} frames");
     assert!(fronts.fallbacks().is_empty(), "{:?}", fronts.fallbacks());
 }
+
+#[test]
+fn fronts_rejects_param_constant() {
+    let ctx = context();
+    let log = log();
+    let plan = plan(
+        "DECLARE n INT64 DEFAULT 2;\nFROM events |> ORDER BY seq DESC |> LIMIT n",
+        &log,
+    );
+    let constant = |name: &str| match name {
+        "__var_n" => Param::Constant,
+        _ => Param::Value,
+    };
+    let err = Fronts::new(&ctx, log, &plan, &constant)
+        .err()
+        .expect("Fronts::new must reject Param::Constant");
+    assert!(
+        err.to_string().contains("Param::Constant"),
+        "unexpected error: {err}"
+    );
+}
