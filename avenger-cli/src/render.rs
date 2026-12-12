@@ -184,6 +184,7 @@ pub async fn run_all(
         let chart = root.join(&target).to_string_lossy().into_owned();
         let rendered = match project.aim(&chart) {
             Ok(aim) => {
+                project.styles_for(&aim.script).await?;
                 let target = aim.target(project);
                 let rendered = render_target(&target, &file, format, options, &renderer).await;
                 project = target.into_project();
@@ -903,6 +904,7 @@ impl Project {
                 if let (Some(text), Role::Document) = (text, role) {
                     project.analysis.set_document(&relative, Some(text));
                 }
+                project.styles_for(&relative).await?;
                 Ok(project)
             }
             Ok(Some(Role::Module(_))) if statement => Err(format!(
@@ -914,6 +916,20 @@ impl Project {
                 file.display()
             )),
         }
+    }
+
+    async fn styles_for(&mut self, path: &str) -> Result<(), String> {
+        let script = self
+            .analysis
+            .project()
+            .document(path)
+            .map_or("", |d| d.text());
+        self.stylesheet = self
+            .files
+            .load_script_styles(script)
+            .await
+            .map_err(|e| format!("{path}: {e}"))?;
+        Ok(())
     }
 
     /// Loads the project whose root is `root`.

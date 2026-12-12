@@ -196,6 +196,9 @@ fn file_string(token: &SyntaxToken) -> Option<Highlight> {
     }
     let literal = token.parent().filter(|node| node.kind() == LITERAL)?;
     let parent = literal.parent()?;
+    if parent.kind() == IMPORT_STYLESHEET_STMT {
+        return Some(Highlight::Uri);
+    }
     let (entry, class, option) = match parent.kind() {
         OPTION_ENTRY => (parent, Highlight::Format, "format"),
         ARRAY_EXPR => (

@@ -71,6 +71,7 @@ pub struct ProjectReference {
 
 /// Documents and their module imports. The host supplies file schemas.
 pub struct Project {
+    pub(crate) styles: BTreeMap<String, String>,
     base: Arc<dyn Catalog + Send + Sync>,
     pub(crate) library: Arc<Library>,
     options: Options,
@@ -121,6 +122,7 @@ impl Project {
             paths: Arc::from([]),
             files: BTreeMap::new(),
             catalog,
+            styles: Default::default(),
             modules_root: None,
             information_schema: InformationSchema::default(),
         }
@@ -157,6 +159,21 @@ impl Project {
 
     /// The project with `paths`, the paths of the files under its data root, as
     /// [`Project::set_paths`] takes them.
+    pub fn with_styles(mut self, root: &str, paths: &[String]) -> Self {
+        self.styles = paths
+            .iter()
+            .filter_map(|p| {
+                let relative = if root.is_empty() {
+                    p.as_str()
+                } else {
+                    p.strip_prefix(root)?.strip_prefix('/')?
+                };
+                Some((relative.to_string(), p.clone()))
+            })
+            .collect();
+        self
+    }
+
     pub fn with_paths(mut self, paths: Arc<[String]>) -> Self {
         self.set_paths(paths);
         self
@@ -280,6 +297,19 @@ impl Project {
                 code: None,
                 fixes: Vec::new(),
             };
+        for (url, range) in avenger_sql::analysis::stylesheet_imports(&file.document.root()) {
+            if !avenger_style::stylesheet_path(&url)
+                .is_ok_and(|name| name.starts_with("std:") || self.styles.contains_key(&name))
+            {
+                diagnostics.push(project(
+                    range,
+                    format!("Stylesheet not found: {url}"),
+                    Some("Use a CSS file under the styles root or a standard stylesheet".into()),
+                    Severity::Error,
+                ));
+            }
+        }
+
         self.suggest_imports(file, &mut diagnostics);
         for (range, uri) in uris(&file.document) {
             let outside = matches!(
@@ -500,6 +530,18 @@ impl Project {
     pub fn definition(&self, path: &str, offset: Offset) -> Option<ProjectLink> {
         let document = self.document(path)?;
         // A module's member, by a qualified name, before a name of the document.
+        for (url, origin) in avenger_sql::analysis::stylesheet_imports(&document.root()) {
+            if origin.contains(offset) {
+                return Some(ProjectLink {
+                    origin,
+                    path: self
+                        .styles
+                        .get(&avenger_style::stylesheet_path(&url).ok()?)?
+                        .clone(),
+                    target: TextRange::default(),
+                });
+            }
+        }
         if let Some(link) = self.member_definition(path, offset) {
             return Some(link);
         }

@@ -21,6 +21,7 @@ fn holds_comments(kind: SyntaxKind) -> bool {
         kind,
         MODULE_STMT
             | IMPORT_STMT
+            | IMPORT_STYLESHEET_STMT
             | DECLARE_STMT
             | SET_STMT
             | CREATE_TABLE_STMT

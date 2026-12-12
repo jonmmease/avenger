@@ -287,7 +287,10 @@ impl Validator {
                 cell += 1;
                 after_others = false;
             }
-            if matches!(statement, ast::Stmt::ImportStmt(_)) {
+            if matches!(
+                statement,
+                ast::Stmt::ImportStylesheetStmt(_) | ast::Stmt::ImportStmt(_)
+            ) {
                 continue;
             }
             let declare = matches!(statement, ast::Stmt::DeclareStmt(_));
