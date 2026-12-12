@@ -57,6 +57,7 @@ web-sys = { version = "0.3.107", features = [
     "ResizeObserverEntry",
     "TouchEvent",
     "TouchList",
+    "Url",
     "WheelEvent",
     "Window",
 ] }

@@ -43,7 +43,18 @@ impl SceneGraph {
     /// marks' and mesh image instances' images that name their pixels by URL.
     pub fn image_urls(&self) -> Vec<&str> {
         let mut urls = Vec::new();
-        collect_image_urls(&self.marks, &mut urls, &mut HashSet::new());
+        collect_image_urls(&self.marks, &mut urls, &mut HashSet::new(), true);
+        urls
+    }
+
+    /// External images for diagnostics, excluding inline data and raster map tiles.
+    pub fn external_image_mark_urls(&self) -> Vec<&str> {
+        let mut urls = Vec::new();
+        collect_image_urls(&self.marks, &mut urls, &mut HashSet::new(), false);
+        urls.retain(|url| {
+            !url.get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+        });
         urls
     }
 
@@ -163,10 +174,11 @@ fn collect_image_urls<'a>(
     marks: &'a [SceneMark],
     urls: &mut Vec<&'a str>,
     seen: &mut HashSet<&'a str>,
+    include_mesh: bool,
 ) {
     for mark in marks {
         match mark {
-            SceneMark::Group(group) => collect_image_urls(&group.marks, urls, seen),
+            SceneMark::Group(group) => collect_image_urls(&group.marks, urls, seen, include_mesh),
             SceneMark::Image(mark) => match mark.image.value() {
                 ScalarOrArrayValue::Scalar(source) => push_url(source.url(), urls, seen),
                 ScalarOrArrayValue::Array(sources) => {
@@ -176,7 +188,7 @@ fn collect_image_urls<'a>(
                     }
                 }
             },
-            SceneMark::MeshImage(mark) => {
+            SceneMark::MeshImage(mark) if include_mesh => {
                 for instance in &mark.instances {
                     push_url(instance.image.url(), urls, seen);
                 }

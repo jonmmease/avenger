@@ -17,7 +17,7 @@ use avenger_chart_app::{
 };
 use avenger_common::{canvas::CanvasDimensions, time::Instant};
 use avenger_eventstream::window::{ElementState, WindowEvent, WindowResizeEvent};
-use avenger_image::ImageCache;
+use avenger_image::{ImageCache, ImageCacheOptions};
 use avenger_selection::Clause;
 use avenger_style::{ColorScheme, Sheet};
 use avenger_typst_label::{LabelEngine, RegisteredFont};
@@ -47,6 +47,8 @@ use crate::{
 const TYPES: &str = r#"
 /** The options of `ChartView.create`. */
 export interface ViewOptions {
+  /** Directory URL for relative image paths, resolved against document.baseURI. */
+  imageBaseUrl?: string;
   /** The project's stylesheets, which style the chart after the base stylesheet. */
   styles?: ProjectStyles;
   /** The reader's color scheme, which sets the chart's background and its scheme's styles. */
@@ -180,6 +182,7 @@ export interface StyleDiagnostic {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ViewOptions {
+    image_base_url: Option<String>,
     styles: Option<ProjectStyles>,
     color_scheme: Option<Scheme>,
     transparent: Option<bool>,
@@ -598,10 +601,29 @@ impl ChartView {
         // The images of marks and the raster tiles of geo plots load through a cache of the
         // view, with the browser's `fetch`, so the browser's own cache keeps them for the page's
         // other views.
+        let image_base_url = match options.image_base_url {
+            None => None,
+            Some(base) => {
+                let document = canvas
+                    .base_uri()?
+                    .ok_or_else(|| JsError::new("missing document base URI"))?;
+                let url = web_sys::Url::new_with_base(&base, &document)?;
+                let path = url.pathname();
+                if !path.ends_with('/') {
+                    url.set_pathname(&format!("{path}/"));
+                }
+                url.set_search("");
+                url.set_hash("");
+                Some(url.href())
+            }
+        };
         let app = ChartApp::new(chart, styles, engine)
             .size(size)
             .free_height(options.free_height.unwrap_or_default())
-            .images(ImageCache::new())
+            .images(ImageCache::with_options(ImageCacheOptions {
+                image_base_url,
+                ..Default::default()
+            }))
             .updates(&updates)
             .reports(reports)
             .on_change(move |change| {

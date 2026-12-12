@@ -45,6 +45,11 @@ impl FetchResponse {
 
 /// Fetches encoded images over HTTP. A fetcher is shared by the threads that fetch, and returns
 /// every response it receives, whatever its status. It fails only when no response arrives.
+///
+/// An [`ImageCache`](crate::ImageCache) gives its fetcher every URL but a `data:` URL, so the
+/// fetcher of a host can read the URLs of its own, such as the path of a file, from another
+/// place, and give the others to the fetcher of HTTP. A response that the disk cache must not
+/// keep, such as a file's, says `no-store` in its `cache_control`.
 pub trait ImageFetcher: Send + Sync {
     /// Fetch `url`, conditionally on `validators` when they aren't empty.
     fn fetch(&self, url: &str, validators: &Validators)

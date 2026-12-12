@@ -126,6 +126,12 @@ pub struct Painter {
     renderers: Vec<AvengerWgpuRenderer>,
 }
 
+#[derive(Default)]
+pub(crate) struct Draw {
+    pub loading: bool,
+    pub failures: Vec<(String, Arc<str>)>,
+}
+
 impl Painter {
     pub fn new(state: &RenderState, images: Option<Arc<dyn ImageResolver>>) -> Self {
         Self {
@@ -136,17 +142,16 @@ impl Painter {
     }
 
     /// Clears `texture` to transparent, so that egui shows through where the scenes draw
-    /// nothing, and draws `scenes` into it. Returns whether an image of the scenes is still
-    /// loading, so that it draws its placeholder.
+    /// nothing, and draws `scenes` into it. Reports pending images and the failures of image marks.
     pub fn draw<'a>(
         &mut self,
         state: &RenderState,
         texture: &Texture,
         scenes: impl IntoIterator<Item = &'a SceneGraph>,
         engine: &LabelEngine,
-    ) -> bool {
+    ) -> Draw {
         let (device, queue) = (&state.device, &state.queue);
-        let mut loading = false;
+        let mut draw = Draw::default();
         let dimensions = texture.dimensions;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Avenger scenes"),
@@ -174,10 +179,20 @@ impl Painter {
             if let Err(error) = renderer.encode(device, queue, &mut encoder, target) {
                 eprintln!("avenger-results-egui: a scene failed to draw: {error:?}");
             }
-            loading |= !renderer.image_status().pending.is_empty();
+            let status = renderer.image_status();
+            draw.loading |= !status.pending.is_empty();
+            if !status.failed.is_empty() {
+                let marks = scene.external_image_mark_urls();
+                draw.failures.extend(
+                    status
+                        .failed
+                        .into_iter()
+                        .filter(|(url, _)| marks.contains(&url.as_str())),
+                );
+            }
         }
         queue.submit([encoder.finish()]);
-        loading
+        draw
     }
 }
 
