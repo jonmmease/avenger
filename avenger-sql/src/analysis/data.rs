@@ -243,6 +243,7 @@ impl DataScript {
     /// script: `CREATE EXTERNAL TABLE` or `LOAD DATA`.
     pub fn statement(&mut self, pass: &mut Pass, statement: &ast::Stmt) {
         match statement {
+            ast::Stmt::ImportStylesheetStmt(_) => {}
             ast::Stmt::CreateExternalTableStmt(create) => self.external_table(pass, create),
             ast::Stmt::LoadDataStmt(load) => self.load_data(pass, load),
             ast::Stmt::CreateViewStmt(create) => {

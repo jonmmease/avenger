@@ -888,3 +888,30 @@ fn a_nested_module_view_has_a_definition_and_hover_through_an_alias() {
         .markdown
         .contains("listing"));
 }
+
+#[test]
+fn stylesheet_paths_complete_and_link_from_the_styles_root() {
+    let mut p = project().with_styles("theme", &["theme/night.css".into(), "outside.css".into()]);
+    p.add(
+        TYPING,
+        FileRole::Chart,
+        "IMPORT STYLESHEET 'night.css'; FROM one_row",
+    );
+    let offset = at(&p, TYPING, "night.css", 0, 2);
+    let list = p.completions(TYPING, offset);
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(list.items[0].insert, "night.css");
+    assert_eq!(
+        p.definition(TYPING, offset).unwrap().path,
+        "theme/night.css"
+    );
+    p.add(
+        TYPING,
+        FileRole::Chart,
+        "IMPORT STYLESHEET 'outside.css'; FROM one_row",
+    );
+    assert!(p
+        .diagnostics(TYPING)
+        .iter()
+        .any(|d| d.message.contains("Stylesheet not found")));
+}

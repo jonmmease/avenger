@@ -20,7 +20,7 @@ Use `parse` for scripts and `parse_module` for modules. The host chooses the rol
 
 ## Shared and local definitions
 
-A module begins with `MODULE` and a path. Its definitions take `PUBLIC` or `PRIVATE`. A script defines local tables and views without a scope keyword. It can import module members. See the [language guide](../avenger-sql/SPEC.md#tables-and-views-in-modules).
+A module begins with `MODULE` and a path. Its definitions take `PUBLIC` or `PRIVATE`. A script defines local tables and views without a scope keyword. It can import module members and stylesheets. See the [language guide](../avenger-sql/SPEC.md#tables-and-views-in-modules).
 
 ## The tree
 
@@ -44,7 +44,7 @@ Each error is a `Diagnostic`, with a `DiagnosticCode`, a range, a message, help,
 
 `expected_at(text, offset, role)` returns what the grammar accepts at a cursor of a text of `role`: keywords, tokens, names in their roles (a column, a table, a function, and so on), expressions, types, pipe operators, and statements, and words outside the lexer's keywords: a set of words, such as the date parts, the sampling methods, and the words that start an expression or a pipe operator, and phrases, such as `BY NAME`, which the grammar takes only whole. When the text ends inside a phrase, the result holds the rest of it, as `NAME` after `UNION ALL BY`. When a word ends at the cursor, the result is what can take that word's place.
 
-Completion depends on the role and the tokens before the cursor.
+Completion depends on the role and the tokens before the cursor. For example, a script can import a stylesheet and a module cannot.
 
 ## Highlighting
 

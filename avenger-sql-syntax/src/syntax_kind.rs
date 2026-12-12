@@ -244,6 +244,7 @@ node_kinds! { syntax_kinds! {
         MEASURES_KW = "MEASURES",
         MIN_KW = "MIN",
         MODULE_KW = "MODULE",
+        STYLESHEET_KW = "STYLESHEET",
         NAME_KW = "NAME",
         NEXT_KW = "NEXT",
         NUMERIC_KW = "NUMERIC",

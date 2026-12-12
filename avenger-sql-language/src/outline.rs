@@ -200,6 +200,21 @@ impl Document {
                         children: Vec::new(),
                     });
                 }
+                ast::Stmt::ImportStylesheetStmt(import) => {
+                    let Some(literal) = import.literal() else {
+                        continue;
+                    };
+                    if let Some(name) = literal.string_value() {
+                        symbols.push(Symbol {
+                            name,
+                            kind: SymbolKind::Module,
+                            detail: Some("STYLESHEET".into()),
+                            range,
+                            name_range: literal.syntax().text_range(),
+                            children: vec![],
+                        });
+                    }
+                }
                 ast::Stmt::ImportStmt(import) => {
                     let Some(path) = import.path() else {
                         continue;

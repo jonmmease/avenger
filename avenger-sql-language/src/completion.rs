@@ -123,6 +123,7 @@ const STATEMENTS: &[&str] = &[
     "CREATE TOOL",
     "CREATE EXTERNAL TABLE",
     "IMPORT MODULE",
+    "IMPORT STYLESHEET",
 ];
 
 /// The keywords that start a statement of a module after its `MODULE` statement.

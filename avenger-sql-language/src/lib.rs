@@ -576,6 +576,11 @@ impl Document {
         self.split_markup(ranges)
     }
 
+    /// The current syntax tree and its parser diagnostics.
+    pub fn parse(&self) -> &Parse {
+        &self.parse
+    }
+
     /// The root of the syntax tree, made for each request.
     pub fn root(&self) -> SyntaxNode {
         self.parse.syntax()

@@ -311,3 +311,19 @@ fn migration_fixes_reparse_and_only_plain_queries_offer_a_view() {
         }
     }
 }
+
+#[test]
+fn a_stylesheet_import_takes_one_literal_in_a_script() {
+    accepts("IMPORT STYLESHEET 'a.css'; DECLARE x INT64; FROM t; IMPORT STYLESHEET 'std:base.css'");
+    accepts("FROM t |> SELECT stylesheet");
+    for text in [
+        "IMPORT STYLESHEET name",
+        "IMPORT STYLESHEET 'a.css' AS x",
+        "IMPORT PUBLIC STYLESHEET 'a.css'",
+        "IMPORT STYLESHEET 'a.css' OPTIONS (x=1)",
+        "CREATE COMPONENT c() BEGIN IMPORT STYLESHEET 'a.css'; FROM t; END",
+    ] {
+        assert!(!avenger_sql_syntax::parse(text).ok(), "{text}");
+    }
+    assert!(!parse_module("MODULE m; IMPORT STYLESHEET 'a.css'").ok());
+}

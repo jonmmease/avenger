@@ -122,6 +122,12 @@ async fn check_project(
             continue;
         }
         if matches!(role, Role::ChartScript | Role::Document) {
+            if let Some(doc) = analysis.project().document(path) {
+                files
+                    .load_script_styles(doc.text())
+                    .await
+                    .map_err(|e| format!("{}: {e}", file.display()))?;
+            }
             read_chart_files(&mut analysis, &loader, path).await?;
         }
         reports.extend(check_file(&analysis, &loader, path, role, &file, run, reads).await);

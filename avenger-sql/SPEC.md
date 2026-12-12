@@ -70,6 +70,12 @@ A script can write `IMPORT MODULE shop; FROM shop.monthly.totals`. It can also i
 
 A view expands in its module's scope when a query reads it. The first successful scan of a query table stores all rows in memory for the loaded project. Concurrent readers share that scan. A reload starts a new generation. A module table cannot use a schedule, variable, selection or event stream. Use a private external table and a public query table to share a snapshot of a file. `LOAD DATA` belongs in a script.
 
+## Stylesheets
+
+`IMPORT STYLESHEET 'brand.css';` adds a sheet from the styles root. `IMPORT STYLESHEET 'std:base.css';` adds a standard sheet. The default comes first. Imports follow in statement order, including repeated imports. Command-line overrides follow the imports. Mark options take precedence. An `@import` inside CSS resolves relative to its containing file.
+
+The statement takes a string literal in a script or a Quarto cell. All cells of one document share the cascade, so an import in the last cell can style the first chart. A module or component cannot import a stylesheet.
+
 ## File tables
 
 - `LOAD DATA INTO t` creates `t`, or appends to a `t` that an earlier `LOAD DATA` or `CREATE TABLE ... AS` of the script creates. `LOAD DATA OVERWRITE t` creates `t`, which no earlier statement of the script defines.

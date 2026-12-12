@@ -252,6 +252,7 @@ impl Analysis {
             Options::default(),
         )
         .with_modules_root(files.manifest().modules.root.clone())
+        .with_styles(&files.manifest().style.root, files.stylesheets())
         .with_paths(files.data_paths().into())
         .with_files(texts);
         Ok(Analysis {

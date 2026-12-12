@@ -208,6 +208,26 @@ struct Tabled {
     variable_reads: BTreeSet<String>,
 }
 
+/// Compare statements after moving an import. The target still updates its
+/// source locations, but there is no new query to run for a style-only edit.
+fn style_edit(parsed: &avenger_sql_syntax::Parse) -> Option<(Vec<String>, Vec<String>)> {
+    use avenger_sql_syntax::ast::{AstNode, Stmt};
+    if !parsed.ok() {
+        return None;
+    }
+    let sheets = avenger_sql::analysis::stylesheet_imports(&parsed.syntax())
+        .into_iter()
+        .map(|(url, _)| url)
+        .collect();
+    let sql = parsed
+        .script()?
+        .stmts()
+        .filter(|s| !matches!(s, Stmt::ImportStylesheetStmt(_)))
+        .map(|s| s.syntax().text().to_string().trim().to_owned())
+        .collect();
+    Some((sheets, sql))
+}
+
 impl Session {
     /// Opens the project of `chart`, a chart script, `doc.av.qmd#NAME`, or the statement at a line
     /// of either as `FILE:LINE`, and runs the chart. A chart whose project does not open fails,
@@ -848,10 +868,32 @@ impl Session {
         let mut reading = Vec::new();
         for path in paths {
             if *path == self.target.file {
-                match self.own_text_changed(path) {
-                    Ok(()) => run = true,
-                    Err(error) => return vec![Outcome::Failed(vec![error])],
+                let before = self
+                    .target
+                    .analysis
+                    .project()
+                    .document(&self.target.script)
+                    .and_then(|doc| style_edit(doc.parse()));
+                if let Err(error) = self.own_text_changed(path) {
+                    return vec![Outcome::Failed(vec![error])];
                 }
+                let after = self
+                    .target
+                    .analysis
+                    .project()
+                    .document(&self.target.script)
+                    .and_then(|doc| style_edit(doc.parse()));
+                restyle |= self.target.stylesheet.script_entry.is_some()
+                    || after
+                        .as_ref()
+                        .is_some_and(|(imports, _)| !imports.is_empty());
+                let only_styles = self.target.document.is_none()
+                    && before.zip(after).is_some_and(
+                        |((old_styles, old_sql), (new_styles, new_sql))| {
+                            old_styles != new_styles && old_sql == new_sql
+                        },
+                    );
+                run |= !only_styles;
                 continue;
             }
             match watched(&root, &self.target.files, path) {
@@ -859,7 +901,7 @@ impl Session {
                     match self.target.files.manifest().role(&relative) {
                         Some(Role::Module(_)) => {
                             let Ok(text) = std::fs::read_to_string(path) else {
-                                // A data script or a module that went away changes the
+                                // A module that went away changes the
                                 // project's files.
                                 return self.reopen().await;
                             };
@@ -899,7 +941,12 @@ impl Session {
         }
         let mut outcomes = Vec::new();
         if restyle {
-            match target.files.load_stylesheet().await {
+            let script = target
+                .analysis
+                .project()
+                .document(&target.script)
+                .map_or(target.text.as_str(), |d| d.text());
+            match target.files.load_script_styles(script).await {
                 Ok(stylesheet) => {
                     self.target.stylesheet = stylesheet.clone();
                     outcomes.push(Outcome::Restyled(stylesheet));

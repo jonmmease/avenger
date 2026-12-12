@@ -157,6 +157,27 @@ async fn the_chart_runs_again_when_its_text_or_what_it_reads_changes() {
 }
 
 #[tokio::test]
+async fn changing_an_import_alone_restyles_without_running_queries() {
+    let (_directory, root) = project();
+    let path = "charts/origins.av.sql";
+    let chart = root.join(path);
+    let sql = std::fs::read_to_string(&chart).unwrap();
+    let (mut session, _) = Session::open(chart.to_str().unwrap()).await.unwrap();
+    for name in ["std:reset.css", "std:base.css"] {
+        let changed = format!(
+            "{};\nIMPORT STYLESHEET '{name}';",
+            sql.trim_end().trim_end_matches(';')
+        );
+        let outcomes = edit(&mut session, &root, path, &changed).await;
+        assert_eq!(kinds(&outcomes), ["restyled"]);
+    }
+    assert_eq!(
+        kinds(&edit(&mut session, &root, path, &sql).await),
+        ["restyled"]
+    );
+}
+
+#[tokio::test]
 async fn a_stylesheet_restyles_and_another_chart_does_nothing() {
     let (_directory, root) = project();
     let chart = root.join("charts/origins.av.sql");
