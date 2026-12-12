@@ -5917,6 +5917,44 @@ async fn input_changes_replace_rows_in_statement_order_without_a_timer() {
 }
 
 #[tokio::test]
+async fn a_baked_table_keeps_its_initial_draw_until_its_own_input_changes() {
+    use avenger_query_graph::chart_graph::ChartGraph;
+    async fn draw(graph: &ChartGraph, bins: i64, other: i64) -> (ScalarValue, ScalarValue) {
+        let values = std::collections::BTreeMap::from([
+            ("bins".to_string(), ScalarValue::Int64(Some(bins))),
+            ("other".to_string(), ScalarValue::Int64(Some(other))),
+        ]);
+        let rows = graph.run(&Default::default(), &values, None).await.unwrap();
+        let get = |i| ScalarValue::try_from_array(rows[0][0].column(i), 0).unwrap();
+        assert_eq!(get(2), ScalarValue::Int64(Some(other)));
+        assert_eq!(get(3), ScalarValue::Int64(Some(bins)));
+        (get(0), get(1))
+    }
+
+    let (_root, project) = one_partition().await;
+    let text = "DECLARE bins INT64 DEFAULT 4;
+                DECLARE other INT64 DEFAULT 4;
+                CREATE TABLE fixed AS (FROM one_row |> SELECT RAND() AS original);
+                CREATE TABLE changing AS (FROM fixed |> SELECT original, RAND() AS draw, bins AS n);
+                FROM changing |> SELECT original, draw, other AS unrelated, n";
+    let query = project.run_chart(CHART, text).await.unwrap();
+    let a = project.run_chart(CHART, FOLLOWING[0]).await.unwrap();
+    let b = project
+        .run_chart(CHART, &FOLLOWING[0].replace("bins", "other"))
+        .await
+        .unwrap();
+    let graphs = three_graphs(&[query, a, b]).await;
+    // Baking has already evaluated the live graph with the default controls.
+    let first = draw(&graphs[0], 4, 4).await;
+    for graph in &graphs[1..] {
+        assert_eq!(draw(graph, 4, 6).await, first);
+        let changed = draw(graph, 8, 6).await;
+        assert_eq!(changed.0, first.0);
+        assert_eq!(draw(graph, 8, 4).await, changed);
+    }
+}
+
+#[tokio::test]
 async fn a_volatile_table_keeps_its_rows_for_all_readers_and_repeated_runs() {
     let (_root, project) = one_partition().await;
     let text = "CREATE TABLE r AS (FROM one_row |> SELECT RAND() AS n);

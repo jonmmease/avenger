@@ -41,7 +41,7 @@ jobs:
           cargo build --release --workspace --locked
       - name: Run tests (excluding GPU tests)
         run: |
-          cargo test --release --workspace --locked --verbose \
+          cargo test --release --workspace --locked --verbose --no-fail-fast \
             --exclude avenger-wgpu
       - name: Verify layout example measurements
         run: cargo test --release -p avenger-layout-gallery --example chart_grid --locked
