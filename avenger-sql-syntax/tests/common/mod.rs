@@ -1425,8 +1425,8 @@ pub const VALIDATED_MODULES: &[(&str, &str, &str)] = &[
         "OR REPLACE",
     ),
     (
-        "MODULE m; CREATE PUBLIC TABLE t AS FROM u",
-        "not tables",
+        "MODULE m; CREATE TABLE t AS FROM u",
+        "is PUBLIC or PRIVATE",
         "TABLE",
     ),
     (
@@ -1440,8 +1440,8 @@ pub const VALIDATED_MODULES: &[(&str, &str, &str)] = &[
         "a.f",
     ),
     (
-        "MODULE m; CREATE PUBLIC VIEW v AS FROM t",
-        "a VIEW belongs to a module",
+        "MODULE m; CREATE VIEW v AS FROM t",
+        "is PUBLIC or PRIVATE",
         "VIEW",
     ),
     (

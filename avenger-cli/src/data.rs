@@ -20,8 +20,9 @@ use crate::{
 };
 
 /// The query of `avenger tables`.
-const TABLES: &str = "FROM INFORMATION_SCHEMA.TABLES |> SELECT table_schema, table_name, \
-                      table_type, table_file |> ORDER BY table_schema, table_name";
+const TABLES: &str =
+    "FROM INFORMATION_SCHEMA.TABLES |> SELECT table_catalog, table_schema, table_name, \
+                      table_type, table_file |> ORDER BY table_catalog, table_schema, table_name";
 
 /// Prints the tables and the views of the project of `options`, with their kinds and their data
 /// scripts.
@@ -43,6 +44,22 @@ pub async fn schema(
     let default_schema = opened.loader.default_schema().await;
     let mut tables = Vec::new();
     for name in names {
+        let parts = name.split('.').map(str::to_string).collect::<Vec<_>>();
+        if let Some(len) = (1..parts.len())
+            .rev()
+            .find(|n| opened.files.module(&parts[..*n]).is_some())
+        {
+            let module = parts[..len].join(".");
+            let schema = parts[len..parts.len() - 1].join(".");
+            let table = parts.last().expect("a name");
+            tables.push(format!(
+                "(table_catalog = {} AND table_schema = {} AND table_name = {})",
+                string_literal(&module),
+                string_literal(&schema),
+                string_literal(table)
+            ));
+            continue;
+        }
         let names = match opened.table(name).await {
             Ok((_, table)) => table.names.clone(),
             Err(error) => return Err(missing(&opened, output, error)),
@@ -66,8 +83,8 @@ pub async fn schema(
         false => format!(" |> WHERE {}", tables.join(" OR ")),
     };
     let text = format!(
-        "FROM INFORMATION_SCHEMA.COLUMNS{filter} |> ORDER BY table_schema, table_name, \
-         ordinal_position |> SELECT table_schema, table_name, column_name, data_type"
+        "FROM INFORMATION_SCHEMA.COLUMNS{filter} |> ORDER BY table_catalog, table_schema, table_name, \
+         ordinal_position |> SELECT table_catalog, table_schema, table_name, column_name, data_type"
     );
     run(opened, text, options, output).await
 }

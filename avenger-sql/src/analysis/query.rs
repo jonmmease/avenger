@@ -610,6 +610,20 @@ impl Pass<'_> {
         name: String,
         definition: TextRange,
     ) -> Rows {
+        if !self.module_context.is_empty()
+            && (same_path(names, &super::EVENTS.map(String::from))
+                || same_path(names, &super::NEW_EVENTS.map(String::from)))
+            && self.relations.iter().any(|r| r.visiting)
+        {
+            self.error(
+                path_range,
+                "A module table or view cannot depend on runtime events",
+            );
+            return Rows::failed(vec![], vec![]);
+        }
+        if let Some(rows) = self.read_relation(names, path_range, name.clone(), definition) {
+            return rows;
+        }
         let catalog = self.catalog.catalog_name();
         let names = in_catalog(names, catalog.as_deref());
         if let [.., schema, _] = names {
@@ -1009,17 +1023,14 @@ impl Pass<'_> {
     fn information_schema(
         &mut self,
         names: &[String],
-        catalog: Option<&str>,
+        _catalog: Option<&str>,
         path_range: TextRange,
         name: String,
         definition: TextRange,
     ) -> Rows {
         let scope = match names {
             [_, _] => Some(None),
-            [schema, _, _] => Some(Some(schema.clone())),
-            [first, schema, _, _] if catalog.is_some_and(|c| first.eq_ignore_ascii_case(c)) => {
-                Some(Some(schema.clone()))
-            }
+            [module @ .., _, _] => Some(Some(module.join("."))),
             _ => None,
         };
         let InformationSchema { tables, schemas } = self.catalog.information_schema();
@@ -1047,7 +1058,7 @@ impl Pass<'_> {
         let (Some(scope), Some(table)) = (scope, table) else {
             self.report(path_range, format!("Table not found: {path}"))
                 .help(format!(
-                    "The tables of INFORMATION_SCHEMA are {}, at INFORMATION_SCHEMA.TABLE for the whole project, or at schema.INFORMATION_SCHEMA.TABLE for one schema",
+                    "The tables of INFORMATION_SCHEMA are {}, at INFORMATION_SCHEMA.TABLE for the whole project, or at module.INFORMATION_SCHEMA.TABLE for one module",
                     views.join(", ")
                 ));
             return Rows::failed(Vec::new(), Vec::new());
@@ -1059,18 +1070,18 @@ impl Pass<'_> {
                 .any(|schema| schema.eq_ignore_ascii_case(scope))
             {
                 let closest = closest_name(scope, schemas.iter().map(String::as_str));
-                let message = format!("Schema not found: {scope}");
+                let message = format!("Module not found: {scope}");
                 self.report(path_range, did_you_mean(message, closest))
                     .help(format!(
-                        "A schema's INFORMATION_SCHEMA is one of the project's schemas or modules, and INFORMATION_SCHEMA.{view} reads the whole project"
+                        "The qualifier of INFORMATION_SCHEMA must name a module, and INFORMATION_SCHEMA.{view} reads the whole project"
                     ));
                 return Rows::failed(Vec::new(), Vec::new());
             }
         }
         let rows = self.scan_table(table, &[], path_range, name, definition);
-        // The rows of one schema: those whose second column, the name of the schema, is the
+        // The first column is always the module name. Its value must match the
         // scope's, without regard to case.
-        let (Some(scope), Some(column)) = (scope, rows.columns.get(1)) else {
+        let (Some(scope), Some(column)) = (scope, rows.columns.first()) else {
             return rows;
         };
         let predicate = lower(Expr::Column(column.column.clone())).eq(lit(scope.to_lowercase()));
@@ -1085,7 +1096,7 @@ impl Pass<'_> {
 
     /// The rows of a scan of `table`, read at `path_range`, with the range variable `name`, whose
     /// columns have the options `options`.
-    fn scan_table(
+    pub(super) fn scan_table(
         &mut self,
         table: Table,
         options: &[ColumnOptions],
