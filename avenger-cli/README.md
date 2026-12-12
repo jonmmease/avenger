@@ -30,7 +30,7 @@ avenger complete charts/revenue.av.sql:4:21            # the completions at a po
 
 A command takes files and directories, or the current directory without one. A path in a project, under a directory whose `avenger.toml` is the nearest one above it, selects the project's files under the path, by the roles that the manifest gives them: data scripts, chart scripts, modules, and stylesheets. A project loads once, whatever paths select it, as an editor loads it: its data scripts run, so the tables that they create have their schemas when the other files are checked.
 
-Scripts end with `.av.sql` and modules with `.av.sqlm`. A script or a module outside every project, or without a role in its project's manifest, is a loose file: it is checked alone, as a chart script or a module, so it reads no tables of a project, and a read of a table has a help line that says so.
+Scripts and modules end with `.av.sql`. In a project, a file under the modules root is a module, whose `MODULE` statement names the path of its file, as `MODULE shop.sales;` in `modules/shop/sales.av.sql`. A script or a module outside every project, or without a role in its project's manifest, is a loose file: it is checked alone, as a module when its text starts with a `MODULE` statement and as a chart script when it does not, so it reads no tables of a project, and a read of a table has a help line that says so.
 
 ## Quarto documents
 

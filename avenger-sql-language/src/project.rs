@@ -19,17 +19,17 @@ use avenger_sql::{
         ProjectCatalog, Unloaded,
     },
 };
-use avenger_sql_syntax::{ast, ast::AstNode, TextEdit, TextRange};
+use avenger_sql_syntax::{ast, ast::AstNode, DiagnosticCode, Fix, TextEdit, TextRange};
 
 use crate::{
     data::{file_string, FileString},
     navigation::{check_name, TableName, TableOwner},
-    quote, Diagnostic, Document, Offset, Reference, Role, Severity, Source,
+    quote, Code, Diagnostic, Document, Offset, Reference, Role, Severity, Source,
 };
 
 /// The role of a file of a project, as its host finds it: a data script, a chart script, or a
 /// module with the path that `IMPORT MODULE` names it by, which the host takes from the file's
-/// path under the project's modules root, as `["a", "b"]` for `a/b.av.sqlm`.
+/// path under the project's modules root, as `["a", "b"]` for `a/b.av.sql`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileRole {
     Data,
@@ -92,11 +92,11 @@ pub struct ProjectReference {
 /// when the table has no schema. Names of tables compare with the base's default schema.
 ///
 /// A project does no I/O: the host gives it the texts of the files, the tables of the files
-/// that the data scripts read, the paths of the project's files, which completion offers in a
-/// URI, and the errors of its loader. An edit of a file analyzes that file and its dependents
-/// again: for a data script, the data scripts downstream of it in the graph before the edit or
-/// after it, the scripts whose imported modules read its tables among them, the data scripts
-/// that define a name that one of these also defines, and the chart
+/// that the data scripts read, the paths of the files under the project's data root, which
+/// completion offers in a URI, and the errors of its loader. An edit of a file analyzes that
+/// file and its dependents again: for a data script, the data scripts downstream of it in the
+/// graph before the edit or after it, the scripts whose imported modules read its tables among
+/// them, the data scripts that define a name that one of these also defines, and the chart
 /// scripts that read a table that one of them defines, or that import
 /// a module, whose functions can read tables that the chart's text doesn't name; for a module,
 /// the scripts that import it and their dependents. A change of the tables of files analyzes
@@ -116,6 +116,8 @@ pub struct Project {
     catalog: Arc<ProjectCatalog>,
     /// The project's name, which a path of three names takes as its catalog.
     name: Option<String>,
+    /// The directory of the project's modules, relative to its root, when the host gave it.
+    modules_root: Option<String>,
     /// The tables of `INFORMATION_SCHEMA`, which only a query of `avenger query` reads.
     information_schema: InformationSchema,
     /// Why the tables of each data script are unavailable, as a loader would find them, for the
@@ -169,6 +171,7 @@ impl Project {
             graph,
             catalog,
             name: None,
+            modules_root: None,
             information_schema: InformationSchema::default(),
             unloaded: BTreeMap::new(),
             loader: BTreeMap::new(),
@@ -196,6 +199,13 @@ impl Project {
         self
     }
 
+    /// The project with the modules root `root`, the directory of its modules relative to its
+    /// root, as `modules`, so that its diagnostics name the file of a module.
+    pub fn with_modules_root(mut self, root: impl Into<String>) -> Self {
+        self.modules_root = Some(root.into());
+        self
+    }
+
     /// The project with `tables`, the table of each set of files that its data scripts read, or
     /// the error of reading it, which the host's loader reads.
     pub fn with_file_tables(
@@ -206,7 +216,8 @@ impl Project {
         self
     }
 
-    /// The project with `paths`, the paths of its files, as [`Project::set_paths`] takes them.
+    /// The project with `paths`, the paths of the files under its data root, as
+    /// [`Project::set_paths`] takes them.
     pub fn with_paths(mut self, paths: Arc<[String]>) -> Self {
         self.set_paths(paths);
         self
@@ -309,8 +320,8 @@ impl Project {
         })
     }
 
-    /// Sets the paths of the project's files, relative to its root and separated by `/`, which
-    /// completion offers in a URI of a data script, as [`Document::with_paths`] takes them.
+    /// Sets the paths of the files under the project's data root, relative to it and separated
+    /// by `/`, which completion offers in a URI, as [`Document::with_paths`] takes them.
     pub fn set_paths(&mut self, paths: Arc<[String]>) {
         for file in self.files.values_mut() {
             file.document.paths = paths.clone();
@@ -335,13 +346,14 @@ impl Project {
     /// the project's in it: an error at each read of a table that a data script defines and that
     /// has no table, which names the script, and in a data script, the errors of the graph, at a
     /// name that another data script also defines and at a read of a cycle, a warning at each
-    /// URI outside the project's root, which another machine would not have, and the errors of
-    /// the loader.
+    /// URI outside the project's data root, which another machine may not have, and the errors
+    /// of the loader.
     pub fn diagnostics(&self, path: &str) -> Vec<Diagnostic> {
         let Some(file) = self.files.get(path) else {
             return Vec::new();
         };
         let mut diagnostics = file.document.diagnostics();
+        self.module_statement(path, file, &mut diagnostics);
         let project =
             |range: TextRange, message: String, help: Option<String>, severity| Diagnostic {
                 range,
@@ -416,9 +428,9 @@ impl Project {
                 );
                 if outside {
                     let message = format!(
-                        "The URI '{uri}' is outside the project's root, so the project doesn't hold its files, which another machine would not have"
+                        "The URI '{uri}' is outside the project's data root, which holds the files that the project reads, so another machine may not have its files"
                     );
-                    let help = "Keep the files in the project, and write the path relative to the project's root, as 'data/files/sales.csv'";
+                    let help = "Keep the files under the data root, and write the path relative to it, as 'sales.csv'";
                     let warning =
                         project(range, message, Some(help.to_string()), Severity::Warning);
                     diagnostics.push(warning);
@@ -436,6 +448,89 @@ impl Project {
         }
         diagnostics.sort_by_key(|diagnostic| diagnostic.range.start());
         diagnostics
+    }
+
+    /// What the project knows of the `MODULE` statement of `file`, the file at `path`, in
+    /// `diagnostics`, those of its document. A module's name is its file's path under the
+    /// modules root, so a statement that names another module is an error, with a fix that
+    /// writes the name of the path, and the error of a module that starts with no statement
+    /// has a fix that writes it. In a script, the error of a `MODULE` statement has help that
+    /// names the file of that module, when the host gave the modules root.
+    fn module_statement(&self, path: &str, file: &File, diagnostics: &mut Vec<Diagnostic>) {
+        let written =
+            |names: &[String]| (names.iter().map(|name| quote(name)).collect::<Vec<_>>()).join(".");
+        let file_of = |names: &[String]| {
+            let root = self.modules_root.as_ref()?;
+            Some(format!("{root}/{}.av.sql", names.join("/")))
+        };
+        let FileRole::Module { names } = &file.role else {
+            let text = file.document.text();
+            for diagnostic in diagnostics.iter_mut().filter(|diagnostic| {
+                diagnostic.code == Some(Code::Syntax(DiagnosticCode::Unsupported))
+                    && text[diagnostic.range].eq_ignore_ascii_case("MODULE")
+            }) {
+                // The parser of a module reads the path that the statement names.
+                let rest = &text[usize::from(diagnostic.range.start())..];
+                let module = avenger_sql_syntax::parse_module(rest).module();
+                let stated = (module.and_then(|module| module.module_stmt()))
+                    .and_then(|stmt| stmt.path())
+                    .and_then(|path| path.names());
+                let place = stated.and_then(|stated| Some((written(&stated), file_of(&stated)?)));
+                if let Some((module, file)) = place {
+                    diagnostic.help = Some(format!(
+                        "In this project, the module {module} is the file '{file}'"
+                    ));
+                }
+            }
+            return;
+        };
+        let name = written(names);
+        let module = ast::Module::cast(file.document.root());
+        let Some(stated) =
+            (module.and_then(|module| module.module_stmt())).and_then(|stmt| stmt.path())
+        else {
+            let missing = diagnostics.iter_mut().find(|diagnostic| {
+                diagnostic.source == Source::Syntax
+                    && diagnostic.message.starts_with("expected `MODULE`,")
+            });
+            if let Some(diagnostic) = missing {
+                diagnostic.help = Some(format!(
+                    "A file under the modules root is a module, which starts with its name, `MODULE {name};`"
+                ));
+                diagnostic.fixes = vec![Fix {
+                    label: format!("Start the module with MODULE {name}"),
+                    edits: vec![TextEdit::new(
+                        TextRange::empty(Offset::from(0)),
+                        format!("MODULE {name};\n"),
+                    )],
+                }];
+            }
+            return;
+        };
+        let Some(other) = stated.names().filter(|other| !same_path(other, names)) else {
+            return;
+        };
+        let range = stated.syntax().text_range();
+        let moved = file_of(&other).map_or(String::new(), |file| {
+            format!(", or move the file to '{file}'")
+        });
+        diagnostics.push(Diagnostic {
+            range,
+            message: format!(
+                "The file '{path}' is the module {name}, and its MODULE statement names {}",
+                written(&other)
+            ),
+            help: Some(format!(
+                "A module's name is the path of its file under the modules root: write `MODULE {name};`{moved}"
+            )),
+            severity: Severity::Error,
+            source: Source::Project,
+            code: None,
+            fixes: vec![Fix {
+                label: format!("Name the module {name}"),
+                edits: vec![TextEdit::new(range, name.clone())],
+            }],
+        });
     }
 
     /// An error at each read in `document`, the file at `path`, of a table or a schema that
@@ -844,6 +939,10 @@ impl Project {
         );
         let project = match &self.name {
             Some(name) => project.with_name(name.clone()),
+            None => project,
+        };
+        let project = match &self.modules_root {
+            Some(root) => project.with_modules_root(root.clone()),
             None => project,
         };
         project

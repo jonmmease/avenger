@@ -1,4 +1,4 @@
-SCRIPT@0..2195
+SCRIPT@0..2129
   WHITESPACE@0..1 "\n"
   IMPORT_STMT@1..34
     IMPORT_KW@1..7 "IMPORT"
@@ -103,7 +103,7 @@ SCRIPT@0..2195
         WORD@187..194 "staging"
   SEMICOLON@194..195 ";"
   WHITESPACE@195..196 "\n"
-  CREATE_EXTERNAL_TABLE_STMT@196..320
+  CREATE_EXTERNAL_TABLE_STMT@196..309
     CREATE_KW@196..202 "CREATE"
     WHITESPACE@202..203 " "
     EXTERNAL_KW@203..211 "EXTERNAL"
@@ -117,7 +117,7 @@ SCRIPT@0..2195
       NAME_REF@226..232
         WORD@226..232 "orders"
     WHITESPACE@232..237 "\n    "
-    OPTIONS@237..320
+    OPTIONS@237..309
       OPTIONS_KW@237..244 "OPTIONS"
       WHITESPACE@244..245 " "
       L_PAREN@245..246 "("
@@ -131,953 +131,953 @@ SCRIPT@0..2195
           STRING@255..260 "'CSV'"
       COMMA@260..261 ","
       WHITESPACE@261..262 " "
-      OPTION_ENTRY@262..296
+      OPTION_ENTRY@262..285
         NAME@262..266
           WORD@262..266 "uris"
         WHITESPACE@266..267 " "
         EQ@267..268 "="
         WHITESPACE@268..269 " "
-        ARRAY_EXPR@269..296
+        ARRAY_EXPR@269..285
           L_BRACK@269..270 "["
-          LITERAL@270..295
-            STRING@270..295 "'data/files/orders/*. ..."
-          R_BRACK@295..296 "]"
-      COMMA@296..297 ","
-      WHITESPACE@297..298 " "
-      OPTION_ENTRY@298..319
-        NAME@298..315
-          WORD@298..315 "skip_leading_rows"
-        WHITESPACE@315..316 " "
-        EQ@316..317 "="
-        WHITESPACE@317..318 " "
-        LITERAL@318..319
-          INTEGER@318..319 "1"
-      R_PAREN@319..320 ")"
-  SEMICOLON@320..321 ";"
-  WHITESPACE@321..322 "\n"
-  CREATE_EXTERNAL_TABLE_STMT@322..524
-    CREATE_KW@322..328 "CREATE"
-    WHITESPACE@328..329 " "
-    TEMP_KW@329..333 "TEMP"
-    WHITESPACE@333..334 " "
-    EXTERNAL_KW@334..342 "EXTERNAL"
-    WHITESPACE@342..343 " "
-    TABLE_KW@343..348 "TABLE"
-    WHITESPACE@348..349 " "
-    IF_KW@349..351 "IF"
+          LITERAL@270..284
+            STRING@270..284 "'orders/*.csv'"
+          R_BRACK@284..285 "]"
+      COMMA@285..286 ","
+      WHITESPACE@286..287 " "
+      OPTION_ENTRY@287..308
+        NAME@287..304
+          WORD@287..304 "skip_leading_rows"
+        WHITESPACE@304..305 " "
+        EQ@305..306 "="
+        WHITESPACE@306..307 " "
+        LITERAL@307..308
+          INTEGER@307..308 "1"
+      R_PAREN@308..309 ")"
+  SEMICOLON@309..310 ";"
+  WHITESPACE@310..311 "\n"
+  CREATE_EXTERNAL_TABLE_STMT@311..502
+    CREATE_KW@311..317 "CREATE"
+    WHITESPACE@317..318 " "
+    TEMP_KW@318..322 "TEMP"
+    WHITESPACE@322..323 " "
+    EXTERNAL_KW@323..331 "EXTERNAL"
+    WHITESPACE@331..332 " "
+    TABLE_KW@332..337 "TABLE"
+    WHITESPACE@337..338 " "
+    IF_KW@338..340 "IF"
+    WHITESPACE@340..341 " "
+    NOT_KW@341..344 "NOT"
+    WHITESPACE@344..345 " "
+    EXISTS_KW@345..351 "EXISTS"
     WHITESPACE@351..352 " "
-    NOT_KW@352..355 "NOT"
-    WHITESPACE@355..356 " "
-    EXISTS_KW@356..362 "EXISTS"
+    PATH@352..362
+      NAME_REF@352..362
+        WORD@352..362 "raw_events"
     WHITESPACE@362..363 " "
-    PATH@363..373
-      NAME_REF@363..373
-        WORD@363..373 "raw_events"
-    WHITESPACE@373..374 " "
-    COLUMN_LIST@374..406
-      L_PAREN@374..375 "("
-      COLUMN_DEF@375..392
-        NAME@375..377
-          WORD@375..377 "id"
-        WHITESPACE@377..378 " "
-        NAMED_TYPE@378..383
-          NAME_REF@378..383
-            WORD@378..383 "INT64"
-        WHITESPACE@383..384 " "
-        NOT_KW@384..387 "NOT"
+    COLUMN_LIST@363..395
+      L_PAREN@363..364 "("
+      COLUMN_DEF@364..381
+        NAME@364..366
+          WORD@364..366 "id"
+        WHITESPACE@366..367 " "
+        NAMED_TYPE@367..372
+          NAME_REF@367..372
+            WORD@367..372 "INT64"
+        WHITESPACE@372..373 " "
+        NOT_KW@373..376 "NOT"
+        WHITESPACE@376..377 " "
+        NULL_KW@377..381 "NULL"
+      COMMA@381..382 ","
+      WHITESPACE@382..383 " "
+      COLUMN_DEF@383..394
+        NAME@383..387
+          WORD@383..387 "kind"
         WHITESPACE@387..388 " "
-        NULL_KW@388..392 "NULL"
-      COMMA@392..393 ","
-      WHITESPACE@393..394 " "
-      COLUMN_DEF@394..405
-        NAME@394..398
-          WORD@394..398 "kind"
-        WHITESPACE@398..399 " "
-        NAMED_TYPE@399..405
-          NAME_REF@399..405
-            WORD@399..405 "STRING"
-      R_PAREN@405..406 ")"
-    WHITESPACE@406..411 "\n    "
-    PARTITION_COLUMNS@411..460
-      WITH_KW@411..415 "WITH"
-      WHITESPACE@415..416 " "
-      PARTITION_KW@416..425 "PARTITION"
-      WHITESPACE@425..426 " "
-      COLUMNS_KW@426..433 "COLUMNS"
-      WHITESPACE@433..434 " "
-      COLUMN_LIST@434..460
-        L_PAREN@434..435 "("
-        COLUMN_DEF@435..445
-          NAME@435..439
-            WORD@435..439 "year"
-          WHITESPACE@439..440 " "
-          NAMED_TYPE@440..445
-            NAME_REF@440..445
-              WORD@440..445 "INT64"
-        COMMA@445..446 ","
-        WHITESPACE@446..447 " "
-        COLUMN_DEF@447..459
-          NAME@447..452
-            WORD@447..452 "month"
-          WHITESPACE@452..453 " "
-          NAMED_TYPE@453..459
-            NAME_REF@453..459
-              WORD@453..459 "STRING"
-        R_PAREN@459..460 ")"
-    WHITESPACE@460..465 "\n    "
-    OPTIONS@465..524
-      OPTIONS_KW@465..472 "OPTIONS"
-      WHITESPACE@472..473 " "
-      L_PAREN@473..474 "("
-      OPTION_ENTRY@474..492
-        NAME@474..480
-          WORD@474..480 "format"
-        WHITESPACE@480..481 " "
-        EQ@481..482 "="
-        WHITESPACE@482..483 " "
-        LITERAL@483..492
-          STRING@483..492 "'PARQUET'"
-      COMMA@492..493 ","
-      WHITESPACE@493..494 " "
-      OPTION_ENTRY@494..523
-        NAME@494..498
-          WORD@494..498 "uris"
-        WHITESPACE@498..499 " "
-        EQ@499..500 "="
-        WHITESPACE@500..501 " "
-        ARRAY_EXPR@501..523
-          L_BRACK@501..502 "["
-          LITERAL@502..522
-            STRING@502..522 "'data/files/events/'"
-          R_BRACK@522..523 "]"
-      R_PAREN@523..524 ")"
-  SEMICOLON@524..525 ";"
-  WHITESPACE@525..526 "\n"
-  CREATE_EXTERNAL_TABLE_STMT@526..666
-    CREATE_KW@526..532 "CREATE"
-    WHITESPACE@532..533 " "
-    OR_KW@533..535 "OR"
-    WHITESPACE@535..536 " "
-    REPLACE_KW@536..543 "REPLACE"
-    WHITESPACE@543..544 " "
-    TEMPORARY_KW@544..553 "TEMPORARY"
-    WHITESPACE@553..554 " "
-    EXTERNAL_KW@554..562 "EXTERNAL"
-    WHITESPACE@562..563 " "
-    TABLE_KW@563..568 "TABLE"
-    WHITESPACE@568..569 " "
-    PATH@569..573
-      NAME_REF@569..573
-        WORD@569..573 "logs"
-    WHITESPACE@573..578 "\n    "
-    PARTITION_COLUMNS@578..600
-      WITH_KW@578..582 "WITH"
-      WHITESPACE@582..583 " "
-      PARTITION_KW@583..592 "PARTITION"
-      WHITESPACE@592..593 " "
-      COLUMNS_KW@593..600 "COLUMNS"
-    WHITESPACE@600..605 "\n    "
-    OPTIONS@605..666
-      OPTIONS_KW@605..612 "OPTIONS"
-      WHITESPACE@612..613 " "
-      L_PAREN@613..614 "("
-      OPTION_ENTRY@614..629
-        NAME@614..620
-          WORD@614..620 "format"
-        WHITESPACE@620..621 " "
-        EQ@621..622 "="
-        WHITESPACE@622..623 " "
-        LITERAL@623..629
-          STRING@623..629 "'JSON'"
-      COMMA@629..630 ","
-      WHITESPACE@630..631 " "
-      OPTION_ENTRY@631..664
-        NAME@631..635
-          WORD@631..635 "uris"
-        WHITESPACE@635..636 " "
-        EQ@636..637 "="
-        WHITESPACE@637..638 " "
-        ARRAY_EXPR@638..664
-          L_BRACK@638..639 "["
-          LITERAL@639..663
-            STRING@639..663 "'data/files/logs/*.json'"
-          R_BRACK@663..664 "]"
-      COMMA@664..665 ","
-      R_PAREN@665..666 ")"
-  SEMICOLON@666..667 ";"
-  WHITESPACE@667..668 "\n"
-  LOAD_DATA_STMT@668..754
-    LOAD_KW@668..672 "LOAD"
-    WHITESPACE@672..673 " "
-    DATA_KW@673..677 "DATA"
-    WHITESPACE@677..678 " "
-    OVERWRITE_KW@678..687 "OVERWRITE"
-    WHITESPACE@687..688 " "
-    PATH@688..693
-      NAME_REF@688..693
-        WORD@688..693 "sales"
-    WHITESPACE@693..694 " "
-    FROM_FILES@694..754
-      FROM_KW@694..698 "FROM"
-      WHITESPACE@698..699 " "
-      FILES_KW@699..704 "FILES"
-      WHITESPACE@704..705 " "
-      L_PAREN@705..706 "("
-      OPTION_ENTRY@706..720
-        NAME@706..712
-          WORD@706..712 "format"
-        WHITESPACE@712..713 " "
-        EQ@713..714 "="
-        WHITESPACE@714..715 " "
-        LITERAL@715..720
-          STRING@715..720 "'CSV'"
-      COMMA@720..721 ","
-      WHITESPACE@721..722 " "
-      OPTION_ENTRY@722..753
-        NAME@722..726
-          WORD@722..726 "uris"
-        WHITESPACE@726..727 " "
-        EQ@727..728 "="
-        WHITESPACE@728..729 " "
-        ARRAY_EXPR@729..753
-          L_BRACK@729..730 "["
-          LITERAL@730..752
-            STRING@730..752 "'data/files/sales.csv'"
-          R_BRACK@752..753 "]"
-      R_PAREN@753..754 ")"
-  SEMICOLON@754..755 ";"
-  WHITESPACE@755..756 "\n"
-  LOAD_DATA_STMT@756..994
-    LOAD_KW@756..760 "LOAD"
-    WHITESPACE@760..761 " "
-    DATA_KW@761..765 "DATA"
-    WHITESPACE@765..766 " "
-    INTO_KW@766..770 "INTO"
-    WHITESPACE@770..771 " "
-    TEMP_KW@771..775 "TEMP"
-    WHITESPACE@775..776 " "
-    TABLE_KW@776..781 "TABLE"
-    WHITESPACE@781..782 " "
-    PATH@782..795
-      NAME_REF@782..789
-        WORD@782..789 "staging"
-      DOT@789..790 "."
-      NAME_REF@790..795
-        WORD@790..795 "rates"
-    WHITESPACE@795..796 " "
-    COLUMN_LIST@796..820
-      L_PAREN@796..797 "("
-      COLUMN_DEF@797..805
-        NAME@797..800
-          WORD@797..800 "day"
-        WHITESPACE@800..801 " "
-        NAMED_TYPE@801..805
-          NAME_REF@801..805
-            WORD@801..805 "DATE"
-      COMMA@805..806 ","
-      WHITESPACE@806..807 " "
-      COLUMN_DEF@807..819
-        NAME@807..811
-          WORD@807..811 "rate"
-        WHITESPACE@811..812 " "
-        NAMED_TYPE@812..819
-          NAME_REF@812..819
-            WORD@812..819 "FLOAT64"
-      R_PAREN@819..820 ")"
-    WHITESPACE@820..825 "\n    "
-    OPTIONS@825..862
-      OPTIONS_KW@825..832 "OPTIONS"
-      WHITESPACE@832..833 " "
-      L_PAREN@833..834 "("
-      OPTION_ENTRY@834..861
-        NAME@834..845
-          WORD@834..845 "description"
-        WHITESPACE@845..846 " "
-        EQ@846..847 "="
-        WHITESPACE@847..848 " "
-        LITERAL@848..861
-          STRING@848..861 "'daily rates'"
-      R_PAREN@861..862 ")"
-    WHITESPACE@862..867 "\n    "
-    FROM_FILES@867..951
-      FROM_KW@867..871 "FROM"
-      WHITESPACE@871..872 " "
-      FILES_KW@872..877 "FILES"
-      WHITESPACE@877..878 " "
-      L_PAREN@878..879 "("
-      OPTION_ENTRY@879..893
-        NAME@879..885
-          WORD@879..885 "format"
-        WHITESPACE@885..886 " "
-        EQ@886..887 "="
-        WHITESPACE@887..888 " "
-        LITERAL@888..893
-          STRING@888..893 "'CSV'"
-      COMMA@893..894 ","
-      WHITESPACE@894..895 " "
-      OPTION_ENTRY@895..926
-        NAME@895..899
-          WORD@895..899 "uris"
-        WHITESPACE@899..900 " "
-        EQ@900..901 "="
-        WHITESPACE@901..902 " "
-        ARRAY_EXPR@902..926
-          L_BRACK@902..903 "["
-          LITERAL@903..925
-            STRING@903..925 "'data/files/rates.csv'"
-          R_BRACK@925..926 "]"
-      COMMA@926..927 ","
-      WHITESPACE@927..928 " "
-      OPTION_ENTRY@928..949
-        NAME@928..945
-          WORD@928..945 "skip_leading_rows"
-        WHITESPACE@945..946 " "
-        EQ@946..947 "="
-        WHITESPACE@947..948 " "
-        LITERAL@948..949
-          INTEGER@948..949 "1"
-      COMMA@949..950 ","
-      R_PAREN@950..951 ")"
-    WHITESPACE@951..956 "\n    "
-    PARTITION_COLUMNS@956..994
-      WITH_KW@956..960 "WITH"
-      WHITESPACE@960..961 " "
-      PARTITION_KW@961..970 "PARTITION"
-      WHITESPACE@970..971 " "
-      COLUMNS_KW@971..978 "COLUMNS"
-      WHITESPACE@978..979 " "
-      COLUMN_LIST@979..994
-        L_PAREN@979..980 "("
-        COLUMN_DEF@980..993
-          NAME@980..986
-            WORD@980..986 "region"
-          WHITESPACE@986..987 " "
-          NAMED_TYPE@987..993
-            NAME_REF@987..993
-              WORD@987..993 "STRING"
-        R_PAREN@993..994 ")"
-  SEMICOLON@994..995 ";"
-  WHITESPACE@995..996 "\n"
-  LOAD_DATA_STMT@996..1108
-    LOAD_KW@996..1000 "LOAD"
-    WHITESPACE@1000..1001 " "
-    DATA_KW@1001..1005 "DATA"
-    WHITESPACE@1005..1006 " "
-    INTO_KW@1006..1010 "INTO"
-    WHITESPACE@1010..1011 " "
-    TEMPORARY_KW@1011..1020 "TEMPORARY"
-    WHITESPACE@1020..1021 " "
-    TABLE_KW@1021..1026 "TABLE"
-    WHITESPACE@1026..1027 " "
-    PATH@1027..1031
-      NAME_REF@1027..1031
-        WORD@1027..1031 "more"
-    WHITESPACE@1031..1032 " "
-    FROM_FILES@1032..1081
-      FROM_KW@1032..1036 "FROM"
-      WHITESPACE@1036..1037 " "
-      FILES_KW@1037..1042 "FILES"
-      WHITESPACE@1042..1043 " "
-      L_PAREN@1043..1044 "("
-      OPTION_ENTRY@1044..1060
-        NAME@1044..1050
-          WORD@1044..1050 "format"
-        WHITESPACE@1050..1051 " "
-        EQ@1051..1052 "="
-        WHITESPACE@1052..1053 " "
-        LITERAL@1053..1060
-          STRING@1053..1060 "'ARROW'"
-      COMMA@1060..1061 ","
-      WHITESPACE@1061..1062 " "
-      OPTION_ENTRY@1062..1080
-        NAME@1062..1066
-          WORD@1062..1066 "uris"
-        WHITESPACE@1066..1067 " "
-        EQ@1067..1068 "="
-        WHITESPACE@1068..1069 " "
-        ARRAY_EXPR@1069..1080
-          L_BRACK@1069..1070 "["
-          LITERAL@1070..1079
-            STRING@1070..1079 "'a.arrow'"
-          R_BRACK@1079..1080 "]"
-      R_PAREN@1080..1081 ")"
-    WHITESPACE@1081..1086 "\n    "
-    PARTITION_COLUMNS@1086..1108
-      WITH_KW@1086..1090 "WITH"
-      WHITESPACE@1090..1091 " "
-      PARTITION_KW@1091..1100 "PARTITION"
-      WHITESPACE@1100..1101 " "
-      COLUMNS_KW@1101..1108 "COLUMNS"
-  SEMICOLON@1108..1109 ";"
-  WHITESPACE@1109..1110 "\n"
-  LOAD_DATA_STMT@1110..1178
-    LOAD_KW@1110..1114 "LOAD"
-    WHITESPACE@1114..1115 " "
-    DATA_KW@1115..1119 "DATA"
-    WHITESPACE@1119..1120 " "
-    INTO_KW@1120..1124 "INTO"
-    WHITESPACE@1124..1125 " "
-    PATH@1125..1129
-      NAME_REF@1125..1129
-        WORD@1125..1129 "temp"
-    WHITESPACE@1129..1130 " "
-    FROM_FILES@1130..1178
-      FROM_KW@1130..1134 "FROM"
-      WHITESPACE@1134..1135 " "
-      FILES_KW@1135..1140 "FILES"
-      WHITESPACE@1140..1141 " "
-      L_PAREN@1141..1142 "("
-      OPTION_ENTRY@1142..1156
-        NAME@1142..1148
-          WORD@1142..1148 "format"
-        WHITESPACE@1148..1149 " "
-        EQ@1149..1150 "="
-        WHITESPACE@1150..1151 " "
-        LITERAL@1151..1156
-          STRING@1151..1156 "'CSV'"
-      COMMA@1156..1157 ","
-      WHITESPACE@1157..1158 " "
-      OPTION_ENTRY@1158..1177
-        NAME@1158..1162
-          WORD@1158..1162 "uris"
-        WHITESPACE@1162..1163 " "
-        EQ@1163..1164 "="
-        WHITESPACE@1164..1165 " "
-        ARRAY_EXPR@1165..1177
-          L_BRACK@1165..1166 "["
-          LITERAL@1166..1176
-            STRING@1166..1176 "'temp.csv'"
-          R_BRACK@1176..1177 "]"
-      R_PAREN@1177..1178 ")"
-  SEMICOLON@1178..1179 ";"
-  WHITESPACE@1179..1180 "\n"
-  CREATE_VIEW_STMT@1180..1308
-    CREATE_KW@1180..1186 "CREATE"
-    WHITESPACE@1186..1187 " "
-    VIEW_KW@1187..1191 "VIEW"
-    WHITESPACE@1191..1192 " "
-    PATH@1192..1206
-      NAME_REF@1192..1199
-        WORD@1192..1199 "finance"
-      DOT@1199..1200 "."
-      NAME_REF@1200..1206
-        WORD@1200..1206 "recent"
-    WHITESPACE@1206..1207 " "
-    OPTIONS@1207..1246
-      OPTIONS_KW@1207..1214 "OPTIONS"
-      WHITESPACE@1214..1215 " "
-      L_PAREN@1215..1216 "("
-      OPTION_ENTRY@1216..1245
-        NAME@1216..1227
-          WORD@1216..1227 "description"
-        WHITESPACE@1227..1228 " "
-        EQ@1228..1229 "="
-        WHITESPACE@1229..1230 " "
-        LITERAL@1230..1245
-          STRING@1230..1245 "'the last week'"
-      R_PAREN@1245..1246 ")"
-    WHITESPACE@1246..1251 "\n    "
-    AS_KW@1251..1253 "AS"
-    WHITESPACE@1253..1254 " "
-    QUERY@1254..1308
-      PAREN_QUERY@1254..1308
-        L_PAREN@1254..1255 "("
-        QUERY@1255..1307
-          FROM_CLAUSE@1255..1274
-            FROM_KW@1255..1259 "FROM"
-            WHITESPACE@1259..1260 " "
-            TABLE_SOURCE@1260..1274
-              PATH@1260..1274
-                NAME_REF@1260..1267
-                  WORD@1260..1267 "finance"
-                DOT@1267..1268 "."
-                NAME_REF@1268..1274
-                  WORD@1268..1274 "orders"
-          WHITESPACE@1274..1275 " "
-          PIPE_WHERE@1275..1307
-            PIPE@1275..1277 "|>"
-            WHITESPACE@1277..1278 " "
-            WHERE_KW@1278..1283 "WHERE"
-            WHITESPACE@1283..1284 " "
-            BIN_EXPR@1284..1307
-              PATH_EXPR@1284..1287
-                PATH@1284..1287
-                  NAME_REF@1284..1287
-                    WORD@1284..1287 "day"
-              WHITESPACE@1287..1288 " "
-              GT@1288..1289 ">"
-              WHITESPACE@1289..1290 " "
-              TYPED_LITERAL@1290..1307
-                DATE_KW@1290..1294 "DATE"
-                WHITESPACE@1294..1295 " "
-                STRING@1295..1307 "'2025-01-01'"
-        R_PAREN@1307..1308 ")"
-  SEMICOLON@1308..1309 ";"
-  WHITESPACE@1309..1310 "\n"
-  CREATE_VIEW_STMT@1310..1401
-    CREATE_KW@1310..1316 "CREATE"
-    WHITESPACE@1316..1317 " "
-    TEMP_KW@1317..1321 "TEMP"
-    WHITESPACE@1321..1322 " "
-    VIEW_KW@1322..1326 "VIEW"
-    WHITESPACE@1326..1327 " "
-    IF_KW@1327..1329 "IF"
-    WHITESPACE@1329..1330 " "
-    NOT_KW@1330..1333 "NOT"
-    WHITESPACE@1333..1334 " "
-    EXISTS_KW@1334..1340 "EXISTS"
-    WHITESPACE@1340..1341 " "
-    PATH@1341..1346
-      NAME_REF@1341..1346
-        WORD@1341..1346 "kinds"
-    WHITESPACE@1346..1347 " "
-    AS_KW@1347..1349 "AS"
-    WHITESPACE@1349..1350 " "
-    QUERY@1350..1401
-      FROM_CLAUSE@1350..1365
-        FROM_KW@1350..1354 "FROM"
-        WHITESPACE@1354..1355 " "
-        TABLE_SOURCE@1355..1365
-          PATH@1355..1365
-            NAME_REF@1355..1365
-              WORD@1355..1365 "raw_events"
-      WHITESPACE@1365..1366 " "
-      PIPE_AGGREGATE@1366..1401
-        PIPE@1366..1368 "|>"
-        WHITESPACE@1368..1369 " "
-        AGGREGATE_KW@1369..1378 "AGGREGATE"
-        WHITESPACE@1378..1379 " "
-        AGGREGATE_ITEM@1379..1387
-          CALL_EXPR@1379..1387
-            PATH@1379..1384
-              NAME_REF@1379..1384
-                WORD@1379..1384 "COUNT"
-            ARG_LIST@1384..1387
-              L_PAREN@1384..1385 "("
-              STAR_ARG@1385..1386
-                STAR@1385..1386 "*"
-              R_PAREN@1386..1387 ")"
-        WHITESPACE@1387..1388 " "
-        GROUP_BY@1388..1401
-          GROUP_KW@1388..1393 "GROUP"
-          WHITESPACE@1393..1394 " "
-          BY_KW@1394..1396 "BY"
-          WHITESPACE@1396..1397 " "
-          GROUP_ITEM@1397..1401
-            PATH_EXPR@1397..1401
-              PATH@1397..1401
-                NAME_REF@1397..1401
-                  WORD@1397..1401 "kind"
-  SEMICOLON@1401..1402 ";"
-  WHITESPACE@1402..1403 "\n"
-  CREATE_VIEW_STMT@1403..1515
-    CREATE_KW@1403..1409 "CREATE"
-    WHITESPACE@1409..1410 " "
-    TEMP_KW@1410..1414 "TEMP"
-    WHITESPACE@1414..1415 " "
-    RECURSIVE_KW@1415..1424 "RECURSIVE"
-    WHITESPACE@1424..1425 " "
-    VIEW_KW@1425..1429 "VIEW"
-    WHITESPACE@1429..1430 " "
-    IF_KW@1430..1432 "IF"
-    WHITESPACE@1432..1433 " "
-    NOT_KW@1433..1436 "NOT"
-    WHITESPACE@1436..1437 " "
-    EXISTS_KW@1437..1443 "EXISTS"
-    WHITESPACE@1443..1444 " "
-    PATH@1444..1449
-      NAME_REF@1444..1449
-        WORD@1444..1449 "reach"
-    WHITESPACE@1449..1454 "\n    "
-    AS_KW@1454..1456 "AS"
-    WHITESPACE@1456..1457 " "
-    QUERY@1457..1515
-      FROM_CLAUSE@1457..1472
-        FROM_KW@1457..1461 "FROM"
-        WHITESPACE@1461..1462 " "
-        TABLE_SOURCE@1462..1472
-          PATH@1462..1472
-            NAME_REF@1462..1472
-              WORD@1462..1472 "raw_events"
-      WHITESPACE@1472..1473 " "
-      PIPE_SET_OPERATION@1473..1515
-        PIPE@1473..1475 "|>"
-        WHITESPACE@1475..1476 " "
-        UNION_KW@1476..1481 "UNION"
-        WHITESPACE@1481..1482 " "
-        ALL_KW@1482..1485 "ALL"
-        WHITESPACE@1485..1486 " "
-        PAREN_QUERY@1486..1515
-          L_PAREN@1486..1487 "("
-          QUERY@1487..1514
-            FROM_CLAUSE@1487..1497
-              FROM_KW@1487..1491 "FROM"
-              WHITESPACE@1491..1492 " "
-              TABLE_SOURCE@1492..1497
-                PATH@1492..1497
-                  NAME_REF@1492..1497
-                    WORD@1492..1497 "reach"
-            WHITESPACE@1497..1498 " "
-            PIPE_WHERE@1498..1514
-              PIPE@1498..1500 "|>"
-              WHITESPACE@1500..1501 " "
-              WHERE_KW@1501..1506 "WHERE"
-              WHITESPACE@1506..1507 " "
-              BIN_EXPR@1507..1514
-                PATH_EXPR@1507..1509
-                  PATH@1507..1509
-                    NAME_REF@1507..1509
-                      WORD@1507..1509 "id"
-                WHITESPACE@1509..1510 " "
-                LT@1510..1511 "<"
-                WHITESPACE@1511..1512 " "
-                LITERAL@1512..1514
-                  INTEGER@1512..1514 "10"
-          R_PAREN@1514..1515 ")"
-  SEMICOLON@1515..1516 ";"
-  WHITESPACE@1516..1517 "\n"
-  CREATE_TABLE_STMT@1517..1612
-    CREATE_KW@1517..1523 "CREATE"
-    WHITESPACE@1523..1524 " "
-    TABLE_KW@1524..1529 "TABLE"
-    WHITESPACE@1529..1530 " "
-    PATH@1530..1536
-      NAME_REF@1530..1536
-        WORD@1530..1536 "events"
-    WHITESPACE@1536..1537 " "
-    AS_KW@1537..1539 "AS"
-    WHITESPACE@1539..1540 " "
-    QUERY@1540..1612
-      PAREN_QUERY@1540..1612
-        L_PAREN@1540..1541 "("
-        QUERY@1541..1611
-          FROM_CLAUSE@1541..1556
-            FROM_KW@1541..1545 "FROM"
-            WHITESPACE@1545..1546 " "
-            TABLE_SOURCE@1546..1556
-              PATH@1546..1556
-                NAME_REF@1546..1556
-                  WORD@1546..1556 "raw_events"
-          WHITESPACE@1556..1557 " "
-          PIPE_WHERE@1557..1582
-            PIPE@1557..1559 "|>"
-            WHITESPACE@1559..1560 " "
-            WHERE_KW@1560..1565 "WHERE"
-            WHITESPACE@1565..1566 " "
-            IS_EXPR@1566..1582
-              PATH_EXPR@1566..1570
-                PATH@1566..1570
-                  NAME_REF@1566..1570
-                    WORD@1566..1570 "kind"
-              WHITESPACE@1570..1571 " "
-              IS_KW@1571..1573 "IS"
-              WHITESPACE@1573..1574 " "
-              NOT_KW@1574..1577 "NOT"
-              WHITESPACE@1577..1578 " "
-              NULL_KW@1578..1582 "NULL"
-          WHITESPACE@1582..1583 " "
-          PIPE_EXTEND@1583..1611
-            PIPE@1583..1585 "|>"
-            WHITESPACE@1585..1586 " "
-            EXTEND_KW@1586..1592 "EXTEND"
-            WHITESPACE@1592..1593 " "
-            SELECT_ITEM@1593..1611
-              CALL_EXPR@1593..1606
-                PATH@1593..1600
-                  NAME_REF@1593..1600
-                    WORD@1593..1600 "cleaned"
-                ARG_LIST@1600..1606
-                  L_PAREN@1600..1601 "("
-                  ARG@1601..1605
-                    PATH_EXPR@1601..1605
-                      PATH@1601..1605
-                        NAME_REF@1601..1605
-                          WORD@1601..1605 "kind"
-                  R_PAREN@1605..1606 ")"
-              WHITESPACE@1606..1607 " "
-              ALIAS@1607..1611
-                AS_KW@1607..1609 "AS"
-                WHITESPACE@1609..1610 " "
-                NAME@1610..1611
-                  WORD@1610..1611 "k"
-        R_PAREN@1611..1612 ")"
-  SEMICOLON@1612..1613 ";"
-  WHITESPACE@1613..1614 "\n"
-  CREATE_TABLE_STMT@1614..1738
-    CREATE_KW@1614..1620 "CREATE"
-    WHITESPACE@1620..1621 " "
-    OR_KW@1621..1623 "OR"
-    WHITESPACE@1623..1624 " "
-    REPLACE_KW@1624..1631 "REPLACE"
-    WHITESPACE@1631..1632 " "
-    TEMP_KW@1632..1636 "TEMP"
-    WHITESPACE@1636..1637 " "
-    TABLE_KW@1637..1642 "TABLE"
-    WHITESPACE@1642..1643 " "
-    PATH@1643..1649
-      NAME_REF@1643..1649
-        WORD@1643..1649 "totals"
-    WHITESPACE@1649..1650 " "
-    COLUMN_LIST@1650..1659
-      L_PAREN@1650..1651 "("
-      COLUMN_DEF@1651..1658
-        NAME@1651..1652
-          WORD@1651..1652 "n"
-        WHITESPACE@1652..1653 " "
-        NAMED_TYPE@1653..1658
-          NAME_REF@1653..1658
-            WORD@1653..1658 "INT64"
-      R_PAREN@1658..1659 ")"
-    WHITESPACE@1659..1660 " "
-    OPTIONS@1660..1692
-      OPTIONS_KW@1660..1667 "OPTIONS"
-      WHITESPACE@1667..1668 " "
-      L_PAREN@1668..1669 "("
-      OPTION_ENTRY@1669..1691
-        NAME@1669..1680
-          WORD@1669..1680 "description"
-        WHITESPACE@1680..1681 " "
-        EQ@1681..1682 "="
-        WHITESPACE@1682..1683 " "
-        LITERAL@1683..1691
-          STRING@1683..1691 "'counts'"
-      R_PAREN@1691..1692 ")"
-    WHITESPACE@1692..1697 "\n    "
-    AS_KW@1697..1699 "AS"
-    WHITESPACE@1699..1700 " "
-    QUERY@1700..1738
-      FROM_CLAUSE@1700..1711
-        FROM_KW@1700..1704 "FROM"
-        WHITESPACE@1704..1705 " "
-        TABLE_SOURCE@1705..1711
-          PATH@1705..1711
-            NAME_REF@1705..1711
-              WORD@1705..1711 "events"
-      WHITESPACE@1711..1712 " "
-      PIPE_AGGREGATE@1712..1738
-        PIPE@1712..1714 "|>"
-        WHITESPACE@1714..1715 " "
-        AGGREGATE_KW@1715..1724 "AGGREGATE"
-        WHITESPACE@1724..1725 " "
-        AGGREGATE_ITEM@1725..1738
-          CALL_EXPR@1725..1733
-            PATH@1725..1730
-              NAME_REF@1725..1730
-                WORD@1725..1730 "COUNT"
-            ARG_LIST@1730..1733
-              L_PAREN@1730..1731 "("
-              STAR_ARG@1731..1732
-                STAR@1731..1732 "*"
-              R_PAREN@1732..1733 ")"
-          WHITESPACE@1733..1734 " "
-          ALIAS@1734..1738
-            AS_KW@1734..1736 "AS"
-            WHITESPACE@1736..1737 " "
-            NAME@1737..1738
-              WORD@1737..1738 "n"
-  SEMICOLON@1738..1739 ";"
-  WHITESPACE@1739..1740 "\n"
-  LOAD_DATA_STMT@1740..1907
-    LOAD_KW@1740..1744 "LOAD"
-    WHITESPACE@1744..1745 " "
-    DATA_KW@1745..1749 "DATA"
-    WHITESPACE@1749..1750 " "
-    OVERWRITE_KW@1750..1759 "OVERWRITE"
-    WHITESPACE@1759..1760 " "
-    PATH@1760..1768
-      NAME_REF@1760..1768
-        WORD@1760..1768 "carriers"
-    WHITESPACE@1768..1769 " "
-    COLUMN_LIST@1769..1839
-      L_PAREN@1769..1770 "("
-      COLUMN_DEF@1770..1825
-        NAME@1770..1774
-          WORD@1770..1774 "code"
-        WHITESPACE@1774..1775 " "
-        NAMED_TYPE@1775..1781
-          NAME_REF@1775..1781
-            WORD@1775..1781 "STRING"
-        WHITESPACE@1781..1782 " "
-        NOT_KW@1782..1785 "NOT"
-        WHITESPACE@1785..1786 " "
-        NULL_KW@1786..1790 "NULL"
-        WHITESPACE@1790..1791 " "
-        OPTIONS@1791..1825
-          OPTIONS_KW@1791..1798 "OPTIONS"
-          WHITESPACE@1798..1799 " "
-          L_PAREN@1799..1800 "("
-          OPTION_ENTRY@1800..1824
-            NAME@1800..1811
-              WORD@1800..1811 "description"
-            WHITESPACE@1811..1812 " "
-            EQ@1812..1813 "="
-            WHITESPACE@1813..1814 " "
-            LITERAL@1814..1824
-              STRING@1814..1824 "'the code'"
-          R_PAREN@1824..1825 ")"
-      COMMA@1825..1826 ","
-      WHITESPACE@1826..1827 " "
-      COLUMN_DEF@1827..1838
-        NAME@1827..1831
-          WORD@1827..1831 "name"
-        WHITESPACE@1831..1832 " "
-        NAMED_TYPE@1832..1838
-          NAME_REF@1832..1838
-            WORD@1832..1838 "STRING"
-      R_PAREN@1838..1839 ")"
-    WHITESPACE@1839..1844 "\n    "
-    FROM_FILES@1844..1907
-      FROM_KW@1844..1848 "FROM"
-      WHITESPACE@1848..1849 " "
-      FILES_KW@1849..1854 "FILES"
-      WHITESPACE@1854..1855 " "
-      L_PAREN@1855..1856 "("
-      OPTION_ENTRY@1856..1870
-        NAME@1856..1862
-          WORD@1856..1862 "format"
-        WHITESPACE@1862..1863 " "
-        EQ@1863..1864 "="
-        WHITESPACE@1864..1865 " "
-        LITERAL@1865..1870
-          STRING@1865..1870 "'CSV'"
-      COMMA@1870..1871 ","
-      WHITESPACE@1871..1872 " "
-      OPTION_ENTRY@1872..1906
-        NAME@1872..1876
-          WORD@1872..1876 "uris"
-        WHITESPACE@1876..1877 " "
-        EQ@1877..1878 "="
-        WHITESPACE@1878..1879 " "
-        ARRAY_EXPR@1879..1906
-          L_BRACK@1879..1880 "["
-          LITERAL@1880..1905
-            STRING@1880..1905 "'data/files/carriers. ..."
-          R_BRACK@1905..1906 "]"
-      R_PAREN@1906..1907 ")"
-  SEMICOLON@1907..1908 ";"
-  WHITESPACE@1908..1909 "\n"
-  ALTER_TABLE_STMT@1909..1999
-    ALTER_KW@1909..1914 "ALTER"
-    WHITESPACE@1914..1915 " "
-    TABLE_KW@1915..1920 "TABLE"
-    WHITESPACE@1920..1921 " "
-    PATH@1921..1926
-      NAME_REF@1921..1926
-        WORD@1921..1926 "sales"
-    WHITESPACE@1926..1927 " "
-    ALTER_COLUMN@1927..1999
-      ALTER_KW@1927..1932 "ALTER"
-      WHITESPACE@1932..1933 " "
-      COLUMN_KW@1933..1939 "COLUMN"
-      WHITESPACE@1939..1940 " "
-      NAME_REF@1940..1946
-        WORD@1940..1946 "amount"
-      WHITESPACE@1946..1947 " "
-      SET_KW@1947..1950 "SET"
-      WHITESPACE@1950..1951 " "
-      OPTIONS@1951..1999
-        OPTIONS_KW@1951..1958 "OPTIONS"
-        WHITESPACE@1958..1959 " "
-        L_PAREN@1959..1960 "("
-        OPTION_ENTRY@1960..1998
-          NAME@1960..1971
-            WORD@1960..1971 "description"
-          WHITESPACE@1971..1972 " "
-          EQ@1972..1973 "="
-          WHITESPACE@1973..1974 " "
-          LITERAL@1974..1998
-            STRING@1974..1998 "'the amount, in dollars'"
-        R_PAREN@1998..1999 ")"
-  SEMICOLON@1999..2000 ";"
-  WHITESPACE@2000..2001 "\n"
-  ALTER_TABLE_STMT@2001..2121
-    ALTER_KW@2001..2006 "ALTER"
-    WHITESPACE@2006..2007 " "
-    TABLE_KW@2007..2012 "TABLE"
-    WHITESPACE@2012..2013 " "
-    PATH@2013..2027
-      NAME_REF@2013..2020
-        WORD@2013..2020 "finance"
-      DOT@2020..2021 "."
-      NAME_REF@2021..2027
-        WORD@2021..2027 "orders"
-    WHITESPACE@2027..2028 " "
-    ALTER_COLUMN@2028..2082
-      ALTER_KW@2028..2033 "ALTER"
-      WHITESPACE@2033..2034 " "
-      COLUMN_KW@2034..2040 "COLUMN"
+        NAMED_TYPE@388..394
+          NAME_REF@388..394
+            WORD@388..394 "STRING"
+      R_PAREN@394..395 ")"
+    WHITESPACE@395..400 "\n    "
+    PARTITION_COLUMNS@400..449
+      WITH_KW@400..404 "WITH"
+      WHITESPACE@404..405 " "
+      PARTITION_KW@405..414 "PARTITION"
+      WHITESPACE@414..415 " "
+      COLUMNS_KW@415..422 "COLUMNS"
+      WHITESPACE@422..423 " "
+      COLUMN_LIST@423..449
+        L_PAREN@423..424 "("
+        COLUMN_DEF@424..434
+          NAME@424..428
+            WORD@424..428 "year"
+          WHITESPACE@428..429 " "
+          NAMED_TYPE@429..434
+            NAME_REF@429..434
+              WORD@429..434 "INT64"
+        COMMA@434..435 ","
+        WHITESPACE@435..436 " "
+        COLUMN_DEF@436..448
+          NAME@436..441
+            WORD@436..441 "month"
+          WHITESPACE@441..442 " "
+          NAMED_TYPE@442..448
+            NAME_REF@442..448
+              WORD@442..448 "STRING"
+        R_PAREN@448..449 ")"
+    WHITESPACE@449..454 "\n    "
+    OPTIONS@454..502
+      OPTIONS_KW@454..461 "OPTIONS"
+      WHITESPACE@461..462 " "
+      L_PAREN@462..463 "("
+      OPTION_ENTRY@463..481
+        NAME@463..469
+          WORD@463..469 "format"
+        WHITESPACE@469..470 " "
+        EQ@470..471 "="
+        WHITESPACE@471..472 " "
+        LITERAL@472..481
+          STRING@472..481 "'PARQUET'"
+      COMMA@481..482 ","
+      WHITESPACE@482..483 " "
+      OPTION_ENTRY@483..501
+        NAME@483..487
+          WORD@483..487 "uris"
+        WHITESPACE@487..488 " "
+        EQ@488..489 "="
+        WHITESPACE@489..490 " "
+        ARRAY_EXPR@490..501
+          L_BRACK@490..491 "["
+          LITERAL@491..500
+            STRING@491..500 "'events/'"
+          R_BRACK@500..501 "]"
+      R_PAREN@501..502 ")"
+  SEMICOLON@502..503 ";"
+  WHITESPACE@503..504 "\n"
+  CREATE_EXTERNAL_TABLE_STMT@504..633
+    CREATE_KW@504..510 "CREATE"
+    WHITESPACE@510..511 " "
+    OR_KW@511..513 "OR"
+    WHITESPACE@513..514 " "
+    REPLACE_KW@514..521 "REPLACE"
+    WHITESPACE@521..522 " "
+    TEMPORARY_KW@522..531 "TEMPORARY"
+    WHITESPACE@531..532 " "
+    EXTERNAL_KW@532..540 "EXTERNAL"
+    WHITESPACE@540..541 " "
+    TABLE_KW@541..546 "TABLE"
+    WHITESPACE@546..547 " "
+    PATH@547..551
+      NAME_REF@547..551
+        WORD@547..551 "logs"
+    WHITESPACE@551..556 "\n    "
+    PARTITION_COLUMNS@556..578
+      WITH_KW@556..560 "WITH"
+      WHITESPACE@560..561 " "
+      PARTITION_KW@561..570 "PARTITION"
+      WHITESPACE@570..571 " "
+      COLUMNS_KW@571..578 "COLUMNS"
+    WHITESPACE@578..583 "\n    "
+    OPTIONS@583..633
+      OPTIONS_KW@583..590 "OPTIONS"
+      WHITESPACE@590..591 " "
+      L_PAREN@591..592 "("
+      OPTION_ENTRY@592..607
+        NAME@592..598
+          WORD@592..598 "format"
+        WHITESPACE@598..599 " "
+        EQ@599..600 "="
+        WHITESPACE@600..601 " "
+        LITERAL@601..607
+          STRING@601..607 "'JSON'"
+      COMMA@607..608 ","
+      WHITESPACE@608..609 " "
+      OPTION_ENTRY@609..631
+        NAME@609..613
+          WORD@609..613 "uris"
+        WHITESPACE@613..614 " "
+        EQ@614..615 "="
+        WHITESPACE@615..616 " "
+        ARRAY_EXPR@616..631
+          L_BRACK@616..617 "["
+          LITERAL@617..630
+            STRING@617..630 "'logs/*.json'"
+          R_BRACK@630..631 "]"
+      COMMA@631..632 ","
+      R_PAREN@632..633 ")"
+  SEMICOLON@633..634 ";"
+  WHITESPACE@634..635 "\n"
+  LOAD_DATA_STMT@635..710
+    LOAD_KW@635..639 "LOAD"
+    WHITESPACE@639..640 " "
+    DATA_KW@640..644 "DATA"
+    WHITESPACE@644..645 " "
+    OVERWRITE_KW@645..654 "OVERWRITE"
+    WHITESPACE@654..655 " "
+    PATH@655..660
+      NAME_REF@655..660
+        WORD@655..660 "sales"
+    WHITESPACE@660..661 " "
+    FROM_FILES@661..710
+      FROM_KW@661..665 "FROM"
+      WHITESPACE@665..666 " "
+      FILES_KW@666..671 "FILES"
+      WHITESPACE@671..672 " "
+      L_PAREN@672..673 "("
+      OPTION_ENTRY@673..687
+        NAME@673..679
+          WORD@673..679 "format"
+        WHITESPACE@679..680 " "
+        EQ@680..681 "="
+        WHITESPACE@681..682 " "
+        LITERAL@682..687
+          STRING@682..687 "'CSV'"
+      COMMA@687..688 ","
+      WHITESPACE@688..689 " "
+      OPTION_ENTRY@689..709
+        NAME@689..693
+          WORD@689..693 "uris"
+        WHITESPACE@693..694 " "
+        EQ@694..695 "="
+        WHITESPACE@695..696 " "
+        ARRAY_EXPR@696..709
+          L_BRACK@696..697 "["
+          LITERAL@697..708
+            STRING@697..708 "'sales.csv'"
+          R_BRACK@708..709 "]"
+      R_PAREN@709..710 ")"
+  SEMICOLON@710..711 ";"
+  WHITESPACE@711..712 "\n"
+  LOAD_DATA_STMT@712..939
+    LOAD_KW@712..716 "LOAD"
+    WHITESPACE@716..717 " "
+    DATA_KW@717..721 "DATA"
+    WHITESPACE@721..722 " "
+    INTO_KW@722..726 "INTO"
+    WHITESPACE@726..727 " "
+    TEMP_KW@727..731 "TEMP"
+    WHITESPACE@731..732 " "
+    TABLE_KW@732..737 "TABLE"
+    WHITESPACE@737..738 " "
+    PATH@738..751
+      NAME_REF@738..745
+        WORD@738..745 "staging"
+      DOT@745..746 "."
+      NAME_REF@746..751
+        WORD@746..751 "rates"
+    WHITESPACE@751..752 " "
+    COLUMN_LIST@752..776
+      L_PAREN@752..753 "("
+      COLUMN_DEF@753..761
+        NAME@753..756
+          WORD@753..756 "day"
+        WHITESPACE@756..757 " "
+        NAMED_TYPE@757..761
+          NAME_REF@757..761
+            WORD@757..761 "DATE"
+      COMMA@761..762 ","
+      WHITESPACE@762..763 " "
+      COLUMN_DEF@763..775
+        NAME@763..767
+          WORD@763..767 "rate"
+        WHITESPACE@767..768 " "
+        NAMED_TYPE@768..775
+          NAME_REF@768..775
+            WORD@768..775 "FLOAT64"
+      R_PAREN@775..776 ")"
+    WHITESPACE@776..781 "\n    "
+    OPTIONS@781..818
+      OPTIONS_KW@781..788 "OPTIONS"
+      WHITESPACE@788..789 " "
+      L_PAREN@789..790 "("
+      OPTION_ENTRY@790..817
+        NAME@790..801
+          WORD@790..801 "description"
+        WHITESPACE@801..802 " "
+        EQ@802..803 "="
+        WHITESPACE@803..804 " "
+        LITERAL@804..817
+          STRING@804..817 "'daily rates'"
+      R_PAREN@817..818 ")"
+    WHITESPACE@818..823 "\n    "
+    FROM_FILES@823..896
+      FROM_KW@823..827 "FROM"
+      WHITESPACE@827..828 " "
+      FILES_KW@828..833 "FILES"
+      WHITESPACE@833..834 " "
+      L_PAREN@834..835 "("
+      OPTION_ENTRY@835..849
+        NAME@835..841
+          WORD@835..841 "format"
+        WHITESPACE@841..842 " "
+        EQ@842..843 "="
+        WHITESPACE@843..844 " "
+        LITERAL@844..849
+          STRING@844..849 "'CSV'"
+      COMMA@849..850 ","
+      WHITESPACE@850..851 " "
+      OPTION_ENTRY@851..871
+        NAME@851..855
+          WORD@851..855 "uris"
+        WHITESPACE@855..856 " "
+        EQ@856..857 "="
+        WHITESPACE@857..858 " "
+        ARRAY_EXPR@858..871
+          L_BRACK@858..859 "["
+          LITERAL@859..870
+            STRING@859..870 "'rates.csv'"
+          R_BRACK@870..871 "]"
+      COMMA@871..872 ","
+      WHITESPACE@872..873 " "
+      OPTION_ENTRY@873..894
+        NAME@873..890
+          WORD@873..890 "skip_leading_rows"
+        WHITESPACE@890..891 " "
+        EQ@891..892 "="
+        WHITESPACE@892..893 " "
+        LITERAL@893..894
+          INTEGER@893..894 "1"
+      COMMA@894..895 ","
+      R_PAREN@895..896 ")"
+    WHITESPACE@896..901 "\n    "
+    PARTITION_COLUMNS@901..939
+      WITH_KW@901..905 "WITH"
+      WHITESPACE@905..906 " "
+      PARTITION_KW@906..915 "PARTITION"
+      WHITESPACE@915..916 " "
+      COLUMNS_KW@916..923 "COLUMNS"
+      WHITESPACE@923..924 " "
+      COLUMN_LIST@924..939
+        L_PAREN@924..925 "("
+        COLUMN_DEF@925..938
+          NAME@925..931
+            WORD@925..931 "region"
+          WHITESPACE@931..932 " "
+          NAMED_TYPE@932..938
+            NAME_REF@932..938
+              WORD@932..938 "STRING"
+        R_PAREN@938..939 ")"
+  SEMICOLON@939..940 ";"
+  WHITESPACE@940..941 "\n"
+  LOAD_DATA_STMT@941..1053
+    LOAD_KW@941..945 "LOAD"
+    WHITESPACE@945..946 " "
+    DATA_KW@946..950 "DATA"
+    WHITESPACE@950..951 " "
+    INTO_KW@951..955 "INTO"
+    WHITESPACE@955..956 " "
+    TEMPORARY_KW@956..965 "TEMPORARY"
+    WHITESPACE@965..966 " "
+    TABLE_KW@966..971 "TABLE"
+    WHITESPACE@971..972 " "
+    PATH@972..976
+      NAME_REF@972..976
+        WORD@972..976 "more"
+    WHITESPACE@976..977 " "
+    FROM_FILES@977..1026
+      FROM_KW@977..981 "FROM"
+      WHITESPACE@981..982 " "
+      FILES_KW@982..987 "FILES"
+      WHITESPACE@987..988 " "
+      L_PAREN@988..989 "("
+      OPTION_ENTRY@989..1005
+        NAME@989..995
+          WORD@989..995 "format"
+        WHITESPACE@995..996 " "
+        EQ@996..997 "="
+        WHITESPACE@997..998 " "
+        LITERAL@998..1005
+          STRING@998..1005 "'ARROW'"
+      COMMA@1005..1006 ","
+      WHITESPACE@1006..1007 " "
+      OPTION_ENTRY@1007..1025
+        NAME@1007..1011
+          WORD@1007..1011 "uris"
+        WHITESPACE@1011..1012 " "
+        EQ@1012..1013 "="
+        WHITESPACE@1013..1014 " "
+        ARRAY_EXPR@1014..1025
+          L_BRACK@1014..1015 "["
+          LITERAL@1015..1024
+            STRING@1015..1024 "'a.arrow'"
+          R_BRACK@1024..1025 "]"
+      R_PAREN@1025..1026 ")"
+    WHITESPACE@1026..1031 "\n    "
+    PARTITION_COLUMNS@1031..1053
+      WITH_KW@1031..1035 "WITH"
+      WHITESPACE@1035..1036 " "
+      PARTITION_KW@1036..1045 "PARTITION"
+      WHITESPACE@1045..1046 " "
+      COLUMNS_KW@1046..1053 "COLUMNS"
+  SEMICOLON@1053..1054 ";"
+  WHITESPACE@1054..1055 "\n"
+  LOAD_DATA_STMT@1055..1123
+    LOAD_KW@1055..1059 "LOAD"
+    WHITESPACE@1059..1060 " "
+    DATA_KW@1060..1064 "DATA"
+    WHITESPACE@1064..1065 " "
+    INTO_KW@1065..1069 "INTO"
+    WHITESPACE@1069..1070 " "
+    PATH@1070..1074
+      NAME_REF@1070..1074
+        WORD@1070..1074 "temp"
+    WHITESPACE@1074..1075 " "
+    FROM_FILES@1075..1123
+      FROM_KW@1075..1079 "FROM"
+      WHITESPACE@1079..1080 " "
+      FILES_KW@1080..1085 "FILES"
+      WHITESPACE@1085..1086 " "
+      L_PAREN@1086..1087 "("
+      OPTION_ENTRY@1087..1101
+        NAME@1087..1093
+          WORD@1087..1093 "format"
+        WHITESPACE@1093..1094 " "
+        EQ@1094..1095 "="
+        WHITESPACE@1095..1096 " "
+        LITERAL@1096..1101
+          STRING@1096..1101 "'CSV'"
+      COMMA@1101..1102 ","
+      WHITESPACE@1102..1103 " "
+      OPTION_ENTRY@1103..1122
+        NAME@1103..1107
+          WORD@1103..1107 "uris"
+        WHITESPACE@1107..1108 " "
+        EQ@1108..1109 "="
+        WHITESPACE@1109..1110 " "
+        ARRAY_EXPR@1110..1122
+          L_BRACK@1110..1111 "["
+          LITERAL@1111..1121
+            STRING@1111..1121 "'temp.csv'"
+          R_BRACK@1121..1122 "]"
+      R_PAREN@1122..1123 ")"
+  SEMICOLON@1123..1124 ";"
+  WHITESPACE@1124..1125 "\n"
+  CREATE_VIEW_STMT@1125..1253
+    CREATE_KW@1125..1131 "CREATE"
+    WHITESPACE@1131..1132 " "
+    VIEW_KW@1132..1136 "VIEW"
+    WHITESPACE@1136..1137 " "
+    PATH@1137..1151
+      NAME_REF@1137..1144
+        WORD@1137..1144 "finance"
+      DOT@1144..1145 "."
+      NAME_REF@1145..1151
+        WORD@1145..1151 "recent"
+    WHITESPACE@1151..1152 " "
+    OPTIONS@1152..1191
+      OPTIONS_KW@1152..1159 "OPTIONS"
+      WHITESPACE@1159..1160 " "
+      L_PAREN@1160..1161 "("
+      OPTION_ENTRY@1161..1190
+        NAME@1161..1172
+          WORD@1161..1172 "description"
+        WHITESPACE@1172..1173 " "
+        EQ@1173..1174 "="
+        WHITESPACE@1174..1175 " "
+        LITERAL@1175..1190
+          STRING@1175..1190 "'the last week'"
+      R_PAREN@1190..1191 ")"
+    WHITESPACE@1191..1196 "\n    "
+    AS_KW@1196..1198 "AS"
+    WHITESPACE@1198..1199 " "
+    QUERY@1199..1253
+      PAREN_QUERY@1199..1253
+        L_PAREN@1199..1200 "("
+        QUERY@1200..1252
+          FROM_CLAUSE@1200..1219
+            FROM_KW@1200..1204 "FROM"
+            WHITESPACE@1204..1205 " "
+            TABLE_SOURCE@1205..1219
+              PATH@1205..1219
+                NAME_REF@1205..1212
+                  WORD@1205..1212 "finance"
+                DOT@1212..1213 "."
+                NAME_REF@1213..1219
+                  WORD@1213..1219 "orders"
+          WHITESPACE@1219..1220 " "
+          PIPE_WHERE@1220..1252
+            PIPE@1220..1222 "|>"
+            WHITESPACE@1222..1223 " "
+            WHERE_KW@1223..1228 "WHERE"
+            WHITESPACE@1228..1229 " "
+            BIN_EXPR@1229..1252
+              PATH_EXPR@1229..1232
+                PATH@1229..1232
+                  NAME_REF@1229..1232
+                    WORD@1229..1232 "day"
+              WHITESPACE@1232..1233 " "
+              GT@1233..1234 ">"
+              WHITESPACE@1234..1235 " "
+              TYPED_LITERAL@1235..1252
+                DATE_KW@1235..1239 "DATE"
+                WHITESPACE@1239..1240 " "
+                STRING@1240..1252 "'2025-01-01'"
+        R_PAREN@1252..1253 ")"
+  SEMICOLON@1253..1254 ";"
+  WHITESPACE@1254..1255 "\n"
+  CREATE_VIEW_STMT@1255..1346
+    CREATE_KW@1255..1261 "CREATE"
+    WHITESPACE@1261..1262 " "
+    TEMP_KW@1262..1266 "TEMP"
+    WHITESPACE@1266..1267 " "
+    VIEW_KW@1267..1271 "VIEW"
+    WHITESPACE@1271..1272 " "
+    IF_KW@1272..1274 "IF"
+    WHITESPACE@1274..1275 " "
+    NOT_KW@1275..1278 "NOT"
+    WHITESPACE@1278..1279 " "
+    EXISTS_KW@1279..1285 "EXISTS"
+    WHITESPACE@1285..1286 " "
+    PATH@1286..1291
+      NAME_REF@1286..1291
+        WORD@1286..1291 "kinds"
+    WHITESPACE@1291..1292 " "
+    AS_KW@1292..1294 "AS"
+    WHITESPACE@1294..1295 " "
+    QUERY@1295..1346
+      FROM_CLAUSE@1295..1310
+        FROM_KW@1295..1299 "FROM"
+        WHITESPACE@1299..1300 " "
+        TABLE_SOURCE@1300..1310
+          PATH@1300..1310
+            NAME_REF@1300..1310
+              WORD@1300..1310 "raw_events"
+      WHITESPACE@1310..1311 " "
+      PIPE_AGGREGATE@1311..1346
+        PIPE@1311..1313 "|>"
+        WHITESPACE@1313..1314 " "
+        AGGREGATE_KW@1314..1323 "AGGREGATE"
+        WHITESPACE@1323..1324 " "
+        AGGREGATE_ITEM@1324..1332
+          CALL_EXPR@1324..1332
+            PATH@1324..1329
+              NAME_REF@1324..1329
+                WORD@1324..1329 "COUNT"
+            ARG_LIST@1329..1332
+              L_PAREN@1329..1330 "("
+              STAR_ARG@1330..1331
+                STAR@1330..1331 "*"
+              R_PAREN@1331..1332 ")"
+        WHITESPACE@1332..1333 " "
+        GROUP_BY@1333..1346
+          GROUP_KW@1333..1338 "GROUP"
+          WHITESPACE@1338..1339 " "
+          BY_KW@1339..1341 "BY"
+          WHITESPACE@1341..1342 " "
+          GROUP_ITEM@1342..1346
+            PATH_EXPR@1342..1346
+              PATH@1342..1346
+                NAME_REF@1342..1346
+                  WORD@1342..1346 "kind"
+  SEMICOLON@1346..1347 ";"
+  WHITESPACE@1347..1348 "\n"
+  CREATE_VIEW_STMT@1348..1460
+    CREATE_KW@1348..1354 "CREATE"
+    WHITESPACE@1354..1355 " "
+    TEMP_KW@1355..1359 "TEMP"
+    WHITESPACE@1359..1360 " "
+    RECURSIVE_KW@1360..1369 "RECURSIVE"
+    WHITESPACE@1369..1370 " "
+    VIEW_KW@1370..1374 "VIEW"
+    WHITESPACE@1374..1375 " "
+    IF_KW@1375..1377 "IF"
+    WHITESPACE@1377..1378 " "
+    NOT_KW@1378..1381 "NOT"
+    WHITESPACE@1381..1382 " "
+    EXISTS_KW@1382..1388 "EXISTS"
+    WHITESPACE@1388..1389 " "
+    PATH@1389..1394
+      NAME_REF@1389..1394
+        WORD@1389..1394 "reach"
+    WHITESPACE@1394..1399 "\n    "
+    AS_KW@1399..1401 "AS"
+    WHITESPACE@1401..1402 " "
+    QUERY@1402..1460
+      FROM_CLAUSE@1402..1417
+        FROM_KW@1402..1406 "FROM"
+        WHITESPACE@1406..1407 " "
+        TABLE_SOURCE@1407..1417
+          PATH@1407..1417
+            NAME_REF@1407..1417
+              WORD@1407..1417 "raw_events"
+      WHITESPACE@1417..1418 " "
+      PIPE_SET_OPERATION@1418..1460
+        PIPE@1418..1420 "|>"
+        WHITESPACE@1420..1421 " "
+        UNION_KW@1421..1426 "UNION"
+        WHITESPACE@1426..1427 " "
+        ALL_KW@1427..1430 "ALL"
+        WHITESPACE@1430..1431 " "
+        PAREN_QUERY@1431..1460
+          L_PAREN@1431..1432 "("
+          QUERY@1432..1459
+            FROM_CLAUSE@1432..1442
+              FROM_KW@1432..1436 "FROM"
+              WHITESPACE@1436..1437 " "
+              TABLE_SOURCE@1437..1442
+                PATH@1437..1442
+                  NAME_REF@1437..1442
+                    WORD@1437..1442 "reach"
+            WHITESPACE@1442..1443 " "
+            PIPE_WHERE@1443..1459
+              PIPE@1443..1445 "|>"
+              WHITESPACE@1445..1446 " "
+              WHERE_KW@1446..1451 "WHERE"
+              WHITESPACE@1451..1452 " "
+              BIN_EXPR@1452..1459
+                PATH_EXPR@1452..1454
+                  PATH@1452..1454
+                    NAME_REF@1452..1454
+                      WORD@1452..1454 "id"
+                WHITESPACE@1454..1455 " "
+                LT@1455..1456 "<"
+                WHITESPACE@1456..1457 " "
+                LITERAL@1457..1459
+                  INTEGER@1457..1459 "10"
+          R_PAREN@1459..1460 ")"
+  SEMICOLON@1460..1461 ";"
+  WHITESPACE@1461..1462 "\n"
+  CREATE_TABLE_STMT@1462..1557
+    CREATE_KW@1462..1468 "CREATE"
+    WHITESPACE@1468..1469 " "
+    TABLE_KW@1469..1474 "TABLE"
+    WHITESPACE@1474..1475 " "
+    PATH@1475..1481
+      NAME_REF@1475..1481
+        WORD@1475..1481 "events"
+    WHITESPACE@1481..1482 " "
+    AS_KW@1482..1484 "AS"
+    WHITESPACE@1484..1485 " "
+    QUERY@1485..1557
+      PAREN_QUERY@1485..1557
+        L_PAREN@1485..1486 "("
+        QUERY@1486..1556
+          FROM_CLAUSE@1486..1501
+            FROM_KW@1486..1490 "FROM"
+            WHITESPACE@1490..1491 " "
+            TABLE_SOURCE@1491..1501
+              PATH@1491..1501
+                NAME_REF@1491..1501
+                  WORD@1491..1501 "raw_events"
+          WHITESPACE@1501..1502 " "
+          PIPE_WHERE@1502..1527
+            PIPE@1502..1504 "|>"
+            WHITESPACE@1504..1505 " "
+            WHERE_KW@1505..1510 "WHERE"
+            WHITESPACE@1510..1511 " "
+            IS_EXPR@1511..1527
+              PATH_EXPR@1511..1515
+                PATH@1511..1515
+                  NAME_REF@1511..1515
+                    WORD@1511..1515 "kind"
+              WHITESPACE@1515..1516 " "
+              IS_KW@1516..1518 "IS"
+              WHITESPACE@1518..1519 " "
+              NOT_KW@1519..1522 "NOT"
+              WHITESPACE@1522..1523 " "
+              NULL_KW@1523..1527 "NULL"
+          WHITESPACE@1527..1528 " "
+          PIPE_EXTEND@1528..1556
+            PIPE@1528..1530 "|>"
+            WHITESPACE@1530..1531 " "
+            EXTEND_KW@1531..1537 "EXTEND"
+            WHITESPACE@1537..1538 " "
+            SELECT_ITEM@1538..1556
+              CALL_EXPR@1538..1551
+                PATH@1538..1545
+                  NAME_REF@1538..1545
+                    WORD@1538..1545 "cleaned"
+                ARG_LIST@1545..1551
+                  L_PAREN@1545..1546 "("
+                  ARG@1546..1550
+                    PATH_EXPR@1546..1550
+                      PATH@1546..1550
+                        NAME_REF@1546..1550
+                          WORD@1546..1550 "kind"
+                  R_PAREN@1550..1551 ")"
+              WHITESPACE@1551..1552 " "
+              ALIAS@1552..1556
+                AS_KW@1552..1554 "AS"
+                WHITESPACE@1554..1555 " "
+                NAME@1555..1556
+                  WORD@1555..1556 "k"
+        R_PAREN@1556..1557 ")"
+  SEMICOLON@1557..1558 ";"
+  WHITESPACE@1558..1559 "\n"
+  CREATE_TABLE_STMT@1559..1683
+    CREATE_KW@1559..1565 "CREATE"
+    WHITESPACE@1565..1566 " "
+    OR_KW@1566..1568 "OR"
+    WHITESPACE@1568..1569 " "
+    REPLACE_KW@1569..1576 "REPLACE"
+    WHITESPACE@1576..1577 " "
+    TEMP_KW@1577..1581 "TEMP"
+    WHITESPACE@1581..1582 " "
+    TABLE_KW@1582..1587 "TABLE"
+    WHITESPACE@1587..1588 " "
+    PATH@1588..1594
+      NAME_REF@1588..1594
+        WORD@1588..1594 "totals"
+    WHITESPACE@1594..1595 " "
+    COLUMN_LIST@1595..1604
+      L_PAREN@1595..1596 "("
+      COLUMN_DEF@1596..1603
+        NAME@1596..1597
+          WORD@1596..1597 "n"
+        WHITESPACE@1597..1598 " "
+        NAMED_TYPE@1598..1603
+          NAME_REF@1598..1603
+            WORD@1598..1603 "INT64"
+      R_PAREN@1603..1604 ")"
+    WHITESPACE@1604..1605 " "
+    OPTIONS@1605..1637
+      OPTIONS_KW@1605..1612 "OPTIONS"
+      WHITESPACE@1612..1613 " "
+      L_PAREN@1613..1614 "("
+      OPTION_ENTRY@1614..1636
+        NAME@1614..1625
+          WORD@1614..1625 "description"
+        WHITESPACE@1625..1626 " "
+        EQ@1626..1627 "="
+        WHITESPACE@1627..1628 " "
+        LITERAL@1628..1636
+          STRING@1628..1636 "'counts'"
+      R_PAREN@1636..1637 ")"
+    WHITESPACE@1637..1642 "\n    "
+    AS_KW@1642..1644 "AS"
+    WHITESPACE@1644..1645 " "
+    QUERY@1645..1683
+      FROM_CLAUSE@1645..1656
+        FROM_KW@1645..1649 "FROM"
+        WHITESPACE@1649..1650 " "
+        TABLE_SOURCE@1650..1656
+          PATH@1650..1656
+            NAME_REF@1650..1656
+              WORD@1650..1656 "events"
+      WHITESPACE@1656..1657 " "
+      PIPE_AGGREGATE@1657..1683
+        PIPE@1657..1659 "|>"
+        WHITESPACE@1659..1660 " "
+        AGGREGATE_KW@1660..1669 "AGGREGATE"
+        WHITESPACE@1669..1670 " "
+        AGGREGATE_ITEM@1670..1683
+          CALL_EXPR@1670..1678
+            PATH@1670..1675
+              NAME_REF@1670..1675
+                WORD@1670..1675 "COUNT"
+            ARG_LIST@1675..1678
+              L_PAREN@1675..1676 "("
+              STAR_ARG@1676..1677
+                STAR@1676..1677 "*"
+              R_PAREN@1677..1678 ")"
+          WHITESPACE@1678..1679 " "
+          ALIAS@1679..1683
+            AS_KW@1679..1681 "AS"
+            WHITESPACE@1681..1682 " "
+            NAME@1682..1683
+              WORD@1682..1683 "n"
+  SEMICOLON@1683..1684 ";"
+  WHITESPACE@1684..1685 "\n"
+  LOAD_DATA_STMT@1685..1841
+    LOAD_KW@1685..1689 "LOAD"
+    WHITESPACE@1689..1690 " "
+    DATA_KW@1690..1694 "DATA"
+    WHITESPACE@1694..1695 " "
+    OVERWRITE_KW@1695..1704 "OVERWRITE"
+    WHITESPACE@1704..1705 " "
+    PATH@1705..1713
+      NAME_REF@1705..1713
+        WORD@1705..1713 "carriers"
+    WHITESPACE@1713..1714 " "
+    COLUMN_LIST@1714..1784
+      L_PAREN@1714..1715 "("
+      COLUMN_DEF@1715..1770
+        NAME@1715..1719
+          WORD@1715..1719 "code"
+        WHITESPACE@1719..1720 " "
+        NAMED_TYPE@1720..1726
+          NAME_REF@1720..1726
+            WORD@1720..1726 "STRING"
+        WHITESPACE@1726..1727 " "
+        NOT_KW@1727..1730 "NOT"
+        WHITESPACE@1730..1731 " "
+        NULL_KW@1731..1735 "NULL"
+        WHITESPACE@1735..1736 " "
+        OPTIONS@1736..1770
+          OPTIONS_KW@1736..1743 "OPTIONS"
+          WHITESPACE@1743..1744 " "
+          L_PAREN@1744..1745 "("
+          OPTION_ENTRY@1745..1769
+            NAME@1745..1756
+              WORD@1745..1756 "description"
+            WHITESPACE@1756..1757 " "
+            EQ@1757..1758 "="
+            WHITESPACE@1758..1759 " "
+            LITERAL@1759..1769
+              STRING@1759..1769 "'the code'"
+          R_PAREN@1769..1770 ")"
+      COMMA@1770..1771 ","
+      WHITESPACE@1771..1772 " "
+      COLUMN_DEF@1772..1783
+        NAME@1772..1776
+          WORD@1772..1776 "name"
+        WHITESPACE@1776..1777 " "
+        NAMED_TYPE@1777..1783
+          NAME_REF@1777..1783
+            WORD@1777..1783 "STRING"
+      R_PAREN@1783..1784 ")"
+    WHITESPACE@1784..1789 "\n    "
+    FROM_FILES@1789..1841
+      FROM_KW@1789..1793 "FROM"
+      WHITESPACE@1793..1794 " "
+      FILES_KW@1794..1799 "FILES"
+      WHITESPACE@1799..1800 " "
+      L_PAREN@1800..1801 "("
+      OPTION_ENTRY@1801..1815
+        NAME@1801..1807
+          WORD@1801..1807 "format"
+        WHITESPACE@1807..1808 " "
+        EQ@1808..1809 "="
+        WHITESPACE@1809..1810 " "
+        LITERAL@1810..1815
+          STRING@1810..1815 "'CSV'"
+      COMMA@1815..1816 ","
+      WHITESPACE@1816..1817 " "
+      OPTION_ENTRY@1817..1840
+        NAME@1817..1821
+          WORD@1817..1821 "uris"
+        WHITESPACE@1821..1822 " "
+        EQ@1822..1823 "="
+        WHITESPACE@1823..1824 " "
+        ARRAY_EXPR@1824..1840
+          L_BRACK@1824..1825 "["
+          LITERAL@1825..1839
+            STRING@1825..1839 "'carriers.csv'"
+          R_BRACK@1839..1840 "]"
+      R_PAREN@1840..1841 ")"
+  SEMICOLON@1841..1842 ";"
+  WHITESPACE@1842..1843 "\n"
+  ALTER_TABLE_STMT@1843..1933
+    ALTER_KW@1843..1848 "ALTER"
+    WHITESPACE@1848..1849 " "
+    TABLE_KW@1849..1854 "TABLE"
+    WHITESPACE@1854..1855 " "
+    PATH@1855..1860
+      NAME_REF@1855..1860
+        WORD@1855..1860 "sales"
+    WHITESPACE@1860..1861 " "
+    ALTER_COLUMN@1861..1933
+      ALTER_KW@1861..1866 "ALTER"
+      WHITESPACE@1866..1867 " "
+      COLUMN_KW@1867..1873 "COLUMN"
+      WHITESPACE@1873..1874 " "
+      NAME_REF@1874..1880
+        WORD@1874..1880 "amount"
+      WHITESPACE@1880..1881 " "
+      SET_KW@1881..1884 "SET"
+      WHITESPACE@1884..1885 " "
+      OPTIONS@1885..1933
+        OPTIONS_KW@1885..1892 "OPTIONS"
+        WHITESPACE@1892..1893 " "
+        L_PAREN@1893..1894 "("
+        OPTION_ENTRY@1894..1932
+          NAME@1894..1905
+            WORD@1894..1905 "description"
+          WHITESPACE@1905..1906 " "
+          EQ@1906..1907 "="
+          WHITESPACE@1907..1908 " "
+          LITERAL@1908..1932
+            STRING@1908..1932 "'the amount, in dollars'"
+        R_PAREN@1932..1933 ")"
+  SEMICOLON@1933..1934 ";"
+  WHITESPACE@1934..1935 "\n"
+  ALTER_TABLE_STMT@1935..2055
+    ALTER_KW@1935..1940 "ALTER"
+    WHITESPACE@1940..1941 " "
+    TABLE_KW@1941..1946 "TABLE"
+    WHITESPACE@1946..1947 " "
+    PATH@1947..1961
+      NAME_REF@1947..1954
+        WORD@1947..1954 "finance"
+      DOT@1954..1955 "."
+      NAME_REF@1955..1961
+        WORD@1955..1961 "orders"
+    WHITESPACE@1961..1962 " "
+    ALTER_COLUMN@1962..2016
+      ALTER_KW@1962..1967 "ALTER"
+      WHITESPACE@1967..1968 " "
+      COLUMN_KW@1968..1974 "COLUMN"
+      WHITESPACE@1974..1975 " "
+      NAME_REF@1975..1978
+        WORD@1975..1978 "day"
+      WHITESPACE@1978..1979 " "
+      SET_KW@1979..1982 "SET"
+      WHITESPACE@1982..1983 " "
+      OPTIONS@1983..2016
+        OPTIONS_KW@1983..1990 "OPTIONS"
+        WHITESPACE@1990..1991 " "
+        L_PAREN@1991..1992 "("
+        OPTION_ENTRY@1992..2015
+          NAME@1992..2003
+            WORD@1992..2003 "description"
+          WHITESPACE@2003..2004 " "
+          EQ@2004..2005 "="
+          WHITESPACE@2005..2006 " "
+          LITERAL@2006..2015
+            STRING@2006..2015 "'the day'"
+        R_PAREN@2015..2016 ")"
+    COMMA@2016..2017 ","
+    WHITESPACE@2017..2022 "\n    "
+    ALTER_COLUMN@2022..2055
+      ALTER_KW@2022..2027 "ALTER"
+      WHITESPACE@2027..2028 " "
+      COLUMN_KW@2028..2034 "COLUMN"
+      WHITESPACE@2034..2035 " "
+      NAME_REF@2035..2040
+        WORD@2035..2040 "total"
       WHITESPACE@2040..2041 " "
-      NAME_REF@2041..2044
-        WORD@2041..2044 "day"
+      SET_KW@2041..2044 "SET"
       WHITESPACE@2044..2045 " "
-      SET_KW@2045..2048 "SET"
-      WHITESPACE@2048..2049 " "
-      OPTIONS@2049..2082
-        OPTIONS_KW@2049..2056 "OPTIONS"
-        WHITESPACE@2056..2057 " "
-        L_PAREN@2057..2058 "("
-        OPTION_ENTRY@2058..2081
-          NAME@2058..2069
-            WORD@2058..2069 "description"
-          WHITESPACE@2069..2070 " "
-          EQ@2070..2071 "="
-          WHITESPACE@2071..2072 " "
-          LITERAL@2072..2081
-            STRING@2072..2081 "'the day'"
-        R_PAREN@2081..2082 ")"
-    COMMA@2082..2083 ","
-    WHITESPACE@2083..2088 "\n    "
-    ALTER_COLUMN@2088..2121
-      ALTER_KW@2088..2093 "ALTER"
-      WHITESPACE@2093..2094 " "
-      COLUMN_KW@2094..2100 "COLUMN"
-      WHITESPACE@2100..2101 " "
-      NAME_REF@2101..2106
-        WORD@2101..2106 "total"
-      WHITESPACE@2106..2107 " "
-      SET_KW@2107..2110 "SET"
-      WHITESPACE@2110..2111 " "
-      OPTIONS@2111..2121
-        OPTIONS_KW@2111..2118 "OPTIONS"
-        WHITESPACE@2118..2119 " "
-        L_PAREN@2119..2120 "("
-        R_PAREN@2120..2121 ")"
-  SEMICOLON@2121..2122 ";"
-  WHITESPACE@2122..2123 "\n"
-  ALTER_VIEW_STMT@2123..2193
-    ALTER_KW@2123..2128 "ALTER"
-    WHITESPACE@2128..2129 " "
-    VIEW_KW@2129..2133 "VIEW"
-    WHITESPACE@2133..2134 " "
-    PATH@2134..2148
-      NAME_REF@2134..2141
-        WORD@2134..2141 "finance"
-      DOT@2141..2142 "."
-      NAME_REF@2142..2148
-        WORD@2142..2148 "recent"
-    WHITESPACE@2148..2149 " "
-    ALTER_COLUMN@2149..2193
-      ALTER_KW@2149..2154 "ALTER"
-      WHITESPACE@2154..2155 " "
-      COLUMN_KW@2155..2161 "COLUMN"
-      WHITESPACE@2161..2162 " "
-      NAME_REF@2162..2165
-        WORD@2162..2165 "day"
-      WHITESPACE@2165..2166 " "
-      SET_KW@2166..2169 "SET"
-      WHITESPACE@2169..2170 " "
-      OPTIONS@2170..2193
-        OPTIONS_KW@2170..2177 "OPTIONS"
-        WHITESPACE@2177..2178 " "
-        L_PAREN@2178..2179 "("
-        OPTION_ENTRY@2179..2192
-          NAME@2179..2184
-            WORD@2179..2184 "title"
-          WHITESPACE@2184..2185 " "
-          EQ@2185..2186 "="
-          WHITESPACE@2186..2187 " "
-          LITERAL@2187..2192
-            STRING@2187..2192 "'Day'"
-        R_PAREN@2192..2193 ")"
-  SEMICOLON@2193..2194 ";"
-  WHITESPACE@2194..2195 "\n"
+      OPTIONS@2045..2055
+        OPTIONS_KW@2045..2052 "OPTIONS"
+        WHITESPACE@2052..2053 " "
+        L_PAREN@2053..2054 "("
+        R_PAREN@2054..2055 ")"
+  SEMICOLON@2055..2056 ";"
+  WHITESPACE@2056..2057 "\n"
+  ALTER_VIEW_STMT@2057..2127
+    ALTER_KW@2057..2062 "ALTER"
+    WHITESPACE@2062..2063 " "
+    VIEW_KW@2063..2067 "VIEW"
+    WHITESPACE@2067..2068 " "
+    PATH@2068..2082
+      NAME_REF@2068..2075
+        WORD@2068..2075 "finance"
+      DOT@2075..2076 "."
+      NAME_REF@2076..2082
+        WORD@2076..2082 "recent"
+    WHITESPACE@2082..2083 " "
+    ALTER_COLUMN@2083..2127
+      ALTER_KW@2083..2088 "ALTER"
+      WHITESPACE@2088..2089 " "
+      COLUMN_KW@2089..2095 "COLUMN"
+      WHITESPACE@2095..2096 " "
+      NAME_REF@2096..2099
+        WORD@2096..2099 "day"
+      WHITESPACE@2099..2100 " "
+      SET_KW@2100..2103 "SET"
+      WHITESPACE@2103..2104 " "
+      OPTIONS@2104..2127
+        OPTIONS_KW@2104..2111 "OPTIONS"
+        WHITESPACE@2111..2112 " "
+        L_PAREN@2112..2113 "("
+        OPTION_ENTRY@2113..2126
+          NAME@2113..2118
+            WORD@2113..2118 "title"
+          WHITESPACE@2118..2119 " "
+          EQ@2119..2120 "="
+          WHITESPACE@2120..2121 " "
+          LITERAL@2121..2126
+            STRING@2121..2126 "'Day'"
+        R_PAREN@2126..2127 ")"
+  SEMICOLON@2127..2128 ";"
+  WHITESPACE@2128..2129 "\n"

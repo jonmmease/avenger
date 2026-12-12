@@ -1237,10 +1237,10 @@ fn a_set_of_the_variable_of_a_widget_of_another_cell_fails_the_cells_that_read_i
 #[test]
 fn a_cell_draws_beside_a_table_of_files_that_does_not_build() {
     let (_directory, root) = project();
-    std::fs::write(root.join("data/files/pairs.csv"), "k,v\na,1\nb,2\n").unwrap();
+    std::fs::write(root.join("data/pairs.csv"), "k,v\na,1\nb,2\n").unwrap();
     // The file has two columns, and the column list one, so its rows fail to load.
     let load = "LOAD DATA OVERWRITE TEMP TABLE bad (k STRING) FROM FILES \
-                (format = 'CSV', uris = ['data/files/pairs.csv'], skip_leading_rows = 1)";
+                (format = 'CSV', uris = ['pairs.csv'], skip_leading_rows = 1)";
     let cells = [
         "FROM vega_datasets.cars |> AGGREGATE COUNT(*) AS n",
         load,

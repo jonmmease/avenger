@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use avenger_sql_project::{
-    find_root, qmd::is_document, ProjectFiles, Role, DOCUMENT_SUFFIX, MODULE_SUFFIX, SCRIPT_SUFFIX,
+    find_root, qmd::is_document, ProjectFiles, Role, DOCUMENT_SUFFIX, SCRIPT_SUFFIX,
 };
+use avenger_sql_syntax::{starts_with_module, Role as TextRole};
 
 /// The files of the paths that a command takes.
 pub struct Selection {
@@ -84,7 +85,7 @@ pub async fn select(paths: &[PathBuf]) -> Result<Selection, String> {
                     Ok(Some(role)) => {
                         selected.insert(path, role);
                     }
-                    _ if is_script_or_module(&path) || is_document(&path) => {
+                    _ if path.ends_with(SCRIPT_SUFFIX) || is_document(&path) => {
                         loose.push(root.join(&path))
                     }
                     _ => {
@@ -106,10 +107,10 @@ pub async fn select(paths: &[PathBuf]) -> Result<Selection, String> {
     }
     for path in &loose {
         let name = path.to_string_lossy();
-        if !is_script_or_module(&name) && !is_document(&name) {
+        if !name.ends_with(SCRIPT_SUFFIX) && !is_document(&name) {
             return Err(format!(
-                "{}: not an avenger-sql script ({SCRIPT_SUFFIX}), module ({MODULE_SUFFIX}), or \
-                 Quarto document ({DOCUMENT_SUFFIX})",
+                "{}: not an avenger-sql script or module ({SCRIPT_SUFFIX}), or a Quarto document \
+                 ({DOCUMENT_SUFFIX})",
                 path.display()
             ));
         }
@@ -119,9 +120,13 @@ pub async fn select(paths: &[PathBuf]) -> Result<Selection, String> {
     Ok(Selection { projects, loose })
 }
 
-/// Whether the file at `path` is named as a script or a module.
-pub fn is_script_or_module(path: &str) -> bool {
-    path.ends_with(SCRIPT_SUFFIX) || path.ends_with(MODULE_SUFFIX)
+/// The role of `text`, the text of a loose `.av.sql` file, which no project gives a role: a
+/// module when it starts with a `MODULE` statement, and a script when it does not.
+pub fn loose_role(text: &str) -> TextRole {
+    match starts_with_module(text) {
+        true => TextRole::Module,
+        false => TextRole::Script,
+    }
 }
 
 /// The scripts, modules, and documents under the directory `directory`, outside hidden
@@ -139,7 +144,7 @@ fn scripts_under(directory: &Path) -> Vec<PathBuf> {
         }
         if path.is_dir() {
             found.extend(scripts_under(&path));
-        } else if is_script_or_module(&name.to_string_lossy())
+        } else if name.to_string_lossy().ends_with(SCRIPT_SUFFIX)
             || is_document(&name.to_string_lossy())
         {
             found.push(path);

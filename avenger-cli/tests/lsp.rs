@@ -408,6 +408,42 @@ fn a_loose_script_is_analyzed_alone() {
     }));
     let edit = &actions[0]["edit"]["changes"][fix.as_str()][0];
     assert_eq!(edit["newText"], "`5abc`", "{actions}");
+
+    // A loose file is a module while its text starts with a `MODULE` statement.
+    let lib = Url::from_file_path(directory.path().canonicalize().unwrap().join("lib.av.sql"));
+    let lib = lib.unwrap();
+    client.open(&lib, "MODULE lib;\nCREATE PUBLIC CONSTANT one = 1;\n");
+    client.until("the loose module's diagnostics", |c| {
+        c.diagnostics.contains_key(&lib)
+    });
+    assert_eq!(client.messages(&lib), Vec::<String>::new());
+}
+
+#[test]
+fn a_module_that_names_another_path_has_a_fix() {
+    let (_directory, root) = project();
+    let mut client = Client::start(ClientCapabilities::default());
+    let module = uri(&root, "modules/weather.av.sql");
+    client.open(
+        &module,
+        "MODULE climate;\nCREATE PUBLIC FUNCTION warm(t FLOAT64) AS (t > 20);\n",
+    );
+    client.until("the module's error", |c| {
+        (c.messages(&module).iter()).any(|m| m.contains("its MODULE statement names climate"))
+    });
+    let actions = client.request::<CodeActionRequest>(json!({
+        "textDocument": {"uri": module},
+        "range": {"start": position(0, 8), "end": position(0, 8)},
+        "context": {"diagnostics": []}
+    }));
+    assert_eq!(actions[0]["title"], "Name the module weather", "{actions}");
+    let edit = &actions[0]["edit"]["changes"][module.as_str()][0];
+    assert_eq!(edit["newText"], "weather", "{actions}");
+    assert_eq!(
+        edit["range"],
+        json!({"start": position(0, 7), "end": position(0, 14)}),
+        "{actions}"
+    );
 }
 
 #[test]
@@ -423,11 +459,7 @@ fn a_changed_data_file_loads_its_scripts_again() {
     });
 
     // Without the column, the chart that reads it has an error after the load.
-    std::fs::write(
-        root.join("data/files/regions.csv"),
-        "Origin,area\nUSA,Americas\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("data/regions.csv"), "Origin,area\nUSA,Americas\n").unwrap();
     client.until("the chart's error after the load", |c| {
         c.messages(&origins)
             .iter()
@@ -438,11 +470,7 @@ fn a_changed_data_file_loads_its_scripts_again() {
 #[test]
 fn a_saved_data_script_loads_again() {
     let (_directory, root) = project();
-    std::fs::write(
-        root.join("data/files/areas.csv"),
-        "Origin,area\nUSA,Americas\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("data/areas.csv"), "Origin,area\nUSA,Americas\n").unwrap();
     let mut client = Client::start(ClientCapabilities::default());
     let (regions, origins) = (uri(&root, "data/regions.av.sql"), uri(&root, ORIGINS));
     let text = std::fs::read_to_string(root.join("data/regions.av.sql")).unwrap();
@@ -484,7 +512,7 @@ fn the_client_watches_the_files_when_it_offers_to() {
     client.until("the load", |c| c.diagnostics.contains_key(&origins));
     assert_eq!(client.requests, [RegisterCapability::METHOD]);
 
-    let file = root.join("data/files/regions.csv");
+    let file = root.join("data/regions.csv");
     std::fs::write(&file, "Origin,area\nUSA,Americas\n").unwrap();
     client.notify::<DidChangeWatchedFiles>(json!({
         "changes": [{"uri": Url::from_file_path(&file).unwrap(), "type": 2}]
@@ -966,7 +994,7 @@ fn a_module_s_member_answers_by_its_qualified_name() {
     client.until("the load", |c| {
         c.diagnostics.contains_key(&warm) && c.messages(&warm).is_empty()
     });
-    let module = uri(&root, "modules/weather.av.sqlm");
+    let module = uri(&root, "modules/weather.av.sql");
     let member = "|> WHERE weather.".len() as u32;
     let at = json!({"textDocument": {"uri": warm}, "position": position(2, member + 1)});
 

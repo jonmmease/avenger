@@ -118,8 +118,9 @@ pub enum Watched {
 /// What the file at `path` on disk, which changed, is to the project `files`, whose root is
 /// `root`, a canonical path: a file under the root that is not hidden, nor under a hidden
 /// directory, of the project's own or another file. The manifest, a file that two roles match,
-/// and a file outside the root are neither. A removed file, which has no canonical path, is
-/// found by its directory.
+/// a file of a project inside the project, under a directory below the root that holds a
+/// manifest, and a file outside the root are neither. A removed file, which has no canonical
+/// path, is found by its directory.
 pub fn watched(root: &Path, files: &ProjectFiles, path: &Path) -> Option<Watched> {
     let canonical = || match std::fs::canonicalize(path) {
         Ok(path) => Some(path),
@@ -136,6 +137,11 @@ pub fn watched(root: &Path, files: &ProjectFiles, path: &Path) -> Option<Watched
     let relative = under_root(root, &path)?;
     let hidden = relative.split('/').any(|name| name.starts_with('.'));
     if relative.is_empty() || hidden || relative == MANIFEST {
+        return None;
+    }
+    let inner = (relative.match_indices('/'))
+        .any(|(end, _)| root.join(&relative[..end]).join(MANIFEST).is_file());
+    if inner {
         return None;
     }
     match files.manifest().role(&relative) {

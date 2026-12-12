@@ -247,6 +247,113 @@ fn a_loose_script_checks_alone() {
 }
 
 #[test]
+fn a_loose_file_that_starts_with_module_is_a_module() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("lib.av.sql");
+    // A comment before the statement, and the case of the keyword, don't change the role.
+    std::fs::write(
+        &path,
+        "-- Helpers.\nmodule lib;\ncreate public constant one=1;\n",
+    )
+    .unwrap();
+    let (status, stdout, _) = avenger(directory.path(), &["check"]);
+    assert_eq!((status, stdout.as_str()), (0, ""));
+    // The file formats as a module: a script would keep its `MODULE` statement, an error, as
+    // written.
+    assert_eq!(avenger(directory.path(), &["fmt"]).0, 0);
+    let formatted = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        formatted.starts_with("-- Helpers.\nMODULE lib;"),
+        "{formatted}"
+    );
+    // Without the statement, the same file is a script, which holds no public constant.
+    std::fs::write(&path, "CREATE PUBLIC CONSTANT one = 1;\n").unwrap();
+    assert_eq!(avenger(directory.path(), &["check"]).0, 1);
+}
+
+#[test]
+fn a_module_of_a_project_names_the_path_of_its_file() {
+    let (_directory, root) = project();
+    std::fs::create_dir_all(root.join("modules/shop")).unwrap();
+    std::fs::write(
+        root.join("modules/shop/sales.av.sql"),
+        "MODULE shop.sale;\nCREATE PUBLIC CONSTANT one = 1;\n",
+    )
+    .unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "modules/shop"]);
+    assert_eq!(status, 1);
+    assert!(
+        stdout.starts_with(
+            "modules/shop/sales.av.sql:1:8: error: The file 'modules/shop/sales.av.sql' is the \
+             module shop.sales, and its MODULE statement names shop.sale"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "= help: A module's name is the path of its file under the modules root: write \
+             `MODULE shop.sales;`, or move the file to 'modules/shop/sale.av.sql'"
+        ),
+        "{stdout}"
+    );
+    // A script that imports the module has the error at its import.
+    std::fs::write(
+        root.join("charts/one.av.sql"),
+        "IMPORT MODULE shop.sales;\nFROM heavy_by_origin |> SELECT cars\n",
+    )
+    .unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "charts/one.av.sql"]);
+    assert_eq!(status, 1);
+    assert!(
+        stdout.starts_with(
+            "charts/one.av.sql:1:15: error: In module shop.sales: Its MODULE statement names \
+             shop.sale"
+        ),
+        "{stdout}"
+    );
+    // A file under the modules root that starts with no `MODULE` statement is a module still.
+    std::fs::write(
+        root.join("modules/shop/sales.av.sql"),
+        "CREATE PUBLIC CONSTANT one = 1;\n",
+    )
+    .unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "modules/shop"]);
+    assert_eq!(status, 1);
+    assert!(
+        stdout.starts_with("modules/shop/sales.av.sql:1:1: error: expected `MODULE`"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "= help: A file under the modules root is a module, which starts with its name, \
+             `MODULE shop.sales;`"
+        ),
+        "{stdout}"
+    );
+    // A `MODULE` statement in a script names the file where the module belongs.
+    std::fs::write(
+        root.join("charts/one.av.sql"),
+        "MODULE shop.orders;\nCREATE PUBLIC CONSTANT one = 1;\n",
+    )
+    .unwrap();
+    let (status, stdout, _) = avenger(&root, &["check", "charts/one.av.sql"]);
+    assert_eq!(status, 1);
+    assert!(
+        stdout.starts_with(
+            "charts/one.av.sql:1:1: error: a MODULE statement starts a module, not a script"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "= help: In this project, the module shop.orders is the file \
+             'modules/shop/orders.av.sql'"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn fmt_formats_scripts_in_place_and_check_lists_them() {
     let (_directory, root) = project();
     let chart = root.join("charts/origins.av.sql");

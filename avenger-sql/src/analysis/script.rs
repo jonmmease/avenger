@@ -3840,6 +3840,21 @@ impl Pass<'_> {
             return None;
         }
         let module = parse.module()?;
+        // A module's name is the path that finds it, which its statement states.
+        let stated = (module.module_stmt().and_then(|stmt| stmt.path()))
+            .and_then(|path| path.names())
+            .filter(|stated| !same_path(stated, &names));
+        if let Some(stated) = stated {
+            self.error(
+                at,
+                format!(
+                    "In module {}: Its MODULE statement names {}",
+                    names.join("."),
+                    stated.join(".")
+                ),
+            );
+            return None;
+        }
         if declared {
             let options = module.module_stmt().and_then(|stmt| stmt.options());
             let description =

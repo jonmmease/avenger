@@ -41,12 +41,15 @@ fn files() -> Vec<(String, Vec<u8>)> {
         ("avenger.toml", b"[project]\nname = \"sales\"\n".to_vec()),
         (
             "data/sources.av.sql",
-            b"CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n\
-              CREATE EXTERNAL TABLE more OPTIONS (format = 'PARQUET', uris = ['data/files/more.parquet']);\n"
+            b"CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
+              CREATE EXTERNAL TABLE more OPTIONS (format = 'PARQUET', uris = ['more.parquet']);\n"
                 .to_vec(),
         ),
-        ("data/files/sales.csv", b"region,revenue\neast,10\nwest,20\neast,5\n".to_vec()),
-        ("data/files/more.parquet", parquet()),
+        (
+            "data/sales.csv",
+            b"region,revenue\neast,10\nwest,20\neast,5\n".to_vec(),
+        ),
+        ("data/more.parquet", parquet()),
         (CHART, BARS.as_bytes().to_vec()),
     ]
     .into_iter()
@@ -68,8 +71,7 @@ async fn a_project_builds_its_charts_and_answers_an_editor() {
     assert_ne!(other, first);
 
     // A data script that changes loads again, and the chart reads its new table.
-    let sources =
-        "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/files/sales.csv']);\n\
+    let sources = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);\n\
                    CREATE VIEW more AS (FROM sales |> WHERE region = 'east');\n";
     project
         .set_text("data/sources.av.sql", sources.into())

@@ -8,7 +8,7 @@ use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library};
 use avenger_sql_language::{CompletionKind, FileRole, Offset, Project, Severity, TextRange};
 use avenger_sql_syntax::FunctionRole;
 
-const MODULE: &str = "modules/weather.av.sqlm";
+const MODULE: &str = "modules/weather.av.sql";
 const PLAIN: &str = "charts/plain.av.sql";
 const ALIASED: &str = "charts/aliased.av.sql";
 const TYPING: &str = "charts/typing.av.sql";
@@ -336,7 +336,7 @@ fn a_member_s_description_goes_to_its_hover_and_its_completion() {
     );
 }
 
-const CLIMATE: &str = "modules/climate.av.sqlm";
+const CLIMATE: &str = "modules/climate.av.sql";
 const BARE: &str = "charts/bare.av.sql";
 const HOT: &str = "charts/hot.av.sql";
 
@@ -483,7 +483,7 @@ fn a_module_s_own_member_hides_a_name_of_its_public_import_of_all_members() {
         names: vec!["shadow".to_string()],
     };
     project.add(
-        "modules/shadow.av.sqlm",
+        "modules/shadow.av.sql",
         shadow,
         "MODULE shadow;\nIMPORT PUBLIC MODULE weather.*;\nCREATE PUBLIC FUNCTION warm(t FLOAT64) AS (t > 30.0);\n",
     );
@@ -495,7 +495,7 @@ fn a_module_s_own_member_hides_a_name_of_its_public_import_of_all_members() {
     let link = project
         .definition(TYPING, at(&project, TYPING, "shadow.warm", 0, 8))
         .unwrap();
-    assert_eq!(link.path, "modules/shadow.av.sqlm");
+    assert_eq!(link.path, "modules/shadow.av.sql");
     let offset = at(&project, TYPING, "shadow.\n", 0, "shadow.".len());
     let labels: Vec<String> = (project.completions(TYPING, offset).items.into_iter())
         .map(|item| item.label)
@@ -503,7 +503,7 @@ fn a_module_s_own_member_hides_a_name_of_its_public_import_of_all_members() {
     assert_eq!(labels, ["freezing", "cold", "warm"]);
 }
 
-const CONTROLS: &str = "modules/controls.av.sqlm";
+const CONTROLS: &str = "modules/controls.av.sql";
 const COUNTERS: &str = "charts/counters.av.sql";
 
 const CONTROLS_TEXT: &str = "MODULE controls;
@@ -650,7 +650,7 @@ fn a_bare_name_of_an_imported_component_completes_where_its_call_can_stand() {
                        CREATE PUBLIC COMPONENT strip(v FLOAT64) BEGIN\n\
                        FROM GROUP ROWS |> AGGREGATE mark_tick(x => v) AS chart;\n\
                        END;\n";
-    project.add("modules/strips.av.sqlm", strips, strips_text);
+    project.add("modules/strips.av.sql", strips, strips_text);
     // The components that complete after `before` in a pipe operator of a script that imports
     // both modules.
     let mut components = |before: &str| {
@@ -687,7 +687,7 @@ fn qualifier_completion_filters_tools_and_components_in_host_arrays() {
                       CREATE PUBLIC FUNCTION helper() AS (1);\n\
                       CREATE PUBLIC COMPONENT panel() BEGIN FROM one_row |> AGGREGATE mark_text(text => 'x') AS chart; END;\n\
                       CREATE PUBLIC TOOL crosshair() BEGIN FROM one_row |> AGGREGATE mark_rule(x => value(0)) AS chart; END;\n";
-    project.add("modules/mixed.av.sqlm", mixed, mixed_text);
+    project.add("modules/mixed.av.sql", mixed, mixed_text);
 
     let mut members_at = |query: &str, needle: &str| {
         let script = format!("IMPORT MODULE mixed AS m;\n{query}");

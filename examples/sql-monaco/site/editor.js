@@ -40,7 +40,7 @@ await library.default({ module_or_path: fetch("./lib/avenger_sql_web_bg.wasm", {
 for (const font of manifest.fonts) library.addFonts(await bytes(font));
 
 // The project's files: text for the scripts, the stylesheets, and the manifest, bytes for data.
-const TEXT = /\.(sql|sqlm|css|toml|qmd)$/;
+const TEXT = /\.(sql|css|toml|qmd)$/;
 const files = {};
 for (const path of manifest.files) {
   files[path] = TEXT.test(path) ? new TextDecoder().decode(await bytes(`project/${path}`)) : await bytes(`project/${path}`);
@@ -51,11 +51,14 @@ const monaco = await loadMonaco;
 
 // The files that the editor edits: the scripts and modules, which avenger-sql-web analyzes, and
 // the stylesheets, which style the charts.
-const SCRIPT = /\.av\.sqlm?$/;
+const SCRIPT = /\.av\.sql$/;
 const editable = manifest.files.filter((path) => SCRIPT.test(path) || path.endsWith(".css"));
+// A script and a module have one extension, and the project gives each file its role.
 const charts = new Set(project.chartScripts());
+const data = new Set(project.dataScripts());
+const modules = new Set(project.modules());
 
-monaco.languages.register({ id: "avenger-sql", extensions: [".av.sql", ".av.sqlm"] });
+monaco.languages.register({ id: "avenger-sql", extensions: [".av.sql"] });
 monaco.languages.setLanguageConfiguration("avenger-sql", {
   comments: { lineComment: "--", blockComment: ["/*", "*/"] },
   brackets: [
@@ -206,8 +209,8 @@ function open(path) {
 }
 const roles = [
   ["Charts", (path) => charts.has(path)],
-  ["Data", (path) => path.startsWith("data/") && SCRIPT.test(path)],
-  ["Modules", (path) => path.endsWith(".av.sqlm")],
+  ["Data", (path) => data.has(path)],
+  ["Modules", (path) => modules.has(path)],
   ["Styles", (path) => path.endsWith(".css")],
 ];
 for (const [role, test] of roles) {

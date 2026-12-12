@@ -327,9 +327,9 @@ async fn run(input: &str, runtime: tokio::runtime::Handle) -> Result<Answer, Str
                 for element in acting {
                     responses[element.response]["outputs"] = json!([element.output]);
                 }
-                let entry = &project.files.manifest().style.stylesheet;
+                let entry = project.files.manifest().style.entry();
                 let styles = (project.root.as_deref())
-                    .and_then(|root| quarto2_runtime::styles(root, entry, &project.stylesheet));
+                    .and_then(|root| quarto2_runtime::styles(root, &entry, &project.stylesheet));
                 Some(quarto2_runtime::header(
                     &file, &folder, library, &schemes, styles,
                 ))

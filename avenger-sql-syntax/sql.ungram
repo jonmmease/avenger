@@ -68,7 +68,7 @@
 Script =
   (Stmt ';'?)*
 
-/// A module, a `.sqlm` file: its `MODULE` statement, and the statements after it.
+/// A module: its `MODULE` statement, and the statements after it.
 Module =
   ModuleStmt ';'? (Stmt ';'?)*
 

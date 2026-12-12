@@ -22,6 +22,8 @@ pub struct SqlProject {
     loader: Loader,
     analysis: RefCell<Analysis>,
     charts: Vec<String>,
+    data: Vec<String>,
+    modules: Vec<String>,
 }
 
 /// A range of a file's text, in UTF-16 code units.
@@ -267,6 +269,10 @@ impl SqlProject {
             .await
             .map_err(|error| error.to_string())?;
         let charts = files.chart_scripts().to_vec();
+        let data = files.data_scripts().to_vec();
+        let modules = (files.modules().iter())
+            .map(|module| module.path.clone())
+            .collect();
         let mut analysis = Analysis::new(&files)
             .await
             .map_err(|error| error.to_string())?;
@@ -279,12 +285,24 @@ impl SqlProject {
             loader,
             analysis: RefCell::new(analysis),
             charts,
+            data,
+            modules,
         })
     }
 
     /// The paths of the project's chart scripts.
     pub fn chart_scripts(&self) -> &[String] {
         &self.charts
+    }
+
+    /// The paths of the project's data scripts.
+    pub fn data_scripts(&self) -> &[String] {
+        &self.data
+    }
+
+    /// The paths of the project's modules, the `.av.sql` files under its modules root.
+    pub fn modules(&self) -> &[String] {
+        &self.modules
     }
 
     /// The text of the file at `path`, as the editor's last change left it.

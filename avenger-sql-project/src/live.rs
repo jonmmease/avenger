@@ -341,7 +341,8 @@ impl Analysis {
             Options::default(),
         )
         .with_name(files.manifest().project.name.clone())
-        .with_paths(files.files().into())
+        .with_modules_root(files.manifest().modules.root.clone())
+        .with_paths(files.data_paths().into())
         .with_files(texts);
         Ok(Analysis {
             project,

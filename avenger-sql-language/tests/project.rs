@@ -35,7 +35,7 @@ const REGIONS: &str = "data/regions.av.sql";
 const SUMMARIES: &str = "data/summaries.av.sql";
 const ORIGINS: &str = "charts/origins.av.sql";
 const WARM_DAYS: &str = "charts/weather/warm-days.av.sql";
-const WEATHER: &str = "modules/weather.av.sqlm";
+const WEATHER: &str = "modules/weather.av.sql";
 
 /// The files of the fixture project, with their roles and texts.
 fn files() -> Vec<(&'static str, FileRole, &'static str)> {
@@ -56,22 +56,29 @@ fn files() -> Vec<(&'static str, FileRole, &'static str)> {
             FileRole::Chart,
             fixture!("charts/weather/warm-days.av.sql"),
         ),
-        (WEATHER, weather, fixture!("modules/weather.av.sqlm")),
+        (WEATHER, weather, fixture!("modules/weather.av.sql")),
     ]
 }
+
+/// The URIs of the fixture's data files, relative to its data root.
+const FILES: [&str; 3] = [
+    "regions.csv",
+    "vega_datasets/cars.json",
+    "vega_datasets/seattle-weather.csv",
+];
 
 /// The schema of the files at `uri`, as the loader reads it.
 fn schema(uri: &str) -> Schema {
     let f = |name: &str, ty: DataType| Field::new(name, ty, true);
     let fields = match uri {
-        "data/files/vega_datasets/cars.json" => vec![
+        "vega_datasets/cars.json" => vec![
             f("Name", DataType::Utf8),
             f("Miles_per_Gallon", DataType::Int64),
             f("Cylinders", DataType::Int64),
             f("Weight_in_lbs", DataType::Int64),
             f("Origin", DataType::Utf8),
         ],
-        "data/files/vega_datasets/seattle-weather.csv" => vec![
+        "vega_datasets/seattle-weather.csv" => vec![
             f("date", DataType::Utf8),
             f("precipitation", DataType::Float64),
             f("temp_max", DataType::Float64),
@@ -79,7 +86,7 @@ fn schema(uri: &str) -> Schema {
             f("wind", DataType::Float64),
             f("weather", DataType::Utf8),
         ],
-        "data/files/regions.csv" => vec![f("Origin", DataType::Utf8), f("region", DataType::Utf8)],
+        "regions.csv" => vec![f("Origin", DataType::Utf8), f("region", DataType::Utf8)],
         _ => panic!("no files at {uri}"),
     };
     Schema::new(fields)
@@ -91,12 +98,7 @@ fn tables(texts: &[&str]) -> Vec<(avenger_sql::data::Files, FilesTable)> {
     let mut tables = Vec::new();
     for text in texts {
         for read in file_reads(&parse_data(text).syntax()) {
-            if read
-                .files
-                .uris
-                .iter()
-                .all(|uri| uri.starts_with("data/files/"))
-            {
+            if (read.files.uris.iter()).all(|uri| FILES.contains(&uri.as_str())) {
                 let schema = Arc::new(schema(&read.files.uris[0]));
                 let table: Arc<dyn TableProvider> = Arc::new(EmptyTable::new(schema));
                 tables.push((read.files, Ok(table)));
@@ -106,21 +108,13 @@ fn tables(texts: &[&str]) -> Vec<(avenger_sql::data::Files, FilesTable)> {
     tables
 }
 
-/// The paths of the fixture project's files.
+/// The paths of the files under the fixture project's data root, relative to it.
 fn paths() -> Arc<[String]> {
-    let mut paths: Vec<String> = files()
-        .iter()
-        .map(|(path, _, _)| path.to_string())
+    let mut paths: Vec<String> = (files().iter())
+        .filter_map(|(path, _, _)| path.strip_prefix("data/"))
+        .chain(FILES)
+        .map(str::to_string)
         .collect();
-    paths.extend(
-        [
-            "avenger.toml",
-            "data/files/regions.csv",
-            "data/files/vega_datasets/cars.json",
-            "data/files/vega_datasets/seattle-weather.csv",
-        ]
-        .map(str::to_string),
-    );
     paths.sort();
     paths.into()
 }
@@ -243,16 +237,17 @@ fn a_cycle_is_an_error_at_each_read() {
 }
 
 #[test]
-fn a_uri_outside_the_root_is_a_warning() {
+fn a_uri_outside_the_data_root_is_a_warning() {
     let mut project = project();
     let text = "LOAD DATA OVERWRITE vega_datasets.regions
 FROM FILES (
   format = 'CSV',
-  uris = ['data/files/regions.csv', '../regions.csv', 'data/../../regions.csv', '/data/regions.csv', 'file:///data/regions.csv', 'data/files/../regions.csv', 'C:/data/regions.csv', r'data\\..\\..\\regions.csv']
+  uris = ['regions.csv', '../regions.csv', 'data/../../regions.csv', '/data/regions.csv', 'file:///data/regions.csv', 'vega_datasets/../regions.csv', 'C:/data/regions.csv', r'data\\..\\..\\regions.csv']
 );";
     project.set_texts([(REGIONS, text)]);
-    // A Windows path is outside the root on any machine, and `\` separates names, as `/` does.
-    // Each warning is at the literal of its URI.
+    // A path whose `..` names stay under the data root is in it. A Windows path is outside the
+    // root on any machine, and `\` separates names, as `/` does. Each warning is at the literal
+    // of its URI.
     assert_eq!(
         diagnostics(&project, REGIONS),
         [
@@ -264,6 +259,11 @@ FROM FILES (
             r"r'data\..\..\regions.csv'"
         ]
         .map(|uri| (Source::Project, Severity::Warning, uri.to_string()))
+    );
+    let warnings = messages(&project, REGIONS);
+    assert_eq!(
+        warnings[0],
+        "The URI '../regions.csv' is outside the project's data root, which holds the files that the project reads, so another machine may not have its files"
     );
     // The loader has read no schema of these files, so their URIs have no error, and the chart's
     // read of their table has the error that names the data script.
@@ -320,16 +320,16 @@ fn the_tables_of_files_come_from_the_host() {
     let texts: Vec<&str> = files().iter().map(|(_, _, text)| *text).collect();
     let mut tables = tables(&texts);
     let regions = (tables.iter_mut())
-        .find(|(files, _)| files.uris == ["data/files/regions.csv"])
+        .find(|(files, _)| files.uris == ["regions.csv"])
         .unwrap();
-    regions.1 = Err("No file matches the URI 'data/files/regions.csv'".to_string());
+    regions.1 = Err("No file matches the URI 'regions.csv'".to_string());
     project.set_file_tables(tables.clone());
     assert_eq!(
         diagnostics(&project, REGIONS),
         [(
             Source::Analysis,
             Severity::Error,
-            "['data/files/regions.csv']".to_string()
+            "['regions.csv']".to_string()
         )]
     );
     assert_eq!(
@@ -348,7 +348,7 @@ fn the_tables_of_files_come_from_the_host() {
     let schema = Schema::new(vec![Field::new("Origin", DataType::Utf8, true)]);
     let table: Arc<dyn TableProvider> = Arc::new(EmptyTable::new(Arc::new(schema)));
     let regions = (tables.iter_mut())
-        .find(|(files, _)| files.uris == ["data/files/regions.csv"])
+        .find(|(files, _)| files.uris == ["regions.csv"])
         .unwrap();
     regions.1 = Ok(table);
     project.set_file_tables(tables);
@@ -401,7 +401,7 @@ fn a_broken_data_script_s_table_hides_the_host_s() {
 #[test]
 fn the_loader_diagnostics_join_the_project_s() {
     let mut project = project();
-    let uris = range(&project, REGIONS, "['data/files/regions.csv']", 0);
+    let uris = range(&project, REGIONS, "['regions.csv']", 0);
     let error = |message: &str| Diagnostic {
         range: uris,
         message: message.to_string(),
@@ -411,7 +411,7 @@ fn the_loader_diagnostics_join_the_project_s() {
         code: None,
         fixes: Vec::new(),
     };
-    let message = "No file matches the URI 'data/files/regions.csv'";
+    let message = "No file matches the URI 'regions.csv'";
     // A loader's error that repeats one of the project's is left out.
     project.set_loader_diagnostics(REGIONS, vec![error(message), error(message)]);
     let loader = |project: &Project| {
@@ -435,9 +435,9 @@ fn a_read_of_a_table_that_did_not_load_has_one_error() {
     let texts: Vec<&str> = files().iter().map(|(_, _, text)| *text).collect();
     let mut tables = tables(&texts);
     let cars = (tables.iter_mut())
-        .find(|(files, _)| files.uris == ["data/files/vega_datasets/cars.json"])
+        .find(|(files, _)| files.uris == ["vega_datasets/cars.json"])
         .unwrap();
-    cars.1 = Err("No file matches 'data/files/vega_datasets/cars.json'".to_string());
+    cars.1 = Err("No file matches 'vega_datasets/cars.json'".to_string());
     project.set_file_tables(tables);
     let read = range(&project, SUMMARIES, "vega_datasets.cars", 0);
     let loader = Diagnostic {
@@ -465,7 +465,7 @@ fn a_read_of_a_table_that_did_not_load_has_one_error() {
 
 #[test]
 fn a_module_completes_the_tables_of_the_data_scripts() {
-    const STATS: &str = "modules/stats.av.sqlm";
+    const STATS: &str = "modules/stats.av.sql";
     let stats = FileRole::Module {
         names: vec!["stats".to_string()],
     };
@@ -608,7 +608,7 @@ fn rename_across_files() {
     // A table from a chart, with the appends of LOAD DATA INTO.
     let mut project = project;
     let regions = format!(
-        "{}\nLOAD DATA INTO vega_datasets.regions\nFROM FILES (format = 'CSV', uris = ['data/files/regions.csv']);\n",
+        "{}\nLOAD DATA INTO vega_datasets.regions\nFROM FILES (format = 'CSV', uris = ['regions.csv']);\n",
         fixture!("data/regions.av.sql")
     );
     project.set_texts([(REGIONS, regions)]);
@@ -712,26 +712,20 @@ fn an_edit_analyzes_its_dependents_again() {
 fn completion_offers_the_project_s_paths() {
     let project = project();
     let document = project.document(REGIONS).unwrap();
-    let at = find(
-        &project,
-        REGIONS,
-        "data/files/regions.csv",
-        0,
-        "data/files/".len(),
-    );
+    let at = find(&project, REGIONS, "regions.csv", 0, 0);
     let labels: Vec<String> = (document.completions(at).items.into_iter())
         .map(|item| item.label)
         .collect();
     assert!(
-        labels.iter().any(|label| label == "data/files/regions.csv"),
+        labels.iter().any(|label| label == "regions.csv"),
         "{labels:?}"
     );
 }
 
 #[test]
 fn a_change_of_a_module_analyzes_the_scripts_that_import_it_through_other_modules() {
-    const A: &str = "modules/a.av.sqlm";
-    const B: &str = "modules/b.av.sqlm";
+    const A: &str = "modules/a.av.sql";
+    const B: &str = "modules/b.av.sql";
     const USES: &str = "data/uses.av.sql";
     const CHART: &str = "charts/uses.av.sql";
     let module = |name: &str| FileRole::Module {
@@ -819,7 +813,7 @@ fn a_table_that_a_module_reads_orders_the_scripts_that_import_it() {
     const DEFINER: &str = "data/z_definer.av.sql";
     let reader = "IMPORT MODULE m;\nCREATE TABLE z AS (FROM m.f());";
     let mut project = small(vec![
-        ("modules/m.av.sqlm", module("m"), READS_T),
+        ("modules/m.av.sql", module("m"), READS_T),
         (READER, FileRole::Data, reader),
     ]);
     assert!(!project.diagnostics(READER).is_empty());
@@ -841,7 +835,7 @@ fn an_import_of_a_module_is_not_a_read_of_its_tables() {
     const DEFINER: &str = "data/t.av.sql";
     const CHART: &str = "charts/k.av.sql";
     let project = small(vec![
-        ("modules/m.av.sqlm", module("m"), READS_T),
+        ("modules/m.av.sql", module("m"), READS_T),
         (
             DEFINER,
             FileRole::Data,
@@ -855,12 +849,12 @@ fn an_import_of_a_module_is_not_a_read_of_its_tables() {
     let paths: Vec<&str> = (references.iter())
         .map(|found| found.path.as_str())
         .collect();
-    assert_eq!(paths, [DEFINER, "modules/m.av.sqlm"]);
+    assert_eq!(paths, [DEFINER, "modules/m.av.sql"]);
     // A module reads `t`, and a rename changes no module.
     let error = project.rename(DEFINER, at, "t2").unwrap_err();
     assert_eq!(
         error,
-        "The module modules/m.av.sqlm reads t, and a rename changes no module"
+        "The module modules/m.av.sql reads t, and a rename changes no module"
     );
 }
 
@@ -1050,7 +1044,7 @@ fn edits_leave_the_project_that_a_fresh_one_makes() {
     check(&project, "no duplicate");
     // A module that reads a table, a script that imports it, and a role that changes.
     project.add(
-        "modules/m.av.sqlm",
+        "modules/m.av.sql",
         module("m"),
         "MODULE m;\nCREATE PUBLIC TABLE FUNCTION f() AS (FROM wet_days);",
     );
@@ -1135,24 +1129,179 @@ fn a_module_that_imports_a_module_follows_its_changes() {
         names: vec![name.to_string()],
     };
     project.add(
-        "modules/util.av.sqlm",
+        "modules/util.av.sql",
         module("util"),
         "MODULE util;\nCREATE PUBLIC CONSTANT ten = 10;",
     );
     project.add(
-        "modules/wrapper.av.sqlm",
+        "modules/wrapper.av.sql",
         module("wrapper"),
         "MODULE wrapper;\nIMPORT MODULE util;\nCREATE PUBLIC CONSTANT twenty = util.ten * 2;",
     );
     let ty = |project: &Project| {
-        let document = project.document("modules/wrapper.av.sqlm").unwrap();
+        let document = project.document("modules/wrapper.av.sql").unwrap();
         document.module_analysis().unwrap().members[0].ty.clone()
     };
     assert_eq!(ty(&project), Some(DataType::Int64));
     project.add(
-        "modules/util.av.sqlm",
+        "modules/util.av.sql",
         module("util"),
         "MODULE util;\nCREATE PUBLIC CONSTANT ten = 10.5;",
     );
     assert_eq!(ty(&project), Some(DataType::Float64));
+}
+
+/// The texts of `text` after each fix of `diagnostic`, by the fix's label.
+fn fixed(text: &str, diagnostic: &Diagnostic) -> Vec<(String, String)> {
+    (diagnostic.fixes.iter())
+        .map(|fix| {
+            let mut fixed = text.to_string();
+            let mut edits = fix.edits.clone();
+            edits.sort_by_key(|edit| std::cmp::Reverse(edit.range.start()));
+            for edit in edits {
+                fixed.replace_range(
+                    std::ops::Range::<usize>::from(edit.range),
+                    &edit.replacement,
+                );
+            }
+            (fix.label.clone(), fixed)
+        })
+        .collect()
+}
+
+#[test]
+fn a_module_s_statement_names_the_path_of_its_file() {
+    const SALES: &str = "modules/shop/sales.av.sql";
+    const BODY: &str = "CREATE PUBLIC CONSTANT one = 1;";
+    let sales = || FileRole::Module {
+        names: vec!["shop".to_string(), "sales".to_string()],
+    };
+    let project = |text: &str| {
+        Project::new(
+            Arc::new(MemoryCatalog::new()),
+            Arc::new(Library::new()),
+            Options::default(),
+        )
+        .with_modules_root("modules")
+        .with_files([(SALES, sales(), text.to_string())])
+    };
+    // The statement names the module of the file's path, without regard to case.
+    for text in ["MODULE shop.sales;\n", "module Shop.`SALES`;\n"] {
+        let text = format!("{text}{BODY}");
+        let found = project(&text).diagnostics(SALES);
+        assert!(found.is_empty(), "{text}: {found:?}");
+    }
+    // A statement that names another module is an error at its path, which names the file of
+    // that module, with a fix that writes the name of the file's path.
+    let text = format!("-- The sales.\nMODULE shop.sale OPTIONS (description = 'Sales');\n{BODY}");
+    let found = project(&text).diagnostics(SALES);
+    let [diagnostic] = found.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert_eq!(
+        &text[std::ops::Range::<usize>::from(diagnostic.range)],
+        "shop.sale"
+    );
+    assert_eq!(
+        (diagnostic.source, diagnostic.severity),
+        (Source::Project, Severity::Error)
+    );
+    assert_eq!(
+        diagnostic.message,
+        "The file 'modules/shop/sales.av.sql' is the module shop.sales, and its MODULE statement names shop.sale"
+    );
+    assert_eq!(
+        diagnostic.help.as_deref(),
+        Some("A module's name is the path of its file under the modules root: write `MODULE shop.sales;`, or move the file to 'modules/shop/sale.av.sql'")
+    );
+    let fixes = fixed(&text, diagnostic);
+    assert_eq!(
+        fixes,
+        [(
+            "Name the module shop.sales".to_string(),
+            text.replace("shop.sale ", "shop.sales ")
+        )]
+    );
+    assert!(project(&fixes[0].1).diagnostics(SALES).is_empty());
+    // A module that starts with no statement has the fix that writes it, before its text.
+    for text in [
+        BODY.to_string(),
+        String::new(),
+        format!("-- The sales.\n{BODY}"),
+    ] {
+        let found = project(&text).diagnostics(SALES);
+        let diagnostic = &found[0];
+        assert_eq!(diagnostic.source, Source::Syntax, "{found:?}");
+        assert!(
+            diagnostic.message.starts_with("expected `MODULE`"),
+            "{found:?}"
+        );
+        assert_eq!(
+            diagnostic.help.as_deref(),
+            Some("A file under the modules root is a module, which starts with its name, `MODULE shop.sales;`")
+        );
+        let fixes = fixed(&text, diagnostic);
+        assert_eq!(
+            fixes,
+            [(
+                "Start the module with MODULE shop.sales".to_string(),
+                format!("MODULE shop.sales;\n{text}")
+            )]
+        );
+        let found = project(&fixes[0].1).diagnostics(SALES);
+        assert!(found.is_empty(), "{text}: {found:?}");
+    }
+    // A name of the path that is not a plain name is quoted in the fix.
+    const YEAR: &str = "modules/2024/group.av.sql";
+    let year = FileRole::Module {
+        names: vec!["2024".to_string(), "group".to_string()],
+    };
+    let project = Project::new(
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    )
+    .with_files([(YEAR, year, BODY)]);
+    let found = project.diagnostics(YEAR);
+    assert_eq!(
+        fixed(BODY, &found[0]),
+        [(
+            "Start the module with MODULE `2024`.`group`".to_string(),
+            format!("MODULE `2024`.`group`;\n{BODY}")
+        )]
+    );
+}
+
+#[test]
+fn a_module_statement_in_a_script_names_the_file_of_its_module() {
+    const CHART: &str = "charts/sales.av.sql";
+    let text = "MODULE shop.sales;\nCREATE PUBLIC CONSTANT one = 1;";
+    let project = Project::new(
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    );
+    let help = |project: Project| {
+        let project = project.with_files([(CHART, FileRole::Chart, text)]);
+        let found = project.diagnostics(CHART);
+        let diagnostic = (found.iter())
+            .find(|diagnostic| diagnostic.message.contains("MODULE statement"))
+            .unwrap_or_else(|| panic!("{found:?}"));
+        assert_eq!(
+            diagnostic.message,
+            "a MODULE statement starts a module, not a script"
+        );
+        diagnostic.help.clone()
+    };
+    assert_eq!(
+        help(project.with_modules_root("lib")).as_deref(),
+        Some("In this project, the module shop.sales is the file 'lib/shop/sales.av.sql'")
+    );
+    // A host that gives no modules root has no file to name.
+    let project = Project::new(
+        Arc::new(MemoryCatalog::new()),
+        Arc::new(Library::new()),
+        Options::default(),
+    );
+    assert_eq!(help(project), None);
 }

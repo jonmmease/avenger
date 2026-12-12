@@ -78,7 +78,7 @@ async fn the_chart_runs_again_when_its_text_or_what_it_reads_changes() {
     let outcomes = edit(
         &mut session,
         &root,
-        "data/files/regions.csv",
+        "data/regions.csv",
         "Origin,region\nUSA,Americas\n",
     )
     .await;
@@ -89,7 +89,7 @@ async fn the_chart_runs_again_when_its_text_or_what_it_reads_changes() {
     let outcomes = edit(
         &mut session,
         &root,
-        "data/files/regions.csv",
+        "data/regions.csv",
         "Origin,region\nUSA,North America\n",
     )
     .await;
@@ -1088,11 +1088,11 @@ async fn a_table_without_charts_follows_no_change() {
 async fn a_gesture_after_a_change_of_a_data_file_reads_the_new_rows() {
     use avenger_chart_eval::WidgetValue;
     let (_directory, root) = project();
-    let pairs = root.join("data/files/pairs.csv");
+    let pairs = root.join("data/pairs.csv");
     std::fs::write(&pairs, "k,v\na,1\nb,2\nc,3\n").unwrap();
     let text = "DECLARE least INT64 DEFAULT 0;
 IMPORT MODULE avenger.controls.*;
-CREATE TEMP EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['data/files/pairs.csv']);
+CREATE TEMP EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['pairs.csv']);
 FROM pairs
 |> WHERE v >= least
 |> AGGREGATE hconcat(
@@ -1847,13 +1847,13 @@ async fn measure_the_moves_of_a_brush_in_a_window() {
             ("third", column(17, 61)),
         ])
         .unwrap();
-        let file = root.join("data/files/readings.parquet");
+        let file = root.join("data/readings.parquet");
         (SessionContext::new().read_batch(batch).unwrap())
             .write_parquet(file.to_str().unwrap(), DataFrameWriteOptions::new(), None)
             .await
             .unwrap();
         let data = "LOAD DATA OVERWRITE readings\n\
-                    FROM FILES (format = 'PARQUET', uris = ['data/files/readings.parquet']);\n";
+                    FROM FILES (format = 'PARQUET', uris = ['readings.parquet']);\n";
         std::fs::write(root.join("data/readings.av.sql"), data).unwrap();
         let histogram = |column: &str| {
             format!(

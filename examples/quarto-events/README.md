@@ -19,9 +19,9 @@ Each query of the events keeps the latest click or the latest drag with `ORDER B
 ## Files
 
 - `avenger.toml`: the project's manifest.
-- `data/tables.av.sql`: the tables `sales` and `penguins`, from the CSV files of `data/files/`.
-- `modules/sliders.av.sqlm`: the `value_slider` component.
-- `modules/steppers.av.sqlm`: the steppers and their shared knob.
+- `data/tables.av.sql`: the tables `sales` and `penguins`, from the CSV files of `data/`.
+- `modules/sliders.av.sql`: the `value_slider` component.
+- `modules/steppers.av.sql`: the steppers and their shared knob.
 - `reports/events.av.qmd`: the document of the examples.
 - `styles/main.css`: the project's stylesheet, which imports the base stylesheet.
 

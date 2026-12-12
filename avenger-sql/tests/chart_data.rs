@@ -69,9 +69,9 @@ fn placeholders(plan: &LogicalPlan) -> Vec<(String, usize)> {
 }
 
 const CHART: &str = "DECLARE least FLOAT64 DEFAULT 0;
-CREATE TEMP EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['data/files/orders.csv']);
-LOAD DATA OVERWRITE TEMP TABLE rates FROM FILES (format = 'CSV', uris = ['data/files/rates/*.csv']);
-LOAD DATA INTO TEMP TABLE rates FROM FILES (format = 'CSV', uris = ['data/files/more-rates.csv']);
+CREATE TEMP EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['orders.csv']);
+LOAD DATA OVERWRITE TEMP TABLE rates FROM FILES (format = 'CSV', uris = ['rates/*.csv']);
+LOAD DATA INTO TEMP TABLE rates FROM FILES (format = 'CSV', uris = ['more-rates.csv']);
 FROM orders JOIN rates USING (region, month)
 |> WHERE orders.amount > least
 |> AGGREGATE SUM(orders.amount * rates.amount) AS total GROUP BY region";

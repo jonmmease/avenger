@@ -12,17 +12,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use avenger_sql::{analysis::Options, catalog::MemoryCatalog, library::Library, ScriptError};
-use avenger_sql_language::{
-    Code, Diagnostic, Document, Role as TextRole, Severity as LanguageSeverity,
-};
+use avenger_sql_language::{Code, Diagnostic, Document, Severity as LanguageSeverity};
 use avenger_sql_project::{
     qmd::{is_document, Cell, Qmd},
-    Analysis, ChartError, Loader, Part, ProjectStylesheet, Role, MODULE_SUFFIX,
+    Analysis, ChartError, Loader, Part, ProjectStylesheet, Role,
 };
 use datafusion::{common::DataFusionError, prelude::SessionContext};
 
 use crate::{
-    files::{select, ProjectSelection},
+    files::{loose_role, select, ProjectSelection},
     render::{cell_aim, Pick},
     report::{EventCause, EventRead, Output, Range, Report, Severity},
     Status,
@@ -425,10 +423,7 @@ fn check_loose(path: &Path, reads: &mut Vec<EventRead>) -> Result<Vec<Report>, S
         reports.extend(option_reports(&document, path));
         return Ok(reports);
     }
-    let role = match name.ends_with(MODULE_SUFFIX) {
-        true => TextRole::Module,
-        false => TextRole::Script,
-    };
+    let role = loose_role(&text);
     let file = File {
         path,
         text: &text,

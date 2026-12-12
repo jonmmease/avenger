@@ -6,8 +6,9 @@
 //!
 //! An add is three steps, so that a tool can copy large files in the background: [`adding`]
 //! chooses the script and finds each file, [`Adding::copy`] copies a file from outside the
-//! project's root into [`FILES`], and [`Copied::add`] writes the statements into the script's
-//! text, which the tool saves.
+//! project's data root into it, and [`Copied::add`] writes the statements into the script's
+//! text, which the tool saves. The URI of a statement is the path of its file under the data
+//! root.
 
 use std::collections::BTreeSet;
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,10 +21,6 @@ use avenger_sql::{
 use avenger_sql_syntax::{ast, ast::AstNode, Role, SyntaxKind};
 
 use crate::project::ProjectFiles;
-
-/// The directory of the project's data files, by convention, which a file from outside the
-/// project's root is copied into.
-pub const FILES: &str = "data/files";
 
 /// The data script that takes the statements of a project without one.
 pub const NEW_SCRIPT: &str = "data/tables.av.sql";
@@ -306,12 +303,13 @@ pub fn table_names(graph: &Graph) -> BTreeSet<String> {
 }
 
 /// The data files of an add before their copies: the script that takes their statements, and
-/// each file by its name, with its URI under the project's root, or its path outside the root,
-/// which [`Adding::copy`] copies into the project.
+/// each file by its name, with its URI under the project's data root, or its path outside that
+/// root, which [`Adding::copy`] copies into it.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct Adding {
     root: PathBuf,
+    data: crate::manifest::DataSection,
     script: String,
     files: Vec<(String, AddedFile)>,
     errors: Vec<String>,
@@ -321,9 +319,9 @@ pub struct Adding {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 enum AddedFile {
-    /// A file under the root, by its URI relative to the root.
+    /// A file under the data root, by its URI relative to that root.
     Under(String),
-    /// A file outside the root, by its path on disk.
+    /// A file outside the data root, by its path on disk.
     Outside(PathBuf),
 }
 
@@ -354,10 +352,11 @@ pub struct Added {
 }
 
 /// The add of the data files at `paths` to the project `files`, whose root on disk is `root`, a
-/// canonical path. A file under the root keeps its path, and [`Adding::copy`] copies a file
-/// outside it into [`FILES`] under a name that no file there has. The statements go into the
-/// script of [`script`], with `given` first. A file of no format that a data script reads, or
-/// with `*` in its path under the root, is not added, with its error in [`Added::errors`].
+/// canonical path. A file under the project's data root keeps its path, and [`Adding::copy`]
+/// copies a file outside it, in the project or not, into the data root under a name that no
+/// file there has. The statements go into the script of [`script`], with `given` first. A file
+/// of no format that a data script reads, or with `*` in its path under the data root, is not
+/// added, with its error in [`Added::errors`].
 ///
 /// The add fails when it adds no file, and when the project has no data script and its manifest
 /// gives [`NEW_SCRIPT`] no role of a data script.
@@ -378,6 +377,7 @@ pub fn adding(
              script: make a data script to add files to"
         ));
     }
+    let data = &files.manifest().data;
     let (mut added, mut errors) = (Vec::new(), Vec::new());
     for path in paths {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -389,7 +389,8 @@ pub fn adding(
             continue;
         }
         let under = (std::fs::canonicalize(path).ok())
-            .and_then(|canonical| crate::path::under_root(root, &canonical));
+            .and_then(|canonical| crate::path::under_root(root, &canonical))
+            .and_then(|path| data.under_root(&path).map(str::to_string));
         let file = match under {
             Some(uri) if uri.contains('*') => {
                 errors.push(format!(
@@ -407,6 +408,7 @@ pub fn adding(
     }
     Ok(Adding {
         root: root.to_path_buf(),
+        data: data.clone(),
         script,
         files: added,
         errors,
@@ -420,12 +422,13 @@ impl Adding {
         &self.script
     }
 
-    /// Copies each file from outside the project's root into [`FILES`], under a name that no
+    /// Copies each file from outside the project's data root into it, under a name that no
     /// file there has. The copies are I/O, which a tool can make in the background. A file that
     /// does not copy is not added, with its error.
     pub fn copy(self) -> Copied {
         let Adding {
             root,
+            data,
             script,
             files,
             mut errors,
@@ -435,11 +438,11 @@ impl Adding {
             let uri = match file {
                 AddedFile::Under(uri) => uri,
                 AddedFile::Outside(path) => {
-                    let data = DataFile::of(&name).expect("a data file of an add");
-                    match copy(&root, &path, &data) {
-                        Ok(uri) => {
-                            copied.push(uri.clone());
-                            uri
+                    let file = DataFile::of(&name).expect("a data file of an add");
+                    match copy(&root.join(&data.root), &path, &file) {
+                        Ok(name) => {
+                            copied.push(data.from_root(&name));
+                            name
                         }
                         Err(error) => {
                             errors.push(error);
@@ -521,14 +524,13 @@ impl Copied {
     }
 }
 
-/// Copies the data file `file` at `path` into [`FILES`] under `root`, under a name that no file
-/// there has, and returns its URI.
+/// Copies the data file `file` at `path` into `directory`, the project's data root, under a
+/// name that no file there has, and returns the name, which is the file's URI.
 #[cfg(not(target_arch = "wasm32"))]
-fn copy(root: &Path, path: &Path, file: &DataFile<'_>) -> Result<String, String> {
-    let directory = root.join(FILES);
+fn copy(directory: &Path, path: &Path, file: &DataFile<'_>) -> Result<String, String> {
     let cannot = |error: std::io::Error| format!("cannot copy {}: {error}", path.display());
     let mut from = std::fs::File::open(path).map_err(cannot)?;
-    std::fs::create_dir_all(&directory).map_err(cannot)?;
+    std::fs::create_dir_all(directory).map_err(cannot)?;
     loop {
         let name = file.free_name(|name| directory.join(name).exists());
         let target = directory.join(&name);
@@ -542,7 +544,7 @@ fn copy(root: &Path, path: &Path, file: &DataFile<'_>) -> Result<String, String>
             let _ = std::fs::remove_file(&target);
             return Err(cannot(error));
         }
-        return Ok(format!("{FILES}/{name}"));
+        return Ok(name);
     }
 }
 

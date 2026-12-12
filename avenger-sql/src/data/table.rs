@@ -36,9 +36,10 @@ use super::{uri_kind, Compression, Files, Format, Partitions, UriKind};
 use crate::{catalog::FilesTable, types};
 
 /// The table of the files `files`: a `ListingTable` of their format and options, whose URIs are
-/// relative to `base`, the URL of the project's root directory, such as `file:///home/me/sales/`
-/// or `memory://project/`, at whose object store the session `session` reads them. A URI that is
-/// a `file:` URL, or, outside of wasm, an absolute path, names its file on its own.
+/// relative to `base`, the URL of the directory of a project's data, its data root, such as
+/// `file:///home/me/sales/data/` or `memory://project/data/`, at whose object store the session
+/// `session` reads them. A URI that is a `file:` URL, or, outside of wasm, an absolute path,
+/// names its file on its own.
 ///
 /// A URI with a `*` reads the files of the directory before the `*`, up to the last `/` or `\`
 /// before it, whose names match the rest as a glob pattern, in which `*` is the only wildcard:
@@ -403,8 +404,8 @@ fn key_type<'a>(values: impl Iterator<Item = &'a str> + Clone) -> DataType {
     }
 }
 
-/// The URL of each URI of `files`, relative to `base`, the URL of the project's root directory,
-/// as [`file_table`] resolves them, whose [`FileUrl::changed_by`] tells whether a change of a
+/// The URL of each URI of `files`, relative to `base`, the URL of the project's data root, as
+/// [`file_table`] resolves them, whose [`FileUrl::changed_by`] tells whether a change of a
 /// file or a directory changes the files that the URI reads, as the table matches the files that
 /// it lists, so a host that watches the files finds the tables that read what changed. The error
 /// is a message for the user, as the error of [`file_table`].
@@ -413,7 +414,7 @@ pub fn file_urls(files: &Files, base: &str) -> Result<Vec<FileUrl>, String> {
         .ok()
         .filter(|url| !url.cannot_be_a_base() && url.path().ends_with('/'))
         .ok_or_else(|| {
-            format!("The base URL {base} of the project's files is not the URL of a directory")
+            format!("The base URL {base} of the project's data is not the URL of a directory")
         })?;
     (files.uris.iter())
         .map(|uri| table_url(&base, uri, files))
@@ -519,7 +520,7 @@ fn file_glob(text: &str) -> String {
         .join("*")
 }
 
-/// A URI of a [`Files`], resolved against the URL of the project's root, as [`file_table`]
+/// A URI of a [`Files`], resolved against the URL of the project's data root, as [`file_table`]
 /// resolves it: the URL of a file, of a directory with a pattern of the names of its files, or of
 /// the prefix of a Hive layout.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -642,8 +643,8 @@ fn resolve(base: &Url, path: &str) -> Result<Url, String> {
                 "." => {}
                 ".." if depth == 0 => {
                     return Err(format!(
-                        "'{path}' goes above the root of the store of the project's files, {base}"
-                    ))
+                    "'{path}' goes above the root of the store of the project's files, from {base}"
+                ))
                 }
                 ".." => {
                     depth -= 1;
@@ -678,7 +679,7 @@ fn absolute(path: &str) -> Result<Url, String> {
 #[cfg(target_arch = "wasm32")]
 fn absolute(path: &str) -> Result<Url, String> {
     Err(format!(
-        "'{path}' is an absolute path, which a web build doesn't read: a URI is a path relative to the project root"
+        "'{path}' is an absolute path, which a web build doesn't read: a URI is a path relative to the data root"
     ))
 }
 

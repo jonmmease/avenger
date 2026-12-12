@@ -1,6 +1,7 @@
 //! The files of a project by their roles.
 
 use avenger_sql::catalog::same_path;
+use url::Url;
 
 use crate::{
     manifest::{Manifest, ManifestError, Role, RoleConflict, MANIFEST},
@@ -22,11 +23,11 @@ pub struct ProjectFiles {
     skipped: Vec<Skipped>,
 }
 
-/// A module of a project: a `.av.sqlm` file under the modules root.
+/// A module of a project: a `.av.sql` file under the modules root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleFile {
     pub path: String,
-    /// The module path that `IMPORT MODULE` names: `a/b.av.sqlm` under the root is `["a", "b"]`.
+    /// The module path that `IMPORT MODULE` names: `a/b.av.sql` under the root is `["a", "b"]`.
     pub names: Vec<String>,
 }
 
@@ -34,7 +35,7 @@ pub struct ModuleFile {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ModuleConflict {
     /// Two modules of one module path: a module path ignores case, as `IMPORT MODULE` does, so
-    /// `Geo.av.sqlm` and `geo.av.sqlm` are the same module.
+    /// `Geo.av.sql` and `geo.av.sql` are the same module.
     #[error("the modules '{path}' and '{other}' have the same module path, which ignores case")]
     SamePath {
         path: String,
@@ -62,7 +63,7 @@ pub enum ProjectError {
     Manifest(#[from] ManifestError),
     #[error(transparent)]
     Source(#[from] SourceError),
-    /// The files that the patterns of two roles match, in the order of their paths.
+    /// The files that have two roles, in the order of their paths.
     #[error("{}", (.0.iter()).map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
     Roles(Vec<RoleConflict>),
     /// The modules whose module paths are those of earlier modules or of the standard library,
@@ -81,7 +82,7 @@ pub enum ProjectError {
 impl ProjectFiles {
     /// The files of `listing` of the project of `manifest` and `source`, paths relative to its
     /// root, by the roles that the manifest gives them. The error is [`ProjectError::Roles`],
-    /// the files that two roles match, or [`ProjectError::Modules`], the modules of one module
+    /// the files that have two roles, or [`ProjectError::Modules`], the modules of one module
     /// path or of the standard library's paths.
     pub fn new(
         manifest: Manifest,
@@ -172,6 +173,30 @@ impl ProjectFiles {
 
     pub fn source(&self) -> &FileSource {
         &self.source
+    }
+
+    /// The URL of the data root, which ends with `/`, against which
+    /// `avenger_sql::data::file_table` resolves the URIs of the project's files, in a data
+    /// script, a chart script, a cell of a document, and a module.
+    pub fn data_url(&self) -> Url {
+        let mut url = self.source.base().clone();
+        if let Ok(mut segments) = url.path_segments_mut() {
+            let root = self.manifest.data.root.split('/');
+            segments
+                .pop_if_empty()
+                .extend(root.filter(|name| !name.is_empty()))
+                .push("");
+        }
+        url
+    }
+
+    /// The paths of the files under the data root, relative to it, which an editor offers in a
+    /// URI.
+    pub fn data_paths(&self) -> Vec<String> {
+        (self.files.iter())
+            .filter_map(|path| self.manifest.data.under_root(path))
+            .map(str::to_string)
+            .collect()
     }
 
     /// Every file of the project, with a role or without one, such as the manifest and the
