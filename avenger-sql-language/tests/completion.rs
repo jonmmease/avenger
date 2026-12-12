@@ -28,7 +28,7 @@ fn item<'a>(completions: &'a Completions, label: &str) -> Option<&'a CompletionI
 
 #[test]
 fn a_table_completes_from_the_catalog_and_the_script() {
-    let (completions, _) = complete("CREATE TEMP TABLE big AS FROM penguins;\nFROM $0");
+    let (completions, _) = complete("CREATE TABLE big AS FROM penguins;\nFROM $0");
     let tables = labels(&completions, CompletionKind::Table);
     assert!(
         tables.contains(&"penguins") && tables.contains(&"islands"),
@@ -49,7 +49,7 @@ fn a_table_completes_the_built_in_table_of_one_row() {
     let one_row = item(&completions, "one_row").expect("the built-in table");
     assert_eq!(one_row.kind, CompletionKind::Table);
     // A table of the script of that name takes its place.
-    let (completions, _) = complete("CREATE TEMP TABLE one_row AS FROM penguins;\nFROM $0");
+    let (completions, _) = complete("CREATE TABLE one_row AS FROM penguins;\nFROM $0");
     assert!(!labels(&completions, CompletionKind::Table).contains(&"one_row"));
     assert!(labels(&completions, CompletionKind::Query).contains(&"one_row"));
 }
@@ -216,7 +216,7 @@ fn an_argument_completes_the_constructors_of_its_parameter_first() {
 
 #[test]
 fn an_argument_of_a_sql_function_completes_the_options_of_its_channel_function() {
-    let text = "CREATE TEMP AGGREGATE FUNCTION f(v FLOAT64) AS ((
+    let text = "CREATE AGGREGATE FUNCTION f(v FLOAT64) AS ((
   FROM GROUP ROWS |> AGGREGATE mark_symbol(y => v)
 ));
 FROM penguins |> AGGREGATE f(y(body_mass_g, scale => $0)) AS chart";
@@ -230,7 +230,7 @@ FROM penguins |> AGGREGATE f(y(body_mass_g, scale => $0)) AS chart";
 fn an_option_of_a_column_completes_as_the_option_of_a_channel_function() {
     let table = |options: &str| {
         format!(
-            "CREATE TEMP TABLE p (v FLOAT64 OPTIONS ({options})) AS (FROM penguins |> SELECT body_mass_g)"
+            "CREATE TABLE p (v FLOAT64 OPTIONS ({options})) AS (FROM penguins |> SELECT body_mass_g)"
         )
     };
     // Its constructor first, then the fields that its shorthand builds.
@@ -275,7 +275,7 @@ fn group_rows_completes_where_a_subquery_reads_the_rows_of_a_group() {
         "FROM penguins |> AGGREGATE (FROM $0) AS n GROUP BY species",
         "FROM penguins |> AGGREGATE ARRAY(FROM $0) AS n GROUP BY species",
         "FROM penguins |> AGGREGATE EXISTS(FROM $0) AS n GROUP BY species",
-        "CREATE TEMP AGGREGATE FUNCTION f(v INT64) AS ((FROM $0))",
+        "CREATE AGGREGATE FUNCTION f(v INT64) AS ((FROM $0))",
     ] {
         assert_eq!(keywords(text), ["GROUP ROWS"], "{text}");
     }
@@ -288,7 +288,7 @@ fn group_rows_completes_where_a_subquery_reads_the_rows_of_a_group() {
         "FROM penguins |> AGGREGATE (FROM t |> WHERE EXISTS(FROM $0)) AS n GROUP BY species",
         "FROM penguins, $0",
         "FROM penguins |> JOIN $0",
-        "CREATE TEMP FUNCTION f(v INT64) AS ((FROM $0))",
+        "CREATE FUNCTION f(v INT64) AS ((FROM $0))",
     ] {
         assert_eq!(keywords(text), Vec::<String>::new(), "{text}");
     }
@@ -394,8 +394,8 @@ fn a_window_name_completes_from_the_window_clause() {
 fn a_window_functions_body_completes_the_window_of_its_call() {
     // The body's `OVER` takes the name of the declaration's, alone or with a frame.
     for text in [
-        "CREATE TEMP FUNCTION f(v FLOAT64) OVER w AS (LAG(v) OVER $0)",
-        "CREATE TEMP FUNCTION f(v FLOAT64) OVER w AS (SUM(v) OVER ($0 ROWS UNBOUNDED PRECEDING))",
+        "CREATE FUNCTION f(v FLOAT64) OVER w AS (LAG(v) OVER $0)",
+        "CREATE FUNCTION f(v FLOAT64) OVER w AS (SUM(v) OVER ($0 ROWS UNBOUNDED PRECEDING))",
     ] {
         let (completions, _) = complete(text);
         assert_eq!(
@@ -406,8 +406,8 @@ fn a_window_functions_body_completes_the_window_of_its_call() {
     }
     // The declaration's own `OVER` names the window, and a scalar function's body has none.
     for text in [
-        "CREATE TEMP FUNCTION f(v FLOAT64) OVER $0 AS (v)",
-        "CREATE TEMP FUNCTION f(v FLOAT64) AS (LAG(v) OVER $0)",
+        "CREATE FUNCTION f(v FLOAT64) OVER $0 AS (v)",
+        "CREATE FUNCTION f(v FLOAT64) AS (LAG(v) OVER $0)",
     ] {
         let (completions, _) = complete(text);
         assert!(
@@ -464,8 +464,8 @@ fn a_place_takes_what_the_analysis_accepts_there() {
     let (completions, _) = complete("FROM penguins |> CALL $0");
     assert!(labels(&completions, CompletionKind::Table).is_empty());
     // A pipe `CALL` passes its input to a table parameter, which `FROM` needs no input for.
-    let functions = "CREATE TEMP TABLE FUNCTION numbers(n INT64) AS (FROM UNNEST([n]) AS v);\n\
-         CREATE TEMP TABLE FUNCTION firsts(src ANY TABLE) AS (FROM src |> LIMIT 1);\n";
+    let functions = "CREATE TABLE FUNCTION numbers(n INT64) AS (FROM UNNEST([n]) AS v);\n\
+         CREATE TABLE FUNCTION firsts(src ANY TABLE) AS (FROM src |> LIMIT 1);\n";
     let table = CompletionKind::Function(FunctionRole::Table);
     let (completions, _) = complete(&format!("{functions}FROM penguins |> CALL $0"));
     assert_eq!(labels(&completions, table), ["firsts"]);
@@ -490,9 +490,9 @@ fn a_named_argument_at_the_cursor_completes_its_own_name() {
 
 #[test]
 fn a_statement_does_not_complete_its_own_definition() {
-    let (completions, _) = complete("CREATE TEMP TABLE w AS FROM $0");
+    let (completions, _) = complete("CREATE TABLE w AS FROM $0");
     assert!(!labels(&completions, CompletionKind::Query).contains(&"w"));
-    let (completions, _) = complete("CREATE TEMP TABLE w AS FROM penguins;\nFROM $0");
+    let (completions, _) = complete("CREATE TABLE w AS FROM penguins;\nFROM $0");
     assert!(labels(&completions, CompletionKind::Query).contains(&"w"));
     // A `DECLARE` comes before the other statements.
     let (completions, _) = complete("DECLARE a INT64;\n$0");
@@ -503,10 +503,10 @@ fn a_statement_does_not_complete_its_own_definition() {
 
 #[test]
 fn a_body_completes_the_parameters_of_its_function() {
-    let text = "CREATE TEMP FUNCTION twice(v INT64) AS ($0v * 2);\nFROM penguins";
+    let text = "CREATE FUNCTION twice(v INT64) AS ($0v * 2);\nFROM penguins";
     let (completions, _) = complete(text);
     assert!(labels(&completions, CompletionKind::Column).contains(&"v"));
-    let text = "CREATE TEMP TABLE FUNCTION tf(src ANY TABLE) AS (FROM $0);\nFROM penguins";
+    let text = "CREATE TABLE FUNCTION tf(src ANY TABLE) AS (FROM $0);\nFROM penguins";
     let (completions, _) = complete(text);
     assert!(labels(&completions, CompletionKind::Table).contains(&"src"));
 }
@@ -584,8 +584,7 @@ fn a_clause_and_a_value_table_complete_the_columns_that_they_read() {
 
 #[test]
 fn a_table_function_body_and_a_subquery_complete_their_names() {
-    let text =
-        "CREATE TEMP TABLE FUNCTION tf(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, $0)) AS v);";
+    let text = "CREATE TABLE FUNCTION tf(n INT64) AS (FROM UNNEST(GENERATE_ARRAY(1, $0)) AS v);";
     let (completions, _) = complete(text);
     assert!(labels(&completions, CompletionKind::Column).contains(&"n"));
     // A pipe `WITH` name in a subquery that the text has not closed.
@@ -654,7 +653,7 @@ fn a_call_completes_the_clauses_that_its_function_takes() {
 
 #[test]
 fn a_call_of_a_temporary_function_completes_its_parameters() {
-    let create = "CREATE TEMP FUNCTION f(alpha FLOAT64 OPTIONS (description = 'The first'), beta FLOAT64) AS (alpha + beta);\n";
+    let create = "CREATE FUNCTION f(alpha FLOAT64 OPTIONS (description = 'The first'), beta FLOAT64) AS (alpha + beta);\n";
     let (completions, _) = complete(&format!("{create}FROM penguins |> EXTEND f($0) AS v"));
     assert_eq!(
         labels(&completions, CompletionKind::Parameter),
@@ -673,7 +672,7 @@ fn a_call_of_a_temporary_function_completes_its_parameters() {
 
 #[test]
 fn an_argument_of_a_sql_aggregate_completes_columns() {
-    let create = "CREATE TEMP AGGREGATE FUNCTION total(v FLOAT64) AS (SUM(v));\n";
+    let create = "CREATE AGGREGATE FUNCTION total(v FLOAT64) AS (SUM(v));\n";
     for query in [
         "FROM penguins |> AGGREGATE total(body$0) AS t",
         "FROM penguins |> AGGREGATE total(v => body$0) AS t",
@@ -855,11 +854,11 @@ fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
             &["description"][..],
         ),
         (
-            "CREATE TEMP FUNCTION f(x INT64) OPTIONS ($0) AS (x);\nFROM penguins",
+            "CREATE FUNCTION f(x INT64) OPTIONS ($0) AS (x);\nFROM penguins",
             &["description", "examples", "mark_title"],
         ),
         (
-            "CREATE TEMP FUNCTION f(x INT64) OVER w OPTIONS ($0) AS (x);\nFROM penguins",
+            "CREATE FUNCTION f(x INT64) OVER w OPTIONS ($0) AS (x);\nFROM penguins",
             &[
                 "description",
                 "examples",
@@ -869,7 +868,7 @@ fn a_selection_completes_its_options_and_the_values_of_its_resolution() {
             ],
         ),
         (
-            "CREATE TEMP FUNCTION f(x INT64 OPTIONS ($0)) AS (x);\nFROM penguins",
+            "CREATE FUNCTION f(x INT64 OPTIONS ($0)) AS (x);\nFROM penguins",
             &["description", "values"],
         ),
     ] {
@@ -999,7 +998,7 @@ fn a_dot_after_a_struct_column_of_the_events_completes_the_marks_of_the_script()
     );
     // The same after a struct column of the events since the last tick of a statement.
     let (completions, _) = complete(&format!(
-        "{EVENT_MARKS}CREATE TEMP TABLE picked (species STRING) OPTIONS (every = 'frame') AS (
+        "{EVENT_MARKS}CREATE TABLE picked (species STRING) OPTIONS (every = 'frame') AS (
   FROM avenger.new_events |> WHERE type = 'click' |> SELECT keys.$0
 )"
     ));
@@ -1040,7 +1039,7 @@ SET n = n + 1 OPTIONS (every = 1000);",
 fn an_item_documents_the_description_of_its_column_variable_or_function() {
     let (completions, _) = complete(
         "DECLARE k INT64 OPTIONS (description = 'The least mass') DEFAULT 1;
-CREATE TEMP FUNCTION f(v INT64) OPTIONS (description = 'One more') AS (v + 1);
+CREATE FUNCTION f(v INT64) OPTIONS (description = 'One more') AS (v + 1);
 FROM penguins |> WHERE $0",
     );
     let documentation = |label: &str| {
@@ -1092,7 +1091,7 @@ fn an_item_documents_the_description_of_its_table_or_its_column() {
 fn an_argument_of_a_temporary_function_completes_its_parameters_values() {
     let script = |call: &str| {
         format!(
-            "CREATE TEMP FUNCTION shift(x INT64, step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves')) AS (x);
+            "CREATE FUNCTION shift(x INT64, step STRING DEFAULT 'none' OPTIONS (values = ['none', 'up'], description = 'How x moves')) AS (x);
 FROM penguins |> SELECT {call}"
         )
     };
@@ -1116,7 +1115,7 @@ FROM penguins |> SELECT {call}"
     assert!(labels(&completions, CompletionKind::EnumValue).is_empty());
     // A pipe `CALL`'s input binds the table parameter, so the first argument is the next one.
     let (completions, _) = complete(
-        "CREATE TEMP TABLE FUNCTION pick(t ANY TABLE, side STRING OPTIONS (values = ['left', 'right'])) AS (FROM t);
+        "CREATE TABLE FUNCTION pick(t ANY TABLE, side STRING OPTIONS (values = ['left', 'right'])) AS (FROM t);
 FROM penguins |> CALL pick($0)",
     );
     assert_eq!(
@@ -1128,10 +1127,10 @@ FROM penguins |> CALL pick($0)",
 #[test]
 fn a_component_completes_where_its_call_can_stand() {
     let create = "DECLARE clicks INT64;\n\
-                  CREATE TEMP COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
+                  CREATE COMPONENT tally(OUT n INT64, color STRING NOT AGGREGATE) BEGIN\n\
                   FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
                   END;\n\
-                  CREATE TEMP COMPONENT strip(IN v FLOAT64) BEGIN\n\
+                  CREATE COMPONENT strip(IN v FLOAT64) BEGIN\n\
                   FROM GROUP ROWS |> AGGREGATE mark_tick(x => v) AS chart;\n\
                   END;\n";
     let components = |query: &str| {
@@ -1160,10 +1159,10 @@ fn a_component_completes_where_its_call_can_stand() {
 fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components() {
     let create = "IMPORT MODULE avenger.tools.*;\n\
                   IMPORT MODULE avenger.controls.*;\n\
-                  CREATE TEMP COMPONENT tally(color STRING NOT AGGREGATE) BEGIN\n\
+                  CREATE COMPONENT tally(color STRING NOT AGGREGATE) BEGIN\n\
                   FROM one_row |> AGGREGATE mark_text(text => color) AS chart;\n\
                   END;\n\
-                  CREATE TEMP TOOL crosshair(spot FLOAT64 NOT AGGREGATE) BEGIN\n\
+                  CREATE TOOL crosshair(spot FLOAT64 NOT AGGREGATE) BEGIN\n\
                   FROM one_row |> AGGREGATE mark_rule(x => spot) AS chart;\n\
                   END;\n";
     let components = |query: &str| {
@@ -1194,9 +1193,9 @@ fn a_tool_completes_only_in_tools_and_controls_completes_widgets_and_components(
     assert!(item(&completions, "slider").is_some());
     assert!(item(&completions, "radio").is_some());
 
-    // Statement completions include CREATE TEMP COMPONENT and CREATE TEMP TOOL.
+    // Statement completions include CREATE COMPONENT and CREATE TOOL.
     let (stmt_completions, _) = complete("C$0");
     let keywords = labels(&stmt_completions, CompletionKind::Keyword);
-    assert!(keywords.contains(&"CREATE TEMP COMPONENT"), "{keywords:?}");
-    assert!(keywords.contains(&"CREATE TEMP TOOL"), "{keywords:?}");
+    assert!(keywords.contains(&"CREATE COMPONENT"), "{keywords:?}");
+    assert!(keywords.contains(&"CREATE TOOL"), "{keywords:?}");
 }

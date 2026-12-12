@@ -220,7 +220,7 @@ async fn a_data_script_s_statement_shows_its_table_again_when_the_script_changes
 }
 
 /// A chart script of an earlier query, a temporary table, and its last query.
-const STEPS: &str = "FROM vega_datasets.cars |> LIMIT 2;\n\nCREATE TEMP TABLE heavy AS (FROM vega_datasets.cars |> WHERE Weight_in_lbs > 4500);\n\nFROM heavy |> AGGREGATE COUNT(*) AS cars\n";
+const STEPS: &str = "FROM vega_datasets.cars |> LIMIT 2;\n\nCREATE TABLE heavy AS (FROM vega_datasets.cars |> WHERE Weight_in_lbs > 4500);\n\nFROM heavy |> AGGREGATE COUNT(*) AS cars\n";
 
 /// The session of the statement at `line` of `charts/steps.av.sql`, with `STEPS`, and the rows
 /// of its first run.
@@ -1117,7 +1117,7 @@ async fn a_gesture_after_a_change_of_a_data_file_reads_the_new_rows() {
     std::fs::write(&pairs, "k,v\na,1\nb,2\nc,3\n").unwrap();
     let text = "DECLARE least INT64 DEFAULT 0;
 IMPORT MODULE avenger.controls.*;
-CREATE TEMP EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['pairs.csv']);
+CREATE EXTERNAL TABLE pairs OPTIONS (format = 'CSV', uris = ['pairs.csv']);
 FROM pairs
 |> WHERE v >= least
 |> AGGREGATE hconcat(
@@ -1253,7 +1253,7 @@ async fn a_click_runs_the_chart_through_a_value_and_through_a_temporary_table() 
         // A temporary table drops the cars of the origin of the click.
         (
             format!(
-                "CREATE TEMP TABLE picked (Origin STRING) AS \
+                "CREATE TABLE picked (Origin STRING) AS \
                  ({CLICKED} |> SELECT keys.bars.Origin AS Origin);\n\
                  FROM vega_datasets.cars |> WHERE Origin NOT IN (FROM picked |> SELECT Origin)\n\
                  |> {BARS}\n"
@@ -1303,7 +1303,7 @@ async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
     use avenger_query_graph::chart_graph::NextTick;
     let script = |column: &str| {
         format!(
-            "CREATE TEMP TABLE steps (n {column}) OPTIONS (every = 'frame') AS (\n\
+            "CREATE TABLE steps (n {column}) OPTIONS (every = 'frame') AS (\n\
                  FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
                  |> UNION ALL (FROM one_row |> SELECT CAST(0 AS {column}) AS n)\n\
              );\n\
@@ -1359,7 +1359,7 @@ async fn a_table_with_a_schedule_keeps_its_rows_through_an_edit() {
 async fn a_statement_stays_enabled_through_an_edit() {
     let text = "DECLARE beat INT64 DEFAULT 0;\n\
                 SET beat = beat + 1 OPTIONS (every = 'frame');\n\
-                CREATE TEMP TABLE steps (n INT64)\n\
+                CREATE TABLE steps (n INT64)\n\
                 OPTIONS (every = 1000, immediate = TRUE, enabled = beat >= 2) AS (\n\
                     FROM avenger.previous.steps |> SELECT n + 1 AS n\n\
                     |> UNION ALL (FROM one_row |> SELECT 0 AS n)\n\
@@ -2066,7 +2066,7 @@ FROM vega_datasets.cars |> WHERE wider OR Origin = 'USA'
 async fn the_charts_of_a_column_read_one_table_with_a_schedule() {
     use avenger_query_graph::chart_graph::NextTick;
     let text = "\
-CREATE TEMP TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
+CREATE TABLE steps (n INT64) OPTIONS (every = 'frame') AS (
     FROM avenger.previous.steps |> SELECT n + 1 AS n
     |> UNION ALL (FROM one_row |> SELECT 0 AS n)
 );

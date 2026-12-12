@@ -937,7 +937,7 @@ impl Pass<'_> {
             Some(Untyped::Table(name)) => format!(
                 "The statement of the {noun} `{id}` reads the table `{name}`, and the columns \
                  of `{name}` take their types from this read of the events of the {noun}: \
-                 declare the columns of `{name}`, as `CREATE TEMP TABLE {name} (column TYPE, \
+                 declare the columns of `{name}`, as `CREATE TABLE {name} (column TYPE, \
                  ...) AS ...`"
             ),
             None => format!(

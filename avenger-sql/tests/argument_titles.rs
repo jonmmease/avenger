@@ -12,7 +12,7 @@ fn error(text: &str) -> (String, String) {
 
 /// A script of the function `f(k, v)`, whose body is `body`, and the query `query`.
 fn script(body: &str, query: &str) -> String {
-    format!("CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));\n{query}")
+    format!("CREATE AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));\n{query}")
 }
 
 const DOTS: &str = "FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v)";
@@ -89,7 +89,7 @@ fn options_that_no_channel_takes_are_an_error_at_the_options() {
     // The options of an argument of a call in an argument are the inner call's, which reports
     // them once.
     let text = format!(
-        "CREATE TEMP FUNCTION g(v FLOAT64) AS (v * 2);\n{}",
+        "CREATE FUNCTION g(v FLOAT64) AS (v * 2);\n{}",
         script(
             "FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v)",
             "FROM t |> AGGREGATE f(s, g(y(CAST(x AS FLOAT64), scale => scale(zero => FALSE)))) AS chart",
@@ -129,8 +129,8 @@ fn a_channel_function_in_an_argument_of_a_function_of_the_library_is_an_error() 
 
 #[test]
 fn a_function_of_the_script_hides_a_channel_function_in_an_argument() {
-    let text = "CREATE TEMP FUNCTION size(x INT64) AS (x * 2);
-CREATE TEMP FUNCTION twice(x INT64) AS (x * 2);
+    let text = "CREATE FUNCTION size(x INT64) AS (x * 2);
+CREATE FUNCTION twice(x INT64) AS (x * 2);
 FROM t |> SELECT twice(size(x)) AS a";
     assert_eq!(pass::errors(text), Vec::new());
 }
@@ -138,7 +138,7 @@ FROM t |> SELECT twice(size(x)) AS a";
 /// A table of `t` whose column `v` takes the options `options`.
 fn table(options: &str) -> String {
     format!(
-        "CREATE TEMP TABLE p (s STRING, v FLOAT64 OPTIONS ({options})) AS (FROM t |> SELECT s, CAST(x AS FLOAT64));"
+        "CREATE TABLE p (s STRING, v FLOAT64 OPTIONS ({options})) AS (FROM t |> SELECT s, CAST(x AS FLOAT64));"
     )
 }
 

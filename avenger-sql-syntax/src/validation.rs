@@ -10,10 +10,7 @@
 //!   script's `CREATE` is not `PUBLIC` or `PRIVATE` and creates no constant, and only a
 //!   module's `IMPORT` is `PUBLIC`;
 //! - the rules of data scripts: a data script holds `CREATE EXTERNAL TABLE`, `LOAD DATA`,
-//!   `CREATE VIEW`, `CREATE TABLE ... AS`, `CREATE SCHEMA`, `CREATE TEMP FUNCTION` and `IMPORT
-//!   MODULE`, and no query, `DECLARE` or `SET`, while a module holds none of the statements of
-//!   data scripts, and a script holds of them only `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA
-//!   ... TEMP TABLE`, since a script's tables are `TEMP`;
+//!   script definitions have local scope. Modules require PUBLIC or PRIVATE.
 //! - `OR REPLACE` with `IF NOT EXISTS`;
 //! - the order of `DECLARE`, which comes before a script's other statements, and that a
 //!   `DECLARE` takes a type or a `DEFAULT`;
@@ -34,7 +31,7 @@ use rowan::{TextRange, TextSize};
 
 use crate::{
     ast::{self, tokens, AstNode, CreateStmt, FunctionKind, Scope},
-    diagnostic::{Diagnostic, DiagnosticCode},
+    diagnostic::{Diagnostic, DiagnosticCode, TextEdit},
     escape, Role,
     SyntaxKind::{self, *},
     SyntaxNode, SyntaxToken,
@@ -43,12 +40,6 @@ use crate::{
 /// The help of a statement of a data script in a script or a module.
 const IN_DATA_SCRIPT: &str =
     "a project's data scripts register the tables, views and schemas that its scripts read";
-
-/// The help of a script's `CREATE EXTERNAL TABLE` without `TEMP`.
-const EXTERNAL_TEMP: &str = "`CREATE TEMP EXTERNAL TABLE t OPTIONS (...)` keeps the table in this file, and a project's data scripts share the tables that its scripts read";
-
-/// The help of a script's `LOAD DATA` without `TEMP TABLE`.
-const LOAD_TEMP: &str = "`LOAD DATA OVERWRITE TEMP TABLE t FROM FILES (...)` keeps the table in this file, and a project's data scripts share the tables that its scripts read";
 
 /// The help of a statement of a script in a data script.
 const IN_SCRIPT: &str =
@@ -79,17 +70,17 @@ pub(crate) fn validate(root: &SyntaxNode, role: Role, cells: &[TextSize]) -> Vec
 
 /// The forms of a component by the file that defines it.
 const COMPONENT_FORMS: &str =
-    "`CREATE TEMP COMPONENT` keeps a component in a chart script or a cell, and a module shares components with `CREATE PUBLIC COMPONENT`";
+    "`CREATE COMPONENT` keeps a component in a chart script or a cell, and a module shares components with `CREATE PUBLIC COMPONENT`";
 
 /// The forms of a tool by the file that defines it.
 const TOOL_FORMS: &str =
-    "`CREATE TEMP TOOL` keeps a tool in a chart script or a cell, and a module shares tools with `CREATE PUBLIC TOOL`";
+    "`CREATE TOOL` keeps a tool in a chart script or a cell, and a module shares tools with `CREATE PUBLIC TOOL`";
 
 /// The help of a statement that a component's or a tool's body does not hold, also in the parser.
 pub(crate) fn body_holds(tool: bool) -> &'static str {
     match tool {
-        true => "a tool's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view",
-        false => "a component's body holds DECLARE statements, then SET, CREATE TEMP TABLE and CREATE TEMP FUNCTION statements, then one query, its view",
+        true => "a tool's body holds DECLARE statements, then SET, CREATE TABLE and CREATE FUNCTION statements, then one query, its view",
+        false => "a component's body holds DECLARE statements, then SET, CREATE TABLE and CREATE FUNCTION statements, then one query, its view",
     }
 }
 
@@ -171,9 +162,6 @@ impl Validator {
             }
             CREATE_TABLE_STMT => {
                 let statement = cast::<ast::CreateTableStmt>(node);
-                if self.permanent_table(&statement) {
-                    return;
-                }
                 self.create(&statement, &[TABLE_KW]);
                 self.create_table(&statement);
             }
@@ -209,7 +197,7 @@ impl Validator {
             }
             CREATE_EXTERNAL_TABLE_STMT => {
                 let statement = cast::<ast::CreateExternalTableStmt>(node);
-                if self.in_chart() && statement.scope_kind() == Some(Scope::Temp) {
+                if self.in_chart() {
                     self.create(&statement, &[EXTERNAL_KW, TABLE_KW]);
                     return;
                 }
@@ -219,7 +207,10 @@ impl Validator {
                 let statement = cast::<ast::CreateViewStmt>(node);
                 if self.in_chart() {
                     self.create(&statement, &[VIEW_KW]);
-                    if statement.scope_kind() == Some(Scope::Temp) {
+                    if statement.or_replace()
+                        || statement.if_not_exists()
+                        || statement.recursive_kw().is_some()
+                    {
                         self.error(
                             DiagnosticCode::InvalidStatement,
                             statement.range(),
@@ -246,26 +237,21 @@ impl Validator {
                 let Some(range) = tokens_range(node, &[LOAD_KW], DATA_KW) else {
                     return;
                 };
-                match (self.in_module, load.scope().is_some()) {
-                    (false, true) => {}
-                    // At the table's name, where `TEMP TABLE` goes.
-                    (false, false) => {
-                        if let Some(path) = load.path() {
-                            self.error(
-                                DiagnosticCode::Unsupported,
-                                path.syntax().text_range(),
-                                "a chart script shares no table, so its LOAD DATA loads a TEMP TABLE",
-                            )
-                            .help(LOAD_TEMP);
+                if self.in_module {
+                    self.error(
+                        DiagnosticCode::Unsupported,
+                        range,
+                        "LOAD DATA belongs to a script",
+                    )
+                    .help("Use CREATE EXTERNAL TABLE in a module");
+                } else {
+                    if let Some(token) = load.scope() {
+                        if let Some(table) = load.table_kw() {
+                            self.local_scope(token.text_range(), table.text_range(), false);
                         }
                     }
-                    (true, _) => {
-                        self.error(
-                            DiagnosticCode::Unsupported,
-                            range,
-                            "LOAD DATA belongs to a data script",
-                        )
-                        .help(IN_DATA_SCRIPT);
+                    if let Some(path) = load.path() {
+                        self.local_path(&path);
                     }
                 }
             }
@@ -368,11 +354,7 @@ impl Validator {
         !self.in_module && !self.in_data
     }
 
-    /// Checks a statement of a data script, `name` of the object of the keywords `object`: in
-    /// a data script, the modifiers of its `CREATE`, and in a script or a module, the statement
-    /// itself, with one error. GoogleSQL takes these statements in a script, and avenger reads
-    /// them in a data script. A script's external table without `TEMP` has the help of the
-    /// script's own form.
+    /// Checks the modifiers of a stored object and rejects it outside its allowed scope.
     fn data_statement(&mut self, statement: &impl CreateStmt, object: &[SyntaxKind], name: &str) {
         if self.in_data {
             self.create(statement, object);
@@ -382,43 +364,43 @@ impl Validator {
         let Some(range) = tokens_range(statement.syntax(), object, last) else {
             return;
         };
-        match (self.in_chart(), statement.syntax().kind()) {
-            (true, CREATE_EXTERNAL_TABLE_STMT) => {
-                self.error(
-                    DiagnosticCode::Unsupported,
-                    range,
-                    &format!("a chart script shares no table, so {name} in it is TEMP"),
-                )
-                .help(EXTERNAL_TEMP);
-            }
-            _ => {
-                self.error(
-                    DiagnosticCode::Unsupported,
-                    range,
-                    &format!("{name} belongs to a data script"),
-                )
-                .help(IN_DATA_SCRIPT);
-            }
+        self.error(
+            DiagnosticCode::Unsupported,
+            range,
+            &format!("{name} belongs to a module"),
+        )
+        .help("Define the object in a module and import it here");
+    }
+
+    fn local_path(&mut self, path: &ast::Path) {
+        if path.name_refs().nth(1).is_some() {
+            self.error(
+                DiagnosticCode::InvalidStatement,
+                path.range(),
+                "A script definition has a one-part name",
+            )
+            .help("Declare schemas and qualified objects in a module");
         }
     }
 
-    /// Whether `statement` is a script's `CREATE TABLE` without a scope, which it reports: a
-    /// table that the charts read belongs to a data script, and a script's own tables are
-    /// `TEMP`.
-    fn permanent_table(&mut self, statement: &ast::CreateTableStmt) -> bool {
-        if self.in_module || self.in_data || statement.scope_token().is_some() {
-            return false;
+    fn local_scope(&mut self, scope: TextRange, end: TextRange, view: bool) {
+        let diagnostic = self.error(
+            DiagnosticCode::InvalidStatement,
+            scope,
+            "Script definitions are local without TEMP or TEMPORARY",
+        );
+        if view {
+            diagnostic.fix("Remove TEMP", vec![TextEdit::new(scope, "")]);
+            diagnostic.fix(
+                "Create a lazy view",
+                vec![TextEdit::new(scope.cover(end), "VIEW")],
+            );
+        } else {
+            diagnostic.fix(
+                "Remove the temporary scope",
+                vec![TextEdit::new(scope.cover(end), "")],
+            );
         }
-        let Some(table) = statement.table_kw() else {
-            return false;
-        };
-        self.error(
-            DiagnosticCode::Unsupported,
-            table.text_range(),
-            "a chart script shares no table, so its tables are TEMP",
-        )
-        .help("`CREATE TEMP TABLE t AS (FROM u)` keeps the table in this file, and a project's data scripts share the tables that its scripts read");
-        true
     }
 
     fn declare(&mut self, node: &SyntaxNode) {
@@ -447,6 +429,30 @@ impl Validator {
         }
         let scope_token = statement.scope_token();
         let object_range = tokens_range(node, object, *object.last().unwrap());
+        if self.in_chart() {
+            if let Some(path) = statement.name_path() {
+                self.local_path(&path);
+            }
+            if let (Some(Scope::Temp), Some(token)) = (statement.scope_kind(), &scope_token) {
+                let view = ast::CreateTableStmt::cast(node.clone()).is_some_and(|t| {
+                    t.column_list().is_none()
+                        && t.as_kw().is_some()
+                        && t.options().is_none()
+                        && !t.or_replace()
+                        && !t.if_not_exists()
+                });
+                let range = token.text_range();
+                self.local_scope(
+                    range,
+                    if view {
+                        object_range.unwrap_or(range)
+                    } else {
+                        range
+                    },
+                    view,
+                );
+            }
+        }
         let public = matches!(statement.scope_kind(), Some(Scope::Public | Scope::Private));
         if self.in_module && !public {
             // The range of the scope, or without one, of the object's first keyword.
@@ -463,7 +469,7 @@ impl Validator {
                     "a CREATE in a module is PUBLIC or PRIVATE",
                 )
                 .help(
-                    "PUBLIC objects are visible to the scripts and modules that import the module, and PRIVATE ones only in the module, as TEMP keeps a script's definition in its file",
+                    "PUBLIC objects are visible to the scripts and modules that import the module, and PRIVATE ones only in the module",
                 );
             }
         }
@@ -474,7 +480,7 @@ impl Validator {
                 token.text_range(),
                 "PUBLIC and PRIVATE belong to the CREATE statements of a module",
             )
-            .help("PUBLIC and PRIVATE set what a module shares, and TEMP keeps a script's definition in its file");
+            .help("PUBLIC and PRIVATE set what a module shares. Script definitions are local");
         }
         if let Some(range) = object_range {
             match (node.kind(), self.in_module) {
@@ -537,7 +543,7 @@ impl Validator {
                 range,
                 "a table of a data script takes AS and a query",
             )
-            .help("a data script gives a table its rows with AS or LOAD DATA, and a table of columns alone goes in a chart script as a CREATE TEMP TABLE");
+            .help("a data script gives a table its rows with AS or LOAD DATA, and a table of columns alone goes in a chart script as a CREATE TABLE");
             return;
         }
         // GoogleSQL declares a table without either.
@@ -549,12 +555,12 @@ impl Validator {
     }
 
     /// The scope of a component or a tool by the form of the file, and the statements of its body
-    /// in their order: `DECLARE` statements, then `SET`, `CREATE TEMP TABLE` and `CREATE TEMP
+    /// in their order: `DECLARE` statements, then `SET`, `CREATE TABLE` and `CREATE TEMP
     /// FUNCTION` statements, then one query, its view.
     fn create_component(&mut self, statement: ast::CreateComponentStmt) {
         let tool = statement.is_tool();
         let holds = body_holds(tool);
-        let (kw, noun, plural, forms) = match tool {
+        let (kw, noun, _plural, forms) = match tool {
             true => (TOOL_KW, "tool", "tools", TOOL_FORMS),
             false => (COMPONENT_KW, "component", "components", COMPONENT_FORMS),
         };
@@ -571,14 +577,6 @@ impl Validator {
                     DiagnosticCode::InvalidStatement,
                     range,
                     &format!("a data script draws no chart, so it defines no {noun}"),
-                )
-                .help(forms);
-            }
-            (false, false, None, Some(range)) => {
-                self.error(
-                    DiagnosticCode::InvalidStatement,
-                    range,
-                    &format!("a chart script shares no {noun}, so its {plural} are TEMP"),
                 )
                 .help(forms);
             }
@@ -612,10 +610,8 @@ impl Validator {
                     .help(holds);
                 }
                 ast::Stmt::Query(_) | ast::Stmt::SetStmt(_) => {}
-                // Non-TEMP CREATE TABLE and PUBLIC/PRIVATE CREATE FUNCTION already receive their
-                // specific scope diagnostic from `permanent_table` / `create`.
                 ast::Stmt::CreateTableStmt(_) | ast::Stmt::CreateViewStmt(_) => {}
-                ast::Stmt::CreateFunctionStmt(function) if function.scope_kind().is_some() => {}
+                ast::Stmt::CreateFunctionStmt(_) => {}
                 _ => {
                     self.error(
                         DiagnosticCode::InvalidStatement,

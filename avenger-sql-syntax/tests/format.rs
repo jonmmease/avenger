@@ -101,17 +101,10 @@ fn the_corpora_keep_their_tokens_and_comments_and_format_to_themselves() {
 fn the_data_corpus_is_formatted_as_a_data_script() {
     // A data script that parses as one, so that no statement stays as written.
     assert!(common::parse_as(common::DATA, Role::Data).ok());
-    // As a chart script, a statement of a data script has an error and stays as written.
-    let text = "create  external table t options (format = 'CSV', uris = ['t.csv'])";
-    assert_eq!(format(text, Role::Script), text);
-    assert_eq!(
-        format(text, Role::Data),
-        "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv'])"
-    );
     // A chart script's own tables of files format as a data script's do.
     for text in [
-        "create  temp external table t options (format = 'CSV', uris = ['t.csv'])",
-        "load data  overwrite temp table t from files (format = 'CSV', uris = ['t.csv'])",
+        "create  external table t options (format = 'CSV', uris = ['t.csv'])",
+        "load data  overwrite t from files (format = 'CSV', uris = ['t.csv'])",
     ] {
         assert_eq!(
             format(text, Role::Script),
@@ -207,13 +200,13 @@ set hi = hi + 1 options(every=1000);
 SET (lo, hi) = (hi, (FROM t |> AGGREGATE MIN(x))) OPTIONS (every = 'frame');
 set falls = falls + 1 options(every=1000, enabled=falling and not paused);
 SET falls = falls + 1 OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused AND level < 20, immediate = TRUE, events = TRUE);
-CREATE TEMP TABLE steps (n INT64, at_time_ms INT64) OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused, immediate = TRUE) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n, at_time_ms);
-CREATE TEMP FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
-create temp function change(v float64, n int64 not aggregate) over w as (v - lag(v, n) over w);
-CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64 OPTIONS (description = 'Each value as a percent of the first value of its series') AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
-CREATE TEMP TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
-create temp function shifted(x float64, amount float64 default 0 options(description='The shift')) as (x + amount);
-CREATE TEMP AGGREGATE FUNCTION spread(x FLOAT64, start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center', 'normalize'], description = 'How the stacks start')) AS (SUM(x));
+CREATE TABLE steps (n INT64, at_time_ms INT64) OPTIONS (every = GREATEST(50, 1000 - 50 * level), enabled = falling AND NOT paused, immediate = TRUE) AS (FROM avenger.previous.steps |> SELECT n + 1 AS n, at_time_ms);
+CREATE FUNCTION twice(v INT64) RETURNS INT64 AS (v * 2);
+create function change(v float64, n int64 not aggregate) over w as (v - lag(v, n) over w);
+CREATE FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64 OPTIONS (description = 'Each value as a percent of the first value of its series') AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
+CREATE TABLE FUNCTION evens(k INT64) AS (FROM t |> WHERE MOD(x, k) = 0);
+create function shifted(x float64, amount float64 default 0 options(description='The shift')) as (x + amount);
+CREATE AGGREGATE FUNCTION spread(x FLOAT64, start STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'center', 'normalize'], description = 'How the stacks start')) AS (SUM(x));
 FROM evens(2) AS e |> JOIN (FROM u |> WHERE b > 0) AS u ON e.x = u.x |> CALL impute(x, [g], y, value => 0)
 |> UNION ALL (FROM v), (FROM w |> WHERE c);
 FROM numbers |> RECURSIVE UNION ALL WITH DEPTH AS level MAX 10 (|> WHERE n < 100 |> SELECT n * 2 AS n) |> ORDER BY level;
@@ -224,8 +217,8 @@ from t |> recursive union distinct (|> select mod(n + 1, 5) as n) |> recursive u
 FROM employees |> WHERE manager_id IS NULL |> RECURSIVE UNION ALL BY NAME WITH DEPTH BETWEEN 1 AND @levels (FROM employees AS e |> JOIN boss ON e.manager_id = boss.id |> SELECT e.*) AS boss;
 FROM t |> WITH RECURSIVE reach AS (FROM edges |> UNION DISTINCT (FROM reach |> JOIN edges USING (id))) WITH DEPTH AS hops |> JOIN reach USING (id);
 from t |> aggregate layer(mark_symbol(x => a, tools => [select(selection => & brush)]), slider( & least, a)) as chart;
-create temp component counter(out clicks int64, in color string default 'red') options(description='counts clicks') begin declare step int64 default 1; set clicks = clicks + step; from t |> aggregate mark_text(text => cast(count(*) as string), color => color); end;
-CREATE TEMP COMPONENT empty() BEGIN END;
+create component counter(out clicks int64, in color string default 'red') options(description='counts clicks') begin declare step int64 default 1; set clicks = clicks + step; from t |> aggregate mark_text(text => cast(count(*) as string), color => color); end;
+CREATE COMPONENT empty() BEGIN END;
 FROM t |> WHERE (;
 FROM t   |>   LIMIT 3",
     ),

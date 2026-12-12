@@ -7,8 +7,8 @@ use common::document;
 
 const SCRIPTS: &[&str] = &[
     "DECLARE lo INT64 DEFAULT 1;
-CREATE TEMP FUNCTION twice(v INT64) AS (v * 2);
-CREATE TEMP TABLE big AS FROM penguins |> WHERE body_mass_g > 4000;
+CREATE FUNCTION twice(v INT64) AS (v * 2);
+CREATE TABLE big AS FROM penguins |> WHERE body_mass_g > 4000;
 -- penguins by species
 FROM big AS p
 |> WITH heavy AS (FROM penguins |> SELECT species, body_mass_g)

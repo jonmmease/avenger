@@ -255,7 +255,7 @@ async fn the_cells_of_a_document_are_one_chart_script_of_the_project() {
 
     // A new text adds a cell, which reads a temporary table of the first, and starts with a
     // `DECLARE`.
-    let two = "# Report\n\n```{avenger-sql}\nCREATE TEMP TABLE t AS (FROM wet_days)\n```\n\n```{avenger-sql}\nDECLARE n INT64 DEFAULT 1;\nFROM t |> LIMIT n\n```\n";
+    let two = "# Report\n\n```{avenger-sql}\nCREATE TABLE t AS (FROM wet_days)\n```\n\n```{avenger-sql}\nDECLARE n INT64 DEFAULT 1;\nFROM t |> LIMIT n\n```\n";
     let reached = analysis.set_document(path, Some(two.to_string()));
     let reached: Vec<&str> = reached.iter().map(String::as_str).collect();
     assert_eq!(reached, [path]);
@@ -312,7 +312,7 @@ async fn a_project_analyzes_a_chart_with_the_tables_of_its_files() {
     std::fs::write(root.join("sales.csv"), "region,amount\neast,1\n").unwrap();
     let text = |uri: &str, column: &str| {
         format!(
-            "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['{uri}']);\n\
+            "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['{uri}']);\n\
              FROM sales |> SELECT {column}\n"
         )
     };

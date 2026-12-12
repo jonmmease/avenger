@@ -165,7 +165,7 @@ async fn a_script_imports_the_modules_that_its_host_gives() {
 
 #[tokio::test]
 async fn a_chart_with_tables_of_files_keeps_its_other_errors() {
-    let text = "CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
+    let text = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
 FROM no_such_table";
     let errors = errors(text).await;
     assert_eq!(errors.len(), 2, "{errors:?}");
@@ -173,6 +173,6 @@ FROM no_such_table";
         errors[0].0.contains("a project runs the chart"),
         "{errors:?}"
     );
-    assert!(errors[0].1.starts_with("CREATE TEMP EXTERNAL TABLE"));
+    assert!(errors[0].1.starts_with("CREATE EXTERNAL TABLE"));
     assert_eq!(errors[1].1, "no_such_table");
 }

@@ -389,7 +389,7 @@ impl Staged {
 
     /// The text of a chart script that runs the stage of the operator `operator` of the script
     /// `text`: the rows that enter the operator. It is the text through the statement, cut before
-    /// the operator's `|>`. For a statement around its query, as `CREATE TEMP TABLE t AS (...)`,
+    /// the operator's `|>`. For a statement around its query, as `CREATE TABLE t AS (...)`,
     /// the text from the statement's start to its query's start becomes spaces, so the query cut
     /// short is the text's last statement. Every offset of the text stays, so the errors of a
     /// stage's run have their places in the file.

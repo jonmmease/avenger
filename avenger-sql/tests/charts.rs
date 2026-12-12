@@ -717,7 +717,7 @@ async fn the_parts_of_a_box_plot_have_roles_alone_overlaid_and_in_a_facet() {
 
 #[tokio::test]
 async fn an_array_literal_of_a_not_aggregate_parameter_sets_a_domain() {
-    const SCALED_DOTS: &str = "CREATE TEMP AGGREGATE FUNCTION dots(v FLOAT64, \
+    const SCALED_DOTS: &str = "CREATE AGGREGATE FUNCTION dots(v FLOAT64, \
         d ARRAY<FLOAT64> DEFAULT NULL NOT AGGREGATE) AS ((\
         FROM GROUP ROWS |> AGGREGATE mark_symbol(x => x(v, scale => scale(domain => d)), y => v)));";
     let rows = "FROM penguins |> WHERE body_mass_g IS NOT NULL";
@@ -739,7 +739,7 @@ async fn an_array_literal_of_a_not_aggregate_parameter_sets_a_domain() {
 }
 
 /// A SQL function that draws a symbol at each value `v` of the category `k`.
-const DOTS: &str = "CREATE TEMP AGGREGATE FUNCTION dots(k ANY TYPE, v FLOAT64) AS ((
+const DOTS: &str = "CREATE AGGREGATE FUNCTION dots(k ANY TYPE, v FLOAT64) AS ((
   FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v)
 ));";
 
@@ -783,7 +783,7 @@ async fn an_argument_of_a_sql_function_titles_the_channels_of_its_marks() {
 
 #[tokio::test]
 async fn a_title_of_a_mark_in_the_body_wins_over_the_argument() {
-    let query = "CREATE TEMP AGGREGATE FUNCTION dots(k ANY TYPE, v FLOAT64) AS ((
+    let query = "CREATE AGGREGATE FUNCTION dots(k ANY TYPE, v FLOAT64) AS ((
   FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => y(v, title => 'Inner'))
 ));
 FROM penguins |> WHERE body_mass_g IS NOT NULL
@@ -796,7 +796,7 @@ FROM penguins |> WHERE body_mass_g IS NOT NULL
 #[tokio::test]
 async fn a_null_argument_leaves_the_channels_that_show_it_unset() {
     let function =
-        "CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64, c ANY TYPE DEFAULT NULL) AS ((
+        "CREATE AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64, c ANY TYPE DEFAULT NULL) AS ((
   FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v, color => c)
 ));
 FROM penguins |> WHERE body_mass_g IS NOT NULL |> AGGREGATE";
@@ -840,10 +840,10 @@ async fn a_title_passes_through_the_steps_that_keep_the_scale_of_a_value() {
         "FROM GROUP ROWS |> AGGREGATE inner_dots(k, v)",
     ] {
         let query = format!(
-            "CREATE TEMP AGGREGATE FUNCTION inner_dots(k ANY TYPE, v FLOAT64) AS ((
+            "CREATE AGGREGATE FUNCTION inner_dots(k ANY TYPE, v FLOAT64) AS ((
   FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => v)
 ));
-CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
+CREATE AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
 {rows} |> AGGREGATE f(species, y(body_mass_g, title => 'Body mass')) AS chart"
         );
         let texts = drawn(&one(&query).await);
@@ -852,7 +852,7 @@ CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
     }
     // A call that a mark titles by its argument takes the title of the argument's record.
     let query = format!(
-        "CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS ((
+        "CREATE AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS ((
   FROM GROUP ROWS |> AGGREGATE mark_bar(x => k, y => stack(MAX(v)))
 ));
 {rows} |> AGGREGATE f(species, y(body_mass_g, title => 'Body mass')) AS chart"
@@ -872,7 +872,7 @@ CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
         "FROM GROUP ROWS |> AGGREGATE mark_symbol(x => k, y => CASE WHEN v > 0 THEN v ELSE v END)",
     ] {
         let query = format!(
-            "CREATE TEMP AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
+            "CREATE AGGREGATE FUNCTION f(k ANY TYPE, v FLOAT64) AS (({body}));
 {rows} |> AGGREGATE f(species, y(body_mass_g, title => 'Body mass')) AS chart"
         );
         let texts = drawn(&one(&query).await);
@@ -901,7 +901,7 @@ FROM penguins |> WHERE body_mass_g IS NOT NULL";
 /// options `options`.
 fn masses(options: &str) -> String {
     format!(
-        "CREATE TEMP TABLE p (species STRING, mass FLOAT64{options}) AS (
+        "CREATE TABLE p (species STRING, mass FLOAT64{options}) AS (
   FROM penguins |> WHERE body_mass_g IS NOT NULL |> SELECT species, body_mass_g
 );"
     )
@@ -948,8 +948,7 @@ async fn the_options_of_a_column_reach_the_channel_that_shows_it() {
 #[tokio::test]
 async fn a_mark_skips_the_options_of_a_column_that_its_channel_does_not_take() {
     // `x` takes no legend, and `color` takes the legend.
-    let table =
-        "CREATE TEMP TABLE p (species STRING OPTIONS (legend = legend(orient => 'bottom')), \
+    let table = "CREATE TABLE p (species STRING OPTIONS (legend = legend(orient => 'bottom')), \
 mass FLOAT64) AS (FROM penguins |> WHERE body_mass_g IS NOT NULL |> SELECT species, body_mass_g);";
     let column = one(&format!(
         "{table}\nFROM p |> AGGREGATE mark_symbol(x => species, y => mass, color => species) AS chart"
@@ -1000,7 +999,7 @@ async fn a_set_operation_keeps_the_options_that_its_inputs_agree_on() {
     let chart = |table: String| async move {
         drawn(
             &one(&format!(
-                "{table}\nCREATE TEMP TABLE q (species STRING, mass FLOAT64{MASS_OPTIONS}) AS (FROM p);
+                "{table}\nCREATE TABLE q (species STRING, mass FLOAT64{MASS_OPTIONS}) AS (FROM p);
 FROM p |> UNION ALL (FROM q) |> AGGREGATE mark_symbol(x => species, y => mass) AS chart"
             ))
             .await,

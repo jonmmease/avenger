@@ -78,7 +78,10 @@ async fn pipe_queries_return_googlesqls_rows() {
                 continue;
             }
             checked += 1;
-            let result = pass::run(query).await;
+            // Keep the recorded GoogleSQL input intact. Avenger gives declarations
+            // script scope without Google's explicit TEMP keyword.
+            let local = query.replace("CREATE TEMP ", "CREATE ");
+            let result = pass::run(&local).await;
             if columns == "ERROR" {
                 match result {
                     // GoogleSQL can add a hint after the message, and the pass a reason.
@@ -101,7 +104,11 @@ async fn pipe_queries_return_googlesqls_rows() {
                     continue;
                 }
             };
-            let schema = pass::analysis(query).plan.expect("a plan").schema().clone();
+            let schema = pass::analysis(&local)
+                .plan
+                .expect("a plan")
+                .schema()
+                .clone();
             let want: Vec<String> = (serde_json::from_str::<Vec<String>>(columns)
                 .unwrap()
                 .into_iter())

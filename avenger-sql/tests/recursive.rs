@@ -166,7 +166,7 @@ async fn a_recursive_union_gives_the_rows_of_googlesql() {
         ),
         // A recursive union in the body of a table function, over its argument.
         (
-            "CREATE TEMP TABLE FUNCTION upto(k INT64) AS (FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE n < k |> SELECT n + 1 AS n)); FROM upto(3)",
+            "CREATE TABLE FUNCTION upto(k INT64) AS (FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE n < k |> SELECT n + 1 AS n)); FROM upto(3)",
             ONE_TO_THREE.to_vec(),
         ),
         // A variable in the term.
@@ -416,7 +416,7 @@ fn a_recursive_union_takes_by_name_and_strict_corresponding_alone() {
 
 #[test]
 fn the_rules_reach_a_table_function_and_the_alias_of_the_input() {
-    let text = "CREATE TEMP TABLE FUNCTION same(src ANY TABLE) AS (FROM src); FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> CALL same() |> SELECT n + 1 AS n)";
+    let text = "CREATE TABLE FUNCTION same(src ANY TABLE) AS (FROM src); FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (|> WHERE n < 3 |> CALL same() |> SELECT n + 1 AS n)";
     assert_eq!(
         error(text),
         (
@@ -436,7 +436,7 @@ fn the_rules_reach_a_table_function_and_the_alias_of_the_input() {
         ("Table not found: r".to_string(), "r".to_string())
     );
     // A table argument is not a reference.
-    let text = "CREATE TEMP TABLE FUNCTION same(src ANY TABLE) AS (FROM src); FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (FROM same(TABLE r)) AS r";
+    let text = "CREATE TABLE FUNCTION same(src ANY TABLE) AS (FROM src); FROM one |> SELECT 1 AS n |> RECURSIVE UNION ALL (FROM same(TABLE r)) AS r";
     assert!(
         pass::errors(text)
             .iter()

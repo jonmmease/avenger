@@ -235,10 +235,10 @@ async fn a_read_of_a_mark_below_it_has_the_batch_result_after_every_frame() {
         ),
         // The chart reads a table with columns, behind two tables without columns.
         format!(
-            "CREATE TEMP TABLE clicks AS ({picked} AS id);
-             CREATE TEMP TABLE latest AS (FROM clicks |> WHERE id IS NOT NULL);
-             CREATE TEMP TABLE picked (id INT64) AS (FROM latest);
-             CREATE TEMP TABLE chart AS (
+            "CREATE TABLE clicks AS ({picked} AS id);
+             CREATE TABLE latest AS (FROM clicks |> WHERE id IS NOT NULL);
+             CREATE TABLE picked (id INT64) AS (FROM latest);
+             CREATE TABLE chart AS (
                FROM items
                |> WHERE id IN (FROM picked |> SELECT id)
                |> AGGREGATE mark_symbol(x => x, y => y, id => 'dots', keys => ['id']) AS chart

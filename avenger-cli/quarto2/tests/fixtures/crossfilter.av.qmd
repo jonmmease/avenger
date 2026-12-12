@@ -10,7 +10,7 @@ hold still while a box moves. The box of a histogram tests the column that its b
 DECLARE brush SELECTION;
 IMPORT MODULE avenger.tools.*;
 
-CREATE TEMP TABLE readings AS (
+CREATE TABLE readings AS (
   FROM UNNEST(GENERATE_ARRAY(1, 3000)) AS n
   |> SELECT MOD(n * 37, 101) AS first, MOD(n * 53, 89) AS second, MOD(n * 17, 61) AS third
 );

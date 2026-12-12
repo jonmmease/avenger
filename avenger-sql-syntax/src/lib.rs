@@ -2,7 +2,7 @@
 //! tree with typed nodes.
 //!
 //! A script is statements separated by `;`: pipe queries, `IMPORT MODULE`, `DECLARE` and `SET`
-//! of variables, `CREATE TEMP TABLE`, and `CREATE FUNCTION` of scalar, aggregate and table
+//! of variables, `CREATE TABLE`, and `CREATE FUNCTION` of scalar, aggregate and table
 //! functions. A query is a `FROM` clause, or a query in parentheses, and pipe operators, and
 //! every nested query has the same form. [`parse_module`] reads a module of GoogleSQL, a text
 //! that starts with a `MODULE` statement, whose public functions, table functions and constants
@@ -118,7 +118,7 @@ pub use syntax_kind::{SqlLanguage, SyntaxElement, SyntaxKind, SyntaxNode, Syntax
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     /// A chart script, which [`parse`] reads: pipe queries, `IMPORT MODULE`, `DECLARE`, `SET`,
-    /// `CREATE TEMP TABLE`, `CREATE TEMP FUNCTION`, and its own tables of files, `CREATE TEMP
+    /// `CREATE TABLE`, `CREATE FUNCTION`, and its own tables of files, `CREATE TEMP
     /// EXTERNAL TABLE` and `LOAD DATA ... TEMP TABLE`.
     Script,
     /// A module, a text that starts with a `MODULE` statement, which [`parse_module`] reads.
@@ -193,7 +193,7 @@ pub fn parse_module(source: &str) -> Parse {
 
 /// The tree of a data script, whose statements register the tables of a project: `CREATE
 /// EXTERNAL TABLE`, `LOAD DATA`, `CREATE VIEW`, `CREATE TABLE ... AS` and `CREATE SCHEMA`, with
-/// `CREATE TEMP FUNCTION` and `IMPORT MODULE` for its own statements. Its root is a
+/// `CREATE FUNCTION` and `IMPORT MODULE` for its own statements. Its root is a
 /// [`SyntaxKind::SCRIPT`] node, as a script's is, and [`Parse::script`] gives it.
 ///
 /// ```

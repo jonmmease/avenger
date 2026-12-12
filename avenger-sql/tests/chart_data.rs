@@ -1,4 +1,4 @@
-//! A chart script's own tables of files: its `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA ...
+//! A chart script's own tables of files: its `CREATE EXTERNAL TABLE` and `LOAD DATA ...
 //! TEMP TABLE` statements, analyzed as a data script's are, over `MemoryCatalog`s without I/O.
 
 use std::sync::{Arc, OnceLock};
@@ -69,9 +69,9 @@ fn placeholders(plan: &LogicalPlan) -> Vec<(String, usize)> {
 }
 
 const CHART: &str = "DECLARE least FLOAT64 DEFAULT 0;
-CREATE TEMP EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['orders.csv']);
-LOAD DATA OVERWRITE TEMP TABLE rates FROM FILES (format = 'CSV', uris = ['rates/*.csv']);
-LOAD DATA INTO TEMP TABLE rates FROM FILES (format = 'CSV', uris = ['more-rates.csv']);
+CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['orders.csv']);
+LOAD DATA OVERWRITE rates FROM FILES (format = 'CSV', uris = ['rates/*.csv']);
+LOAD DATA INTO rates FROM FILES (format = 'CSV', uris = ['more-rates.csv']);
 FROM orders JOIN rates USING (region, month)
 |> WHERE orders.amount > least
 |> AGGREGATE SUM(orders.amount * rates.amount) AS total GROUP BY region";
@@ -122,8 +122,8 @@ fn a_chart_defines_its_tables_of_files_and_reads_them_by_placeholders() {
 #[test]
 fn the_references_of_a_script_leave_out_its_own_tables() {
     let text = "FROM sales |> LIMIT 1;
-CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
-CREATE TEMP TABLE recent AS (FROM sales |> WHERE month > 6);
+CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
+CREATE TABLE recent AS (FROM sales |> WHERE month > 6);
 FROM recent JOIN sales USING (region) |> JOIN other USING (region)";
     let tables: Vec<String> = (references(&parse(text).syntax()).tables.into_iter())
         .map(|reference| reference.names.join("."))
@@ -138,7 +138,7 @@ fn a_table_of_files_reads_only_the_tables_before_it_and_takes_a_free_name() {
     // A read of a table of files before its statement is an error, as in a data script.
     let text = "DECLARE x INT64;
 SET x = (FROM orders |> AGGREGATE COUNT(*));
-CREATE TEMP EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['orders.csv']);
+CREATE EXTERNAL TABLE orders OPTIONS (format = 'CSV', uris = ['orders.csv']);
 FROM orders";
     let found = errors(text, &analyze_chart(text));
     assert_eq!(found.len(), 1, "{found:?}");
@@ -146,11 +146,11 @@ FROM orders";
     assert!(found[0].1.contains("later statement"), "{found:?}");
     // A temporary table and a table of files of one script have two names.
     for text in [
-        "CREATE TEMP TABLE t AS (FROM sales);
-CREATE TEMP EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv']);
+        "CREATE TABLE t AS (FROM sales);
+CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv']);
 FROM t",
-        "CREATE TEMP EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv']);
-CREATE TEMP TABLE t AS (FROM sales);
+        "CREATE EXTERNAL TABLE t OPTIONS (format = 'CSV', uris = ['t.csv']);
+CREATE TABLE t AS (FROM sales);
 FROM t",
     ] {
         let found = errors(text, &analyze_chart(text));
@@ -165,7 +165,7 @@ FROM t",
 #[test]
 fn a_module_reads_the_tables_of_the_catalog_and_not_those_of_the_chart() {
     let text = "IMPORT MODULE m;
-CREATE TEMP EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
+CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['sales.csv']);
 FROM m.recent(5)";
     let parse = parse(text);
     assert!(parse.ok(), "{:?}", parse.diagnostics());
@@ -194,7 +194,7 @@ FROM m.recent(5)";
 /// do, since both read their column lists with the same code.
 #[test]
 fn a_column_of_a_temporary_table_takes_one_name() {
-    let text = "CREATE TEMP TABLE w (a INT64, A STRING); FROM w";
+    let text = "CREATE TABLE w (a INT64, A STRING); FROM w";
     let analysis = analyze(
         &parse(text).syntax(),
         &MemoryCatalog::new(),

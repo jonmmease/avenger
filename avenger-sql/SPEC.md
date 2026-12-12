@@ -22,7 +22,7 @@ A script is statements separated by `;`. The value of a script is the rows of it
 ```sql
 DECLARE min_mass INT64 DEFAULT 3000;
 
-CREATE TEMP FUNCTION kg(g FLOAT64) AS (g / 1000);
+CREATE FUNCTION kg(g FLOAT64) AS (g / 1000);
 
 FROM penguins
 |> WHERE body_mass_g >= min_mass
@@ -32,16 +32,17 @@ FROM penguins
 - `DECLARE name [type] [DEFAULT value]` declares variables, before any other statement. `SET name = value` and `SET (a, b) = (...)` assign them, except a variable that a widget sets, which starts from its `DEFAULT` and takes no `SET`. A `DEFAULT` is computed once, when the script opens, and a `SET` is computed again when a value that it reads changes, so a `DEFAULT` that reads the events, `avenger.previous`, a variable with a `SET` on a schedule, or a table on a schedule is an error, which `DECLARE picked STRING; SET picked = (...)` avoids. A variable stands in the options of the transforms, as in `bin(x, step => width)`, also when its value is the result of a query, since the plan binds it before the query runs. A run of a query evaluates the `DECLARE` and each `SET` before the query of the variables that the query reads, and no other variable, so a `SET` after the query does not apply to it.
 - `SET name = value OPTIONS (every = 1000)` runs the `SET` on a schedule while a window of `avenger view` or a page keeps the script open: every 1000 milliseconds, first when the first period ends, or at each frame with `every = 'frame'`. What reads the variable is computed again when its value changed. The value reads what the value of any `SET` reads, and the variable itself, so `SET n = n + 1 OPTIONS (every = 1000)` counts the seconds from the `DEFAULT` of `n`, and `SET now = CURRENT_TIMESTAMP() OPTIONS (every = 'frame')` is a clock. The statement is the one `SET` of its variable and stands above every read of it. "Statements on a schedule" below describes the options `enabled` and `immediate`, a period from an expression, and a run that happens once.
 - `DECLARE name SELECTION [OPTIONS (resolution = 'global' | 'union' | 'intersect')]` declares a selection, which the select tools of charts and the widgets write and which starts empty. `'intersect'`, the default, selects a row that the clause of every writer selects, so the brushes of several charts and the widgets of a panel narrow the rows together. `'union'` selects a row that the clause of some writer selects, and `'global'` holds one clause, which a new gesture in any chart replaces. A selection's name is a `BOOL` of each row wherever the row's columns are in scope, as `WHERE brush` or `COUNTIF(brush)`, and an empty selection selects every row. `selected(brush, empty => 'none', exclude => 'scatter')` is the same test with options: `empty => 'none'` selects no row while the selection is empty, and `exclude` takes the id of a mark or of a widget, or an array of ids, whose clauses the test skips. A selection is not a value: it takes no `DEFAULT`, `SET` can't assign it, and it can't stand where a constant goes, be compared, or be computed with. A run binds the state of each selection that its query reads, natively and in a Quarto page, where a query that filters by a selection runs again in the browser, unless it calls a function that the page lacks.
-- `TEMP` keeps a definition in its file: the statements after it in the file read it, and no other file sees it, as GoogleSQL keeps a temporary object in its script. A chart script shares no table or function, so each of its tables and functions takes `TEMP`, and one without it is an error. "Data scripts" and the modules below share the others.
-- `CREATE TEMP TABLE t AS (query)`, or `CREATE TEMP TABLE t (columns)`, names a table for the statements after it.
-- `CREATE TEMP TABLE t (columns) OPTIONS (every = 1000) AS (query)` runs the statement on a schedule, as a `SET` with `every` does, with the same options, and the table holds the rows of its latest run between the runs. "Tables on a schedule" below describes it.
-- `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO} TEMP TABLE` name a table of files for the statements after it, as in a data script below.
-- `CREATE TEMP [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query. A parameter of an aggregate function with `NOT AGGREGATE` takes one value for the call: a literal, a variable, a query parameter, or a cast or a negation of one, and any other argument is an error that names the parameter and the function. A parameter with `DEFAULT` and a literal of its type, as `p FLOAT64 DEFAULT 0.5 NOT AGGREGATE`, can be left out of a call, by position at the end or past a named argument, as in `f(1, z => 10)`. A parameter without a default can't follow one with a default, and a table parameter takes no default.
+- Every definition in a chart script is local to that script. Give it one name without a schema prefix. Omit `TEMP` and `TEMPORARY`. Only modules declare `PUBLIC` and `PRIVATE` objects.
+- `CREATE TABLE t AS (query)` holds one result for all readers. A live chart refreshes the table when an input changes. Two readers of a random value see the same draw. `CREATE TABLE t (columns)` starts empty. A declared column list also lets the analyzer resolve a chart that its own data depends on through event fields.
+- `CREATE VIEW v AS (query)` expands the query at each read. The optimizer can push a filter into a view. A materialized table holds all its rows outside the evictable query cache and stops that pushdown. Each table or view needs a distinct name. A view takes neither a column list nor a timer.
+- `CREATE TABLE t (columns) OPTIONS (every = 1000) AS (query)` runs the statement on a schedule, as a `SET` with `every` does, with the same options, and the table holds the rows of its latest run between the runs. "Tables on a schedule" below describes it.
+- `CREATE EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO}` name a table of files for the statements after it, as in a data script below.
+- `CREATE [AGGREGATE | TABLE] FUNCTION` defines a function. A parameter takes a type, `ANY TYPE`, `ANY TABLE`, or `TABLE<...>`. A table function's body is a query. A parameter of an aggregate function with `NOT AGGREGATE` takes one value for the call: a literal, a variable, a query parameter, or a cast or a negation of one, and any other argument is an error that names the parameter and the function. A parameter with `DEFAULT` and a literal of its type, as `p FLOAT64 DEFAULT 0.5 NOT AGGREGATE`, can be left out of a call, by position at the end or past a named argument, as in `f(1, z => 10)`. A parameter without a default can't follow one with a default, and a table parameter takes no default.
 - A parameter takes `OPTIONS (description = '...', values = [...])` last, after its `DEFAULT` and `NOT AGGREGATE`, beyond GoogleSQL. `description` describes it in the editor's hover and signature help. `values` lists the values that it takes, as `offset STRING DEFAULT 'zero' NOT AGGREGATE OPTIONS (values = ['zero', 'normalize', 'center'])`, which the editor completes at the argument of a script's function or of a prelude function: a literal outside them is an error at the argument, as `` `offset` takes one of 'zero', 'normalize', 'center' ``, and the query checks any other argument, such as a variable or a column, when it runs, where `NULL` fails. The values are of the parameter's type, without `NULL` or a repeat, and a default is one of them.
 - An argument of a call of a SQL function gives a title to each mark channel of the function's body that shows it, beyond GoogleSQL: the title that the argument takes as a mark's channel, so a column gives its name and another value its text. An argument can be a channel function, as `y => y(body_mass_g, title => 'Body mass (g)', scale => scale(zero => FALSE))`: its parameter takes the function's value, and its `title`, `scale`, `axis`, and `legend` reach the channels that show the value. A channel shows the value of a parameter, of a column of the body whose value shows it, of a parenthesized value, and of the first argument of a call that keeps its scale (`MIN`, `MAX`, `ANY_VALUE`, `AVG`, `PERCENTILE_CONT`, `PERCENTILE_DISC`, `FIRST_VALUE`, `LAST_VALUE`, `LAG`, and `LEAD`, with or without a `WHERE` modifier). A call of another SQL function passes the value on with its title and options. An option that the body's mark sets on the channel wins, and a channel whose value is a call that a mark titles by its first argument, as `bin(v)`, takes the title alone. In an argument, `datum(...)`, `value(...)`, `band_position`, `band_level`, and `selection_field` are errors, and so are an option that a channel that shows the value does not take, as `axis` on `color`, and options that no channel takes. A `NULL` argument, and a parameter that a call leaves out with a `NULL` default, leave unset each mark channel that shows the value, as a `NULL` in a mark's own channel does, so the stylesheet styles it, and a `NULL` argument takes no options. A function of the script hides a channel function of its name in an argument.
-- `CREATE TEMP FUNCTION f(params) OVER w AS (...)` defines a window function, beyond GoogleSQL, and "Window functions" below describes it.
-- `CREATE TEMP COMPONENT` and `CREATE TEMP TOOL` define a component (a standalone view or a control in `controls => [...]`) or a tool (a plot overlay in `tools => [...]`), beyond GoogleSQL, with state that they keep, which "Components" below describes.
-- `IMPORT MODULE path [AS alias]` imports the public functions, components, and constants of a module that the catalog holds, which the scope reads as `alias.name`, and the alias is the last name of the path when the import has none. `IMPORT MODULE path.name [AS alias]` imports one public function, component, or constant of the module, which the scope reads by its name or its alias alone. `IMPORT MODULE path.*`, beyond GoogleSQL, imports all of the public functions, components, and constants of the module by their names alone, and takes no alias. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions, components, and constants, and its imports. The path of the statement is the path that an import finds the module by, without regard to case: in a project, the path of its file under the modules root, so that `modules/shop/sales.av.sql` starts with `MODULE shop.sales;`. An import of a module whose statement names another path is an error. `PRIVATE` keeps an item in its module, as `TEMP` keeps a script's definition in its file, so a module takes no `TEMP`.
+- `CREATE FUNCTION f(params) OVER w AS (...)` defines a window function, beyond GoogleSQL, and "Window functions" below describes it.
+- `CREATE COMPONENT` and `CREATE TOOL` define a component (a standalone view or a control in `controls => [...]`) or a tool (a plot overlay in `tools => [...]`), beyond GoogleSQL, with state that they keep, which "Components" below describes.
+- `IMPORT MODULE path [AS alias]` imports the public functions, components, and constants of a module that the catalog holds, which the scope reads as `alias.name`, and the alias is the last name of the path when the import has none. `IMPORT MODULE path.name [AS alias]` imports one public function, component, or constant of the module, which the scope reads by its name or its alias alone. `IMPORT MODULE path.*`, beyond GoogleSQL, imports all of the public functions, components, and constants of the module by their names alone, and takes no alias. A module starts with `MODULE path;` and holds `CREATE PUBLIC` or `CREATE PRIVATE` functions, components, and constants, and its imports. The path of the statement is the path that an import finds the module by, without regard to case: in a project, the path of its file under the modules root, so that `modules/shop/sales.av.sql` starts with `MODULE shop.sales;`. An import of a module whose statement names another path is an error. `PRIVATE` keeps an item in its module, so a module takes no `TEMP`.
 - A module's `IMPORT PUBLIC MODULE path.name` or `IMPORT PUBLIC MODULE path.*`, beyond GoogleSQL, also gives the names that it binds to the module's importers, as the module's public items. A public import of a whole module is an error.
 - A script and a module's function read the functions and constants of their own scope by their names alone, the private ones of a module included, and those of the scope's imports by the names that the imports bind. A name of the scope's own hides an import of all items, and an import of one item hides one of all items. A name that two imports of all items bind is an error where the scope reads it, unless both reach the same item, and an import of one item with the name of a function or a constant of the scope is an error. They read nothing else of another module: not the imports of an imported module, apart from its public imports, not its private items, and not the functions, variables, tables, or columns of the script that calls a module's function. A module's statements hold in any order, so a function calls a function or reads a constant that comes later in its module, and an `IMPORT` can follow the functions that read it. A function or a constant that reaches itself again through its calls and reads is an error. The aliases of the imports of one scope differ, a module's constants have names that differ from each other and from those aliases, and a module defines each function once. A `MODULE` statement and a module's `CREATE FUNCTION` take `OPTIONS (allowed_references = 'builtin')`, which is this scope, and no other value.
 - Query parameters are `@name`.
@@ -61,7 +62,7 @@ OPTIONS (format = 'JSON', uris = ['vega_datasets/cars.json']);
 LOAD DATA OVERWRITE sales
 FROM FILES (format = 'CSV', uris = ['sales/*.csv']);
 
-CREATE TEMP VIEW recent AS (FROM sales |> WHERE month > 6);
+CREATE VIEW recent AS (FROM sales |> WHERE month > 6);
 
 CREATE TABLE totals AS (FROM recent |> AGGREGATE sum(amount) AS total GROUP BY region);
 ```
@@ -75,10 +76,10 @@ CREATE TABLE totals AS (FROM recent |> AGGREGATE sum(amount) AS total GROUP BY r
 - A schema, and a table or a view without `TEMP`, are the project's, which every script reads and `INFORMATION_SCHEMA` lists. `TEMP` keeps a table or a view in its data script, as a step that other files don't see. A data script shares no function, so its functions take `TEMP`, and a module shares functions, with `CREATE PUBLIC FUNCTION`.
 - `CREATE SCHEMA s` creates a schema, a dataset in BigQuery, and `s.t` names a table in it. A statement reads only the tables and schemas of the statements before it, of other data scripts, and of the host.
 
-A chart script holds its own tables of files: `CREATE TEMP EXTERNAL TABLE` and `LOAD DATA {OVERWRITE | INTO} TEMP TABLE`, with the options and the URIs of a data script's. `TEMP` in a chart means what it means in a data script: only the chart's later statements read the table, and no other script sees it. A chart's `CREATE TEMP TABLE ... AS` is a view, whose query runs where a statement reads it, so a chart loads rows once with `LOAD DATA`. These statements without `TEMP`, which would share the table, `CREATE VIEW`, and `CREATE SCHEMA` are errors in a chart, whose help names a data script. Its URIs are relative to the root of its project, so a project runs such a chart.
+A script can read files directly with `CREATE EXTERNAL TABLE` and `LOAD DATA INTO` or `LOAD DATA OVERWRITE`. These definitions belong to the script. File paths start at the project data root.
 
 ```sql
-CREATE TEMP EXTERNAL TABLE orders
+CREATE EXTERNAL TABLE orders
 OPTIONS (format = 'CSV', uris = ['orders/*.csv']);
 
 FROM orders
@@ -99,7 +100,7 @@ The `{avenger-sql}` cells of a Quarto document (`.av.qmd`), in order, are one ch
 
 ````markdown
 ```{avenger-sql}
-CREATE TEMP TABLE heavy AS (FROM penguins |> WHERE body_mass_g >= 4500)
+CREATE TABLE heavy AS (FROM penguins |> WHERE body_mass_g >= 4500)
 ```
 
 ```{avenger-sql}
@@ -141,7 +142,7 @@ FROM orders AS o JOIN customers AS c USING (customer_id)
 A function whose parameters an `OVER` clause follows is a window function, beyond GoogleSQL. The clause names the window of each call, and the body's window calls read that window.
 
 ```sql
-CREATE TEMP FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
+CREATE FUNCTION index_to_first(v FLOAT64) OVER w RETURNS FLOAT64
 AS (100 * v / FIRST_VALUE(v) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING));
 
 FROM penguins
@@ -350,13 +351,13 @@ FROM penguins
 
 ## Components
 
-A component is a view with the state that it keeps, behind one call. `CREATE TEMP COMPONENT` defines it with parameters and a body between `BEGIN` and `END`. The body holds `DECLARE` statements, then `SET` and `CREATE TEMP TABLE` statements, then one query, its view, whose one column is the chart that a call returns. Each call is an instance: the statements of the body run for it alone, with variables and tables of its own, and the call draws its view.
+A component is a view with the state that it keeps, behind one call. `CREATE COMPONENT` defines it with parameters and a body between `BEGIN` and `END`. The body holds `DECLARE` statements, then `SET` and `CREATE TABLE` statements, then one query, its view, whose one column is the chart that a call returns. Each call is an instance: the statements of the body run for it alone, with variables and tables of its own, and the call draws its view.
 
 ```sql
 DECLARE apples INT64;
 DECLARE pears INT64;
 
-CREATE TEMP COMPONENT counter(
+CREATE COMPONENT counter(
     OUT n_clicks INT64,
     label STRING NOT AGGREGATE,
     color STRING DEFAULT 'steelblue' NOT AGGREGATE,
@@ -415,7 +416,7 @@ A component with a row parameter and a selection target, called twice, puts a br
 DECLARE picked SELECTION;
 IMPORT MODULE avenger.tools.select;
 
-CREATE TEMP COMPONENT brush_histogram(
+CREATE COMPONENT brush_histogram(
     INOUT sel SELECTION,
     v FLOAT64,
     maxbins INT64 DEFAULT 20 NOT AGGREGATE,
@@ -443,13 +444,13 @@ FROM penguins
 |> AGGREGATE mark_symbol(x => bill_length_mm, y => bill_depth_mm, color => species) AS chart
 ```
 
-`CREATE TEMP TOOL` defines a tool, whose view draws over the plot of its host. A tool is called only in `tools => [...]` on a mark or a `layer` (alongside built-in plot tools such as `navigate()`, `tooltip()`, and `select(...)`), and the marks of its view stand on the host plot's scales and fit none of them: they add nothing to a domain, a default title, a default zero, or the edges of bins. So a tool adds a decoration or an editor to a chart, and the chart keeps its scales:
+`CREATE TOOL` defines a tool, whose view draws over the plot of its host. A tool is called only in `tools => [...]` on a mark or a `layer` (alongside built-in plot tools such as `navigate()`, `tooltip()`, and `select(...)`), and the marks of its view stand on the host plot's scales and fit none of them: they add nothing to a domain, a default title, a default zero, or the edges of bins. So a tool adds a decoration or an editor to a chart, and the chart keeps its scales:
 
 ```sql
 DECLARE clicks INT64;
 DECLARE mean_mass FLOAT64 DEFAULT (FROM penguins |> AGGREGATE AVG(body_mass_g));
 
-CREATE TEMP TOOL mean_rule(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
+CREATE TOOL mean_rule(OUT n_clicks INT64, spot FLOAT64 NOT AGGREGATE)
 BEGIN
     SET n_clicks = (
         FROM avenger.events
@@ -478,12 +479,12 @@ FROM penguins
 
 - A channel of the view that the host does not encode, such as a `color`, takes a scale and a legend of its own. `inverted.<id>` in the body gives the pointer through the host's scales, also in a drag that starts off every mark.
 
-A component (`CREATE TEMP COMPONENT`) draws in a cell of its own (standalone or in `hconcat`/`vconcat`). Passing its call in `controls => [...]` on a mark or a `layer` draws the view in the guide area of the plot instead, as a widget in `controls => [...]` draws, on the side of the call's `orient`, or of `OPTIONS (orient = ...)`, or at the bottom. A component is not a positional argument of `layer(...)`. The guide spans the plot's length, and its thickness is the `height` of its view, or the `width` on the left and the right:
+A component (`CREATE COMPONENT`) draws in a cell of its own (standalone or in `hconcat`/`vconcat`). Passing its call in `controls => [...]` on a mark or a `layer` draws the view in the guide area of the plot instead, as a widget in `controls => [...]` draws, on the side of the call's `orient`, or of `OPTIONS (orient = ...)`, or at the bottom. A component is not a positional argument of `layer(...)`. The guide spans the plot's length, and its thickness is the `height` of its view, or the `width` on the left and the right:
 
 ```sql
 DECLARE least FLOAT64 DEFAULT 4000;
 
-CREATE TEMP COMPONENT mass_slider(INOUT v FLOAT64, col FLOAT64)
+CREATE COMPONENT mass_slider(INOUT v FLOAT64, col FLOAT64)
 OPTIONS (orient = 'bottom')
 BEGIN
     SET v = IFNULL((
@@ -541,7 +542,7 @@ The view of a component calls other components, whose instances are private part
 DECLARE low FLOAT64;
 DECLARE high FLOAT64;
 
-CREATE TEMP COMPONENT knob(OUT v FLOAT64, active BOOL NOT AGGREGATE)
+CREATE COMPONENT knob(OUT v FLOAT64, active BOOL NOT AGGREGATE)
 OPTIONS (focusable = TRUE)
 BEGIN
     SET v = IFNULL((
@@ -553,7 +554,7 @@ BEGIN
     |> AGGREGATE mark_symbol(x => value(0.5), y => value(0.5), size => 300, id => 'thumb') AS chart;
 END;
 
-CREATE TEMP COMPONENT span(OUT lo FLOAT64, OUT hi FLOAT64)
+CREATE COMPONENT span(OUT lo FLOAT64, OUT hi FLOAT64)
 OPTIONS (focusable = TRUE)
 BEGIN
     FROM one_row
@@ -720,7 +721,7 @@ FROM penguins
 - For a group without rows, as the one group of an `AGGREGATE` without `GROUP BY` over no rows, a scalar subquery gives `NULL`, `EXISTS` gives `FALSE`, `ARRAY` gives `NULL`, and `COUNT(*)` in a subquery gives `0`. A scalar subquery of more than one row is an error.
 - In the body of a SQL aggregate function, `GROUP ROWS` is the rows of the call, with a column for each aggregate parameter. A `NOT AGGREGATE` parameter is a constant of the call. A call takes no `OVER`, and the call is not in a mark's channel. After an operator of the subquery drops the column of a parameter, its name is an error.
   ```sql
-  CREATE TEMP AGGREGATE FUNCTION heavy_count(mass FLOAT64, least FLOAT64 NOT AGGREGATE)
+  CREATE AGGREGATE FUNCTION heavy_count(mass FLOAT64, least FLOAT64 NOT AGGREGATE)
   AS ((FROM GROUP ROWS |> WHERE mass > least |> AGGREGATE COUNT(*)));
 
   FROM penguins |> AGGREGATE heavy_count(body_mass_g, 4500) AS heavy GROUP BY species
@@ -750,8 +751,8 @@ FROM penguins
 - A row has `seq`, the place of its event from 1, `ts`, its time, and `type`: `mouse_down`, `mouse_up`, `mouse_cancel`, `cursor_moved`, `cursor_left`, `mouse_wheel`, `key_press`, `key_release`, `click`, `double_click`, `focus`, `blur`, or `set`, the row of a variable below. It has the `button` of a press, a release, or a click, the `key` of a key event, the modifier keys `shift`, `alt`, `ctrl`, and `meta`, and whether a tool of the chart `consumed` the input. `px` and `py` are the position of the pointer in the pixels of its chart, `mark_id` is the `id` of the mark under the pointer, `mark_type` the mark function that drew it, as `mark_symbol`, and `mark_role` the roles from the root of the chart down to the mark, joined by dots, as `boxplot.outliers`, or `NULL` when no node on the path has a role. `instance` is the index of the instance there. `focused` is the `id` of the focusable component instance or of the widget that has the keyboard focus before the event, or after the move in a `focus` or a `blur` row, or `NULL`.
 - A mark with an `id` has a field of its name in three struct columns. `keys.bars` holds the `keys` of the mark `bars`, with the names and the types of their columns, in the rows of an event on an instance of the mark. `inverted.bars` holds the position of the pointer through the scales of the mark, as `inverted.bars.x`, in the rows of an event in a plot that draws the mark, on an instance or not. `domain.bars` holds the domains of the scales of its positions, as arrays, in the same rows and in key rows while its instance has the keyboard focus, and a navigation changes them from the row after its input. A facet with an `id` has a field in the struct column `facet`, as `facet.panels.island`, which holds the key of the panel of the event.
 - A statement has the fields of the marks and of the facets that it names, which are those of the other statements of the script, above the read or below it. So a read of the events of a mark stands in another statement than the mark.
-- A chart follows the events of its own mark through a name with a declared type, as `picked` above: the read stands above the statement of the mark, which reads the variable. The declaration is the type of a `DECLARE`, or the column list of a temporary table, as `CREATE TEMP TABLE picked (species STRING) AS ...`. Without it, the read has an error that names the declaration to add. A statement of a mark that does not read the result of the read needs no declaration.
-- A script reads the events in the query of a `SET` of a variable, in the query of a `CREATE TEMP TABLE`, and in the query of a chart. The table has no row before the first event, so a scalar subquery of it gives `NULL`, and a `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`. A run that happens once reads no event, so an image of `avenger render` shows a chart before any event.
+- A chart follows the events of its own mark through a name with a declared type, as `picked` above: the read stands above the statement of the mark, which reads the variable. The declaration is the type of a `DECLARE`, or the column list of a temporary table, as `CREATE TABLE picked (species STRING) AS ...`. Without it, the read has an error that names the declaration to add. A statement of a mark that does not read the result of the read needs no declaration.
+- A script reads the events in the query of a `SET` of a variable, in the query of a `CREATE TABLE`, and in the query of a chart. The table has no row before the first event, so a scalar subquery of it gives `NULL`, and a `SET` gives the first state of its variable with `IFNULL` or with an aggregate that has a value over no row, such as `COUNT`. A run that happens once reads no event, so an image of `avenger render` shows a chart before any event.
 - A query of the events runs incrementally when it reduces them with an aggregate, with `DISTINCT`, with an `ORDER BY ... LIMIT` whose last key is `seq` and whose count is a literal or a variable that no widget, event, or schedule changes, or with a `MATCH_RECOGNIZE` ordered by `seq`, over steps that read one event at a time, such as `WHERE` and `SELECT`. Each frame of events then costs the query its new events. A join of the result with a table, or a filter of it, runs after the reduction. An `ORDER BY ... LIMIT` directly over the matches of a `MATCH_RECOGNIZE` keeps only the matches of its limit, as `ORDER BY last_seq DESC |> LIMIT 1` keeps the latest match. A pattern whose last variable is optional matches a gesture in progress, so the measures of a drag follow the pointer.
 - A query that does not reduce the events so, such as one with a window function or a join over the events themselves, reads every event again at each frame. It gives the same rows, and `avenger check` gives it a warning at the operator that causes it, with a help that tells what to write in its place.
 - A query that runs incrementally can still have a cost that grows, and `avenger check` gives each such cost a warning too. A pointer move can start a match of a `MATCH_RECOGNIZE` whose first variable does not test `type`, as `a AS mark_id = 'track'`, so a match stays for each move. A match that can end in a repetition of a variable with the condition `TRUE` has no row that closes it. An aggregate with `seq` as a group key keeps a group for each event. A reduction that reads a variable which a statement over the events or on a schedule sets builds again from every event at each new value. A lower bound of `seq` or of a timestamp of the events is the form without that cost, as `|> WHERE ts >= since` or `|> WHERE seq > n - 10` before the reduction: a new value builds the reduction from the events at and after it. The comparison is `>=`, `>`, or `=`, at the top level of the `WHERE`, between the column itself and a value of variables and literals, and the reduction reads the variable at no other place. Such a bound by a variable that a statement with `every = 'frame'` sets, or by a variable that a `SET` gives such a value, still builds the reduction at each frame, which has its own warning. An `ORDER BY ... LIMIT` over the matches of a `MATCH_RECOGNIZE` keeps every match, and not only the matches of its limit, when the query reads the matches at several places under orders or limits that differ, when its count is no literal, or when the stages or order before the `LIMIT` read a selection or a subquery. A temporary table that holds the order and the limit gives them to each statement that reads it, so its reads are equal.
@@ -775,7 +776,7 @@ FROM avenger.events
 
 ## Statements on a schedule
 
-A `SET` and a `CREATE TEMP TABLE` with `OPTIONS (every = ...)` run on a schedule. The options `every`, `enabled`, and `immediate` make the schedule a timer: one that repeats while a condition holds, starts again when the condition turns true, and takes a new period at each run.
+A `SET` and a `CREATE TABLE` with `OPTIONS (every = ...)` run on a schedule. The options `every`, `enabled`, and `immediate` make the schedule a timer: one that repeats while a condition holds, starts again when the condition turns true, and takes a new period at each run.
 
 ```sql
 DECLARE fast BOOL DEFAULT FALSE;
@@ -805,7 +806,7 @@ FROM one_row
 A temporary table with `OPTIONS (every = ...)` holds rows that change with time, such as the state of a simulation or the points that a reader placed. Its statement runs at each tick where its period ends, and the rows of each run are the rows of the table until the next one. The query reads `avenger.previous.balls`, the rows that the table held when the tick began, so each run steps the rows of the run before it:
 
 ```sql
-CREATE TEMP TABLE balls (x FLOAT64, y FLOAT64) OPTIONS (every = 'frame') AS (
+CREATE TABLE balls (x FLOAT64, y FLOAT64) OPTIONS (every = 'frame') AS (
   FROM avenger.previous.balls
   |> SELECT x, y + 2 AS y
   |> WHERE y < 400

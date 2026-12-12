@@ -288,7 +288,7 @@ pub(crate) fn temporary_function(
 
 /// The header of the script's temporary function, component, or tool `name` before `offset`: of
 /// the last `CREATE FUNCTION` of the name, when the script replaces it, or of its `CREATE TEMP
-/// COMPONENT` / `CREATE TEMP TOOL`.
+/// COMPONENT` / `CREATE TOOL`.
 pub(crate) fn temporary_header(root: &SyntaxNode, name: &str, offset: Offset) -> Option<Header> {
     if let Some(create) = temporary_function(root, name, offset) {
         return Some(Header::from(&create));

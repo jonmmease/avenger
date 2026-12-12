@@ -171,8 +171,8 @@ fn unfinished_statements_of_a_data_script_are_one_error_each() {
 #[test]
 fn an_unclosed_list_at_the_end_is_one_error() {
     for text in [
-        "CREATE TEMP TABLE t (",
-        "CREATE TEMP TABLE t (a INT64) OPTIONS (",
+        "CREATE TABLE t (",
+        "CREATE TABLE t (a INT64) OPTIONS (",
         "IMPORT MODULE m OPTIONS (",
     ] {
         recovered(text, 1);
@@ -290,19 +290,22 @@ fn fixes_repair_the_text() {
 fn a_statement_that_a_component_body_does_not_hold_leaves_the_rest_of_the_script() {
     for (text, errors) in [
         (
-            "CREATE TEMP COMPONENT c() BEGIN IF a THEN SET x = 1; END IF; FROM t; END; FROM u",
+            "CREATE COMPONENT c() BEGIN IF a THEN SET x = 1; END IF; FROM t; END; FROM u",
             1,
         ),
         (
-            "CREATE TEMP COMPONENT c() BEGIN WHILE a DO SET x = 1; END WHILE; FROM t; END; FROM u",
+            "CREATE COMPONENT c() BEGIN WHILE a DO SET x = 1; END WHILE; FROM t; END; FROM u",
             1,
         ),
         (
-            "CREATE TEMP COMPONENT c() BEGIN FROM t; EXCEPTION WHEN ERROR THEN SELECT 1; END; FROM u",
+            "CREATE COMPONENT c() BEGIN FROM t; EXCEPTION WHEN ERROR THEN SELECT 1; END; FROM u",
             1,
         ),
         // A missing `;` after a statement of the body.
-        ("CREATE TEMP COMPONENT c() BEGIN SET x = 1 FROM t; END; FROM u", 2),
+        (
+            "CREATE COMPONENT c() BEGIN SET x = 1 FROM t; END; FROM u",
+            2,
+        ),
     ] {
         let root = recovered(text, errors);
         assert_eq!(nodes(&root, CREATE_COMPONENT_STMT).len(), 1, "{text}");

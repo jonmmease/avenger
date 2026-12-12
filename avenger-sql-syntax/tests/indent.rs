@@ -156,7 +156,7 @@ fn a_new_line_of_a_data_script_takes_the_depth_of_its_statement_or_its_list() {
         4
     );
     assert_eq!(after("LOAD DATA INTO t\nFROM FILES ("), 4);
-    assert_eq!(after("CREATE TEMP EXTERNAL TABLE t ("), 4);
+    assert_eq!(after("CREATE EXTERNAL TABLE t ("), 4);
     assert_eq!(after("CREATE VIEW v AS ("), 4);
     assert_eq!(after("CREATE TABLE t AS (\n    FROM u"), 4);
     // The closer of a list, and a new statement.

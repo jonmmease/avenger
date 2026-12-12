@@ -232,7 +232,7 @@ async fn exclude_skips_the_clause_of_a_widget_by_its_id() {
     let script = |filter: &str| {
         format!(
             "DECLARE f SELECTION;
-CREATE TEMP TABLE controls AS (
+CREATE TABLE controls AS (
   FROM penguins |> AGGREGATE checkboxes(&f, species, id => 'kinds') AS chart
 );
 FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
@@ -265,13 +265,13 @@ async fn exclude_skips_the_clauses_of_the_tools_of_an_instance_by_its_id() {
     let script = |filter: &str| {
         format!(
             "DECLARE f SELECTION;
-CREATE TEMP COMPONENT brush_histogram(INOUT sel SELECTION, v FLOAT64)
+CREATE COMPONENT brush_histogram(INOUT sel SELECTION, v FLOAT64)
 BEGIN
   FROM GROUP ROWS
   |> AGGREGATE mark_bar(x => bin(v), y => COUNT(*),
        tools => [select(&sel, type => interval(channels => ['x']))], id => 'bars') AS chart;
 END;
-CREATE TEMP TABLE controls AS (
+CREATE TABLE controls AS (
   FROM penguins |> AGGREGATE brush_histogram(&f, body_mass_g, id => 'mass') AS chart
 );
 FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
@@ -293,13 +293,13 @@ FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
     let anon = |filter: &str| {
         format!(
             "DECLARE f SELECTION;
-CREATE TEMP COMPONENT brush_histogram(INOUT sel SELECTION, v FLOAT64)
+CREATE COMPONENT brush_histogram(INOUT sel SELECTION, v FLOAT64)
 BEGIN
   FROM GROUP ROWS
   |> AGGREGATE mark_bar(x => bin(v), y => COUNT(*),
        tools => [select(&sel, type => interval(channels => ['x']))]) AS chart;
 END;
-CREATE TEMP TABLE controls AS (
+CREATE TABLE controls AS (
   FROM penguins |> AGGREGATE brush_histogram(&f, body_mass_g, id => 'mass') AS chart
 );
 FROM penguins |> WHERE {filter} |> AGGREGATE COUNT(*) AS n"
@@ -615,7 +615,7 @@ fn a_read_of_a_selection_needs_the_fields_that_its_tools_test() {
     let scatter = "x => body_mass_g, y => bill_length_mm, id => 'scatter'";
     // A query over rows that lack a field of the box.
     let text = with_scatter(
-        "CREATE TEMP TABLE counts AS (FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY species);
+        "CREATE TABLE counts AS (FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY species);
 FROM counts |> WHERE brush;",
         scatter,
     );
@@ -768,7 +768,7 @@ fn chart_column(
 #[tokio::test]
 async fn a_select_tool_over_a_parameter_of_a_function_tests_the_column_of_the_call() {
     let text = "DECLARE f SELECTION;
-CREATE TEMP AGGREGATE FUNCTION hist(v FLOAT64) AS ((
+CREATE AGGREGATE FUNCTION hist(v FLOAT64) AS ((
   FROM GROUP ROWS
   |> AGGREGATE mark_bar(x => bin(v), y => COUNT(*),
        fill => IF(f, value('steelblue'), value('lightgray')),
@@ -853,7 +853,7 @@ fn exclude_names_a_mark_that_writes_the_selection() {
 fn with_widgets(after: &str) -> String {
     format!(
         "DECLARE f SELECTION;
-CREATE TEMP TABLE controls AS (
+CREATE TABLE controls AS (
   FROM penguins
   |> AGGREGATE vconcat(
       range_slider(&f, body_mass_g, id => 'mass'),
@@ -891,7 +891,7 @@ FROM penguins
     // A read over rows that lack the column of a widget is an error, and so is a restyle of a
     // mark whose items lack it.
     let text = with_widgets(
-        "CREATE TEMP TABLE counts AS (FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY species);
+        "CREATE TABLE counts AS (FROM penguins |> AGGREGATE COUNT(*) AS n GROUP BY species);
 FROM counts |> WHERE f",
     );
     let errors = imported::errors(&text);

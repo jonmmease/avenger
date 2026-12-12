@@ -78,8 +78,8 @@ fn group_rows_is_keywords_and_its_alias_a_definition() {
 #[test]
 fn definitions_are_marked() {
     let text = "DECLARE n INT64 DEFAULT 1; \
-                CREATE TEMP FUNCTION add(a INT64) AS (a + n); \
-                CREATE TEMP TABLE t (k STRING) ; \
+                CREATE FUNCTION add(a INT64) AS (a + n); \
+                CREATE TABLE t (k STRING) ; \
                 FROM t |> WITH u AS (FROM t) |> AS v";
     assert_eq!(class_of(text, "n"), (name(NameRole::Variable), true));
     let scalar = name(NameRole::Function(FunctionRole::Scalar));
@@ -100,8 +100,8 @@ fn definitions_are_marked() {
 #[test]
 fn the_syntax_tells_table_functions_and_the_kinds_of_created_functions() {
     let role = |role| name(NameRole::Function(role));
-    let text = "CREATE TEMP AGGREGATE FUNCTION total(x INT64) AS (SUM(x)); \
-                CREATE TEMP TABLE FUNCTION rows_of(n INT64) AS (FROM t); \
+    let text = "CREATE AGGREGATE FUNCTION total(x INT64) AS (SUM(x)); \
+                CREATE TABLE FUNCTION rows_of(n INT64) AS (FROM t); \
                 FROM rows_of(3) |> CALL impute(k, v, value => 0)";
     assert_eq!(
         class_of(text, "total"),
@@ -174,7 +174,7 @@ fn a_reserved_word_that_names_an_argument_or_a_call_is_a_name() {
 fn a_data_script_defines_tables_and_schemas() {
     let text = "CREATE SCHEMA finance; \
                 CREATE EXTERNAL TABLE finance.orders (id INT64) OPTIONS (format = 'CSV'); \
-                LOAD DATA INTO TEMP TABLE rates FROM FILES (uris = ['r.csv']); \
+                LOAD DATA INTO rates FROM FILES (uris = ['r.csv']); \
                 CREATE VIEW recent AS FROM finance.orders";
     let classes: Vec<(String, Highlight, bool)> = highlight(&parse_data(text).syntax())
         .into_iter()

@@ -111,7 +111,7 @@ fn format_formats_the_cells_and_leaves_the_rest() {
 
 #[test]
 fn the_script_of_a_document_keeps_its_lines_and_ends_each_cell() {
-    let text = "# Report\n\n```{avenger-sql}\nCREATE TEMP TABLE t AS (FROM UNNEST([1]) AS a)\n```\n\nProse.\n\n```{avenger-sql}\nFROM t;\n```\n\n```{avenger-sql}\n#| eval: false\nFROM nope\n```\n";
+    let text = "# Report\n\n```{avenger-sql}\nCREATE TABLE t AS (FROM UNNEST([1]) AS a)\n```\n\nProse.\n\n```{avenger-sql}\nFROM t;\n```\n\n```{avenger-sql}\n#| eval: false\nFROM nope\n```\n";
     let document = Qmd::parse(text);
     let script = &document.script;
     // A line for each line of the document: the cells' lines, a `;` where a cell's last
@@ -119,7 +119,7 @@ fn the_script_of_a_document_keeps_its_lines_and_ends_each_cell() {
     // running too.
     assert_eq!(
         script.text,
-        "\n\n\nCREATE TEMP TABLE t AS (FROM UNNEST([1]) AS a)\n;\n\n\n\n\nFROM t;\n\n\n\n\n\n\n"
+        "\n\n\nCREATE TABLE t AS (FROM UNNEST([1]) AS a)\n;\n\n\n\n\nFROM t;\n\n\n\n\n\n\n"
     );
     assert_eq!(script.text.lines().count(), text.lines().count());
     assert_eq!(script.cells.len(), 3);
