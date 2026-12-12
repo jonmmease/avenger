@@ -9,11 +9,11 @@ Live session
     shot before.png
     move 20 40
     move 120 80 over 30f
-    down 120 80
+    down
     move 240 140 over 500ms
     shot dragging.png
     move 300 200 over 30f
-    up 300 200
+    up
     show selections
     shot after.png
 
@@ -21,10 +21,31 @@ Live session
   input alone sends no reply. Send a show or shot command to get one.
   Close stdin (Ctrl-D on an empty line) to end the session and save any video.
 
+Choosing a chart
+  avenger interact report.av.qmd#sales --chart 2.revenue --script -
+
+  The script or document needs an avenger.toml in its directory or an
+  ancestor. An empty manifest is enough to start a project.
+
+  FILE#LABEL selects a document cell. FILE:LINE selects a statement by
+  its line in the file. Here the sales cell returns a table of charts.
+  --chart 2.revenue sends input to row 2, column revenue in that table.
+  Rows start at 1. With one chart column, --chart 2 is enough. Omit
+  --chart when the result has one row and one chart column.
+
+  Run show charts to list all charts in the session, their sizes and
+  which one receives input. Session chart numbers start at 1. Use
+  show rows 3 to inspect chart 3 without changing the input chart.
+  Without --size, the input chart uses its natural dimensions.
+
 Script and clock
   The CLI checks a script file before playback. In a stream, it checks each
   line as it arrives and runs a repeat block after the matching end.
-  A syntax error in a stream gives a diagnostic and lets you keep going.
+  In a stream, invalid commands and failed show or shot requests give a
+  diagnostic. You can retry without advancing time. The final status is 1
+  even if a retry succeeds. A repeat that fails validation is skipped as a
+  whole. Once it starts, a failed inspection skips only that request.
+  Chart or recording errors stop playback. Script files stop on any error.
   Blank lines and # comments are ignored.
   Quoted text and the SQL after show query keep their own punctuation.
   Join single-frame inputs with a semicolon to send them in one frame.
@@ -34,19 +55,38 @@ Script and clock
   use a positive frame count (30f) or a duration (250ms or 1s). Time rounds
   up to whole frames. At --fps 60, 30f takes half a second at any --video-fps.
 
+  A step's time marks the start of its frame. In show query,
+  CURRENT_TIMESTAMP() reads the start of the last completed frame.
+  A report's time counts elapsed seconds through the end of that frame.
+  At --fps 100, each frame lasts 0.01 seconds, including frame zero.
+
+                       CURRENT_TIMESTAMP() relative to --start   Report time
+    After frame zero   0.00s                                     0.01s
+    After wait 10f     0.10s                                     0.11s
+
 Pointer and canvas
-  X and Y are logical pixels from the top left. Set an initial position
-  with move before a timed move. BUTTON is left (default), middle or right.
+  X and Y are logical pixels from the top left. A timed move (even over
+  1f), down or up requires a known position. Use move X Y to set it at
+  startup or after leave. A click, dblclick or scroll also sets it.
+  To move and press in one frame, use `move 120 80; down`.
+  BUTTON is left (default), middle or right.
 
   move X Y [over DURATION]       Move immediately or in equal steps.
   leave                          Move outside the chart.
-  down X Y [BUTTON]              Press and hold at this point.
-  up X Y [BUTTON]                Release at this point.
+  down [BUTTON]                  Press and hold at the current position.
+  up [BUTTON]                    Release at the current position.
   click X Y [BUTTON]             Press and release in two frames.
   dblclick X Y [BUTTON]          Click twice in four frames.
   scroll X Y NOTCHES [over DURATION]
-                                 Spread the vertical wheel delta over time.
+                                 Positive scrolls up, negative scrolls down.
   resize W H                     Resize the input chart outside a recording.
+
+  Built-in navigation zooms in for positive notches and out for negative
+  ones, up to two notches per event. Use over DURATION to spread a larger
+  scroll across frames, one event per frame.
+
+    scroll 300 200 2             # Zoom in two notches at (300, 200)
+    scroll 300 200 -3 over 1s    # Zoom out three notches over one second
 
 Keyboard
   key KEY                        Press and release in two frames.
@@ -83,6 +123,21 @@ Inspect the current session
   show query SQL                 Run one query against live tables and state.
   shot PATH                      Write the input chart as .png, .svg or .pdf.
 
+  For a layered chart, show rows previews only the first data table.
+  N selects the chart. Use show query to inspect another layer's source
+  data. This example reads a table named bird in the chart script.
+
+    show query FROM bird |> SELECT foot, head
+
+  For paths with spaces, # or semicolons, use a JSON string as in type.
+
+    shot chart.png
+    shot "frame #1; mid-drag.svg"
+
+GPU requirements
+  Script playback, state inspection and SVG or PDF snapshots need no GPU.
+  PNG snapshots and video recording require a GPU.
+
 Query pages
   show rows and show query preview up to 10 rows. End with |> LIMIT N
   in show query to choose a page size. Add OFFSET M to skip M rows. Use a
@@ -97,15 +152,46 @@ Query pages
   to page. A value of 0 for more means the entire SQL result was shown.
   There may still be rows beyond the requested LIMIT.
 
-Output and recording
-  --json emits one object per line. Its kind is step, report, diagnostic,
-  video or end. The final end object includes the exit status.
+JSON replies
+  --json writes one object per line to stdout. Check kind for step, report,
+  diagnostic, video or end. Match reports and steps to the 1-based input
+  line using line, and script diagnostics using range.start.line. Blank
+  lines and comments count. A step on line 0 is the initial frame.
+  Inside a repeat, each [iteration, count] pair in repeat identifies a
+  loop, outermost first. Iterations start at 1.
 
+  With --script - --json --fps 100 and score set to 7, correct a typo and
+  close stdin after the second command. > marks input. Replies wrap here
+  for readability.
+
+    > show variable scor
+    {"kind":"diagnostic","version":1,"severity":"error","source":"interact",
+     "path":"<stdin>","message":"no variable `scor` in the document",
+     "help":"available variables: score","range":{"bytes":[14,18],
+     "start":{"line":1,"column":15},"end":{"line":1,"column":19}}}
+
+    > show variable score
+    {"kind":"report","version":1,"line":2,"text":"show variable score",
+     "request":"variable","time":0.01,"repeat":[],"variables":{"score":7}}
+
+    {"kind":"end","version":1,"status":1}
+
+  The final end object gives the exit status. Here the first command
+  failed, so status is 1 even though the retry succeeded.
+
+Recording
   avenger interact chart.av.sql --script drag.txt --record drag.mp4
 
+  The recording replaces the output file only when playback finishes.
+  A stream that recovers from an error still saves on close. A fatal error
+  or closing stdin inside an unfinished repeat discards the recording.
+
+  --video-fps and --video-scale require --record.
+  Scale must be positive and at most 16. Each video dimension must be
+  between 1 and 16384 pixels after scaling.
   A PNG has one pixel per logical pixel. Use --video-scale 2 for double
   resolution with the same coordinates. Only video includes the cursor,
   click rings and key labels. Use wait 700ms at the end to let cues fade.
-  Recording needs a GPU. Plain MP4 and MOV use AVFoundation on macOS.
+  Plain MP4 and MOV use AVFoundation on macOS.
   Other platforms and formats use ffmpeg. Passing --ffmpeg or output
   arguments after -- also selects ffmpeg.

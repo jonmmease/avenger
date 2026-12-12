@@ -282,7 +282,8 @@ impl Host {
         } else {
             vec![frame(&captured)]
         };
-        let at = self.session.next_tick().map(|_| elapsed);
+        // Opening the session already ran the schedules for frame zero.
+        let at = (!elapsed.is_zero() && self.session.next_tick().is_some()).then_some(elapsed);
         let mut changed = Vec::new();
         if let Some(outcome) = self.session.pass(reports.changes, frames, at).await {
             for (unit, result) in results(outcome)?.1 {

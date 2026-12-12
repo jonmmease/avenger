@@ -7,6 +7,16 @@ use resvg::{
     usvg,
 };
 
+// The canvas size alone doesn't bound the cursor on tiny charts. At 16x,
+// each cached 24-pixel cursor takes at most 384 × 384 × 4 bytes.
+pub(super) fn check_scale(scale: f32) -> Result<(), String> {
+    if scale > 0. && scale <= 16. {
+        Ok(())
+    } else {
+        Err("--video-scale must be greater than 0 and at most 16".into())
+    }
+}
+
 pub(super) struct Cursor {
     hot: [i32; 2],
     bitmap: Pixmap,
@@ -52,7 +62,8 @@ fn artwork(icon: CursorIcon) -> (&'static str, [f32; 2]) {
 }
 
 impl Cursor {
-    pub(super) fn new(icon: CursorIcon, scale: f32, scheme: ColorScheme) -> Self {
+    pub(super) fn new(icon: CursorIcon, scale: f32, scheme: ColorScheme) -> Result<Self, String> {
+        check_scale(scale)?;
         let (svg, hot) = artwork(icon);
         let mut options = usvg::Options::default();
         if scheme == ColorScheme::Dark {
@@ -62,16 +73,16 @@ impl Cursor {
         }
         let tree = usvg::Tree::from_str(svg, &options).expect("valid embedded cursor SVG");
         let side = (tree.size().width() * scale).ceil() as u32;
-        let mut bitmap = Pixmap::new(side, side).expect("valid cursor size");
+        let mut bitmap = Pixmap::new(side, side).ok_or("invalid cursor size")?;
         resvg::render(
             &tree,
             Transform::from_scale(scale, scale),
             &mut bitmap.as_mut(),
         );
-        Self {
+        Ok(Self {
             hot: hot.map(|n| (n * scale).round() as i32),
             bitmap,
-        }
+        })
     }
 
     pub(super) fn draw(&self, frame: &mut image::RgbaImage, x: f32, y: f32) {
@@ -115,6 +126,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scale_bounds_the_bitmap_independently_of_canvas_size() {
+        let cursor = Cursor::new(Default, 16., ColorScheme::Light).unwrap();
+        assert_eq!(cursor.bitmap.width(), 384);
+        for scale in [0., 16.01, f32::NAN, f32::INFINITY] {
+            assert!(Cursor::new(Default, scale, ColorScheme::Light).is_err());
+        }
+    }
+
+    #[test]
     fn every_asset_renders_in_both_schemes() {
         let mut shapes = std::collections::HashSet::new();
         for icon in [
@@ -144,8 +164,8 @@ mod tests {
                 shapes.insert(artwork(icon).0),
                 "duplicate artwork for {icon:?}"
             );
-            let light = Cursor::new(icon, 1.5, ColorScheme::Light);
-            let dark = Cursor::new(icon, 1.5, ColorScheme::Dark);
+            let light = Cursor::new(icon, 1.5, ColorScheme::Light).unwrap();
+            let dark = Cursor::new(icon, 1.5, ColorScheme::Dark).unwrap();
             assert_eq!(light.bitmap.width(), 36);
             assert_eq!(light.hot, dark.hot);
             assert_ne!(light.bitmap.data(), dark.bitmap.data(), "{icon:?}");
@@ -172,11 +192,11 @@ mod tests {
             (Move, [24, 24]),
             (NwseResize, [24, 24]),
         ] {
-            assert_eq!(Cursor::new(icon, 2., ColorScheme::Light).hot, hot);
+            assert_eq!(Cursor::new(icon, 2., ColorScheme::Light).unwrap().hot, hot);
         }
         for (scheme, ink) in [(ColorScheme::Light, 0), (ColorScheme::Dark, 255)] {
             let mut frame = image::RgbaImage::new(40, 40);
-            let cursor = Cursor::new(Crosshair, 2., scheme);
+            let cursor = Cursor::new(Crosshair, 2., scheme).unwrap();
             cursor.draw(&mut frame, 0., 39.);
             assert_eq!(frame.get_pixel(0, 39).0, [ink, ink, ink, 255]);
             assert_eq!(frame.get_pixel(39, 0).0, [0; 4]);

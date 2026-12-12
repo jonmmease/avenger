@@ -126,6 +126,7 @@ pub enum Section {
 /// runs run with them.
 pub struct Session {
     chart: String,
+    /// Only replay sessions collect the initial values for inspection.
     pub(crate) initial: Option<BTreeMap<String, ScalarValue>>,
     target: Target,
     /// The clauses of each selection that a chart's brush wrote, which every run keeps, through
@@ -392,6 +393,11 @@ impl Session {
             None => self.live.as_ref().map(|(live, _)| live),
         };
         live.map(|live| &live.graph)
+    }
+
+    /// Widget values can advance without another graph run when no rows depend on them.
+    pub(crate) fn widget_values(&self) -> &BTreeMap<String, ScalarValue> {
+        &self.variables
     }
 
     pub(crate) fn clauses(&self) -> &BTreeMap<String, Vec<Clause>> {
@@ -742,8 +748,9 @@ impl Session {
             Ok(graph) => graph,
             Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
         };
-        self.fit_variables(&graph);
-        graph.set_scheduled(&self.scheduled).await;
+        if let Err(outcome) = self.prepare_graph(&graph).await {
+            return outcome;
+        }
         let live = Live::new(graph);
         let outcome = match self.graph_rows(&live).await {
             Ok(rows) => {
@@ -757,6 +764,20 @@ impl Session {
             self.column = None;
         }
         outcome
+    }
+
+    async fn prepare_graph(&mut self, graph: &ChartGraph) -> Result<(), Outcome> {
+        self.fit_variables(graph);
+        graph.set_scheduled(&self.scheduled).await;
+        // Replay opens on frame zero. Give the first tick its time before run()
+        // can start the schedules without a time, so periods start at zero too.
+        if self.initial.is_some() {
+            graph
+                .tick(Duration::ZERO, &self.selections, &self.variables)
+                .await
+                .map_err(|error| Outcome::Failed(failed(self.target.failure(error))))?;
+        }
+        Ok(())
     }
 
     /// Drops the values of the variables that do not fit the variables of `graph`. A value of
@@ -821,8 +842,9 @@ impl Session {
                 Ok(graph) => graph,
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),
             };
-            self.fit_variables(&graph);
-            graph.set_scheduled(&self.scheduled).await;
+            if let Err(outcome) = self.prepare_graph(&graph).await {
+                return outcome;
+            }
             let ran = match (graph.run(&self.selections, &self.variables, self.focus())).await {
                 Ok(ran) => ran,
                 Err(error) => return Outcome::Failed(failed(self.target.failure(error))),

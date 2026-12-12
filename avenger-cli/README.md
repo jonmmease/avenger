@@ -121,7 +121,9 @@ The window opens at once, in front and with focus, and says that the project loa
 
 ## Scripted interaction
 
-`avenger interact TARGET --script FILE` plays a chart offscreen. Use the same chart script, `report.qmd#LABEL`, or `FILE:LINE` as for `view`. In a result with several charts, use `--chart ROW[.COLUMN]` to choose the one that receives input. The other charts in its session follow changes to shared selections and variables.
+`avenger interact TARGET --script FILE` plays a chart offscreen. Use the same project script, `report.av.qmd#LABEL`, or `FILE:LINE` as for `view`. For example, `avenger interact report.av.qmd#sales --chart 2.revenue --script -` sends input to the chart in row 2 of the `revenue` column of the `sales` cell's result. Rows start at 1. With one chart column, `--chart 2` is enough. Omit `--chart` for a single row with one chart column.
+
+Use `show charts` to see the sizes and 1-based chart numbers across the session. It marks the chart that receives input. Without `--size`, that chart uses its natural dimensions. Use `show rows 3` to inspect the third chart in the session without changing the input chart. The other charts follow changes to shared selections and variables.
 
 For example, from the repository root, save these lines as `bird.txt`.
 
@@ -148,25 +150,43 @@ Each line sends input, asks for a report, or controls playback. Blank lines and 
 
 | Script line | Effect |
 | --- | --- |
-| `move X Y [over DURATION]`, `leave` | Move immediately or in equal steps, or leave the chart. |
-| `down X Y`, `up X Y`, `click X Y`, `dblclick X Y` | Press or release a button at a point. Optionally add `left`, `right` or `middle`. |
-| `scroll X Y NOTCHES [over DURATION]` | Scroll at a point, optionally spreading the amount over time. |
+| `move X Y [over DURATION]`, `leave` | Move immediately or in equal steps, or leave the chart. A timed move requires a starting position. |
+| `down [BUTTON]`, `up [BUTTON]` | Press or release at the current pointer position. Use `move X Y` first at startup or after `leave`. |
+| `click X Y [BUTTON]`, `dblclick X Y [BUTTON]` | Click or double-click at a point. |
+| `scroll X Y NOTCHES [over DURATION]` | Scroll at a point. Positive values scroll up and negative values scroll down. |
 | `key KEY`, `keydown KEY`, `keyup KEY` | Tap, hold or release a character or named key such as `Space` or `ArrowLeft`. |
 | `type "Hello"` | Type a quoted string. |
 | `wait 30f`, `wait 250ms`, `resize 640 400` | Advance time or change the input chart's size. Resizing is unavailable during recording. |
 | `repeat 3` … `end` | Repeat a block. Blocks can nest. |
-| `show charts`, `show rows [N]` | List the charts and their sizes or print up to ten rows of chart data. |
+| `show charts`, `show rows [N]` | List the charts and their sizes or preview the chosen chart's first data table. |
 | `show variables`, `show selections` | List live state. Use `show variable NAME` or `show selection NAME` for one entry. |
 | `show events` | Print captured rows since the last request for events. |
 | `show query FROM avenger.events \|> AGGREGATE COUNT(*) AS n` | Query current values, tables and event history without advancing the clock. |
-| `shot PATH` | Save the current input chart as PNG, SVG or PDF. SVG needs no GPU. |
+| `shot PATH` | Save the current input chart as PNG, SVG or PDF. |
 | `log off`, `log changes`, `log frames` | Print only requests, also print changes, or print each frame. Set the initial level with `--log`. |
 
-Use `--size 800x500` for a fixed canvas. Measure positions from its top left in logical pixels. A PNG shot always has one pixel per logical pixel. To drag, send `down 120 80`, `move 300 200 over 1s`, and `up 300 200` on successive lines. Add `+shift`, `+ctrl`, `+alt` or `+meta` to a button, wheel or key line. Hold a modifier across several lines with `keydown Shift` and `keyup Shift`.
+Use `shot chart.png` for a simple path. For spaces, `#` or semicolons, use a JSON string as in `shot "frame #1; mid-drag.svg"`. Quoted paths use the same escapes as `type`.
+
+You can play scripts, inspect state and save SVG or PDF snapshots without a GPU. **PNG snapshots and video recording require a GPU.**
+
+A timed move requires a known pointer position, even for `over 1f`. Use `move X Y` to set the starting point at startup or after `leave`. A `click`, `dblclick` or `scroll` also sets the position.
+
+Use `--size 800x500` for a fixed canvas. Measure positions from its top left in logical pixels. A PNG shot always has one pixel per logical pixel. To drag, send `move 120 80`, `down`, `move 300 200 over 1s`, and `up` on successive lines. Use `move 120 80; down` to move and press in a single frame. The button can be `left` (default), `middle` or `right`. Add `+shift`, `+ctrl`, `+alt` or `+meta` to a button, wheel or key line. Hold a modifier across several lines with `keydown Shift` and `keyup Shift`.
+
+With built-in navigation, positive notches zoom in around the pointer and negative notches zoom out. Navigation uses at most two notches per wheel event. Use `over DURATION` to spread the total across frames, one event per frame.
+
+```text
+scroll 300 200 2             # Zoom in two notches at (300, 200)
+scroll 300 200 -3 over 1s    # Zoom out three notches over one second
+```
 
 Frame zero starts at `2026-01-01T00:00:00Z` and runs without input. Change the start with `--start`, the default 120 ticks per second with `--fps`, and the default random seed of 0 with `--seed`. A tap takes two ticks. Reports and screenshots take no ticks.
 
+A step's `time` marks the start of its frame. In `show query`, `CURRENT_TIMESTAMP()` reads the start of the last completed frame. A report's `time` counts elapsed seconds through the end of that frame. At `--fps 100`, frame zero starts at `--start` and the first report shows 0.01 seconds. After `wait 10f`, SQL reads 0.10 seconds past `--start` and the report shows 0.11 seconds.
+
 Use a positive whole number followed by `f` to advance an exact number of simulation ticks with `wait`, `move`, or `scroll`. At `--fps 60`, both `wait 30f` and `move 300 200 over 30f` take half a second regardless of `--video-fps`. Durations in milliseconds or seconds round up to whole ticks.
+
+A layered chart can have several data tables. `show rows [N]` previews only the first table of chart `N` (the input chart by default). In the bird example above, `show rows` returns the sky's single row, `far = 100`. Use `show query FROM bird |> SELECT foot, head` to inspect the bird's position or `show query FROM pipes |> ORDER BY edge` to inspect the pipes.
 
 `show rows` and `show query` preview up to 10 rows. To choose a different page size, end `show query` with `|> LIMIT N`. For stable pages, order by a unique key and use `OFFSET` before sending more input. For example, these requests read up to 25 events each from the same point in time.
 
@@ -177,11 +197,15 @@ show query FROM avenger.events |> ORDER BY seq |> LIMIT 25 OFFSET 25
 
 In JSON, `total_rows` counts rows returned by the SQL query after any limit and offset. A preview that omits rows sets `truncated` to `true`, gives the omitted count in `more`, and includes a paging `hint`. A complete SQL page has `truncated: false` and `more: 0` even if the source has another page.
 
-With `--script -`, send one line at a time. A repeat block runs after its closing `end`. The clock stays still while the command waits for input. Send a request after input to receive a reply. With `--json`, each reply is one JSON object per line with a `version` and `kind` (`step`, `report`, `diagnostic`, `video` or `end`). The final `end` has the exit status. An invalid line in a stream prints a diagnostic and playback continues with a final status of 1. A file is checked before playback.
+With `--script -`, send one line at a time. A repeat block runs after its closing `end`. The clock stays still while the command waits for input. Send a request after input to receive a reply. With `--json`, each reply is one JSON object per line with a `version` and `kind` (`step`, `report`, `diagnostic`, `video` or `end`). The final `end` has the exit status.
+
+In a stream, invalid commands and failed `show` or `shot` requests print a diagnostic and leave the session open. Retry the request with the same chart state, held inputs and virtual time. The final status is 1 even after a successful retry. If validation fails inside a `repeat`, the entire outer block is skipped. During playback a failed inspection skips only that request. Chart and recording errors stop the session. A script file is checked before playback and stops on any error.
+
+A recording replaces its destination only when playback finishes and encoding succeeds. A stream that recovers from errors saves its video on close, even with exit status 1. A fatal error or closing stdin inside an unfinished `repeat` discards the temporary recording and preserves any existing file.
 
 Recordings use [Android Open Source Project cursors](src/interact/cursors/NOTICE) on every platform. The cursor follows the chart tool and scales with the video. Use `--color-scheme light` (the default) for a black cursor with a white outline, or `--color-scheme dark` for a white cursor with a black outline. To read the artwork credits and Apache 2.0 license, run `avenger interact --cursor-license`.
 
-Recording requires a GPU. Use `--video-fps` to change the default 30 samples per second. `--video-scale 2` doubles both video dimensions while preserving the chart's input coordinates. Only the recording shows the cursor, expanding click rings and key labels. End with `wait 700ms` to let them fade. On macOS, MP4 and MOV use native H.264 encoding. Other formats and platforms require ffmpeg. Use `--ffmpeg PATH` to choose an executable, or supply custom output arguments after `--`, for example `--record out.webm -- -c:v libvpx-vp9 -crf 40 -b:v 0`. Both options force ffmpeg. Recording reads the offscreen chart directly and needs no desktop capture permission.
+Both `--video-fps` and `--video-scale` require `--record`. Use `--video-fps` to change the default 30 samples per second. `--video-scale 2` doubles both video dimensions while preserving the chart's input coordinates. The scale must be positive and at most 16, with each scaled dimension between 1 and 16384 pixels. Only the recording shows the cursor, expanding click rings and key labels. End with `wait 700ms` to let them fade. On macOS, MP4 and MOV use native H.264 encoding. Other formats and platforms require ffmpeg. Use `--ffmpeg PATH` to choose an executable, or supply custom output arguments after `--`, for example `--record out.webm -- -c:v libvpx-vp9 -crf 40 -b:v 0`. Both options force ffmpeg. Recording reads the offscreen chart directly and needs no desktop capture permission.
 
 ## Output
 

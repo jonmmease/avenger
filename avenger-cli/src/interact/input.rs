@@ -61,6 +61,12 @@ impl Driver {
                 ElementState::Released
             }
         };
+        let mouse = |button, down| {
+            WindowEvent::MouseInput(WindowMouseInput {
+                button,
+                state: pressed(down),
+            })
+        };
         match &input.action {
             Action::Wait => {}
             Action::Leave => {
@@ -70,11 +76,12 @@ impl Driver {
             Action::Resize(size) => {
                 events.push(WindowEvent::WindowResize(WindowResizeEvent { size: *size }))
             }
-            Action::Move(to) => {
+            Action::Move(to) => self.position(*to, size, &mut events),
+            Action::TimedMove(to) => {
                 if frame == 0 {
                     self.start = self.position;
                 }
-                let start = self.start.unwrap_or(*to);
+                let start = self.start.expect("validated pointer position");
                 let t = (frame + 1) as f32 / frames as f32;
                 let pos = if frame + 1 == frames {
                     *to
@@ -83,16 +90,20 @@ impl Driver {
                 };
                 self.position(pos, size, &mut events);
             }
-            Action::Button(pos, button, down) => {
+            Action::Button(button, down) => {
+                if *down {
+                    self.clicks
+                        .push(self.position.expect("validated pointer position"));
+                }
+                events.push(mouse(*button, *down));
+            }
+            Action::Click(pos, button) => {
                 self.position(*pos, size, &mut events);
-                let down = *down && frame.is_multiple_of(2);
+                let down = frame.is_multiple_of(2);
                 if down {
                     self.clicks.push(*pos);
                 }
-                events.push(WindowEvent::MouseInput(WindowMouseInput {
-                    button: *button,
-                    state: pressed(down),
-                }));
+                events.push(mouse(*button, down));
             }
             Action::Scroll(pos, delta) => {
                 self.position(*pos, size, &mut events);

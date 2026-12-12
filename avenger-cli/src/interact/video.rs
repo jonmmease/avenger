@@ -14,7 +14,10 @@ use avenger_scenegraph::{
 };
 use avenger_style::ColorScheme;
 use avenger_wgpu::canvas::{Canvas, CanvasConfig, PngCanvas};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{hash_map::Entry, HashMap},
+    sync::Arc,
+};
 
 #[derive(Default)]
 struct History {
@@ -237,10 +240,12 @@ impl Recorder {
                     .map_err(|e| e.to_string())?;
                 let mut image = self.canvas.render().await.map_err(|e| e.to_string())?;
                 if let Some(([x, y], icon)) = pointer {
-                    let cursor = self
-                        .cursors
-                        .entry(icon)
-                        .or_insert_with(|| Cursor::new(icon, self.scale, self.scheme));
+                    let cursor = match self.cursors.entry(icon) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            entry.insert(Cursor::new(icon, self.scale, self.scheme)?)
+                        }
+                    };
                     cursor.draw(&mut image, x * self.scale, y * self.scale);
                 }
                 self.last = Some(Sample {

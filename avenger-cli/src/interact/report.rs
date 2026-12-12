@@ -320,6 +320,7 @@ impl Snapshot {
                 state.selections.insert(name.to_string(), Vec::new());
             }
         }
+        state.variables.extend(host.session.widget_values().clone());
         state.selections.extend(host.session.clauses().clone());
         state
     }

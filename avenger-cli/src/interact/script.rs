@@ -45,7 +45,9 @@ pub(super) struct Input {
 #[derive(Debug)]
 pub(super) enum Action {
     Move([f32; 2]),
-    Button([f32; 2], MouseButton, bool),
+    TimedMove([f32; 2]),
+    Button(MouseButton, bool),
+    Click([f32; 2], MouseButton),
     Scroll([f32; 2], f32),
     Key(Key, bool),
     Type(Vec<char>),
@@ -140,11 +142,20 @@ fn position(x: &str, y: &str) -> Result<[f32; 2], String> {
     Ok([number(x)?, number(y)?])
 }
 
+fn button(words: &[&str]) -> Result<MouseButton, String> {
+    match words {
+        [] | ["left"] => Ok(MouseButton::Left),
+        ["right"] => Ok(MouseButton::Right),
+        ["middle"] => Ok(MouseButton::Middle),
+        _ => Err("expected left, middle or right".into()),
+    }
+}
+
 fn input(text: &str, fps: u32, recording: bool) -> Result<(Input, u64), String> {
     use Action::*;
     let mut modifiers = Vec::new();
     let mut words: Vec<_> = text.split_whitespace().collect();
-    while let [_, _, .., last] = &words[..] {
+    while let [_, .., last] = &words[..] {
         let modifier = match *last {
             "+shift" => NamedKey::Shift,
             "+ctrl" => NamedKey::Control,
@@ -163,23 +174,26 @@ fn input(text: &str, fps: u32, recording: bool) -> Result<(Input, u64), String> 
         words.truncate(words.len() - 2);
     }
     let (action, count) = match words.as_slice() {
-        ["move", x, y] => (Move(position(x, y)?), over.unwrap_or(1)),
-        ["down" | "up" | "click" | "dblclick", x, y, rest @ ..] => {
-            let button = match rest {
-                [] | ["left"] => MouseButton::Left,
-                ["right"] => MouseButton::Right,
-                ["middle"] => MouseButton::Middle,
-                _ => return Err("expected left, middle or right".into()),
-            };
-            (
-                Button(position(x, y)?, button, words[0] != "up"),
-                match words[0] {
-                    "click" => 2,
-                    "dblclick" => 4,
-                    _ => 1,
-                },
-            )
+        ["move", x, y] => match over {
+            // Even a duration of one frame requires a starting position.
+            Some(n) => (TimedMove(position(x, y)?), n),
+            None => (Move(position(x, y)?), 1),
+        },
+        [command @ ("down" | "up"), x, y, ..] if position(x, y).is_ok() => {
+            let mut replacement = format!("move {x} {y}; {command}");
+            for arg in text.split_whitespace().skip(3) {
+                replacement.push(' ');
+                replacement.push_str(arg);
+            }
+            return Err(format!(
+                "{command} uses the current pointer position. Use `{replacement}` instead"
+            ));
         }
+        ["down" | "up", rest @ ..] => (Button(button(rest)?, words[0] == "down"), 1),
+        ["click" | "dblclick", x, y, rest @ ..] => (
+            Click(position(x, y)?, button(rest)?),
+            if words[0] == "click" { 2 } else { 4 },
+        ),
         ["scroll", x, y, d] => (Scroll(position(x, y)?, number(d)?), over.unwrap_or(1)),
         ["key" | "keydown" | "keyup", name] => (
             Key(key(name)?, words[0] != "keyup"),
@@ -207,7 +221,7 @@ fn input(text: &str, fps: u32, recording: bool) -> Result<(Input, u64), String> 
         }
         _ => return Err(format!("invalid input {text:?}")),
     };
-    if !modifiers.is_empty() && !matches!(action, Button(..) | Scroll(..) | Key(..)) {
+    if !modifiers.is_empty() && !matches!(action, Button(..) | Click(..) | Scroll(..) | Key(..)) {
         return Err("this input takes no modifiers".into());
     }
     Ok((Input { action, modifiers }, count))
@@ -304,9 +318,23 @@ pub(super) fn parse(
                     .filter(|n| *n > 0)
                     .ok_or("expected a chart number starting at 1")?,
             ))),
-            ["shot", path] => {
-                crate::render::Format::of(std::path::Path::new(path))?;
-                Shot((*path).into())
+            ["shot", ..] => {
+                let raw = text["shot".len()..].trim_start();
+                let path = if raw.starts_with('"') {
+                    serde_json::from_str::<String>(raw)
+                        .map_err(|e| format!("invalid quoted shot path: {e}"))?
+                } else if words.len() == 2 {
+                    raw.to_owned()
+                } else {
+                    return Err(
+                        "shot expects one path. Use double quotes around paths with spaces".into(),
+                    );
+                };
+                if path.is_empty() {
+                    return Err("shot needs a nonempty path".into());
+                }
+                crate::render::Format::of(std::path::Path::new(&path))?;
+                Shot(path)
             }
             ["repeat", n] => Repeat(
                 n.parse()
@@ -334,12 +362,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shot_accepts_a_bare_path_or_one_json_string() {
+        for (line, expected) in [
+            ("shot chart.png # comment", "chart.png"),
+            (r#"shot "chart.png""#, "chart.png"),
+            (
+                r#"shot "plots/my  frame #1; λ.svg" # comment"#,
+                "plots/my  frame #1; λ.svg",
+            ),
+            (r#"shot "a \"quote\"; #1\u002epdf""#, r#"a "quote"; #1.pdf"#),
+            (r#"shot "C:\\my charts\\a.png""#, r"C:\my charts\a.png"),
+        ] {
+            let parsed = parse(line, 1, 120, false).unwrap().unwrap();
+            assert!(
+                matches!(parsed.step, Step::Shot(path) if path == expected),
+                "{line}"
+            );
+        }
+        for bad in [
+            "shot",
+            "shot two words.png",
+            r#"shot """#,
+            r#"shot "missing quote.png"#,
+            r#"shot "bad\q.png""#,
+            r#"shot "a.png" b.svg"#,
+            r#"shot "no.jpg""#,
+            r#"shot "a.svg"; key Space"#,
+        ] {
+            assert!(parse(bad, 1, 120, false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn counts_frames_and_keeps_quoted_separators() {
         for (text, n) in [
             ("move 1 2 over 100ms", 12),
             ("scroll -1 2 3.5 over 0.2s +shift", 24),
             ("key Space", 2),
-            ("down 1 2; move 4 5 # press", 1),
+            ("move 1 2; down; move 4 5 # press", 1),
+            ("down +shift", 1),
+            ("up right +ctrl", 1),
+            ("down middle", 1),
             ("dblclick 1 2 right", 4),
             ("wait 11ms", 2),
             ("wait 30f", 30),
@@ -357,6 +420,10 @@ mod tests {
         }
         for bad in [
             "key Foo",
+            "down 1 2",
+            "up 1 2 right",
+            "down other",
+            "click",
             "move NaN 3",
             "move 1 2; click 1 2",
             "wait -1s",
@@ -375,6 +442,9 @@ mod tests {
             matches!(parse("show query FROM UNNEST([1]) |> SELECT '#' AS s -- keep",1,120,false).unwrap().unwrap().step,
             Step::Show(Report::Query { sql, limited: false }) if sql=="FROM UNNEST([1]) |> SELECT '#' AS s -- keep")
         );
+        assert!(parse("down 10 20 right +shift", 1, 120, false)
+            .unwrap_err()
+            .contains("move 10 20; down right +shift"));
         assert!(parse("show query SET a = 2", 1, 120, false).is_err());
         assert!(parse("resize 500 300", 1, 120, true).is_err());
     }

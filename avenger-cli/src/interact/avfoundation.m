@@ -63,58 +63,73 @@ void *av_movie_open(const char *path, bool mov, int w, int h, int rate, char *me
 bool av_movie_write(void *handle, const uint8_t *rgba, char *message) {
     @autoreleasepool {
         AvengerMovie *m = (__bridge AvengerMovie *)handle;
-        AVAssetWriterInput *input = m.adapter.assetWriterInput;
-        while (!input.readyForMoreMediaData) {
-            if (m.writer.status != AVAssetWriterStatusWriting) {
-                failure(message, m.writer.error, @"writer stopped accepting frames");
+        CVPixelBufferRef frame = NULL;
+        @try {
+            AVAssetWriterInput *input = m.adapter.assetWriterInput;
+            for (;;) {
+                if (m.writer.status != AVAssetWriterStatusWriting) {
+                    failure(message, m.writer.error, @"writer stopped accepting frames");
+                    return false;
+                }
+                if (input.readyForMoreMediaData) break;
+                [NSThread sleepForTimeInterval:0.001];
+            }
+            CVPixelBufferPoolRef pool = m.adapter.pixelBufferPool;
+            if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &frame) != kCVReturnSuccess) {
+                failure(message, m.writer.error, @"cannot allocate a pixel buffer");
                 return false;
             }
-            [NSThread sleepForTimeInterval:0.001];
-        }
-        CVPixelBufferRef frame = NULL;
-        CVPixelBufferPoolRef pool = m.adapter.pixelBufferPool;
-        if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &frame) != kCVReturnSuccess) {
-            failure(message, m.writer.error, @"cannot allocate a pixel buffer");
-            return false;
-        }
-        if (CVPixelBufferLockBaseAddress(frame, 0) != kCVReturnSuccess) {
-            CVPixelBufferRelease(frame);
-            failure(message, nil, @"cannot map a pixel buffer");
-            return false;
-        }
-        size_t stride = CVPixelBufferGetBytesPerRow(frame);
-        uint8_t *base = CVPixelBufferGetBaseAddress(frame);
-        for (int y = 0; y < (int)CVPixelBufferGetHeight(frame); ++y) {
-            uint8_t *out = base + y * stride;
-            const uint8_t *src = rgba + (size_t)MIN(y, m.height - 1) * m.width * 4;
-            for (int x = 0; x < (int)CVPixelBufferGetWidth(frame); ++x) {
-                const uint8_t *p = src + 4 * MIN(x, m.width - 1);
-                *out++ = p[2]; *out++ = p[1]; *out++ = p[0]; *out++ = p[3];
+            if (CVPixelBufferLockBaseAddress(frame, 0) != kCVReturnSuccess) {
+                failure(message, nil, @"cannot map a pixel buffer");
+                return false;
             }
+            size_t stride = CVPixelBufferGetBytesPerRow(frame);
+            uint8_t *base = CVPixelBufferGetBaseAddress(frame);
+            for (int y = 0; y < (int)CVPixelBufferGetHeight(frame); ++y) {
+                uint8_t *out = base + y * stride;
+                const uint8_t *src = rgba + (size_t)MIN(y, m.height - 1) * m.width * 4;
+                for (int x = 0; x < (int)CVPixelBufferGetWidth(frame); ++x) {
+                    const uint8_t *p = src + 4 * MIN(x, m.width - 1);
+                    *out++ = p[2]; *out++ = p[1]; *out++ = p[0]; *out++ = p[3];
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(frame, 0);
+            BOOL ok = [m.adapter appendPixelBuffer:frame withPresentationTime:CMTimeMake(m.count, m.rate)];
+            if (!ok) failure(message, m.writer.error, @"cannot append frame");
+            else ++m.count;
+            return ok;
+        } @catch (NSException *exception) {
+            failure(message, nil, exception.reason);
+            return false;
+        } @finally {
+            if (frame) CVPixelBufferRelease(frame);
         }
-        CVPixelBufferUnlockBaseAddress(frame, 0);
-        BOOL ok = [m.adapter appendPixelBuffer:frame withPresentationTime:CMTimeMake(m.count, m.rate)];
-        CVPixelBufferRelease(frame);
-        if (!ok) failure(message, m.writer.error, @"cannot append frame");
-        else ++m.count;
-        return ok;
     }
 }
 
 bool av_movie_close(void *handle, bool finish, char *message) {
     @autoreleasepool {
         AvengerMovie *m = (__bridge_transfer AvengerMovie *)handle;
-        if (!finish) {
-            if (m.writer.status == AVAssetWriterStatusWriting) [m.writer cancelWriting];
+        @try {
+            if (!finish) {
+                if (m.writer.status == AVAssetWriterStatusWriting) [m.writer cancelWriting];
+                return false;
+            }
+            if (m.writer.status != AVAssetWriterStatusWriting) {
+                failure(message, m.writer.error, @"writer stopped before finishing");
+                return false;
+            }
+            [m.writer endSessionAtSourceTime:CMTimeMake(m.count, m.rate)];
+            [m.adapter.assetWriterInput markAsFinished];
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            [m.writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];
+            dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+            if (m.writer.status == AVAssetWriterStatusCompleted) return true;
+            failure(message, m.writer.error, @"cannot finish movie");
+            return false;
+        } @catch (NSException *exception) {
+            failure(message, nil, exception.reason);
             return false;
         }
-        [m.writer endSessionAtSourceTime:CMTimeMake(m.count, m.rate)];
-        [m.adapter.assetWriterInput markAsFinished];
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        [m.writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];
-        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
-        if (m.writer.status == AVAssetWriterStatusCompleted) return true;
-        failure(message, m.writer.error, @"cannot finish movie");
-        return false;
     }
 }

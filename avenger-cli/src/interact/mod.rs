@@ -86,10 +86,10 @@ struct Video {
     #[arg(long)]
     record: Option<PathBuf>,
     /// Video samples per virtual second.
-    #[arg(long, default_value_t = 30)]
+    #[arg(long, default_value_t = 30, requires = "record")]
     video_fps: u32,
-    /// Pixels per logical pixel in a video. PNG shots always use scale 1.
-    #[arg(long, default_value_t = 1.)]
+    /// Pixels per logical pixel in a video (0 < scale <= 16). PNG shots always use scale 1.
+    #[arg(long, default_value_t = 1., requires = "record")]
     video_scale: f32,
     /// Use this ffmpeg executable, even for MP4 or MOV on macOS.
     #[arg(long, requires = "record")]
@@ -146,9 +146,7 @@ pub(crate) fn run(options: Options, json: bool) -> ExitCode {
             if video.video_fps == 0 || video.video_fps > i32::MAX as u32 {
                 return Err("invalid --video-fps".into());
             }
-            if !video.video_scale.is_finite() || video.video_scale <= 0. {
-                return Err("invalid --video-scale".into());
-            }
+            cursor::check_scale(video.video_scale)?;
             if !video.native(cfg!(target_os = "macos")) {
                 let exe = video.ffmpeg.clone().unwrap_or_else(|| "ffmpeg".into());
                 let exists = |path: &std::path::Path| {
@@ -205,7 +203,6 @@ async fn play_script(
 ) -> Result<u8, String> {
     let recording = options.video.record.is_some();
     let stream = options.script() == "-";
-    let mut status = 0;
     let clock = Replay::new(start, options.seed);
     let target = options.target();
     let host = match Host::open(target, clock, &render).await {
@@ -223,7 +220,8 @@ async fn play_script(
     };
     let mut player = Player {
         recorder: None,
-        record_error: None,
+        record_failed: false,
+        recovered: false,
         host,
         start,
         render,
@@ -245,11 +243,7 @@ async fn play_script(
         );
     }
     if let Err(e) = player.frame(None, &[], 0, 1, &[]).await {
-        if player.record_error.is_some() {
-            // Reap the child and prefer its error message over a broken pipe.
-            if let Some(recorder) = player.recorder {
-                recorder.finish()?;
-            }
+        if player.record_failed {
             return Err(e);
         }
         diagnostic(target, 1, "", &e, json);
@@ -257,6 +251,7 @@ async fn play_script(
     }
     if stream {
         let mut depth = 0usize;
+        let mut invalid = false;
         // Bound read-ahead when a producer sends a long stream. A dedicated
         // blocking reader cannot hold a Tokio worker while waiting for input.
         let (send, mut receive) = tokio::sync::mpsc::channel(1);
@@ -274,7 +269,13 @@ async fn play_script(
                 Ok(None) => continue,
                 Err(e) => {
                     diagnostic("<stdin>", i + 1, &raw, &e, json);
-                    status = 1;
+                    player.recovered = true;
+                    // Even a malformed header owns its body through the matching
+                    // end. Never replay the remaining lines of a damaged block.
+                    if raw.trim_start().split([' ', '\t', '#', ';']).next() == Some("repeat") {
+                        depth += 1;
+                    }
+                    invalid = depth != 0;
                     continue;
                 }
             };
@@ -287,36 +288,37 @@ async fn play_script(
             if depth > 0 {
                 continue;
             }
-            if !player.check(&buffer).await {
-                status = 1;
+            if invalid || !player.check(&buffer).await {
+                player.recovered = true;
             } else if let Err(code) = player.play(&buffer).await {
-                status = code;
-                break;
+                return Ok(code);
             }
+            invalid = false;
             buffer.clear();
             player.queries.clear();
             io::stdout().flush().map_err(|e| e.to_string())?;
         }
         if depth != 0 {
-            let line = &buffer[0];
-            diagnostic(
-                "<stdin>",
-                line.number,
-                &line.text,
-                "repeat needs an end",
-                json,
-            );
-            status = 1;
+            if !invalid {
+                let line = &buffer[0];
+                diagnostic(
+                    "<stdin>",
+                    line.number,
+                    &line.text,
+                    "repeat needs an end",
+                    json,
+                );
+            }
+            return Ok(1);
         }
     } else if let Err(code) = player.play(&buffer).await {
-        status = code;
+        return Ok(code);
     }
+    // Only completed playback publishes the movie. Fatal exits above drop
+    // the recorder, while a stream can reach EOF after recoverable errors.
     if let Some(recorder) = player.recorder {
         let frames = recorder.count;
         recorder.finish()?;
-        if let Some(error) = player.record_error {
-            return Err(error);
-        }
         let duration = frames as f64 / f64::from(options.video.video_fps);
         let path = options.video.record.as_ref().unwrap();
         if json {
@@ -328,7 +330,7 @@ async fn play_script(
             println!("wrote {}  {frames} frames  {duration:.3}s", path.display());
         }
     }
-    Ok(status)
+    Ok(u8::from(player.recovered))
 }
 
 fn diagnostic(path: &str, line: usize, text: &str, error: &str, as_json: bool) {
@@ -380,7 +382,9 @@ fn diagnostic_with_help(
 struct Player<'a> {
     host: Host,
     recorder: Option<video::Recorder>,
-    record_error: Option<String>,
+    record_failed: bool,
+    /// Playback continued after a diagnostic in the input stream.
+    recovered: bool,
     start: DateTime<Utc>,
     render: render::Options,
     json: bool,
@@ -396,21 +400,18 @@ struct Player<'a> {
 impl Player<'_> {
     async fn plan(&mut self, sql: &str) -> Result<Box<ChartQuery>, String> {
         let target = self.host.session.target_mut();
-        let mut text = target.script_text();
-        let end = target
-            .cell_range()
-            .map_or(text.len(), |r| u32::from(r.end()) as usize)
-            .min(text.len());
-        let statements = crate::statement::queries(&text[..end]);
-        let pos = target
-            .statement
-            .as_ref()
-            .or_else(|| statements.last())
-            .ok_or("the target has no query")?
-            .end;
-        // The input chart defines event fields (e.g. inverted.sky) used by earlier
-        // statements. Keep that definition in scope when planning the inspection.
-        text.truncate(pos);
+        // Analyze the whole document. Even the first cell can read event
+        // fields defined by a mark in a later cell.
+        let mut text = target.text.clone();
+        if target.document.is_none() {
+            let end = target
+                .statement
+                .as_ref()
+                .map(|s| s.end)
+                .or_else(|| crate::statement::queries(&text).last().map(|s| s.end))
+                .ok_or("the target has no query")?;
+            text.truncate(end);
+        }
         if !text.trim_end().ends_with(';') {
             text.push_str("\n;");
         }
@@ -427,13 +428,52 @@ impl Player<'_> {
         let state = Snapshot::of(&self.host);
         let mut ok = true;
         let mut stack = Vec::new();
+        let mut positioned = self.host.driver.position.is_some();
+        // Only the first pointer action can depend on the position from a
+        // previous iteration. Check that boundary without expanding repeats.
+        let mut needs_initial_position = None;
         for line in lines {
             let error = match &line.step {
-                Step::Repeat(_) => {
-                    stack.push(line);
+                Step::Repeat(count) => {
+                    stack.push((line, *count, needs_initial_position.take()));
                     None
                 }
-                Step::End if stack.pop().is_none() => Some("end without a repeat".to_string()),
+                Step::End => match stack.pop() {
+                    None => Some("end without a repeat".to_string()),
+                    Some((_, count, outer)) => {
+                        let missing =
+                            count > 1 && needs_initial_position == Some(true) && !positioned;
+                        needs_initial_position = outer.or(needs_initial_position);
+                        missing.then(|| {
+                            "no pointer position for the next repetition. Start the block with `move X Y`".into()
+                        })
+                    }
+                },
+                Step::Input(inputs, _) => {
+                    use script::Action::*;
+                    let mut error = None;
+                    for input in inputs {
+                        let name = match input.action {
+                            Move(_) | Scroll(..) | Click(..) | Leave => {
+                                needs_initial_position.get_or_insert(false);
+                                positioned = !matches!(input.action, Leave);
+                                continue;
+                            }
+                            TimedMove(_) => "a timed move",
+                            Button(_, true) => "down",
+                            Button(_, false) => "up",
+                            _ => continue,
+                        };
+                        needs_initial_position.get_or_insert(true);
+                        if !positioned {
+                            error = Some(format!(
+                                "{name} needs a pointer position. Use `move X Y` first"
+                            ));
+                            break;
+                        }
+                    }
+                    error
+                }
                 Step::Show(Report::Variables(Some(name)))
                     if !state.variables.contains_key(name) =>
                 {
@@ -492,7 +532,7 @@ impl Player<'_> {
                 ok = false;
             }
         }
-        for line in stack {
+        for (line, _, _) in stack {
             diagnostic(
                 self.options.script(),
                 line.number,
@@ -542,12 +582,10 @@ impl Player<'_> {
                     }
                     result
                 }
-                _ => self.report(line, &repeat).await,
+                Step::Show(_) | Step::Shot(_) => self.report(line, &repeat).await,
             };
+            let inspection = matches!(line.step, Step::Show(_) | Step::Shot(_));
             if let Err(e) = result {
-                if self.record_error.is_some() {
-                    return Err(2);
-                }
                 diagnostic(
                     self.options.script(),
                     line.number,
@@ -555,11 +593,21 @@ impl Player<'_> {
                     &e,
                     self.json,
                 );
-                return Err(if matches!(line.step, Step::Shot(_)) {
-                    2
-                } else {
-                    1
-                });
+                // A failed inspection leaves the chart and clock intact. Keep
+                // playing the stream, including any remaining repeat iterations.
+                if !inspection || self.options.script() != "-" {
+                    return Err(
+                        if self.record_failed || matches!(line.step, Step::Shot(_)) {
+                            2
+                        } else {
+                            1
+                        },
+                    );
+                }
+                self.recovered = true;
+            }
+            if inspection {
+                io::stdout().flush().map_err(|_| 2)?;
             }
         }
         Ok(())
@@ -591,7 +639,7 @@ impl Player<'_> {
                 .tick(&self.host, self.frame, self.options.fps)
                 .await
             {
-                self.record_error = Some(error.clone());
+                self.record_failed = true;
                 return Err(error);
             }
         }
@@ -741,6 +789,6 @@ impl Player<'_> {
         } else {
             report::print(&report::header(line, time, repeat, 0, 1), &lines);
         }
-        io::stdout().flush().map_err(|e| e.to_string())
+        Ok(())
     }
 }

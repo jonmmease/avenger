@@ -1,6 +1,6 @@
 line 1  0.008s  show variable regions
   regions = []
-line 3  0.008s  down 120 80
+line 3  0.008s  move 120 80; down
   event cursor_moved px=120 py=80 instance=0
   event mouse_down button=left px=120 py=80 instance=0
   event focus mark=notes
@@ -8,7 +8,7 @@ line 4  0.017s  move 300 200
   event cursor_moved px=300 py=200 instance=0
   variable regions = [STRUCT('box_1767225600008_2' AS id, 146.03174603174602 AS x0, 356.25 AS y0, 374.6031746031746 AS x1, 506.25 AS y1)]
   chart 1  1 rows
-line 5  0.025s  up 300 200
+line 5  0.025s  up
   event mouse_up button=left px=300 py=200 mark=notes.rects instance=0
 line 7  0.033s  show variable regions
   regions = [STRUCT('box_1767225600008_2' AS id, 146.03174603174602 AS x0, 356.25 AS y0, 374.6031746031746 AS x1, 506.25 AS y1)]
