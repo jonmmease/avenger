@@ -4,7 +4,7 @@
 mod common;
 
 use avenger_sql_syntax::{
-    expected_at, highlight, parse, parse_data, parse_module, Role, SyntaxKind, SyntaxNode,
+    expected_at, highlight, parse, parse_module, Role, SyntaxKind, SyntaxNode,
 };
 use common::*;
 
@@ -29,7 +29,6 @@ fn inputs() -> Vec<String> {
             .map(|(text, _, _)| text.to_string()),
     );
     inputs.extend(REJECTED_DATA.iter().map(|(text, _, _)| text.to_string()));
-    inputs.extend(VALIDATED_DATA.iter().map(|(text, _, _)| text.to_string()));
     // Prefixes of the longer inputs, as an editor sees them while a user types.
     for text in [OPERATORS, STATEMENTS, SOURCES, DATA] {
         let mut end = 0;
@@ -87,7 +86,7 @@ fn check_edges(node: &SyntaxNode) {
 #[test]
 fn every_input_round_trips() {
     for text in inputs() {
-        for parse in [parse(&text), parse_module(&text), parse_data(&text)] {
+        for parse in [parse(&text), parse_module(&text)] {
             let root = parse.syntax();
             assert_eq!(root.text().to_string(), text);
             check_edges(&root);
@@ -109,7 +108,7 @@ fn every_cursor_has_expectations_without_a_panic() {
         (SOURCES, Role::Script),
         (MODULE, Role::Module),
         (DATA, Role::Script),
-        (DATA, Role::Data),
+        (DATA, Role::Script),
     ];
     for (text, role) in texts {
         for offset in (0..=text.len()).filter(|offset| text.is_char_boundary(*offset)) {

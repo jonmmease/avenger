@@ -39,7 +39,7 @@ use avenger_datafusion_shared::shared;
 
 use crate::{
     catalog::{
-        column_options, in_catalog, same_path, ColumnOptions, InformationSchema, Reference, Table,
+        column_options, same_path, ColumnOptions, InformationSchema, Reference, Table,
         INFORMATION_SCHEMA,
     },
     library::{
@@ -624,25 +624,10 @@ impl Pass<'_> {
         if let Some(rows) = self.read_relation(names, path_range, name.clone(), definition) {
             return rows;
         }
-        let catalog = self.catalog.catalog_name();
-        let names = in_catalog(names, catalog.as_deref());
         if let [.., schema, _] = names {
             if schema.eq_ignore_ascii_case(INFORMATION_SCHEMA) {
-                return self.information_schema(
-                    names,
-                    catalog.as_deref(),
-                    path_range,
-                    name,
-                    definition,
-                );
+                return self.information_schema(names, path_range, name, definition);
             }
-        }
-        if let (Some(catalog), [_, schema, table]) = (&catalog, names) {
-            self.report(path_range, format!("Table not found: {}", names.join(".")))
-                .help(format!(
-                    "The project's catalog is `{catalog}`, the name of the project: a path of three names starts with it, and a path of two names, {schema}.{table}, leaves it out"
-                ));
-            return Rows::failed(Vec::new(), Vec::new());
         }
         if same_path(names, &super::EVENTS.map(String::from)) {
             return self.events_table(path_range, name, definition, false);
@@ -1023,7 +1008,7 @@ impl Pass<'_> {
     fn information_schema(
         &mut self,
         names: &[String],
-        _catalog: Option<&str>,
+
         path_range: TextRange,
         name: String,
         definition: TextRange,
@@ -1041,7 +1026,7 @@ impl Pass<'_> {
                 format!("{path} is a table of the definitions of the project, which only a query of `avenger query` reads"),
             )
             .help(format!(
-                "Run `avenger query \"FROM {path}\"` to read it. A chart script, a data script, a module, a cell, and `avenger query -f` read the project's tables, and not its definitions"
+                "Run `avenger query \"FROM {path}\"` to read it. A chart script, a module, a cell, and `avenger query -f` read the project's tables, and not its definitions"
             ));
             return Rows::failed(Vec::new(), Vec::new());
         }

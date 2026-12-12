@@ -46,7 +46,7 @@ pub(crate) fn parse(
     let (tokens, mut diagnostics) = tokenize(source);
     let mut parser = Parser::new(source, &tokens, role, cursor);
     match role {
-        Role::Script | Role::Data => parser.script(),
+        Role::Script => parser.script(),
         Role::Module => parser.module(),
     }
     let Parser {

@@ -72,16 +72,6 @@ fn corpus(text: &str) -> Vec<Input> {
     inputs
 }
 
-/// The prefixes of the labels of the inputs that parse as data scripts: GoogleSQL's tests of
-/// the statements of data scripts, and this crate's data scripts.
-const DATA_INPUTS: &[&str] = &[
-    "create_external_table.test:",
-    "create_view.test:",
-    "create_schema.test:",
-    "crate:DATA",
-    "crate:REJECTED_DATA:",
-];
-
 /// The inputs of this crate's tests.
 fn crate_inputs() -> Vec<Input> {
     let input = |label: String, text: &str| Input {
@@ -116,11 +106,8 @@ fn crate_inputs() -> Vec<Input> {
 }
 
 /// Our verdict of the input `text` of the label `label`.
-fn ours(label: &str, text: &str) -> Verdict {
-    let parse = match DATA_INPUTS.iter().any(|prefix| label.starts_with(prefix)) {
-        true => avenger_sql_syntax::parse_data(text),
-        false => avenger_sql_syntax::parse(text),
-    };
+fn ours(_label: &str, text: &str) -> Verdict {
+    let parse = avenger_sql_syntax::parse(text);
     match parse.diagnostics().iter().min_by_key(|d| d.range.start()) {
         None => Verdict::Accepts,
         Some(diagnostic) => {

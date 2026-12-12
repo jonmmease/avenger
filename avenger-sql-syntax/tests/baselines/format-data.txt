@@ -1,9 +1,6 @@
-CREATE SCHEMA IF NOT EXISTS vega_datasets
-OPTIONS (description = 'The datasets of the Vega examples');
-CREATE EXTERNAL TABLE vega_datasets.cars
-OPTIONS (format = 'JSON', uris = ['vega_datasets/cars.json']);
+CREATE EXTERNAL TABLE cars OPTIONS (format = 'JSON', uris = ['vega_datasets/cars.json']);
 CREATE EXTERNAL TABLE trips OPTIONS (format = 'PARQUET', uris = ['trips/*.parquet']);
-CREATE TEMP EXTERNAL TABLE IF NOT EXISTS raw_events (
+CREATE EXTERNAL TABLE IF NOT EXISTS raw_events (
     id INT64 NOT NULL,
     kind STRING,
     observed_at TIMESTAMP,
@@ -27,30 +24,27 @@ OPTIONS (
 );
 
 -- Rates, loaded once.
-LOAD DATA INTO TEMP TABLE staging.rates (day DATE, rate FLOAT64)
+LOAD DATA INTO rates (day DATE, rate FLOAT64)
 -- the table's own options
 OPTIONS (description = 'daily rates')
 FROM FILES (format = 'CSV', uris = ['rates.csv'], skip_leading_rows = 1)
 WITH PARTITION COLUMNS (region STRING);
 LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris = ['sales.csv']);
-CREATE VIEW finance.recent OPTIONS (description = 'the orders of the last week') AS (
+CREATE VIEW recent AS (
     FROM finance.orders
     |> WHERE day > DATE '2025-01-01'
 );
-CREATE TEMP VIEW kinds AS FROM raw_events
+CREATE VIEW kinds AS FROM raw_events
 |> AGGREGATE count(*) GROUP BY kind;
-CREATE RECURSIVE VIEW reach AS FROM edges
-|> UNION ALL (
-    FROM reach
-    |> JOIN edges USING (id)
-   );
+CREATE VIEW reach AS FROM edges
+|> JOIN more USING (id);
 CREATE TABLE events
 -- Only the events with a kind.
 AS (
     FROM raw_events
     |> WHERE kind IS NOT NULL
 );
-CREATE OR REPLACE TABLE totals (n INT64) OPTIONS (description = 'counts') AS (
+CREATE TABLE totals (n INT64) AS (
     FROM events
     |> AGGREGATE count(*) AS n
 );
@@ -64,14 +58,4 @@ CREATE TABLE codes (
     code STRING OPTIONS (description = 'A code'),
     n INT64,
 ) AS (FROM raw_codes);
-ALTER TABLE vega_datasets.cars
-ALTER COLUMN horsepower SET OPTIONS (description = 'The power of the engine');
-ALTER TABLE flights
-ALTER COLUMN delay SET OPTIONS (
-    description = 'The delay at arrival, in minutes, negative when early',
-),
-ALTER COLUMN carrier SET OPTIONS (description = 'The code of the carrier');
-ALTER VIEW recent
-ALTER COLUMN day SET OPTIONS (title = 'Day'),
-ALTER COLUMN total SET OPTIONS (description = 'The total of the day, in dollars, of every order');
-CREATE TEMP FUNCTION cleaned(s STRING) AS (trim(s))
+CREATE FUNCTION cleaned(s STRING) AS (trim(s))

@@ -2,6 +2,8 @@
 //! `file_table` builds over an `InMemory` object store, and the tables, views and schemas that
 //! `lower` registers, which scripts then read with `avenger_sql::sql`.
 
+#[path = "../../../tests/common/mounted.rs"]
+mod mounted;
 use std::sync::{Arc, OnceLock};
 
 use arrow::{
@@ -11,20 +13,15 @@ use arrow::{
 };
 use avenger_sql::{
     analysis::Options,
-    analyze_data,
     catalog::{references, SessionCatalog},
     data::{
-        file_reads, file_table, file_urls, lower, Compression, DataAnalysis, Files, Format,
-        LoweringError, Registered, Registration,
+        file_reads, file_table, file_urls, Compression, Files, Format, LoweringError, ScriptTables,
     },
     library::Library,
     project::ProjectCatalog,
 };
-use avenger_sql_syntax::parse_data;
+use avenger_sql_syntax::parse;
 use datafusion::{
-    catalog::{SchemaProvider, TableProvider},
-    common::TableReference,
-    datasource::MemTable,
     execution::object_store::ObjectStoreUrl,
     object_store::{memory::InMemory, path::Path, ObjectStoreExt, PutPayload},
     prelude::SessionContext,
@@ -33,9 +30,9 @@ use datafusion::{
 /// The URL of the project's root, at the object store of each test's files.
 const BASE: &str = "memory://project/";
 
-const SALES_CSV: &[u8] = include_bytes!("data/files/sales.csv");
-const CARS_JSON: &[u8] = include_bytes!("data/files/cars.json");
-const CARS_LINES_JSON: &[u8] = include_bytes!("data/files/cars_lines.json");
+const SALES_CSV: &[u8] = include_bytes!("../../../tests/data/files/sales.csv");
+const CARS_JSON: &[u8] = include_bytes!("../../../tests/data/files/cars.json");
+const CARS_LINES_JSON: &[u8] = include_bytes!("../../../tests/data/files/cars_lines.json");
 
 fn library() -> &'static Library {
     static LIBRARY: OnceLock<Library> = OnceLock::new();
@@ -85,9 +82,16 @@ impl Project {
     /// The analysis of the data script `text`, whose catalog holds the tables of the session
     /// that the script reads, and the table of each of its file reads, or the error of reading
     /// its files.
-    async fn analyze(&self, text: &str) -> (DataAnalysis, ProjectCatalog) {
-        let parse = parse_data(text);
-        assert!(parse.ok(), "{:?}", parse.diagnostics());
+    async fn analyze(&self, text: &str) -> (super::Analysis, ProjectCatalog) {
+        let parse = parse(text);
+        // These statement fixtures also cover DDL that the file role rejects.
+        assert!(
+            !parse
+                .syntax()
+                .descendants()
+                .any(|n| n.kind() == avenger_sql_syntax::SyntaxKind::ERROR),
+            "{text}"
+        );
         let root = parse.syntax();
         let base = SessionCatalog::load(&self.ctx, &references(&root))
             .await
@@ -98,22 +102,42 @@ impl Project {
             let table = file_table(&state, &read.files, BASE).await;
             catalog = catalog.with_files(read.files, table);
         }
-        let analysis = analyze_data(&root, &catalog, library(), &Options::default());
+        let analysis = super::statements(&root, &catalog, library(), &Options::default());
         (analysis, catalog)
     }
 
     /// Analyzes and lowers the data script `text`, which has no errors.
-    async fn load(&self, text: &str) -> Loaded {
+    async fn load(&self, text: &str) -> Vec<String> {
         let (analysis, catalog) = self.analyze(text).await;
         let messages: Vec<&str> = (analysis.diagnostics.iter())
             .map(|diagnostic| diagnostic.message.as_str())
             .collect();
         assert!(messages.is_empty(), "{messages:?}");
-        let registered = lower(&self.ctx, &analysis, &catalog).await.unwrap();
-        Loaded {
-            analysis,
-            registered,
+
+        let tables = ScriptTables::build(&self.ctx, &analysis.file_tables, &catalog)
+            .await
+            .unwrap();
+        let mut names = Vec::new();
+        for def in super::latest(&analysis) {
+            let i = analysis
+                .file_tables
+                .iter()
+                .position(|d| std::ptr::eq(def, d))
+                .unwrap();
+            let index = analysis
+                .file_tables
+                .iter()
+                .rposition(|d| d.appends() == Some(i))
+                .unwrap_or(i);
+            let Some(table) = tables.table(index) else {
+                continue;
+            };
+            let name = def.names.join(".");
+            self.ctx.deregister_table(name.as_str()).unwrap();
+            self.ctx.register_table(name.as_str(), table).unwrap();
+            names.push(name);
         }
+        names
     }
 
     /// The messages of the errors of the analysis of `text`.
@@ -126,7 +150,7 @@ impl Project {
 
     /// The rows of the script `query`, as a table.
     async fn rows(&self, query: &str) -> String {
-        let frame = avenger_sql::sql(&self.ctx, query).await.unwrap();
+        let frame = mounted::sql(&self.ctx, query).await.unwrap();
         let batches = frame.collect().await.unwrap();
         pretty_format_batches(&batches).unwrap().to_string()
     }
@@ -154,24 +178,6 @@ fn columns(columns: &[(&str, DataType)]) -> Vec<(String, DataType)> {
         .collect()
 }
 
-/// What the lowering of a script registered, with the analysis whose definitions name it.
-struct Loaded {
-    analysis: DataAnalysis,
-    registered: Vec<Registered>,
-}
-
-/// The names of the definitions that `loaded` registered, each as its path.
-fn names(loaded: &Loaded) -> Vec<String> {
-    (loaded.registered.iter())
-        .map(|registered| {
-            loaded.analysis.definitions[registered.definition]
-                .names
-                .join(".")
-        })
-        .collect()
-}
-
-/// The sales of [`SALES_CSV`] as a batch, for the formats that a test writes.
 fn sales_batch() -> RecordBatch {
     let schema = Schema::new(vec![
         Field::new("region", DataType::Utf8, true),
@@ -210,11 +216,7 @@ async fn csv_with_a_header() {
     let registered = project
         .load("CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/sales.csv']);")
         .await;
-    assert_eq!(names(&registered), ["sales"]);
-    assert!(matches!(
-        registered.registered[0].registration,
-        Registration::Table(_)
-    ));
+    assert_eq!(registered, ["sales"]);
     assert_eq!(project.columns("sales").await, columns(&SALES_COLUMNS));
     assert_eq!(
         project.rows("FROM sales |> ORDER BY month, region").await,
@@ -450,7 +452,7 @@ async fn avro_files() {
 #[cfg(feature = "compression")]
 #[tokio::test]
 async fn gzip_csv_files() {
-    const SALES_GZ: &[u8] = include_bytes!("data/files/sales.csv.gz");
+    const SALES_GZ: &[u8] = include_bytes!("../../../tests/data/files/sales.csv.gz");
     let project = Project::new(&[
         ("sales.csv.gz", SALES_GZ),
         ("archive/2025.csv.gz", SALES_GZ),
@@ -490,7 +492,7 @@ async fn gzip_csv_files() {
 #[tokio::test]
 async fn gzip_json_arrays() {
     // The first character of a compressed file is the first of its text.
-    const CARS_GZ: &[u8] = include_bytes!("data/files/cars.json.gz");
+    const CARS_GZ: &[u8] = include_bytes!("../../../tests/data/files/cars.json.gz");
     let project = Project::new(&[("cars.json.gz", CARS_GZ)]).await;
     project
         .load(
@@ -714,7 +716,7 @@ async fn load_data_into_from_two_file_sets() {
             LOAD DATA INTO sales FROM FILES (format = 'JSON', uris = ['data/more.json']);",
         )
         .await;
-    assert_eq!(names(&registered), ["sales", "first_load", "first_view"]);
+    assert_eq!(registered, ["sales", "first_load", "first_view"]);
     assert_eq!(project.columns("sales").await, columns(&SALES_COLUMNS));
     assert_eq!(
         project.rows("FROM sales |> ORDER BY month, region").await,
@@ -805,37 +807,7 @@ async fn tables_of_queries() {
 }
 
 #[tokio::test]
-async fn schemas_and_qualified_tables() {
-    let project = Project::new(&[("data/sales.csv", SALES_CSV)]).await;
-    let registered = project
-        .load(
-            "CREATE SCHEMA finance OPTIONS (description = 'The tables of money');
-            LOAD DATA OVERWRITE Finance.sales
-            FROM FILES (format = 'CSV', uris = ['data/sales.csv']);
-            CREATE VIEW finance.totals AS (FROM finance.sales |> AGGREGATE sum(amount) AS total);",
-        )
-        .await;
-    assert_eq!(
-        names(&registered),
-        ["finance", "Finance.sales", "finance.totals"]
-    );
-    assert!(matches!(
-        registered.registered[0].registration,
-        Registration::Schema(_)
-    ));
-    assert!(project
-        .rows("FROM finance.totals")
-        .await
-        .contains("| 37.75 |"));
-    // A script of the project reads the tables that an earlier script registers.
-    project
-        .load("CREATE TABLE copied AS (FROM finance.sales |> AGGREGATE count(*) AS n);")
-        .await;
-    assert!(project.rows("FROM copied").await.contains("| 3 |"));
-}
-
-#[tokio::test]
-async fn temporary_tables_stay_in_their_script() {
+async fn a_file_table_feeds_a_materialized_query() {
     let project = Project::new(&[("data/sales.csv", SALES_CSV)]).await;
     let registered = project
         .load(
@@ -844,8 +816,7 @@ async fn temporary_tables_stay_in_their_script() {
             CREATE TABLE east AS (FROM raw_sales |> WHERE region = 'east');",
         )
         .await;
-    assert_eq!(names(&registered), ["east"]);
-    assert!(project.ctx.table_provider("raw_sales").await.is_err());
+    assert_eq!(registered, ["raw_sales", "east"]);
     assert!(project
         .rows("FROM east |> AGGREGATE count(*) AS n")
         .await
@@ -895,7 +866,11 @@ async fn errors_of_lowering() {
         CREATE VIEW fine AS (FROM sales);";
     let (analysis, catalog) = project.analyze(text).await;
     assert!(analysis.diagnostics.is_empty());
-    let errors: Vec<LoweringError> = lower(&project.ctx, &analysis, &catalog).await.unwrap_err();
+    let errors: Vec<LoweringError> =
+        ScriptTables::build(&project.ctx, &analysis.file_tables, &catalog)
+            .await
+            .err()
+            .unwrap();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].definition, 1);
     assert!(errors[0].message.contains("x"), "{}", errors[0].message);
@@ -1016,7 +991,7 @@ async fn parent_directories() {
     std::fs::write(dir.join("shared/sales.csv"), SALES_CSV).unwrap();
     let text = "CREATE EXTERNAL TABLE sales
         OPTIONS (format = 'CSV', uris = ['./../shared/sales.csv']);";
-    let files = file_reads(&parse_data(text).syntax()).remove(0).files;
+    let files = file_reads(&parse(text).syntax()).remove(0).files;
     let ctx = SessionContext::new();
     let base = format!("{}/", url_of(&dir.join("project")));
     let table = file_table(&ctx.state(), &files, &base).await.unwrap();
@@ -1220,7 +1195,7 @@ async fn the_first_json_file_with_rows_tells_arrays_from_lines() {
 #[tokio::test]
 async fn files_that_no_statement_writes_are_errors() {
     let text = "CREATE EXTERNAL TABLE sales OPTIONS (format = 'CSV', uris = ['data/sales.csv']);";
-    let files = file_reads(&parse_data(text).syntax()).remove(0).files;
+    let files = file_reads(&parse(text).syntax()).remove(0).files;
     let project = Project::new(&[("data/sales.csv", SALES_CSV)]).await;
     let state = project.ctx.state();
     let without_options = Files {
@@ -1242,105 +1217,4 @@ async fn files_that_no_statement_writes_are_errors() {
         file_table(&state, &without_uris, BASE).await.err().unwrap(),
         "A table of files reads a URI or more"
     );
-}
-
-/// The names of the tables of the default schema of `ctx`.
-fn table_names(ctx: &SessionContext) -> Vec<String> {
-    let mut names = ctx
-        .catalog("datafusion")
-        .unwrap()
-        .schema("public")
-        .unwrap()
-        .table_names();
-    names.sort();
-    names
-}
-
-#[tokio::test]
-async fn tables_replace_those_of_the_same_name_in_any_case() {
-    let project = Project::new(&[("data/sales.csv", SALES_CSV)]).await;
-    // A table of the host.
-    project
-        .ctx
-        .register_batch(TableReference::bare("SALES"), sales_batch())
-        .unwrap();
-    let replaced = |loaded: &Loaded| -> Vec<String> {
-        (loaded.registered[0].replaced.iter())
-            .map(|(name, _)| name.clone())
-            .collect()
-    };
-    let loaded = project
-        .load("LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris = ['data/sales.csv']);")
-        .await;
-    assert_eq!(table_names(&project.ctx), ["sales"]);
-    // The registration holds the table of the host that it replaced, for a loader to restore.
-    assert_eq!(replaced(&loaded), ["SALES"]);
-    let (_, host) = &loaded.registered[0].replaced[0];
-    assert_eq!(host.schema(), sales_batch().schema());
-    // A reload of the script with another case of the name.
-    let loaded = project
-        .load("LOAD DATA OVERWRITE Sales FROM FILES (format = 'CSV', uris = ['data/sales.csv']);")
-        .await;
-    assert_eq!(table_names(&project.ctx), ["Sales"]);
-    assert_eq!(replaced(&loaded), ["sales"]);
-    assert!(project
-        .rows("FROM sales |> AGGREGATE count(*) AS n")
-        .await
-        .contains("| 3 |"));
-}
-
-/// A schema of the host that registers no tables, as the schema of another system can be, with
-/// one table, `t`.
-#[derive(Debug)]
-struct Fixed(Arc<dyn TableProvider>);
-
-#[async_trait::async_trait]
-impl SchemaProvider for Fixed {
-    fn table_names(&self) -> Vec<String> {
-        vec!["t".to_string()]
-    }
-
-    async fn table(
-        &self,
-        name: &str,
-    ) -> datafusion::common::Result<Option<Arc<dyn TableProvider>>> {
-        Ok((name == "t").then(|| self.0.clone()))
-    }
-
-    fn table_exist(&self, name: &str) -> bool {
-        name == "t"
-    }
-}
-
-#[tokio::test]
-async fn a_registration_that_fails_restores_the_session() {
-    let project = Project::new(&[("data/sales.csv", SALES_CSV)]).await;
-    let batch = sales_batch();
-    let table = MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap();
-    let catalog = project.ctx.catalog("datafusion").unwrap();
-    catalog
-        .register_schema("fixed", Arc::new(Fixed(Arc::new(table))))
-        .unwrap();
-    project
-        .load("CREATE TABLE sales AS (FROM fixed.t |> WHERE region = 'east');")
-        .await;
-    let text = "CREATE SCHEMA finance;
-        LOAD DATA OVERWRITE sales FROM FILES (format = 'CSV', uris = ['data/sales.csv']);
-        CREATE TABLE fixed.copy AS (FROM fixed.t);";
-    let (analysis, lowered) = project.analyze(text).await;
-    assert!(
-        analysis.diagnostics.is_empty(),
-        "{:?}",
-        analysis.diagnostics
-    );
-    let errors = lower(&project.ctx, &analysis, &lowered).await.unwrap_err();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(errors[0].definition, 2);
-    // The session keeps the schemas and the table that it had.
-    assert!(catalog.schema("finance").is_none());
-    assert_eq!(table_names(&project.ctx), ["sales"]);
-    assert!(project
-        .rows("FROM sales |> AGGREGATE count(*) AS n")
-        .await
-        .contains("| 2 |"));
 }

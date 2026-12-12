@@ -1,5 +1,6 @@
 //! Charts end to end: a query builds a chart, which avenger-chart-eval draws.
 
+use common::mounted;
 mod common;
 
 use std::sync::Arc;
@@ -670,7 +671,7 @@ async fn a_box_plot_colors_its_parts_with_one_color_for_each_category() {
     let query = format!(
         "{BOXES} |> EXTEND v > 5 AS big |> AGGREGATE mark_boxplot(k, v, color => big) AS chart"
     );
-    let error = avenger_sql::sql(&common::session(), &query)
+    let error = mounted::sql(&common::session(), &query)
         .await
         .unwrap()
         .collect()

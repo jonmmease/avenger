@@ -47,8 +47,7 @@ fn every_line_of_the_formatted_corpora_has_its_depth() {
         check(text, Role::Script);
     }
     check(common::MODULE, Role::Module);
-    assert!(common::parse_as(common::DATA, Role::Data).ok());
-    check(common::DATA, Role::Data);
+    check(common::DATA, Role::Script);
     // The formatter's snapshots, statement by statement, since some hold a statement with an
     // error.
     let baselines = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/baselines");
@@ -57,7 +56,7 @@ fn every_line_of_the_formatted_corpora_has_its_depth() {
         ("lists", Role::Script),
         ("expressions", Role::Script),
         ("statements", Role::Script),
-        ("data", Role::Data),
+        ("data", Role::Script),
     ];
     for (name, role) in snapshots {
         let text = std::fs::read_to_string(baselines.join(format!("format-{name}.txt"))).unwrap();

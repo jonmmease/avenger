@@ -11,6 +11,7 @@
 //! cargo test --release -p avenger-sql --test conformance -- --ignored
 //! ```
 
+use pass::common::mounted;
 mod pass;
 
 use std::{fmt::Write as _, path::PathBuf, process::Command, sync::Arc};
@@ -195,7 +196,7 @@ async fn ours(ctx: &SessionContext, text: &str) -> Outcome {
             (message.strip_prefix("Execution error: ")).map_or(message.clone(), String::from);
         Outcome::Error(message)
     };
-    let frame = match avenger_sql::sql(ctx, text).await {
+    let frame = match mounted::sql(ctx, text).await {
         Ok(frame) => frame,
         Err(e) => return error(e),
     };

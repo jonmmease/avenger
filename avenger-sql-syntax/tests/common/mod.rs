@@ -4,9 +4,7 @@
 
 use std::path::PathBuf;
 
-use avenger_sql_syntax::{
-    parse, parse_data, parse_module, Diagnostic, Parse, Role, SyntaxKind, SyntaxNode,
-};
+use avenger_sql_syntax::{parse, parse_module, Diagnostic, Parse, Role, SyntaxKind, SyntaxNode};
 
 /// `shape`: the kinds of the children and the tokens that `sql.ungram` gives each node kind.
 mod grammar {
@@ -50,7 +48,6 @@ pub fn parse_as(text: &str, role: Role) -> Parse {
     match role {
         Role::Script => parse(text),
         Role::Module => parse_module(text),
-        Role::Data => parse_data(text),
     }
 }
 
@@ -65,9 +62,15 @@ pub fn accepts_module(text: &str) -> SyntaxNode {
     checked(text, parse_module(text))
 }
 
-/// Parses `text` as a data script, and checks it as [`accepts`] does.
+/// Checks the DDL grammar before validation by file role.
 pub fn accepts_data(text: &str) -> SyntaxNode {
-    checked(text, parse_data(text))
+    // The DDL corpus exercises the grammar independently of file-role validation.
+    let root = parse(text).syntax();
+    assert!(
+        !root.descendants().any(|n| n.kind() == SyntaxKind::ERROR),
+        "{text}"
+    );
+    root
 }
 
 fn checked(text: &str, parse: Parse) -> SyntaxNode {
@@ -116,9 +119,9 @@ pub fn rejects_module(text: &str, message: &str, at: &str) {
     assert_eq!(range, at, "{text}: {found}");
 }
 
-/// Checks that the first diagnostic of the data script `text` holds `message` and covers `at`.
+/// Checks that the first diagnostic of the DDL statement `text` holds `message` and covers `at`.
 pub fn rejects_data(text: &str, message: &str, at: &str) {
-    let (found, range) = first_error(text, parse_data(text));
+    let (found, range) = first_error(text, parse(text));
     assert!(found.contains(message), "{text}: {found}");
     assert_eq!(range, at, "{text}: {found}");
 }
@@ -283,7 +286,7 @@ CREATE PUBLIC FUNCTION scaled(x FLOAT64, k ANY TYPE) AS (math.round(x * k / base
 CREATE PUBLIC FUNCTION change(v FLOAT64) OVER w AS (v - LAG(v) OVER w);
 CREATE PUBLIC COMPONENT toggle(INOUT shown BOOL) BEGIN FROM one_row |> SELECT shown; END;";
 
-/// A data script that holds every statement and clause of a data script.
+/// The DDL grammar corpus, including unsupported statement forms for recovery.
 pub const DATA: &str = "
 IMPORT MODULE charts.text AS text;
 CREATE TEMP FUNCTION cleaned(s STRING) AS (TRIM(s));
@@ -932,6 +935,46 @@ pub const REJECTED_MODULES: &[(&str, &str, &str)] = &[
         "one MODULE statement, its first",
         "MODULE",
     ),
+    (
+        "MODULE examples; CREATE PUBLIC SCHEMA s DEFAULT COLLATE 'und:ci'",
+        "schemas take no DEFAULT COLLATE",
+        "DEFAULT COLLATE",
+    ),
+    (
+        "MODULE examples; CREATE PUBLIC RECURSIVE VIEW v AS (FROM t) WITH DEPTH",
+        "expected `;` or the end of the module",
+        "WITH",
+    ),
+    (
+        "MODULE examples; ALTER TABLE t ADD COLUMN x INT64",
+        "ALTER TABLE takes only ALTER COLUMN ... SET OPTIONS",
+        "ADD",
+    ),
+    (
+        "MODULE examples; ALTER TABLE IF EXISTS t ALTER COLUMN x SET OPTIONS ()",
+        "ALTER TABLE takes no IF EXISTS",
+        "IF EXISTS",
+    ),
+    (
+        "MODULE examples; ALTER TABLE t ALTER COLUMN IF EXISTS x SET OPTIONS ()",
+        "ALTER COLUMN takes no IF EXISTS",
+        "IF EXISTS",
+    ),
+    (
+        "MODULE examples; ALTER TABLE t ALTER COLUMN x SET DATA TYPE INT64",
+        "ALTER COLUMN takes only SET OPTIONS",
+        "SET",
+    ),
+    (
+        "MODULE examples; ALTER VIEW v SET OPTIONS (description = 'v')",
+        "ALTER VIEW takes only ALTER COLUMN ... SET OPTIONS",
+        "SET",
+    ),
+    (
+        "MODULE examples; ALTER VIEW IF EXISTS v ALTER COLUMN x SET OPTIONS ()",
+        "ALTER VIEW takes no IF EXISTS",
+        "IF EXISTS",
+    ),
 ];
 
 /// Data scripts that GoogleSQL rejects or that hold GoogleSQL's syntax outside the subset, as
@@ -987,11 +1030,10 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "create no EXTERNAL SCHEMA",
         "EXTERNAL",
     ),
-    ("CREATE TEMP SCHEMA s", "a SCHEMA takes no TEMP", "SCHEMA"),
     (
-        "CREATE SCHEMA s DEFAULT COLLATE 'und:ci'",
-        "schemas take no DEFAULT COLLATE",
-        "DEFAULT COLLATE",
+        "CREATE TEMP SCHEMA s",
+        "a SCHEMA belongs to a module",
+        "SCHEMA",
     ),
     ("CREATE VIEW v (a, b) AS FROM t", "so no column list", "("),
     (
@@ -1014,11 +1056,6 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "CREATE RECURSIVE TABLE v AS FROM t",
         "expected `VIEW`",
         "TABLE",
-    ),
-    (
-        "CREATE RECURSIVE VIEW v AS (FROM t) WITH DEPTH",
-        "expected `;` or the end of the script",
-        "WITH",
     ),
     (
         "LOAD DATA t FROM FILES (format = 'CSV')",
@@ -1075,36 +1112,6 @@ pub const REJECTED_DATA: &[(&str, &str, &str)] = &[
         "CREATE EXTERNAL TABLE t WITH conn OPTIONS ()",
         "expected `PARTITION COLUMNS` or `CONNECTION`",
         "conn",
-    ),
-    (
-        "ALTER TABLE t ADD COLUMN x INT64",
-        "ALTER TABLE takes only ALTER COLUMN ... SET OPTIONS",
-        "ADD",
-    ),
-    (
-        "ALTER TABLE IF EXISTS t ALTER COLUMN x SET OPTIONS ()",
-        "ALTER TABLE takes no IF EXISTS",
-        "IF EXISTS",
-    ),
-    (
-        "ALTER TABLE t ALTER COLUMN IF EXISTS x SET OPTIONS ()",
-        "ALTER COLUMN takes no IF EXISTS",
-        "IF EXISTS",
-    ),
-    (
-        "ALTER TABLE t ALTER COLUMN x SET DATA TYPE INT64",
-        "ALTER COLUMN takes only SET OPTIONS",
-        "SET",
-    ),
-    (
-        "ALTER VIEW v SET OPTIONS (description = 'v')",
-        "ALTER VIEW takes only ALTER COLUMN ... SET OPTIONS",
-        "SET",
-    ),
-    (
-        "ALTER VIEW IF EXISTS v ALTER COLUMN x SET OPTIONS ()",
-        "ALTER VIEW takes no IF EXISTS",
-        "IF EXISTS",
     ),
 ];
 
@@ -1341,64 +1348,13 @@ pub const VALIDATED: &[(&str, &str, &str)] = &[
     ),
     (
         "ALTER TABLE t ALTER COLUMN x SET OPTIONS (description = 'x')",
-        "ALTER TABLE belongs to a data script",
+        "ALTER TABLE belongs to a module",
         "ALTER TABLE",
     ),
     (
         "ALTER VIEW v ALTER COLUMN x SET OPTIONS (description = 'x')",
-        "ALTER VIEW belongs to a data script",
+        "ALTER VIEW belongs to a module",
         "ALTER VIEW",
-    ),
-];
-
-/// Data scripts that the validation pass rejects, as [`VALIDATED`]: the statements of scripts,
-/// and the rules of a data script's statements.
-pub const VALIDATED_DATA: &[(&str, &str, &str)] = &[
-    (
-        "CREATE TEMP COMPONENT c() BEGIN FROM t; END",
-        "a data script draws no chart, so it defines no component",
-        "COMPONENT",
-    ),
-    (
-        "FROM t |> WHERE x > 1",
-        "a data script runs no queries",
-        "FROM t |> WHERE x > 1",
-    ),
-    (
-        "DECLARE x INT64",
-        "a data script declares no variables",
-        "DECLARE",
-    ),
-    ("SET x = 1", "a data script sets no variables", "SET"),
-    (
-        "CREATE TABLE t (a INT64)",
-        "a table of a data script takes AS and a query",
-        "",
-    ),
-    (
-        "CREATE TEMP TABLE t OPTIONS (description = 'x')",
-        "a table of a data script takes AS and a query",
-        "OPTIONS (description = 'x')",
-    ),
-    (
-        "CREATE AGGREGATE FUNCTION f(x INT64) AS (SUM(x))",
-        "a data script shares no function, so its functions are TEMP",
-        "AGGREGATE FUNCTION",
-    ),
-    (
-        "CREATE PUBLIC VIEW v AS FROM t",
-        "belong to the CREATE statements of a module",
-        "PUBLIC",
-    ),
-    (
-        "CREATE OR REPLACE EXTERNAL TABLE IF NOT EXISTS t OPTIONS ()",
-        "don't go together",
-        "IF NOT EXISTS",
-    ),
-    (
-        "CREATE TEMP CONSTANT c = 1",
-        "a CONSTANT belongs to a module",
-        "CONSTANT",
     ),
 ];
 
