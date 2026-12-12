@@ -4,7 +4,7 @@ use datafusion::{
     arrow::datatypes::SchemaRef,
     catalog::{Session, TableProvider},
     common::Result,
-    datasource::MemTable,
+    datasource::{MemTable, ViewTable},
     logical_expr::{Expr, LogicalPlan, TableType},
     physical_plan::{collect, ExecutionPlan},
 };
@@ -25,7 +25,7 @@ struct Key {
 pub struct ModuleTables(Arc<Mutex<HashMap<Key, Arc<dyn TableProvider>>>>);
 
 impl ModuleTables {
-    /// Follows scans through materialized definitions so watches cover the
+    /// Follow scans through views and materialized definitions so watches cover the
     /// sources behind a table without subscribing to every file in a module.
     pub fn reads(query: &crate::analysis::PlannedQuery, target: &Arc<dyn TableProvider>) -> bool {
         fn reads(plan: &LogicalPlan, target: &Arc<dyn TableProvider>) -> bool {
@@ -37,7 +37,10 @@ impl ModuleTables {
                         found = Arc::ptr_eq(&provider, target)
                             || provider
                                 .downcast_ref::<Materialized>()
-                                .is_some_and(|m| reads(&m.plan, target));
+                                .is_some_and(|m| reads(&m.plan, target))
+                            || provider
+                                .downcast_ref::<ViewTable>()
+                                .is_some_and(|view| reads(view.logical_plan(), target));
                     }
                 }
                 Ok(if found {

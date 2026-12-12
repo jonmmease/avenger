@@ -201,13 +201,6 @@ impl Loader {
     pub async fn set_information_schema(&self, schema: avenger_sql::catalog::InformationSchema) {
         self.project.write().await.set_information_schema(schema);
     }
-
-    /// The schema of the session that holds a table of a path of one name.
-    pub async fn default_schema(&self) -> String {
-        let project = self.project.read().await;
-        let state = project.session().state();
-        state.config_options().catalog.default_schema.clone()
-    }
 }
 
 /// Language analysis of project scripts, modules and Quarto cells.
@@ -337,32 +330,22 @@ impl Analysis {
     }
 }
 
-/// The chart scripts of `charts`, each a path and its text, that a load that changed the tables
-/// `changes` runs again, by path: those that read a changed table, with a path of one name in
-/// the schema `default_schema`, those that import a module, whose functions can read tables
-/// that the chart's text doesn't name, and those of `reading`, whose own tables of files read
-/// files that changed, as [`FilesReload::charts`] gives them. A path of three names whose first
-/// name is `catalog`, the project's name, reads the table of its other two names.
+/// Rerun direct and transitive file readers. A module change can affect
+/// any importing script, including through another module's functions.
 pub fn charts_to_run<'a>(
     charts: impl IntoIterator<Item = (&'a str, &'a str)>,
     changes: &[TableChange],
     reading: &[String],
-    default_schema: &str,
-    catalog: &str,
 ) -> Vec<String> {
-    (charts.into_iter())
+    charts
+        .into_iter()
         .filter(|(path, text)| {
-            reads(text, changes, default_schema, catalog)
-                || reading.iter().any(|chart| chart == path)
+            reading.iter().any(|chart| chart == path)
+                || (!changes.is_empty()
+                    && !references(&avenger_sql_syntax::parse(text).syntax())
+                        .modules
+                        .is_empty())
         })
         .map(|(path, _)| path.to_string())
         .collect()
-}
-
-/// Whether the chart script `text` reads a table of `changes`, or imports a module.
-fn reads(text: &str, changes: &[TableChange], _: &str, _: &str) -> bool {
-    !changes.is_empty()
-        && !references(&avenger_sql_syntax::parse(text).syntax())
-            .modules
-            .is_empty()
 }

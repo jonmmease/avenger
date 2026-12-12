@@ -78,8 +78,6 @@ async fn a_load_gives_the_analysis_its_tables() {
         [(ORIGINS, chart.as_str()), ("other.av.sql", "SELECT 42")],
         &changes,
         &[],
-        "public",
-        "vega",
     );
     assert_eq!(targets, [ORIGINS]);
     loader.reload(SUMMARIES, old).await.unwrap();

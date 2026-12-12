@@ -125,12 +125,17 @@ async fn the_chart_runs_again_when_its_text_or_what_it_reads_changes() {
     let text = "IMPORT MODULE vega_datasets; IMPORT MODULE summaries.*; FROM heavy_by_origin\n|> JOIN vega_datasets.regions USING (Origin)\n|> AGGREGATE mark_bar(x => region, y => cars) AS chart\n";
     let outcomes = edit(&mut session, &root, "charts/origins.av.sql", text).await;
     assert_eq!(kinds(&outcomes), ["ran"]);
-    // A data script that defines a table that it reads.
+    // A module that defines a table the chart reads.
     let summaries = std::fs::read_to_string(root.join("modules/summaries.av.sql")).unwrap();
     let heavier = summaries.replace("Weight_in_lbs > 3000", "Weight_in_lbs > 4000");
     let outcomes = edit(&mut session, &root, "modules/summaries.av.sql", &heavier).await;
     assert_eq!(kinds(&outcomes), ["ran"]);
-    // A data file that a data script that it reads reads.
+    // The window must also follow a file through a module view.
+    let with_view = format!("{heavier}\nCREATE PUBLIC VIEW areas AS FROM vega_datasets.regions;");
+    edit(&mut session, &root, "modules/summaries.av.sql", &with_view).await;
+    let through_view = text.replace("vega_datasets.regions", "areas");
+    let outcomes = edit(&mut session, &root, "charts/origins.av.sql", &through_view).await;
+    assert_eq!(kinds(&outcomes), ["ran"]);
     let outcomes = edit(
         &mut session,
         &root,

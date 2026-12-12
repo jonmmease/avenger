@@ -257,8 +257,7 @@ pub(crate) async fn definitions_target(mut opened: Opened, text: String) -> Resu
         .await
         .map_err(|e| e.to_string())?;
     let name = opened.files.manifest().project.name.clone();
-    let schema = opened.loader.default_schema().await;
-    let tables = information_schema::tables(&opened.analysis, &opened.state, &name, &schema);
+    let tables = information_schema::tables(&opened.analysis, &opened.state, &name);
     (opened.analysis.project_mut()).set_information_schema(tables.clone());
     opened.loader.set_information_schema(tables).await;
     opened

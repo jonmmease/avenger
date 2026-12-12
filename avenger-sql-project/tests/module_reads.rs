@@ -23,6 +23,7 @@ async fn two_readers_share_a_generation_and_reload_updates_the_chain() {
         ("data/sales.csv", "amount\n17\n"),
         ("one.av.sql", QUERY),
         ("two.av.sql", QUERY),
+        ("other.av.sql", "FROM one_row"),
     ] {
         let file = root.path().join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -39,6 +40,8 @@ async fn two_readers_share_a_generation_and_reload_updates_the_chain() {
     assert_eq!(a, b);
     std::fs::write(root.path().join("data/sales.csv"), "amount\n29\n").unwrap();
     assert_eq!(read(&p, "two.av.sql").await, a);
-    p.reload_files(&["data/sales.csv"]).await;
+    p.run_chart("other.av.sql", "FROM one_row").await.unwrap();
+    let reload = p.reload_files(&["data/sales.csv"]).await;
+    assert_eq!(reload.charts, ["one.av.sql", "two.av.sql"]);
     assert!(read(&p, "one.av.sql").await.contains("29"));
 }

@@ -182,7 +182,6 @@ async fn a_changed_file_drops_the_tables_of_the_charts_that_read_it() {
     // The chart's load reads the changed file at its next run, and a data script's tables stay.
     write(root.path(), "data/sales.csv", "region,amount\neast,10\n");
     let reload = project.reload_files(&["data/sales.csv"]).await;
-    assert!(reload.tables.is_empty(), "{reload:?}");
     assert_eq!(reload.charts, [path]);
     // The chart dropped its tables, so it reads the file again only once it runs again.
     assert!(project.scripts_reading("data/sales.csv").is_empty());

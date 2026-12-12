@@ -928,16 +928,14 @@ impl Session {
         if !data.is_empty() {
             if let Some((reload, state)) = self.target.loader.reload_files(&data).await {
                 self.target.analysis.apply(&state);
-                changes.extend(reload.tables);
                 reading.extend(reload.charts);
             }
         }
         let target = &self.target;
         if !changes.is_empty() || !reading.is_empty() {
-            let schema = target.loader.default_schema().await;
             let chart = [(target.path.as_str(), target.text.as_str())];
             let catalog = &target.files.manifest().project.name;
-            run |= !charts_to_run(chart, &changes, &reading, &schema, catalog).is_empty();
+            run |= !charts_to_run(chart, &changes, &reading).is_empty();
         }
         let mut outcomes = Vec::new();
         if restyle {

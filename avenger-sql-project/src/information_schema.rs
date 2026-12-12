@@ -35,15 +35,8 @@ use crate::{Analysis, LoadState};
 /// The schema of the tables, which a path names before the name of a table.
 pub const SCHEMA: &str = "INFORMATION_SCHEMA";
 
-/// The tables of `INFORMATION_SCHEMA` of the project of `analysis`, whose name is `name`, with
-/// a table of one name in the schema `default_schema`, and the tables of the files of `state`,
-/// which give the keys of a Hive layout. Each table has the path `INFORMATION_SCHEMA.NAME`.
-pub fn tables(
-    analysis: &Analysis,
-    state: &LoadState,
-    name: &str,
-    _default_schema: &str,
-) -> InformationSchema {
+/// Public definitions of the project's modules, exposed under `INFORMATION_SCHEMA`.
+pub fn tables(analysis: &Analysis, state: &LoadState, name: &str) -> InformationSchema {
     let mut rows = Rows::new(name);
     let modules: Vec<(String, Vec<String>)> = (analysis.project().files())
         .filter_map(|path| match analysis.project().role(path) {

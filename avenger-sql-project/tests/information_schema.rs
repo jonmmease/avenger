@@ -60,10 +60,9 @@ async fn tables(root: &Path) -> InformationSchema {
     }
     let files = ProjectFiles::find(root).await.unwrap();
     let mut analysis = Analysis::new(&files).await.unwrap();
-    let (loader, state) = Loader::load(files, SessionContext::new()).await.unwrap();
+    let (_, state) = Loader::load(files, SessionContext::new()).await.unwrap();
     analysis.apply(&state);
-    let schema = loader.default_schema().await;
-    information_schema::tables(&analysis, &state, "info-test", &schema)
+    information_schema::tables(&analysis, &state, "info-test")
 }
 
 /// The rows of the table `name` of `tables`, each value as text, and `NULL` as `-`.

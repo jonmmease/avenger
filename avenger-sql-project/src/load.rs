@@ -107,11 +107,7 @@ impl FileReaders {
 /// What [`LoadedProject::reload_files`] changed after files changed on disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilesReload {
-    /// The tables of the session that changed, by path, which the charts that read them show
-    /// again.
-    pub tables: Vec<TableChange>,
-    /// The chart scripts whose own tables of files read the files, by path, which show again
-    /// with the tables that their next runs build.
+    /// Scripts that read the changed files, including through module relations.
     pub charts: Vec<String>,
 }
 
@@ -267,7 +263,6 @@ impl LoadedProject {
             self.refresh_modules().await;
         }
         FilesReload {
-            tables: vec![],
             charts: charts.into_iter().collect(),
         }
     }
